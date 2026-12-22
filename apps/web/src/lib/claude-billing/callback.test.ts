@@ -20,7 +20,7 @@ jest.mock('./protocol', () => {
   }
   return {
     exchangeClaudeBillingCode: jest.fn(),
-    pushClaudeAuthorizationRequest: jest.fn(async () => 'http://127.0.0.1/oauth/authorize'),
+    pushClaudeAuthorizationRequest: jest.fn(async () => 'https://example.test/oauth/authorize'),
     ClaudeBillingExchangeError,
   };
 });
@@ -29,6 +29,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  claude_billing_connection_grants,
   claude_billing_connections,
   byok_api_keys,
   organization_sso_domains,
@@ -56,6 +57,7 @@ import {
   markClaudeBillingUnavailable,
   recordClaudeBillingRefusal,
   removeClaudeBillingGrant,
+  removeUserClaudeBillingGrants,
   shareClaudeBillingConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 
@@ -163,7 +165,7 @@ async function seed(scope: Scope = 'personal') {
 }
 
 function callback(query = 'state=expected&code=one-use-code') {
-  return GET(new NextRequest(`http://localhost/claude/billing/callback?${query}`));
+  return GET(new NextRequest(`https://example.test/claude/billing/callback?${query}`));
 }
 async function state(id: string) {
   const [row] = await db
@@ -395,7 +397,9 @@ describe('Claude billing callback', () => {
 
       const response =
         flow === 'connect'
-          ? await connect(new NextRequest('http://localhost/claude/billing/connect?return=%2Fbyok'))
+          ? await connect(
+              new NextRequest('https://example.test/claude/billing/connect?return=%2Fbyok')
+            )
           : await callback();
       const location = new URL(response.headers.get('location') ?? '');
       if (flow === 'connect') {
@@ -414,7 +418,7 @@ describe('Claude billing callback', () => {
     const user = await insertTestUser();
     refusedAccount();
 
-    const response = await connect(new NextRequest('http://localhost/claude/billing/connect'));
+    const response = await connect(new NextRequest('https://example.test/claude/billing/connect'));
 
     expect(new URL(response.headers.get('location') ?? '').searchParams.get('claude_billing')).toBe(
       'forbidden'
@@ -503,7 +507,7 @@ describe('Claude billing callback', () => {
       (
         await connect(
           new NextRequest(
-            'http://localhost/claude/billing/connect?owner=00000000-0000-4000-8000-000000000001&return=%2F..%2F%2Fexternal.invalid%2Fpath'
+            'https://example.test/claude/billing/connect?owner=00000000-0000-4000-8000-000000000001&return=%2F..%2F%2Fexternal.invalid%2Fpath'
           )
         )
       ).headers.get('location') ?? ''
@@ -569,7 +573,7 @@ describe('Claude billing callback', () => {
     signedIn(user);
 
     await connect(
-      new NextRequest('http://localhost/claude/billing/connect?owner=personal&return=%2Fbyok')
+      new NextRequest('https://example.test/claude/billing/connect?owner=personal&return=%2Fbyok')
     );
     const savedPending = jest.mocked(saveClaudeBillingPending).mock.calls[0]?.[0];
     if (!savedPending) throw new Error('Missing saved pending fixture');
@@ -582,6 +586,177 @@ describe('Claude billing callback', () => {
     await expect(getGrantedClaudeBillingConnection(personal)).resolves.toBeNull();
     await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
       connection: { id: payer.id, status: 'connected' },
+    });
+  });
+
+  it('refuses to overwrite a payer another scope already shares', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude shared before callback', user.id, 0);
+    if (!org) throw new Error('Missing organization fixture');
+    const [payer] = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: user.id,
+        user_profile_id: `uprof_${user.id}`,
+        connection_id: 'ocon_shared',
+        status: 'connected',
+        connected_at: new Date().toISOString(),
+        created_by: user.id,
+      })
+      .returning();
+    if (!payer) throw new Error('Missing payer fixture');
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: user.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: org.id,
+    };
+    await shareClaudeBillingConnection(personal, organizationOwner, user.id);
+    signedIn(user);
+    await connect(
+      new NextRequest('https://example.test/claude/billing/connect?owner=personal&return=%2Fbyok')
+    );
+    const savedPending = jest.mocked(saveClaudeBillingPending).mock.calls[0]?.[0];
+    if (!savedPending) throw new Error('Missing saved pending fixture');
+
+    jest.mocked(consumeClaudeBillingPending).mockResolvedValueOnce(savedPending);
+    const response = await callback(`state=${savedPending.state}&code=one-use-code`);
+
+    expect(response.headers.get('location')).toContain('claude_billing=failed');
+    expect(exchangeClaudeBillingCode).not.toHaveBeenCalled();
+    expect(await state(payer.id)).toMatchObject({
+      connection_id: 'ocon_shared',
+      created_by: user.id,
+      status: 'connected',
+    });
+  });
+
+  it('refuses to overwrite a payer another scope starts sharing during code exchange', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude shared during callback', user.id, 0);
+    if (!org) throw new Error('Missing organization fixture');
+    const [payer] = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: user.id,
+        user_profile_id: `uprof_${user.id}`,
+        connection_id: 'ocon_original',
+        status: 'connected',
+        connected_at: new Date().toISOString(),
+        created_by: user.id,
+      })
+      .returning();
+    if (!payer) throw new Error('Missing payer fixture');
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: user.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: org.id,
+    };
+    signedIn(user);
+    await connect(
+      new NextRequest('https://example.test/claude/billing/connect?owner=personal&return=%2Fbyok')
+    );
+    const savedPending = jest.mocked(saveClaudeBillingPending).mock.calls[0]?.[0];
+    if (!savedPending) throw new Error('Missing saved pending fixture');
+    jest.mocked(exchangeClaudeBillingCode).mockImplementation(async () => {
+      await shareClaudeBillingConnection(personal, organizationOwner, user.id);
+      return 'ocon_new';
+    });
+
+    jest.mocked(consumeClaudeBillingPending).mockResolvedValueOnce(savedPending);
+    const response = await callback(`state=${savedPending.state}&code=one-use-code`);
+
+    expect(response.headers.get('location')).toContain('claude_billing=failed');
+    expect(exchangeClaudeBillingCode).toHaveBeenCalledTimes(1);
+    expect(await state(payer.id)).toMatchObject({
+      connection_id: 'ocon_original',
+      created_by: user.id,
+      status: 'connected',
+      updated_at: payer.updated_at,
+    });
+    await expect(getGrantedClaudeBillingConnection(personal)).resolves.toMatchObject({
+      connection: { id: payer.id, connection_id: 'ocon_original' },
+    });
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connection: { id: payer.id, connection_id: 'ocon_original' },
+    });
+  });
+
+  it('reports failure without exchanging the code when eligibility cannot be read', async () => {
+    const { row, user } = await seed();
+    const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
+      throw new Error('database timeout');
+    });
+    try {
+      const response = await callback();
+
+      expect(response.headers.get('location')).toContain('claude_billing=failed');
+      expect(exchangeClaudeBillingCode).not.toHaveBeenCalled();
+      expect(await state(row.id)).toMatchObject({
+        status: 'pending',
+        connection_id: null,
+      });
+      expect((await anthropicKeys(user.id)).map(key => key.provider_id)).toEqual(['anthropic']);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('refuses a removed grant even when the payer version did not change', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude revoked grant callback', user.id, 0);
+    if (!org) throw new Error('Missing organization fixture');
+    const [payer] = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: null,
+        organization_id: org.id,
+        user_profile_id: `uprof_${user.id}`,
+        connection_id: 'ocon_org',
+        status: 'connected',
+        connected_at: new Date().toISOString(),
+        created_by: user.id,
+      })
+      .returning();
+    if (!payer) throw new Error('Missing payer fixture');
+    await db.insert(claude_billing_connection_grants).values([
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: null,
+        organization_id: org.id,
+        created_by: user.id,
+      },
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: user.id,
+        organization_id: null,
+        created_by: user.id,
+      },
+    ]);
+    signedIn(user);
+    jest.mocked(consumeClaudeBillingPending).mockResolvedValue({
+      kiloUserId: user.id,
+      owner: { kind: 'personal', kiloUserId: user.id },
+      returnPath: '/byok',
+      state: 'expected',
+      codeVerifier: 'verifier',
+      userProfileId: payer.user_profile_id,
+      connectionVersion: payer.updated_at,
+    });
+    await removeUserClaudeBillingGrants(user.id, db);
+    expect(await state(payer.id)).toMatchObject({
+      updated_at: payer.updated_at,
+      connection_id: 'ocon_org',
+    });
+
+    const response = await callback();
+
+    expect(response.headers.get('location')).toContain('claude_billing=failed');
+    expect(exchangeClaudeBillingCode).not.toHaveBeenCalled();
+    expect(await state(payer.id)).toMatchObject({
+      organization_id: org.id,
+      connection_id: 'ocon_org',
+      created_by: user.id,
+      status: 'connected',
     });
   });
 
@@ -610,7 +785,7 @@ describe('Claude billing callback', () => {
     signedIn(user);
 
     await connect(
-      new NextRequest('http://localhost/claude/billing/connect?owner=personal&return=%2Fbyok')
+      new NextRequest('https://example.test/claude/billing/connect?owner=personal&return=%2Fbyok')
     );
     const savedPending = jest.mocked(saveClaudeBillingPending).mock.calls[0]?.[0];
     if (!savedPending) throw new Error('Missing saved pending fixture');
@@ -649,7 +824,7 @@ describe('Claude billing callback', () => {
     jest.mocked(consumeClaudeBillingPending).mockResolvedValue(null);
 
     await connect(
-      new NextRequest(`http://localhost/claude/billing/connect?owner=${org.id}&return=%2Fbyok`)
+      new NextRequest(`https://example.test/claude/billing/connect?owner=${org.id}&return=%2Fbyok`)
     );
     const [row] = await db
       .select()
@@ -670,7 +845,7 @@ describe('Claude billing callback', () => {
     jest.mocked(canManageClaudeBillingOrganization).mockResolvedValue(false);
 
     const response = await connect(
-      new NextRequest(`http://localhost/claude/billing/connect?owner=${org.id}&return=%2Fbyok`)
+      new NextRequest(`https://example.test/claude/billing/connect?owner=${org.id}&return=%2Fbyok`)
     );
     expect(response.headers.get('location')).toContain('claude_billing_organization=forbidden');
     const rows = await db

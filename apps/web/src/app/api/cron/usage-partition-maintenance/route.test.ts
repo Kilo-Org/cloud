@@ -8,6 +8,7 @@ jest.mock('@/lib/usage-partitions', () => ({
   provisionEnkryptUsagePartitions: jest.fn(),
   provisionExaUsageLogPartitions: jest.fn(),
   provisionManualRequestLabelPartitions: jest.fn(),
+  provisionMicrodollarUsagePartitions: jest.fn(),
   provisionUsageDailyPartitions: jest.fn(),
   provisionUsageHourlyPartitions: jest.fn(),
 }));
@@ -19,6 +20,7 @@ import {
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
   provisionManualRequestLabelPartitions,
+  provisionMicrodollarUsagePartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -39,6 +41,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     });
     jest.mocked(provisionEnkryptUsagePartitions).mockResolvedValue({
       created: ['enkrypt_usage_v2_2026_11'],
+      errors: [],
+    });
+    jest.mocked(provisionMicrodollarUsagePartitions).mockResolvedValue({
+      created: ['microdollar_usage_v2_2026_11'],
       errors: [],
     });
     jest.mocked(provisionManualRequestLabelPartitions).mockResolvedValue({
@@ -69,6 +75,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionExaUsageLogPartitions).not.toHaveBeenCalled();
     expect(provisionComputeUsageChargePartitions).not.toHaveBeenCalled();
     expect(provisionEnkryptUsagePartitions).not.toHaveBeenCalled();
+    expect(provisionMicrodollarUsagePartitions).not.toHaveBeenCalled();
     expect(provisionManualRequestLabelPartitions).not.toHaveBeenCalled();
     expect(provisionUsageHourlyPartitions).not.toHaveBeenCalled();
     expect(provisionUsageDailyPartitions).not.toHaveBeenCalled();
@@ -84,6 +91,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionExaUsageLogPartitions).toHaveBeenCalledWith(db);
     expect(provisionComputeUsageChargePartitions).toHaveBeenCalledWith(db);
     expect(provisionEnkryptUsagePartitions).toHaveBeenCalledWith(db);
+    expect(provisionMicrodollarUsagePartitions).toHaveBeenCalledWith(db);
     expect(provisionManualRequestLabelPartitions).toHaveBeenCalledWith(db);
     expect(provisionUsageHourlyPartitions).toHaveBeenCalledWith(db);
     expect(provisionUsageDailyPartitions).toHaveBeenCalledWith(db);
@@ -94,6 +102,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'exa_usage_log_2026_11',
         'compute_usage_charge_2026_11',
         'enkrypt_usage_v2_2026_11',
+        'microdollar_usage_v2_2026_11',
         'manual_request_labels_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
@@ -107,6 +116,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     const exaError = new Error('Exa partition failed');
     const chargeError = new Error('compute partition failed');
     const enkryptError = 'Enkrypt partition failed';
+    const microdollarError = new Error('microdollar usage partition failed');
     const usageHourlyError = new Error('hourly usage partition failed');
     const usageDailyError = new Error('daily usage partition failed');
     jest.mocked(provisionExaUsageLogPartitions).mockResolvedValue({
@@ -120,6 +130,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     jest.mocked(provisionEnkryptUsagePartitions).mockResolvedValue({
       created: ['enkrypt_usage_v2_2026_11'],
       errors: [{ name: 'enkrypt_usage_v2_2026_12', error: enkryptError }],
+    });
+    jest.mocked(provisionMicrodollarUsagePartitions).mockResolvedValue({
+      created: ['microdollar_usage_v2_2026_11'],
+      errors: [{ name: 'microdollar_usage_v2_2026_12', error: microdollarError }],
     });
     jest.mocked(provisionManualRequestLabelPartitions).mockResolvedValue({
       created: ['manual_request_labels_2026_11'],
@@ -152,6 +166,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'exa_usage_log_2026_11',
         'compute_usage_charge_2026_11',
         'enkrypt_usage_v2_2026_11',
+        'microdollar_usage_v2_2026_11',
         'manual_request_labels_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
@@ -160,14 +175,18 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'Failed to create partition exa_usage_log_2026_12: Exa partition failed',
         'Failed to create partition compute_usage_charge_2026_12: compute partition failed',
         'Failed to create partition enkrypt_usage_v2_2026_12: Enkrypt partition failed',
+        'Failed to create partition microdollar_usage_v2_2026_12: microdollar usage partition failed',
         'Failed to create partition manual_request_label_attempts_2026_11: attempt partition failed',
         'Failed to create partition usage_hourly_2026_12: hourly usage partition failed',
         'Failed to create partition usage_daily_2026_12: daily usage partition failed',
       ],
     });
-    expect(captureException).toHaveBeenCalledTimes(6);
+    expect(captureException).toHaveBeenCalledTimes(7);
     expect(captureException).toHaveBeenCalledWith(enkryptError, {
       tags: { source: 'usage-partition-maintenance', partition: 'enkrypt_usage_v2_2026_12' },
+    });
+    expect(captureException).toHaveBeenCalledWith(microdollarError, {
+      tags: { source: 'usage-partition-maintenance', partition: 'microdollar_usage_v2_2026_12' },
     });
   });
 });

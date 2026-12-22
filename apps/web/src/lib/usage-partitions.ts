@@ -174,6 +174,69 @@ export async function provisionEnkryptUsagePartitions(
   return { created, errors };
 }
 
+async function isMicrodollarUsagePartitionAttached(fromDb: UsagePartitionDb, name: string) {
+  const { rows } = await fromDb.execute<{ attached: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_inherits
+      WHERE inhparent = 'public.microdollar_usage_v2'::regclass
+        AND inhrelid = pg_catalog.to_regclass(${`public.${name}`})
+        AND NOT inhdetachpending
+    ) AS attached
+  `);
+  return rows[0]?.attached === true;
+}
+
+/** Keeps the microdollar usage ledger writable through the current and next two UTC months. */
+export async function provisionMicrodollarUsagePartitions(
+  fromDb: Pick<typeof defaultDb, 'execute' | 'transaction'>,
+  now: Date = new Date()
+): Promise<UsagePartitionProvisioningResult> {
+  const created: string[] = [];
+  const errors: UsagePartitionProvisioningResult['errors'] = [];
+
+  for (let offset = 0; offset <= 2; offset++) {
+    const month = now.getUTCMonth() + offset;
+    const start = new Date(Date.UTC(now.getUTCFullYear(), month, 1)).toISOString();
+    const end = new Date(Date.UTC(now.getUTCFullYear(), month + 1, 1)).toISOString();
+    const name = `microdollar_usage_v2_${start.slice(0, 7).replace('-', '_')}`;
+
+    try {
+      if (!(await isMicrodollarUsagePartitionAttached(fromDb, name))) {
+        await fromDb.transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+          // Serialize concurrent provisioners with the same lock ATTACH needs. It permits
+          // ordinary reads and writes, unlike CREATE TABLE ... PARTITION OF.
+          await tx.execute(sql`
+            LOCK TABLE ONLY "public"."microdollar_usage_v2" IN SHARE UPDATE EXCLUSIVE MODE
+          `);
+          if (await isMicrodollarUsagePartitionAttached(tx, name)) return;
+
+          const leaf = sql`"public".${sql.identifier(name)}`;
+          await tx.execute(sql`
+            CREATE TABLE ${leaf} (LIKE "public"."microdollar_usage_v2" INCLUDING ALL)
+            WITH (
+              autovacuum_vacuum_insert_scale_factor = 0,
+              autovacuum_vacuum_insert_threshold = 500000,
+              autovacuum_freeze_min_age = 0,
+              autovacuum_vacuum_cost_delay = 20,
+              autovacuum_analyze_scale_factor = 0.01
+            )
+          `);
+          // Partition bounds are DDL literals; both values are generated UTC ISO strings.
+          await tx.execute(sql`
+            ALTER TABLE "public"."microdollar_usage_v2" ATTACH PARTITION ${leaf}
+            FOR VALUES FROM (${sql.raw(`'${start}'`)}) TO (${sql.raw(`'${end}'`)})
+          `);
+        });
+      }
+      created.push(name);
+    } catch (error) {
+      errors.push({ name, error });
+    }
+  }
+  return { created, errors };
+}
+
 /** Keeps the hourly usage rollup writable through the current and next two months. */
 export async function provisionUsageHourlyPartitions(
   fromDb: UsagePartitionDb,

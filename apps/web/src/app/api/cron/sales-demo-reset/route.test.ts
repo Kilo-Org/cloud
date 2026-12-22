@@ -18,7 +18,6 @@ import {
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_metadata,
   organization_groups,
   organization_group_memberships,
   organization_memberships,
@@ -30,6 +29,7 @@ import {
 import { eq, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSalesDemoOrganization, salesDemoMemberId } from '@/lib/organizations/sales-demo';
+import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
 
@@ -40,15 +40,8 @@ async function deleteAllSalesDemoOrgs() {
     .where(sql`${organizations.settings}->>'is_sales_demo' = 'true'`);
   const ids = rows.map(row => row.id);
   if (ids.length === 0) return;
-  const usageIds = db
-    .select({ id: microdollar_usage.id })
-    .from(microdollar_usage)
-    .where(inArray(microdollar_usage.organization_id, ids));
-  await db
-    .delete(microdollar_usage_metadata)
-    .where(inArray(microdollar_usage_metadata.id, usageIds));
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
-  await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
+  await deleteUsageRows(db, inArray(microdollar_usage.organization_id, ids));
   await db
     .delete(organization_user_usage)
     .where(inArray(organization_user_usage.organization_id, ids));

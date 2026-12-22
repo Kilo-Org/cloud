@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import type { Server, ServerWebSocket } from 'bun';
+import type * as BunFFI from 'bun:ffi';
 import fsSync, { existsSync, readFileSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -316,6 +317,61 @@ describe('SandboxTerminals', () => {
     expect(exit.signal).toBe('SIGHUP');
     expect(terminals.live).toBe(0);
   });
+
+  it.skipIf(process.platform !== 'linux')(
+    'hangs up a closed terminal when SIGHUP was blocked in the wrapper process',
+    async () => {
+      const ffi = process.getBuiltinModule('bun:ffi') as typeof BunFFI | undefined;
+      if (ffi === undefined) throw new Error('bun:ffi unavailable');
+      const { dlopen, FFIType } = ffi;
+      type SignalMaskLibc = {
+        sigemptyset(set: Uint8Array): number;
+        sigaddset(set: Uint8Array, signal: number): number;
+        pthread_sigmask(how: number, set: Uint8Array, previous: Uint8Array): number;
+      };
+      const loadLibc = (): SignalMaskLibc | undefined => {
+        for (const name of ['libc.so.6', 'libc.so']) {
+          try {
+            const symbols = dlopen(name, {
+              sigemptyset: { args: [FFIType.ptr], returns: FFIType.i32 },
+              sigaddset: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+              pthread_sigmask: {
+                args: [FFIType.i32, FFIType.ptr, FFIType.ptr],
+                returns: FFIType.i32,
+              },
+            }).symbols;
+            return symbols as unknown as SignalMaskLibc;
+          } catch {
+            // Try the next libc name.
+          }
+        }
+        return undefined;
+      };
+      const libc = loadLibc();
+      if (libc === undefined) throw new Error('libc unavailable');
+      const blocked = new Uint8Array(128);
+      const previous = new Uint8Array(128);
+      const scratch = new Uint8Array(128);
+      libc.sigemptyset(blocked);
+      // Linux signal 1 is SIGHUP; SIG_BLOCK is 0 and SIG_SETMASK is 2.
+      libc.sigaddset(blocked, 1);
+      expect(libc.pthread_sigmask(0, blocked, previous)).toBe(0);
+      try {
+        startTerminals();
+        const id = crypto.randomUUID();
+        create(id);
+        const connection = await connect(id);
+        expect(terminals.close(id)).toEqual({ ok: true });
+        expect(await connection.closed).toBe(1000);
+        const exit = sandboxTerminalExitMessageSchema.parse(
+          JSON.parse(connection.texts[0] ?? '{}')
+        );
+        expect(exit.signal).toBe('SIGHUP');
+      } finally {
+        expect(libc.pthread_sigmask(2, previous, scratch)).toBe(0);
+      }
+    }
+  );
 
   it('drops client input once a close starts', async () => {
     startTerminals();

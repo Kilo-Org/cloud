@@ -150,6 +150,29 @@ function waitForOpen(socket: WebSocket, timeoutMs: number): Promise<boolean> {
   });
 }
 
+let resetHupPrefix: string[] | null | undefined;
+
+/**
+ * A supervisor can start the wrapper with SIGHUP blocked or ignored; child processes inherit
+ * that state across exec, and an interactive shell then never exits on hangup, so teardown
+ * always escalates to SIGKILL. GNU env's `--default-signal` resets the disposition and unblocks
+ * the signal before exec. Probe once so a host without that option keeps the plain argv.
+ */
+function resetHupArgvPrefix(): string[] {
+  if (resetHupPrefix !== undefined) return resetHupPrefix ?? [];
+  const env = Bun.which('env');
+  if (env === null) {
+    resetHupPrefix = null;
+    return [];
+  }
+  const probe = Bun.spawnSync([env, '--default-signal=HUP', '/bin/sh', '-c', 'true'], {
+    stdout: 'ignore',
+    stderr: 'ignore',
+  });
+  resetHupPrefix = probe.exitCode === 0 ? [env, '--default-signal=HUP'] : null;
+  return resetHupPrefix ?? [];
+}
+
 /**
  * The login shell argv. `setsid -c` makes the shell a session leader with the PTY as its
  * controlling terminal, which job control and Ctrl-C need; without it Bash reports no job
@@ -158,9 +181,10 @@ function waitForOpen(socket: WebSocket, timeoutMs: number): Promise<boolean> {
 function shellArgv(): { argv: string[]; usesSetsid: boolean } {
   const shell = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
   const setsid = Bun.which('setsid');
+  const resetHup = resetHupArgvPrefix();
   return setsid === null
-    ? { argv: [shell, '-l'], usesSetsid: false }
-    : { argv: [setsid, '-c', '-w', shell, '-l'], usesSetsid: true };
+    ? { argv: [...resetHup, shell, '-l'], usesSetsid: false }
+    : { argv: [...resetHup, setsid, '-c', '-w', shell, '-l'], usesSetsid: true };
 }
 
 /**

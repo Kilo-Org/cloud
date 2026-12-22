@@ -446,6 +446,10 @@ test('fails closed on filter-gated paths, kilocode_backend non-web triggers, mis
     ['packages/harness-sdk/src/index.ts', 'filter-gated-path:harness_sdk'],
     ['apps/web/.env', 'filter-gated-path:ai_gateway'],
     ['services/cloud-agent-next/src/index.ts', 'filter-gated-path:cloud_agent_next'],
+    [
+      'services/auto-routing/src/manual-request-label-store.ts',
+      'filter-gated-path:auto_routing_postgres',
+    ],
   ]) {
     const gated = await verifyKwfReceipt(
       baseEnv,

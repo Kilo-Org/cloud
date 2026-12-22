@@ -41,6 +41,7 @@ jobs:
       session_sync: ${{ steps.filters.outputs.session_sync }}
       uts: ${{ steps.filters.outputs.uts }}
       sts_db_lease: ${{ steps.filters.outputs.sts_db_lease }}
+      auto_routing_postgres: ${{ steps.filters.outputs.auto_routing_postgres }}
       wiring: ${{ steps.filters.outputs.wiring }}
       test_scripts: ${{ steps.filters.outputs.test_scripts }}
       test_scripts_db: ${{ steps.filters.outputs.test_scripts_db }}
@@ -1924,7 +1925,9 @@ jobs:
 
   session-sync-postgres:
     needs: changes
-    if: needs.changes.outputs.session_sync == 'true'
+    if: >-
+      needs.changes.outputs.session_sync == 'true' ||
+      needs.changes.outputs.auto_routing_postgres == 'true'
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
@@ -1961,19 +1964,36 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the session-sync closure, the database closure the root `drizzle`
-      # script executes in packages/db, and the root project are installed:
-      # every step below runs `pnpm drizzle` or `pnpm --filter
-      # cloudflare-session-sync`, and its suite imports @kilocode/db and
-      # @kilocode/worker-utils, both declared. Widen the filter when a step
-      # here imports a workspace outside the closure.
+      # Only the session-sync and auto-routing closures, the database closure
+      # the root `drizzle` script executes in packages/db, and the root project
+      # are installed: every step below runs `pnpm drizzle` or a filtered
+      # package suite, and both suites' workspace imports are declared. Widen
+      # the filter when a step here imports a workspace outside the closure.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter '@kilocode/db...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo
 
       # The exchange suite reads the real account tables. Avoid the Jest worker
       # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
       - name: Run session-sync account database tests
+        if: needs.changes.outputs.session_sync == 'true'
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+
+      # The store suite requires its own disposable database so migrate and the
+      # label fixtures never touch the session-sync account database.
+      - name: Create the manual request label test database
+        if: needs.changes.outputs.auto_routing_postgres == 'true'
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test
+
+      # NODE_ENV=development avoids the Jest worker suffix that
+      # computeDatabaseUrl adds whenever NODE_ENV=test. The step-scoped URL
+      # migrates only the label test database.
+      - name: Run auto-routing manual request label tests
+        if: needs.changes.outputs.auto_routing_postgres == 'true'
+        env:
+          POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/manual_request_labels_test
+        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres
 
   # The Rust core of the local SSH module. Its own filter gates it, so a mobile
   # JavaScript change pays neither job, and the required `test` job needs both

@@ -16,6 +16,7 @@ import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
+import { agentBriefingIdempotencyKey } from './push-idempotency';
 
 type RecipientDOStub = {
   dispatchPush: (input: DispatchPushInput) => Promise<DispatchPushOutcome>;
@@ -38,7 +39,7 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
       return {
         userId,
         presenceContext: null,
-        idempotencyKey: `agent-briefing:${input.localDate}`,
+        idempotencyKey: agentBriefingIdempotencyKey(input.localDate),
         agentBriefing: { localDate: input.localDate, expiresAt: input.expiresAt },
         badge: null,
         push: {

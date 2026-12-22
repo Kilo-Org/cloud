@@ -91,8 +91,3 @@ export async function agentBriefingDispatchGate(
     return { kind: 'failed', error: 'Briefing eligibility read failed' };
   }
 }
-
-// A morning can outlive the channel's ordinary one-hour idempotency retention.
-export function pushIdempotencyTtlMs(storageKey: string): number {
-  return storageKey.startsWith('idem:agent-briefing:') ? 48 * 60 * 60 * 1000 : 60 * 60 * 1000;
-}

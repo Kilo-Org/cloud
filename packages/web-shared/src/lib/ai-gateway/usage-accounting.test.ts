@@ -10,6 +10,7 @@ import { createUserVercelAiGatewayProvider } from './providers/definitions/verce
 import {
   countAndStoreEmbeddingUsage,
   countAndStoreTranscriptionUsage,
+  EMBEDDING_RESPONSE_PRICE_WAIT_MS,
   parseEmbeddingUsageFromResponse,
   parseTranscriptionUsageFromResponse,
 } from './usage-accounting';
@@ -213,6 +214,63 @@ describe('countAndStoreEmbeddingUsage', () => {
       expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
       expect(mockedLogMicrodollarUsage.mock.calls[0]?.[0]).toBe(billed);
       expect(captureException).not.toHaveBeenCalled();
+    });
+
+    it('bounds the response wait on generation pricing while the ledger awaits it', async () => {
+      jest.useFakeTimers();
+      try {
+        const context: MicrodollarUsageContext = {
+          ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+          api_kind: 'embeddings',
+          provider,
+          requested_model: 'test/embedding',
+        };
+        const response = Response.json({
+          id: 'embedding-body-id',
+          model: 'test/embedding',
+          usage: { prompt_tokens: 10 },
+        });
+        let releaseLookup!: (stats: MicrodollarUsageStats) => void;
+        let lookupStarted!: () => void;
+        const started = new Promise<void>(resolve => {
+          lookupStarted = resolve;
+        });
+        const lookup = new Promise<MicrodollarUsageStats>(resolve => {
+          releaseLookup = resolve;
+        });
+        mockedPrepareTokenData.mockImplementationOnce(() => {
+          lookupStarted();
+          return lookup;
+        });
+
+        const accounting = countAndStoreEmbeddingUsage(
+          response,
+          context,
+          undefined,
+          servingProvider
+        );
+        await started;
+        expect(mockedPrepareTokenData).toHaveBeenCalledTimes(1);
+
+        await jest.advanceTimersByTimeAsync(EMBEDDING_RESPONSE_PRICE_WAIT_MS);
+        let responsePrice: { value: MicrodollarUsageStats | null } | undefined;
+        void accounting.pricedStatsPromise.then(value => {
+          responsePrice = { value };
+        });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(responsePrice).toEqual({ value: null });
+        expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+
+        const [statsArg] = mockedPrepareTokenData.mock.calls[0] ?? [];
+        const prepared = { ...statsArg!, cost_mUsd: 2500, market_cost: 2500 };
+        releaseLookup(prepared);
+        await accounting.usagePromise;
+
+        expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+        expect(mockedLogMicrodollarUsage.mock.calls[0]?.[0]).toBe(prepared);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('keeps successfully parsed embeddings on the direct pricing path', async () => {
@@ -812,9 +870,16 @@ describe.each<{
       jest.mocked(pricing).mockImplementationOnce(() => {
         throw accountingError;
       });
-      countUsage(new Response(JSON.stringify(validPayload)), makeContext(), undefined);
+      const accounting = countUsage(
+        new Response(JSON.stringify(validPayload)),
+        makeContext(),
+        undefined
+      );
 
       await expect(jest.mocked(after).mock.calls[0][0]).rejects.toBe(accountingError);
+      if ('pricedStatsPromise' in accounting) {
+        await expect(accounting.pricedStatsPromise).resolves.toBeNull();
+      }
       expect(captureException).not.toHaveBeenCalled();
       expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
       expect(mockedProcessTokenData).not.toHaveBeenCalled();

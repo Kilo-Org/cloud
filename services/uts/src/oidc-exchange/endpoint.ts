@@ -159,16 +159,34 @@ export type IsServiceAccountActive = (
   botUserId: string
 ) => Promise<ServiceAccountActiveAnswer>;
 
-export async function exchangeWorkloadOidcToken(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  request: WorkloadOidcExchangeRequest;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } =
-    params;
+/** Runs one database phase of a grant on a request-scoped identity-store connection. */
+export type WorkloadStoreAccess = <Result>(
+  work: (store: IdentityStore) => Promise<Result>
+) => Promise<Result>;
+
+/** The store access a grant was given: a request session, or one direct store. */
+export type WorkloadStoreAccessSource =
+  | { store: IdentityStore; withStore?: WorkloadStoreAccess }
+  | { store?: undefined; withStore: WorkloadStoreAccess };
+
+/** Resolves the store access a grant was given: a request session, or one direct store. */
+export function storeAccessOf(params: WorkloadStoreAccessSource): WorkloadStoreAccess {
+  if (params.withStore !== undefined) return params.withStore;
+  if (params.store === undefined) throw new Error('identity store access is required');
+  const store = params.store;
+  return work => work(store);
+}
+
+export async function exchangeWorkloadOidcToken(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    request: WorkloadOidcExchangeRequest;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } = params;
 
   if (
     request.subjectTokenType !== UTS_ID_TOKEN_TYPE_URN &&
@@ -234,9 +252,12 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
-  const allPolicies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
+  const access = storeAccessOf(params);
+  const allPolicies = await access(store =>
+    listActiveOidcPoliciesForBot(store, request.serviceAccountId)
+  );
   return await mintForTrustPolicies({
-    store,
+    withStore: access,
     utsIssuer,
     token: request.subjectToken,
     serviceAccountId: request.serviceAccountId,
@@ -269,38 +290,32 @@ function isReplayMarker(value: unknown): value is JtiUse {
  * subject pattern and extra claims match and whose `accepts` holds for the verified payload.
  * Shared by the RFC 8693 workload exchange and the ID-JAG grant (src/oidc-exchange/id-jag.ts).
  */
-export async function mintForTrustPolicies(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  token: string;
-  serviceAccountId: string;
-  policies: readonly StoredOidcTrustPolicy[];
-  verify: { requireIat: boolean; typ?: string };
-  accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
-  /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
-  dpopProof?: DpopProof;
-  /**
-   * Optional single-use assertion replay marker derived from the verified JWT payload and recorded
-   * in `uts.dpop_proofs` with an expiry that outlives `exp + clockTolerance`.
-   */
-  assertionReplay?: (verified: VerifiedOidcJwt['payload']) => Promise<JtiUse>;
-  /** OAuth error code & HTTP status used when JWT verification or policy matching fails. */
-  authFailure?: { status: number; error: 'invalid_grant' | 'invalid_client' };
-  targetScope?: WorkloadExtAuthScope;
-  expiresIn?: number;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const {
-    store,
-    utsIssuer,
-    token,
-    policies,
-    signInferenceToken,
-    isServiceAccountActive,
-    fetchImpl,
-  } = params;
+export async function mintForTrustPolicies(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    token: string;
+    serviceAccountId: string;
+    policies: readonly StoredOidcTrustPolicy[];
+    verify: { requireIat: boolean; typ?: string };
+    accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
+    /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
+    dpopProof?: DpopProof;
+    /**
+     * Optional single-use assertion replay marker derived from the verified JWT payload and recorded
+     * in `uts.dpop_proofs` with an expiry that outlives `exp + clockTolerance`.
+     */
+    assertionReplay?: (verified: VerifiedOidcJwt['payload']) => Promise<JtiUse>;
+    /** OAuth error code & HTTP status used when JWT verification or policy matching fails. */
+    authFailure?: { status: number; error: 'invalid_grant' | 'invalid_client' };
+    targetScope?: WorkloadExtAuthScope;
+    expiresIn?: number;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, token, policies, signInferenceToken, isServiceAccountActive, fetchImpl } =
+    params;
   const targetScope = params.targetScope ?? WORKLOAD_OIDC_ALLOWED_SCOPE;
   const authFailure = params.authFailure ?? { status: 400, error: 'invalid_grant' as const };
   const firstPolicy = policies[0];
@@ -477,13 +492,16 @@ export async function mintForTrustPolicies(params: {
     }
     jtiUse = resolved;
   }
-  const replay = await touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
-    botUserId: matchedPolicy.botUserId,
-    authorityVersion,
-    lastUsedAt: matchedPolicy.lastUsedAt,
-    dpopProof,
-    jtiUse,
-  });
+  const access = storeAccessOf(params);
+  const replay = await access(store =>
+    touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
+      botUserId: matchedPolicy.botUserId,
+      authorityVersion,
+      lastUsedAt: matchedPolicy.lastUsedAt,
+      dpopProof,
+      jtiUse,
+    })
+  );
   if (replay.authorityFenced) {
     return {
       ok: false,

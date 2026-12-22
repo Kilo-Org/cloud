@@ -5,7 +5,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
 import type { DpopCheck } from '../oauth/dpop';
 import { sha256 } from '../token/credentials';
 import {
@@ -19,6 +18,8 @@ import {
   isWorkloadExtAuthScope,
   mintForTrustPolicies,
   namesWorkloadTarget,
+  storeAccessOf,
+  type WorkloadStoreAccessSource,
 } from './endpoint';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
@@ -106,16 +107,17 @@ function refusal(
   return { ok: false, status: 400, error, description };
 }
 
-export async function exchangeIdJagAssertion(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  environment: UtsEnvironment;
-  request: IdJagExchangeRequest;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, environment, request } = params;
+export async function exchangeIdJagAssertion(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    environment: UtsEnvironment;
+    request: IdJagExchangeRequest;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, environment, request } = params;
 
   if (!isServiceAccountUserId(request.clientId)) {
     return refusal('invalid_grant', 'client_id must be a managed service account ID');
@@ -189,9 +191,10 @@ export async function exchangeIdJagAssertion(params: {
 
   const claims = idJagClaimsSchema(utsIssuer, request.clientId, proofJkt);
   const { proof } = request.dpop;
-  const policies = await listActiveOidcPoliciesForBot(store, request.clientId);
+  const access = storeAccessOf(params);
+  const policies = await access(store => listActiveOidcPoliciesForBot(store, request.clientId));
   return await mintForTrustPolicies({
-    store,
+    withStore: access,
     utsIssuer,
     token: request.assertion,
     serviceAccountId: request.clientId,

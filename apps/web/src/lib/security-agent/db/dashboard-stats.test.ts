@@ -31,6 +31,40 @@ function finding(
   };
 }
 
+function sqlText(query: unknown): string {
+  if (typeof query === 'string') return query;
+  if (Array.isArray(query)) return query.map(sqlText).join('');
+  if (query && typeof query === 'object') {
+    const candidate = query as {
+      queryChunks?: unknown[];
+      name?: unknown;
+      value?: unknown;
+    };
+    if (Array.isArray(candidate.queryChunks)) return candidate.queryChunks.map(sqlText).join('');
+    if (typeof candidate.name === 'string') return candidate.name;
+    if (Array.isArray(candidate.value)) return candidate.value.map(sqlText).join('');
+    if (typeof candidate.value === 'string' || typeof candidate.value === 'number') {
+      return String(candidate.value);
+    }
+  }
+  return '';
+}
+
+function triageOnlyAnalysis(
+  suggestedAction: 'dismiss' | 'analyze_codebase' | 'manual_review'
+): SecurityFindingAnalysis {
+  return {
+    analyzedAt: '2026-06-17T00:00:00.000Z',
+    triage: {
+      needsSandboxAnalysis: false,
+      needsSandboxReasoning: 'Triage only',
+      suggestedAction,
+      confidence: 'high',
+      triageAt: '2026-06-17T00:00:00.000Z',
+    },
+  };
+}
+
 function analysis({
   isExploitable,
   suggestedAction,
@@ -197,6 +231,81 @@ describe('getDashboardStats', () => {
     } finally {
       executeSpy.mockRestore();
     }
+  });
+
+  it('extracts analysis classification fields once in the shared base CTE', async () => {
+    const user = await insertTestUser();
+    await db.insert(security_findings).values(
+      finding(user.id, 'dashboard-jsonb-extraction', {
+        analysis_status: 'completed',
+        analysis: analysis({ isExploitable: true, suggestedAction: 'open_pr' }),
+      })
+    );
+
+    const executeSpy = jest.spyOn(readDb, 'execute');
+    try {
+      await getDashboardStats({
+        owner: { userId: user.id },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      const text = sqlText(executeSpy.mock.calls[0]?.[0]);
+      expect(text).toMatch(/AS is_exploitable\b/);
+      expect(text).toMatch(/AS triage_suggested_action\b/);
+      expect(text).toMatch(/AS suggested_action\b/);
+      expect(text.match(/->'sandboxAnalysis'/g) ?? []).toHaveLength(2);
+      expect(text.match(/->'triage'/g) ?? []).toHaveLength(1);
+      expect(text.match(/->'/g) ?? []).toHaveLength(3);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('uses triage suggested actions when sandbox analysis is absent', async () => {
+    const user = await insertTestUser();
+    await db.insert(security_findings).values([
+      finding(user.id, 'dashboard-triage-manual', {
+        severity: 'critical',
+        analysis_status: 'completed',
+        analysis: triageOnlyAnalysis('manual_review'),
+      }),
+      finding(user.id, 'dashboard-triage-dismiss', {
+        severity: 'high',
+        analysis_status: 'completed',
+        analysis: triageOnlyAnalysis('dismiss'),
+      }),
+      finding(user.id, 'dashboard-triage-codebase', {
+        severity: 'medium',
+        analysis_status: 'completed',
+        analysis: triageOnlyAnalysis('analyze_codebase'),
+      }),
+    ]);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    expect(result.analysis).toMatchObject({
+      total: 3,
+      analyzed: 3,
+      triageComplete: 1,
+      safeToDismiss: 1,
+      needsReview: 1,
+    });
+    expect(result.priorityFinding).toMatchObject({
+      severity: 'critical',
+      suggestedAction: 'manual_review',
+    });
+    expect(result.repoHealth).toEqual([
+      expect.objectContaining({
+        repoFullName: 'Kilo-Org/cloud',
+        open: 3,
+        needsAction: 2,
+      }),
+    ]);
   });
 
   it('returns the same aggregates for a repository filter as the owner-wide view restricted to that repository', async () => {

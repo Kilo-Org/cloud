@@ -3851,6 +3851,13 @@
       "when": 1797919248001,
       "tag": "0549_restrict_public_schema_supabase_api_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 550,
+      "version": "7",
+      "when": 1797919248002,
+      "tag": "0550_security_findings_owner_status_repo_indexes",
+      "breakpoints": true
     }
   ]
 }

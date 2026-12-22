@@ -2080,8 +2080,11 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      // Can only cancel active subscriptions that aren't already pending cancellation
-      if (subscription.status !== 'active' || subscription.cancelAtPeriodEnd) {
+      const isCancellableStatus =
+        subscription.status === 'active' ||
+        subscription.status === 'paused' ||
+        subscription.status === 'past_due';
+      if (!isCancellableStatus || subscription.cancelAtPeriodEnd) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Kilo Pass subscription is not currently active.',
@@ -2115,17 +2118,39 @@ export const kiloPassRouter = createTRPCRouter({
         stripeSubscriptionId: subscription.stripeSubscriptionId,
       });
 
-      await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
+      const updateParams: Stripe.SubscriptionUpdateParams = {
         cancel_at_period_end: true,
-      });
+      };
+      if (subscription.status === 'paused') {
+        updateParams.pause_collection = '';
+      }
+      await stripe.subscriptions.update(subscription.stripeSubscriptionId, updateParams);
 
-      const updated = await db
-        .update(kilo_pass_subscriptions)
-        .set({ cancel_at_period_end: true })
-        .where(
-          eq(kilo_pass_subscriptions.stripe_subscription_id, subscription.stripeSubscriptionId)
-        )
-        .returning({ id: kilo_pass_subscriptions.id });
+      const updated = await db.transaction(async tx => {
+        const rows = await tx
+          .update(kilo_pass_subscriptions)
+          .set({ cancel_at_period_end: true })
+          .where(
+            eq(kilo_pass_subscriptions.stripe_subscription_id, subscription.stripeSubscriptionId)
+          )
+          .returning({ id: kilo_pass_subscriptions.id });
+
+        if (rows.length === 0) {
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Failed to update Kilo Pass subscription status.',
+          });
+        }
+
+        if (subscription.status === 'paused') {
+          await closePauseEvent(tx, {
+            kiloPassSubscriptionId: subscription.subscriptionId,
+            resumedAt: new Date().toISOString(),
+          });
+        }
+
+        return rows;
+      });
 
       if (updated.length === 0) {
         throw new TRPCError({

@@ -14,6 +14,9 @@ import { captureException } from '@sentry/nextjs';
 import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
+  credit_transactions,
+  kilo_pass_issuance_items,
+  kilo_pass_issuances,
   kilo_pass_org_agreements,
   kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
@@ -23,7 +26,7 @@ import {
   organizations,
   kiloclaw_earlybird_purchases,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, ne, not, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, not, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -93,10 +96,18 @@ import {
 import {
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
+  KiloPassIssuanceItemKind,
   KiloPassScheduledChangeStatus,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issuance';
-import { recordPersonalStripeKiloPassAdversePayment } from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
+import {
+  KILO_PASS_BONUS_LIKE_ITEM_KINDS,
+  appendKiloPassAuditLog,
+} from '@kilocode/web-shared/lib/kilo-pass/issuance';
+import {
+  getFundingStripeInvoiceIdForIssuance,
+  recordPersonalStripeKiloPassAdversePayment,
+} from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
+import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import {
   KILO_PASS_TERMINAL_SCHEDULE_STATUSES,
   maybeMapStripeScheduleStatusToDb,
@@ -215,6 +226,138 @@ async function resolveAdverseChargeInvoice(
   const client = await getStripeClient();
   const charge = preFetchedCharge ?? (await client.charges.retrieve(chargeId));
   return getStripeChargeInvoice(client, charge);
+}
+
+async function restorePersonalKiloPassThresholdAfterWonDispute(
+  disputeCharge: DisputeChargeWithInvoice | null
+): Promise<void> {
+  if (!disputeCharge) return;
+
+  const client = await getStripeClient();
+  const invoice = await getStripeChargeInvoice(client, disputeCharge);
+  if (!invoice?.id || classifyKiloPassInvoice(invoice) !== 'personal') return;
+
+  const subscriptionReference = invoice.parent?.subscription_details?.subscription;
+  const stripeSubscriptionId =
+    typeof subscriptionReference === 'string'
+      ? subscriptionReference
+      : (subscriptionReference?.id ?? null);
+
+  const subscriptionColumns = {
+    id: kilo_pass_subscriptions.id,
+    kiloUserId: kilo_pass_subscriptions.kilo_user_id,
+    status: kilo_pass_subscriptions.status,
+    cadence: kilo_pass_subscriptions.cadence,
+  };
+
+  let subscriptionRows = stripeSubscriptionId
+    ? await db
+        .select(subscriptionColumns)
+        .from(kilo_pass_subscriptions)
+        .where(
+          and(
+            eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId),
+            eq(kilo_pass_subscriptions.payment_provider, KiloPassPaymentProvider.Stripe)
+          )
+        )
+        .limit(1)
+    : [];
+
+  if (subscriptionRows.length === 0) {
+    const issuanceSubscriptionRows = await db
+      .select({ subscriptionId: kilo_pass_issuances.kilo_pass_subscription_id })
+      .from(kilo_pass_issuances)
+      .where(eq(kilo_pass_issuances.stripe_invoice_id, invoice.id))
+      .limit(1);
+    const subscriptionId = issuanceSubscriptionRows[0]?.subscriptionId;
+    if (!subscriptionId) return;
+    subscriptionRows = await db
+      .select(subscriptionColumns)
+      .from(kilo_pass_subscriptions)
+      .where(
+        and(
+          eq(kilo_pass_subscriptions.id, subscriptionId),
+          eq(kilo_pass_subscriptions.payment_provider, KiloPassPaymentProvider.Stripe)
+        )
+      )
+      .limit(1);
+  }
+
+  const subscription = subscriptionRows[0];
+  if (!subscription || subscription.status !== 'active') return;
+
+  const latestIssuanceRows = await db
+    .select({
+      id: kilo_pass_issuances.id,
+      issueMonth: kilo_pass_issuances.issue_month,
+      stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id,
+    })
+    .from(kilo_pass_issuances)
+    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.id))
+    .orderBy(desc(kilo_pass_issuances.issue_month))
+    .limit(1);
+  const latestIssuance = latestIssuanceRows[0];
+  if (!latestIssuance) return;
+
+  const fundingInvoiceId = await getFundingStripeInvoiceIdForIssuance(db, {
+    subscriptionId: subscription.id,
+    cadence: subscription.cadence,
+    issueMonth: latestIssuance.issueMonth,
+    stripeInvoiceId: latestIssuance.stripeInvoiceId,
+  });
+  if (fundingInvoiceId !== invoice.id) return;
+
+  const userRow = await db.query.kilocode_users.findFirst({
+    columns: { kilo_pass_threshold: true },
+    where: eq(kilocode_users.id, subscription.kiloUserId),
+  });
+  if (!userRow || userRow.kilo_pass_threshold !== null) return;
+
+  const baseItemRows = await db
+    .select({
+      amountUsd: kilo_pass_issuance_items.amount_usd,
+      originalBaselineMicrodollarsUsed: credit_transactions.original_baseline_microdollars_used,
+    })
+    .from(kilo_pass_issuance_items)
+    .innerJoin(
+      credit_transactions,
+      eq(credit_transactions.id, kilo_pass_issuance_items.credit_transaction_id)
+    )
+    .where(
+      and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, latestIssuance.id),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
+      )
+    )
+    .limit(1);
+  const baseItem = baseItemRows[0];
+  if (!baseItem || baseItem.originalBaselineMicrodollarsUsed === null) return;
+
+  const bonusItemRows = await db
+    .select({ id: kilo_pass_issuance_items.id })
+    .from(kilo_pass_issuance_items)
+    .where(
+      and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, latestIssuance.id),
+        inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS)
+      )
+    )
+    .limit(1);
+  if (bonusItemRows.length > 0) return;
+
+  await db
+    .update(kilocode_users)
+    .set({
+      kilo_pass_threshold: sql`LEAST(${baseItem.originalBaselineMicrodollarsUsed} + ${toMicrodollars(
+        baseItem.amountUsd
+      )}, ${kilocode_users.total_microdollars_acquired})`,
+    })
+    .where(
+      and(
+        eq(kilocode_users.id, subscription.kiloUserId),
+        isNull(kilocode_users.kilo_pass_threshold)
+      )
+    );
 }
 
 async function getAffiliateDisputeChargeContext(
@@ -1782,6 +1925,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       // change), so reporting only on `closed` keeps one win to one event. Reuse the disputed
       // charge so the win repeats the same payer and card as `charge.disputed`.
       if (event.type === 'charge.dispute.closed' && dispute.status === 'won') {
+        await restorePersonalKiloPassThresholdAfterWonDispute(disputeCharge);
         await reportWebhookCreditEvent(
           { customer: disputeCharge?.customer },
           {

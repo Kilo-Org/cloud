@@ -756,6 +756,38 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(mockExpireSession).toHaveBeenCalledWith('cs_orphan', expect.anything());
   });
 
+  it('expires a newly created session when a past_due subscription appears before commit', async () => {
+    const user = await insertOwner();
+    mockListSessions.mockResolvedValue({ data: [], has_more: false });
+    const stripeSubId = `sub_past_due_during_create_${crypto.randomUUID()}`;
+    const createSession = jest.fn<CreateSessionMock>(async () => {
+      await db.insert(kilo_pass_subscriptions).values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubId,
+        stripe_subscription_id: stripeSubId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'past_due',
+        started_at: '2026-01-01T00:00:00.000Z',
+        ended_at: null,
+      });
+      return stripeSession('cs_orphan_unpaid', { metadata: { ...METADATA, kiloUserId: user.id } });
+    });
+
+    await expect(
+      createOrReuseKiloPassCheckoutSession({
+        userId: user.id,
+        stripeCustomerId: 'cus_test',
+        metadata: METADATA,
+        createSession,
+      })
+    ).rejects.toThrow(
+      'Your existing Kilo Pass subscription has an unpaid invoice. Update your payment method or cancel it before starting a new subscription.'
+    );
+
+    expect(mockExpireSession).toHaveBeenCalledWith('cs_orphan_unpaid', expect.anything());
+  });
+
   it('rolls back a failed enqueue and recovers exactly one row when the session is reused', async () => {
     const user = await insertOwner();
     mockListSessions.mockResolvedValueOnce({ data: [], has_more: false });
@@ -1084,6 +1116,46 @@ describe('createOrReuseKiloPassCheckoutSession existing subscription guard', () 
     expect(result.url).toBe('https://checkout.stripe.test/cs_after_canceled_pause');
     expect(createSession).toHaveBeenCalledTimes(1);
   });
+
+  async function insertSubscriptionWithStatus(status: 'past_due' | 'incomplete') {
+    const user = await insertTestUser();
+    guardUserIds.push(user.id);
+    const stripeSubscriptionId = `sub_guard_${crypto.randomUUID()}`;
+    await db.insert(kilo_pass_subscriptions).values({
+      kilo_user_id: user.id,
+      provider_subscription_id: stripeSubscriptionId,
+      stripe_subscription_id: stripeSubscriptionId,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+      status,
+      started_at: '2026-01-01T00:00:00.000Z',
+      ended_at: null,
+    });
+    return user;
+  }
+
+  it.each(['past_due', 'incomplete'] as const)(
+    'rejects checkout for a %s subscription with an unpaid invoice message',
+    async status => {
+      const user = await insertSubscriptionWithStatus(status);
+      const createSession = jest.fn<CreateSessionMock>();
+
+      await expect(
+        createOrReuseKiloPassCheckoutSession({
+          userId: user.id,
+          stripeCustomerId: 'cus_test',
+          metadata: { ...METADATA, kiloUserId: user.id },
+          createSession,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message:
+          'Your existing Kilo Pass subscription has an unpaid invoice. Update your payment method or cancel it before starting a new subscription.',
+      });
+      expect(createSession).not.toHaveBeenCalled();
+      expect(mockListSessions).not.toHaveBeenCalled();
+    }
+  );
 
   it('blocks checkout when an active subscription has an open pause event', async () => {
     const user = await insertSubscriptionWithOpenPause('active');

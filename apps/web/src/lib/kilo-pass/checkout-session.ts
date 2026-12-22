@@ -44,6 +44,8 @@ const PRODUCT_METADATA_KEYS = [
 ] as const;
 
 const ACTIVE_SUBSCRIPTION_MESSAGE = 'You already have an active Kilo Pass subscription.';
+const UNPAID_INVOICE_SUBSCRIPTION_MESSAGE =
+  'Your existing Kilo Pass subscription has an unpaid invoice. Update your payment method or cancel it before starting a new subscription.';
 const CHECKOUT_ELIGIBILITY_UNVERIFIED_MESSAGE =
   'Unable to verify your existing Kilo Pass subscriptions. Please try again.';
 // The tRPC route that serves checkout sets maxDuration = 800, so the lock must outlive it:
@@ -217,9 +219,13 @@ async function assertNoActiveSubscription(
 ): Promise<void> {
   const existing = await getKiloPassStateForUser(connection, userId);
   if (existing && !isStripeSubscriptionEnded(existing.status)) {
+    const hasUnpaidInvoiceStatus =
+      existing.status === 'past_due' || existing.status === 'incomplete';
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: ACTIVE_SUBSCRIPTION_MESSAGE,
+      message: hasUnpaidInvoiceStatus
+        ? UNPAID_INVOICE_SUBSCRIPTION_MESSAGE
+        : ACTIVE_SUBSCRIPTION_MESSAGE,
     });
   }
 }
@@ -257,7 +263,8 @@ function isActiveSubscriptionError(error: unknown): boolean {
   return (
     error instanceof TRPCError &&
     error.code === 'BAD_REQUEST' &&
-    error.message === ACTIVE_SUBSCRIPTION_MESSAGE
+    (error.message === ACTIVE_SUBSCRIPTION_MESSAGE ||
+      error.message === UNPAID_INVOICE_SUBSCRIPTION_MESSAGE)
   );
 }
 

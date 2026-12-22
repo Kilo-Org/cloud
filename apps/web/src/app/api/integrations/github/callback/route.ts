@@ -1,13 +1,24 @@
 import type { NextRequest } from 'next/server';
 import { enrollBotGrant } from '@/lib/bot-grants';
 import { NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  assertOrganizationSso,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   APP_SHELL_ACCOUNT_UNAVAILABLE_PATH,
   APP_SHELL_EXPIRED_PATH,
 } from '@/lib/app-shell/shell-paths';
 import { loadAppShellUser } from '@/lib/app-shell/session';
-import { oauthCallbackRedirectPath } from '@/lib/integrations/oauth/common';
+import {
+  OrganizationSsoRequiredError,
+  assertOAuthOrganizationSso,
+  buildBrowserSsoContext,
+  buildInteractiveOrganizationSsoContext,
+  oauthCallbackRedirectPath,
+} from '@/lib/integrations/oauth/common';
 import { platform_integrations, type GitHubInstallState } from '@kilocode/db/schema';
 import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
@@ -86,7 +97,11 @@ function htmlPage(title: string, message: string, status = 200): Response {
   );
 }
 
-async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: string }) {
+async function handleGitHubBotLinkCallback(
+  request: NextRequest,
+  user: { id: string },
+  ssoContext: InteractiveOrganizationSsoContext
+) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get('code');
   const rawState = searchParams.get('state');
@@ -128,6 +143,21 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
         'You are not a member of the organization that owns this GitHub integration.',
         403
       );
+    }
+    try {
+      await assertOrganizationSso(ssoContext, integration.owned_by_organization_id.toLowerCase());
+    } catch (error) {
+      if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+        return htmlPage('Link Failed', 'This organization requires SSO sign-in.', 403);
+      }
+      if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+        return htmlPage(
+          'Link Failed',
+          'Organization SSO policy is temporarily unavailable. Please try again.',
+          503
+        );
+      }
+      throw error;
     }
   } else if (integration.owned_by_user_id !== user.id) {
     return htmlPage('Link Failed', 'You are not the owner of this GitHub integration.', 403);
@@ -210,6 +240,7 @@ export async function GET(request: NextRequest) {
     // also checks the flow family, so a web session alone cannot spend shell state.
     const flow = rawState ? await verifyAppShellFlowToken(request, rawState) : null;
     let user;
+    let ssoContext: InteractiveOrganizationSsoContext;
     if (flow) {
       const lookup = await loadAppShellUser(flow, { cookieHeader: request.headers.get('cookie') });
       if (lookup.status === 'restricted') {
@@ -219,11 +250,14 @@ export async function GET(request: NextRequest) {
         return NextResponse.redirect(new URL(APP_SHELL_EXPIRED_PATH, APP_URL));
       }
       user = lookup.user;
+      ssoContext = buildBrowserSsoContext(lookup.browserSso);
     } else {
-      ({ user } = await getUserFromAuth({ adminOnly: false }));
-      if (!user) {
+      const auth = await getUserFromAuth({ adminOnly: false });
+      if (!auth.user) {
         return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
       }
+      user = auth.user;
+      ssoContext = buildInteractiveOrganizationSsoContext(auth);
     }
 
     // 3. Atomically consume a database-backed install state before attempting
@@ -233,7 +267,14 @@ export async function GET(request: NextRequest) {
         ? await consumeInstallState(rawState, user.id, 'shell')
         : await consumeInstallState(rawState, user.id);
       if (result.status === 'success') {
-        return await handleNewInstallFlow(request, user, result.state, installationId, setupAction);
+        return await handleNewInstallFlow(
+          request,
+          user,
+          ssoContext,
+          result.state,
+          installationId,
+          setupAction
+        );
       }
       if (flow || (result.status === 'unusable' && result.reason === 'shell_required')) {
         return NextResponse.redirect(new URL(APP_SHELL_EXPIRED_PATH, APP_URL));
@@ -261,7 +302,7 @@ export async function GET(request: NextRequest) {
       // base64url (no dots).
       const botLinkState = await verifyGitHubBotLinkState(rawState);
       if (botLinkState) {
-        return await handleGitHubBotLinkCallback(request, user);
+        return await handleGitHubBotLinkCallback(request, user, ssoContext);
       }
     }
 
@@ -315,6 +356,7 @@ export async function GET(request: NextRequest) {
 async function handleNewInstallFlow(
   request: NextRequest,
   user: { id: string; google_user_email: string; google_user_name: string },
+  ssoContext: InteractiveOrganizationSsoContext,
   installRow: GitHubInstallState,
   installationId: string,
   setupAction: string | null
@@ -327,6 +369,7 @@ async function handleNewInstallFlow(
   return handleCoreInstallFlow({
     request,
     user,
+    ssoContext,
     owner,
     ownerId,
     returnTo,
@@ -342,6 +385,7 @@ async function handleNewInstallFlow(
 async function handleCoreInstallFlow(params: {
   request: NextRequest;
   user: { id: string; google_user_email: string; google_user_name: string };
+  ssoContext: InteractiveOrganizationSsoContext;
   owner: Owner;
   ownerId: string;
   returnTo: string | null;
@@ -349,18 +393,9 @@ async function handleCoreInstallFlow(params: {
   setupAction: string | null;
   githubAppType: GitHubAppType;
 }): Promise<Response> {
-  const { user, owner, ownerId, returnTo, installationId, setupAction, githubAppType } = params;
+  const { user, ssoContext, owner, ownerId, returnTo, installationId, setupAction, githubAppType } =
+    params;
   const searchParams = params.request.nextUrl.searchParams;
-
-  // Storing an organization installation is membership-only: the install state
-  // and staff grants never stand in for a manage membership.
-  if (owner.type === 'org') {
-    await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
-  } else {
-    if (user.id !== owner.id) {
-      return NextResponse.redirect(new URL('/', APP_URL));
-    }
-  }
 
   const integrationPath =
     owner.type === 'org'
@@ -378,6 +413,32 @@ async function handleCoreInstallFlow(params: {
       owner.type === 'org' ? `&organizationId=${encodeURIComponent(ownerId)}` : '';
     return `/github-app?fromApp=1&${query}${organizationParam}`;
   };
+
+  // Storing an organization installation is membership-only: the install state
+  // and staff grants never stand in for a manage membership. The organization
+  // must also satisfy its live SSO policy before any GitHub API call or write.
+  if (owner.type === 'org') {
+    await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
+    try {
+      await assertOAuthOrganizationSso(ssoContext, owner.id);
+    } catch (error) {
+      if (error instanceof OrganizationSsoRequiredError) {
+        return NextResponse.redirect(
+          new URL(
+            isAppInitiated
+              ? appFallbackPath('error=sso_required')
+              : appendQueryParam(redirectPath, 'error=sso_required'),
+            APP_URL
+          )
+        );
+      }
+      throw error;
+    }
+  } else {
+    if (user.id !== owner.id) {
+      return NextResponse.redirect(new URL('/', APP_URL));
+    }
+  }
 
   const credentials = await getGitHubAppCredentials(githubAppType);
 

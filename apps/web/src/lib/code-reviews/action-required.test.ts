@@ -1,7 +1,16 @@
 const mockSendCodeReviewDisabledEmail = jest.fn();
+const mockGetValidGitLabToken = jest.fn();
+const mockDeleteProjectWebhook = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendCodeReviewDisabledEmail: (...args: unknown[]) => mockSendCodeReviewDisabledEmail(...args),
+}));
+jest.mock('@/lib/integrations/gitlab-service', () => ({
+  getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
+}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/gitlab/adapter'),
+  deleteProjectWebhook: (...args: unknown[]) => mockDeleteProjectWebhook(...args),
 }));
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
@@ -12,8 +21,10 @@ import {
   agent_configs,
   cloud_agent_code_reviews,
   kilocode_users,
+  platform_integrations,
   type User,
 } from '@kilocode/db/schema';
+import { readGitLabForgeGrantBinding } from '@kilocode/worker-utils/gitlab-credential';
 import { and, eq } from 'drizzle-orm';
 import {
   classifyCodeReviewActionRequiredFailure,
@@ -287,10 +298,15 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
           eq(agent_configs.agent_type, 'code_review')
         )
       );
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_user_id, testUser.id));
     for (const userId of extraUserIds) {
       await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
     }
     mockSendCodeReviewDisabledEmail.mockReset();
+    mockGetValidGitLabToken.mockReset();
+    mockDeleteProjectWebhook.mockReset();
   });
 
   afterAll(async () => {
@@ -536,6 +552,42 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
         { id: 303, name: 'three', full_name: 'group/three', private: false },
       ],
     });
+    const grantId = crypto.randomUUID();
+    const boundProject = {
+      credential_id: crypto.randomUUID(),
+      credential_version: 1,
+      token_digest: 'a'.repeat(64),
+    };
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.example.test',
+        uts_forge_grant: {
+          grant_id: grantId,
+          subject_user_id: testUser.id,
+          organization_id: null,
+          provider_account_id: '98',
+          config_id: gitLabConfig?.id,
+          config_revision: gitLabConfig?.config_revision,
+          projects: {
+            '101': boundProject,
+            '202': boundProject,
+            '303': boundProject,
+          },
+        },
+        configured_webhooks: {
+          '101': { hook_id: 11, created_at: '2026-01-01T00:00:00.000Z' },
+          '202': { hook_id: 22, created_at: '2026-01-01T00:00:00.000Z' },
+          '303': { hook_id: 33, created_at: '2026-01-01T00:00:00.000Z' },
+        },
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockDeleteProjectWebhook.mockResolvedValue(undefined);
     const errorMessage =
       'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/two. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
 
@@ -550,7 +602,7 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
 
     let config = await getStoredConfig('gitlab');
     expect(config?.is_enabled).toBe(true);
-    expect(config?.config_revision).toBe(gitLabConfig?.config_revision);
+    expect(config?.config_revision).toBe((gitLabConfig?.config_revision ?? 0) + 1);
     expect(getCodeReviewActionRequiredState(config)).toBeNull();
     expect(config?.config).toEqual(
       expect.objectContaining({
@@ -560,6 +612,28 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
           { id: 303, name: 'three', full_name: 'group/three', private: false },
         ],
       })
+    );
+    const [integrationAfterRemoval] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_user_id, testUser.id));
+    const bindingAfterRemoval = readGitLabForgeGrantBinding(integrationAfterRemoval?.metadata);
+    expect(bindingAfterRemoval?.config_revision).toBe(config?.config_revision);
+    expect(Object.keys(bindingAfterRemoval?.projects ?? {})).toEqual(['101', '303']);
+    expect(integrationAfterRemoval?.metadata).toEqual(
+      expect.objectContaining({
+        configured_webhooks: {
+          '101': { hook_id: 11, created_at: '2026-01-01T00:00:00.000Z' },
+          '303': { hook_id: 33, created_at: '2026-01-01T00:00:00.000Z' },
+        },
+      })
+    );
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith(
+      'gitlab-token',
+      202,
+      22,
+      'https://gitlab.example.test'
     );
     expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
 
@@ -574,6 +648,15 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
 
     config = await getStoredConfig('gitlab');
     expect(config?.is_enabled).toBe(true);
+    expect(config?.config_revision).toBe((gitLabConfig?.config_revision ?? 0) + 1);
+    const [integrationAfterRepeat] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_user_id, testUser.id));
+    expect(readGitLabForgeGrantBinding(integrationAfterRepeat?.metadata)?.config_revision).toBe(
+      config?.config_revision
+    );
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
     expect(config?.config).toEqual(
       expect.objectContaining({
         selected_repository_ids: [101, 303],

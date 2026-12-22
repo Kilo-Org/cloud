@@ -8,7 +8,17 @@ import { sendCodeReviewDisabledEmail } from '@kilocode/web-shared/lib/email';
 import { getOrganizationMembers } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
+  readGitLabForgeGrantBinding,
+} from '@kilocode/worker-utils/gitlab-credential';
 import { lockAgentConfigForOwner } from '@/lib/agent-config/db/agent-config-lock';
+import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
+import {
+  mutateGitLabMetadataInTransaction,
+  readGitLabMetadataInTransaction,
+} from '@/lib/integrations/platforms/gitlab/metadata-mutation';
+import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import type { Owner } from '@/lib/code-reviews/core';
 import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
 import {
@@ -145,6 +155,46 @@ function removeProjectFromGitLabSelection(
     removed,
   };
 }
+
+async function updateGitLabForgeGrantBindingForProjectRemoval(
+  tx: DrizzleTransaction,
+  owner: Owner,
+  input: {
+    configId: string;
+    previousRevision: number;
+    nextRevision: number;
+    removedProjectId: number;
+  }
+): Promise<void> {
+  const integration = await getIntegrationForOwner(owner, 'gitlab', 'active', tx);
+  if (!integration) return;
+  const metadata = await readGitLabMetadataInTransaction(tx, integration.id);
+  const binding = readGitLabForgeGrantBinding(metadata);
+  if (
+    !binding ||
+    binding.config_id !== input.configId ||
+    binding.config_revision !== input.previousRevision
+  ) {
+    return;
+  }
+  const projects = { ...binding.projects };
+  delete projects[String(input.removedProjectId)];
+  await mutateGitLabMetadataInTransaction(tx, integration.id, {
+    set: {
+      [GITLAB_FORGE_GRANT_METADATA_KEY]: {
+        ...binding,
+        config_revision: input.nextRevision,
+        projects,
+      },
+    },
+  });
+}
+
+type RemovedGitLabProjectCleanup = {
+  projectId: number;
+  agentConfigId: string;
+  configRevision: number;
+};
 
 async function resolveGitLabProjectId(
   args: Pick<
@@ -325,8 +375,9 @@ async function persistActionRequiredDisable(
 ): Promise<boolean> {
   const copy = getCodeReviewActionRequiredCopy(args.reason);
   const gitLabProjectId = await resolveGitLabProjectId(args);
+  const removedGitLabProjectCleanups: RemovedGitLabProjectCleanup[] = [];
 
-  return await db.transaction(async tx => {
+  const shouldSendEmail = await db.transaction(async tx => {
     await lockAgentConfigForOwner(tx, args.owner, 'code_review', args.platform);
 
     const conditions = ownerConditions(args.owner, args.platform);
@@ -358,10 +409,26 @@ async function persistActionRequiredDisable(
       const scopedSelection = removeProjectFromGitLabSelection(config.config, gitLabProjectId);
       if (scopedSelection) {
         if (scopedSelection.removed) {
+          const nextRevision = config.config_revision + 1;
           await tx
             .update(agent_configs)
-            .set({ config: scopedSelection.nextConfig, updated_at: new Date().toISOString() })
+            .set({
+              config: scopedSelection.nextConfig,
+              config_revision: nextRevision,
+              updated_at: new Date().toISOString(),
+            })
             .where(and(...conditions));
+          await updateGitLabForgeGrantBindingForProjectRemoval(tx, args.owner, {
+            configId: config.id,
+            previousRevision: config.config_revision,
+            nextRevision,
+            removedProjectId: gitLabProjectId,
+          });
+          removedGitLabProjectCleanups.push({
+            projectId: gitLabProjectId,
+            agentConfigId: config.id,
+            configRevision: nextRevision,
+          });
         }
         return false;
       }
@@ -390,6 +457,27 @@ async function persistActionRequiredDisable(
 
     return shouldSendEmail;
   });
+
+  for (const cleanup of removedGitLabProjectCleanups) {
+    try {
+      await cleanupManagedGitLabWebhooksForOwner({
+        owner: args.owner,
+        userId: args.owner.userId,
+        agentConfigId: cleanup.agentConfigId,
+        expectedConfigRevision: cleanup.configRevision,
+        projectIds: [cleanup.projectId],
+      });
+    } catch (error) {
+      logExceptInTest('[code-review-action-required] Failed to clean up removed GitLab webhook', {
+        ownerType: args.owner.type,
+        ownerId: args.owner.id,
+        projectId: cleanup.projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  return shouldSendEmail;
 }
 
 async function sendAndMarkActionRequiredEmailNotifications(

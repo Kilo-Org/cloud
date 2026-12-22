@@ -39,6 +39,7 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationById: (...args: unknown[]) => mockGetIntegrationById(...args),
+  getIntegrationForOwner: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({

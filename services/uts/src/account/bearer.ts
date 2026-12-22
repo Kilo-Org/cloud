@@ -331,6 +331,15 @@ export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
   return imported;
 }
 
+/**
+ * A runtime that cannot import ML-DSA-87 keys rejects with a `NotSupportedError` DOMException.
+ * Only that failure means this verifier cannot check an AKP token; any other import error, and
+ * any OKP import error, makes the token invalid.
+ */
+export function isUnsupportedAkpImportError(kty: UtsPublicJwk['kty'], error: unknown): boolean {
+  return kty === 'AKP' && error instanceof DOMException && error.name === 'NotSupportedError';
+}
+
 export async function verifyUtsAccessToken(
   token: string,
   config: UtsConfig,
@@ -356,11 +365,7 @@ export async function verifyUtsAccessToken(
   try {
     importedKey = await importKeyCached(kid.data, found.key);
   } catch (error) {
-    if (
-      found.key.kty === 'AKP' &&
-      error instanceof DOMException &&
-      error.name === 'NotSupportedError'
-    ) {
+    if (isUnsupportedAkpImportError(found.key.kty, error)) {
       return { status: 'unavailable' };
     }
     return { status: 'invalid' };

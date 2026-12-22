@@ -4,7 +4,9 @@ import {
   callArgsSchema,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
+  MAX_FEEDBACK_PATH_LENGTH,
   MAX_FEEDBACK_TEXT_LENGTH,
+  MAX_FEEDBACK_TOOL_LENGTH,
   searchArgsSchema,
   sendFeedbackArgsSchema,
   submitOtpArgsSchema,
@@ -271,5 +273,35 @@ describe('sendFeedbackArgsSchema', () => {
       false
     );
     expect(sendFeedbackArgsSchema.safeParse({ feedback_text: 'hi', path: '' }).success).toBe(false);
+  });
+
+  it('enforces the shared tool and path length limits at the boundary', () => {
+    expect(MAX_FEEDBACK_TOOL_LENGTH).toBe(128);
+    expect(MAX_FEEDBACK_PATH_LENGTH).toBe(256);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        tool: 'x'.repeat(MAX_FEEDBACK_TOOL_LENGTH),
+        path: 'x'.repeat(MAX_FEEDBACK_PATH_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        tool: '😀'.repeat(MAX_FEEDBACK_TOOL_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        tool: 'x'.repeat(MAX_FEEDBACK_TOOL_LENGTH + 1),
+      }).success
+    ).toBe(false);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        path: 'x'.repeat(MAX_FEEDBACK_PATH_LENGTH + 1),
+      }).success
+    ).toBe(false);
   });
 });

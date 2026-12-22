@@ -158,6 +158,53 @@ describe('wrangler JSONC adapter', () => {
     expect(readWranglerVars(withLocal, 'local')).toEqual(new Map([['MODE', 'dev']]));
   });
 
+  it('terminates // comments on bare CR so hidden vars are parsed and reconciled', () => {
+    const source = [
+      '{',
+      '  "name": "demo",',
+      '  "vars": {',
+      '    "KEEP": "keep",',
+      '    // hidden stray start\r"STRAY": "injected",\r',
+      '    "OVERRIDE": "old",',
+      '    // hidden override start\r"OVERRIDE": "injected",\r',
+      '    "DUP": "first",',
+      '    // hidden duplicate start\r"DUP": "second"\r',
+      '  },',
+      '  // crlf comment\r',
+      '  "main": "src/index.ts"',
+      '}',
+    ].join('\n');
+
+    const parsed = parseJsonc(source) as { vars: Record<string, unknown>; main: string };
+    expect(parsed.main).toBe('src/index.ts');
+    expect(parsed.vars.STRAY).toBe('injected');
+    expect(parsed.vars.OVERRIDE).toBe('injected');
+    expect(parsed.vars.DUP).toBe('second');
+
+    expect(readWranglerVarEntries(source).get('STRAY')).toEqual({
+      value: 'injected',
+      isStringLiteral: true,
+    });
+    expect(readWranglerRawVars(source).get('DUP')).toBe('second');
+    expect(readWranglerVars(source).get('OVERRIDE')).toBe('injected');
+
+    const desired = new Map([
+      ['KEEP', 'keep'],
+      ['OVERRIDE', 'managed'],
+      ['DUP', 'managed-dup'],
+    ]);
+    const updated = updateWranglerVars(source, desired);
+    expect(updated).toContain('// hidden stray start');
+    expect(updated).toContain('// hidden override start');
+    expect(updated).toContain('// crlf comment');
+    expect(readWranglerVars(updated)).toEqual(desired);
+    expect(parseJsonc(updated)).toEqual({
+      name: 'demo',
+      vars: { KEEP: 'keep', OVERRIDE: 'managed', DUP: 'managed-dup' },
+      main: 'src/index.ts',
+    });
+  });
+
   it('rejects malformed JSONC with leading/stray commas like {,}', () => {
     expect(() => parseJsonc('{"name":"bad","vars":{,}}')).toThrow();
     expect(() => parseJsonc('{"name":"bad","arr":[,]}')).toThrow();

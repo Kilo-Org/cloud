@@ -51,7 +51,7 @@ function tokenizeJsonc(source: string): Token[] {
     }
     if (ch === '/' && source[i + 1] === '/') {
       i += 2;
-      while (i < len && source[i] !== '\n') i++;
+      while (i < len && source[i] !== '\n' && source[i] !== '\r') i++;
       continue;
     }
     if (ch === '/' && source[i + 1] === '*') {

@@ -6,6 +6,8 @@ import {
 } from '@kilocode/app-shared/organizations/model-access';
 import {
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS as APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  EnkryptPiiGroupSchema as APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA,
   MODE_SLUG_MAX_LENGTH as APP_SHARED_MODE_SLUG_MAX_LENGTH,
   MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
@@ -39,6 +41,7 @@ import {
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
   EnkryptInputDetectorsSchema,
   EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
@@ -1660,9 +1663,11 @@ describe('Enkrypt guardrail contracts', () => {
     expect(Object.keys(EnkryptInputDetectorsSchema.shape)).toEqual([...ENKRYPT_DETECTOR_IDS]);
   });
 
-  it('re-exports the canonical PII groups by reference', () => {
+  it('re-exports the canonical PII groups and detector actions by reference', () => {
     expect(ENKRYPT_PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
+    expect(EnkryptPiiGroupSchema).toBe(APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA);
     expect(EnkryptPiiGroupSchema.options).toEqual([...APP_SHARED_ENKRYPT_PII_GROUPS]);
+    expect(ENKRYPT_REVISE_DETECTOR_ACTIONS).toBe(APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS);
   });
 });
 

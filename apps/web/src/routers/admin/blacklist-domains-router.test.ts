@@ -260,7 +260,7 @@ describe('isDomainOnBlacklist', () => {
 
   it('matches canonicalized IDN domains and entries', () => {
     expect(isDomainOnBlacklist('sub.münchen.de', ['xn--mnchen-3ya.de'])).toBe(true);
-    expect(isDomainOnBlacklist('example.ΣΣ', ['example.σς'])).toBe(true);
+    expect(isDomainOnBlacklist('example.ΣΣ', ['example.σσ'])).toBe(true);
   });
 
   it('does not match unrelated domains', () => {

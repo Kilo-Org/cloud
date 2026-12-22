@@ -32,18 +32,15 @@ function canonicalClaimDomain(domain: string): string {
   return normalizeSsoDomain(domain) ?? domain.toLowerCase();
 }
 
-function hasPunycodeLabel(domain: string): boolean {
-  return domain.split('.').some(label => label.startsWith('xn--'));
-}
-
 function legacyIdnDomainPredicate() {
   return sql`octet_length(${organization_sso_domains.domain}) <> length(${organization_sso_domains.domain})`;
 }
 
 function liveDomainClaimPredicate(domains: readonly string[]) {
-  const exact = inArray(organization_sso_domains.domain, [...domains]);
-  const match = domains.some(hasPunycodeLabel) ? or(exact, legacyIdnDomainPredicate()) : exact;
-  return and(match, isNull(organizations.deleted_at));
+  return and(
+    or(inArray(organization_sso_domains.domain, [...domains]), legacyIdnDomainPredicate()),
+    isNull(organizations.deleted_at)
+  );
 }
 
 const domainAuthorityProjection = {
@@ -84,9 +81,10 @@ export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
 /**
  * The live authorities of every domain claimed by the organization or its direct
  * parent, aggregated in the same query as the organization row. The requested
- * domains are matched against the stored unique `domain` values directly, so the
- * lookup uses the domain unique index and skips the authority scan when the
- * organization has no claimed domains.
+ * domains are matched against the stored unique `domain` values directly, while
+ * non-ASCII legacy rows are included because their canonical form can match an
+ * ASCII stored value. The lookup skips the authority scan when the organization
+ * has no claimed domains.
  */
 function organizationAuthorityRows(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -107,7 +105,9 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
           WHERE requested_org.id = ${organizationId}
         )
     ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organization_sso_domains} claimed
+      ON claimed.domain = requested.domain
+      OR octet_length(claimed.domain) <> length(claimed.domain)
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -169,12 +169,13 @@ async function effectivePolicyForRows(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const matchedDomain = canonicalClaimDomain(authority.domain);
+    if (!normalizedDomains.has(matchedDomain)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(matchedDomain) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(matchedDomain, matches);
   };
   if (preloadedAuthorities) {
     for (const organization of organizationRows) {

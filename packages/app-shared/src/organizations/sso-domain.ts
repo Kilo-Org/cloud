@@ -17,18 +17,18 @@ function hasForbiddenDomainChar(domain: string): boolean {
 
 /**
  * Canonicalizes a bare domain to lowercase ASCII Punycode (IDNA A-label) using the
- * platform-agnostic WHATWG URL parser (UTS #46 ToASCII). The case fold happens before
- * IDNA conversion so every caller produces the same A-label for one domain. Keep in
- * sync with the canonicalizer in `@kilocode/uts-contracts`.
+ * platform-agnostic WHATWG URL parser (UTS #46 ToASCII). ASCII input takes the fast path
+ * and keeps the existing lowercase-only behavior. Non-ASCII input keeps its original case
+ * so the URL parser applies UTS #46 case mapping once. Keep in sync with the canonicalizer
+ * in `@kilocode/uts-contracts`.
  */
 export function canonicalizeDomainToAscii(domain: string): string | null {
   if (!domain || hasForbiddenDomainChar(domain)) return null;
-  const folded = domain.toLowerCase();
-  if (ASCII_ONLY.test(folded)) return folded;
+  if (ASCII_ONLY.test(domain)) return domain.toLowerCase();
 
   let hostname: string;
   try {
-    hostname = new URL(`http://${folded}`).hostname;
+    hostname = new URL(`http://${domain}`).hostname;
   } catch {
     return null;
   }

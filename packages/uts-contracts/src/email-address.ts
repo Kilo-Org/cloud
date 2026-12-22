@@ -16,19 +16,17 @@ function hasForbiddenDomainChar(domain: string): boolean {
 /**
  * Canonicalizes a bare domain to lowercase ASCII Punycode (IDNA A-label) using the
  * platform-agnostic WHATWG URL parser (UTS #46 ToASCII). ASCII input takes the fast path
- * and keeps the existing lowercase-only behavior. The case fold happens before IDNA
- * conversion so every caller produces the same A-label for one domain. Returns null for
- * empty input, URL-like characters, or hosts the URL parser would rewrite through its
- * IPv4 parser.
+ * and keeps the existing lowercase-only behavior. Non-ASCII input keeps its original case
+ * so the URL parser applies UTS #46 case mapping once. Returns null for empty input,
+ * URL-like characters, or hosts the URL parser would rewrite through its IPv4 parser.
  */
 export function canonicalizeDomainToAscii(domain: string): string | null {
   if (!domain || hasForbiddenDomainChar(domain)) return null;
-  const folded = domain.toLowerCase();
-  if (ASCII_ONLY.test(folded)) return folded;
+  if (ASCII_ONLY.test(domain)) return domain.toLowerCase();
 
   let hostname: string;
   try {
-    hostname = new URL(`http://${folded}`).hostname;
+    hostname = new URL(`http://${domain}`).hostname;
   } catch {
     return null;
   }
@@ -47,16 +45,17 @@ export function isGmailEmailDomain(domain: string | null | undefined): boolean {
  * Canonicalizes an email address for duplicate detection and per-mailbox limits: trims and
  * lowercases it, drops a `+tag` only when the local part has text before the `+` (a leading `+`
  * is kept because no shorter mailbox remains), drops dots from a Gmail local part without
- * collapsing it to empty, and canonicalizes googlemail.com to gmail.com.
+ * collapsing it to empty, and canonicalizes googlemail.com to gmail.com. The domain is
+ * canonicalized before lowercasing so its UTS #46 case mapping is applied once.
  */
 export function normalizeEmail(email: string): string {
-  const trimmed = email.trim().toLowerCase();
+  const trimmed = email.trim();
   const at = trimmed.lastIndexOf('@');
-  if (at === -1) return trimmed;
+  if (at === -1) return trimmed.toLowerCase();
 
-  let local = trimmed.slice(0, at);
+  let local = trimmed.slice(0, at).toLowerCase();
   const rawDomain = trimmed.slice(at + 1);
-  const domain = canonicalizeDomainToAscii(rawDomain) ?? rawDomain;
+  const domain = canonicalizeDomainToAscii(rawDomain) ?? rawDomain.toLowerCase();
 
   const plusIndex = local.indexOf('+');
   if (plusIndex > 0) {

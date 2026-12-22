@@ -163,6 +163,7 @@ describe('account access rules', () => {
     expect(isEmailBlacklistedByDomain('user@example.рф', ['xn--p1ai'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@spam。shop', ['spam.shop'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@example.ΣΣ', ['example.ΣΣ'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@example.ΣΣ', ['example.σσ'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@example.com/path', ['example.com'])).toBe(false);
   });
 });
@@ -215,8 +216,8 @@ describe('organization payer family query', () => {
   });
 });
 
-// Answers `select domain from blacklisted_domains where domain in (...)` from the given rows,
-// recording each lookup's rendered SQL and domains.
+// Answers `select domain from blacklisted_domains where domain in (...) or <legacy idn>`
+// from the given rows, recording each lookup's rendered SQL and domains.
 function blacklistDb(blockedDomains: readonly string[], options: { fail?: () => boolean } = {}) {
   const lookups: { sql: string; domains: string[] }[] = [];
   const db = {
@@ -243,7 +244,7 @@ describe('emailDomainSuffixes', () => {
     expect(emailDomainSuffixes('user@mu\u0308nchen.de')).toEqual(['xn--mnchen-3ya.de', 'de']);
     expect(emailDomainSuffixes('user@spam。shop')).toEqual(['spam.shop', 'shop']);
     expect(emailDomainSuffixes('user@example.рф')).toEqual(['example.xn--p1ai', 'xn--p1ai']);
-    expect(emailDomainSuffixes('user@example.ΣΣ')).toEqual(['example.xn--3xab', 'xn--3xab']);
+    expect(emailDomainSuffixes('user@example.ΣΣ')).toEqual(['example.xn--4xaa', 'xn--4xaa']);
   });
 
   it('lists the host and its label-boundary suffixes, longest first and lowercased', () => {
@@ -300,7 +301,7 @@ describe('email domain blacklist lookups', () => {
     expect(await cache.isBlacklisted(db, 'dev@Mail.Example.com')).toBe(true);
     expect(lookups).toEqual([
       {
-        sql: '"blacklisted_domains"."domain" in ($1, $2, $3)',
+        sql: '("blacklisted_domains"."domain" in ($1, $2, $3) or octet_length("blacklisted_domains"."domain") <> length("blacklisted_domains"."domain"))',
         domains: ['mail.example.com', 'example.com', 'com'],
       },
     ]);
@@ -330,7 +331,9 @@ describe('email domain blacklist lookups', () => {
       new Set(['spam.com', 'junk.org'])
     );
     expect(lookups).toHaveLength(1);
-    expect(lookups[0]?.sql).toBe('"blacklisted_domains"."domain" in ($1, $2, $3)');
+    expect(lookups[0]?.sql).toBe(
+      '("blacklisted_domains"."domain" in ($1, $2, $3) or octet_length("blacklisted_domains"."domain") <> length("blacklisted_domains"."domain"))'
+    );
   });
 
   it('matches a legacy unicode stored row by its canonical A-label', async () => {
@@ -350,7 +353,51 @@ describe('email domain blacklist lookups', () => {
     expect(await findBlacklistedDomains(db, ['xn--mnchen-3ya.de'])).toEqual(
       new Set(['xn--mnchen-3ya.de'])
     );
-    expect(lookups).toHaveLength(2);
+    expect(lookups).toHaveLength(1);
+  });
+
+  it('matches a legacy unicode row whose canonical form is plain ASCII on an exact miss', async () => {
+    const lookups: string[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async (condition: SQL) => {
+            const query = dialect.sqlToQuery(condition);
+            lookups.push(query.sql);
+            return query.sql.includes('octet_length')
+              ? [{ domain: 'ｍａｉｌｉｎａｔｏｒ.com' }]
+              : [];
+          },
+        }),
+      }),
+    } as never;
+
+    expect(await findBlacklistedDomains(db, ['mailinator.com'])).toEqual(
+      new Set(['mailinator.com'])
+    );
+    expect(lookups).toHaveLength(1);
+  });
+
+  it('compares every missing requested domain against legacy unicode rows', async () => {
+    const lookups: string[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async (condition: SQL) => {
+            const query = dialect.sqlToQuery(condition);
+            lookups.push(query.sql);
+            return query.sql.includes('octet_length')
+              ? [{ domain: 'münchen.de' }, { domain: 'ｍａｉｌｉｎａｔｏｒ.com' }]
+              : [];
+          },
+        }),
+      }),
+    } as never;
+
+    expect(await findBlacklistedDomains(db, ['xn--mnchen-3ya.de', 'mailinator.com'])).toEqual(
+      new Set(['xn--mnchen-3ya.de', 'mailinator.com'])
+    );
+    expect(lookups).toHaveLength(1);
   });
 });
 

@@ -124,4 +124,23 @@ describe('Worker SSO status parity with the web policy read', () => {
     const policy = await expectParity(organization.id);
     expect(policy.status).toBe('misconfigured');
   });
+
+  test('agrees on a legacy fullwidth claim canonicalizing to plain ASCII', async () => {
+    const expected = `parity-legacy-${crypto.randomUUID()}.example.test`;
+    const legacy = expected.replace(/[a-z0-9]/g, char =>
+      String.fromCharCode(char.charCodeAt(0) + 0xfee0)
+    );
+    const organization = await createOrganization(
+      { name: 'Parity Legacy Fullwidth Organization' },
+      [legacy]
+    );
+    const policy = await expectParity(organization.id);
+    expect(policy).toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: [expected],
+    });
+  });
 });

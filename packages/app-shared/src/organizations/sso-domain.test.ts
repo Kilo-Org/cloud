@@ -16,7 +16,8 @@ describe('normalizeSsoDomain', () => {
     ['mu\u0308nchen.de', 'xn--mnchen-3ya.de'],
     ['xn--mnchen-3ya.de', 'xn--mnchen-3ya.de'],
     ['example.рф', 'example.xn--p1ai'],
-    ['example.ΣΣ', 'example.xn--3xab'],
+    ['example.ΣΣ', 'example.xn--4xaa'],
+    ['example.σσ', 'example.xn--4xaa'],
     ['example.σς', 'example.xn--3xab'],
     ['münchen。de', 'xn--mnchen-3ya.de'],
   ])('%j -> %j', (input, expected) => {

@@ -134,12 +134,12 @@ function cteBody(text: string, name: string): string {
 describe('canonical sign-in domains', () => {
   it('canonicalizes unicode mailbox domains', () => {
     expect(mailboxDomain('member@münchen.de')).toBe('xn--mnchen-3ya.de');
-    expect(mailboxDomain('member@example.ΣΣ')).toBe('example.xn--3xab');
+    expect(mailboxDomain('member@example.ΣΣ')).toBe('example.xn--4xaa');
   });
 
   it('canonicalizes unicode SSO domains', () => {
     expect(ssoDomain('member@münchen.de')).toBe('xn--mnchen-3ya.de');
-    expect(ssoDomain('member@example.ΣΣ')).toBe('example.xn--3xab');
+    expect(ssoDomain('member@example.ΣΣ')).toBe('example.xn--4xaa');
     expect(ssoDomain(null)).toBe('');
     expect(ssoDomain('no-domain')).toBe('');
   });

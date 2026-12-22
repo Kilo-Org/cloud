@@ -19,7 +19,7 @@ import {
   ORGANIZATION_TRIAL_DURATION_DAYS,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
-import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, not, or, sql } from 'drizzle-orm';
 import { alias, type PgSelect } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
@@ -443,33 +443,31 @@ export function emailDomainSuffixes(email: string): string[] {
   return suffixes;
 }
 
-/** The given domains that are blocked, in one primary-key lookup. */
+/**
+ * The given domains that are blocked, matched in one lookup. Non-ASCII rows written before
+ * domains were stored as ASCII A-labels are included because their canonical form can match
+ * a plain ASCII requested domain.
+ */
 export async function findBlacklistedDomains(
   db: AccountDb,
   domains: readonly string[]
 ): Promise<Set<string>> {
   if (domains.length === 0) return new Set();
+  const wanted = new Set(domains);
   const rows = await db
     .select({ domain: blacklisted_domains.domain })
     .from(blacklisted_domains)
-    .where(inArray(blacklisted_domains.domain, [...domains]));
-  const found = new Set(rows.map(row => row.domain));
-  const missingIdn = domains.filter(
-    domain => !found.has(domain) && domain.split('.').some(label => label.startsWith('xn--'))
-  );
-  if (missingIdn.length === 0) return found;
-
-  // Rows written before domains were stored as ASCII A-labels keep matching by canonical form.
-  const missing = new Set(missingIdn);
-  const legacyRows = await db
-    .select({ domain: blacklisted_domains.domain })
-    .from(blacklisted_domains)
     .where(
-      sql`octet_length(${blacklisted_domains.domain}) <> length(${blacklisted_domains.domain})`
+      or(
+        inArray(blacklisted_domains.domain, [...domains]),
+        sql`octet_length(${blacklisted_domains.domain}) <> length(${blacklisted_domains.domain})`
+      )
     );
-  for (const row of legacyRows) {
+  const found = new Set<string>();
+  for (const row of rows) {
+    if (wanted.has(row.domain)) found.add(row.domain);
     const canonical = canonicalizeDomainToAscii(row.domain) ?? row.domain.toLowerCase();
-    if (missing.has(canonical)) found.add(canonical);
+    if (wanted.has(canonical)) found.add(canonical);
   }
   return found;
 }

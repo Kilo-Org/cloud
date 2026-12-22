@@ -71,6 +71,10 @@ function domain(): string {
   return `worker-sso-${crypto.randomUUID()}.example.test`;
 }
 
+function legacyFullwidth(domain: string): string {
+  return domain.replace(/[a-z0-9]/g, char => String.fromCharCode(char.charCodeAt(0) + 0xfee0));
+}
+
 /** Minimal kilocode_users row: the columns without defaults the table requires. */
 async function insertUser(): Promise<string> {
   const suffix = crypto.randomUUID().replaceAll('-', '');
@@ -119,6 +123,24 @@ describe('findEffectiveOrganizationSsoStatus', () => {
     await expect(findEffectiveOrganizationSsoStatus(client.db, organization.id)).resolves.toBe(
       'required'
     );
+  });
+
+  it('reports a requirement for a legacy fullwidth domain canonicalizing to plain ASCII', async () => {
+    const owned = domain();
+    const organization = await createOrganization(
+      { name: 'Worker Legacy Fullwidth Organization' },
+      [legacyFullwidth(owned)]
+    );
+
+    await expect(findEffectiveOrganizationSsoStatus(client.db, organization.id)).resolves.toBe(
+      'required'
+    );
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+      })
+    ).resolves.toBe(true);
   });
 
   it('reports the same policy for either UUID case spelling', async () => {

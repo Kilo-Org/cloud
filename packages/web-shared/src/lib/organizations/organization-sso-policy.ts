@@ -74,20 +74,16 @@ function canonicalClaimDomain(domain: string): string {
   return normalizeSsoDomain(domain) ?? domain.toLowerCase();
 }
 
-/** Whether an ASCII domain carries a Punycode label. */
-function hasPunycodeLabel(domain: string): boolean {
-  return domain.split('.').some(label => label.startsWith('xn--'));
-}
-
 /** Non-ASCII rows written before domains were stored as ASCII A-labels. */
 function legacyIdnDomainPredicate() {
   return sql`octet_length(${organization_sso_domains.domain}) <> length(${organization_sso_domains.domain})`;
 }
 
 function liveDomainClaimPredicate(domains: readonly string[]) {
-  const exact = inArray(organization_sso_domains.domain, [...domains]);
-  const match = domains.some(hasPunycodeLabel) ? or(exact, legacyIdnDomainPredicate()) : exact;
-  return and(match, isNull(organizations.deleted_at));
+  return and(
+    or(inArray(organization_sso_domains.domain, [...domains]), legacyIdnDomainPredicate()),
+    isNull(organizations.deleted_at)
+  );
 }
 
 function organizationStreamVersionJoin() {
@@ -252,9 +248,8 @@ export async function resolveSsoAuthoritiesForDomains(
   if (rawByNormalized.size === 0) return authorities;
 
   const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
-  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
-  // matched with, so a database case mapping that differs from the JavaScript one cannot split
-  // or merge authorities that this read answered for.
+  // Bucket by each claim's canonical domain, so legacy non-ASCII rows share the bucket of the
+  // normalized domain they represent.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
     const matches = matchesByDomain.get(row.matchedDomain) ?? [];
@@ -279,11 +274,11 @@ function organizationDomains(organizationId: SQLWrapper) {
  * parent, aggregated in the same query as the organization row. The requested
  * domains drive the read and are matched against the stored unique `domain`
  * values directly (the table's normalized check guarantees they are already
- * lowercased), so the authority lookup uses `UQ_organization_sso_domains_domain`
- * and skips the authority table when the organization has no domains.
- * `loadOrganizationSsoInput` buckets on each authority's database-lowercased
- * domain and falls back to `loadLiveDomainAuthorities` when normalization changes
- * the stored value.
+ * lowercased), while non-ASCII legacy rows are included because their canonical
+ * form can match an ASCII stored value. The lookup skips the authority table when
+ * the organization has no domains. `loadOrganizationSsoInput` buckets on each
+ * authority's canonical domain and falls back to `loadLiveDomainAuthorities` when
+ * normalization changes the stored value.
  */
 function organizationAuthorityRows(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -304,7 +299,9 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
           WHERE requested_org.id = ${organizationId}
         )
     ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organization_sso_domains} claimed
+      ON claimed.domain = requested.domain
+      OR octet_length(claimed.domain) <> length(claimed.domain)
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -349,12 +346,13 @@ async function loadOrganizationSsoInput(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const matchedDomain = canonicalClaimDomain(authority.domain);
+    if (!normalizedDomains.has(matchedDomain)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(matchedDomain) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(matchedDomain, matches);
   };
   for (const organization of rawOrganizationRows) {
     for (const authority of organization.authorityRows) {

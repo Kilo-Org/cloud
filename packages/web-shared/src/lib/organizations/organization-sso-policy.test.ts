@@ -11,6 +11,7 @@ import {
   resolveEffectiveOrganizationSsoPolicies,
   resolveSsoAuthoritiesForDomains,
   resolveSsoAuthorityForDomain,
+  resolveSsoAuthoritySnapshotForDomain,
 } from './organization-sso-policy';
 
 describe('organization SSO policy', () => {
@@ -572,12 +573,36 @@ describe('organization SSO policy', () => {
       'example.οσ',
     ]);
 
-    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
-    expect(authorities.get('Example.Οσ')).toEqual({
+    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ', 'Example.ΟΣ']);
+    for (const input of ['Example.Οσ', 'Example.ΟΣ']) {
+      expect(authorities.get(input)).toEqual({
+        status: 'required',
+        domain: 'example.xn--0xai',
+        sourceOrganizationId: organization.id,
+        workosOrganizationId: null,
+      });
+    }
+  });
+
+  test('matches a legacy fullwidth claim by its canonical ASCII form', async () => {
+    const expected = `legacy-ascii-${crypto.randomUUID()}.example.test`;
+    const legacy = expected.replace(/[a-z0-9]/g, char =>
+      String.fromCharCode(char.charCodeAt(0) + 0xfee0)
+    );
+    const organization = await createOrganization({ name: 'Legacy Fullwidth Organization' }, [
+      legacy,
+    ]);
+
+    await expect(resolveSsoAuthorityForDomain(expected)).resolves.toEqual({
       status: 'required',
-      domain: 'example.xn--0xai',
+      domain: expected,
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
+    });
+    await expect(resolveSsoAuthoritySnapshotForDomain(expected)).resolves.toMatchObject({
+      status: 'required',
+      domain: expected,
+      sourceOrganizationId: organization.id,
     });
   });
 
@@ -586,8 +611,8 @@ describe('organization SSO policy', () => {
     // The stored U-label row reads through the canonical A-label fallback after normalization.
     const authorityRow = {
       id: organizationId,
-      domain: 'example.ος',
-      matchedDomain: 'example.ος',
+      domain: 'example.οσ',
+      matchedDomain: 'example.οσ',
       parentOrganizationId: null,
       workosOrganizationId: 'org_sso_policy_mixed_case',
     };
@@ -633,7 +658,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.xn--0xag'],
+        domains: ['example.xn--0xai'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

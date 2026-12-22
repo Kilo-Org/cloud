@@ -107,6 +107,12 @@ describe('isEmailBlacklisted', () => {
     await expect(isEmailBlacklisted('user@spam.example', fromDb)).resolves.toBe(true);
     expect(fromDb.select).toHaveBeenCalledTimes(1);
   });
+
+  test('matches a legacy unicode row whose canonical form is plain ASCII', async () => {
+    await insertBlacklistedDomains(['ｍａｉｌｉｎａｔｏｒ.com']);
+
+    await expect(isEmailBlacklisted('user@mailinator.com')).resolves.toBe(true);
+  });
 });
 
 describe('listBlacklistedDomains', () => {

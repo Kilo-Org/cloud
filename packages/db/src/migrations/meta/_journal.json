@@ -3865,6 +3865,13 @@
       "when": 1797936407124,
       "tag": "0551_adopt_usage_view_and_lookup_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 552,
+      "version": "7",
+      "when": 1797938655836,
+      "tag": "0552_microdollar_usage_v2",
+      "breakpoints": true
     }
   ]
 }

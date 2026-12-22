@@ -11,7 +11,9 @@ import {
   buildUsageDailyPartitionDefinition,
   buildUsageDailyRebuildQuery,
   buildUsageHourlyPartitionDefinition,
+  type DrizzleClient,
 } from '@kilocode/db';
+import { deleteUsageRows, microdollarUsageV2Insert } from '@kilocode/db/microdollar-usage-v2';
 import {
   auto_model,
   feature,
@@ -42,6 +44,7 @@ const MEMBER_ORGANIZATION_NAME = 'Usage lab member org';
 
 const USAGE_HOURLY_START_MS = Date.parse(USAGE_HOURLY_START);
 const INSERT_BATCH_SIZE = 1_000;
+type SeedTransaction = Parameters<Parameters<DrizzleClient['db']['transaction']>[0]>[0];
 
 // Mirrors packages/auto-routing-contracts/src/benchmark-project.ts.
 const BENCHMARK_PLATFORM_PROJECT = 'Auto-routing benchmarks / platform';
@@ -662,8 +665,7 @@ function splitEvenly(total: number, count: number): number[] {
  * requests fail, the last `cancelled_count` are cancelled, and the first
  * `latency_count` carry a latency and generation time.
  */
-async function insertRawUsage(rows: GeneratedRow[]): Promise<number> {
-  const db = getSeedDb();
+async function insertRawUsage(tx: SeedTransaction, rows: GeneratedRow[]): Promise<number> {
   const usageValues: SQL[] = [];
   const metadataValues: SQL[] = [];
   for (const { row, traffic, scope } of rows) {
@@ -695,20 +697,23 @@ async function insertRawUsage(rows: GeneratedRow[]): Promise<number> {
   // A Drizzle insert names every column the schema declares, including retired ones a later
   // migration drops, so these inserts name their columns explicitly, as the sales demo seeder does.
   for (let index = 0; index < usageValues.length; index += INSERT_BATCH_SIZE) {
-    await db.execute(sql`
-      INSERT INTO ${microdollar_usage} (
-        id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
-        cache_hit_tokens, created_at, provider, model, requested_model, has_error,
-        inference_provider, project_id
-      )
-      VALUES ${sql.join(usageValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
-    `);
-    await db.execute(sql`
-      INSERT INTO ${microdollar_usage_metadata} (
-        id, created_at, feature_id, mode_id, auto_model_id, is_user_byok, is_free,
-        cancelled, latency, generation_time, market_cost
-      )
-      VALUES ${sql.join(metadataValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+    await tx.execute(sql`
+      WITH microdollar_usage_ins AS (
+        INSERT INTO ${microdollar_usage} (
+          id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
+          cache_hit_tokens, created_at, provider, model, requested_model, has_error,
+          inference_provider, project_id
+        )
+        VALUES ${sql.join(usageValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+        RETURNING *
+      ), metadata_ins AS (
+        INSERT INTO ${microdollar_usage_metadata} (
+          id, created_at, feature_id, mode_id, auto_model_id, is_user_byok, is_free,
+          cancelled, latency, generation_time, market_cost
+        )
+        VALUES ${sql.join(metadataValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+        RETURNING *
+      ), ${microdollarUsageV2Insert}
     `);
   }
   return usageValues.length;
@@ -1025,17 +1030,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   // The sales demo organization is only written by this fixture, so all of its raw usage is
   // the earlier seed's.
-  const demoUsageIds = db
-    .select({ id: microdollar_usage.id })
-    .from(microdollar_usage)
-    .where(eq(microdollar_usage.organization_id, ownerOrganizationId));
-  await db
-    .delete(microdollar_usage_metadata)
-    .where(inArray(microdollar_usage_metadata.id, demoUsageIds));
-  await db
-    .delete(microdollar_usage)
-    .where(eq(microdollar_usage.organization_id, ownerOrganizationId));
-  const rawUsageRows = await insertRawUsage(generated.filter(entry => entry.scope.salesDemo));
+  const rawUsageRows = await db.transaction(async tx => {
+    await deleteUsageRows(tx, eq(microdollar_usage.organization_id, ownerOrganizationId));
+    return insertRawUsage(
+      tx,
+      generated.filter(entry => entry.scope.salesDemo)
+    );
+  });
 
   // Every hour from the rollup start is recorded, empty ones included, so the dashboard
   // sees unbroken coverage. `rows` is the table's real count for the hour, which keeps

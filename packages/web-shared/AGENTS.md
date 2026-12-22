@@ -83,6 +83,10 @@ work, work after the upstream request starts, and exceptional paths may use it.
   `logMicrodollarUsageAndReportToBouncer`. This file owns that policy: the usage
   wire contract in `@kilocode/usage-contracts` states only the wire invariants
   and points here.
+- `processUsage.ts` dual-writes `microdollar_usage_v2` atomically with the legacy
+  usage and metadata rows. The legacy tables remain authoritative for queries
+  and deduplication. Follow [the database dual-write rules](../db/AGENTS.md#microdollar-usage-dual-writes)
+  for every usage schema or writer change.
 - Selected usage publishes its finalized record through the selected queue
   transport; in production that is the authenticated Cloudflare ingress, whose
   consumer calls the existing Frankfurt `/api/internal/usage/record` writer.

@@ -5,6 +5,7 @@ import path from 'path';
 import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
 import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
+import { microdollar_usage_v2 } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import type {
   CoreUsage,
@@ -191,8 +192,9 @@ function generateStringPool(
 
 async function truncateTables() {
   console.log('Truncating tables and cleaning up benchmark users...');
-  await db.execute(sql`TRUNCATE TABLE microdollar_usage_metadata CASCADE`);
-  await db.execute(sql`TRUNCATE TABLE microdollar_usage CASCADE`);
+  await db.execute(
+    sql`TRUNCATE TABLE microdollar_usage_metadata, microdollar_usage, ${microdollar_usage_v2} CASCADE`
+  );
   await db.execute(sql`TRUNCATE TABLE http_user_agent CASCADE`);
   await db.execute(sql`TRUNCATE TABLE http_ip CASCADE`);
   await db.execute(sql`TRUNCATE TABLE vercel_ip_country CASCADE`);

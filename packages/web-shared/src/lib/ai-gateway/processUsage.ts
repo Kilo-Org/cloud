@@ -37,6 +37,7 @@ import {
   stackFramesUnderHeader,
 } from './usage-record-diagnostics';
 import { microdollar_usage } from '@kilocode/db/schema';
+import { microdollarUsageV2CTEs, usageMetadataReturning } from '@kilocode/db/microdollar-usage-v2';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { createTimer } from '@kilocode/web-shared/lib/timer';
@@ -1259,7 +1260,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${coreUsageFields.inference_provider},
               ${coreUsageFields.project_id}
             )
-            RETURNING id, created_at
+            RETURNING *
           )
           -- Append rather than locking a shared hour during a burst of redeliveries.
           , late_arrival AS (
@@ -1398,7 +1399,9 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
               ${metadataFields.parent_session_id ?? null}
+            RETURNING ${usageMetadataReturning}
           )
+          , ${microdollarUsageV2CTEs}
           -- Probes for earlier usage only until the user's flag is set. Every CTE reads the
           -- statement's snapshot, so this sees neither this insert nor the flag that balance_update
           -- sets below. Concurrent first writes with different usage ids can both report a first

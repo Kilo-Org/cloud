@@ -150,6 +150,7 @@ import {
   model_eval_ingestions,
   microdollar_usage,
   microdollar_usage_metadata,
+  microdollar_usage_v2,
   stripe_dispute_actions,
   stripe_dispute_cases,
   stripe_early_fraud_warning_cases,
@@ -203,6 +204,7 @@ import {
 
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
+import { mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   softDeleteUser,
@@ -531,6 +533,7 @@ describe('User', () => {
     await db.delete(organization_user_limits);
     await db.delete(organization_memberships);
     await db.delete(microdollar_usage_metadata);
+    await db.delete(microdollar_usage_v2);
     await db.delete(microdollar_usage);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
@@ -10205,6 +10208,43 @@ describe('User', () => {
       // Analytics fields preserved
       expect(scans[0].source_platform).toBe('openclaw');
       expect(scans[0].findings_critical).toBe(1);
+    });
+
+    it('retains existing microdollar billing attribution but mirrors late writes anonymously', async () => {
+      const user = await insertTestUser({ id: `oauth/${randomUUID()}` });
+      const write = () =>
+        db.transaction(async tx => {
+          const [row] = await tx
+            .insert(microdollar_usage)
+            .values({
+              kilo_user_id: user.id,
+              cost: 100,
+              input_tokens: 10,
+              output_tokens: 2,
+              cache_write_tokens: 0,
+              cache_hit_tokens: 0,
+            })
+            .returning({ id: microdollar_usage.id });
+          await mirrorInsertedUsage(tx, [row.id]);
+          return row.id;
+        });
+      const before = await write();
+      await softDeleteUser(user.id);
+      const late = await write();
+      const rows = await db
+        .select({
+          id: microdollar_usage_v2.id,
+          user: microdollar_usage_v2.user_numeric_id,
+          cost: microdollar_usage_v2.cost,
+        })
+        .from(microdollar_usage_v2)
+        .where(inArray(microdollar_usage_v2.id, [before, late]));
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          { id: before, user: user.user_numeric_id, cost: 100 },
+          { id: late, user: null, cost: 100 },
+        ])
+      );
     });
 
     it('should retain enkrypt_usage_v2 billing rows and attribution when the user is soft-deleted', async () => {

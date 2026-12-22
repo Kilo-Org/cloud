@@ -448,6 +448,103 @@ describe('migration 0455 makes the webhook event bodies nullable', () => {
   });
 });
 
+describe('microdollar_usage_v2', () => {
+  it('covers the combined legacy schema except for deliberately replaced or retired fields', async () => {
+    const columns = await schemaTestDb.db.execute<{
+      table_name: string;
+      column_name: string;
+      data_type: string;
+    }>(sql`
+      SELECT table_name, column_name, data_type FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN ('microdollar_usage', 'microdollar_usage_metadata', 'microdollar_usage_v2')
+    `);
+    const replacements = new Map([
+      ['kilo_user_id', 'user_numeric_id'],
+      ['provider', 'provider_id'],
+      ['model', 'model_id'],
+      ['requested_model', 'requested_model_id'],
+      ['inference_provider', 'inference_provider_id'],
+      ['project_id', 'project_id'],
+      ['machine_id', 'machine_numeric_id'],
+      ['session_id', 'session_numeric_id'],
+      ['parent_session_id', 'parent_session_numeric_id'],
+    ]);
+    const omitted = new Set(['cache_discount', 'routing_candidates', 'routing_candidate_count']);
+    const expected = new Map<string, string>();
+    const actual = new Map<string, string>();
+    for (const { table_name, column_name, data_type } of columns.rows) {
+      if (table_name === 'microdollar_usage_v2') {
+        actual.set(column_name, data_type);
+      } else if (!omitted.has(column_name)) {
+        const replacement = replacements.get(column_name);
+        if (replacement) {
+          const wide = column_name === 'machine_id' || column_name.endsWith('session_id');
+          expected.set(replacement, wide ? 'bigint' : 'integer');
+        } else {
+          expected.set(column_name, data_type);
+        }
+      }
+    }
+    expect(actual).toEqual(expected);
+    expect([...actual].filter(([, type]) => ['text', 'jsonb', 'ARRAY'].includes(type))).toEqual([
+      ['client_request_id', 'text'],
+    ]);
+  });
+
+  it('routes UTC month boundaries and configures vacuum on each leaf', async () => {
+    const result = await schemaTestDb.db.execute(sql`
+      SELECT pg_get_partkeydef(p.oid) AS key, bool_and(c.reloptions @> ARRAY[
+        'autovacuum_vacuum_insert_scale_factor=0', 'autovacuum_vacuum_insert_threshold=500000',
+        'autovacuum_freeze_min_age=0', 'autovacuum_vacuum_cost_delay=20',
+        'autovacuum_analyze_scale_factor=0.01'
+      ] AND c.reloptions IS NOT NULL) AS tuned
+      FROM pg_class p JOIN pg_inherits i ON p.oid = i.inhparent
+      JOIN pg_class c ON c.oid = i.inhrelid
+      WHERE p.oid = 'public.microdollar_usage_v2'::regclass GROUP BY p.oid
+    `);
+    expect(result.rows).toEqual([{ key: 'RANGE (created_at)', tuned: true }]);
+    const rollback = new Error('rollback partition probes');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        const now = new Date();
+        const dates = [
+          '2025-03-31T23:59:59.999Z',
+          '2025-04-01T00:00:00Z',
+          ...[0, 1, 2].map(offset =>
+            new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1)).toISOString()
+          ),
+        ];
+        const id = crypto.randomUUID();
+        const [machine] = await tx
+          .insert(schema.usage_machine)
+          .values({ machine_id: id, machine_numeric_id: 2 ** 31 })
+          .returning();
+        const rows = await tx
+          .insert(schema.microdollar_usage_v2)
+          .values(
+            dates.map(created_at => ({
+              id,
+              created_at,
+              machine_numeric_id: machine.machine_numeric_id,
+              cost: 0,
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_write_tokens: 0,
+              cache_hit_tokens: 0,
+            }))
+          )
+          .returning({ leaf: sql<string>`tableoid::regclass::text` });
+        expect(rows.map(row => row.leaf).sort()).toEqual(
+          dates.map(date => `microdollar_usage_v2_${date.slice(0, 7).replace('-', '_')}`).sort()
+        );
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});
+
 it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usage', async () => {
   const result = await schemaTestDb.db.execute<{ reloptions: string[] | null }>(sql`
     SELECT reloptions FROM pg_class WHERE oid = to_regclass('public.microdollar_usage')

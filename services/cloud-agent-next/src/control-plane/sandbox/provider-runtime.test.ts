@@ -155,6 +155,38 @@ describe('provider runtime state', () => {
     expect(provider.kind()).toBe('aws-ec2');
   });
 
+  it('projects loose billing attribution to strict identities', async () => {
+    const f = await fixture();
+    const subject = { type: 'org' as const, id: 'org-1', futureField: 'extra' };
+    const actor = { type: 'bot' as const, id: 'bot-1', futureField: 'extra' };
+    const built = {
+      ...adapter('containers'),
+      getBillingProjection: async () => ({
+        sandboxClassName: 'SandboxContainersStandard4',
+        blocked: false,
+        context: {
+          subject,
+          actor,
+          onBehalfOf: { ...subject, futureOnBehalfOf: 'extra' },
+          startEpochMs: 1,
+        },
+      }),
+    } as unknown as ProviderAdapter;
+    const provider = f.runtime(() => built);
+    await provider.bind(pin(), built);
+
+    const projection = await provider.billingProjection();
+
+    expect(projection).toMatchObject({
+      payer: { type: 'org', id: 'org-1' },
+      actor: { type: 'bot', id: 'bot-1' },
+      onBehalfOf: { type: 'org', id: 'org-1' },
+    });
+    expect(Object.keys(projection?.payer ?? {})).toEqual(['type', 'id']);
+    expect(Object.keys(projection?.actor ?? {})).toEqual(['type', 'id']);
+    expect(Object.keys(projection?.onBehalfOf ?? {})).toEqual(['type', 'id']);
+  });
+
   it('fences cleanup and deletion through the restored isolated repository adapter', async () => {
     const f = await fixture();
     const isolatedPin = { ...pin(), isolatedReadOnlyRepository: 'acme/widgets' };

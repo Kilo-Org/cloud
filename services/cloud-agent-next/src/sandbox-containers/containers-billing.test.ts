@@ -15,6 +15,7 @@ const { DurableObjectMock } = vi.hoisted(() => ({
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: DurableObjectMock }));
 
+import { customerBillingFailureSchema } from '@kilocode/session-ingest-contracts';
 import {
   createContainerUsageClient,
   type BudgetVerdict,
@@ -984,6 +985,28 @@ describe('ContainersBilling physical lifecycle', () => {
     await flushPending(pendingTasks);
     expect(billingStopRequests).toHaveLength(1);
     expect(billingStopRequests[0].billingFailure.code).toBe(code);
+  });
+
+  it('projects loose billing subjects in the native billing stop request', async () => {
+    const { instance, meter, storage, pendingTasks, billingStopRequests } = setup();
+    await admit(instance, 'standard-4');
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    const context = storage.map.get(BILLING_CONTEXT_KEY) as Record<string, unknown>;
+    storage.map.set(BILLING_CONTEXT_KEY, {
+      ...context,
+      subject: { ...(context.subject as object), futureSubject: 'extra' },
+    });
+    meter.heartbeatBudget = { verdict: 'stop' };
+    vi.setSystemTime(readSchedules(storage)?.billingHeartbeatTick?.dueAtMs as number);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(billingStopRequests).toHaveLength(1);
+    expect(billingStopRequests[0].billingFailure.payer).toEqual({ type: 'user', id: 'user-1' });
+    expect(customerBillingFailureSchema.parse(billingStopRequests[0].billingFailure)).toEqual(
+      billingStopRequests[0].billingFailure
+    );
   });
 
   it('activates metering when an issued start becomes running during PID 1 confirmation', async () => {

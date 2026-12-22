@@ -195,11 +195,14 @@ export function createProviderRuntime(
         projection = undefined;
       }
       const context = projection?.context;
+      const subject = context?.subject ?? current.billing?.subject;
+      const actor = context?.actor ?? current.billing?.actor;
+      const onBehalfOf = context?.onBehalfOf ?? current.billing?.onBehalfOf;
       const enforcementRequested = current.billing !== null;
       return {
-        payer: context?.subject ?? current.billing?.subject ?? null,
-        actor: context?.actor ?? current.billing?.actor ?? null,
-        onBehalfOf: context?.onBehalfOf ?? current.billing?.onBehalfOf ?? null,
+        payer: subject ? { type: subject.type, id: subject.id } : null,
+        actor: actor ? { type: actor.type, id: actor.id } : null,
+        onBehalfOf: onBehalfOf ? { type: onBehalfOf.type, id: onBehalfOf.id } : null,
         sku: projection === undefined ? null : SANDBOX_USAGE_SKUS[projection.sandboxClassName],
         blocked: projection?.blocked ?? (enforcementRequested ? null : false),
         enforcementRequested,

@@ -2,9 +2,9 @@
 
 ## Scope
 
-Drizzle (`drizzle-orm/durable-sqlite`) with generated migrations is the default convention for new Durable Object SQLite schemas and migrations.
+Drizzle (`drizzle-orm/durable-sqlite`) with generated migrations is the default convention for new Durable Object SQLite schemas and migrations. New Durable Object SQLite queries should use Drizzle's query-builder API.
 
-Raw `ctx.storage.sql.exec` is also permitted and is used by active services that manage SQL directly. For existing Durable Object SQLite code, follow the owning service's established persistence pattern and nearer `AGENTS.md`.
+Raw `ctx.storage.sql.exec` is also permitted and is used by active services that manage SQL directly. Existing services that manage SQL directly with `ctx.storage.sql.exec` are exempt from the Drizzle requirement in `services/AGENTS.md` and should follow their established persistence pattern and nearer `AGENTS.md`.
 
 ## Schema location
 

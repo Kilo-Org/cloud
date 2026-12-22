@@ -20,7 +20,7 @@ import type {
   McpAnalyticsEvent,
   SearchPerformedInput,
 } from './analytics';
-import { JsonRpcFailure } from './types';
+import { JsonRpcFailure, ProtocolAuthorityFailure, UnknownToolFailure } from './types';
 import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
 
 const identity: AnalyticsIdentity = { kiloUserId: 'user-123', organizationId: 'org-123' };
@@ -457,12 +457,20 @@ describe('classifyToolError', () => {
 
   it('uses the frozen shared code table for classification', () => {
     expect(Object.isFrozen(JSON_RPC_ERROR_CODES)).toBe(true);
+    expect(JSON_RPC_ERROR_CODES.INVALID_PARAMS).toBe(-32602);
+    expect(JSON_RPC_ERROR_CODES.INTERNAL_ERROR).toBe(-32000);
     expect(
       classifyToolError(new JsonRpcFailure(JSON_RPC_ERROR_CODES.INVALID_PARAMS, 'invalid'))
     ).toBe('invalid_params');
     expect(
       classifyToolError(new JsonRpcFailure(JSON_RPC_ERROR_CODES.INTERNAL_ERROR, 'internal'))
     ).toBe('internal_error');
+    const unknownTool = new UnknownToolFailure('Unknown tool "nope".');
+    const authorityRefusal = new ProtocolAuthorityFailure('Authority refused.');
+    expect(unknownTool.code).toBe(-32602);
+    expect(authorityRefusal.code).toBe(-32602);
+    expect(classifyToolError(unknownTool)).toBe('unknown_tool');
+    expect(classifyToolError(authorityRefusal)).toBe('invalid_params');
   });
 });
 

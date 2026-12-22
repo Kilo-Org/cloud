@@ -912,7 +912,7 @@ export async function cancelMcpTaskModern(
     const parsed = InterruptSessionOutputSchema.safeParse(raw);
     if (!parsed.success || parsed.data.success !== true) {
       throw new JsonRpcFailure(
-        -32000,
+        JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
         (parsed.success ? parsed.data.message : undefined) ??
           `Could not interrupt child session "${taskId}".`
       );
@@ -979,7 +979,7 @@ export async function getMcpTaskResult(
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw new JsonRpcFailure(
-        -32000,
+        JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
         `Task "${taskId}" is still "${snapshot.task.status}" after waiting. Retry tasks/result or poll tasks/get.`,
         { taskId, status: snapshot.task.status, retryable: true }
       );

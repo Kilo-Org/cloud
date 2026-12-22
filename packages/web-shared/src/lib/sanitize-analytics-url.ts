@@ -90,13 +90,33 @@ const URL_CHAR_SOURCE = String.raw`[^\s"'\x60<>\\,;\P{ASCII}]`;
 const URL_SEPARATOR_SOURCE = String.raw`[,;\P{ASCII}]`;
 // Separators and non-ASCII text inside a query or fragment stay in the match
 // when they are followed by more of the same reference, but end the reference
-// when they start a new one.
-const URL_CHARS_SOURCE = `(?:${URL_CHAR_SOURCE}|${URL_SEPARATOR_SOURCE}+(?=(?!(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//|/|\\?|#))${URL_CHAR_SOURCE}))`;
+// when they start a new absolute reference or query/fragment (possibly after
+// opening punctuation).
+const URL_REFERENCE_START_SOURCE = String.raw`(?:[a-zA-Z][a-zA-Z0-9+.-]*://|\?|#)`;
+const URL_PREFIX_PUNCTUATION_SOURCE = String.raw`[^\sA-Za-z0-9_]*`;
+const URL_CHARS_SOURCE = `(?:${URL_CHAR_SOURCE}|${URL_SEPARATOR_SOURCE}+(?=(?!${URL_PREFIX_PUNCTUATION_SOURCE}(?:${URL_REFERENCE_START_SOURCE}))${URL_CHAR_SOURCE}))`;
 const URL_IN_TEXT = new RegExp(
-  `(?<![A-Za-z0-9_])(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//${URL_CHARS_SOURCE}+|/${URL_CHARS_SOURCE}+)|\\?(?=${URL_CHARS_SOURCE}*=)${URL_CHARS_SOURCE}+|#(?:/${URL_CHARS_SOURCE}*|[A-Za-z0-9_.%+-]+=${URL_CHARS_SOURCE}*)`,
+  `(?<![A-Za-z0-9_])(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//${URL_CHARS_SOURCE}+|/${URL_CHARS_SOURCE}+)|\\?(?=${URL_CHARS_SOURCE}*=)${URL_CHARS_SOURCE}+|#(?:/${URL_CHARS_SOURCE}*|${URL_CHARS_SOURCE}*?=${URL_CHARS_SOURCE}*)`,
   'gu'
 );
+const URL_IN_TEXT_TEST = new RegExp(URL_IN_TEXT.source, 'u');
 const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]+$/;
+
+function sanitizeEmbeddedQueryParams(value: string): string {
+  if (!value.includes('&')) return value;
+  const [head, ...segments] = value.split('&');
+  const kept = segments.filter(segment => {
+    const rawKey = segment.split('=', 1)[0];
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+      // Keep the raw key when percent-decoding fails.
+    }
+    return !SENSITIVE_QUERY_PARAMS.has(key.toLowerCase());
+  });
+  return [head, ...kept].join('&');
+}
 
 function extractFallbackPathname(value: string): string {
   if (value.startsWith('//')) {
@@ -110,7 +130,7 @@ function extractFallbackPathname(value: string): string {
   return pathStart === -1 ? '/' : value.slice(pathStart);
 }
 
-function sanitizeMalformedUrlCandidate(candidate: string): string {
+function sanitizeMalformedUrlCandidate(candidate: string, depth = 0): string {
   const fragmentStart = candidate.indexOf('#');
   const rawFragment = fragmentStart === -1 ? null : candidate.slice(fragmentStart + 1);
   const beforeFragment = fragmentStart === -1 ? candidate : candidate.slice(0, fragmentStart);
@@ -118,18 +138,23 @@ function sanitizeMalformedUrlCandidate(candidate: string): string {
   const rawQuery = queryStart === -1 ? null : beforeFragment.slice(queryStart + 1);
   const rawBase = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
 
-  const sanitizedBase = redactCapabilityPaths(rawBase);
-  const sanitizedPathname = redactCapabilityPaths(extractFallbackPathname(rawBase));
+  const sanitizedBase = sanitizeEmbeddedQueryParams(redactCapabilityPaths(rawBase));
+  const sanitizedPathname = redactCapabilityPaths(
+    sanitizeEmbeddedQueryParams(extractFallbackPathname(rawBase))
+  );
   const sanitizedQuery =
-    rawQuery === null || isSensitivePath(sanitizedPathname) ? '' : sanitizeSearchParams(rawQuery);
-  const sanitizedFragment = rawFragment === null ? '' : sanitizeAnalyticsFragment(rawFragment);
+    rawQuery === null || isSensitivePath(sanitizedPathname)
+      ? ''
+      : sanitizeSearchParams(rawQuery, depth);
+  const sanitizedFragment =
+    rawFragment === null ? '' : sanitizeAnalyticsFragment(rawFragment, depth);
 
   return `${sanitizedBase}${sanitizedQuery ? `?${sanitizedQuery}` : ''}${
     sanitizedFragment ? `#${sanitizedFragment}` : ''
   }`;
 }
 
-function sanitizeUrlTextCandidateCore(candidate: string): string {
+function sanitizeUrlTextCandidateCore(candidate: string, depth = 0): string {
   const isProtocolRelative = candidate.startsWith('//');
   const isRootRelative = candidate.startsWith('/') && !isProtocolRelative;
   const isQueryRelative = candidate.startsWith('?');
@@ -140,15 +165,17 @@ function sanitizeUrlTextCandidateCore(candidate: string): string {
       candidate,
       typeof window === 'undefined' ? 'https://example.test' : window.origin
     );
-    const sanitizedPathname = redactCapabilityPaths(url.pathname);
+    const sanitizedHost = sanitizeEmbeddedQueryParams(url.host);
+    const sanitizedPathname = redactCapabilityPaths(sanitizeEmbeddedQueryParams(url.pathname));
     const rawSearch = url.searchParams.toString();
     const sanitizedSearch = isSensitivePath(sanitizedPathname)
       ? ''
-      : sanitizeSearchParams(rawSearch);
+      : sanitizeSearchParams(rawSearch, depth);
     const rawFragment = url.hash.slice(1);
-    const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
+    const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment, depth);
 
     if (
+      sanitizedHost === url.host &&
       sanitizedPathname === url.pathname &&
       sanitizedSearch === rawSearch &&
       sanitizedFragment === rawFragment
@@ -168,30 +195,34 @@ function sanitizeUrlTextCandidateCore(candidate: string): string {
     const prefix = isRootRelative
       ? ''
       : isProtocolRelative
-        ? `//${url.host}`
-        : HTTP_URL.test(candidate)
+        ? `//${sanitizedHost}`
+        : HTTP_URL.test(candidate) && sanitizedHost === url.host
           ? url.origin
-          : `${url.protocol}//${url.host}`;
+          : `${url.protocol}//${sanitizedHost}`;
 
     return `${prefix}${sanitizedPathname}${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
       sanitizedFragment ? `#${sanitizedFragment}` : ''
     }`;
   } catch {
-    return sanitizeMalformedUrlCandidate(candidate);
+    return sanitizeMalformedUrlCandidate(candidate, depth);
   }
 }
 
-function sanitizeUrlTextCandidate(candidate: string): string {
+function sanitizeUrlTextCandidate(candidate: string, depth = 0): string {
   const trailing = candidate.match(TRAILING_URL_PUNCTUATION)?.[0] ?? '';
   const core = trailing ? candidate.slice(0, -trailing.length) : candidate;
-  const sanitizedCore = sanitizeUrlTextCandidateCore(core);
+  const sanitizedCore = sanitizeUrlTextCandidateCore(core, depth);
   return sanitizedCore === core ? candidate : `${sanitizedCore}${trailing}`;
 }
 
-export function sanitizeAnalyticsUrlText(value: string): string {
+function sanitizeAnalyticsUrlTextWithDepth(value: string, depth: number): string {
   return redactCapabilityPaths(value).replace(URL_IN_TEXT, candidate =>
-    sanitizeUrlTextCandidate(candidate)
+    sanitizeUrlTextCandidate(candidate, depth)
   );
+}
+
+export function sanitizeAnalyticsUrlText(value: string): string {
+  return sanitizeAnalyticsUrlTextWithDepth(value, 0);
 }
 
 /**
@@ -199,7 +230,7 @@ export function sanitizeAnalyticsUrlText(value: string): string {
  * `#confirm_code=...`) gets the same sensitive-key policy as a query string. A plain
  * anchor fragment (`#top`) carries no pairs and is kept.
  */
-export function sanitizeAnalyticsFragment(fragment: string): string {
+export function sanitizeAnalyticsFragment(fragment: string, depth = 0): string {
   const queryStart = fragment.indexOf('?');
   const route = queryStart === -1 ? '' : fragment.slice(0, queryStart);
   if (
@@ -211,11 +242,16 @@ export function sanitizeAnalyticsFragment(fragment: string): string {
       queryStart === -1 ? fragment : fragment.slice(0, queryStart)
     );
     if (queryStart === -1 || isSensitivePath(sanitizedRoute)) return sanitizedRoute;
-    const sanitizedQuery = sanitizeSearchParams(fragment.slice(queryStart + 1));
+    const sanitizedQuery = sanitizeSearchParams(fragment.slice(queryStart + 1), depth);
     return `${sanitizedRoute}${sanitizedQuery ? `?${sanitizedQuery}` : ''}`;
   }
   if (!fragment.includes('=')) return fragment;
-  return sanitizeSearchParams(fragment);
+  if (/^[A-Za-z0-9_.%+-]+=/.test(fragment)) return sanitizeSearchParams(fragment, depth);
+  const separator = fragment.indexOf('&');
+  if (separator === -1) return fragment;
+  const anchor = fragment.slice(0, separator);
+  const sanitizedParams = sanitizeSearchParams(fragment.slice(separator + 1), depth);
+  return sanitizedParams ? `${anchor}&${sanitizedParams}` : anchor;
 }
 
 /** A path with its own query and fragment sanitized. */
@@ -223,7 +259,7 @@ function sanitizeNestedPath(value: string, depth: number): string {
   const fragmentStart = value.indexOf('#');
   const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
   const fragment =
-    fragmentStart === -1 ? '' : sanitizeAnalyticsFragment(value.slice(fragmentStart + 1));
+    fragmentStart === -1 ? '' : sanitizeAnalyticsFragment(value.slice(fragmentStart + 1), depth);
   const queryStart = beforeFragment.indexOf('?');
   const path = redactCapabilityPaths(
     queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart)
@@ -254,7 +290,17 @@ function sanitizeSearchParams(searchParams: string, depth = 0): string {
       sanitizedParams.append(key, sanitizedValue);
       return;
     }
-    sanitizedParams.append(key, value);
+    if (depth >= MAX_NESTED_PATH_DEPTH) {
+      if (URL_IN_TEXT_TEST.test(value)) {
+        changed = true;
+        return;
+      }
+      sanitizedParams.append(key, value);
+      return;
+    }
+    const sanitizedValue = sanitizeAnalyticsUrlTextWithDepth(value, depth + 1);
+    if (sanitizedValue !== value) changed = true;
+    sanitizedParams.append(key, sanitizedValue);
   });
   return changed ? sanitizedParams.toString() : searchParams;
 }

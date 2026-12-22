@@ -488,6 +488,43 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('open https://app.kilo.ai/cloud#/callback?q=%E6%97%A5%E6%9C%AC%E8%AA%9E');
   });
 
+  it('sanitizes parameters after internal delimiters followed by paths or punctuation', () => {
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?q=日本語/テスト&token=secret')
+    ).toBe(
+      'open https://app.kilo.ai/credits?q=%E6%97%A5%E6%9C%AC%E8%AA%9E%2F%E3%83%86%E3%82%B9%E3%83%88'
+    );
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?fields=name,/path&token=secret')
+    ).toBe('open https://app.kilo.ai/credits?fields=name%2C%2Fpath');
+    expect(
+      sanitizeAnalyticsUrlText(
+        'See https://app.kilo.ai/credits?plan=pro,(https://app.kilo.ai/credits?token=secret)'
+      )
+    ).toBe('See https://app.kilo.ai/credits?plan=pro,(https://app.kilo.ai/credits)');
+    expect(
+      sanitizeAnalyticsUrlText(
+        'See https://app.kilo.ai/credits?plan=pro,[https://app.kilo.ai/credits?token=secret]'
+      )
+    ).toBe('See https://app.kilo.ai/credits?plan=pro,[https://app.kilo.ai/credits]');
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?fields=name,//path&token=secret')
+    ).toBe('open https://app.kilo.ai/credits?fields=name%2C%2F%2Fpath');
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?q=日本語//テスト&token=secret')
+    ).toBe(
+      'open https://app.kilo.ai/credits?q=%E6%97%A5%E6%9C%AC%E8%AA%9E%2F%2F%E3%83%86%E3%82%B9%E3%83%88'
+    );
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?q=日本語(#top)&token=secret')
+    ).toBe('open https://app.kilo.ai/credits?q=日本語(#top)');
+    expect(
+      sanitizeAnalyticsUrlText(
+        'See https://app.kilo.ai/credits?q=a,(https://example.com/foo)&token=secret'
+      )
+    ).toBe('See https://app.kilo.ai/credits?q=a,(https://example.com/foo)');
+  });
+
   it('preserves hash-route query encoding when no parameters are removed', () => {
     expect(sanitizeAnalyticsUrlText('open https://app.kilo.ai/cloud#/callback?q=a%20b')).toBe(
       'open https://app.kilo.ai/cloud#/callback?q=a%20b'

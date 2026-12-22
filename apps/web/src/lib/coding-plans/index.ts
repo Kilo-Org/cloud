@@ -415,8 +415,9 @@ export async function subscribeToCodingPlan(
       actorUserId: userId,
     });
   } catch (error) {
+    // Abort stops further candidate rows; an in-flight decrypt settles in the background
+    // without delaying the error, and its rejection is already handled above.
     preparationController.abort();
-    await preparedPromise.catch(() => {});
     throw error;
   }
   const prepared = await preparedPromise;
@@ -733,8 +734,9 @@ export async function reassignSubscriptionCredential(
         actorUserId: adminUserId,
       });
     } catch (error) {
+      // Abort stops further candidate rows; an in-flight decrypt settles in the background
+      // without delaying the error, and its rejection is already handled above.
       preparationController.abort();
-      await preparedPromise.catch(() => {});
       logError('Coding plan credential reassignment could not create a data key', {
         subscriptionId,
         message: error instanceof Error ? error.message : undefined,

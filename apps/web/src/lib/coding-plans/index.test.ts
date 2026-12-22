@@ -34,7 +34,11 @@ import {
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
+import {
+  gateConcurrentKms,
+  gateDecryptForDataKeyRefusal,
+  sealedInventoryColumns,
+} from '@/tests/helpers/coding-plan-inventory.helper';
 import {
   byok_api_keys,
   coding_plan_availability_intents,
@@ -558,32 +562,49 @@ describe('coding plans', () => {
   it('starts data-key creation and inventory decrypt concurrently before the transaction', async () => {
     const user = await createUserWithBalance(COST_MICRODOLLARS);
     await seedInventoryKey('overlap-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
-    const kmsFetch = global.fetch;
-    const started: string[] = [];
-    let releaseOverlap!: () => void;
-    const overlap = new Promise<void>(resolve => {
-      releaseOverlap = resolve;
-    });
-    const overlapDeadline = new Promise<never>((_, reject) => {
-      const timer = setTimeout(() => reject(new Error('KMS requests did not overlap')), 1_000);
-      void overlap.then(() => clearTimeout(timer));
-    });
-    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (isFakeByokKmsRequest(input)) {
-        started.push(new URL(String(input)).pathname);
-        if (started.length === 2) releaseOverlap();
-        await Promise.race([overlap, overlapDeadline]);
-      }
-      return kmsFetch(input, init);
-    }) as unknown as typeof fetch;
+    const gate = gateConcurrentKms();
     try {
       await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'overlap-subscribe');
     } finally {
-      global.fetch = kmsFetch;
+      gate.restore();
     }
 
-    expect(started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
-    expect(started).toHaveLength(2);
+    expect(gate.started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
+    expect(gate.started).toHaveLength(2);
+  });
+
+  it('rejects a purchase promptly when the data key is refused while a decrypt is in flight', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('refused-data-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    const gate = gateDecryptForDataKeyRefusal();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const purchase = subscribeToCodingPlan(
+        user.id,
+        BYTEPLUS_PLAN_ID,
+        'refused-data-key-subscribe'
+      ).then(
+        () => 'resolved',
+        (error: unknown) => error
+      );
+      // Arm the deadlock guard only after the refusal, so the preflight queries and the
+      // start of the decrypt are not counted against the error-path budget.
+      await gate.dataKeyRefused;
+      const outcome = await Promise.race([
+        purchase,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('timed out waiting for the data-key refusal')),
+            1_000
+          );
+        }),
+      ]);
+      expect(String(outcome)).toContain('BYOK KMS /data-key failed with status 403');
+    } finally {
+      clearTimeout(timer);
+      gate.release();
+      gate.restore();
+    }
   });
 
   it('fails the purchase before charging or claiming credentials when KMS is unavailable', async () => {

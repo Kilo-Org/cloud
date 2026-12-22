@@ -16,7 +16,6 @@ import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-f
 import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import {
   TEST_BYOK_DATA_KEY,
-  isFakeByokKmsRequest,
   testByokEnvelope,
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
@@ -41,6 +40,8 @@ import {
   requeueManualCredentialRevocation,
 } from '@/lib/coding-plans/revocation';
 import {
+  gateConcurrentKms,
+  gateDecryptForDataKeyRefusal,
   insertInventoryRow,
   sealedInventoryColumns,
 } from '@/tests/helpers/coding-plan-inventory.helper';
@@ -52,34 +53,6 @@ const MINIMAX_PLAN_ID = 'minimax-token-plan-plus';
 const COST_MICRODOLLARS = 20_000_000;
 
 const kms = useFakeByokKms();
-
-/** Gates the first KMS request until the second starts, so sequential awaits fail. */
-function gateConcurrentKms() {
-  const kmsFetch = global.fetch;
-  const started: string[] = [];
-  let releaseOverlap!: () => void;
-  const overlap = new Promise<void>(resolve => {
-    releaseOverlap = resolve;
-  });
-  const deadline = new Promise<never>((_, reject) => {
-    const timer = setTimeout(() => reject(new Error('KMS requests did not overlap')), 1_000);
-    void overlap.then(() => clearTimeout(timer));
-  });
-  global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (isFakeByokKmsRequest(input)) {
-      started.push(new URL(String(input)).pathname);
-      if (started.length === 2) releaseOverlap();
-      await Promise.race([overlap, deadline]);
-    }
-    return kmsFetch(input, init);
-  }) as typeof fetch;
-  return {
-    started,
-    restore: () => {
-      global.fetch = kmsFetch;
-    },
-  };
-}
 
 afterEach(async () => {
   await db.delete(coding_plan_terms);
@@ -653,6 +626,38 @@ describe('claiming an inventory credential', () => {
 
     expect(gate.started).toHaveLength(2);
     expect(gate.started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
+  });
+
+  it('reassign fails fast when the data key is refused while a decrypt is in flight', async () => {
+    const { subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    await insertInventoryRow({ ...sealedInventoryColumns('pooled-secret') });
+    const gate = gateDecryptForDataKeyRefusal();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const reassignment = reassignSubscriptionCredential(subscription.id, ADMIN_USER_ID).then(
+        () => 'resolved',
+        (error: unknown) => error
+      );
+      // Arm the deadlock guard only after the refusal, so the preview/preflight queries and
+      // the start of the decrypt are not counted against the error-path budget.
+      await gate.dataKeyRefused;
+      const outcome = await Promise.race([
+        reassignment,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('timed out waiting for the data-key refusal')),
+            1_000
+          );
+        }),
+      ]);
+      expect(String(outcome)).toContain('Unable to create an encryption key');
+    } finally {
+      clearTimeout(timer);
+      gate.release();
+      gate.restore();
+    }
   });
 
   it('reassign does not claim a row whose envelope is null', async () => {

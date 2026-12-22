@@ -449,7 +449,7 @@ import {
   nextUtsSocketAlarm,
   recheckUtsSockets,
   setUtsSocketHeaders,
-  utsSocketRecordFromHeaders,
+  utsSocketHeaderState,
   type UtsSocketRevocationChecker,
 } from '../../uts-socket-revocation.js';
 import { createControlPlanePreview, type ControlPlanePreview } from './preview.js';
@@ -7623,11 +7623,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const sandboxId = this.registration.sandboxId;
       const statusRequest = this.sandboxStatusStreamRequest(this.registration);
       if (statusRequest === null) return new Response('Sandbox unavailable', { status: 503 });
+      const utsHeaders = utsSocketHeaderState(request.headers);
+      if (utsHeaders.kind === 'invalid') return new Response('Unauthorized', { status: 401 });
+      const utsSocket = utsHeaders.kind === 'valid' ? utsHeaders.record : null;
       try {
         const sandboxPeer = this.sandboxPeerFor(sandboxId);
         if (sandboxPeer === null) throw new Error('Sandbox unavailable');
         const headers = new Headers(statusRequest.headers);
-        const utsSocket = utsSocketRecordFromHeaders(request.headers);
         if (utsSocket !== null) setUtsSocketHeaders(headers, utsSocket);
         return await sandboxPeer.fetch(new Request(statusRequest, { headers }));
       } catch {

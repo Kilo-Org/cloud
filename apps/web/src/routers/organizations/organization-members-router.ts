@@ -366,6 +366,7 @@ async function readOrgMemberWithBotFlag(
 
 export const organizationsMembersRouter = createTRPCRouter({
   listPublic: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .output(PublicOrganizationMembersSchema)
     .query(async ({ input }) => {

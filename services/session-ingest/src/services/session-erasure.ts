@@ -46,34 +46,20 @@ export function logSessionErasePending(
  * then the next oldest row per user, and so on. A large backlog for one user cannot fill the
  * whole batch while other users have due rows.
  *
- * The candidate set is bounded before ranking: the recursive step takes each due user from the
- * supporting partial index, and the lateral step reads at most `limit` due rows per user, so the
- * window never sorts an entire user's backlog.
+ * The candidate set is bounded before ranking: one bounded pass takes at most `limit` due users
+ * from the supporting partial index, and the lateral step reads at most `limit` due rows per
+ * user, so the window never sorts an entire user's backlog.
  */
 async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<PendingSessionErase[]> {
   const now = new Date().toISOString();
   const result = await db.execute<{ kiloUserId: string; sessionId: string }>(sql`
-    WITH RECURSIVE due_users AS (
-      (
-        SELECT r.kilo_user_id
-        FROM cli_session_retirements AS r
-        WHERE r.erase_after IS NOT NULL
-          AND r.erase_after <= ${now}
-        ORDER BY r.kilo_user_id ASC, r.erase_after ASC, r.session_id ASC
-        LIMIT 1
-      )
-      UNION ALL
-      SELECT next_user.kilo_user_id
-      FROM due_users AS u
-      CROSS JOIN LATERAL (
-        SELECT r.kilo_user_id
-        FROM cli_session_retirements AS r
-        WHERE r.erase_after IS NOT NULL
-          AND r.erase_after <= ${now}
-          AND r.kilo_user_id > u.kilo_user_id
-        ORDER BY r.kilo_user_id ASC, r.erase_after ASC, r.session_id ASC
-        LIMIT 1
-      ) AS next_user
+    WITH due_users AS (
+      SELECT DISTINCT ON (r.kilo_user_id) r.kilo_user_id
+      FROM cli_session_retirements AS r
+      WHERE r.erase_after IS NOT NULL
+        AND r.erase_after <= ${now}
+      ORDER BY r.kilo_user_id ASC, r.erase_after ASC, r.session_id ASC
+      LIMIT ${limit}
     ),
     candidates AS (
       SELECT r.kilo_user_id, r.session_id, r.erase_after

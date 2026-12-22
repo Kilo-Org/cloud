@@ -64,7 +64,9 @@ describe('drainSessionErases scheduled sweep', () => {
     expect(update.where).toHaveBeenCalledTimes(10);
 
     const query = new PgDialect().sqlToQuery(statements[0]!).sql.replace(/\s+/g, ' ').trim();
-    expect(query).toContain('WITH RECURSIVE due_users AS');
+    expect(query).not.toContain('WITH RECURSIVE');
+    expect(query).toContain('WITH due_users AS');
+    expect(query).toContain('SELECT DISTINCT ON (r.kilo_user_id) r.kilo_user_id');
     expect(query).toContain('FROM due_users AS u CROSS JOIN LATERAL');
     expect(query).toContain(
       'ROW_NUMBER() OVER ( PARTITION BY c.kilo_user_id ORDER BY c.erase_after ASC, c.session_id ASC ) AS user_rank'

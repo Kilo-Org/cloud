@@ -2,6 +2,7 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type * as z from 'zod';
+import type { PersonalEnvironmentBuildRead } from '@cloud-agent-shared/personal-environment-build-read';
 import {
   environmentBuildLogsSchema,
   environmentBuildStatusSchema,
@@ -30,8 +31,6 @@ import { queryScopedEnvironmentBuild } from './scoped-browser-read';
  * authorizes each one again (owner, organization role, repository); the web
  * router's role check only shapes the UI's errors.
  */
-
-type PersonalRead = 'getEnvironmentBuildStatus' | 'getEnvironmentBuildLogs';
 
 type EnvironmentBuildReadContext = Pick<
   TRPCContext,
@@ -66,7 +65,7 @@ async function readPersonalEnvironmentBuild<T>(
   user: User,
   read: EnvironmentBuildReadContext,
   headersList: Headers | undefined,
-  procedure: PersonalRead,
+  procedure: PersonalEnvironmentBuildRead,
   input: object,
   output: z.ZodType<T>
 ): Promise<T> {

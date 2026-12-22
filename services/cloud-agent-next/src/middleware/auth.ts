@@ -43,8 +43,10 @@ import {
 } from '../bot-work-grant.js';
 import {
   PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
+  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES,
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-} from '../environment-build/personal-read.js';
+  type PersonalEnvironmentBuildRead,
+} from '../shared/personal-environment-build-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
@@ -210,10 +212,11 @@ const personalEnvironmentBuildRead = {
   requiresSession: true,
   org: 'forbidden',
 } as const;
-const environmentBuildReaderRoutes = {
-  getEnvironmentBuildStatus: personalEnvironmentBuildRead,
-  getEnvironmentBuildLogs: personalEnvironmentBuildRead,
-};
+const environmentBuildReaderRoutes = Object.fromEntries(
+  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES.map(
+    procedure => [procedure, personalEnvironmentBuildRead] as const
+  )
+) as Readonly<Record<PersonalEnvironmentBuildRead, typeof personalEnvironmentBuildRead>>;
 
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.

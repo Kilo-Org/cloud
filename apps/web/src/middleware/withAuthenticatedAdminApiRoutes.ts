@@ -57,7 +57,7 @@ export function hasOwnAdminCheck(pathname: string): boolean {
  * blocked and session state from the database on every request, through
  * `getUserFromAuth({ adminOnly: true })` or an admin tRPC procedure, and
  * `withAuthenticatedAdminApiRoutes.test.ts` fails when a handler stops doing
- * that. Where `UTS_BROWSER_SESSIONS` selects UTS, a staff browser holds a UTS
+ * that. Where this deployment serves UTS browser sessions, a staff browser holds a UTS
  * session that carries no NextAuth claim, so the handler's staff admission (the
  * same for either session family) is the only gate.
  */

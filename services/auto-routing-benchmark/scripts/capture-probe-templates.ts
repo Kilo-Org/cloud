@@ -129,7 +129,7 @@ type VariantChoice = { variant: string | null; effort: string | null; rank: numb
 function effortRank(effort: string): number {
   const index = (REASONING_EFFORTS as readonly string[]).indexOf(effort);
   if (effort === 'high') return 0;
-  if (index === -1) return REASONING_EFFORTS.length;
+  if (index === -1) return REASONING_EFFORTS.length + 1;
   return REASONING_EFFORTS.length - index;
 }
 
@@ -142,7 +142,7 @@ function variantChoice(model: CatalogModel): VariantChoice {
     return [{ variant, effort, rank: effortRank(effort) }];
   });
   const best = rated.toSorted((a, b) => a.rank - b.rank || a.variant.localeCompare(b.variant))[0];
-  return best ?? { variant: null, effort: null, rank: REASONING_EFFORTS.length + 1 };
+  return best ?? { variant: null, effort: null, rank: REASONING_EFFORTS.length + 2 };
 }
 
 type FamilySelection = {

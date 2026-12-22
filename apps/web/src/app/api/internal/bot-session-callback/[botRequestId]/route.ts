@@ -26,6 +26,7 @@ import { markBotRequestCloudAgentSessionTerminalStrict } from '@/lib/bot/request
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
 import { escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
+import { LinearBotLinkAuthorizationUnavailable } from '@/lib/bot/linear-authorization';
 import { getBotPlatform } from '@/lib/bot/platforms';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -484,6 +485,16 @@ ${cloudAgentResultsForPrompt}`;
       completedStepCount,
     });
   } catch (error) {
+    if (error instanceof LinearBotLinkAuthorizationUnavailable) {
+      return await failBotRequestForCallbackProcessingError({
+        botRequestId,
+        platformIntegration,
+        thread,
+        startedAt,
+        errorMessage: error.message,
+        logMessage: 'Failed bot request because Linear authorization was unavailable',
+      });
+    }
     if (!(error instanceof BotCallbackAccessRevokedError)) {
       throw error;
     }

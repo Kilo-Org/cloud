@@ -143,6 +143,7 @@ import {
 } from '@/lib/bot/cloud-agent-session-groups';
 import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
+import { LinearBotLinkAuthorizationUnavailable } from '@/lib/bot/linear-authorization';
 import {
   PlatformIntegrationUnavailableError,
   canKiloUserAccessPlatformIntegration,
@@ -446,6 +447,22 @@ describe('completed callback continuation', () => {
     expect(mockPost).toHaveBeenCalledWith({
       markdown: expect.not.stringMatching(/blocked|disabled/i),
     });
+  });
+
+  test('finalizes continuation when Linear authorization is unavailable', async () => {
+    addSession();
+    const unavailable = new LinearBotLinkAuthorizationUnavailable();
+    jest.mocked(runBotAgent).mockRejectedValueOnce(unavailable);
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message: unavailable.message,
+      })
+    );
+    expect(mockPost).toHaveBeenCalledWith({ markdown: unavailable.message });
   });
 
   test('preserves the genuine final response path', async () => {

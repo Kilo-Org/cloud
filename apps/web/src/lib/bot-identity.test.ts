@@ -1,3 +1,4 @@
+import type { Lock } from 'chat';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   consumeLinkAccountContext,
@@ -6,6 +7,7 @@ import {
   linkKiloUser,
   resolveKiloUserId,
   resolveLinearBotLink,
+  unlinkLinearBotLinkIfCurrent,
   verifyLinkToken,
 } from './bot-identity';
 
@@ -38,6 +40,8 @@ function makeState() {
   const values = new Map<string, unknown>();
   const ttls = new Map<string, number | undefined>();
   const deletes: string[] = [];
+  const locks = new Map<string, string>();
+  let lockCounter = 0;
   const state = {
     set: async (key: string, value: unknown, ttl?: number) => {
       values.set(key, value);
@@ -53,8 +57,17 @@ function makeState() {
       values.set(key, value);
       return true;
     },
+    acquireLock: async (key: string): Promise<Lock | null> => {
+      if (locks.has(key)) return null;
+      const token = `lock-${++lockCounter}`;
+      locks.set(key, token);
+      return { threadId: key, token, expiresAt: Date.now() + 10_000 };
+    },
+    releaseLock: async (lock: Lock) => {
+      if (locks.get(lock.threadId) === lock.token) locks.delete(lock.threadId);
+    },
   };
-  return { state, values, ttls, deletes };
+  return { state, values, ttls, deletes, locks };
 }
 
 const linearIdentity = {
@@ -78,6 +91,41 @@ test('refuses a bare Linear link call without session and SSO bindings', async (
       ssoContext: { browserSso: {} },
     } as never)
   ).rejects.toThrow(/pepper/i);
+});
+
+test.each([
+  ['an empty context', {}],
+  ['a UTS family without interactive context', { userBearerFamily: 'uts' }],
+  [
+    'a UTS family with only browser provenance',
+    { userBearerFamily: 'uts', browserSso: { ssoOrganizationId: 'org-1' } },
+  ],
+  ['interactive UTS context without the UTS family', { utsInteractiveSso: { amr: ['sso'] } }],
+])('refuses a Linear link with %s', async (_label, ssoContext) => {
+  const { state, values } = makeState();
+  await expect(
+    linkKiloUser(state as never, linearIdentity, 'kilo-user-1', {
+      ...linearOptions,
+      ssoContext,
+    } as never)
+  ).rejects.toThrow(/interactive/i);
+  expect(values.size).toBe(0);
+});
+
+test('stores a Linear link with interactive UTS sign-in provenance', async () => {
+  const { state } = makeState();
+  const ssoContext = {
+    userBearerFamily: 'uts',
+    utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org-1' },
+  };
+  await linkKiloUser(state as never, linearIdentity, 'kilo-user-1', {
+    ...linearOptions,
+    ssoContext,
+  } as never);
+  await expect(resolveLinearBotLink(state as never, linearIdentity)).resolves.toMatchObject({
+    userId: 'kilo-user-1',
+    ssoContext,
+  });
 });
 
 test('stores Linear links as bounded, session-bound, hashed records', async () => {
@@ -126,6 +174,155 @@ test('rejects and removes expired Linear links', async () => {
   expect(deletes).toContain(key);
 });
 
+test('rejects and removes a stored Linear link without interactive sign-in provenance', async () => {
+  const { state, values, deletes } = makeState();
+  await linkKiloUser(state as never, linearIdentity, 'kilo-user-1', linearOptions as never);
+  const key = botIdentityRedisKey('linear', 'linear-org-1', 'linear-user-1');
+  const record = values.get(key) as Record<string, unknown>;
+  values.set(key, { ...record, ssoContext: {} });
+
+  await expect(resolveLinearBotLink(state as never, linearIdentity)).resolves.toBeNull();
+  expect(deletes).toContain(key);
+  expect(values.has(key)).toBe(false);
+});
+
+test('keeps a fresh link written after an expired record was read', async () => {
+  const { state, values } = makeState();
+  await linkKiloUser(state as never, linearIdentity, 'kilo-user-1', linearOptions as never);
+  const key = botIdentityRedisKey('linear', 'linear-org-1', 'linear-user-1');
+  const record = values.get(key) as Record<string, unknown>;
+  values.set(key, { ...record, expiresAt: Date.now() - 1 });
+
+  const read = state.get;
+  let replaceAfterRead = true;
+  state.get = async keyToRead => {
+    const value = await read(keyToRead);
+    if (replaceAfterRead && keyToRead === key) {
+      replaceAfterRead = false;
+      values.set(key, record);
+    }
+    return value;
+  };
+
+  await expect(resolveLinearBotLink(state as never, linearIdentity)).resolves.toMatchObject({
+    userId: 'kilo-user-1',
+    expiresAt: record.expiresAt,
+  });
+  expect(values.get(key)).toEqual(record);
+});
+
+test('keeps a replacement link written while a stale conditional unlink runs', async () => {
+  const { state, values } = makeState();
+  const key = botIdentityRedisKey('linear', 'linear-org-1', 'linear-user-1');
+  await linkKiloUser(state as never, linearIdentity, 'kilo-user-1', linearOptions as never);
+  const checked = await resolveLinearBotLink(state as never, linearIdentity);
+  if (!checked) throw new Error('Expected a stored link');
+
+  const read = state.get;
+  let triggerOnRead = true;
+  let replacement: Promise<void> | undefined;
+  state.get = async keyToRead => {
+    const value = await read(keyToRead);
+    if (triggerOnRead && keyToRead === key) {
+      triggerOnRead = false;
+      replacement = linkKiloUser(state as never, linearIdentity, 'kilo-user-2', {
+        ...linearOptions,
+        user: { web_session_pepper: 'replacement-web', api_token_pepper: 'replacement-api' },
+      } as never);
+    }
+    return value;
+  };
+
+  await expect(unlinkLinearBotLinkIfCurrent(state as never, linearIdentity, checked)).resolves.toBe(
+    true
+  );
+  await replacement;
+
+  expect(values.get(key)).toMatchObject({ userId: 'kilo-user-2' });
+});
+
+test('keeps a replacement link written while stale expired-link cleanup runs', async () => {
+  const { state, values } = makeState();
+  const key = botIdentityRedisKey('linear', 'linear-org-1', 'linear-user-1');
+  await linkKiloUser(state as never, linearIdentity, 'kilo-user-1', linearOptions as never);
+  const record = values.get(key) as Record<string, unknown>;
+  values.set(key, { ...record, expiresAt: Date.now() - 1 });
+
+  const read = state.get;
+  let reads = 0;
+  let replacement: Promise<void> | undefined;
+  state.get = async keyToRead => {
+    const value = await read(keyToRead);
+    if (keyToRead === key) {
+      reads += 1;
+      if (reads === 2) {
+        replacement = linkKiloUser(state as never, linearIdentity, 'kilo-user-2', {
+          ...linearOptions,
+          user: { web_session_pepper: 'replacement-web', api_token_pepper: 'replacement-api' },
+        } as never);
+      }
+    }
+    return value;
+  };
+
+  await expect(resolveLinearBotLink(state as never, linearIdentity)).resolves.toBeNull();
+  await replacement;
+
+  expect(values.get(key)).toMatchObject({ userId: 'kilo-user-2' });
+});
+
+test('waits for an in-progress link before conditionally unlinking', async () => {
+  const { state, values } = makeState();
+  const key = botIdentityRedisKey('linear', 'linear-org-1', 'linear-user-1');
+  await linkKiloUser(state as never, linearIdentity, 'kilo-user-1', linearOptions as never);
+  const checked = await resolveLinearBotLink(state as never, linearIdentity);
+  if (!checked) throw new Error('Expected a stored link');
+
+  let releaseWrite: () => void = () => undefined;
+  const writeGate = new Promise<void>(resolve => {
+    releaseWrite = resolve;
+  });
+  let linkStarted: () => void = () => undefined;
+  const linkStartedPromise = new Promise<void>(resolve => {
+    linkStarted = resolve;
+  });
+  const set = state.set;
+  let gated = false;
+  state.set = async (keyToSet, value, ttl) => {
+    if (!gated && keyToSet === key) {
+      gated = true;
+      linkStarted();
+      await writeGate;
+    }
+    await set(keyToSet, value, ttl);
+  };
+
+  const replacement = linkKiloUser(state as never, linearIdentity, 'kilo-user-2', {
+    ...linearOptions,
+    user: { web_session_pepper: 'replacement-web', api_token_pepper: 'replacement-api' },
+  } as never);
+  await linkStartedPromise;
+
+  let contended: () => void = () => undefined;
+  const sawContention = new Promise<void>(resolve => {
+    contended = resolve;
+  });
+  const acquireLock = state.acquireLock;
+  state.acquireLock = async (lockKey: string) => {
+    const lock = await acquireLock(lockKey);
+    if (!lock) contended();
+    return lock;
+  };
+
+  const unlink = unlinkLinearBotLinkIfCurrent(state as never, linearIdentity, checked);
+  await sawContention;
+  releaseWrite();
+  await replacement;
+
+  await expect(unlink).resolves.toBe(false);
+  expect(values.get(key)).toMatchObject({ userId: 'kilo-user-2' });
+});
+
 test.each(['standard', 'lite'] as const)(
   'preserves %s app identity through signed link token verification and replay protection',
   async githubAppType => {
@@ -140,6 +337,12 @@ test.each(['standard', 'lite'] as const)(
         values.set(key, value);
         return true;
       },
+      acquireLock: async (key: string) => ({
+        threadId: key,
+        token: 'lock',
+        expiresAt: Date.now() + 10_000,
+      }),
+      releaseLock: async () => undefined,
     };
     const token = await createLinkAccountToken({
       identity: { platform: 'github', teamId: '777', userId: 'github-user', githubAppType },

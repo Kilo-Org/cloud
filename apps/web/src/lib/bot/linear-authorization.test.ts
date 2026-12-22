@@ -1,3 +1,4 @@
+import type { Lock } from 'chat';
 import { TRPCError } from '@trpc/server';
 import {
   assertOrganizationSso,
@@ -25,6 +26,8 @@ const mockedResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDom
 function makeState() {
   const values = new Map<string, unknown>();
   const deletes: string[] = [];
+  const locks = new Map<string, string>();
+  let lockCounter = 0;
   return {
     values,
     deletes,
@@ -36,6 +39,15 @@ function makeState() {
       delete: async (key: string) => {
         deletes.push(key);
         values.delete(key);
+      },
+      acquireLock: async (key: string): Promise<Lock | null> => {
+        if (locks.has(key)) return null;
+        const token = `lock-${++lockCounter}`;
+        locks.set(key, token);
+        return { threadId: key, token, expiresAt: Date.now() + 10_000 };
+      },
+      releaseLock: async (lock: Lock) => {
+        if (locks.get(lock.threadId) === lock.token) locks.delete(lock.threadId);
       },
     },
   };
@@ -126,6 +138,28 @@ it('refuses and unlinks when the API token pepper was rotated', async () => {
   ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
 
   expect(deletes).toHaveLength(1);
+});
+
+it.each([
+  ['no provenance', {}],
+  ['a UTS family with only browser provenance', { userBearerFamily: 'uts', browserSso: {} }],
+])('rejects and removes a stored link with %s', async (_label, ssoContext) => {
+  const { state, values } = makeState();
+  const key = botIdentityRedisKey('linear', identity.teamId, identity.userId);
+  await storeLink(state);
+  const record = values.get(key) as Record<string, unknown>;
+  values.set(key, { ...record, ssoContext });
+
+  await expect(
+    authorizeLinearBotLink({
+      state: state as never,
+      identity,
+      platformIntegration: integration as never,
+      user: user as never,
+    })
+  ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+
+  expect(values.has(key)).toBe(false);
 });
 
 it("rejects a stale caller without deleting another user's current link", async () => {

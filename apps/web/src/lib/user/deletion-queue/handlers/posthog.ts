@@ -247,23 +247,46 @@ async function lookupPersons(
   host: string,
   environmentId: string,
   headers: Record<string, string>,
-  identity: PosthogIdentity
+  identity: PosthogIdentity,
+  userId?: string | null
 ): Promise<{ persons: PosthogPerson[] } | { outcome: DeletionHandlerOutcome }> {
   const base = environmentsBase(host, environmentId);
   const merged = new Map<string, PosthogPerson>();
-  const params = identity.kind === 'user_id' ? ['distinct_id'] : ['distinct_id', 'email'];
-  for (const param of params) {
+  const lookups: Array<{
+    param: 'distinct_id' | 'email';
+    value: string;
+    filter: { distinctId?: string; email?: string };
+  }> =
+    identity.kind === 'user_id'
+      ? [
+          {
+            param: 'distinct_id',
+            value: identity.value,
+            filter: { distinctId: identity.value },
+          },
+        ]
+      : [
+          { param: 'distinct_id', value: identity.value, filter: { email: identity.value } },
+          { param: 'email', value: identity.value, filter: { email: identity.value } },
+          ...(userId
+            ? [
+                {
+                  param: 'distinct_id' as const,
+                  value: userId,
+                  filter: { distinctId: userId },
+                },
+              ]
+            : []),
+        ];
+  for (const lookupQuery of lookups) {
     const lookup = await deletionFetch(
       context,
-      `${base}/persons/?${param}=${encodeURIComponent(identity.value)}`,
+      `${base}/persons/?${lookupQuery.param}=${encodeURIComponent(lookupQuery.value)}`,
       { headers }
     );
     if ('outcome' in lookup) return lookup;
     if (!lookup.response.ok) return { outcome: classifyPosthogResponse(lookup.response) };
-    const parsed = parsePersons(
-      await readJsonUnknown(lookup.response),
-      identity.kind === 'user_id' ? { distinctId: identity.value } : { email: identity.value }
-    );
+    const parsed = parsePersons(await readJsonUnknown(lookup.response), lookupQuery.filter);
     if (parsed.kind === 'incomplete') {
       return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
     }
@@ -433,7 +456,14 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
     personIds = decrypted;
   }
 
-  const lookup = await lookupPersons(context, host, environmentId, headers, identity);
+  const lookup = await lookupPersons(
+    context,
+    host,
+    environmentId,
+    headers,
+    identity,
+    request.user_id
+  );
   if ('outcome' in lookup) return lookup.outcome;
 
   if (lookup.persons.length === 0) {

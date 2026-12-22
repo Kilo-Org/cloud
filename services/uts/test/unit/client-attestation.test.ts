@@ -73,10 +73,14 @@ function pop(
     aud?: string | string[];
     typ?: string;
     iat?: number;
+    challenge?: string;
     key?: Pair['privateKey'];
   } = {}
 ): Promise<string> {
-  const jwt = new SignJWT({ jti: crypto.randomUUID() })
+  const jwt = new SignJWT({
+    jti: crypto.randomUUID(),
+    ...(overrides.challenge !== undefined ? { challenge: overrides.challenge } : {}),
+  })
     .setProtectedHeader({ alg: 'ES256', typ: overrides.typ ?? 'oauth-client-attestation-pop+jwt' })
     .setAudience(overrides.aud ?? ISSUER)
     .setIssuedAt(overrides.iat ?? NOW_S);
@@ -118,6 +122,66 @@ describe('verifyClientAttestation', () => {
       clientId: CLIENT_ID,
       attester: ATTESTER,
     });
+  });
+
+  it('accepts a PoP that omits the challenge claim without invoking verifyChallenge', async () => {
+    const seen: string[] = [];
+    const outcome = await verifyClientAttestation({
+      headers: new Headers({
+        'OAuth-Client-Attestation': await attestation(),
+        'OAuth-Client-Attestation-PoP': await pop(),
+      }),
+      clientId: CLIENT_ID,
+      issuer: ISSUER,
+      attesterKey: keyOf,
+      now: NOW,
+      verifyChallenge: async challenge => {
+        seen.push(challenge);
+        return false;
+      },
+    });
+    expect(outcome).toMatchObject({ status: 'valid', clientId: CLIENT_ID, attester: ATTESTER });
+    expect(seen).toEqual([]);
+  });
+
+  it('treats an empty-string challenge claim as presented and fails closed', async () => {
+    const att = await attestation();
+    const popJwt = await pop({ challenge: '' });
+    const seen: string[] = [];
+    const rejected = await verifyClientAttestation({
+      headers: new Headers({
+        'OAuth-Client-Attestation': att,
+        'OAuth-Client-Attestation-PoP': popJwt,
+      }),
+      clientId: CLIENT_ID,
+      issuer: ISSUER,
+      attesterKey: keyOf,
+      now: NOW,
+      verifyChallenge: async challenge => {
+        seen.push(challenge);
+        return false;
+      },
+    });
+    expect(seen).toEqual(['']);
+    expect(rejected).toEqual({ status: 'invalid', reason: 'client attestation PoP challenge' });
+
+    expect(await verify(att, popJwt)).toEqual({
+      status: 'invalid',
+      reason: 'client attestation PoP challenge',
+    });
+
+    const accepted = await verifyClientAttestation({
+      headers: new Headers({
+        'OAuth-Client-Attestation': att,
+        'OAuth-Client-Attestation-PoP': popJwt,
+      }),
+      clientId: CLIENT_ID,
+      issuer: ISSUER,
+      attesterKey: keyOf,
+      now: NOW,
+      verifyChallenge: async challenge => challenge === '',
+    });
+    expect(accepted).toMatchObject({ status: 'valid', clientId: CLIENT_ID, attester: ATTESTER });
   });
 
   it('reports absent when neither header is sent, keeping the form-parameter path', async () => {
@@ -329,7 +393,10 @@ describe('attestationChallengeIsValid', () => {
 describe('clientAttestationRefusal', () => {
   const params = paramsOf(new URLSearchParams({ client_id: CLIENT_ID }));
 
-  async function request(withHeaders: boolean): Promise<Request> {
+  async function request(
+    withHeaders: boolean,
+    popClaims: Record<string, unknown> = {}
+  ): Promise<Request> {
     // The endpoint verifies against the real clock, so these JWTs are minted for now.
     const now = Math.floor(Date.now() / 1000);
     const att = await new SignJWT({ cnf: { jwk: instanceJwk } })
@@ -338,7 +405,7 @@ describe('clientAttestationRefusal', () => {
       .setSubject(CLIENT_ID)
       .setExpirationTime(now + 3600)
       .sign(attester.privateKey);
-    const popJwt = await new SignJWT({ jti: crypto.randomUUID() })
+    const popJwt = await new SignJWT({ jti: crypto.randomUUID(), ...popClaims })
       .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
       .setIssuer(CLIENT_ID)
       .setAudience(ISSUER)
@@ -438,6 +505,40 @@ describe('clientAttestationRefusal', () => {
           [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
         },
       }),
+      params,
+      ISSUER,
+      () => attesters,
+      { grants, dpopNonce }
+    );
+    expect(refused?.status).toBe(401);
+    expect(refused?.headers.get('WWW-Authenticate')).toBe(
+      'OAuth-Client-Attestation realm="uts", error="invalid_client"'
+    );
+    expect(await refused?.json()).toMatchObject({ error: 'invalid_client' });
+  });
+
+  it('accepts an omitted challenge and refuses an empty-string challenge with an active nonce key', async () => {
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(32).fill(9),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const dpopNonce = async () => ({ status: 'on' as const, key: hmacKey, strict: false });
+    const grants = (async (
+      work: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => unknown
+    ) => work({ consumeJti: async () => true })) as never;
+
+    expect(
+      await clientAttestationRefusal(await request(true), params, ISSUER, () => attesters, {
+        grants,
+        dpopNonce,
+      })
+    ).toBe(null);
+
+    const refused = await clientAttestationRefusal(
+      await request(true, { challenge: '' }),
       params,
       ISSUER,
       () => attesters,

@@ -1964,7 +1964,9 @@ describe('device approval page cross-device safeguards (RFC 10027)', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
     const html = await response.text();
-    expect(html).toMatch(/<span class="code-hero-value" id="device-user-code"[^>]*>ABCD-EFGH<\/span>/);
+    expect(html).toMatch(
+      /<span class="code-hero-value" id="device-user-code"[^>]*>ABCD-EFGH<\/span>/
+    );
     expect(html).toContain('<div class="details-panel">');
     expect(html).toContain(
       '<button type="button" id="device-approve" data-passkey>Approve</button>'

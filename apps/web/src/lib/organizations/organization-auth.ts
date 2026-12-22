@@ -16,7 +16,10 @@ import {
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
-import type { StepUpRequirementPayload } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  isBrowserSessionCredential,
+  type StepUpRequirementPayload,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   captureUtsOrgMembershipDenial,
@@ -142,13 +145,22 @@ type AuthenticatedRequest = Extract<GetAuthResponse, { authFailedResponse: null 
 
 /** The organization SSO admission context carried by the authenticated request. */
 function organizationSsoContext(auth: AuthenticatedRequest): InteractiveOrganizationSsoContext {
+  const hasBrowserSession =
+    isBrowserSessionCredential(auth.credential) ||
+    (auth.credential === undefined &&
+      auth.userBearerFamily !== 'uts' &&
+      (auth.webSessionId !== undefined ||
+        auth.browserSessionFamily === 'uts' ||
+        auth.ssoSourceOrganizationId !== undefined ||
+        auth.browserSessionSsoOrganization !== undefined));
+
   return {
     ...(auth.userBearerFamily !== undefined && { userBearerFamily: auth.userBearerFamily }),
     ...(auth.utsInteractiveSso !== undefined && { utsInteractiveSso: auth.utsInteractiveSso }),
     ...(auth.signedOrganizationId !== undefined && {
       signedOrganizationId: auth.signedOrganizationId,
     }),
-    ...(auth.webSessionId !== undefined &&
+    ...(hasBrowserSession &&
       auth.userBearerFamily !== 'uts' && {
         browserSso: {
           ...(auth.ssoSourceOrganizationId !== undefined && {

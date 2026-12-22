@@ -410,7 +410,7 @@ export type InteractiveOrganizationSsoContext = {
    */
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
   /** Non-human and service credential markers that keep grant-based admission. */
-  user?: { is_bot?: boolean };
+  user?: object | null;
   botId?: string;
   cloudAgentAuthority?: unknown;
   delegatedWorkload?: boolean;
@@ -460,8 +460,9 @@ export function organizationSsoProofForContext(
 
 /** Whether a non-UTS credential is a non-human workload, bot, or internal service credential. */
 function isNonHumanNonUtsCredential(ctx: InteractiveOrganizationSsoContext): boolean {
+  const user = ctx.user;
   return (
-    ctx.user?.is_bot === true ||
+    (user != null && 'is_bot' in user && user.is_bot === true) ||
     ctx.botId !== undefined ||
     ctx.cloudAgentAuthority !== undefined ||
     ctx.delegatedWorkload === true ||

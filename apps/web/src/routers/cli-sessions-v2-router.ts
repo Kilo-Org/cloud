@@ -109,7 +109,6 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   assertLiveOrganizationSso,
-  assertOrganizationSso,
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';

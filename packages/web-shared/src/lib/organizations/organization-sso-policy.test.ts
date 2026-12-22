@@ -9,6 +9,7 @@ import {
   assertOrganizationSso,
   checkOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
+  type InteractiveOrganizationSsoContext,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
   resolveSsoAuthoritiesForDomains,
@@ -125,6 +126,17 @@ describe('organization SSO policy', () => {
     } finally {
       primarySelect.mockRestore();
     }
+  });
+
+  test('accepts a user context that carries no bot flag', async () => {
+    const organization = await createOrganization({ name: 'User Context SSO Organization' }, [
+      'user-context.example',
+    ]);
+    const context: InteractiveOrganizationSsoContext = { user: { id: 'user-1' } };
+
+    await expect(assertOrganizationSso(context, organization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
   });
 
   test('enforces organization SSO for legacy Kilo API bearers', async () => {

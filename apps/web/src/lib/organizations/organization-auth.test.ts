@@ -817,6 +817,42 @@ describe('getAuthorizedOrgContext', () => {
       }
     });
 
+    test('uses SSO provenance for a browser session without a web session id', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'sso-legacy-browser-session.example.test',
+      });
+
+      const admitted = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({
+          user,
+          authFailedResponse: null,
+          ssoSourceOrganizationId: testOrganizationId,
+        }),
+      });
+      expect(admitted.success).toBe(true);
+
+      const refused = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({
+          user,
+          authFailedResponse: null,
+          credential: 'session',
+        }),
+      });
+      expect(refused.success).toBe(false);
+      if (!refused.success) {
+        expect(refused.nextResponse.status).toBe(403);
+        await expect(refused.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
     test('admits a personal UTS bearer to an organization without an SSO policy', async () => {
       const user = await insertTestUser({ is_admin: false });
       await db.insert(organization_memberships).values({

@@ -1,6 +1,6 @@
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_session_retirements } from '@kilocode/db/schema';
-import { and, eq, isNotNull, lte } from 'drizzle-orm';
+import { and, eq, isNotNull, lte, sql } from 'drizzle-orm';
 import type { Env } from '../env';
 import { clearSessionLocalState } from './session-local-state';
 
@@ -11,6 +11,8 @@ const ERASE_RETRY_MS = 60_000;
 export type SessionEraseRoute = 'scheduled_sweep' | 'http_session_delete' | 'rpc_session_delete';
 
 type SessionEraseFailureReason = 'pending_query_failed' | 'local_state_failed' | 'sweep_failed';
+
+type PendingSessionErase = { kiloUserId: string; sessionId: string };
 
 /**
  * A failed worklist query. An RPC caller must still reject, so it receives this fixed code
@@ -39,40 +41,48 @@ export function logSessionErasePending(
   console.error('session_erase_pending', { route, reason });
 }
 
-export async function drainSessionErases(
+/**
+ * Selects the due worklist in per-user round-robin order: each user's oldest due row first,
+ * then the next oldest row per user, and so on. A large backlog for one user cannot fill the
+ * whole batch while other users have due rows.
+ */
+async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<PendingSessionErase[]> {
+  const result = await db.execute<{ kiloUserId: string; sessionId: string }>(sql`
+    WITH ranked AS (
+      SELECT
+        r.kilo_user_id,
+        r.session_id,
+        r.erase_after,
+        ROW_NUMBER() OVER (
+          PARTITION BY r.kilo_user_id
+          ORDER BY r.erase_after ASC, r.session_id ASC
+        ) AS user_rank
+      FROM cli_session_retirements AS r
+      WHERE r.erase_after IS NOT NULL
+        AND r.erase_after <= ${new Date().toISOString()}
+    )
+    SELECT
+      r.kilo_user_id AS "kiloUserId",
+      r.session_id AS "sessionId"
+    FROM ranked
+    JOIN cli_session_retirements AS r
+      ON r.kilo_user_id = ranked.kilo_user_id
+     AND r.session_id = ranked.session_id
+    ORDER BY ranked.user_rank ASC, r.erase_after ASC, r.session_id ASC
+    LIMIT ${limit}
+    FOR KEY SHARE OF r
+  `);
+  return result.rows;
+}
+
+async function erasePendingRows(
+  db: WorkerDb,
   env: Env,
   route: SessionEraseRoute,
   deadlineAt: number,
-  tree?: { kiloUserId: string; rootSessionId: string }
+  rows: PendingSessionErase[]
 ): Promise<boolean> {
-  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const pending = cli_session_retirements;
-  let rows: { kiloUserId: string; sessionId: string }[] = [];
-  try {
-    rows = await db
-      .select({ kiloUserId: pending.kilo_user_id, sessionId: pending.session_id })
-      .from(pending)
-      .where(
-        and(
-          isNotNull(pending.erase_after),
-          tree
-            ? and(
-                eq(pending.kilo_user_id, tree.kiloUserId),
-                eq(pending.erase_root_session_id, tree.rootSessionId)
-              )
-            : lte(pending.erase_after, new Date().toISOString())
-        )
-      )
-      .orderBy(tree ? pending.session_id : pending.erase_after)
-      .limit(ERASE_BATCH_SIZE + 1)
-      .for('key share');
-  } catch {
-    // A scheduled caller catches this and resolves; an RPC caller must still reject.
-    throw new SessionEraseQueryError();
-  }
-
-  const more = rows.length > ERASE_BATCH_SIZE;
-  if (more) rows.pop();
   const outcomes = await Promise.all(
     rows.map(async ({ kiloUserId, sessionId }) => {
       let retryAfter: string | null = null;
@@ -95,5 +105,89 @@ export async function drainSessionErases(
       return retryAfter === null;
     })
   );
-  return !more && outcomes.every(Boolean);
+  return outcomes.every(Boolean);
+}
+
+async function drainScopedSessionErases(
+  db: WorkerDb,
+  env: Env,
+  route: SessionEraseRoute,
+  deadlineAt: number,
+  tree: { kiloUserId: string; rootSessionId: string }
+): Promise<boolean> {
+  const pending = cli_session_retirements;
+  let rows: PendingSessionErase[] = [];
+  try {
+    rows = await db
+      .select({ kiloUserId: pending.kilo_user_id, sessionId: pending.session_id })
+      .from(pending)
+      .where(
+        and(
+          isNotNull(pending.erase_after),
+          eq(pending.kilo_user_id, tree.kiloUserId),
+          eq(pending.erase_root_session_id, tree.rootSessionId)
+        )
+      )
+      .orderBy(pending.session_id)
+      .limit(ERASE_BATCH_SIZE + 1)
+      .for('key share');
+  } catch {
+    // A scheduled caller catches this and resolves; an RPC caller must still reject.
+    throw new SessionEraseQueryError();
+  }
+
+  const more = rows.length > ERASE_BATCH_SIZE;
+  if (more) rows.pop();
+  const complete = await erasePendingRows(db, env, route, deadlineAt, rows);
+  return !more && complete;
+}
+
+async function drainScheduledSessionErases(
+  db: WorkerDb,
+  env: Env,
+  route: SessionEraseRoute,
+  deadlineAt: number
+): Promise<boolean> {
+  const attempted = new Set<string>();
+  let allOk = true;
+  while (Date.now() < deadlineAt) {
+    let rows: PendingSessionErase[] = [];
+    try {
+      rows = await selectDueEraseBatch(db, ERASE_BATCH_SIZE + 1);
+    } catch {
+      // A scheduled caller catches this and resolves; an RPC caller must still reject.
+      throw new SessionEraseQueryError();
+    }
+
+    if (rows.length === 0) return allOk;
+    const more = rows.length > ERASE_BATCH_SIZE;
+    if (more) rows.pop();
+
+    const fresh = rows.filter(row => {
+      const key = `${row.kiloUserId}\n${row.sessionId}`;
+      if (attempted.has(key)) return false;
+      attempted.add(key);
+      return true;
+    });
+    if (fresh.length === 0) return false;
+
+    const complete = await erasePendingRows(db, env, route, deadlineAt, fresh);
+    allOk = allOk && complete;
+    if (!more) return allOk;
+    if (Date.now() >= deadlineAt) return false;
+  }
+  return false;
+}
+
+export async function drainSessionErases(
+  env: Env,
+  route: SessionEraseRoute,
+  deadlineAt: number,
+  tree?: { kiloUserId: string; rootSessionId: string }
+): Promise<boolean> {
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+  if (tree) {
+    return drainScopedSessionErases(db, env, route, deadlineAt, tree);
+  }
+  return drainScheduledSessionErases(db, env, route, deadlineAt);
 }

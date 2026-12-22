@@ -1036,6 +1036,9 @@ describe('scheduled session erase sweep', () => {
 
   it('resolves and logs only the safe event when the pending query fails', async () => {
     vi.mocked(getWorkerDb).mockReturnValue({
+      execute: vi.fn(async () => {
+        throw eraseError();
+      }),
       select: vi.fn(() => {
         throw eraseError();
       }),
@@ -1073,6 +1076,7 @@ describe('scheduled session erase sweep', () => {
     };
     const update = { set: vi.fn(() => update), where: vi.fn(async () => undefined) };
     vi.mocked(getWorkerDb).mockReturnValue({
+      execute: vi.fn(async () => ({ rows })),
       select: vi.fn(() => select),
       update: vi.fn(() => update),
     } as unknown as ReturnType<typeof getWorkerDb>);
@@ -1120,6 +1124,7 @@ describe('scheduled session erase sweep', () => {
       }),
     };
     vi.mocked(getWorkerDb).mockReturnValue({
+      execute: vi.fn(async () => ({ rows })),
       select: vi.fn(() => select),
       update: vi.fn(() => update),
     } as unknown as ReturnType<typeof getWorkerDb>);

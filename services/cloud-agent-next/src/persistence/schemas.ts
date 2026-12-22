@@ -31,6 +31,7 @@ import {
   mcpSecretValueSchema,
   mcpServerConfigSchema,
   mcpServersRecordSchema,
+  storedMcpTimeoutSchema,
 } from '../shared/prepare-session-limits.js';
 import {
   MODEL_ID_FORMAT_DESCRIPTION,
@@ -124,8 +125,14 @@ export const modelIdSchema = z
  */
 export const MCPServerConfigSchema = mcpServerConfigSchema(MCPSecretValueSchema);
 
-/** A stored MCP server: secret values may also be AAD-bound KMS envelopes. */
-export const StoredMCPServerConfigSchema = mcpServerConfigSchema(StoredMCPSecretValueSchema);
+/**
+ * A stored MCP server: secret values may also be AAD-bound KMS envelopes, and
+ * legacy records may carry a fractional timeout that must stay readable.
+ */
+export const StoredMCPServerConfigSchema = mcpServerConfigSchema(
+  StoredMCPSecretValueSchema,
+  storedMcpTimeoutSchema
+);
 
 /** Discriminated payload for the initial execution on a newly-prepared session. */
 export const InitialExecutionPayloadSchema = z.discriminatedUnion('type', [

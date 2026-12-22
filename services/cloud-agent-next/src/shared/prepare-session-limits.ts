@@ -238,11 +238,24 @@ const mcpTimeoutSchema = z
   });
 
 /**
+ * Timeout of a stored MCP server. Persisted metadata and credential snapshots
+ * written before integer validation was unified may carry fractional
+ * milliseconds, so reading them keeps the previous tolerance instead of making
+ * the session unreadable.
+ */
+export const storedMcpTimeoutSchema = z.number().min(1).max(MAX_MCP_TIMEOUT_MS);
+
+/**
  * MCP server configuration shape shared by the web input, Worker persistence,
  * and sandbox attach protocol. The caller supplies the value schema because
- * attach only accepts plaintext while storage may also carry envelopes.
+ * attach only accepts plaintext while storage may also carry envelopes. The
+ * timeout schema defaults to the integer rule used for new caller input and the
+ * attach protocol; persisted metadata passes `storedMcpTimeoutSchema` instead.
  */
-export function mcpServerConfigSchema<ValueSchema extends z.ZodType>(valueSchema: ValueSchema) {
+export function mcpServerConfigSchema<ValueSchema extends z.ZodType>(
+  valueSchema: ValueSchema,
+  timeoutSchema: z.ZodType<number> = mcpTimeoutSchema
+) {
   return z.discriminatedUnion('type', [
     z
       .object({
@@ -250,7 +263,7 @@ export function mcpServerConfigSchema<ValueSchema extends z.ZodType>(valueSchema
         command: mcpCommandSchema,
         environment: mcpEnvOrHeadersRecordSchema(valueSchema).optional(),
         enabled: z.boolean().optional(),
-        timeout: mcpTimeoutSchema.optional(),
+        timeout: timeoutSchema.optional(),
       })
       .strict(),
     z
@@ -259,7 +272,7 @@ export function mcpServerConfigSchema<ValueSchema extends z.ZodType>(valueSchema
         url: mcpRemoteUrlSchema,
         headers: mcpEnvOrHeadersRecordSchema(valueSchema).optional(),
         enabled: z.boolean().optional(),
-        timeout: mcpTimeoutSchema.optional(),
+        timeout: timeoutSchema.optional(),
       })
       .strict(),
   ]);

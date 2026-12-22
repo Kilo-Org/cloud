@@ -1298,6 +1298,18 @@ describe('prepareSession config caps', () => {
     ).toBe(true);
   });
 
+  it('still reads a stored MCP server with a legacy fractional timeout', () => {
+    const fractional = { type: 'remote' as const, url: 'https://example.test/mcp', timeout: 1.5 };
+    expect(StoredMCPServerConfigSchema.safeParse(fractional).success).toBe(true);
+    expect(MCPServerConfigSchema.safeParse(fractional).success).toBe(false);
+    expect(StoredMCPServerConfigSchema.safeParse({ ...fractional, timeout: 0 }).success).toBe(
+      false
+    );
+    expect(
+      StoredMCPServerConfigSchema.safeParse({ ...fractional, timeout: 3_600_001 }).success
+    ).toBe(false);
+  });
+
   it('caps plain MCP secret values at 8192 characters like the attach schema', () => {
     const environment = (value: string) => ({
       type: 'local' as const,

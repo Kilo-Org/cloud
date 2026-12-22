@@ -5,8 +5,13 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { ServiceTokenError, type MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
+  SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX,
+  SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX,
+  organizationNotificationOwnerKey,
   resolveNotificationRecipientUserIds,
   resolveNotificationRecipientUserIdsForOwners,
+  securityNotificationOwnerKey,
+  userNotificationOwnerKey,
 } from './recipients.js';
 import { dispatchNotification, runSecurityNotificationSweep } from './sweep.js';
 import { supersededSecurityFindingResultSchema } from '../security-finding-supersession.js';
@@ -174,6 +179,15 @@ function createStagedRecoveryDb(
 }
 
 describe('resolveNotificationRecipientUserIdsForOwners', () => {
+  it('builds owner keys from the shared prefix constants', () => {
+    expect(SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX).toBe('org:');
+    expect(SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX).toBe('user:');
+    expect(organizationNotificationOwnerKey('org-1')).toBe('org:org-1');
+    expect(userNotificationOwnerKey('user-1')).toBe('user:user-1');
+    expect(securityNotificationOwnerKey({ organizationId: 'org-1' })).toBe('org:org-1');
+    expect(securityNotificationOwnerKey({ userId: 'user-1' })).toBe('user:user-1');
+  });
+
   it('batches organization membership lookup across enabled organization owners', async () => {
     const dialect = new PgDialect();
     const queries: RenderedQuery[] = [];
@@ -1644,6 +1658,7 @@ describe('SLA notification materialization', () => {
     expect(rankOrder).toBeDefined();
     expect(rankOrder!.sql).toMatch(/partition by/i);
     expect(rankOrder!.sql).toMatch(/COALESCE\('org:' \|\|/);
+    expect(rankOrder!.sql).toContain("'user:' ||");
   });
 
   it('enforces a per-owner dispatch cap while dispatching other owners', async () => {

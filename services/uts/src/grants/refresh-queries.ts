@@ -1,4 +1,5 @@
 import {
+  UTS_ACCOUNT_AUDIENCE,
   UTS_MAX_TOKENS_PER_CALL,
   type UtsOrgRole,
   isOidcScope,
@@ -104,15 +105,19 @@ export function selectTokenScopes(
           )
       : [...scopes];
   const audiences = chosen.map(scope => scope.slice(0, scope.indexOf(':')));
-  // An OIDC scope names the issuer's own identity claims, never an RFC 8707 resource: it rides
-  // beside the resources the other scopes name.
+  // An OIDC scope names the issuer's own identity claims, never an RFC 8707 resource: it covers
+  // the issuer audience when that resource is named, but does not require naming it.
+  const hasOidcScope = chosen.some(isOidcScope);
   const targeted = chosen
     .filter(scope => !isOidcScope(scope))
     .map(scope => scope.slice(0, scope.indexOf(':')));
   if (
     resources !== null &&
     (targeted.some(audience => !resources.includes(audience)) ||
-      resources.some(resource => !targeted.includes(resource)))
+      resources.some(
+        resource =>
+          !targeted.includes(resource) && !(hasOidcScope && resource === UTS_ACCOUNT_AUDIENCE)
+      ))
   )
     return { outcome: 'invalid_target' };
   if (

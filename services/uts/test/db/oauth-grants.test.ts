@@ -6,7 +6,9 @@ import {
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_MCP_CATALOG_READ_SCOPE,
   TokenResponseSchema,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
+  UTS_OPENID_EMAIL_SCOPE,
   type UtsOrgsListResponse,
   type UtsSsoResolveResponse,
   utsScopeEntry,
@@ -736,6 +738,73 @@ describe('code exchange', () => {
     });
     const result = await grants.exchangeCode(exchangeInput(fixture, { resources: ['kilo-chat'] }));
     expect(result).toMatchObject({ outcome: 'issued', scopes: ['kilo-chat:messages.read'] });
+  });
+
+  it('selects and refreshes an OIDC scope with the issuer resource', async () => {
+    const accountId = await insertAccount(owner);
+    const { clientId, consentId } = await thirdPartyConsent(
+      accountId,
+      `{${UTS_OPENID_EMAIL_SCOPE}}`
+    );
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId,
+        browserSessionId: null,
+        redirectUri: 'https://client.example.com/callback',
+        audiences: [UTS_ACCOUNT_AUDIENCE],
+        scopes: [UTS_OPENID_EMAIL_SCOPE],
+        orgId: null,
+        codeChallenge: challenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: null });
+    const refreshToken = token();
+    const exchange = (scopes: string[], resources: string[]) =>
+      grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId,
+        redirectUri: 'https://client.example.com/callback',
+        codeChallenge: challenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(refreshToken),
+        scopes,
+        resources,
+      });
+    expect(await exchange([UTS_OPENID_EMAIL_SCOPE], ['gateway'])).toEqual({
+      outcome: 'invalid_target',
+      feedEntries: [],
+    });
+    expect(await exchange([UTS_OPENID_EMAIL_SCOPE], [UTS_ACCOUNT_AUDIENCE])).toMatchObject({
+      outcome: 'issued',
+      scopes: [UTS_OPENID_EMAIL_SCOPE],
+    });
+
+    const rotated = token();
+    const refresh = (resources: string[]) =>
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: sha256(refreshToken),
+        clientId,
+        newTokenHash: sha256(rotated),
+        scopes: null,
+        resources,
+      });
+    expect(await refresh(['gateway'])).toEqual({
+      outcome: 'invalid_target',
+      feedEntries: [],
+    });
+    expect(await refresh([UTS_ACCOUNT_AUDIENCE])).toMatchObject({
+      outcome: 'issued',
+      scopes: [UTS_OPENID_EMAIL_SCOPE],
+    });
   });
 
   it('records the proof jti under the proof key, so each proof works once', async () => {

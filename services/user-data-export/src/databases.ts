@@ -1,6 +1,10 @@
 import { databaseTypeParsers, getWorkerDb, pg } from '@kilocode/db/client';
 import { organizationExportAccess } from '@kilocode/db/organization-export-access';
 import {
+  EXPORT_MESSAGE_OPERATION,
+  type ExportMessageOperation,
+} from '@kilocode/db/user-data-export-file';
+import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   type UserDataExportStatus,
 } from '@kilocode/worker-uts-auth';
@@ -289,7 +293,7 @@ export function createStateDb(binding: HyperdriveBinding) {
     async claimOutboxGeneration(input: {
       exportId: string;
       generation: number;
-      operation: 'generate';
+      operation: ExportMessageOperation;
       caller: DispatchCaller;
     }): Promise<OutboxClaim | null> {
       const owner =
@@ -404,7 +408,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         FROM stale
         WHERE outbox.export_id = stale.id
           AND outbox.generation = stale.dispatch_generation
-          AND outbox.operation = 'generate'
+          AND outbox.operation = ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}
           AND outbox.sent_at IS NOT NULL
       `);
     },

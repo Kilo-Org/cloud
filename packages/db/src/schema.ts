@@ -253,6 +253,7 @@ import type { CodeReviewThreadResolutionBinding } from './schema-types';
 import type { AuditDetail, SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
+import { EXPORT_MESSAGE_OPERATION, type ExportMessageOperation } from './user-data-export-contract';
 
 /**
  * Generates a complete check constraint for an enum column.
@@ -1207,7 +1208,7 @@ export const user_data_export_outbox = pgTable(
       .notNull()
       .references(() => user_data_exports.id, { onDelete: 'cascade' }),
     generation: integer().notNull(),
-    operation: text().$type<'generate'>().notNull().default('generate'),
+    operation: text().$type<ExportMessageOperation>().notNull().default(EXPORT_MESSAGE_OPERATION),
     available_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     attempt_count: integer().notNull().default(0),
     sent_at: timestamp({ withTimezone: true, mode: 'string' }),
@@ -1226,7 +1227,10 @@ export const user_data_export_outbox = pgTable(
     index('IDX_user_data_export_outbox_pending')
       .on(table.available_at, table.created_at, table.id)
       .where(sql`${table.sent_at} IS NULL`),
-    check('user_data_export_outbox_operation_check', sql`${table.operation} = 'generate'`),
+    check(
+      'user_data_export_outbox_operation_check',
+      sql`${table.operation} = ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}`
+    ),
     check('user_data_export_outbox_generation_nonnegative', sql`${table.generation} >= 0`),
     check('user_data_export_outbox_attempt_count_nonnegative', sql`${table.attempt_count} >= 0`),
   ]

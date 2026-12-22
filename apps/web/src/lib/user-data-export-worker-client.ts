@@ -2,6 +2,10 @@ import 'server-only';
 
 import { z } from 'zod';
 import { resourceOriginOf, USER_DATA_EXPORT_UTS_ROUTES } from '@kilocode/uts-contracts';
+import {
+  EXPORT_MESSAGE_OPERATION,
+  EXPORT_MESSAGE_SCHEMA_VERSION,
+} from '@kilocode/db/user-data-export-file';
 import { USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -215,7 +219,12 @@ export async function dispatchUserDataExport(input: {
   const response = await postExportWorker(
     USER_DATA_EXPORT_UTS_ROUTES.dispatch.path,
     input.kiloUserId,
-    { version: 1, operation: 'generate', exportId: input.exportId, generation: input.generation },
+    {
+      version: EXPORT_MESSAGE_SCHEMA_VERSION,
+      operation: EXPORT_MESSAGE_OPERATION,
+      exportId: input.exportId,
+      generation: input.generation,
+    },
     undefined,
     input.browserSession,
     { exportId: input.exportId, generation: input.generation }
@@ -236,7 +245,7 @@ export async function requestUserDataExportDownload(input: {
   const response = await postExportWorker(
     USER_DATA_EXPORT_UTS_ROUTES.download.path,
     input.kiloUserId,
-    { version: 1, exportId: input.exportId },
+    { version: EXPORT_MESSAGE_SCHEMA_VERSION, exportId: input.exportId },
     undefined,
     input.browserSession
   );

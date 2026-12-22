@@ -819,7 +819,9 @@ async function forwardRuntimeCredentialProxy(
   };
   // Decode the path once. The destination below and every route allowlist read
   // this decoded path, so the token audience always matches the upstream.
-  const classified = classifyRuntimeCredentialProxyPath(route, pathname);
+  const classified = classifyRuntimeCredentialProxyPath(route, pathname, {
+    botRuntime: 'runtime' in claims && claims.runtime === 'bot',
+  });
   if (!classified) return rejectRoute(undefined);
   const { path, audience: destination } = classified;
   const inferencePath = runtimeProxyGatewayInferencePath(route, c.req.method, path);

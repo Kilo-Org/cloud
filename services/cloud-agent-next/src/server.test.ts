@@ -799,7 +799,8 @@ describe('server /terminal', () => {
 describe('server runtime credential proxy', () => {
   async function handle(
     kiloSessionId = 'kilo_proxy',
-    sessionId = 'workspace_proxy'
+    sessionId = 'workspace_proxy',
+    botRuntime = false
   ): Promise<string> {
     return issueRuntimeCredentialProxyHandle(
       { NEXTAUTH_SECRET: secret } as never,
@@ -820,7 +821,7 @@ describe('server runtime credential proxy', () => {
       }),
       undefined,
       undefined,
-      true
+      botRuntime
     );
   }
 
@@ -1046,7 +1047,7 @@ describe('server runtime credential proxy', () => {
         destination: string
       ) => (destination === 'ingest-binding' ? lease : null),
     });
-    const authorization = `Bearer ${await handle(root)}`;
+    const authorization = `Bearer ${await handle(root, 'workspace_proxy', true)}`;
     const request = (id: string) =>
       new Request(
         `https://worker.test/api/runtime-credential-proxy/ingest/api/session/${id}/export`,
@@ -1061,6 +1062,77 @@ describe('server runtime credential proxy', () => {
     expect(requests).toEqual([
       { path: `/internal/session/${root}/export`, headers: { 'x-kilo-user-id': 'usr_proxy' } },
     ]);
+  });
+
+  it('routes bot-runtime organization model catalog requests through kilo-gateway destination and attestation', async () => {
+    const env = Object.assign(createEnv(), { WORKER_URL: 'https://worker.test' });
+    const orgId = '9eaf084e-06c7-4322-b622-9450fbd503be';
+    const lease = {
+      token: 'https://api.kilo.ai:bot-runtime-lease',
+      organizationId: orgId,
+      botRuntime: true,
+      runtimeAuthorization: {
+        userId: 'usr_proxy',
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        resourceId: 'workspace_proxy',
+      },
+    };
+    const resolve = vi
+      .fn()
+      .mockImplementation(async (_handle: string, _proof: string, destination: string) =>
+        destination === 'kilo-gateway' ? lease : null
+      );
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] })));
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const botHandle = await issueRuntimeCredentialProxyHandle(
+        env,
+        {
+          version: 2,
+          grantId: '22222222-2222-4222-8222-222222222222',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          sessionId: 'workspace_proxy',
+          kiloSessionId: 'kilo_proxy',
+          userId: 'usr_proxy',
+          nonce: 'a'.repeat(43),
+          mode: 'contained',
+          plane: 'control',
+          allocationId: 'alloc_proxy',
+          providerInstanceId: 'prov_proxy',
+          wrapperInstanceId: 'wrap_proxy',
+          connectionId: 'conn_proxy',
+          leaseExpiresAt: Date.now() + 60_000,
+          state: 'active',
+        },
+        Date.now(),
+        undefined,
+        true
+      );
+      const response = await fetchWorker(
+        new Request(`https://worker.test/api/openrouter/organizations/${orgId}/models`, {
+          headers: { Authorization: `Bearer ${botHandle}` },
+        }),
+        env
+      );
+      expect(response.status).toBe(200);
+      expect(resolve).toHaveBeenCalledWith(botHandle, undefined, 'kilo-gateway');
+      const [forwarded] = upstream.mock.calls[0] as [Request];
+      expect(new URL(forwarded.url).pathname).toBe(`/api/gateway/organizations/${orgId}/models`);
+      await expect(
+        verifyRuntimeProxyAttestation({
+          value: forwarded.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+          secret: env.NEXTAUTH_SECRET,
+          audience: 'kilo-gateway',
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+          bearer: lease.token,
+        })
+      ).resolves.toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('routes verified facade requests and leaves non-handles to ordinary routing', async () => {

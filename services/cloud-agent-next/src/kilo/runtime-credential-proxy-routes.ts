@@ -148,16 +148,22 @@ const ORGANIZATION_MODEL_CATALOG_PATH =
 /**
  * The attestation plane that authenticates the upstream endpoint, which is not
  * always the plane of the upstream host. The gateway app serves the
- * organization model catalog with the shared web (kilo-api) tRPC context, so a
- * provider-facade request to it must carry a kilo-api attestation.
+ * organization model catalog with the shared web (kilo-api) tRPC context for
+ * ordinary sessions, so a provider-facade request to it carries a kilo-api
+ * attestation — except for bot-runtime sessions, which only hold a
+ * kilo-gateway:inference lease and authenticate through the gateway's
+ * bot-runtime catalog path with a kilo-gateway attestation.
  */
 function attestationAudience(
   route: RuntimeCredentialProxyRoute,
-  path: string
+  path: string,
+  options?: { botRuntime?: boolean }
 ): RuntimeProxyAttestationAudience {
   if (route === 'backend') return 'kilo-api';
   if (route === 'ingest') return 'session-ingest';
-  if (route === 'provider' && ORGANIZATION_MODEL_CATALOG_PATH.test(path)) return 'kilo-api';
+  if (route === 'provider' && ORGANIZATION_MODEL_CATALOG_PATH.test(path)) {
+    return options?.botRuntime ? 'kilo-gateway' : 'kilo-api';
+  }
   return 'kilo-gateway';
 }
 
@@ -176,10 +182,11 @@ export type RuntimeCredentialProxyPath = {
  */
 export function classifyRuntimeCredentialProxyPath(
   route: RuntimeCredentialProxyRoute,
-  pathname: string
+  pathname: string,
+  options?: { botRuntime?: boolean }
 ): RuntimeCredentialProxyPath | null {
   const path = safePathname(pathname);
-  return path === null ? null : { path, audience: attestationAudience(route, path) };
+  return path === null ? null : { path, audience: attestationAudience(route, path, options) };
 }
 
 function logicalProviderPath(pathname: string, organizationId: string | undefined): string | null {

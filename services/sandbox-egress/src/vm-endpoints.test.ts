@@ -6,7 +6,11 @@ import {
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   type AwsStackProxyGrant,
 } from '@kilocode/worker-utils/aws-stack-proxy';
-import { createVmEndpointServer } from './vm-endpoints.js';
+import {
+  createVmEndpointServer,
+  isPrivilegedSourcePort,
+  type UnprivilegedVmEndpointEvent,
+} from './vm-endpoints.js';
 
 const grant: AwsStackProxyGrant = {
   address: '127.0.0.1',
@@ -19,7 +23,13 @@ const grant: AwsStackProxyGrant = {
 };
 const handle = 'header.payload.signature';
 
-async function serve(granted: boolean, options: { now?: () => number } = {}) {
+async function serve(
+  granted: boolean,
+  options: {
+    now?: () => number;
+    onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
+  } = {}
+) {
   const launch = vi.fn(async (_grant: AwsStackProxyGrant) => Response.json({ argv: ['wrapper'] }));
   const stopped = vi.fn(async (_grant: AwsStackProxyGrant) => {});
   const gitSign = vi.fn(
@@ -37,6 +47,7 @@ async function serve(granted: boolean, options: { now?: () => number } = {}) {
   });
   const server = createVmEndpointServer({
     now: options.now,
+    onUnprivilegedPort: options.onUnprivilegedPort ?? (() => {}),
     lookup,
     certificateAuthority: () => '-----BEGIN CERTIFICATE-----\n',
     launch,
@@ -394,6 +405,37 @@ describe('stack proxy VM endpoints', () => {
         body: 'commit',
       });
       expect(denied.status).toBe(429);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('classifies privileged TCP source ports strictly within 1..1023', () => {
+    expect(isPrivilegedSourcePort(1)).toBe(true);
+    expect(isPrivilegedSourcePort(512)).toBe(true);
+    expect(isPrivilegedSourcePort(1023)).toBe(true);
+    expect(isPrivilegedSourcePort(0)).toBe(false);
+    expect(isPrivilegedSourcePort(1024)).toBe(false);
+    expect(isPrivilegedSourcePort(54321)).toBe(false);
+    expect(isPrivilegedSourcePort(-1)).toBe(false);
+    expect(isPrivilegedSourcePort(512.5)).toBe(false);
+    expect(isPrivilegedSourcePort(undefined)).toBe(false);
+  });
+
+  it('records telemetry on unprivileged /launch and /stopped while preserving expand compatibility', async () => {
+    const events: UnprivilegedVmEndpointEvent[] = [];
+    const f = await serve(true, { onUnprivilegedPort: event => events.push(event) });
+    try {
+      expect((await f.call('/ca.pem')).status).toBe(200);
+      expect((await f.call('/launch', 'POST')).status).toBe(405);
+      expect(events).toHaveLength(0);
+
+      expect((await f.call('/launch')).status).toBe(200);
+      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect(events.map(e => e.path)).toEqual(['/launch', '/stopped']);
+      expect(
+        events.every(e => e.grant.instanceId === grant.instanceId && (e.remotePort ?? 0) >= 1024)
+      ).toBe(true);
     } finally {
       f.server.close();
     }

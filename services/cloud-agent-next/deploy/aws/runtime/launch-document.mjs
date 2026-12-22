@@ -1,5 +1,6 @@
-import { createHash, X509Certificate } from 'node:crypto';
+import { createHash, randomInt, X509Certificate } from 'node:crypto';
 import { chmod, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -160,6 +161,163 @@ async function startRuntime(document, stdin, trust) {
 
 const STACK_PROXY_PORT = 3129;
 const POLL_MS = 1_000;
+const PRIVILEGED_PORT_MIN = 512;
+const PRIVILEGED_PORT_MAX = 1023;
+const MAX_PRIVILEGED_PORT_ATTEMPTS = 64;
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function isRetryableLocalPortError(error) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error.code === 'EADDRINUSE' || error.code === 'EADDRNOTAVAIL')
+  );
+}
+
+function buildRequestHeaders(method, initHeaders) {
+  const headers = {};
+  if (initHeaders !== undefined) {
+    for (const [key, value] of new Headers(initHeaders).entries()) {
+      headers[key] = value;
+    }
+  }
+  if (method === 'POST' && headers['content-length'] === undefined) {
+    headers['content-length'] = '0';
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined;
+}
+
+function sendPrivilegedRequest(requestFn, url, method, localPort, headers, redirect, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('AWS stack proxy request aborted'));
+      return;
+    }
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    const req = requestFn(
+      {
+        hostname: url.hostname,
+        port: url.port ? Number(url.port) : 80,
+        path: `${url.pathname}${url.search}`,
+        method,
+        localPort,
+        agent: false,
+        headers,
+        signal,
+      },
+      res => {
+        const status = res.statusCode ?? 0;
+        if (REDIRECT_STATUSES.has(status) && redirect === 'error') {
+          res.on('error', () => {
+            // Drain/destroy errors after rejecting a redirect must not crash the launcher.
+          });
+          res.destroy();
+          finish(reject, new Error('Unexpected redirect from AWS stack proxy'));
+          return;
+        }
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) {
+            for (const entry of value) headers.append(key, entry);
+          } else {
+            headers.set(key, value);
+          }
+        }
+        if (NULL_BODY_STATUSES.has(status)) {
+          res.resume();
+          res.once('end', () => finish(resolve, new Response(null, { status, headers })));
+          res.once('error', error => finish(reject, error));
+          return;
+        }
+        const chunks = [];
+        let size = 0;
+        res.on('data', chunk => {
+          size += chunk.byteLength;
+          if (size > MAX_DOCUMENT_BYTES) {
+            res.destroy();
+            finish(reject, new Error('AWS launch document is too large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.once('end', () => {
+          const body = Buffer.concat(chunks, size);
+          finish(resolve, new Response(body, { status, headers }));
+        });
+        res.once('error', error => finish(reject, error));
+      }
+    );
+    req.once('error', error => finish(reject, error));
+    req.end();
+  });
+}
+
+/**
+ * Issues plain HTTP requests to the stack proxy from a privileged TCP source port (< 1024).
+ * Only root / CAP_NET_BIND_SERVICE processes on the EC2 host can bind these ports, separating
+ * the root sandbox launcher from unprivileged kilo-workload processes on the same VM.
+ */
+export function createPrivilegedProxyFetch(options = {}) {
+  const requestFn = options.request ?? httpRequest;
+  const minPort = options.minPort ?? PRIVILEGED_PORT_MIN;
+  const maxPort = options.maxPort ?? PRIVILEGED_PORT_MAX;
+  const rand = options.randomInt ?? randomInt;
+  const span = maxPort - minPort + 1;
+  if (
+    !Number.isInteger(minPort) ||
+    !Number.isInteger(maxPort) ||
+    minPort < 1 ||
+    maxPort >= 1024 ||
+    span < 1
+  ) {
+    throw new Error('Invalid privileged port range');
+  }
+  const attempts = Math.min(options.maxAttempts ?? MAX_PRIVILEGED_PORT_ATTEMPTS, span);
+  return async function privilegedProxyFetch(urlInput, init = {}) {
+    const url = new URL(urlInput);
+    if (url.protocol !== 'http:') {
+      throw new Error('Privileged proxy fetch supports http URLs only');
+    }
+    if (init.body !== undefined && init.body !== null) {
+      throw new Error('Privileged proxy fetch does not support request bodies');
+    }
+    const method = (init.method ?? 'GET').toUpperCase();
+    const headers = buildRequestHeaders(method, init.headers);
+    const redirect = init.redirect ?? 'error';
+    const start = rand(0, span);
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const localPort = minPort + ((start + attempt) % span);
+      try {
+        return await sendPrivilegedRequest(
+          requestFn,
+          url,
+          method,
+          localPort,
+          headers,
+          redirect,
+          init.signal
+        );
+      } catch (error) {
+        if (isRetryableLocalPortError(error) && attempt + 1 < attempts) continue;
+        throw error;
+      }
+    }
+    throw new Error('Unable to bind a privileged source port for AWS stack proxy');
+  };
+}
+
+function defaultProxyFetch() {
+  return typeof process.getuid === 'function' && process.getuid() === 0
+    ? createPrivilegedProxyFetch()
+    : fetch;
+}
 
 /** The stack's DHCP options name the proxy as the only DNS server, so its address is the VM's DNS. */
 export async function stackProxyAddress(path = '/run/systemd/resolve/resolv.conf') {
@@ -182,7 +340,7 @@ async function readBounded(response) {
  * granted this start yet, so the VM keeps polling; the Worker's startup deadline bounds the wait.
  */
 export async function loadLaunchFromProxy(input = {}) {
-  const fetcher = input.fetch ?? fetch;
+  const fetcher = input.fetch ?? defaultProxyFetch();
   const pause = input.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const now = input.now ?? Date.now;
   for (;;) {
@@ -279,7 +437,9 @@ export async function drainUnitProcesses(input = {}) {
       signalled.add(pid);
       try {
         kill(pid, 'SIGTERM');
-      } catch {}
+      } catch {
+        // Process exited between cgroup scan and signal delivery.
+      }
     }
     await pause(200);
   }
@@ -287,8 +447,8 @@ export async function drainUnitProcesses(input = {}) {
 
 /** The sandbox VM unit. A stop forwards SIGTERM, and a clean exit after it records a clean stop. */
 export async function startLaunchFromProxy(input = {}) {
-  const fetcher = input.fetch ?? fetch;
-  const { base, document } = await loadLaunchFromProxy(input);
+  const fetcher = input.fetch ?? defaultProxyFetch();
+  const { base, document } = await loadLaunchFromProxy({ ...input, fetch: fetcher });
   const child = spawn(document.argv[0], document.argv.slice(1), {
     env: await installProxyTrust(document.env, { tempRoot: input.tempRoot ?? '/run/kilo-boot' }),
     stdio: ['ignore', 'inherit', 'inherit'],

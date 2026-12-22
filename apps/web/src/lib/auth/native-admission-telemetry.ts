@@ -100,12 +100,15 @@ export type NativeAdmissionRecord = {
 /**
  * Why a request ended before the admission gate. `invalid_json` is a body that
  * did not parse; `invalid_request` is a body that parsed but did not match the
- * request schema; `address_rate_limited` is the client-address firewall rule.
+ * request schema; `address_rate_limited` is the client-address firewall rule;
+ * `identity_rejected` is an Android primary identity refused before the Play
+ * Integrity decode ran.
  */
 export type RequestRejectionReason =
   | 'invalid_json'
   | 'invalid_request'
   | 'address_rate_limited'
+  | 'identity_rejected'
   | 'legacy_credential_issuance_retired';
 
 type AdmissionState =

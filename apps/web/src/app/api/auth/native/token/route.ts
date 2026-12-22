@@ -46,9 +46,13 @@ import {
   reportAttestedKeyCollision,
   persistAttestedKey,
   KeyCollisionError,
+  type AdmissionPayload,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  parseNativeAdmissionOrRefuse,
+  verifyAdmissionPayloadOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import {
   startNativeTokenTelemetry,
   type NativeTokenTelemetry,
@@ -133,6 +137,28 @@ function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok:
 
 function admissionRequiredResponse() {
   return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+}
+
+async function verifyTokenAdmission(
+  payload: AdmissionPayload,
+  telemetry: NativeTokenTelemetry
+): Promise<StepResult<VerifyAdmissionOk>> {
+  const admission = await verifyAdmissionPayloadOrRefuse(payload, {
+    telemetry,
+    recovery: true,
+    budgetTier: 'verified',
+  });
+  return admission.ok
+    ? { ok: true, value: admission.verification }
+    : { ok: false, response: admission.response };
+}
+
+function startNativeSigningSecret(): Promise<string> {
+  const signingSecret = readNextAuthSecret();
+  // Refusals do not need a signer. Only credential issuance awaits the
+  // original promise and receives its failure.
+  void signingSecret.catch(() => undefined);
+  return signingSecret;
 }
 
 /**
@@ -800,28 +826,28 @@ async function runNativeTokenExchange(
   const data = validation.data;
   attempt.method = data.provider;
 
-  // ── Steps 1-2: Admission gate and proof verification ─────────────────────
+  // ── Steps 1-2: Admission shape gate ──────────────────────────────────────
   // The raw body carries the proof: the passkey variant of the schema does not
-  // declare it, yet every request must present one.
-  const admission = await verifyNativeAdmissionOrRefuse(body, { telemetry, recovery: true });
-  if (!admission.ok) {
-    return admission.response;
+  // declare it, yet every request must present one. Shape validation is
+  // in-memory and runs before any credential is read or provider/OTP/ticket
+  // state is touched. The expensive verification is ordered per platform by
+  // each provider path: iOS verifies App Attest before provider identity, while
+  // Android verifies the primary identity before charging Play Integrity.
+  const parsedAdmission = parseNativeAdmissionOrRefuse(body, { telemetry });
+  if (parsedAdmission.kind !== 'parsed') {
+    return parsedAdmission.response;
   }
-  const admissionVerification = admission.verification;
-  const nextAuthSecretPromise = readNextAuthSecret();
-  // Refusals do not need a signer. Only credential issuance awaits the
-  // original promise and receives its failure.
-  void nextAuthSecretPromise.catch(() => undefined);
+  const admissionPayload = parsedAdmission.payload;
 
   // ── Step 3: Provider identity verification ───────────────────────────────
   switch (data.provider) {
     case 'passkey':
-      return passkeySignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
+      return passkeySignIn(request, data, admissionPayload, telemetry, attempt);
     case 'email':
-      return emailCodeSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
+      return emailCodeSignIn(request, data, admissionPayload, telemetry, attempt);
     case 'apple':
     case 'google':
-      return providerSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
+      return providerSignIn(request, data, admissionPayload, telemetry, attempt);
   }
 }
 
@@ -834,29 +860,54 @@ async function runNativeTokenExchange(
 async function passkeySignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'passkey' }>,
-  admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt,
-  signingSecret: Promise<string>
+  admissionPayload: AdmissionPayload,
+  telemetry: NativeTokenTelemetry,
+  attempt: AuthAuditAttempt
 ): Promise<Response> {
+  let admission: VerifyAdmissionOk | undefined;
+  let signingSecret: Promise<string> | undefined;
+  const rejectIdentity = (response: Response) => {
+    if (!admission) telemetry.requestRejected('identity_rejected');
+    return response;
+  };
+  const checkKeyOwnership = (verified: VerifyAdmissionOk, userId: string): Response | undefined => {
+    if (verified.existingKeyUserId && verified.existingKeyUserId !== userId) {
+      captureMessage('native_attested_key_ownership_mismatch');
+      countAdmissionCondition('native_admission_refused');
+      return admissionRequiredResponse();
+    }
+    return undefined;
+  };
+
+  // iOS verifies its local App Attest proof before reading identity state so
+  // an unknown-key recovery is answered without burning provider/OTP/ticket
+  // state. Android verifies the primary credential first so a junk proof cannot
+  // spend a Play Integrity decode.
+  if (admissionPayload.platform === 'ios') {
+    const verified = await verifyTokenAdmission(admissionPayload, telemetry);
+    if (!verified.ok) return verified.response;
+    admission = verified.value;
+    signingSecret = startNativeSigningSecret();
+  }
+
   const resolved = await readSignInTicketWithUserAndSsoAuthority(data.ticket);
   if (!resolved) {
-    return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+    return rejectIdentity(NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 }));
   }
 
   const { ticket, user, ssoAuthority } = resolved;
   attempt.userId = ticket.kilo_user_id;
   attempt.email = user?.google_user_email ?? null;
   if (!user) {
-    return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+    return rejectIdentity(NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 }));
   }
-  if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
-    captureMessage('native_attested_key_ownership_mismatch');
-    countAdmissionCondition('native_admission_refused');
-    return admissionRequiredResponse();
+  if (admission) {
+    const ownershipRefusal = checkKeyOwnership(admission, user.id);
+    if (ownershipRefusal) return ownershipRefusal;
   }
 
   if (isBlockedAccount(user)) {
-    return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+    return rejectIdentity(NextResponse.json({ error: 'BLOCKED' }, { status: 403 }));
   }
 
   // Same forced-SSO and blacklist gate every other native provider passes.
@@ -865,13 +916,25 @@ async function passkeySignIn(
     ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
   });
   if (!eligibility.ok) {
-    return eligibilityResponse(eligibility);
+    return rejectIdentity(eligibilityResponse(eligibility));
   }
 
   const rateLimited = await userRateLimitResponse(request, user.id);
   if (rateLimited) {
-    return rateLimited;
+    return rejectIdentity(rateLimited);
   }
+
+  let verifiedAdmission = admission;
+  if (!verifiedAdmission) {
+    const verified = await verifyTokenAdmission(admissionPayload, telemetry);
+    if (!verified.ok) return verified.response;
+    verifiedAdmission = verified.value;
+    admission = verifiedAdmission;
+    signingSecret = startNativeSigningSecret();
+    const ownershipRefusal = checkKeyOwnership(verifiedAdmission, user.id);
+    if (ownershipRefusal) return ownershipRefusal;
+  }
+  const secret = signingSecret ?? startNativeSigningSecret();
 
   // The redemption is the session's claim: it runs after the insert (and the
   // cap enforcement) inside the session's transaction, so a lost redemption
@@ -886,7 +949,7 @@ async function passkeySignIn(
       userAgent,
       user,
       claim,
-      signingSecret,
+      signingSecret: secret,
     });
     if (created) {
       const { sessionId, ...credentials } = created;
@@ -906,11 +969,11 @@ async function passkeySignIn(
       request,
       user,
       method: 'passkey',
-      admission,
+      admission: verifiedAdmission,
       session,
       created: false,
       pendingLinkToken: data.pendingLinkToken,
-      signingSecret,
+      signingSecret: secret,
     });
   } catch (error) {
     await revokeAbandonedSession(session.sessionId);
@@ -926,10 +989,28 @@ async function passkeySignIn(
 async function emailCodeSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'email' }>,
-  admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt,
-  signingSecret: Promise<string>
+  admissionPayload: AdmissionPayload,
+  telemetry: NativeTokenTelemetry,
+  attempt: AuthAuditAttempt
 ): Promise<Response> {
+  let admission: VerifyAdmissionOk | undefined;
+  let signingSecret: Promise<string> | undefined;
+  const rejectIdentity = (response: Response) => {
+    if (!admission) telemetry.requestRejected('identity_rejected');
+    return response;
+  };
+
+  // iOS verifies its local App Attest proof before reserving the code so an
+  // unknown-key recovery leaves the code untouched. Android verifies the code
+  // (and account eligibility) before charging Play Integrity, releasing any
+  // reservation if admission refuses or faults.
+  if (admissionPayload.platform === 'ios') {
+    const verified = await verifyTokenAdmission(admissionPayload, telemetry);
+    if (!verified.ok) return verified.response;
+    admission = verified.value;
+    signingSecret = startNativeSigningSecret();
+  }
+
   // The code is bound to the address it was delivered to, so the account is
   // resolved for that same address. An alias of another account's address is
   // a different address: it settles the alias, and the signup rules refuse it
@@ -946,13 +1027,13 @@ async function emailCodeSignIn(
   attempt.email = existingUser?.google_user_email ?? data.email;
 
   if (reserveResult === 'invalid') {
-    return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
+    return rejectIdentity(NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 }));
   }
   if (reserveResult === 'too_many_attempts') {
-    return NextResponse.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 });
+    return rejectIdentity(NextResponse.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 }));
   }
   if (reserveResult === 'in_progress') {
-    return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
+    return rejectIdentity(NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 }));
   }
 
   let phase: 'reserved' | 'release' | 'committed' = 'reserved';
@@ -970,8 +1051,30 @@ async function emailCodeSignIn(
       : await checkDomainSignInEligibility(email);
     if (!eligibility.ok) {
       phase = 'release';
-      return eligibilityResponse(eligibility);
+      return rejectIdentity(eligibilityResponse(eligibility));
     }
+
+    let verifiedAdmission = admission;
+    if (!verifiedAdmission) {
+      // An existing account's rate limit is an identity gate: reject before
+      // admission rather than settling a user and spending a decode.
+      if (existingUser) {
+        const rateLimited = await userRateLimitResponse(request, existingUser.id);
+        if (rateLimited) {
+          phase = 'release';
+          return rejectIdentity(rateLimited);
+        }
+      }
+      const verified = await verifyTokenAdmission(admissionPayload, telemetry);
+      if (!verified.ok) {
+        phase = 'release';
+        return verified.response;
+      }
+      verifiedAdmission = verified.value;
+      admission = verifiedAdmission;
+      signingSecret = startNativeSigningSecret();
+    }
+    const secret = signingSecret ?? startNativeSigningSecret();
 
     const emailDomain = email.split('@')[1];
     // ── Step 4: User settlement ──────────────────────────────────────────
@@ -987,7 +1090,7 @@ async function emailCodeSignIn(
         display_name: null,
       },
       autoLinkToExistingUser: true,
-      admission,
+      admission: verifiedAdmission,
       attempt,
     });
     if (!settled.ok) {
@@ -1002,9 +1105,9 @@ async function emailCodeSignIn(
     const created = await createNativeSignInSession({
       request,
       user: result.user,
-      admission,
+      admission: verifiedAdmission,
       supportsRefresh: data.supportsRefresh,
-      signingSecret,
+      signingSecret: secret,
     });
     if (!created.ok) {
       phase = 'release';
@@ -1029,12 +1132,12 @@ async function emailCodeSignIn(
       request,
       user: result.user,
       method: 'email',
-      admission,
+      admission: verifiedAdmission,
       session,
       created: result.isNew,
       pendingLinkToken: data.pendingLinkToken,
       deferredSignInEvent: result.deferredSignInEvent,
-      signingSecret,
+      signingSecret: secret,
     });
   } catch (error) {
     // Nothing was delivered, so nothing minted for this request stays usable.
@@ -1133,20 +1236,54 @@ async function verifyProviderIdentity(
 async function providerSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
-  admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt,
-  signingSecret: Promise<string>
+  admissionPayload: AdmissionPayload,
+  telemetry: NativeTokenTelemetry,
+  attempt: AuthAuditAttempt
 ): Promise<Response> {
+  let admission: VerifyAdmissionOk | undefined;
+  let signingSecret: Promise<string> | undefined;
+  const rejectIdentity = (response: Response) => {
+    if (!admission) telemetry.requestRejected('identity_rejected');
+    return response;
+  };
+
+  // iOS verifies its local App Attest proof before the provider identity call
+  // so an unknown-key recovery is answered without burning a single-use token.
+  // Android verifies the provider credential (and linked-account gates) first
+  // so an invalid credential never charges a Play Integrity decode.
+  if (admissionPayload.platform === 'ios') {
+    const verified = await verifyTokenAdmission(admissionPayload, telemetry);
+    if (!verified.ok) return verified.response;
+    admission = verified.value;
+    signingSecret = startNativeSigningSecret();
+  }
+
   const identity = await verifyProviderIdentity(data, attempt);
   if (!identity.ok) {
-    return identity.response;
+    return rejectIdentity(identity.response);
   }
+
+  let verifiedAdmission = admission;
+  if (!verifiedAdmission) {
+    // A linked existing account's rate limit is an identity gate: refuse
+    // before admission instead of settling a user or spending a decode.
+    if (attempt.userId) {
+      const rateLimited = await userRateLimitResponse(request, attempt.userId);
+      if (rateLimited) return rejectIdentity(rateLimited);
+    }
+    const verified = await verifyTokenAdmission(admissionPayload, telemetry);
+    if (!verified.ok) return verified.response;
+    verifiedAdmission = verified.value;
+    admission = verifiedAdmission;
+    signingSecret = startNativeSigningSecret();
+  }
+  const secret = signingSecret ?? startNativeSigningSecret();
 
   // ── Step 4: User settlement ──────────────────────────────────────────────
   const settled = await settleNativeSignIn({
     request,
     ...identity.value,
-    admission,
+    admission: verifiedAdmission,
     attempt,
   });
   if (!settled.ok) {
@@ -1158,9 +1295,9 @@ async function providerSignIn(
   const created = await createNativeSignInSession({
     request,
     user: result.user,
-    admission,
+    admission: verifiedAdmission,
     supportsRefresh: data.supportsRefresh,
-    signingSecret,
+    signingSecret: secret,
   });
   if (!created.ok) {
     return created.response;
@@ -1171,12 +1308,12 @@ async function providerSignIn(
       request,
       user: result.user,
       method: data.provider,
-      admission,
+      admission: verifiedAdmission,
       session: created.value,
       created: result.isNew,
       pendingLinkToken: data.pendingLinkToken,
       deferredSignInEvent: result.deferredSignInEvent,
-      signingSecret,
+      signingSecret: secret,
     });
   } catch (error) {
     await revokeAbandonedSession(created.value.sessionId);

@@ -34,6 +34,8 @@ import {
   persistAttestedKey,
   reportAttestedKeyCollision,
   PlayIntegrityDecodeBudgetExhaustedError,
+  PLAY_INTEGRITY_DECODE_BUDGET_CAP,
+  PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP,
   DEV_SENTINEL_PAYLOAD,
   MAX_ADMISSION_PAYLOAD_CHARS,
   ChallengeRateLimitError,
@@ -1658,6 +1660,49 @@ describe('play integrity decode budget', () => {
       PlayIntegrityDecodeBudgetExhaustedError
     );
     expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  test('charges unauthenticated callers against the lower cap and verified callers against the full cap', async () => {
+    mockChallengeConsumed();
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+    const updates: { setWhere: SQL }[] = [];
+    const onConflictDoUpdate = jest.fn().mockImplementation((config: { setWhere: SQL }) => {
+      updates.push(config);
+      return { returning: jest.fn().mockResolvedValue([{ decodes: 1 }]) };
+    });
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    jest.mocked(db.insert).mockReturnValue({ values } as any);
+
+    await verifyAdmissionAsync(androidAdmission);
+    await verifyAdmissionAsync(androidAdmission, { budgetTier: 'verified' });
+
+    expect(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP).toBeLessThan(
+      PLAY_INTEGRITY_DECODE_BUDGET_CAP
+    );
+    expect(updates).toHaveLength(2);
+    const unauthenticatedParams = new PgDialect().sqlToQuery(updates[0]!.setWhere).params;
+    const verifiedParams = new PgDialect().sqlToQuery(updates[1]!.setWhere).params;
+    expect(unauthenticatedParams).toContain(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP);
+    expect(unauthenticatedParams).not.toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+    expect(verifiedParams).toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+  });
+
+  test('the gate defaults an unauthenticated route to the unauthenticated budget cap', async () => {
+    mockChallengeConsumed();
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+    let setWhere: SQL | undefined;
+    const onConflictDoUpdate = jest.fn().mockImplementation((config: { setWhere: SQL }) => {
+      setWhere = config.setWhere;
+      return { returning: jest.fn().mockResolvedValue([{ decodes: 1 }]) };
+    });
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    jest.mocked(db.insert).mockReturnValue({ values } as any);
+
+    const outcome = await verifyNativeAdmissionOrRefuse({ admission: androidAdmission });
+    expect(outcome.ok).toBe(true);
+    expect(new PgDialect().sqlToQuery(setWhere!).params).toContain(
+      PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP
+    );
   });
 
   test('the gate maps a spent budget to 503 with Retry-After, never ADMISSION_REQUIRED', async () => {

@@ -222,6 +222,7 @@ describe('startNativeTokenTelemetry', () => {
   test.each([
     ['invalid_json', 400],
     ['invalid_request', 400],
+    ['identity_rejected', 401],
   ] as const)('records a rejected request body (%s) before admission', (reason, status) => {
     const telemetry = startNativeTokenTelemetry(mobileRequest());
     telemetry.requestRejected(reason);

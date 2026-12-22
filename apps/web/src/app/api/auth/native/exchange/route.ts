@@ -15,7 +15,10 @@ import {
   reportAttestedKeyCollision,
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  parseNativeAdmissionOrRefuse,
+  verifyAdmissionPayloadOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -102,9 +105,12 @@ async function exchangeForDeviceSession(
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
-  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody);
-  if (!admission.ok) return admission.response;
-  const { verification } = admission;
+  // Shape-only check first: a missing or malformed proof is refused before any
+  // credential is read. Cryptographic / Play Integrity verification waits until
+  // the caller's identity and account gates pass so junk requests cannot spend
+  // the decode budget or consume a challenge.
+  const parsedAdmission = parseNativeAdmissionOrRefuse(exchangeBody);
+  if (parsedAdmission.kind !== 'parsed') return parsedAdmission.response;
 
   const auth = request.headers.has('authorization')
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
@@ -143,6 +149,12 @@ async function exchangeForDeviceSession(
     await checkNativeTokenUserRateLimit(request, auth.user.id)
   );
   if (userLimitRefusal) return userLimitRefusal;
+
+  const admission = await verifyAdmissionPayloadOrRefuse(parsedAdmission.payload, {
+    budgetTier: 'verified',
+  });
+  if (!admission.ok) return admission.response;
+  const { verification } = admission;
 
   const userAgent = request.headers.get('user-agent') ?? undefined;
 

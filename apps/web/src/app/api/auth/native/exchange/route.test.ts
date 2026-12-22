@@ -167,7 +167,8 @@ describe('POST /api/auth/native/exchange', () => {
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
   });
 
-  it('refuses a device the verifier rejects', async () => {
+  it('refuses a device the verifier rejects after authenticating the caller', async () => {
+    mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
     mockVerifyAdmissionAsync.mockResolvedValue({
       ok: false,
       errorCode: 'ADMISSION_REQUIRED',
@@ -182,18 +183,69 @@ describe('POST /api/auth/native/exchange', () => {
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
-    expect(mockGetUserFromBearer).not.toHaveBeenCalled();
+    expect(mockGetUserFromBearer).toHaveBeenCalledTimes(1);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+    expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
   });
 
-  it('reports a provider outage as a retryable 500', async () => {
+  it('reports a provider outage as a retryable 500 after authenticating the caller', async () => {
+    mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
     mockVerifyAdmissionAsync.mockRejectedValue(new Error('provider unavailable'));
 
     const response = await POST(createRequest(bearerHeaders));
 
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
-    expect(mockGetUserFromBearer).not.toHaveBeenCalled();
+    expect(mockGetUserFromBearer).toHaveBeenCalledTimes(1);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
   });
+
+  it('rejects an invalid bearer before verifying admission or charging the decode budget', async () => {
+    mockGetUserFromBearer.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('Invalid token'), { status: 401 }),
+    });
+
+    const response = await POST(createRequest(bearerHeaders));
+
+    expect(response.status).toBe(401);
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'an SSO-ineligible account',
+      eligibility: {
+        ok: false as const,
+        status: 403,
+        errorCode: 'SSO_ERROR',
+        ssoOrganizationId: 'org-1',
+      },
+      userRateLimit: 'allowed' as const,
+    },
+    {
+      label: 'a rate-limited account',
+      eligibility: { ok: true as const, existingUser: true },
+      userRateLimit: 'limited' as const,
+    },
+  ])(
+    'rejects $label before verifying admission or charging the decode budget',
+    async ({ eligibility, userRateLimit }) => {
+      mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
+      mockEligibility.mockResolvedValue(eligibility as never);
+      mockUserRateLimit.mockResolvedValue(userRateLimit as never);
+
+      const response = await POST(createRequest(bearerHeaders));
+
+      expect(response.status).toBe(userRateLimit === 'limited' ? 429 : 403);
+      expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+      expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+      expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses an SSO-required domain account and writes no session', async () => {
     mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });

@@ -433,6 +433,17 @@ export type VerifyAdmissionOk = {
   assertionPersisted?: boolean;
 };
 
+export type PlayIntegrityBudgetTier = 'verified' | 'unauthenticated';
+
+export type VerifyAdmissionOptions = {
+  /**
+   * Budget tier charged for an Android Play Integrity decode. Defaults to the
+   * fail-safe unauthenticated tier: an unverified caller is always capped by
+   * PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP.
+   */
+  budgetTier?: PlayIntegrityBudgetTier;
+};
+
 /**
  * Perform full async admission verification BEFORE user settlement.
  *
@@ -449,7 +460,8 @@ export type VerifyAdmissionOk = {
  * recovery hint when the client may produce a new proof.
  */
 export async function verifyAdmissionAsync(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  { budgetTier = 'unauthenticated' }: VerifyAdmissionOptions = {}
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   // Atomically consume the challenge
   const now = new Date().toISOString();
@@ -487,7 +499,7 @@ export async function verifyAdmissionAsync(
   // is total.
   return admission.platform === 'ios'
     ? verifyAppleAdmission(admission)
-    : verifyAndroidAdmission(admission);
+    : verifyAndroidAdmission(admission, budgetTier);
 }
 
 // ── Apple (iOS) admission ──────────────────────────────────────────────────
@@ -860,6 +872,20 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  */
 export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
 
+/**
+ * Daily cap for unauthenticated callers. Kept strictly below the verified cap
+ * so unauthenticated routes (such as OTP issuance) that share the global
+ * decode counter can spend only this slice and leave headroom for callers that
+ * verified an identity credential first.
+ */
+export const PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP = 500;
+
+function playIntegrityDecodeBudgetCap(tier: PlayIntegrityBudgetTier): number {
+  return tier === 'verified'
+    ? PLAY_INTEGRITY_DECODE_BUDGET_CAP
+    : PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP;
+}
+
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
 
@@ -888,24 +914,30 @@ async function secondsUntilPacificMidnight(): Promise<number> {
 
 /**
  * Atomically charge one decode against today's Pacific-day budget. True when
- * the charge landed; false once the day's cap is spent, charged by no one.
+ * the charge landed; false once the day's cap for `tier` is spent, charged by
+ * no one. Callers that have not verified an identity credential default to the
+ * fail-safe unauthenticated cap.
  */
-async function reservePlayIntegrityDecode(): Promise<boolean> {
+async function reservePlayIntegrityDecode(
+  tier: PlayIntegrityBudgetTier = 'unauthenticated'
+): Promise<boolean> {
   const budget = play_integrity_decode_budget;
+  const cap = playIntegrityDecodeBudgetCap(tier);
   const rows = await db
     .insert(budget)
     .values({ budget_day: PACIFIC_BUDGET_DAY, decodes: 1 })
     .onConflictDoUpdate({
       target: budget.budget_day,
       set: { decodes: sql`${budget.decodes} + 1` },
-      setWhere: sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP}`,
+      setWhere: sql`${budget.decodes} < ${cap}`,
     })
     .returning({ decodes: budget.decodes });
   return rows.length !== 0;
 }
 
 async function verifyAndroidAdmission(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  budgetTier: PlayIntegrityBudgetTier
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   const { kind, challenge, payload } = admission;
 
@@ -926,7 +958,7 @@ async function verifyAndroidAdmission(
   // Charge the decode budget before Google decodes anything. An exhausted
   // budget is a retryable 503 (typed, with the Pacific-midnight Retry-After),
   // never a refusal of this device, and the charge is kept on any verdict.
-  if (!(await reservePlayIntegrityDecode())) {
+  if (!(await reservePlayIntegrityDecode(budgetTier))) {
     countAdmissionCondition('play_integrity_decode_budget_spent');
     throw new PlayIntegrityDecodeBudgetExhaustedError(await secondsUntilPacificMidnight());
   }

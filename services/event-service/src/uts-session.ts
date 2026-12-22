@@ -7,6 +7,7 @@ import {
   nextUtsLivenessAlarm,
   stsFeedAuthFromEnv,
   utsSocketAuthorizationExpired,
+  utsSocketHeaderState,
   utsSocketLivenessSchema,
   utsSocketRecheckDue,
   utsSocketRecordFromLiveness,
@@ -28,11 +29,9 @@ export {
   nextUtsLivenessAlarm,
   setUtsSocketHeaders,
   utsSocketAuthorizationExpired,
-  utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
   utsSocketRecheckDue,
-  utsSocketRecordFromHeaders,
   utsSocketRecordFromLiveness,
   utsSocketRecordSchema,
   utsSocketUncheckedGap,
@@ -53,6 +52,8 @@ export {
   type UtsSocketRevocationOutcome,
   type UtsSocketSessionRecord,
 } from '@kilocode/worker-uts-auth';
+
+export { utsSocketHeaderState };
 
 /** A UTS access token's verified session metadata, with its required token expiry. */
 export type UtsSession = UtsSocketRecord & { expiresAt: number };
@@ -89,6 +90,15 @@ export function eventServiceFeedEnv(env: EventServiceFeedEnv): UserBearerEnv {
 export const utsSessionSchema = utsSocketRecordSchema.extend({
   expiresAt: z.number().int().positive(),
 });
+
+/**
+ * The strict UTS socket record a forwarded upgrade carries, or null for legacy or malformed
+ * headers. Unlike the shared permissive reader, an expiry header is required.
+ */
+export function utsSocketRecordFromHeaders(headers: Headers): UtsSocketRecord | null {
+  const state = utsSocketHeaderState(headers);
+  return state.kind === 'valid' ? state.record : null;
+}
 
 /**
  * Rechecks one record against the UTS revocation feed. The default refresh read is deliberate:

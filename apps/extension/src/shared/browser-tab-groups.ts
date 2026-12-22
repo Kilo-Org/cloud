@@ -327,7 +327,7 @@ export const createBrowserTabGroupController = ({
     for (const entry of stored) {
       // A session this worker already changed is newer than anything an earlier worker stored.
       if (!sessions.has(entry.sessionHandle)) {
-        let groupId = entry.groupId;
+        let { groupId } = entry;
         let tabs = entry.tabs.filter(tabId => !removedBeforeRestore.has(tabId));
 
         if (tabs.length !== entry.tabs.length) {
@@ -496,15 +496,57 @@ export const createBrowserTabGroupController = ({
 
     return changed;
   };
-  const createGroup = async (tabIds: number[], groupId?: number): Promise<number | undefined> => {
+  const isMissingGroupError = (message: string): boolean =>
+    /no group with id|invalid group id|group .*not found/i.test(message);
+
+  const createGroup = async (
+    tabIds: number[],
+    groupId?: number
+  ): Promise<{ readonly groupId: number | undefined; readonly message?: string }> => {
     const { group } = api;
     if (group === undefined) {
-      return undefined;
+      return { groupId: undefined };
     }
-    const parsed = tabGroupIdSchema.safeParse(
-      await attempt(() => group(groupId === undefined ? { tabIds } : { groupId, tabIds }))
-    );
-    return parsed.success ? parsed.data : undefined;
+    try {
+      const parsed = tabGroupIdSchema.safeParse(
+        await group(groupId === undefined ? { tabIds } : { groupId, tabIds })
+      );
+      return parsed.success ? { groupId: parsed.data } : { groupId: undefined };
+    } catch (error) {
+      console.warn('Browser tab group call failed:', error);
+      return {
+        groupId: undefined,
+        message: error instanceof Error ? error.message : '',
+      };
+    }
+  };
+
+  /**
+   * Whether the recorded group is confirmed gone. A lookup decides when the browser can answer it;
+   * otherwise only a missing-group error is proof that the recorded id is stale rather than a transient failure.
+   */
+  const recordedGroupGone = async (groupId: number, message: string): Promise<boolean> => {
+    const { get, queryGroup } = api;
+    if (get !== undefined) {
+      try {
+        return (await get(groupId)) === undefined;
+      } catch (readError) {
+        if (readError instanceof Error && isMissingGroupError(readError.message)) {
+          return true;
+        }
+      }
+    } else if (queryGroup !== undefined) {
+      try {
+        const found = await queryGroup(groupId);
+
+        return found.length === 0;
+      } catch (readError) {
+        if (readError instanceof Error && isMissingGroupError(readError.message)) {
+          return true;
+        }
+      }
+    }
+    return get === undefined && queryGroup === undefined && isMissingGroupError(message);
   };
   const updateGroup = async (groupId: number, props: BrowserTabGroupUpdate): Promise<boolean> => {
     const { update } = api;
@@ -615,12 +657,20 @@ export const createBrowserTabGroupController = ({
   /** Moves a tab into the session's group, creating and titling the group on first use. */
   const groupTab = async (session: SessionState, tabId: number): Promise<number | undefined> => {
     const recorded = session.groupId;
-    let groupId = await createGroup([tabId], recorded);
+    const created = await createGroup([tabId], recorded);
+    let { groupId } = created;
 
-    // A recorded id that Chrome no longer knows (its group was dissolved before the event landed) is stale: start fresh.
-    if (groupId === undefined && recorded !== undefined) {
+    // Only a confirmed dissolved group is stale: a transient failure keeps the recorded id and does not retry.
+    if (
+      groupId === undefined &&
+      recorded !== undefined &&
+      created.message !== undefined &&
+      (await recordedGroupGone(recorded, created.message))
+    ) {
       session.groupId = undefined;
-      groupId = await createGroup([tabId]);
+      const retried = await createGroup([tabId]);
+
+      ({ groupId } = retried);
     }
 
     if (groupId === undefined) {

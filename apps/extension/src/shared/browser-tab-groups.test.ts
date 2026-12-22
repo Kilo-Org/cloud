@@ -653,6 +653,62 @@ describe('tab group revocation', () => {
     });
   });
 
+  it('keeps the recorded group when grouping fails transiently', async () => {
+    const update = createUpdateMock();
+    let fail = false;
+    const group = vi.fn(
+      async (_options: { readonly groupId?: number; readonly tabIds: number[] }) => {
+        if (fail) {
+          throw new Error('group failed');
+        }
+
+        return 1;
+      }
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const controller = createBrowserTabGroupController({ api: { group, update } });
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    fail = true;
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 8 });
+
+    expect(group).toHaveBeenCalledTimes(2);
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, groupId: 1, sessionHandle: 's1', tabs: [7, 8], title: 'Report' },
+    ]);
+    warn.mockRestore();
+  });
+
+  it('keeps the recorded group when a lookup still finds it', async () => {
+    const update = createUpdateMock();
+    let fail = false;
+    const group = vi.fn(
+      async (_options: { readonly groupId?: number; readonly tabIds: number[] }) => {
+        if (fail) {
+          throw new Error('No group with id 1');
+        }
+
+        return 1;
+      }
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const controller = createBrowserTabGroupController({
+      api: { get: async () => ({ id: 1 }), group, update },
+    });
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    fail = true;
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 8 });
+
+    expect(group).toHaveBeenCalledTimes(2);
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, groupId: 1, sessionHandle: 's1', tabs: [7, 8], title: 'Report' },
+    ]);
+    warn.mockRestore();
+  });
+
   it('replaces a stale recorded group id when sharing a tab', async () => {
     const update = createUpdateMock();
     const group = vi.fn(

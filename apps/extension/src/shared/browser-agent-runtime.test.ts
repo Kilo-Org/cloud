@@ -3001,6 +3001,47 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).toContain('Fetch.disable');
   });
 
+  it('releases the interceptor a call enables after its tab leaves the session group', async () => {
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      tabGroups: controller,
+    });
+    const enableGate = Promise.withResolvers<void>();
+    const enableReached = Promise.withResolvers<void>();
+
+    cdp.setHandlers({
+      'Fetch.enable': async () => {
+        enableReached.resolve();
+        await enableGate.promise;
+
+        return {};
+      },
+    });
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await enableReached.promise;
+    const revoking = runtime.noteTabGroupUpdated(TAB_ID, -1);
+    enableGate.resolve();
+    const outcome = await pending;
+
+    await revoking;
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(cdp.commands()).not.toContain('Page.navigate');
+    expect(cdp.commands()).toContain('Fetch.disable');
+  });
+
   it('refuses a call on a session that closed before the call began', async () => {
     const { cdp, runtime } = await createHarness({ downloadsGranted: false });
 
@@ -4413,6 +4454,73 @@ describe('agent browser calls', () => {
     await vi.waitFor(() => {
       expect(downloads.cancelled).toStrictEqual([71]);
     });
+  });
+
+  it('ends an earlier call\u2019s linger when its session tab leaves the group', async () => {
+    const downloads = createFakeDownloads();
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+    });
+
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    expect(downloads.live()).toBe(1);
+
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+
+    expect(downloads.live()).toBe(0);
+  });
+
+  it('does not arm a linger when its tab leaves the session group during the call', async () => {
+    const downloads = createFakeDownloads();
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+    });
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let parked = false;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': async () => {
+        if (!parked) {
+          parked = true;
+          reached.resolve();
+          await release.promise;
+        }
+
+        return {};
+      },
+    });
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    await reached.promise;
+    const revoking = runtime.noteTabGroupUpdated(TAB_ID, -1);
+    release.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    await revoking;
+    expect(downloads.live()).toBe(0);
   });
 
   it('keeps the file of an approved repeat that starts inside an earlier call\u2019s linger', async () => {
@@ -9029,6 +9137,114 @@ describe('agent browser calls', () => {
     ]);
   });
 
+  it('rejects a call queued behind another when its tab leaves the session group', async () => {
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({ tabGroups: controller });
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const snapshot = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      });
+
+    cdp.setHandlers({
+      'Accessibility.getFullAXTree': async () => {
+        reached.resolve();
+        await release.promise;
+
+        return { nodes: MAIN_TREE.nodes };
+      },
+    });
+
+    const first = snapshot();
+
+    await reached.promise;
+    const second = snapshot();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+    release.resolve();
+
+    await expect(first).resolves.toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    await expect(second).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+  });
+
+  it('rejects a call waiting for a lease when its session loses the tab', async () => {
+    const { controller } = createGroups();
+    const { cdp, leases, runtime } = await createHarness({ tabGroups: controller });
+
+    await leases.acquire(TAB_ID, panel(), { takeOver: true });
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    await Promise.resolve();
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+
+    await expect(pending).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+    expect(cdp.commands()).not.toContain('Accessibility.getFullAXTree');
+  });
+
+  it('does not restore an interceptor for a tab that left while hydration was pending', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    });
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    let parked = false;
+    const tab: BrowserTabInfo = {
+      id: TAB_ID,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    };
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        if (tabId === TAB_ID && !parked) {
+          parked = true;
+          reached.resolve();
+          await gate.promise;
+        }
+
+        return tab;
+      },
+      query: async () => [tab],
+    };
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      tabGroups: controller,
+      tabsApi,
+    });
+
+    await reached.promise;
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+    gate.resolve();
+    await runtime.suspend();
+
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+  });
+
   it('drops console entries whose source is a withheld frame origin', async () => {
     const { cdp, runtime } = await createHarness();
 
@@ -9641,6 +9857,33 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
       kind: 'result',
       result: { ok: true },
     });
+  });
+
+  it('turns frame auto-attach back on for a tab shared with a new session after the earlier one left the group', async () => {
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({ tabGroups: controller });
+    const snapshot = (sessionHandle: string) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agent(sessionHandle),
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      });
+
+    await expect(snapshot('session-1')).resolves.toMatchObject({ kind: 'result' });
+    expect(cdp.commands().filter(method => method === 'Target.setAutoAttach')).toHaveLength(1);
+
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+    await runtime.openSession({
+      controllerId: 'controller-2',
+      sessionHandle: 'session-2',
+      title: 'Next',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-2', tabId: TAB_ID });
+
+    await expect(snapshot('session-2')).resolves.toMatchObject({ kind: 'result' });
+    expect(cdp.commands().filter(method => method === 'Target.setAutoAttach')).toHaveLength(2);
   });
 
   it('turns frame auto-attach on after a dialog that was open at the session’s first call is answered', async () => {

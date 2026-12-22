@@ -741,7 +741,7 @@ describe('canonical tab-group session storage', () => {
       },
     ]);
     await registry.closeSession(CONTROLLER_ID, opened.sessionHandle);
-    expect(await persistence.read()).toStrictEqual([
+    await expect(persistence.read()).resolves.toStrictEqual([
       {
         ended: true,
         endedAt: 1000,

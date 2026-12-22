@@ -210,6 +210,9 @@ export const getBrowserRuntime = ({
           ? { tabQuery: query => tabsApi.query(query) }
           : {
               ...(tabsApi.group === undefined ? {} : { group: tabsApi.group.bind(tabsApi) }),
+              ...(tabGroupsApi.get === undefined
+                ? {}
+                : { get: groupId => tabGroupsApi.get?.(groupId) }),
               tabGroupOf: async tabId => {
                 const tab = await tabsApi.get?.(tabId);
 

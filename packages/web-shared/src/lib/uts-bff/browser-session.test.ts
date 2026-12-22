@@ -55,10 +55,7 @@ beforeEach(async () => {
   jest.spyOn(Date, 'now').mockImplementation(() => clock);
   key = await generateKiloWebTestKey();
   uts = createFakeUts(key);
-  const configured = browserSessionSetup(
-    { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
-    uts.fetch
-  );
+  const configured = browserSessionSetup({ UTS_KILO_WEB_CLIENT_KEY: key.privateJwk }, uts.fetch);
   if (configured === null) throw new Error('expected a development setup');
   setup = configured;
 });
@@ -128,17 +125,13 @@ function gatedSetup() {
     await gate;
     return response;
   }) as typeof fetch;
-  const configured = browserSessionSetup(
-    { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
-    waitForGate
-  );
+  const configured = browserSessionSetup({ UTS_KILO_WEB_CLIENT_KEY: key.privateJwk }, waitForGate);
   if (configured === null) throw new Error('expected a development setup');
   return { setup: configured, reached, release };
 }
 
 function productionSetup(): BrowserSessionSetup {
   const configured = browserSessionSetup({
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
@@ -174,7 +167,7 @@ async function signIn(subject = SUBJECT, cookieHeader = '') {
 }
 
 describe('setup', () => {
-  test('uses the registered callback and the issuer of each environment, nothing when off', () => {
+  test('uses the registered callback and the issuer of each environment, nothing unregistered', () => {
     expect(setup).toMatchObject({
       environment: 'development',
       issuer: 'http://localhost:8800',
@@ -182,7 +175,6 @@ describe('setup', () => {
       appOrigin: 'http://localhost:3000',
     });
     const production = browserSessionSetup({
-      UTS_BROWSER_SESSIONS: 'on',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
     });
@@ -193,26 +185,23 @@ describe('setup', () => {
     });
     expect(
       browserSessionSetup({
-        UTS_BROWSER_SESSIONS: 'on',
         VERCEL_ENV: 'preview',
         VERCEL_TARGET_ENV: 'staging',
       })
     ).toBeNull();
-    expect(browserSessionSetup({})).toBeNull();
     expect(
       browserSessionSetup({
-        UTS_BROWSER_SESSIONS: 'on',
+        VERCEL: '1',
         VERCEL_ENV: 'preview',
         VERCEL_TARGET_ENV: 'preview',
       })
     ).toBeNull();
-    expect(
-      browserSessionSetup({ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' })
-    ).toBeNull();
+    expect(browserSessionSetup({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' })).toBeNull();
+    expect(browserSessionSetup({ VERCEL: '1', VERCEL_ENV: 'production' })).toBeNull();
   });
 
   test('development accepts a loopback APP_URL_OVERRIDE on localhost or 127.0.0.1 only', () => {
-    const runtime = { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk };
+    const runtime = { UTS_KILO_WEB_CLIENT_KEY: key.privateJwk };
     for (const origin of ['http://localhost:3123', 'http://127.0.0.1:3123']) {
       expect(
         browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: origin }, uts.fetch)
@@ -301,7 +290,6 @@ describe('startBrowserSignIn', () => {
       attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'SameSite=Lax'],
     });
     const production = browserSessionSetup({
-      UTS_BROWSER_SESSIONS: 'on',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
     });
@@ -782,10 +770,7 @@ describe('completeBrowserSignIn', () => {
     ).toMatchObject({ kind: 'failed', reason: 'exchange_failed', code: 'malformed_response' });
 
     const other = createFakeUts(await generateKiloWebTestKey());
-    const wrongKey = browserSessionSetup(
-      { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
-      other.fetch
-    );
+    const wrongKey = browserSessionSetup({ UTS_KILO_WEB_CLIENT_KEY: key.privateJwk }, other.fetch);
     if (wrongKey === null) throw new Error('expected a setup');
     const pendingOther = start();
     const challenge = createHash('sha256').update(pendingOther.verifier).digest('base64url');
@@ -1017,7 +1002,7 @@ describe('readBrowserSession, touch and end', () => {
     const { sessionCookie } = await signIn();
     let attempts = 0;
     const configured = browserSessionSetup(
-      { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
+      { UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
       async (input, init) => {
         const response = await uts.fetch(input, init);
         if (input !== `${uts.issuer}/account/browser-sessions/end-all`) return response;

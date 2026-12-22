@@ -139,6 +139,8 @@ function restoreDeploymentEnvironment(saved: DeploymentEnvironment): void {
   else process.env.VERCEL_TARGET_ENV = saved.VERCEL_TARGET_ENV;
 }
 
+const initialDeploymentEnvironment = captureDeploymentEnvironment();
+
 let uts: FakeUts;
 
 beforeEach(async () => {
@@ -151,11 +153,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  delete process.env.UTS_KILO_WEB_CLIENT_KEY;
-  delete process.env.VERCEL;
-  delete process.env.VERCEL_ENV;
-  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
+  delete process.env.UTS_KILO_WEB_CLIENT_KEY;
+  restoreDeploymentEnvironment(initialDeploymentEnvironment);
 });
 
 const firstPair = (setCookie: string) => setCookie.split(';')[0];

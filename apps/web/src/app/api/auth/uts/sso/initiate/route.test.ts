@@ -67,22 +67,18 @@ const ENDED = {
 } as BrowserAuthority;
 
 const prior = {
-  UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
   VERCEL: process.env.VERCEL,
   VERCEL_ENV: process.env.VERCEL_ENV,
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
 };
 
 beforeAll(() => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.VERCEL_ENV = 'development';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
 });
 
 afterAll(() => {
-  if (prior.UTS_BROWSER_SESSIONS === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = prior.UTS_BROWSER_SESSIONS;
   if (prior.VERCEL === '1') process.env.VERCEL = '1';
   else delete process.env.VERCEL;
   if (prior.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
@@ -411,14 +407,26 @@ describe('a signed-out browser', () => {
   });
 
   test('sends a deployment without UTS browser sign-in to the Enterprise SSO page', async () => {
-    delete process.env.UTS_BROWSER_SESSIONS;
+    const saved = {
+      vercel: process.env.VERCEL,
+      environment: process.env.VERCEL_ENV,
+      target: process.env.VERCEL_TARGET_ENV,
+    };
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
     try {
       const response = await GET(initiate());
       expect(response.status).toBe(303);
       expect(response.headers.get('location')).toBe(`${APP_URL}/users/sign_in?sso=true`);
       expect(response.headers.getSetCookie()).toEqual([]);
     } finally {
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+      if (saved.vercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = saved.vercel;
+      if (saved.environment === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = saved.environment;
+      if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = saved.target;
     }
   });
 });

@@ -8,8 +8,8 @@ import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-
 
 /**
  * The session family of this deployment's browser pages, as the root layout decides it from
- * `UTS_BROWSER_SESSIONS`: `nextauth`, NextAuth's own client as before; `uts`, the session the
- * server decides for either family, which never renews a NextAuth cookie.
+ * `utsBrowserSessionEnvironment()`: `nextauth`, NextAuth's own client on unregistered deployments;
+ * `uts`, the session the server decides for either family, which never renews a NextAuth cookie.
  */
 export type BrowserSessionMode = 'nextauth' | 'uts' | 'unresolved';
 

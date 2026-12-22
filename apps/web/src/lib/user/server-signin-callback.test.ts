@@ -228,7 +228,7 @@ beforeEach(() => {
   mockCredentialSession = null;
   process.env = {
     ...originalEnv,
-    VERCEL: '1',
+    VERCEL: undefined,
     VERCEL_ENV: 'preview',
     VERCEL_TARGET_ENV: 'preview',
   };

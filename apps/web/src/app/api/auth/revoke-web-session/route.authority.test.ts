@@ -77,14 +77,10 @@ function revoke(cookie: string, headers: Record<string, string> = {}, body?: unk
   );
 }
 
-const savedBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
-
 beforeEach(() => {
   jest.resetAllMocks();
   endRequests.length = 0;
   failNextIssuerResponse = false;
-  // The copy-enabled deployment every UTS confirmation path requires.
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   // No UTS app origin by default: the legacy flow is the one under test.
   jest.mocked(browserSessionSetup).mockReturnValue(null);
   jest.mocked(utsInternalConnection).mockImplementation(environment => ({
@@ -111,8 +107,6 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (savedBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = savedBrowserSessions;
 });
 
 const entryRefusals: Array<[string, Record<string, string>]> = [
@@ -344,14 +338,12 @@ test('a revocation whose UTS end is still pending answers retryable without rota
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('a browser rollback still requires the UTS end', async () => {
+test('a production deployment still requires the UTS end', async () => {
   const saved = {
-    sessions: process.env.UTS_BROWSER_SESSIONS,
     vercel: process.env.VERCEL,
     environment: process.env.VERCEL_ENV,
     target: process.env.VERCEL_TARGET_ENV,
   };
-  delete process.env.UTS_BROWSER_SESSIONS;
   process.env.VERCEL = '1';
   process.env.VERCEL_ENV = 'production';
   process.env.VERCEL_TARGET_ENV = 'production';
@@ -368,8 +360,6 @@ test('a browser rollback still requires the UTS end', async () => {
     expect(endRequests).toMatchObject([{ environment: 'production', body: { subject: user.id } }]);
     expect(revokeWebSessions).not.toHaveBeenCalled();
   } finally {
-    if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-    else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
     if (saved.vercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = saved.vercel;
     if (saved.environment === undefined) delete process.env.VERCEL_ENV;
@@ -397,14 +387,24 @@ test('a retry after a pending UTS end refuses an account the cookie now belongs 
 
 describe('initial browser binding', () => {
   const BINDING = '__Host-kilo-web-binding-fixture=fixture';
-  const savedSessions = process.env.UTS_BROWSER_SESSIONS;
+  const savedDeployment = {
+    vercel: process.env.VERCEL,
+    environment: process.env.VERCEL_ENV,
+    target: process.env.VERCEL_TARGET_ENV,
+  };
   // The initial-binding branch exists only where this deployment does not serve UTS sign-in.
   beforeEach(() => {
-    delete process.env.UTS_BROWSER_SESSIONS;
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
   });
   afterEach(() => {
-    if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-    else process.env.UTS_BROWSER_SESSIONS = savedSessions;
+    if (savedDeployment.vercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = savedDeployment.vercel;
+    if (savedDeployment.environment === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = savedDeployment.environment;
+    if (savedDeployment.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = savedDeployment.target;
   });
 
   function initialBinding() {
@@ -442,15 +442,8 @@ describe('initial browser binding', () => {
     const revoked = await revoke(BINDING, {}, { expectedUserId: user.id });
     expect(revoked.status).toBe(200);
     expect(await revoked.json()).toEqual({ success: true, revoked: true });
-    expect(endRequests).toMatchObject([
-      {
-        environment: 'development',
-        body: {
-          subject: user.id,
-          operation_id: endedSessionOperationId(user.id, 'pepper:synthetic-pepper'),
-        },
-      },
-    ]);
+    // An unregistered deployment reaches no UTS environment to end.
+    expect(endRequests).toEqual([]);
     expect(endInitialBrowserSession).toHaveBeenCalledWith(
       BINDING,
       false,
@@ -461,59 +454,34 @@ describe('initial browser binding', () => {
     );
   });
 
-  test('a binding whose UTS end is still pending answers retryable without ending it', async () => {
+  test('a binding whose end fails is refused', async () => {
     initialBinding();
-    failNextIssuerRequest();
+    jest.mocked(endInitialBrowserSession).mockResolvedValue(false);
 
-    const pending = await revoke(BINDING, {}, { expectedUserId: user.id });
-    expect(pending.status).toBe(503);
-    expect(await pending.json()).toEqual({
-      error: 'uts_revocation_unavailable',
-      retryable: true,
-    });
-    expect(endRequests).toMatchObject([{ environment: 'development', body: { subject: user.id } }]);
-    expect(endInitialBrowserSession).not.toHaveBeenCalled();
+    const refused = await revoke(BINDING, {}, { expectedUserId: user.id });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'browser_action_unavailable' });
+    expect(endRequests).toEqual([]);
+    expect(endInitialBrowserSession).toHaveBeenCalled();
   });
 
-  test('a registered rollback still requires the UTS end', async () => {
+  test('a registered deployment serves UTS sign-in and refuses the initial-binding branch', async () => {
     const saved = {
-      sessions: process.env.UTS_BROWSER_SESSIONS,
       vercel: process.env.VERCEL,
       environment: process.env.VERCEL_ENV,
       target: process.env.VERCEL_TARGET_ENV,
     };
-    delete process.env.UTS_BROWSER_SESSIONS;
-    process.env.VERCEL = '1';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     try {
       initialBinding();
-      failNextIssuerRequest();
 
-      const pending = await revoke(BINDING, {}, { expectedUserId: user.id });
-      expect(pending.status).toBe(503);
-      expect(await pending.json()).toEqual({
-        error: 'uts_revocation_unavailable',
-        retryable: true,
-      });
-      // The pepper did not rotate and the binding was not ended: the retry can still confirm.
+      const refused = await revoke(BINDING, {}, { expectedUserId: user.id });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: 'browser_action_unavailable' });
+      expect(endRequests).toEqual([]);
       expect(endInitialBrowserSession).not.toHaveBeenCalled();
-      expect(revokeWebSessions).not.toHaveBeenCalled();
-
-      jest.mocked(endInitialBrowserSession).mockResolvedValue(true);
-      const confirmed = await revoke(BINDING, {}, { expectedUserId: user.id });
-      expect(confirmed.status).toBe(200);
-      expect(await confirmed.json()).toEqual({ success: true, revoked: true });
-      expect(endRequests.at(-1)).toMatchObject({
-        environment: 'production',
-        body: {
-          subject: user.id,
-          operation_id: endedSessionOperationId(user.id, 'pepper:synthetic-pepper'),
-        },
-      });
     } finally {
-      if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
       if (saved.vercel === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = saved.vercel;
       if (saved.environment === undefined) delete process.env.VERCEL_ENV;

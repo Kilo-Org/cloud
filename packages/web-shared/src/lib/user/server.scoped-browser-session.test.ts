@@ -103,7 +103,10 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'off',
+    // An unregistered deployment serves no UTS browser sign-in while still admitting local cookies.
+    VERCEL: undefined,
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
     KILO_BROWSER_SESSIONS: undefined,
   });
 });
@@ -112,7 +115,7 @@ afterEach(() => {
 });
 
 test.each(['missing_credential', 'ended'] as const)(
-  'an established %s binding excludes an older unscoped session even switch-off',
+  'an established %s binding excludes an older unscoped session when UTS browser sign-in is off',
   async kind => {
     mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
     mockReadBrowserAuthority.mockResolvedValue({ kind, authority: authorityFor[kind] });
@@ -168,7 +171,7 @@ test('an untagged stale binding falls back to the legacy read', async () => {
   expect(mockGetServerSession).toHaveBeenCalled();
 });
 
-test('a never-established untagged browser keeps the switch-off legacy read', async () => {
+test('a never-established untagged browser keeps the legacy read when UTS browser sign-in is off', async () => {
   resetReportWindowsForTest();
   resetRetiredNextAuthCookieReportForTest();
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -180,7 +183,9 @@ test('a never-established untagged browser keeps the switch-off legacy read', as
 });
 
 test('where UTS is selected the retired NextAuth cookie signs no browser in', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  delete process.env.VERCEL;
+  process.env.VERCEL_ENV = 'development';
+  delete process.env.VERCEL_TARGET_ENV;
   resetReportWindowsForTest();
   resetRetiredNextAuthCookieReportForTest();
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);

@@ -1361,10 +1361,12 @@ describe('User', () => {
       }
     );
 
-    it('does not ask UTS about signup when local Web browser sessions are off', async () => {
+    it('does not ask UTS about signup on an unregistered deployment', async () => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_BROWSER_SESSIONS: 'off',
+        VERCEL: '1' as const,
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'preview',
       });
       mockUtsEmailExists.mockResolvedValue(null);
       const email = 'copy-lookup-off@example.test';
@@ -7980,14 +7982,27 @@ describe('User', () => {
     });
 
     describe('UTS import erasure', () => {
-      const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
+      const originalDeployment = {
+        VERCEL: process.env.VERCEL,
+        VERCEL_ENV: process.env.VERCEL_ENV,
+        VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+      };
 
       beforeEach(() => {
-        process.env.UTS_BROWSER_SESSIONS = 'on';
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_ENV;
+        delete process.env.VERCEL_TARGET_ENV;
       });
       afterEach(() => {
-        if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-        else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
+        if (originalDeployment.VERCEL === undefined) delete process.env.VERCEL;
+        else process.env.VERCEL = originalDeployment.VERCEL;
+        if (originalDeployment.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+        else process.env.VERCEL_ENV = originalDeployment.VERCEL_ENV;
+        if (originalDeployment.VERCEL_TARGET_ENV === undefined) {
+          delete process.env.VERCEL_TARGET_ENV;
+        } else {
+          process.env.VERCEL_TARGET_ENV = originalDeployment.VERCEL_TARGET_ENV;
+        }
       });
 
       it('scrubs the import relation and fails closed on lookup errors', async () => {
@@ -8039,7 +8054,11 @@ describe('User', () => {
       it('completes deletion when the optional UTS import relation does not exist', async () => {
         // Disable copy mode so the deletion path does not write authority markers while the
         // import relation is absent; scrub cleanup itself still runs.
-        process.env.UTS_BROWSER_SESSIONS = 'off';
+        Object.assign(process.env, {
+          VERCEL: '1' as const,
+          VERCEL_ENV: 'preview',
+          VERCEL_TARGET_ENV: 'preview',
+        });
         const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME TO uts_import_outbox_fixture`
@@ -8067,7 +8086,11 @@ describe('User', () => {
         await enqueueUtsAccountImport(queued.id);
         // Disable copy mode before deletion so authority markers do not touch the outbox rows
         // this fixture's trigger rejects.
-        process.env.UTS_BROWSER_SESSIONS = 'off';
+        Object.assign(process.env, {
+          VERCEL: '1' as const,
+          VERCEL_ENV: 'preview',
+          VERCEL_TARGET_ENV: 'preview',
+        });
         await db.execute(sql`
         CREATE FUNCTION web_uts_import.reject_scrub_fixture() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'fixture dependency is missing' USING ERRCODE = '42P01'; END $$;

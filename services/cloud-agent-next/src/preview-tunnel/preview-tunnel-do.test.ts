@@ -525,6 +525,119 @@ describe('PreviewTunnel open preparation', () => {
     }
   );
 
+  it.each([
+    { method: 'HEAD', status: 200 },
+    { method: 'GET', status: 204 },
+    { method: 'POST', status: 205 },
+    { method: 'GET', status: 304 },
+  ])(
+    'releases bodyless $method $status slots immediately when the stub tunnel omits trailing end frames',
+    async ({ method, status }) => {
+      vi.useFakeTimers();
+      const { instance, tunnel } = setup();
+      const limited = instance as unknown as {
+        limits: {
+          http: { capacity: number; maxWaiters: number; waitMs: number };
+          webSocket: { capacity: number; maxWaiters: number; waitMs: number };
+          ackTimeoutMs: number;
+          connectWaitMs: number;
+          headBackstopMs: number;
+          acceptBackstopMs: number;
+        };
+        tunnel: {
+          streams: Map<number, unknown>;
+          recent: { has(id: number): boolean };
+        };
+        httpSlots: { inUse: number };
+      };
+      limited.limits = {
+        ...limited.limits,
+        http: { capacity: 2, maxWaiters: 0, waitMs: 1 },
+      };
+      const headers = new Headers({
+        'x-kilo-preview-port': '3000',
+        'x-kilo-preview-allocation': 'alloc_test',
+      });
+      for (let index = 0; index < 4; index += 1) {
+        const before = tunnel.sent.length;
+        const pending = instance.fetch(
+          new Request('https://preview.test/api', { method, headers })
+        );
+        await flushMicrotasks();
+        const open = tunnel.sent
+          .slice(before)
+          .map(frame => decodeWorkerTunnelFrame(frame as Uint8Array))
+          .find(decoded => decoded.ok && decoded.frame.type === 'open');
+        if (open === undefined || !open.ok || open.frame.type !== 'open') {
+          throw new Error(`expected an open frame for request ${index}`);
+        }
+        const stream = open.frame.stream;
+        await instance.webSocketMessage(
+          tunnel as unknown as WebSocket,
+          encodePreviewTunnelFrame({
+            type: 'head',
+            stream,
+            head: { status, headers: [] },
+          }).buffer as ArrayBuffer
+        );
+        const response = await pending;
+        expect(response.status).toBe(status);
+        expect(response.body).toBeNull();
+        expect(limited.tunnel.streams.has(stream)).toBe(false);
+        expect(limited.tunnel.recent.has(stream)).toBe(true);
+        expect(limited.httpSlots.inUse).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      }
+      expect(limited.tunnel.streams.size).toBe(0);
+      expect(limited.httpSlots.inUse).toBe(0);
+    }
+  );
+
+  it('drops a compliant trailing end frame after a bodyless head without closing the tunnel', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    const limited = instance as unknown as {
+      tunnel: { streams: Map<number, unknown>; recent: { has(id: number): boolean } };
+    };
+    const pending = instance.fetch(
+      new Request('https://preview.test/api', {
+        method: 'HEAD',
+        headers: {
+          'x-kilo-preview-port': '3000',
+          'x-kilo-preview-allocation': 'alloc_test',
+        },
+      })
+    );
+    await flushMicrotasks();
+    const open = decodeWorkerTunnelFrame(tunnel.sent[0] as Uint8Array);
+    if (!open.ok || open.frame.type !== 'open') throw new Error('expected an open frame');
+    const stream = open.frame.stream;
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'head',
+        stream,
+        head: { status: 200, headers: [] },
+      }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(response.body).toBeNull();
+    expect(limited.tunnel.streams.has(stream)).toBe(false);
+    expect(limited.tunnel.recent.has(stream)).toBe(true);
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'end', stream }).buffer as ArrayBuffer
+    );
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'credit', stream, bytes: 0 }).buffer as ArrayBuffer
+    );
+    expect(tunnel.readyState).toBe(1);
+    expect(limited.tunnel.streams.size).toBe(0);
+  });
+
   it('returns 401 and resets an opened stream when the session expires before the head', async () => {
     vi.useFakeTimers();
     const { instance, tunnel } = setup();

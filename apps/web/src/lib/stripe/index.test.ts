@@ -3098,6 +3098,82 @@ describe('processStripePaymentEventHook', () => {
       expect(afterOutOfOrder?.status).toBe(KiloPassScheduledChangeStatus.Released);
       expect(afterOutOfOrder?.deleted_at).toBe(afterReleased?.deleted_at);
     });
+
+    test.each([
+      ['subscription_schedule.canceled', KiloPassScheduledChangeStatus.Canceled],
+      ['subscription_schedule.aborted', KiloPassScheduledChangeStatus.Canceled],
+      ['subscription_schedule.released', KiloPassScheduledChangeStatus.Released],
+      ['subscription_schedule.completed', KiloPassScheduledChangeStatus.Completed],
+    ] as const)(
+      '%s soft-deletes the scheduled change row and audits the event type',
+      async (eventType, scheduleStatus) => {
+        const stripeSubscriptionId = `sub_kilo_pass_lifecycle_${Math.random()}`;
+        const scheduleId = `sub_sched_lifecycle_${Math.random()}`;
+        const scheduledChangeId = crypto.randomUUID();
+
+        await db.insert(kilo_pass_subscriptions).values({
+          kilo_user_id: testUser.id,
+          provider_subscription_id: stripeSubscriptionId,
+          stripe_subscription_id: stripeSubscriptionId,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status: 'active',
+          cancel_at_period_end: false,
+          started_at: '2026-01-01T00:00:00.000Z',
+          ended_at: null,
+          current_streak_months: 0,
+          next_yearly_issue_at: null,
+        });
+
+        await db.insert(kilo_pass_scheduled_changes).values({
+          id: scheduledChangeId,
+          kilo_user_id: testUser.id,
+          stripe_subscription_id: stripeSubscriptionId,
+          from_tier: KiloPassTier.Tier19,
+          from_cadence: KiloPassCadence.Monthly,
+          to_tier: KiloPassTier.Tier49,
+          to_cadence: KiloPassCadence.Yearly,
+          stripe_schedule_id: scheduleId,
+          effective_at: '2099-02-01T00:00:00.000Z',
+          status: KiloPassScheduledChangeStatus.NotStarted,
+        });
+
+        const event: Stripe.Event = {
+          ...baseStripeEvent(),
+          id: `evt_sched_lifecycle_${Math.random()}`,
+          type: eventType,
+          data: {
+            object: {
+              id: scheduleId,
+              status: scheduleStatus,
+            } as unknown as Stripe.SubscriptionSchedule,
+            previous_attributes: {},
+          },
+        };
+
+        await processStripePaymentEventHook(event);
+
+        const updatedRow = await db.query.kilo_pass_scheduled_changes.findFirst({
+          where: eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+        });
+        expect(updatedRow).toBeTruthy();
+        expect(updatedRow?.status).toBe(scheduleStatus);
+        expect(updatedRow?.deleted_at).not.toBeNull();
+
+        const auditLog = await db.query.kilo_pass_audit_log.findFirst({
+          where: eq(kilo_pass_audit_log.stripe_event_id, event.id),
+        });
+        expect(auditLog?.payload_json).toEqual(
+          expect.objectContaining({
+            type: eventType,
+            scheduleId,
+            scheduledChangeId,
+            scheduleStatus,
+            softDeleted: true,
+          })
+        );
+      }
+    );
   });
 });
 

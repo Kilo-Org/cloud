@@ -17,6 +17,8 @@ import {
   loadEnvironmentBuildInput,
   loadEnvironmentForSession,
   loadEnvironmentForSandbox,
+  loadHostedEnvironmentForSession,
+  listHostedEnvironmentSummaries,
   lockActiveOrganization,
   updateEnvironment,
   type EnvironmentTransaction,
@@ -105,6 +107,9 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
       return this;
     }
     limit() {
+      return this;
+    }
+    offset() {
       return this;
     }
     groupBy() {
@@ -1154,6 +1159,183 @@ describe('environment service statement work', () => {
     expect(fake.state.events.indexOf('lock:share')).toBeGreaterThan(ssmIndex);
     expect(fake.state.events.indexOf('lock:update')).toBeGreaterThan(ssmIndex);
     expect(removed).toEqual([PARAMETER]);
+  });
+});
+
+describe('hosted environment catalog and selection', () => {
+  const v2Repositories = [
+    { platform: 'github', repoFullName: 'acme/widgets' },
+    { platform: 'github', repoFullName: 'acme/tools' },
+  ];
+
+  test('lists only display-safe summaries for the owner and primary repository without loading variables', async () => {
+    const rows = [
+      {
+        id: ENV_ID,
+        name: 'Build env',
+        configurationRevision: 3,
+        repositories: v2Repositories,
+        platform: 'github',
+        repo_full_name: 'acme/tools',
+        gitlab_clone_url: null,
+        bitbucket_workspace_uuid: null,
+        bitbucket_repository_uuid: null,
+      },
+      {
+        id: '33333333-3333-4333-8333-333333333333',
+        name: 'Spare env',
+        configurationRevision: 1,
+        repositories: null,
+        platform: 'github',
+        repo_full_name: 'acme/widgets',
+        gitlab_clone_url: null,
+        bitbucket_workspace_uuid: null,
+        bitbucket_repository_uuid: null,
+      },
+    ];
+    const fake = createFakeDatabase({ select: () => rows });
+
+    const page = await listHostedEnvironmentSummaries(fake.db, {
+      owner: ORG_OWNER,
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      limit: 1,
+      offset: 0,
+    });
+
+    expect(page).toEqual({
+      environments: [
+        {
+          id: ENV_ID,
+          name: 'Build env',
+          description: null,
+          configurationRevision: 3,
+          repositories: [
+            { platform: 'github', repoFullName: 'acme/widgets' },
+            { platform: 'github', repoFullName: 'acme/tools' },
+          ],
+        },
+      ],
+      hasMore: true,
+    });
+    expect(fake.state.statements).toHaveLength(1);
+    expect(fake.state.statements[0]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'select' && statement.table === cloud_agent_environment_vars
+      )
+    ).toEqual([]);
+  });
+
+  test('resolves a matching owned environment for the primary repository', async () => {
+    const fake = createFakeDatabase({
+      select: () => [
+        {
+          environment: environmentRow({
+            owned_by_user_id: null,
+            owned_by_organization_id: ORG_ID,
+            configuration_revision: 4,
+            repositories: v2Repositories,
+          }),
+          vars: [],
+          containsRepository: true,
+        },
+      ],
+    });
+
+    const resolution = await loadHostedEnvironmentForSession(fake.db, {
+      owner: ORG_OWNER,
+      repository: { platform: 'github', repoFullName: 'acme/tools' },
+      environmentId: ENV_ID,
+    });
+
+    expect(resolution.status).toBe('match');
+    if (resolution.status === 'match') {
+      expect(resolution.environment.reference).toMatchObject({
+        environmentId: ENV_ID,
+        owner: ORG_OWNER,
+        configurationRevision: 4,
+      });
+      expect(resolution.environment.reference.repositories?.map(repo => repo.repoFullName)).toEqual(
+        ['acme/widgets', 'acme/tools']
+      );
+    }
+    expect(fake.state.statements).toHaveLength(1);
+  });
+
+  test('reports draft and incompatible owned environments', async () => {
+    const draftFake = createFakeDatabase({
+      select: () => [
+        {
+          environment: environmentRow({ is_draft: true }),
+          vars: [],
+          containsRepository: true,
+        },
+      ],
+    });
+    await expect(
+      loadHostedEnvironmentForSession(draftFake.db, {
+        owner: USER_OWNER,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        environmentId: ENV_ID,
+      })
+    ).resolves.toEqual({ status: 'draft' });
+
+    const incompatibleFake = createFakeDatabase({
+      select: () => [
+        {
+          environment: environmentRow(),
+          vars: [],
+          containsRepository: false,
+        },
+      ],
+    });
+    await expect(
+      loadHostedEnvironmentForSession(incompatibleFake.db, {
+        owner: USER_OWNER,
+        repository: { platform: 'github', repoFullName: 'acme/other' },
+        environmentId: ENV_ID,
+      })
+    ).resolves.toEqual({ status: 'incompatible' });
+  });
+
+  test('distinguishes foreign ownership from revoked or deleted environments', async () => {
+    const foreign = createFakeDatabase({
+      select: ({ selectCount }) =>
+        selectCount === 1 ? [] : [{ ownedByUserId: 'user-2', ownedByOrganizationId: null }],
+    });
+    await expect(
+      loadHostedEnvironmentForSession(foreign.db, {
+        owner: USER_OWNER,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        environmentId: ENV_ID,
+      })
+    ).resolves.toEqual({ status: 'foreign' });
+
+    const deleted = createFakeDatabase({
+      select: ({ selectCount }) => (selectCount === 1 ? [] : []),
+    });
+    await expect(
+      loadHostedEnvironmentForSession(deleted.db, {
+        owner: USER_OWNER,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        environmentId: ENV_ID,
+      })
+    ).resolves.toEqual({ status: 'revoked' });
+
+    const deletedOrganization = createFakeDatabase({
+      select: ({ selectCount }) =>
+        selectCount === 1 ? [] : [{ ownedByUserId: null, ownedByOrganizationId: ORG_ID }],
+    });
+    await expect(
+      loadHostedEnvironmentForSession(deletedOrganization.db, {
+        owner: ORG_OWNER,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        environmentId: ENV_ID,
+      })
+    ).resolves.toEqual({ status: 'revoked' });
   });
 });
 

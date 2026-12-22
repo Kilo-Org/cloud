@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { controlPlaneMessages, events } from '../../src/control-plane/session/sqlite-schema.js';
 import type { HostedGitHubRepositories } from '../../src/persistence/hosted-github-repositories.js';
+import type { SessionEnvironmentReference } from '../../src/environment-build/reference.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { readPreparationAttempt } from '../../src/session/preparation-history.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
@@ -38,7 +39,11 @@ async function installPeer(stub: DurableObjectStub<SandboxSessionV2>, peer: Fake
   });
 }
 
-async function setup(hostedGitHubRepositories?: HostedGitHubRepositories) {
+async function setup(
+  hostedGitHubRepositories?: HostedGitHubRepositories,
+  environment?: SessionEnvironmentReference
+) {
+  const hostedWorkspace = hostedGitHubRepositories !== undefined || environment !== undefined;
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const stub = sessions.getByName(sessionId);
   const peer = new FakeSandboxPeer();
@@ -53,7 +58,7 @@ async function setup(hostedGitHubRepositories?: HostedGitHubRepositories) {
       identity: {
         sessionId,
         userId: 'user_transport',
-        ...(hostedGitHubRepositories ? { orgId: '123e4567-e89b-42d3-a456-426614174001' } : {}),
+        ...(hostedWorkspace ? { orgId: '123e4567-e89b-42d3-a456-426614174001' } : {}),
         createdOnPlatform: 'cloud-agent-web',
       },
       auth: { kiloSessionId, kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
@@ -67,17 +72,18 @@ async function setup(hostedGitHubRepositories?: HostedGitHubRepositories) {
           : {}),
       },
       hostedGitHubRepositories,
+      ...(environment ? { environment } : {}),
       callback: { target: { url: 'https://callback.test/hook' } },
       workspace: {
         sandboxId: await generateSandboxId(sessionId),
         sandboxProvider: 'cloudflare-containers',
-        ...(hostedGitHubRepositories
+        ...(hostedWorkspace
           ? {
               worktreeId: 'worktree_123e4567-e89b-42d3-a456-426614174002',
               generatedBranchName: 'kilo/test',
             }
           : {}),
-        branchName: hostedGitHubRepositories ? 'main' : 'kilo/test',
+        branchName: hostedWorkspace ? 'main' : 'kilo/test',
       },
       lifecycle: { version: 1, timestamp: 1 },
     }),
@@ -294,6 +300,67 @@ describe('SandboxSessionV2 queued transport recovery', () => {
     await revived.send(prompt('after-idle'));
     expect(reallocated.prepareCalls.at(-1)?.spec.roots).toEqual(first?.spec.roots);
     expect(reallocated.prepareCalls.at(-1)?.credentials).toEqual(first?.credentials);
+    expect(reallocated.deliverCalls.at(-1)?.messages).toEqual([prompt('after-idle')]);
+  });
+
+  it('reuses the selected environment for first prompt and idle recovery after promptless registration', async () => {
+    const environment: SessionEnvironmentReference = {
+      environmentId: '11111111-1111-4111-8111-111111111111',
+      owner: { type: 'organization', id: '123e4567-e89b-42d3-a456-426614174001' },
+      configurationRevision: 4,
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/widgets' },
+          repoFullName: 'acme/widgets',
+          leaf: 'widgets',
+          branch: 'main',
+        },
+        {
+          identity: { platform: 'github', repoFullName: 'acme/docs' },
+          repoFullName: 'acme/docs',
+          leaf: 'docs',
+          branch: 'kilo/test',
+        },
+      ],
+    };
+    const { stub, peer, sessionId } = await setup(undefined, environment);
+    expect(await rows(stub)).toEqual([]);
+    expect(peer.prepareCalls).toEqual([]);
+    const metadata = await stub.getMetadata();
+    if (!metadata) throw new Error('Promptless registration did not persist');
+    expect(metadata.environment).toEqual(environment);
+
+    peer.prepareView = peer.view('ready');
+    await stub.send(prompt('first'));
+    const first = peer.prepareCalls.at(-1);
+    expect(first?.environment).toEqual(environment);
+    expect(first?.spec.roots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          directory: '/workspace/widgets',
+          repoFullName: 'acme/widgets',
+        }),
+        expect.objectContaining({
+          directory: '/workspace/docs',
+          repoFullName: 'acme/docs',
+        }),
+      ])
+    );
+    expect(worktreeChangesContext(metadata, '/workspace')?.roots).toEqual([
+      { directory: '/workspace/widgets', repoFullName: 'acme/widgets', launch: true },
+      { directory: '/workspace/docs', repoFullName: 'acme/docs', launch: false },
+    ]);
+
+    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: 'first' });
+    await stub.onRoute({ state: 'failed', attemptId: peer.attemptId, reason: 'sandbox_stopped' });
+    await evictAllDurableObjects();
+    const revived = sessions.getByName(sessionId);
+    const reallocated = new FakeSandboxPeer();
+    reallocated.prepareView = reallocated.view('ready');
+    await installPeer(revived, reallocated);
+    await revived.send(prompt('after-idle'));
+    expect(reallocated.prepareCalls.at(-1)?.environment).toEqual(environment);
+    expect(reallocated.prepareCalls.at(-1)?.spec.roots).toEqual(first?.spec.roots);
     expect(reallocated.deliverCalls.at(-1)?.messages).toEqual([prompt('after-idle')]);
   });
 

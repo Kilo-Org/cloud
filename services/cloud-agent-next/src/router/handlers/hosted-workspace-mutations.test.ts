@@ -1,5 +1,6 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { WorkerDb } from '@kilocode/db/client';
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { appRouter } from '../../router.js';
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   requireCurrentSessionAccess: vi.fn(),
   mergeProfileConfiguration: vi.fn(),
   loadEnvironmentForSession: vi.fn(),
+  loadHostedEnvironmentForSession: vi.fn(),
   getBuiltinAgentSettings: vi.fn(),
   getCloudAgentUserSettings: vi.fn(),
   getModelContextLimits: vi.fn(),
@@ -54,6 +56,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => ({
   ...(await importActual<typeof CloudAgentProfile>()),
   mergeProfileConfiguration: mocks.mergeProfileConfiguration,
   loadEnvironmentForSession: mocks.loadEnvironmentForSession,
+  loadHostedEnvironmentForSession: mocks.loadHostedEnvironmentForSession,
   getBuiltinAgentSettings: mocks.getBuiltinAgentSettings,
   getCloudAgentUserSettings: mocks.getCloudAgentUserSettings,
   getModelContextLimits: mocks.getModelContextLimits,
@@ -367,6 +370,270 @@ describe('createHostedWorkspace profile preflight', () => {
     );
     expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
     expect(mocks.admitOperation).not.toHaveBeenCalled();
+  });
+});
+
+describe('createHostedWorkspace saved environment selection', () => {
+  const environmentId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const environment = {
+    layer: { envVars: { FROM_ENV: '1' }, setupCommands: ['pnpm env-setup'] },
+    sandboxAllocation: null,
+    egressMode: null,
+    egressAllowlist: null,
+    reference: {
+      environmentId,
+      owner: { type: 'user' as const, id: 'usr_test' },
+      configurationRevision: 4,
+      repository: { platform: 'github' as const, repoFullName: 'Kilo-Org/cloud' },
+    },
+  };
+  const context = {
+    userId: 'usr_test',
+    authToken: 'test-token',
+    request: new Request('https://fixture.invalid/trpc/createHostedWorkspace'),
+    env: {},
+  } as TRPCContext;
+  const selected = { id: environmentId, configurationRevision: 4 };
+  const withEnvironment = { ...validCreate, environment: selected };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getPgDb.mockReturnValue(sequenceDb([{ worktreeId: workspaceId }]));
+    mocks.getOperation.mockResolvedValue(null);
+    mocks.loadHostedEnvironmentForSession.mockResolvedValue({ status: 'match', environment });
+    mocks.mergeProfileConfiguration.mockResolvedValue({
+      resolvedProfileId: validProfile.id,
+      setupCommands: ['pnpm install'],
+    });
+    mocks.getBuiltinAgentSettings.mockResolvedValue({});
+    mocks.getCloudAgentUserSettings.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
+    mocks.getModelContextLimits.mockResolvedValue({});
+    mocks.getWebSearchPreference.mockResolvedValue('default');
+    mocks.createSessionWithLedger.mockResolvedValue({
+      cloudAgentSessionId,
+      kiloSessionId,
+      messageId: 'msg_123456789abc12345678901234',
+    });
+  });
+
+  it('forwards the selected environment and keeps profile layering independent', async () => {
+    const caller = appRouter.createCaller(context);
+    const input = CreateHostedWorkspaceInput.parse({
+      ...withEnvironment,
+      profile: validProfile,
+    });
+
+    expect(hostedWorkspaceCreateRequest(input).requestedEnvironment).toEqual({
+      id: environmentId,
+      configurationRevision: 4,
+    });
+    await expect(caller.createHostedWorkspace(input)).resolves.toMatchObject({
+      workspaceId,
+      cloudAgentSessionId,
+      kiloSessionId,
+    });
+    expect(mocks.loadHostedEnvironmentForSession).toHaveBeenCalledWith(expect.anything(), {
+      owner: { type: 'user', id: context.userId },
+      repository: { platform: 'github', repoFullName: 'Kilo-Org/cloud' },
+      environmentId,
+    });
+    expect(mocks.mergeProfileConfiguration).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        profileId: validProfile.id,
+        environment: environment.layer,
+      })
+    );
+    expect(mocks.createSessionWithLedger).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environment: environment.reference,
+        requestedEnvironment: { id: environmentId, configurationRevision: 4 },
+        profile: expect.objectContaining({
+          id: validProfile.id,
+          resolvedProfileId: validProfile.id,
+          resolved: expect.objectContaining({ setupCommands: ['pnpm install'] }),
+        }),
+      }),
+      expect.anything(),
+      expect.objectContaining({ includeInitialMessage: true })
+    );
+  });
+
+  it('keeps environment registration promptless when no initial message is sent', async () => {
+    mocks.createSessionWithLedger.mockResolvedValue({ cloudAgentSessionId, kiloSessionId });
+    const { message: _message, ...withoutMessage } = withEnvironment;
+    const input = CreateHostedWorkspaceInput.parse(withoutMessage);
+
+    await appRouter.createCaller(context).createHostedWorkspace(input);
+
+    expect(mocks.createSessionWithLedger).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environment: environment.reference,
+        requestedEnvironment: { id: environmentId, configurationRevision: 4 },
+      }),
+      expect.anything(),
+      expect.objectContaining({ includeInitialMessage: false })
+    );
+  });
+
+  it('treats omission as explicit no saved environment', async () => {
+    const caller = appRouter.createCaller(context);
+
+    await caller.createHostedWorkspace(CreateHostedWorkspaceInput.parse(validCreate));
+
+    expect(mocks.loadHostedEnvironmentForSession).not.toHaveBeenCalled();
+    expect(mocks.getOperation).not.toHaveBeenCalled();
+    const request: SessionCreateRequest = mocks.createSessionWithLedger.mock.calls[0][0];
+    expect(request.requestedEnvironment).toBeUndefined();
+    expect(request.environment).toBeUndefined();
+  });
+
+  it('resolves an organization environment for the verified organization owner', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    mocks.getPgDb.mockReturnValue(sequenceDb([{ id: 'member' }], [{ worktreeId: workspaceId }]));
+    mocks.loadHostedEnvironmentForSession.mockResolvedValue({
+      status: 'match',
+      environment: {
+        ...environment,
+        reference: {
+          ...environment.reference,
+          owner: { type: 'organization' as const, id: organizationId },
+        },
+      },
+    });
+    const input = CreateHostedWorkspaceInput.parse({
+      ...withEnvironment,
+      options: { kilocodeOrganizationId: organizationId },
+    });
+
+    await appRouter.createCaller(context).createHostedWorkspace(input);
+
+    expect(mocks.loadHostedEnvironmentForSession).toHaveBeenCalledWith(expect.anything(), {
+      owner: { type: 'organization', id: organizationId },
+      repository: { platform: 'github', repoFullName: 'Kilo-Org/cloud' },
+      environmentId,
+    });
+  });
+
+  it('rejects a saved environment combined with additional repository IDs before any lookup', async () => {
+    const input = CreateHostedWorkspaceInput.parse({
+      ...withEnvironment,
+      additionalRepositoryIds: [2],
+      options: { kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111' },
+    });
+
+    await expect(
+      appRouter.createCaller(context).createHostedWorkspace(input)
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'hosted_workspace_environment_repository_conflict',
+    });
+    expect(mocks.loadHostedEnvironmentForSession).not.toHaveBeenCalled();
+    expect(mocks.getOperation).not.toHaveBeenCalled();
+    expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['draft', 'BAD_REQUEST', 'hosted_workspace_environment_draft'],
+    ['foreign', 'FORBIDDEN', 'hosted_workspace_environment_foreign'],
+    ['revoked', 'NOT_FOUND', 'hosted_workspace_environment_revoked'],
+    ['incompatible', 'BAD_REQUEST', 'hosted_workspace_environment_incompatible'],
+  ] as const)('fails closed for a %s environment', async (status, code, message) => {
+    mocks.loadHostedEnvironmentForSession.mockResolvedValue({ status });
+    const input = CreateHostedWorkspaceInput.parse(withEnvironment);
+
+    await expect(
+      appRouter.createCaller(context).createHostedWorkspace(input)
+    ).rejects.toMatchObject({ code, message });
+    expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
+  });
+
+  it('rejects an environment selection for a generic git repository as unsupported', async () => {
+    const input = CreateHostedWorkspaceInput.parse({
+      ...withEnvironment,
+      repository: { type: 'git', url: 'https://git.example.com/acme/widgets.git' },
+    });
+
+    await expect(
+      appRouter.createCaller(context).createHostedWorkspace(input)
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'hosted_workspace_environment_unsupported',
+    });
+    expect(mocks.loadHostedEnvironmentForSession).not.toHaveBeenCalled();
+    expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale environment revision on a fresh create', async () => {
+    mocks.loadHostedEnvironmentForSession.mockResolvedValue({
+      status: 'match',
+      environment: {
+        ...environment,
+        reference: { ...environment.reference, configurationRevision: 5 },
+      },
+    });
+    const input = CreateHostedWorkspaceInput.parse(withEnvironment);
+
+    await expect(
+      appRouter.createCaller(context).createHostedWorkspace(input)
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'hosted_workspace_environment_stale',
+    });
+    expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
+  });
+
+  it('allows a same-key retry to replay an already-admitted environment intent', async () => {
+    mocks.getOperation.mockResolvedValue({
+      intent: 'create_cloud',
+      operation_key: validCreate.operationKey,
+    });
+    mocks.loadHostedEnvironmentForSession.mockResolvedValue({
+      status: 'match',
+      environment: {
+        ...environment,
+        reference: { ...environment.reference, configurationRevision: 5 },
+      },
+    });
+    mocks.createSessionWithLedger.mockResolvedValue({
+      cloudAgentSessionId,
+      kiloSessionId,
+      messageId: 'msg_123456789abc12345678901234',
+      replayed: true,
+    });
+    const input = CreateHostedWorkspaceInput.parse(withEnvironment);
+
+    await expect(
+      appRouter.createCaller(context).createHostedWorkspace(input)
+    ).resolves.toMatchObject({ cloudAgentSessionId, kiloSessionId, replayed: true });
+    expect(mocks.getOperation).toHaveBeenCalledWith(expect.anything(), {
+      userId: context.userId,
+      domain: 'session',
+      operationKey: validCreate.operationKey,
+    });
+    expect(mocks.createSessionWithLedger).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestedEnvironment: { id: environmentId, configurationRevision: 4 },
+      }),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('propagates an intent conflict from a changed environment selection', async () => {
+    mocks.createSessionWithLedger.mockRejectedValue(
+      new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' })
+    );
+    const input = CreateHostedWorkspaceInput.parse(withEnvironment);
+
+    await expect(
+      appRouter.createCaller(context).createHostedWorkspace(input)
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 });
 

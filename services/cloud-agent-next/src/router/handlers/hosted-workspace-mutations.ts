@@ -69,6 +69,7 @@ import {
   additionalHostedRepositoryIdsSchema,
   assertHostedWorkspaceUser,
 } from './hosted-workspace-repositories.js';
+import { hostedEnvironmentError } from './hosted-workspace-environments.js';
 import {
   canonicalOrganizationUuidSchema,
   sameOrganizationId,
@@ -83,12 +84,20 @@ const RequiredProfileInput = ProfileInputSchema.unwrap()
   .extend({ id: z.uuid().describe('Existing Cloud profile to resolve for this workspace') })
   .strict();
 
+const HostedWorkspaceEnvironmentSelection = z
+  .object({
+    id: z.uuid(),
+    configurationRevision: z.int().positive(),
+  })
+  .strict();
+
 export const CreateHostedWorkspaceInput = z
   .object({
     operationKey: z.uuid(),
     clientProvenance: z.literal('agent-manager'),
     repository: RepositoryInputSchema,
     additionalRepositoryIds: additionalHostedRepositoryIdsSchema.optional(),
+    environment: HostedWorkspaceEnvironmentSelection.optional(),
     profile: RequiredProfileInput.optional(),
     message: z
       .object({
@@ -173,6 +182,14 @@ export function hostedWorkspaceCreateRequest(input: HostedWorkspaceCreate): Sess
       : {}),
     agent: input.agent,
     repository: repositoryInputToSessionRepository(input.repository),
+    ...(input.environment
+      ? {
+          requestedEnvironment: {
+            id: input.environment.id,
+            configurationRevision: input.environment.configurationRevision,
+          },
+        }
+      : {}),
     profile: profileInputToSessionProfile(input.profile),
     options: {
       ...(input.options?.kilocodeOrganizationId
@@ -212,12 +229,28 @@ const createHostedWorkspaceHandler = protectedProcedure
   .output(CreateHostedWorkspaceOutput)
   .mutation(async ({ input, ctx }): Promise<HostedWorkspaceCreateResult> => {
     assertHostedWorkspaceUser(ctx);
+    if (input.environment !== undefined && (input.additionalRepositoryIds?.length ?? 0) > 0) {
+      throw hostedEnvironmentError('repository_conflict');
+    }
+    const existingOperation =
+      input.environment === undefined
+        ? null
+        : await getOperation(getPgDb(ctx.env), {
+            userId: ctx.userId,
+            domain: 'session',
+            operationKey: input.operationKey,
+          });
     const request = await preflightSessionCreation(
       hostedWorkspaceCreateRequest(input),
       ctx,
       'createHostedWorkspace',
       undefined,
-      { hostedAdditionalRepositoryIds: input.additionalRepositoryIds }
+      {
+        hostedAdditionalRepositoryIds: input.additionalRepositoryIds,
+        ...(input.environment !== undefined
+          ? { hostedEnvironmentSelection: { allowStaleRevision: existingOperation != null } }
+          : {}),
+      }
     );
     const registration = await createSessionWithLedger(
       request,

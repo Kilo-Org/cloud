@@ -12,6 +12,7 @@ import {
   hasModelContextLimits,
   isAgentWritableSetupRunStatus,
   loadEnvironmentForSession,
+  loadHostedEnvironmentForSession,
   loadSetupRunForSession,
   mergeProfileConfiguration,
   mergeRequiredHosts,
@@ -58,6 +59,7 @@ import {
   validateModeForRuntimeAgents,
 } from '../../agent-modes.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
+import { hostedEnvironmentError } from './hosted-workspace-environments.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { assertRequestedRepositories } from './requested-environment-repositories.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
@@ -197,13 +199,55 @@ async function protectAwsSecretReferences(
   }
 }
 
+export type HostedEnvironmentSelectionOptions = {
+  allowStaleRevision: boolean;
+};
+
+async function resolveHostedEnvironment(
+  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  input: SessionCreateRequest,
+  db: WorkerDb | undefined,
+  selection: HostedEnvironmentSelectionOptions
+): Promise<EnvironmentForSession> {
+  const requested = input.requestedEnvironment;
+  if (requested === undefined) throw hostedEnvironmentError('unsupported');
+  const repository = launchRepositoryIdentity(input.repository);
+  if (!repository) throw hostedEnvironmentError('unsupported');
+  const database = db ?? getPgDb(ctx.env);
+  const owner = environmentOwnerForSession(ctx, input);
+  const resolution = await loadHostedEnvironmentForSession(database, {
+    owner,
+    repository,
+    environmentId: requested.id,
+  });
+  if (resolution.status !== 'match') throw hostedEnvironmentError(resolution.status);
+  if (
+    requested.configurationRevision !== undefined &&
+    requested.configurationRevision !== resolution.environment.reference.configurationRevision &&
+    !selection.allowStaleRevision
+  ) {
+    throw hostedEnvironmentError('stale');
+  }
+  const lookup: EnvironmentLookup = {
+    owner,
+    repository,
+    environmentId: requested.id,
+  };
+  await protectAwsSecretReferences(ctx.env, database, resolution.environment, lookup);
+  return resolution.environment;
+}
+
 async function resolveEnvironment(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
-  binding?: EnvironmentSetupBinding
+  binding?: EnvironmentSetupBinding,
+  hostedSelection?: HostedEnvironmentSelectionOptions
 ): Promise<EnvironmentForSession | null> {
+  if (hostedSelection !== undefined) {
+    return resolveHostedEnvironment(ctx, input, db, hostedSelection);
+  }
   if (
     policy.defaultProfileResolution !== 'include-web-defaults' &&
     input.requestedEnvironment === undefined &&
@@ -464,9 +508,17 @@ export async function resolveEffectiveSessionConfiguration(
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
-  binding?: EnvironmentSetupBinding
+  binding?: EnvironmentSetupBinding,
+  hostedEnvironmentSelection?: HostedEnvironmentSelectionOptions
 ): Promise<SessionCreateRequest> {
-  const environment = await resolveEnvironment(ctx, input, policy, db, binding);
+  const environment = await resolveEnvironment(
+    ctx,
+    input,
+    policy,
+    db,
+    binding,
+    hostedEnvironmentSelection
+  );
   // The binding is only valid for the environment it names: a run's draft that
   // did not resolve must never run as an unbound session.
   if (
@@ -678,6 +730,7 @@ export type SessionCreationPolicyOptions = {
   includeWebDefaults?: boolean;
   continuationModeResolution?: boolean;
   hostedAdditionalRepositoryIds?: number[] | undefined;
+  hostedEnvironmentSelection?: HostedEnvironmentSelectionOptions | undefined;
 };
 
 type SessionCreationContext = Pick<
@@ -904,7 +957,14 @@ export async function preflightSessionCreation(
     binding === undefined ? inheritSpawnConfiguration(request, inheritedConfiguration) : undefined;
   let resolvedRequest =
     inheritedRequest ??
-    (await resolveEffectiveSessionConfiguration(ctx, request, policy, db, binding));
+    (await resolveEffectiveSessionConfiguration(
+      ctx,
+      request,
+      policy,
+      db,
+      binding,
+      policyOptions?.hostedEnvironmentSelection
+    ));
   if (policyOptions?.continuationModeResolution) {
     // Replace the agent object instead of mutating it: the resolution result
     // shares the caller's `agent` reference, and the continuation handler derives

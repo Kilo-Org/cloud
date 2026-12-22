@@ -2150,6 +2150,108 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
 
+export const MAX_PERMISSION_TOOL_ENTRIES = 64;
+export const MAX_PERMISSION_PATTERN_ENTRIES = 128;
+export const MAX_PERMISSION_KEY_LENGTH = 256;
+export const MAX_PERMISSION_RULE_JSON_BYTES = 16 * 1024;
+export const MAX_PERMISSION_CONFIG_JSON_BYTES = 64 * 1024;
+
+export const MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS = 64;
+export const MAX_AGENT_OPTIONS_TOTAL_NODES = 2048;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 256;
+export const MAX_AGENT_OPTIONS_NESTING_DEPTH = 32;
+export const MAX_AGENT_OPTIONS_JSON_BYTES = 64 * 1024;
+
+const jsonByteEncoder = new TextEncoder();
+
+function serializedJsonByteLength(value: unknown): number {
+  return jsonByteEncoder.encode(JSON.stringify(value) ?? '').length;
+}
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Validate an agent `options` bag iteratively. Rejects non-JSON values,
+ * cycles, excessive nesting, key/node counts, key lengths, and serialized
+ * byte size. The byte budget is accumulated during traversal so invalid
+ * payloads never trigger a full serialization.
+ */
+function validateAgentOptions(root: Record<string, unknown>): string | null {
+  const topLevelKeys = Object.keys(root);
+  if (topLevelKeys.length > MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS) {
+    return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS} top-level keys`;
+  }
+
+  const seen = new Set<object>();
+  let nodes = 0;
+  let bytes = 0;
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop()!;
+    nodes += 1;
+    if (nodes > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+      return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+    }
+
+    const { value, depth } = entry;
+    if (value === null) {
+      bytes += 4;
+    } else if (typeof value === 'string') {
+      if (value.length + 2 > MAX_AGENT_OPTIONS_JSON_BYTES - bytes) {
+        return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+      }
+      bytes += serializedJsonByteLength(value);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return 'Agent options must contain only JSON-compatible values';
+      bytes += String(value).length;
+    } else if (typeof value === 'boolean') {
+      bytes += value ? 4 : 5;
+    } else if (typeof value === 'object') {
+      if (seen.has(value)) return 'Agent options must not contain cycles';
+      seen.add(value);
+      if (depth >= MAX_AGENT_OPTIONS_NESTING_DEPTH) {
+        return `Agent options may not nest deeper than ${MAX_AGENT_OPTIONS_NESTING_DEPTH} levels`;
+      }
+
+      if (Array.isArray(value)) {
+        bytes += 2 + Math.max(0, value.length - 1);
+        for (let index = value.length - 1; index >= 0; index -= 1) {
+          stack.push({ value: value[index], depth: depth + 1 });
+        }
+      } else if (isPlainJsonObject(value)) {
+        const keys = Object.keys(value);
+        bytes += 2 + Math.max(0, keys.length - 1);
+        for (let index = keys.length - 1; index >= 0; index -= 1) {
+          const key = keys[index];
+          if (key.length > MAX_AGENT_OPTIONS_KEY_LENGTH) {
+            return `Agent option keys may be at most ${MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
+          }
+          bytes += serializedJsonByteLength(key) + 1;
+          if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+            return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+          }
+          stack.push({ value: value[key], depth: depth + 1 });
+        }
+      } else {
+        return 'Agent options must contain only JSON-compatible values';
+      }
+    } else {
+      return 'Agent options must contain only JSON-compatible values';
+    }
+
+    if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+      return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+    }
+  }
+
+  return null;
+}
+
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
  * action. Used for tools like `read`, `edit`, `bash` that accept per-path
@@ -2157,7 +2259,14 @@ const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()])
  */
 const PermissionRuleSchema = z.union([
   PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
+  z
+    .record(z.string().max(MAX_PERMISSION_KEY_LENGTH), PermissionActionOrNullSchema)
+    .refine(rule => Object.keys(rule).length <= MAX_PERMISSION_PATTERN_ENTRIES, {
+      message: `Permission rules may contain at most ${MAX_PERMISSION_PATTERN_ENTRIES} patterns`,
+    })
+    .refine(rule => serializedJsonByteLength(rule) <= MAX_PERMISSION_RULE_JSON_BYTES, {
+      message: `Permission rules must serialize to at most ${MAX_PERMISSION_RULE_JSON_BYTES} bytes`,
+    }),
 ]);
 
 /**
@@ -2188,7 +2297,20 @@ export const PermissionConfigSchema = z.union([
       skill: PermissionRuleSchema.optional(),
       agent_manager: PermissionRuleSchema.optional(),
     })
-    .catchall(PermissionRuleSchema),
+    .catchall(PermissionRuleSchema)
+    .refine(permission => Object.keys(permission).length <= MAX_PERMISSION_TOOL_ENTRIES, {
+      message: `Permission config may contain at most ${MAX_PERMISSION_TOOL_ENTRIES} tools`,
+    })
+    .refine(
+      permission => Object.keys(permission).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH),
+      { message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters` }
+    )
+    .refine(
+      permission => serializedJsonByteLength(permission) <= MAX_PERMISSION_CONFIG_JSON_BYTES,
+      {
+        message: `Permission config must serialize to at most ${MAX_PERMISSION_CONFIG_JSON_BYTES} bytes`,
+      }
+    ),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
@@ -2223,7 +2345,15 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: z
+      .record(z.string(), z.unknown())
+      .superRefine((value, ctx) => {
+        const message = validateAgentOptions(value);
+        if (message !== null) {
+          ctx.addIssue({ code: 'custom', message });
+        }
+      })
+      .optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no

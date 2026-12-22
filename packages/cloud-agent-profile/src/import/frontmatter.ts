@@ -5,6 +5,7 @@
  * invalid frontmatter rather than silently mis-mapped.
  */
 import { locateFrontmatterBlock } from '../frontmatter-block';
+import { MAX_IMPORT_FRONTMATTER_NESTING_DEPTH } from './limits';
 
 export type FrontmatterParseResult =
   | { status: 'none' }
@@ -169,8 +170,14 @@ function splitKeyValue(text: string): { key: string; rest: string } {
 function parseMap(
   lines: SourceLine[],
   start: number,
-  indent: number
+  indent: number,
+  depth: number
 ): [Record<string, unknown>, number] {
+  if (depth > MAX_IMPORT_FRONTMATTER_NESTING_DEPTH) {
+    throw new FrontmatterError(
+      `Frontmatter nesting exceeds the maximum depth of ${MAX_IMPORT_FRONTMATTER_NESTING_DEPTH}`
+    );
+  }
   const result = Object.create(null) as Record<string, unknown>;
   let index = start;
   while (index < lines.length) {
@@ -189,7 +196,7 @@ function parseMap(
       continue;
     }
     if (index < lines.length && lines[index].indent > indent) {
-      const [nested, next] = parseMap(lines, index, lines[index].indent);
+      const [nested, next] = parseMap(lines, index, lines[index].indent, depth + 1);
       result[key] = nested;
       index = next;
       continue;
@@ -215,7 +222,7 @@ export function parseFrontmatter(markdown: string): FrontmatterParseResult {
     if (lines[0].indent !== 0) {
       throw new FrontmatterError('Unexpected indentation in frontmatter');
     }
-    const [data, next] = parseMap(lines, 0, 0);
+    const [data, next] = parseMap(lines, 0, 0, 0);
     if (next !== lines.length) {
       throw new FrontmatterError('Unexpected indentation in frontmatter');
     }

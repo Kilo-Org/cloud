@@ -652,19 +652,19 @@ export async function fetchGitHubRepositoryById(
   full_name: string;
   private: boolean;
 } | null> {
-  const octokit = await resolveInstallationClient(installationId, appType, undefined, 'management');
+  // Webhook routing already verified the signature and installation routability/sharing; use the
+  // maintenance token path so agent_only and multi-workflow shared installations work too.
+  const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
+  const octokit = await installationOctokit(installationId, tokenData.token);
   try {
     const response = await octokit.request('GET /repositories/{repository_id}', {
       repository_id: repositoryId,
     });
     return GitHubRepositoryByIdSchema.parse(response.data);
   } catch (error) {
-    if (
-      typeof error === 'object' &&
-      error !== null &&
-      'status' in error &&
-      (error.status === 404 || error.status === 403)
-    ) {
+    const status =
+      typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
+    if (status === 404 || (status === 403 && !isGitHubRateLimitError(error))) {
       return null;
     }
     throw error;

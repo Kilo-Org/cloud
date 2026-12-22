@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Heimilað",
           "denied": "Synjað",
-          "followSetting": "Fylgir stillingu viðbótarinnar"
+          "followSetting": "Sjálfgefið fyrir Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

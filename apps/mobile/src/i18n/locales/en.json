@@ -3640,7 +3640,7 @@
         "dataCollection": {
           "allowed": "Allowed",
           "denied": "Denied",
-          "followSetting": "Follows the extension setting"
+          "followSetting": "Kilo default"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

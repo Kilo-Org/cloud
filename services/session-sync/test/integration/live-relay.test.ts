@@ -4,6 +4,7 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
+import { type LiveEnvelope, liveEnvelopeSchema } from '@kilocode/session-ingest-contracts';
 import {
   SESSION_SYNC_LIVE_AUDIENCE,
   sessionSyncRelayResource,
@@ -29,16 +30,7 @@ import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticke
 import type { Principal } from '../../src/protocol';
 import { client, grant, newSessionID, personal, testEnv } from '../helpers';
 
-const envelopeSchema = z.object({
-  v: z.literal(1),
-  channel: z.enum(['events', 'commands', 'control']),
-  seq: z.number(),
-  from: z.string(),
-  at: z.number(),
-  type: z.string(),
-  body: z.unknown(),
-});
-type Envelope = z.infer<typeof envelopeSchema>;
+type Envelope = LiveEnvelope;
 const sockets = new Map<WebSocket, Promise<CloseEvent>>();
 const drainDeferred: Array<() => Promise<void>> = [];
 
@@ -57,7 +49,7 @@ function inbox(ws: WebSocket): Inbox {
   const messages: Envelope[] = [];
   const pending: Array<{ type: string; resolve: (message: Envelope) => void }> = [];
   ws.addEventListener('message', event => {
-    const message = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const message = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     const index = pending.findIndex(item => item.type === message.type);
     const waiter = index < 0 ? undefined : pending.splice(index, 1)[0];
     if (waiter) waiter.resolve(message);
@@ -509,7 +501,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 0 }));
-      const sent = frames.map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       return {
         frames: sent.map(envelope => envelope.type),
         body: sent.at(-1)?.body,
@@ -536,7 +528,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 0 }));
-      const sent = frames.map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       // Private relay state holds the delivered position this test needs to check.
       const relay = instance as unknown as { delivered: WeakMap<WebSocket, number> };
       return {
@@ -565,7 +557,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 3 }));
-      return frames.map(frame => envelopeSchema.parse(JSON.parse(frame)).type);
+      return frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)).type);
     } finally {
       vi.mocked(server.send).mockRestore();
     }
@@ -601,7 +593,7 @@ it('resumes a reconstructed subscribed socket from its valid cursor without a pe
       const runnerServer = relaySocket(state, saved => saved.ticket.role === 'runner');
       const frames: string[] = [];
       captureRelaySend(viewerServer, frames);
-      const sent = () => frames.splice(0).map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = () => frames.splice(0).map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       try {
         await restored.webSocketMessage(
           viewerServer,
@@ -806,7 +798,7 @@ it('keeps a queued command unrecorded when the runner hand-off send fails, then 
   const controller = await fixture.connect('controller');
   const announced = Promise.withResolvers<'announced'>();
   const recordStatus = (event: MessageEvent) => {
-    const frame = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const frame = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     if (frame.type === 'command_status') announced.resolve('announced');
   };
   controller.ws.addEventListener('message', recordStatus);
@@ -1038,7 +1030,7 @@ it('commits already-sent mailbox commands before runner close cleanup on mid-bat
   const controller = await fixture.connect('controller');
   const observed: Array<{ type: string; body: unknown }> = [];
   const onMessage = (event: MessageEvent) => {
-    const frame = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const frame = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     observed.push({ type: frame.type, body: frame.body });
   };
   controller.ws.addEventListener('message', onMessage);
@@ -2100,7 +2092,7 @@ it('hydrates hibernated sockets before sweeping, broadcasting, and scheduling', 
     const frames: string[] = [];
     captureRelaySend(viewerServer, frames);
     relay.broadcastControl('runner_status', { runnerConnected: true });
-    const frame = envelopeSchema.parse(JSON.parse(frames[0] ?? '{}'));
+    const frame = liveEnvelopeSchema.parse(JSON.parse(frames[0] ?? '{}'));
     expect(frame).toMatchObject({ channel: 'control', type: 'runner_status' });
 
     resetCaches();

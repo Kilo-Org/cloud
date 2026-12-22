@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "ଅନୁମତିପ୍ରାପ୍ତ",
           "denied": "ଅସ୍ୱୀକୃତ",
-          "followSetting": "ଏକ୍ସଟେନସନ୍ ସେଟିଂ ଅନୁସରଣ କରେ"
+          "followSetting": "Kiloର ଡିଫଲ୍ଟ"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

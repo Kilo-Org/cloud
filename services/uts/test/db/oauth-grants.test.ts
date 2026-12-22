@@ -3222,6 +3222,170 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     expect(otherOrgRefresh).toEqual({ outcome: 'invalid_request' });
   });
 
+  it('reuses matching WorkOS SSO proof on a personal grant for silent SSO-enforced org mint, and refuses mismatches or revoked connections', async () => {
+    const accountId = await insertAccount(owner);
+    const ssoOrg = randomUUID();
+    const otherSsoOrg = randomUUID();
+    const workosConnectionId = `conn_${randomUUID().slice(0, 8)}`;
+    const workosOrganizationId = `org_${randomUUID().slice(0, 8)}`;
+    authorityFixture
+      .organization(ssoOrg)
+      .policy(ssoOrg, 'required')
+      .domain(ssoOrg, 'matching-sso.example.test', 'verified')
+      .member(accountId, ssoOrg, 'member')
+      .connection(ssoOrg, { workosConnectionId, workosOrganizationId });
+    authorityFixture
+      .organization(otherSsoOrg)
+      .policy(otherSsoOrg, 'required')
+      .domain(otherSsoOrg, 'other-sso.example.test', 'verified')
+      .member(accountId, otherSsoOrg, 'member')
+      .connection(otherSsoOrg, {
+        workosConnectionId: `conn_${randomUUID().slice(0, 8)}`,
+        workosOrganizationId: `org_${randomUUID().slice(0, 8)}`,
+      });
+
+    const ssoSessionId = randomUUID();
+    const ssoAuthTime = new Date();
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr,
+         idle_expires_at, expires_at, sso_connection_id, sso_organization_id)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days', $5, $6)`,
+      [
+        ssoSessionId,
+        accountId,
+        randomBytes(32),
+        ssoAuthTime,
+        workosConnectionId,
+        workosOrganizationId,
+      ]
+    );
+
+    const ssoCode = await issueFirstPartyCode(
+      accountId,
+      { browserSessionId: ssoSessionId, authTime: ssoAuthTime, amr: ['sso'] },
+      [
+        cloudAgentSessionsRead,
+        KILO_API_PROFILE_READ_SCOPE,
+        'kilo-gateway:inference',
+        'session-sync:grants.exchange',
+      ]
+    );
+    const ssoExchanged = exchangeInput(ssoCode);
+    expect((await grants.exchangeCode(ssoExchanged)).outcome).toBe('issued');
+
+    // Matching single-connection WorkOS SSO proof: silent org mint succeeds without a 2nd flow.
+    const policyMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(ssoExchanged.refreshToken),
+      grantId: ssoExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(ssoCode.jkt),
+      requestedOrgId: ssoOrg.toUpperCase(),
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(policyMint).toMatchObject({
+      outcome: 'issued',
+      orgId: ssoOrg,
+      orgRole: 'member',
+      ssoOrganizationId: workosOrganizationId,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+    });
+
+    // Another SSO-enforced organization whose WorkOS connection differs still requires interaction.
+    const mismatchedOrg = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(ssoExchanged.refreshToken),
+      grantId: ssoExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(ssoCode.jkt),
+      requestedOrgId: otherSsoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(mismatchedOrg).toEqual({ outcome: 'interaction_required' });
+
+    // A grant missing 'sso' AMR must still be refused even if columns carry matching connection ids.
+    await owner.query(
+      `UPDATE uts.device_sessions SET amr = '{passkey}'
+       WHERE id = (SELECT device_session_id FROM uts.refresh_grants WHERE id = $1)`,
+      [ssoExchanged.grantId]
+    );
+    const nonSsoAmr = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(ssoExchanged.refreshToken),
+      grantId: ssoExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(ssoCode.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(nonSsoAmr).toEqual({ outcome: 'interaction_required' });
+    await owner.query(
+      `UPDATE uts.device_sessions SET amr = '{sso}'
+       WHERE id = (SELECT device_session_id FROM uts.refresh_grants WHERE id = $1)`,
+      [ssoExchanged.grantId]
+    );
+
+    // A separate misconfigured SSO org (no verified domain) stays non-terminal interaction_required
+    // while the personal grant's own original WorkOS connection remains healthy.
+    const brokenSsoOrg = randomUUID();
+    authorityFixture
+      .organization(brokenSsoOrg)
+      .policy(brokenSsoOrg, 'required')
+      .member(accountId, brokenSsoOrg, 'member')
+      .connection(brokenSsoOrg, {
+        workosConnectionId: `conn_${randomUUID().slice(0, 8)}`,
+        workosOrganizationId: `org_${randomUUID().slice(0, 8)}`,
+      });
+    const brokenOrg = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(ssoExchanged.refreshToken),
+      grantId: ssoExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(ssoCode.jkt),
+      requestedOrgId: brokenSsoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(brokenOrg).toEqual({ outcome: 'interaction_required' });
+
+    // Adding a second WorkOS connection on the personal grant's own original org invalidates its
+    // original-connection authority -> fails closed terminally with invalid_grant.
+    const secondConn = `conn_${randomUUID().slice(0, 8)}`;
+    authorityFixture.connection(ssoOrg, {
+      workosConnectionId: secondConn,
+      workosOrganizationId,
+    });
+    const multiConn = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(ssoExchanged.refreshToken),
+      grantId: ssoExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(ssoCode.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(multiConn).toEqual({ outcome: 'invalid_grant' });
+    authorityFixture.connectionStatus(secondConn, 'inactive');
+
+    // Disabling the original WorkOS connection fails closed terminally via originalConnectionLive.
+    authorityFixture.connectionStatus(workosConnectionId, 'inactive');
+    const disabledConn = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(ssoExchanged.refreshToken),
+      grantId: ssoExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(ssoCode.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(disabledConn).toEqual({ outcome: 'invalid_grant' });
+  });
+
   it('refuses optional-SSO delegated exchange once the grant original WorkOS connection becomes inactive', async () => {
     const accountId = await insertAccount(owner);
     const org = randomUUID();

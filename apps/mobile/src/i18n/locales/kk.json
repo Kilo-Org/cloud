@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Рұқсат етілген",
           "denied": "Рұқсат етілмеген",
-          "followSetting": "Кеңейтім параметріне сәйкес"
+          "followSetting": "Kilo әдепкі мәні"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -18,6 +18,7 @@ import {
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UtsOrgServiceAccountSchema,
   UtsOrgsListItemSchema,
   UtsOrgsListRequestSchema,
   UtsOrgsListResponseSchema,
@@ -48,6 +49,17 @@ describe('the organizations list contract', () => {
 
   it('carries at most five hundred organizations', () => {
     expect(UTS_ORGS_LIST_MAX).toBe(500);
+  });
+
+  it('accepts legacy and canonical stored service account ids in org listings', () => {
+    for (const kiloUserId of ['bot-user-1', `bot-sa-${item.id}`]) {
+      expect(UtsOrgServiceAccountSchema.parse({ kiloUserId, name: 'CI' }).kiloUserId).toBe(
+        kiloUserId
+      );
+    }
+    expect(UtsOrgServiceAccountSchema.safeParse({ kiloUserId: '', name: 'CI' }).success).toBe(
+      false
+    );
   });
 
   it('asks about one account id', () => {

@@ -134,6 +134,69 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const logHostingActivationInfo = sentryLogger('kilo-pass-hosting-activation', 'info');
 const logHostingActivationWarning = sentryLogger('kilo-pass-hosting-activation', 'warning');
+
+function preservedSchedulePhaseSettings(
+  phase: Stripe.SubscriptionSchedule.Phase | undefined
+): Pick<
+  Stripe.SubscriptionScheduleUpdateParams.Phase,
+  'discounts' | 'default_tax_rates' | 'automatic_tax'
+> {
+  if (!phase) return {};
+
+  const discounts: Stripe.SubscriptionScheduleUpdateParams.Phase.Discount[] = [];
+  for (const entry of phase.discounts ?? []) {
+    const discountId =
+      typeof entry.discount === 'string' ? entry.discount : (entry.discount?.id ?? null);
+    if (discountId) {
+      discounts.push({ discount: discountId });
+      continue;
+    }
+    const couponId = typeof entry.coupon === 'string' ? entry.coupon : (entry.coupon?.id ?? null);
+    if (couponId) {
+      discounts.push({ coupon: couponId });
+      continue;
+    }
+    const promoId =
+      typeof entry.promotion_code === 'string'
+        ? entry.promotion_code
+        : (entry.promotion_code?.id ?? null);
+    if (promoId) {
+      discounts.push({ promotion_code: promoId });
+    }
+  }
+  const defaultTaxRateIds = (phase.default_tax_rates ?? [])
+    .map(rate => rate.id)
+    .filter(id => id.length > 0);
+
+  const liability = phase.automatic_tax?.liability;
+  return {
+    discounts: discounts.length > 0 ? discounts : '',
+    default_tax_rates: defaultTaxRateIds.length > 0 ? defaultTaxRateIds : '',
+    ...(phase.automatic_tax
+      ? {
+          automatic_tax: {
+            enabled: phase.automatic_tax.enabled,
+            ...(liability
+              ? {
+                  liability: {
+                    type: liability.type,
+                    ...(liability.account
+                      ? {
+                          account:
+                            typeof liability.account === 'string'
+                              ? liability.account
+                              : liability.account.id,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 const logScheduledChangeWarning = sentryLogger('kilo-pass-scheduled-change', 'warning');
 
 const CursorInputSchema = z.object({
@@ -2207,8 +2270,11 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      // Can only cancel active subscriptions that aren't already pending cancellation
-      if (subscription.status !== 'active' || subscription.cancelAtPeriodEnd) {
+      const isCancellableStatus =
+        subscription.status === 'active' ||
+        subscription.status === 'paused' ||
+        subscription.status === 'past_due';
+      if (!isCancellableStatus || subscription.cancelAtPeriodEnd) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Kilo Pass subscription is not currently active.',
@@ -2242,17 +2308,46 @@ export const kiloPassRouter = createTRPCRouter({
         stripeSubscriptionId: subscription.stripeSubscriptionId,
       });
 
-      await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
+      const updateParams: Stripe.SubscriptionUpdateParams = {
         cancel_at_period_end: true,
-      });
+      };
+      if (subscription.status === 'paused') {
+        updateParams.pause_collection = '';
+      }
+      await stripe.subscriptions.update(subscription.stripeSubscriptionId, updateParams);
 
-      const updated = await db
-        .update(kilo_pass_subscriptions)
-        .set({ cancel_at_period_end: true })
-        .where(
-          eq(kilo_pass_subscriptions.stripe_subscription_id, subscription.stripeSubscriptionId)
-        )
-        .returning({ id: kilo_pass_subscriptions.id });
+      const updated = await db.transaction(async tx => {
+        const rows = await tx
+          .update(kilo_pass_subscriptions)
+          .set(
+            subscription.status === 'paused'
+              ? {
+                  cancel_at_period_end: true,
+                  status: sql`CASE WHEN ${kilo_pass_subscriptions.status} = 'paused' THEN 'active' ELSE ${kilo_pass_subscriptions.status} END`,
+                }
+              : { cancel_at_period_end: true }
+          )
+          .where(
+            eq(kilo_pass_subscriptions.stripe_subscription_id, subscription.stripeSubscriptionId)
+          )
+          .returning({ id: kilo_pass_subscriptions.id });
+
+        if (rows.length === 0) {
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Failed to update Kilo Pass subscription status.',
+          });
+        }
+
+        if (subscription.status === 'paused') {
+          await closePauseEvent(tx, {
+            kiloPassSubscriptionId: subscription.subscriptionId,
+            resumedAt: new Date().toISOString(),
+          });
+        }
+
+        return rows;
+      });
 
       if (updated.length === 0) {
         throw new TRPCError({
@@ -2639,18 +2734,21 @@ export const kiloPassRouter = createTRPCRouter({
         });
 
         stripeScheduleId = schedule.id;
-        const currentPhaseStartDate = schedule.current_phase?.start_date;
+        const firstPhase = schedule.phases[0];
+        const currentPhaseStartDate = firstPhase?.start_date ?? schedule.current_phase?.start_date;
         if (typeof currentPhaseStartDate !== 'number') {
           throw new Error(
             `Stripe subscription schedule missing phases[0].start_date (schedule=${schedule.id})`
           );
         }
+        const preservedPhaseSettings = preservedSchedulePhaseSettings(firstPhase);
 
         const newPhase: Stripe.SubscriptionScheduleUpdateParams.Phase = {
           items: [{ price: targetPriceId, quantity: 1 }],
           start_date: effectiveAtUnix,
           metadata,
           proration_behavior: 'none',
+          ...preservedPhaseSettings,
         };
 
         // Cadence changes need a billing cycle reset so Stripe generates an invoice
@@ -2671,6 +2769,7 @@ export const kiloPassRouter = createTRPCRouter({
               items: [{ price: currentPriceId, quantity: 1 }],
               start_date: currentPhaseStartDate,
               end_date: effectiveAtUnix,
+              ...preservedPhaseSettings,
             },
             newPhase,
           ],

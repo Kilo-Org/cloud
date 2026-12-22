@@ -240,7 +240,41 @@ describe('connection ticket integration', () => {
     const [prefix] = ticket.split('.');
 
     await expect(consumeTicket(`${prefix}.${crypto.randomUUID()}`)).resolves.toBeNull();
+    await expect(consumeTicket(ticket)).resolves.toEqual({
+      tenant: 'account',
+      userId: 'usr_ticket_forged',
+    });
     await expect(consumeTicket(ticket)).resolves.toBeNull();
+  });
+
+  it('redeems two tickets minted on the same object independently', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const { secret: firstSecret, getStub } = await createConnectionTicket(
+      env.CONNECTION_TICKET_DO,
+      TEST_SECRET,
+      expiresAt
+    );
+    const stub = getStub();
+    const secondSecret = crypto.randomUUID();
+    await stub.mint({ tenant: 'account', userId: 'usr_shard_one', expiresAt, secret: firstSecret });
+    await stub.mint({
+      tenant: 'account',
+      userId: 'usr_shard_two',
+      expiresAt,
+      secret: secondSecret,
+    });
+
+    expect(await stub.consume(crypto.randomUUID())).toBeNull();
+    expect(await stub.consume(firstSecret)).toEqual({
+      tenant: 'account',
+      userId: 'usr_shard_one',
+    });
+    expect(await stub.consume(secondSecret)).toEqual({
+      tenant: 'account',
+      userId: 'usr_shard_two',
+    });
+    expect(await stub.consume(firstSecret)).toBeNull();
+    expect(await stub.consume(secondSecret)).toBeNull();
   });
 
   it('rejects a forged MAC and an unsigned ticket without touching the Durable Object', async () => {

@@ -3586,7 +3586,7 @@
         "dataCollection": {
           "allowed": "Consentita",
           "denied": "Negata",
-          "followSetting": "Segue l'impostazione dell'estensione"
+          "followSetting": "Predefinito di Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -566,6 +566,7 @@ function EnterpriseModelAccess({
               organizationId={organizationId}
               canEdit={canEdit}
               settings={gatewaySettings}
+              dataCollection={settings.data_collection ?? null}
             />
           </TabsContent>
         )}

@@ -49,7 +49,8 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   getGitLabInstanceUrlForUser: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  orderRepositoriesByUsage: jest.fn(async ({ repositories }: any) => repositories),
+  fetchRepositoryUsageByKey: jest.fn(async () => null),
+  sortRepositoriesByUsage: jest.fn(({ repositories }: any) => repositories),
 }));
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
   generateCloudAgentAttachmentUploadUrl: jest.fn(),

@@ -8,6 +8,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   THIRD_PARTY_CLIENTS,
   WORKLOAD_OIDC_CLIENT_ID,
+  isServiceAccountUserId,
   type UtsEnvironment,
   type UtsScopeEntry,
   utsVerifierScopeRegistry,
@@ -231,7 +232,7 @@ export function createKiloMcpUts(): KiloMcpUts {
       if (entry.privileged || entry.patEligible) return misconfigured('scope_contract');
       const isWorkloadServiceAccount =
         caller.clientId === WORKLOAD_OIDC_CLIENT_ID &&
-        caller.subject.startsWith('bot-sa-') &&
+        isServiceAccountUserId(caller.subject) &&
         caller.org !== null &&
         (catalogScope === KILO_MCP_CATALOG_READ_SCOPE ||
           catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE);

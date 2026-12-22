@@ -35,6 +35,7 @@ import {
   PYLON_MESSAGES_MAX_LIMIT,
   PYLON_SEARCH_DEFAULT_LIMIT,
   PYLON_SEARCH_MAX_LIMIT,
+  PylonTimeFieldSchema,
 } from './internal-read-proxy-pylon';
 import {
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
@@ -81,6 +82,30 @@ describe('internal-read-proxy CLI shared contract', () => {
     expect(SentryCursorSchema.safeParse('123:456:2').success).toBe(false);
     expect(cursors.pylon).toBe('^[A-Za-z0-9+/=_~.%-]{1,1024}$');
     expect(cursors.sentry).toBe('^\\d{1,20}:\\d{1,20}:[01]$');
+  });
+
+  it('shares known services, Pylon time fields, PostHog active filters, and token pattern', () => {
+    expect(internalReadProxyCliContract.services).toEqual([
+      'db',
+      'axiom',
+      'sentry',
+      'r2',
+      'analytics-engine',
+      'billing',
+      'posthog',
+      'pylon',
+      'perf-profile',
+    ]);
+    expect(internalReadProxyCliContract.pylonTimeFields).toEqual(['created_at', 'updated_at']);
+    expect(internalReadProxyCliContract.posthogActiveValues).toEqual(['true', 'false', 'STALE']);
+    expect(PylonTimeFieldSchema.safeParse('created_at').success).toBe(true);
+    expect(PylonTimeFieldSchema.safeParse('updated_at').success).toBe(true);
+    expect(PylonTimeFieldSchema.safeParse('closed_at').success).toBe(false);
+    expect(PosthogFlagsListRequestSchema.safeParse({ active: 'STALE' }).success).toBe(true);
+    expect(PosthogFlagsListRequestSchema.safeParse({ active: 'yes' }).success).toBe(false);
+    expect(internalReadProxyCliContract.tokenPattern).toBe(
+      `^kilo_irp_(${internalReadProxyCliContract.services.join('|')})_[A-Za-z0-9_-]{43}$`
+    );
   });
 
   it('enforces the shared Pylon window and limit bounds', () => {

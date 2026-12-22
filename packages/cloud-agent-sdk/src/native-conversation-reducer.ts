@@ -89,6 +89,31 @@ const toolContentSchema = kilo2MessageSchema.shape.content
   .unwrap()
   .element.shape.state.unwrap()
   .shape.content.unwrap();
+
+/**
+ * Native text and reasoning event payloads, declared once so live conversation
+ * reads validate the same fields as native conversation reduction.
+ */
+export const nativeTextReasoningEventDataSchemas = {
+  'session.text.started': ordinalDataSchema,
+  'session.reasoning.started': ordinalDataSchema.extend({ native: recordSchema.optional() }),
+  'session.text.delta': ordinalDataSchema.extend({ delta: z.string() }),
+  'session.reasoning.delta': ordinalDataSchema.extend({ delta: z.string() }),
+  'session.text.ended': ordinalDataSchema.extend({
+    text: z.string(),
+    native: recordSchema.optional(),
+  }),
+  'session.reasoning.ended': ordinalDataSchema.extend({
+    text: z.string(),
+    native: recordSchema.optional(),
+  }),
+} as const;
+export type NativeTextReasoningEventType = keyof typeof nativeTextReasoningEventDataSchemas;
+
+export function isNativeTextReasoningEventType(type: string): type is NativeTextReasoningEventType {
+  return Object.hasOwn(nativeTextReasoningEventDataSchemas, type);
+}
+
 const nativeDataSchemas = {
   'session.inbox.enqueued': inboxDataSchema.extend({
     item: z.object({ type: z.string(), payload: recordSchema.optional() }).passthrough(),
@@ -172,18 +197,7 @@ const nativeDataSchemas = {
     at: z.number().finite(),
     error: errorSchema,
   }),
-  'session.text.started': ordinalDataSchema,
-  'session.reasoning.started': ordinalDataSchema.extend({ native: recordSchema.optional() }),
-  'session.text.delta': ordinalDataSchema.extend({ delta: z.string() }),
-  'session.reasoning.delta': ordinalDataSchema.extend({ delta: z.string() }),
-  'session.text.ended': ordinalDataSchema.extend({
-    text: z.string(),
-    native: recordSchema.optional(),
-  }),
-  'session.reasoning.ended': ordinalDataSchema.extend({
-    text: z.string(),
-    native: recordSchema.optional(),
-  }),
+  ...nativeTextReasoningEventDataSchemas,
   'session.tool.input.started': toolDataSchema.extend({ name: z.string() }),
   'session.tool.input.delta': toolDataSchema.extend({ delta: z.string() }),
   'session.tool.input.ended': toolDataSchema.extend({ text: z.string() }),

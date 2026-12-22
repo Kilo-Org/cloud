@@ -3459,7 +3459,7 @@
         "dataCollection": {
           "allowed": "Diizinkan",
           "denied": "Ditolak",
-          "followSetting": "Mengikuti pengaturan ekstensi"
+          "followSetting": "Bawaan Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3730,7 +3730,7 @@
         "dataCollection": {
           "allowed": "Ceadaithe",
           "denied": "Diúltaithe",
-          "followSetting": "Leanann socrú an tsínidh"
+          "followSetting": "Réamhshocrú Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

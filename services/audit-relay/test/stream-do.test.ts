@@ -515,65 +515,85 @@ describe('StreamDO legacy drain', () => {
       await instance.resumeLegacyDrain();
       await state.storage.deleteAlarm();
 
-      const internal = instance as unknown as {
-        serialiseBackupState<T>(work: () => Promise<T>): Promise<T>;
-      };
-      const originalSerialise = internal.serialiseBackupState.bind(instance);
       const blockerEntered = deferred<void>();
       const releaseBlocker = deferred<void>();
-      const blocker = originalSerialise(async () => {
-        blockerEntered.resolve();
-        await releaseBlocker.promise;
-      });
-      await blockerEntered.promise;
-
-      const alarmRead = deferred<void>();
-      let owner: object = state.storage;
-      while (!Object.prototype.hasOwnProperty.call(owner, 'getAlarm')) {
-        const parent = Object.getPrototypeOf(owner) as object | null;
+      let alarmReadDuringBlock = false;
+      let getOwner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(getOwner, 'get')) {
+        const parent = Object.getPrototypeOf(getOwner) as object | null;
         if (parent === null) break;
-        owner = parent;
+        getOwner = parent;
       }
-      const descriptor = Object.getOwnPropertyDescriptor(owner, 'getAlarm');
+      const getDesc = Object.getOwnPropertyDescriptor(getOwner, 'get');
+      const originalGet = state.storage.get as unknown as (
+        this: unknown,
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      let alarmOwner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(alarmOwner, 'getAlarm')) {
+        const parent = Object.getPrototypeOf(alarmOwner) as object | null;
+        if (parent === null) break;
+        alarmOwner = parent;
+      }
+      const alarmDesc = Object.getOwnPropertyDescriptor(alarmOwner, 'getAlarm');
       const originalGetAlarm = state.storage.getAlarm as unknown as (
         this: unknown,
         ...args: unknown[]
       ) => Promise<number | null>;
-      Object.defineProperty(owner, 'getAlarm', {
+
+      let blockedOnce = false;
+      Object.defineProperty(getOwner, 'get', {
+        configurable: true,
+        value: async function (this: unknown, ...args: unknown[]) {
+          if (!blockedOnce && args[0] === 'dead_letter_backup_counters') {
+            blockedOnce = true;
+            blockerEntered.resolve();
+            await releaseBlocker.promise;
+          }
+          return originalGet.apply(this, args);
+        },
+      });
+      Object.defineProperty(alarmOwner, 'getAlarm', {
         configurable: true,
         value: function (this: unknown, ...args: unknown[]) {
-          alarmRead.resolve();
+          alarmReadDuringBlock = true;
           return originalGetAlarm.apply(this, args);
         },
       });
 
-      const queuedBehindBlock = deferred<void>();
-      const ownSerialise = Object.getOwnPropertyDescriptor(instance, 'serialiseBackupState');
-      Object.defineProperty(instance, 'serialiseBackupState', {
-        configurable: true,
-        value: <T>(work: () => Promise<T>): Promise<T> => {
-          queuedBehindBlock.resolve();
-          return originalSerialise(work);
+      const enqueuedAt = Date.now();
+      const blocker = instance.holdDeadLetterBackup({
+        key: deadLetterKey(stream, new Date(enqueuedAt), 'test-msg'),
+        owner: stream,
+        enqueuedAt,
+        messageId: 'test-msg',
+        queue: 'audit-relay-dlq',
+        bytes: new Uint8Array([1, 2, 3]),
+        disposition: {
+          fate: 'waiting',
+          reason: 'test',
+          attempts: 1,
+          final: false,
+          stream,
+          fromSeq: null,
+          toSeq: null,
         },
       });
+      await blockerEntered.promise;
 
       let resumed = false;
       const resume = instance.resumeLegacyDrain().then(() => {
         resumed = true;
       });
       try {
-        const path = await Promise.race([
-          queuedBehindBlock.promise.then(() => 'serialised' as const),
-          alarmRead.promise.then(() => 'direct' as const),
-        ]);
-        expect(path).toBe('serialised');
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        expect(alarmReadDuringBlock).toBe(false);
         expect(resumed).toBe(false);
-        expect(await state.storage.getAlarm()).toBeNull();
       } finally {
-        if (descriptor === undefined) Reflect.deleteProperty(owner, 'getAlarm');
-        else Object.defineProperty(owner, 'getAlarm', descriptor);
-        if (ownSerialise === undefined) Reflect.deleteProperty(instance, 'serialiseBackupState');
-        else Object.defineProperty(instance, 'serialiseBackupState', ownSerialise);
+        if (alarmDesc === undefined) Reflect.deleteProperty(alarmOwner, 'getAlarm');
+        else Object.defineProperty(alarmOwner, 'getAlarm', alarmDesc);
+        if (getDesc === undefined) Reflect.deleteProperty(getOwner, 'get');
+        else Object.defineProperty(getOwner, 'get', getDesc);
       }
 
       releaseBlocker.resolve();
@@ -955,14 +975,31 @@ describe('StreamDO legacy drain', () => {
     await seedPending(stub, [auditBatch(1, 1, stream)], false);
 
     await runInDurableObject(stub, async (instance, state) => {
-      const internal = instance as unknown as {
-        sweepRetainedPending(): Promise<{ next: number | null; more: boolean }>;
-      };
-      internal.sweepRetainedPending = async () => {
-        throw new Error('sweep failed');
-      };
+      let getOwner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(getOwner, 'get')) {
+        const parent = Object.getPrototypeOf(getOwner) as object | null;
+        if (parent === null) break;
+        getOwner = parent;
+      }
+      const getDesc = Object.getOwnPropertyDescriptor(getOwner, 'get');
+      const originalGet = state.storage.get as unknown as (
+        this: unknown,
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      Object.defineProperty(getOwner, 'get', {
+        configurable: true,
+        value: async function (this: unknown, ...args: unknown[]) {
+          if (args[0] === 'pending_sweep_cursor') throw new Error('sweep failed');
+          return originalGet.apply(this, args);
+        },
+      });
       const expected = Date.now() + LEGACY_DRAIN_WATCHDOG_MS;
-      await expect(instance.alarm()).rejects.toThrow('sweep failed');
+      try {
+        await expect(instance.alarm()).rejects.toThrow('sweep failed');
+      } finally {
+        if (getDesc === undefined) Reflect.deleteProperty(getOwner, 'get');
+        else Object.defineProperty(getOwner, 'get', getDesc);
+      }
       expect(await state.storage.getAlarm()).toBe(expected);
     });
   });

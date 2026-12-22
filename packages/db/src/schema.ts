@@ -526,6 +526,12 @@ export const credit_transactions = pgTable(
       .on(table.organization_id, table.expiry_date)
       .where(sql`${table.organization_id} IS NOT NULL AND ${table.amount_microdollars} > 0`)
       .concurrently(),
+    index('IDX_credit_transactions_user_negative_created')
+      .on(table.kilo_user_id, table.created_at)
+      .where(sql`${table.amount_microdollars} < 0`),
+    index('IDX_credit_transactions_org_negative_created')
+      .on(table.organization_id, table.created_at)
+      .where(sql`${table.amount_microdollars} < 0 AND ${table.organization_id} IS NOT NULL`),
   ]
 );
 
@@ -3155,7 +3161,7 @@ export const microdollar_usage = pgTable(
     /**
      * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
      * writes it anymore, so it stays null on new rows. It is kept rather than dropped because
-     * database objects outside these migrations depend on it.
+     * the externally owned microdollar_usage_with_metadata view depends on it.
      */
     cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
@@ -3785,6 +3791,55 @@ export const inference_region = pgTable(
   },
   table => [uniqueIndex('UQ_inference_region').on(table.inference_region)]
 );
+
+// The externally owned reporting view has a fixed lower bound. Preserve its projection and
+// time window in fresh databases without replacing the existing view or changing its grants.
+export const microdollar_usage_with_metadata = pgView('microdollar_usage_with_metadata', {
+  id: uuid().notNull(),
+  kilo_user_id: text().notNull(),
+  cost: bigint({ mode: 'number' }).notNull(),
+  input_tokens: bigint({ mode: 'number' }).notNull(),
+  output_tokens: bigint({ mode: 'number' }).notNull(),
+  cache_write_tokens: bigint({ mode: 'number' }).notNull(),
+  cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+  created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  provider: text(),
+  model: text(),
+  cache_discount: bigint({ mode: 'number' }),
+  has_error: boolean().notNull(),
+  organization_id: uuid(),
+  inference_provider: text(),
+  project_id: text(),
+  requested_model: text(),
+  vercel_ip_country_id: integer(),
+  latency: real(),
+  generation_time: real(),
+  is_byok: boolean(),
+  is_user_byok: boolean(),
+  is_free: boolean(),
+  cancelled: boolean(),
+  feature_id: integer(),
+  session_id: text(),
+  mode_id: integer(),
+  auto_model_id: integer(),
+  machine_id: text(),
+  market_cost: bigint({ mode: 'number' }),
+  http_ip_id: integer(),
+  finish_reason_id: integer(),
+}).as(sql`
+  SELECT
+    u.id, u.kilo_user_id, u.cost, u.input_tokens, u.output_tokens,
+    u.cache_write_tokens, u.cache_hit_tokens, u.created_at, u.provider, u.model,
+    u.cache_discount, u.has_error, u.organization_id, u.inference_provider,
+    u.project_id, u.requested_model,
+    m.vercel_ip_country_id, m.latency, m.generation_time, m.is_byok, m.is_user_byok,
+    m.is_free, m.cancelled, m.feature_id, m.session_id, m.mode_id, m.auto_model_id,
+    m.machine_id, m.market_cost, m.http_ip_id, m.finish_reason_id
+  FROM public.microdollar_usage u
+  LEFT JOIN public.microdollar_usage_metadata m ON u.id = m.id
+  WHERE u.created_at >= TIMESTAMPTZ '2026-09-03 16:00:00+00'
+    AND u.created_at < CURRENT_TIMESTAMP
+`);
 
 export const microdollar_usage_view = pgView('microdollar_usage_view', {
   id: uuid().notNull(),
@@ -8038,6 +8093,8 @@ export const cliSessions = pgTable(
     index('IDX_cli_sessions_updated_at').on(table.updated_at),
     index('IDX_cli_sessions_organization_id').on(table.organization_id),
     index('IDX_cli_sessions_user_updated').on(table.kilo_user_id, table.updated_at),
+    index('idx_cli_sessions_forked_from').on(table.forked_from),
+    index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]
 );
 
@@ -9513,21 +9570,25 @@ export type PasskeyManagementAuthorization = typeof passkey_management_authoriza
 export type NewPasskeyManagementAuthorization =
   typeof passkey_management_authorizations.$inferInsert;
 
-export const app_reported_messages = pgTable('app_reported_messages', {
-  report_id: uuid()
-    .default(sql`pg_catalog.gen_random_uuid()`)
-    .primaryKey()
-    .notNull(),
-  report_type: text().notNull(),
-  signature: jsonb().$type<Record<string, unknown>>().notNull(),
-  message: jsonb().$type<Record<string, unknown>>().notNull(),
-  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-  cli_session_id: uuid().references(() => cliSessions.session_id, {
-    onDelete: 'set null',
-  }),
-  mode: text(),
-  model: text(),
-});
+export const app_reported_messages = pgTable(
+  'app_reported_messages',
+  {
+    report_id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    report_type: text().notNull(),
+    signature: jsonb().$type<Record<string, unknown>>().notNull(),
+    message: jsonb().$type<Record<string, unknown>>().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    cli_session_id: uuid().references(() => cliSessions.session_id, {
+      onDelete: 'set null',
+    }),
+    mode: text(),
+    model: text(),
+  },
+  table => [index('idx_app_reported_messages_cli_session_id').on(table.cli_session_id)]
+);
 
 export type AppReportedMessage = typeof app_reported_messages.$inferSelect;
 
@@ -12996,6 +13057,7 @@ export const coding_plan_terms = pgTable(
       table.idempotency_key
     ),
     index('IDX_coding_plan_terms_subscription').on(table.subscription_id),
+    index('IDX_coding_plan_terms_credit_transaction').on(table.credit_transaction_id),
     enumCheck('coding_plan_terms_kind_check', table.kind, CodingPlanTermKind),
   ]
 );

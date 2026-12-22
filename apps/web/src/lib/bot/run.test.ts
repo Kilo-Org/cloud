@@ -223,11 +223,12 @@ test('a failing platform attachment fetcher still forwards the message files', a
   );
 });
 
-test('skips posting a duplicate thread reply when finalText is empty and still discards uploads', async () => {
+test('skips posting a duplicate thread reply when replyAlreadyPosted is true and still discards uploads', async () => {
   mockGetBotPlatform.mockReturnValue(createBotPlatform());
   mockExtractAndUploadAttachmentsFn.mockResolvedValue(uploadedAttachments);
   mockRunBotAgentFn.mockResolvedValue({
     finalText: '',
+    replyAlreadyPosted: true,
     startedCloudAgentSession: false,
     collectedSteps: [],
     responseTimeMs: 8,
@@ -237,4 +238,18 @@ test('skips posting a duplicate thread reply when finalText is empty and still d
 
   expect(thread.post).not.toHaveBeenCalled();
   expect(mockDiscardUploadedAttachmentsFn).toHaveBeenCalledWith('user_1', uploadedAttachments);
+});
+
+test('still attempts thread.post when the model returns empty finalText without replyAlreadyPosted', async () => {
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
+  mockRunBotAgentFn.mockResolvedValue({
+    finalText: '',
+    startedCloudAgentSession: false,
+    collectedSteps: [],
+    responseTimeMs: 8,
+  });
+
+  await processLinkedMessage({ thread, message, platformIntegration: integration, user });
+
+  expect(thread.post).toHaveBeenCalledWith({ markdown: '' });
 });

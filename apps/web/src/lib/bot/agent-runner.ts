@@ -53,6 +53,12 @@ import { randomUUID } from 'crypto';
 
 export type BotAgentContinuation = {
   finalText: string;
+  /**
+   * True when `runBotAgent` already posted a visible message directly into the
+   * thread (for example, a public reconnect link prompt on GitHub or Linear) so
+   * callers should not post a duplicate follow-up message.
+   */
+  replyAlreadyPosted?: boolean;
   startedCloudAgentSession: boolean;
   collectedSteps: BotRequestStep[];
   responseTimeMs: number;
@@ -211,23 +217,33 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const sourceMessage = params.rawMessage ?? params.callbackSourceMessage;
   const chatPlatform = params.thread.adapter.name;
   const botPlatform = await getBotPlatform(params.thread.adapter);
-  const promptReconnect = async (): Promise<boolean> => {
-    if (!sourceMessage) return false;
-    await botPlatform.withAuthContext({
-      platformIntegration: params.platformIntegration,
-      fn: async () =>
-        botPlatform.promptLinkAccount({
-          thread: params.thread,
-          message: sourceMessage,
-          identity: await botPlatform.getIdentity({
-            thread: params.thread,
-            message: sourceMessage,
-          }),
+  let reconnectPromptPromise: Promise<boolean> | undefined;
+  const promptReconnect = (): Promise<boolean> => {
+    if (!sourceMessage) return Promise.resolve(false);
+    if (!reconnectPromptPromise) {
+      const pending = (async () => {
+        await botPlatform.withAuthContext({
           platformIntegration: params.platformIntegration,
-          state: getBotState(),
-        }),
-    });
-    return botPlatform.postsLinkPromptToThread === true;
+          fn: async () =>
+            botPlatform.promptLinkAccount({
+              thread: params.thread,
+              message: sourceMessage,
+              identity: await botPlatform.getIdentity({
+                thread: params.thread,
+                message: sourceMessage,
+              }),
+              platformIntegration: params.platformIntegration,
+              state: getBotState(),
+            }),
+        });
+        return botPlatform.postsLinkPromptToThread === true;
+      })();
+      reconnectPromptPromise = pending.catch(error => {
+        if (reconnectPromptPromise === pending) reconnectPromptPromise = undefined;
+        throw error;
+      });
+    }
+    return reconnectPromptPromise;
   };
   const reconnectReply = (error: Error, postedToThread: boolean): string => {
     if (postedToThread) return '';
@@ -316,6 +332,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     const postedToThread = await promptReconnect();
     return {
       finalText: reconnectReply(error, postedToThread),
+      replyAlreadyPosted: postedToThread,
       startedCloudAgentSession: false,
       collectedSteps: params.initialSteps ?? [],
       responseTimeMs: Date.now() - startedAt,
@@ -505,19 +522,23 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
     : params.prompt;
 
   let finalText: string;
+  let replyAlreadyPosted = false;
   try {
     finalText = (await agent.generate({ prompt: promptWithAttachmentContext })).text;
   } catch (error) {
     if (!(error instanceof BotInferenceReconnectRequired)) throw error;
     const postedToThread = await promptReconnect();
+    replyAlreadyPosted = postedToThread;
     finalText = reconnectReply(error, postedToThread);
   }
   if (postedReconnectPromptToThread && !startedCloudAgentSession) {
+    replyAlreadyPosted = true;
     finalText = '';
   }
 
   return {
     finalText,
+    ...(replyAlreadyPosted ? { replyAlreadyPosted: true } : {}),
     startedCloudAgentSession,
     collectedSteps,
     responseTimeMs: Date.now() - startedAt,

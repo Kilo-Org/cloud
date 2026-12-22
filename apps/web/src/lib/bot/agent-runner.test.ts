@@ -752,6 +752,7 @@ describe('reconnect prompt deduplication', () => {
 
     expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
     expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
     expect(result.finalText).toBe('');
   });
 
@@ -765,6 +766,7 @@ describe('reconnect prompt deduplication', () => {
     const result = await runBotAgent(params);
 
     expect(mockPromptLinkAccount).not.toHaveBeenCalled();
+    expect(result.replyAlreadyPosted).toBe(false);
     expect(result.finalText).toBe(
       'Mention Kilo again to get a link to reconnect your Kilo account.'
     );
@@ -779,6 +781,7 @@ describe('reconnect prompt deduplication', () => {
     const result = await runBotAgent(runParams('slack'));
 
     expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.replyAlreadyPosted).toBe(false);
     expect(result.finalText).toBe(
       'Reconnect your Kilo account for this installation, then mention Kilo again.'
     );
@@ -791,6 +794,7 @@ describe('reconnect prompt deduplication', () => {
     const result = await runBotAgent(runParams('github'));
 
     expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.replyAlreadyPosted).toBe(true);
     expect(result.finalText).toBe('');
   });
 
@@ -802,6 +806,41 @@ describe('reconnect prompt deduplication', () => {
 
     expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
     expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('posts only one link prompt when launch reconnect is followed by mid-run inference reconnect', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await spawnTool.execute(toolInput);
+      throw new BotInferenceReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('posts only one link prompt when parallel spawn tool calls both require reconnect', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValue(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await Promise.all([spawnTool.execute(toolInput), spawnTool.execute(toolInput)]);
+      return { text: 'Please reconnect.' };
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
     expect(result.finalText).toBe('');
   });
 });

@@ -532,7 +532,7 @@ ${cloudAgentResultsForPrompt}`;
     return false;
   }
 
-  if (continuation.finalText.trim().length > 0) {
+  if (!continuation.replyAlreadyPosted) {
     await postBotThreadMessage({
       thread,
       markdown: continuation.finalText,

@@ -36,6 +36,102 @@ const sessionIngestWrite = /^\/api\/session(?:\/[a-zA-Z0-9_-]+\/(?:ingest|title)
 const sessionSyncPut = /^\/v1\/sessions\/[a-zA-Z0-9_-]+(?:\/status|\/blobs\/[a-f0-9]{64})?$/;
 const sessionSyncPost = /^\/v1\/sessions\/[a-zA-Z0-9_-]+\/batches$/;
 
+/** Time to response headers for isolated-repository inference. */
+export const ISOLATED_INFERENCE_TIMEOUT_MS = 120_000;
+/** Time to response headers for Session Sync service-binding calls. */
+export const ISOLATED_SESSION_SYNC_TIMEOUT_MS = 30_000;
+/** Time to response headers for other isolated-repository outbound calls. */
+export const ISOLATED_OUTBOUND_TIMEOUT_MS = 30_000;
+
+const ISOLATED_OUTBOUND_TIMEOUT_TEXT = 'Egress upstream timeout';
+
+function outboundTimeout(): Response {
+  return new Response(ISOLATED_OUTBOUND_TIMEOUT_TEXT, {
+    status: 504,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
+function callerAbortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
+}
+
+async function forwardWithTimeout(
+  request: Request,
+  timeoutMs: number,
+  dispatch: (request: Request) => Promise<Response>
+): Promise<Response> {
+  const callerSignal = request.signal;
+  callerSignal.throwIfAborted();
+
+  const timeoutController = new AbortController();
+  const timeoutError = new DOMException('Isolated outbound timed out', 'TimeoutError');
+  const combinedSignal = AbortSignal.any([callerSignal, timeoutController.signal]);
+  const forwardedRequest = new Request(request, { signal: combinedSignal });
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort(timeoutError);
+      reject(timeoutError);
+    }, timeoutMs);
+  });
+
+  let onCallerAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onCallerAbort = () => reject(callerAbortReason(callerSignal));
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  });
+
+  let operation: Promise<Response>;
+  try {
+    operation = dispatch(forwardedRequest);
+  } catch (error) {
+    clearTimeout(timer);
+    if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    throw error;
+  }
+  // A blackholed backend can still settle after we stop waiting for headers.
+  void operation.catch(() => {});
+
+  try {
+    const response = await Promise.race([operation, timeout, aborted]);
+    clearTimeout(timer);
+    if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    return response;
+  } catch (error) {
+    clearTimeout(timer);
+    if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    void operation.then(
+      response => releaseLateResponse(response),
+      () => {}
+    );
+    if (callerSignal.aborted) {
+      throw error === timeoutError ? callerAbortReason(callerSignal) : error;
+    }
+    if (timedOut || error === timeoutError) return outboundTimeout();
+    throw error;
+  }
+}
+
+function releaseLateResponse(response: Response): void {
+  const socket = response.webSocket;
+  if (socket) {
+    try {
+      socket.accept();
+    } catch {
+      // The peer may already have closed it.
+    }
+    try {
+      socket.close(1000, 'Isolated outbound timed out');
+    } catch {
+      // Already closed by the peer.
+    }
+  }
+  void response.body?.cancel().catch(() => {});
+}
+
 function requiredHeaders(source: Headers, names: readonly string[]): Headers {
   const headers = new Headers();
   for (const name of names) {
@@ -58,6 +154,7 @@ export async function isolatedRepositoryOutbound(input: {
   repository: string;
 }): Promise<Response> {
   const { request, env, ctx, containerId, sandboxId, repository } = input;
+  request.signal.throwIfAborted();
   const url = URL.parse(request.url);
   const host = request.headers.get('Host');
   const { method } = request;
@@ -183,15 +280,32 @@ export async function isolatedRepositoryOutbound(input: {
       const body = await isolatedInferenceBody(request);
       if (body === null) return destinationDenied();
       const target = new URL(`${ISOLATED_REPOSITORY_INFERENCE_PREFIX}/${inference}`, url.origin);
-      forwarded = new Request(target, { method, headers, body, redirect: 'manual' });
+      forwarded = new Request(target, {
+        method,
+        headers,
+        body,
+        redirect: 'manual',
+        signal: request.signal,
+      });
     } else {
       forwarded = new Request(request, { headers, redirect: 'manual' });
     }
     if (runtime || sessionSync)
       forwarded = await withRuntimeProxyOrigin(forwarded, env, containerId, ctx);
-    if (sessionSync && !env.SESSION_SYNC)
-      return new Response('Session Sync unavailable', { status: 503 });
-    response = sessionSync ? await env.SESSION_SYNC.fetch(forwarded) : await fetch(forwarded);
+    const sessionSyncBinding = env.SESSION_SYNC;
+    let dispatch: (candidate: Request) => Promise<Response>;
+    if (sessionSync) {
+      if (!sessionSyncBinding) return new Response('Session Sync unavailable', { status: 503 });
+      dispatch = candidate => sessionSyncBinding.fetch(candidate);
+    } else {
+      dispatch = candidate => fetch(candidate);
+    }
+    const timeoutMs = inference
+      ? ISOLATED_INFERENCE_TIMEOUT_MS
+      : sessionSync
+        ? ISOLATED_SESSION_SYNC_TIMEOUT_MS
+        : ISOLATED_OUTBOUND_TIMEOUT_MS;
+    response = await forwardWithTimeout(forwarded, timeoutMs, dispatch);
   }
   if (response.status >= 300 && response.status < 400) {
     void response.body?.cancel().catch(() => {});

@@ -1234,7 +1234,7 @@ export async function upsertDirectoryUser(
         );
       }
       throw new DirectorySyncConflictError(
-        'user_provisioning_failed',
+        'user_provisioning_refused',
         `Could not provision directory user: ${fastBind.reason}`
       );
     }
@@ -1301,8 +1301,18 @@ export async function upsertDirectoryUser(
         `Could not provision directory user: ${result.error}`
       );
     }
+    // A concurrent signup can insert the address between the lookup above and
+    // the dedup check, and the account-copy mirror can lag behind a fresh row.
+    // Retrying finds the account and settles it through the takeover path, so
+    // this collision stays retryable rather than parking the event.
+    if (result.error === 'EMAIL-ALREADY-USED') {
+      throw new DirectorySyncConflictError(
+        'user_provisioning_failed',
+        `Could not provision directory user: ${result.error}`
+      );
+    }
     throw new DirectorySyncConflictError(
-      'user_provisioning_failed',
+      'user_provisioning_refused',
       `Could not provision directory user: ${result.error}`
     );
   }

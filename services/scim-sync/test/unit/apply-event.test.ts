@@ -277,15 +277,15 @@ describe('applyEvent dsync.user.created', () => {
     ]);
   });
 
-  it('classifies a user_provisioning_failed conflict as terminal', async () => {
+  it('classifies a user_provisioning_refused conflict as terminal', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(() =>
         Promise.resolve(
           Response.json(
             {
-              code: 'user_provisioning_failed',
-              error: 'Could not provision directory user: BLOCKED',
+              code: 'user_provisioning_refused',
+              error: 'Could not provision directory user: refused',
             },
             { status: 409 }
           )
@@ -297,6 +297,31 @@ describe('applyEvent dsync.user.created', () => {
 
     expect(outcome).toMatchObject({
       class: 'terminal',
+      status: 409,
+      code: 'user_provisioning_refused',
+    });
+  });
+
+  it('keeps user_provisioning_failed retryable across an older app release', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json(
+            {
+              code: 'user_provisioning_failed',
+              error: 'Could not provision directory user: SIGNUP-UNAVAILABLE',
+            },
+            { status: 409 }
+          )
+        )
+      )
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, state: 'active' }));
+
+    expect(outcome).toMatchObject({
+      class: 'conflict',
       status: 409,
       code: 'user_provisioning_failed',
     });

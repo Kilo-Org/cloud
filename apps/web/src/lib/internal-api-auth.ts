@@ -666,10 +666,6 @@ async function admitInternalServiceRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   const mode = receiverMode(config);
   if (mode === 'legacy') return legacyResult(legacyCheckFor(edge, legacy));
-  if (mode === null) {
-    log('internal_service_auth_misconfigured', { route });
-    return serviceUnavailable();
-  }
 
   const bearer = request.headers.has('authorization');
   const legacyCredential = (config.legacyHeaders ?? []).some(header => request.headers.has(header));

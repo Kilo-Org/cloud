@@ -22,7 +22,14 @@ import {
   CATALOG_NO_TOOL_SUPPORT_REASON,
   benchmarkPairUnavailability,
 } from './platform-models';
-import { unsupportedRejection, type ProfileFailure } from './profile-failure';
+import {
+  profileFailureAssignments,
+  profileFailureResetAssignments,
+  profileFailureResetAssignmentsSql,
+  profileFailureTerminalAssignmentsSql,
+  unsupportedRejection,
+  type ProfileFailure,
+} from './profile-failure';
 import { refreshCurrentProfiles } from './profile-refresh';
 import { computeEngineIdentity, dispatchScheduler } from './run';
 import {
@@ -58,6 +65,50 @@ type StoredProfile = {
   retry_after: string | null;
   failure_reason: string | null;
 };
+
+describe('profile failure SQL assignment helpers', () => {
+  it('derives reset assignments from the canonical reset definition', () => {
+    const scalar = (value: string | number | null) =>
+      value === null ? 'NULL' : typeof value === 'number' ? String(value) : `'${value}'`;
+    expect(profileFailureResetAssignmentsSql()).toEqual(
+      Object.fromEntries(
+        Object.entries(profileFailureResetAssignments).map(([column, value]) => [
+          column,
+          scalar(value),
+        ])
+      )
+    );
+    expect(Object.keys(profileFailureResetAssignmentsSql()).sort()).toEqual([
+      'failure_attempts',
+      'failure_class',
+      'failure_reason',
+      'first_failed_at',
+      'model_failure_attempts',
+      'retry_after',
+    ]);
+  });
+
+  it('derives terminal refusal assignments from the canonical failure transition', () => {
+    const probe = profileFailureAssignments({ failureClass: 'catalog_absent', reason: '' }, '', 1);
+    const assignments = profileFailureTerminalAssignmentsSql({
+      failureClassSql: 'requested.failureClass',
+      failureReasonSql: 'requested.failureReason',
+      nowSql: '?6',
+      firstFailedAtSql: '?6',
+    });
+    expect(Object.keys(assignments).sort()).toEqual(Object.keys(probe).sort());
+    expect(assignments).toEqual({
+      status: "'unavailable'",
+      failure_reason: `substr(requested.failureReason, 1, ${BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH})`,
+      failure_class: 'requested.failureClass',
+      failure_attempts: '1',
+      first_failed_at: '?6',
+      retry_after: 'NULL',
+      updated_at: '?6',
+      completed_at: '?6',
+    });
+  });
+});
 
 describe('profile failure transitions (production migrations and real SQLite)', () => {
   let sqlite: DatabaseSync;
@@ -514,12 +565,13 @@ describe('profile failure transitions (production migrations and real SQLite)', 
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
-          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
-          requested_at, updated_at, platform_requested, user_requested)
-         VALUES ('efficient', ?, '', ?, 3, 'unavailable', 'gone', 'catalog_absent', 1, ?, NULL,
+          status, failure_reason, failure_class, failure_attempts, model_failure_attempts,
+          first_failed_at, retry_after, requested_at, updated_at, platform_requested,
+          user_requested)
+         VALUES ('efficient', ?, '', ?, 3, 'unavailable', 'gone', 'catalog_absent', 1, 2, ?, ?,
           ?, ?, 0, 1)`
       )
-      .run(historical.model, current.engineIdentity, iso(T0), iso(T0), iso(T0));
+      .run(historical.model, current.engineIdentity, iso(T0), iso(T0 + HOUR), iso(T0), iso(T0));
 
     // Repetition 1 has no row for this pair: the generic refresh has no current row to
     // match, and its catalog-based sibling clear must still run.
@@ -538,9 +590,21 @@ describe('profile failure transitions (production migrations and real SQLite)', 
     });
     expect(
       sqlite
-        .prepare(`SELECT status FROM benchmark_profiles WHERE model = ? AND repetitions = 3`)
+        .prepare(
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after
+           FROM benchmark_profiles WHERE model = ? AND repetitions = 3`
+        )
         .get(historical.model)
-    ).toEqual({ status: 'pending' });
+    ).toEqual({
+      status: 'pending',
+      failure_reason: null,
+      failure_class: null,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+      first_failed_at: null,
+      retry_after: null,
+    });
   });
 
   it('clears the unavailable sibling when this batch proves it re-admitted the row', async () => {

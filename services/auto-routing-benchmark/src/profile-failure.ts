@@ -148,6 +148,84 @@ export const profileFailureResetAssignments = {
   retry_after: null,
 };
 
+function sqlScalar(value: string | number | null): string {
+  if (value === null) return 'NULL';
+  if (typeof value === 'number') return String(value);
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+/**
+ * Raw-SQL column assignments that clear failure history, derived from
+ * {@link profileFailureResetAssignments} for D1 statements that join a JSON selection
+ * instead of building a Drizzle update.
+ */
+export function profileFailureResetAssignmentsSql(): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(profileFailureResetAssignments).map(([column, value]) => [
+      column,
+      sqlScalar(value),
+    ])
+  );
+}
+
+const PROFILE_FAILURE_REASON_PROBE = 'x'.repeat(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH + 1);
+
+/**
+ * Raw-SQL terminal failure assignments for a catalog refusal, derived from
+ * {@link profileFailureAssignments}. Class and reason come from the per-row selection;
+ * timestamps use the caller's bind. Column membership and the reason length stay tied to
+ * the canonical assignment helper.
+ */
+export function profileFailureTerminalAssignmentsSql(input: {
+  failureClassSql: string;
+  failureReasonSql: string;
+  nowSql: string;
+  firstFailedAtSql?: string;
+}): Record<string, string> {
+  const probe = profileFailureAssignments(
+    { failureClass: 'catalog_absent', reason: PROFILE_FAILURE_REASON_PROBE },
+    '',
+    1
+  );
+  const assignments: Record<string, string> = {};
+  for (const column of Object.keys(probe) as (keyof typeof probe)[]) {
+    switch (column) {
+      case 'failure_class':
+        assignments[column] = input.failureClassSql;
+        break;
+      case 'failure_reason': {
+        const truncated = probe.failure_reason;
+        if (typeof truncated !== 'string') {
+          throw new Error('profileFailureAssignments did not produce a reason string');
+        }
+        assignments[column] = `substr(${input.failureReasonSql}, 1, ${truncated.length})`;
+        break;
+      }
+      case 'failure_attempts':
+      case 'status':
+      case 'retry_after': {
+        const value = probe[column];
+        if (typeof value !== 'string' && typeof value !== 'number' && value !== null) {
+          throw new Error(`profileFailureAssignments produced non-scalar ${column}`);
+        }
+        assignments[column] = sqlScalar(value);
+        break;
+      }
+      case 'first_failed_at':
+        assignments[column] =
+          input.firstFailedAtSql ?? `COALESCE(profile.first_failed_at, ${input.nowSql})`;
+        break;
+      case 'updated_at':
+      case 'completed_at':
+        assignments[column] = input.nowSql;
+        break;
+      default:
+        throw new Error(`Unsupported profile failure assignment column: ${column}`);
+    }
+  }
+  return assignments;
+}
+
 export type ProfileStateRow = {
   status: BenchmarkProfileRowStatus;
   run_id: string | null;

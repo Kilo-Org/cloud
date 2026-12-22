@@ -29,7 +29,7 @@ import { createPublicResolver } from './resolver.js';
 import { createStackLink, workerOrigin } from './stack-link.js';
 import { createTransparentHttpServer } from './transparent-http.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
-import { createVmEndpointServer } from './vm-endpoints.js';
+import { createVmEndpointServer, deriveStopMac } from './vm-endpoints.js';
 
 /** systemd gives the service this root-only volatile directory. */
 const RUNTIME = '/run/kilo-proxy';
@@ -193,14 +193,12 @@ async function startStackProxy() {
   const aws = createProxyAws({ role, identity, bucket: config.KILO_LAUNCH_BUCKET });
 
   stage = 'authority';
-  const certificates = await createHostCertificates(
-    RUNTIME,
-    await stackAuthority(
-      aws,
-      `/kilo/${config.KILO_INSTALLATION_ID}/proxy-ca`,
-      config.KILO_KMS_KEY_ARN
-    )
+  const authority = await stackAuthority(
+    aws,
+    `/kilo/${config.KILO_INSTALLATION_ID}/proxy-ca`,
+    config.KILO_KMS_KEY_ARN
   );
+  const certificates = await createHostCertificates(RUNTIME, authority);
   const resolve = createPublicResolver();
   const link = createStackLink({
     origin: config.KILO_ORIGIN,
@@ -246,6 +244,10 @@ async function startStackProxy() {
     certificateAuthority: () => certificates.authority,
     launch: (grant, signal) => aws.readLaunch(grant, signal),
     stopped: (grant, signal) => aws.recordStop(grant, signal),
+    stopMac: deriveStopMac(authority.privateKey),
+    consumedLaunchDir: `${RUNTIME}/launch-consumed`,
+    isAllocationActive: (instanceId, allocationId) =>
+      link.grants.hasAllocation(instanceId, allocationId),
     gitSign: (grant, handle, commitBytes, signal) =>
       link.gitSign(grant, handle, commitBytes, signal),
   });

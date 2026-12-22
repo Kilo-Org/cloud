@@ -1,6 +1,9 @@
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
@@ -18,9 +21,31 @@ const grant: AwsStackProxyGrant = {
   interceptedHosts: [],
 };
 const handle = 'header.payload.signature';
+const STOP_HEADER = 'x-kilo-stop-token';
+const stopProof = new Uint8Array(32).fill(0x2a);
+let allocationCounter = 0;
 
-async function serve(granted: boolean, options: { now?: () => number } = {}) {
-  const launch = vi.fn(async (_grant: AwsStackProxyGrant) => Response.json({ argv: ['wrapper'] }));
+function freshGrant(base: AwsStackProxyGrant = grant): AwsStackProxyGrant {
+  allocationCounter += 1;
+  return {
+    ...base,
+    allocationId: `00000000-0000-4000-8000-${String(allocationCounter).padStart(12, '0')}`,
+    allocationRef: `allocation-${allocationCounter}`,
+  };
+}
+
+async function serve(
+  granted: boolean,
+  options: {
+    now?: () => number;
+    consumedLaunchDir?: string;
+    maxConsumedLaunches?: number;
+    isAllocationActive?: (instanceId: string, allocationId: string) => boolean;
+  } = {}
+) {
+  const launch = vi.fn(async (_grant: AwsStackProxyGrant, _signal: AbortSignal) =>
+    Response.json({ argv: ['wrapper'] })
+  );
   const stopped = vi.fn(async (_grant: AwsStackProxyGrant) => {});
   const gitSign = vi.fn(
     async (_grant: AwsStackProxyGrant, _handle: string, _commitBytes: Uint8Array<ArrayBuffer>) =>
@@ -28,11 +53,16 @@ async function serve(granted: boolean, options: { now?: () => number } = {}) {
         status: 200,
       })
   );
-  const otherGrant: AwsStackProxyGrant = { ...grant, address: '127.0.0.2' };
+  const otherGrant: AwsStackProxyGrant = { ...freshGrant(grant), address: '127.0.0.2' };
+  const activeGrants = new Map<string, AwsStackProxyGrant>();
+  if (granted) {
+    activeGrants.set('127.0.0.1', grant);
+    activeGrants.set('127.0.0.2', otherGrant);
+  }
   const lookup = vi.fn((source: string | undefined) => {
     if (!granted) return undefined;
-    if (source?.endsWith('127.0.0.1')) return grant;
-    if (source?.endsWith('127.0.0.2')) return otherGrant;
+    if (source?.endsWith('127.0.0.1')) return activeGrants.get('127.0.0.1');
+    if (source?.endsWith('127.0.0.2')) return activeGrants.get('127.0.0.2');
     return undefined;
   });
   const server = createVmEndpointServer({
@@ -41,6 +71,10 @@ async function serve(granted: boolean, options: { now?: () => number } = {}) {
     certificateAuthority: () => '-----BEGIN CERTIFICATE-----\n',
     launch,
     stopped,
+    stopMac: stopProof,
+    consumedLaunchDir: options.consumedLaunchDir,
+    maxConsumedLaunches: options.maxConsumedLaunches,
+    isAllocationActive: options.isAllocationActive,
     gitSign,
   });
   server.listen(0, '127.0.0.1');
@@ -52,19 +86,59 @@ async function serve(granted: boolean, options: { now?: () => number } = {}) {
     method = 'GET',
     init: { body?: BodyInit; headers?: Record<string, string> } = {}
   ) => fetch(`http://127.0.0.1:${address.port}${path}`, { method, ...init });
-  const callFrom = (localAddress: string, path: string, method = 'GET') =>
-    new Promise<number>((resolve, reject) => {
+  const callFromResponse = (
+    localAddress: string,
+    path: string,
+    method = 'GET',
+    headers: Record<string, string> = {}
+  ) =>
+    new Promise<Response>((resolve, reject) => {
       const req = httpRequest(
-        { host: '127.0.0.1', port: address.port, path, method, localAddress },
+        { host: '127.0.0.1', port: address.port, path, method, localAddress, headers },
         res => {
-          res.resume();
-          res.once('end', () => resolve(res.statusCode ?? 0));
+          const chunks: Buffer[] = [];
+          res.on('data', chunk => chunks.push(Buffer.from(chunk)));
+          res.once('end', () => {
+            const responseHeaders = new Headers();
+            for (const [name, value] of Object.entries(res.headers)) {
+              if (typeof value === 'string') responseHeaders.set(name, value);
+              else if (Array.isArray(value))
+                for (const item of value) responseHeaders.append(name, item);
+            }
+            resolve(
+              new Response(Buffer.concat(chunks), {
+                status: res.statusCode ?? 0,
+                headers: responseHeaders,
+              })
+            );
+          });
         }
       );
       req.once('error', reject);
       req.end();
     });
-  return { server, call, callFrom, port: address.port, launch, stopped, gitSign };
+  const callFrom = (localAddress: string, path: string, method = 'GET') =>
+    callFromResponse(localAddress, path, method).then(response => response.status);
+  const setGrant = (next: AwsStackProxyGrant) => activeGrants.set(next.address, next);
+  const launchProof = async () => {
+    const response = await call('/launch');
+    expect(response.status).toBe(200);
+    const proof = response.headers.get(STOP_HEADER);
+    expect(proof).toBeTruthy();
+    return proof!;
+  };
+  return {
+    server,
+    call,
+    callFrom,
+    callFromResponse,
+    setGrant,
+    launchProof,
+    port: address.port,
+    launch,
+    stopped,
+    gitSign,
+  };
 }
 
 describe('stack proxy VM endpoints', () => {
@@ -84,16 +158,23 @@ describe('stack proxy VM endpoints', () => {
     }
   });
 
-  it('serves the launch document and records a clean stop for the source grant', async () => {
+  it('serves the launch document once and records a clean stop for the source grant', async () => {
     const f = await serve(true);
     try {
       const launch = await f.call('/launch');
       expect(launch.status).toBe(200);
       expect(launch.headers.get('cache-control')).toBe('no-store');
+      const proof = launch.headers.get(STOP_HEADER);
+      expect(proof).toMatch(/^v1\.[A-Za-z0-9_-]{43}$/);
       expect(await launch.json()).toEqual({ argv: ['wrapper'] });
       expect(f.launch).toHaveBeenCalledWith(grant, expect.anything());
-      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect(
+        (await f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof! } })).status
+      ).toBe(204);
       expect(f.stopped).toHaveBeenCalledWith(grant, expect.anything());
+      expect((await f.call('/launch')).status).toBe(403);
+      expect(f.launch).toHaveBeenCalledOnce();
+      expect((await f.call('/stopped', 'POST')).status).toBe(401);
       expect((await f.call('/stopped')).status).toBe(405);
       expect((await f.call('/launch', 'POST')).status).toBe(405);
     } finally {
@@ -200,7 +281,7 @@ describe('stack proxy VM endpoints', () => {
     }
   });
 
-  it('bounds concurrent launch handlers per source without blocking other sources', async () => {
+  it('serializes concurrent launch handlers and delivers one launch per source allocation', async () => {
     const f = await serve(true);
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
@@ -212,13 +293,15 @@ describe('stack proxy VM endpoints', () => {
     });
     try {
       const pending = [f.call('/launch'), f.call('/launch'), f.call('/launch'), f.call('/launch')];
-      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(1));
       expect((await f.call('/launch')).status).toBe(429);
-      expect(f.launch).toHaveBeenCalledTimes(4);
+      expect(f.launch).toHaveBeenCalledTimes(1);
       expect(await f.callFrom('127.0.0.2', '/launch')).toBe(200);
       release();
-      for (const p of pending) expect((await p).status).toBe(200);
-      expect((await f.call('/launch')).status).toBe(200);
+      const statuses = (await Promise.all(pending)).map(response => response.status);
+      expect(statuses.sort()).toEqual([200, 403, 403, 403]);
+      expect(f.launch).toHaveBeenCalledTimes(2);
+      expect((await f.call('/launch')).status).toBe(403);
     } finally {
       f.server.close();
     }
@@ -226,6 +309,7 @@ describe('stack proxy VM endpoints', () => {
 
   it('bounds concurrent stopped handlers per source and releases slots on completion', async () => {
     const f = await serve(true);
+    const proof = await f.launchProof();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -233,19 +317,15 @@ describe('stack proxy VM endpoints', () => {
     f.stopped.mockImplementation(async () => {
       await gate;
     });
+    const stop = () => f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof } });
     try {
-      const pending = [
-        f.call('/stopped', 'POST'),
-        f.call('/stopped', 'POST'),
-        f.call('/stopped', 'POST'),
-        f.call('/stopped', 'POST'),
-      ];
+      const pending = [stop(), stop(), stop(), stop()];
       await vi.waitFor(() => expect(f.stopped).toHaveBeenCalledTimes(4));
-      expect((await f.call('/stopped', 'POST')).status).toBe(429);
+      expect((await stop()).status).toBe(429);
       expect(f.stopped).toHaveBeenCalledTimes(4);
       release();
       for (const p of pending) expect((await p).status).toBe(204);
-      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect((await stop()).status).toBe(204);
     } finally {
       f.server.close();
     }
@@ -263,11 +343,12 @@ describe('stack proxy VM endpoints', () => {
     });
     try {
       const pending = [f.call('/launch'), f.call('/launch'), f.call('/launch'), f.call('/launch')];
-      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(1));
       expect((await f.call('/ca.pem')).status).toBe(429);
       expect(await f.callFrom('127.0.0.2', '/ca.pem')).toBe(200);
       release();
-      for (const p of pending) expect((await p).status).toBe(200);
+      const statuses = (await Promise.all(pending)).map(response => response.status);
+      expect(statuses.sort()).toEqual([200, 403, 403, 403]);
       expect((await f.call('/ca.pem')).status).toBe(200);
     } finally {
       f.server.close();
@@ -281,12 +362,16 @@ describe('stack proxy VM endpoints', () => {
         f.launch.mockRejectedValueOnce(new Error('launch failed'));
         expect((await f.call('/launch')).status).toBe(503);
       }
-      expect((await f.call('/launch')).status).toBe(200);
+      const proof = await f.launchProof();
       for (let i = 0; i < 4; i++) {
         f.stopped.mockRejectedValueOnce(new Error('stopped failed'));
-        expect((await f.call('/stopped', 'POST')).status).toBe(503);
+        expect(
+          (await f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof } })).status
+        ).toBe(503);
       }
-      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect((await f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof } })).status).toBe(
+        204
+      );
     } finally {
       f.server.close();
     }
@@ -296,12 +381,17 @@ describe('stack proxy VM endpoints', () => {
     let current = 10_000;
     const f = await serve(true, { now: () => current });
     try {
-      for (let i = 0; i < 20; i++) expect((await f.call('/launch')).status).toBe(200);
+      for (let i = 0; i < 20; i++) {
+        f.setGrant(freshGrant());
+        expect((await f.call('/launch')).status).toBe(200);
+      }
       current = 0;
+      f.setGrant(freshGrant());
       const limited = await f.call('/launch');
       expect(limited.status).toBe(429);
       expect(limited.headers.get('retry-after')).toBe('1');
       current = 11_000;
+      f.setGrant(freshGrant());
       expect((await f.call('/launch')).status).toBe(200);
     } finally {
       f.server.close();
@@ -312,12 +402,17 @@ describe('stack proxy VM endpoints', () => {
     let current = 0;
     const f = await serve(true, { now: () => current });
     try {
-      for (let i = 0; i < 20; i++) expect((await f.call('/launch')).status).toBe(200);
+      for (let i = 0; i < 20; i++) {
+        f.setGrant(freshGrant());
+        expect((await f.call('/launch')).status).toBe(200);
+      }
+      f.setGrant(freshGrant());
       const limited = await f.call('/launch');
       expect(limited.status).toBe(429);
       expect(limited.headers.get('retry-after')).toBeTruthy();
       expect(await f.callFrom('127.0.0.2', '/launch')).toBe(200);
       current += 1_000;
+      f.setGrant(freshGrant());
       expect((await f.call('/launch')).status).toBe(200);
     } finally {
       f.server.close();
@@ -327,13 +422,15 @@ describe('stack proxy VM endpoints', () => {
   it('rate-limits stopped and ca.pem bursts per source', async () => {
     let current = 0;
     const f = await serve(true, { now: () => current });
+    const proof = await f.launchProof();
+    const stop = () => f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof } });
     try {
-      for (let i = 0; i < 5; i++) expect((await f.call('/stopped', 'POST')).status).toBe(204);
-      const limitedStop = await f.call('/stopped', 'POST');
+      for (let i = 0; i < 5; i++) expect((await stop()).status).toBe(204);
+      const limitedStop = await stop();
       expect(limitedStop.status).toBe(429);
       expect(limitedStop.headers.get('retry-after')).toBeTruthy();
       current += 10_000;
-      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect((await stop()).status).toBe(204);
       for (let i = 0; i < 30; i++) expect((await f.call('/ca.pem')).status).toBe(200);
       const limitedCa = await f.call('/ca.pem');
       expect(limitedCa.status).toBe(429);
@@ -394,6 +491,124 @@ describe('stack proxy VM endpoints', () => {
         body: 'commit',
       });
       expect(denied.status).toBe(429);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('persists consumed launch allocations across restarts', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'vm-endpoints-'));
+    try {
+      const first = await serve(true, { consumedLaunchDir: directory });
+      try {
+        expect((await first.call('/launch')).status).toBe(200);
+        expect((await first.call('/launch')).status).toBe(403);
+        expect(first.launch).toHaveBeenCalledOnce();
+      } finally {
+        await new Promise(resolve => first.server.close(resolve));
+      }
+      const second = await serve(true, { consumedLaunchDir: directory });
+      try {
+        expect((await second.call('/launch')).status).toBe(403);
+        expect(second.launch).not.toHaveBeenCalled();
+      } finally {
+        await new Promise(resolve => second.server.close(resolve));
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not consume a launch slot on non-200, failure, or an aborted request', async () => {
+    const f = await serve(true);
+    try {
+      f.launch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      expect((await f.call('/launch')).status).toBe(404);
+      f.launch.mockRejectedValueOnce(new Error('s3 failed'));
+      expect((await f.call('/launch')).status).toBe(503);
+      let aborted = false;
+      f.launch.mockImplementationOnce(async (_g: AwsStackProxyGrant, signal: AbortSignal) => {
+        await new Promise<void>(resolve => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              resolve();
+            },
+            { once: true }
+          );
+        });
+        return Response.json({ argv: ['wrapper'] });
+      });
+      const req = httpRequest({ host: '127.0.0.1', port: f.port, path: '/launch', method: 'GET' });
+      req.on('error', () => {});
+      req.end();
+      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(3));
+      req.destroy();
+      await vi.waitFor(() => expect(aborted).toBe(true));
+      expect((await f.call('/launch')).status).toBe(200);
+      expect(f.launch).toHaveBeenCalledTimes(4);
+      expect((await f.call('/launch')).status).toBe(403);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('requires a per-allocation stop token and does not charge the bucket for bad tokens', async () => {
+    const f = await serve(true);
+    try {
+      const launch = await f.call('/launch');
+      expect(launch.status).toBe(200);
+      const proof = launch.headers.get(STOP_HEADER)!;
+      for (let i = 0; i < 3; i++) expect((await f.call('/stopped', 'POST')).status).toBe(401);
+      for (let i = 0; i < 2; i++)
+        expect(
+          (await f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: 'short' } })).status
+        ).toBe(401);
+      expect(
+        (
+          await f.call('/stopped', 'POST', {
+            headers: { [STOP_HEADER]: `v1.${Buffer.alloc(32, 0x55).toString('base64url')}` },
+          })
+        ).status
+      ).toBe(403);
+      const otherLaunch = await f.callFromResponse('127.0.0.2', '/launch');
+      expect(otherLaunch.status).toBe(200);
+      const otherProof = otherLaunch.headers.get(STOP_HEADER)!;
+      expect(
+        (
+          await f.call('/stopped', 'POST', {
+            headers: { [STOP_HEADER]: otherProof },
+          })
+        ).status
+      ).toBe(403);
+      expect(f.stopped).not.toHaveBeenCalled();
+      const stop = () => f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof } });
+      for (let i = 0; i < 5; i++) expect((await stop()).status).toBe(204);
+      expect(f.stopped).toHaveBeenCalledTimes(5);
+      expect((await stop()).status).toBe(429);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('bounds consumed launches without evicting an active allocation', async () => {
+    const active = new Set<string>([grant.allocationId]);
+    const f = await serve(true, {
+      maxConsumedLaunches: 2,
+      isAllocationActive: (_instanceId, allocationId) => active.has(allocationId),
+    });
+    const second = freshGrant();
+    const third = freshGrant();
+    try {
+      expect((await f.call('/launch')).status).toBe(200);
+      f.setGrant(second);
+      expect((await f.call('/launch')).status).toBe(200);
+      f.setGrant(third);
+      expect((await f.call('/launch')).status).toBe(200);
+      f.setGrant(grant);
+      expect((await f.call('/launch')).status).toBe(403);
+      expect(f.launch).toHaveBeenCalledTimes(3);
     } finally {
       f.server.close();
     }

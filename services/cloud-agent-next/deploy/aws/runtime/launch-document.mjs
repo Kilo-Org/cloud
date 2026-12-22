@@ -160,6 +160,7 @@ async function startRuntime(document, stdin, trust) {
 
 const STACK_PROXY_PORT = 3129;
 const POLL_MS = 1_000;
+const STOP_HEADER = 'x-kilo-stop-token';
 
 /** The stack's DHCP options name the proxy as the only DNS server, so its address is the VM's DNS. */
 export async function stackProxyAddress(path = '/run/systemd/resolve/resolv.conf') {
@@ -196,9 +197,11 @@ export async function loadLaunchFromProxy(input = {}) {
       const launch = await get('/launch');
       if (launch.status === 200) {
         // An expired or malformed document is final: polling again returns the same document.
+        const stopProof = launch.headers.get(STOP_HEADER);
         const document = parseLaunchDocument(await readBounded(launch), undefined, now());
         return {
           base,
+          ...(stopProof ? { stopProof } : {}),
           document: {
             ...document,
             env: { ...document.env, KILO_AWS_EGRESS_CA_CERTIFICATE: certificate },
@@ -288,7 +291,7 @@ export async function drainUnitProcesses(input = {}) {
 /** The sandbox VM unit. A stop forwards SIGTERM, and a clean exit after it records a clean stop. */
 export async function startLaunchFromProxy(input = {}) {
   const fetcher = input.fetch ?? fetch;
-  const { base, document } = await loadLaunchFromProxy(input);
+  const { base, stopProof, document } = await loadLaunchFromProxy(input);
   const child = spawn(document.argv[0], document.argv.slice(1), {
     env: await installProxyTrust(document.env, { tempRoot: input.tempRoot ?? '/run/kilo-boot' }),
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -314,6 +317,7 @@ export async function startLaunchFromProxy(input = {}) {
     method: 'POST',
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),
+    ...(stopProof ? { headers: { [STOP_HEADER]: stopProof } } : {}),
   }).catch(() => undefined);
   await response?.body?.cancel();
   process.exit(0);

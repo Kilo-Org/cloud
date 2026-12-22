@@ -1,4 +1,7 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
+import { join } from 'node:path';
 import {
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   type AwsStackProxyGrant,
@@ -36,6 +39,57 @@ const MAX_RATE_SOURCES = 1024;
 
 /** Bounds active TCP connections per source to a share of server.maxConnections. */
 const MAX_CONNECTIONS_PER_SOURCE = 16;
+
+/**
+ * Consumed launches outlive any single grant (and proxy restarts) without growing without bound.
+ * Entries for allocations still in the grant registry are never evicted.
+ */
+const MAX_CONSUMED_LAUNCHES = 1024;
+const STOP_HEADER = 'x-kilo-stop-token';
+const STOP_DOMAIN = 'stop-v1';
+const STOP_PROOF_PATTERN = /^v1\.([A-Za-z0-9_-]{43})$/;
+
+type ConsumedLaunch = { instanceId: string; allocationId: string };
+
+function launchKey(instanceId: string, allocationId: string) {
+  return `${instanceId}\0${allocationId}`;
+}
+
+function consumedFilename(instanceId: string, allocationId: string) {
+  return `${createHash('sha256').update(launchKey(instanceId, allocationId)).digest('hex')}.json`;
+}
+
+function stopProofDigest(
+  mac: Uint8Array,
+  grant: Pick<AwsStackProxyGrant, 'instanceId' | 'allocationId'>
+) {
+  return createHmac('sha256', mac)
+    .update(`${STOP_DOMAIN}\0`)
+    .update(JSON.stringify([grant.instanceId, grant.allocationId]))
+    .digest();
+}
+
+/** Derives the per-stack stop HMAC material from the stack CA key across restarts and replacement. */
+export function deriveStopMac(caMaterial: string): Buffer {
+  return createHmac('sha256', caMaterial).update('stop-key-v1').digest();
+}
+
+function mintStopProof(mac: Uint8Array, grant: AwsStackProxyGrant) {
+  return `v1.${stopProofDigest(mac, grant).toString('base64url')}`;
+}
+
+function verifyStopProof(
+  mac: Uint8Array,
+  grant: AwsStackProxyGrant,
+  value: string | string[] | undefined
+): 'ok' | 'malformed' | 'invalid' | 'missing' {
+  if (typeof value !== 'string') return value === undefined ? 'missing' : 'malformed';
+  const match = STOP_PROOF_PATTERN.exec(value);
+  if (!match) return 'malformed';
+  const provided = Buffer.from(match[1], 'base64url');
+  if (provided.byteLength !== 32) return 'malformed';
+  return timingSafeEqual(provided, stopProofDigest(mac, grant)) ? 'ok' : 'invalid';
+}
 
 /** A bounded in-flight counter, keyed by source, with an idempotent release. */
 function createInFlightLimiter(maxTotal: number, maxPerSource: number) {
@@ -175,6 +229,14 @@ export function createVmEndpointServer(input: {
   certificateAuthority(): string;
   launch(grant: AwsStackProxyGrant, signal: AbortSignal): Promise<Response>;
   stopped(grant: AwsStackProxyGrant, signal: AbortSignal): Promise<void>;
+  /** Material for per-allocation HMAC stop proofs; stack-proxy derives it from the stack CA key. */
+  stopMac: Uint8Array;
+  /** Directory for consumed-launch markers that survive proxy restarts. */
+  consumedLaunchDir?: string;
+  /** Bounds remembered consumed allocations; injectable for tests. */
+  maxConsumedLaunches?: number;
+  /** Whether an allocation is still active in the grant registry and must not be evicted. */
+  isAllocationActive?(instanceId: string, allocationId: string): boolean;
   /** Signs one commit through the Worker link. The VM's grant and its bearer decide admission. */
   gitSign(
     grant: AwsStackProxyGrant,
@@ -184,6 +246,112 @@ export function createVmEndpointServer(input: {
   ): Promise<Response>;
 }) {
   const now = input.now ?? (() => performance.now());
+  const maxConsumedLaunches = input.maxConsumedLaunches ?? MAX_CONSUMED_LAUNCHES;
+  const isAllocationActive = (instanceId: string, allocationId: string) =>
+    input.isAllocationActive?.(instanceId, allocationId) ?? false;
+  const consumed = new Map<string, ConsumedLaunch>();
+  const launchLocks = new Map<string, Promise<void>>();
+  let consumedLoaded: Promise<void> | undefined;
+
+  function loadedConsumed(): Promise<void> {
+    if (consumedLoaded) return consumedLoaded;
+    consumedLoaded = (async () => {
+      const directory = input.consumedLaunchDir;
+      if (!directory) return;
+      let names: string[];
+      try {
+        names = await readdir(directory);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
+      for (const name of names) {
+        if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+        try {
+          const parsed: unknown = JSON.parse(await readFile(join(directory, name), 'utf8'));
+          if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            typeof (parsed as ConsumedLaunch).instanceId !== 'string' ||
+            typeof (parsed as ConsumedLaunch).allocationId !== 'string'
+          )
+            continue;
+          const entry = parsed as ConsumedLaunch;
+          consumed.set(launchKey(entry.instanceId, entry.allocationId), entry);
+        } catch {
+          // Ignore torn or unreadable markers; a launch marker is only trusted when well-formed.
+        }
+      }
+    })();
+    return consumedLoaded;
+  }
+
+  let rememberTail: Promise<void> = Promise.resolve();
+
+  function rememberLaunch(entry: ConsumedLaunch): Promise<void> {
+    const run = async () => {
+      const key = launchKey(entry.instanceId, entry.allocationId);
+      if (consumed.has(key)) return;
+      let evicted: [string, ConsumedLaunch] | undefined;
+      if (consumed.size >= maxConsumedLaunches) {
+        for (const [candidateKey, candidate] of consumed) {
+          if (isAllocationActive(candidate.instanceId, candidate.allocationId)) continue;
+          evicted = [candidateKey, candidate];
+          break;
+        }
+        if (!evicted) throw new Error('Consumed launch capacity exhausted');
+      }
+      const directory = input.consumedLaunchDir;
+      const path = directory
+        ? join(directory, consumedFilename(entry.instanceId, entry.allocationId))
+        : undefined;
+      const temporary = path ? `${path}.tmp-${process.pid}` : undefined;
+      if (directory && path && temporary) {
+        try {
+          await mkdir(directory, { recursive: true, mode: 0o700 });
+          await writeFile(temporary, JSON.stringify(entry), { mode: 0o600 });
+          await rename(temporary, path);
+        } catch (error) {
+          await rm(temporary, { force: true }).catch(() => {});
+          throw error;
+        }
+        if (evicted) {
+          const [evictedKey, evictedEntry] = evicted;
+          consumed.delete(evictedKey);
+          await rm(
+            join(directory, consumedFilename(evictedEntry.instanceId, evictedEntry.allocationId)),
+            { force: true }
+          ).catch(() => {});
+        }
+      } else if (evicted) {
+        consumed.delete(evicted[0]);
+      }
+      consumed.set(key, entry);
+    };
+    const result = rememberTail.then(run, run);
+    rememberTail = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  }
+
+  async function serializeLaunch<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = launchLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const chained = previous.then(() => gate);
+    launchLocks.set(key, chained);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (launchLocks.get(key) === chained) launchLocks.delete(key);
+    }
+  }
   /** Concurrent signing handlers are bounded per source and process-wide. */
   const bodyReads = createInFlightLimiter(
     GIT_SIGN_MAX_BODY_READS,
@@ -228,14 +396,46 @@ export function createVmEndpointServer(input: {
       try {
         const retryAfter = launchRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
-        return await input.launch(grant, signal);
+        const key = launchKey(grant.instanceId, grant.allocationId);
+        return await serializeLaunch(key, async () => {
+          await loadedConsumed();
+          if (consumed.has(key)) return new Response(null, { status: 403 });
+          if (signal.aborted) return new Response(null, { status: 503 });
+          const response = await input.launch(grant, signal);
+          if (signal.aborted) {
+            await response.body?.cancel().catch(() => {});
+            return new Response(null, { status: 503 });
+          }
+          if (response.status !== 200) return response;
+          try {
+            await rememberLaunch({
+              instanceId: grant.instanceId,
+              allocationId: grant.allocationId,
+            });
+          } catch (error) {
+            await response.body?.cancel().catch(() => {});
+            throw error;
+          }
+          const headers = new Headers(response.headers);
+          headers.set(STOP_HEADER, mintStopProof(input.stopMac, grant));
+          return new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers,
+          });
+        });
       } finally {
         release();
       }
     }
     const bodyless =
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
-    if (path === '/stopped' && request.method === 'POST' && bodyless) {
+    if (path === '/stopped') {
+      if (request.method !== 'POST' || !bodyless) return new Response(null, { status: 405 });
+      const verdict = verifyStopProof(input.stopMac, grant, request.headers[STOP_HEADER]);
+      if (verdict === 'missing' || verdict === 'malformed')
+        return new Response(null, { status: 401 });
+      if (verdict === 'invalid') return new Response(null, { status: 403 });
       const source = sourceKey(request);
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);

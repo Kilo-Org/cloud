@@ -145,6 +145,30 @@ test('a sandbox VM finds the stack proxy as its DHCP DNS server', async () => {
   }
 });
 
+const STOP_HEADER = 'x-kilo-stop-token';
+
+test('the loader keeps the stop header out of the launch environment', async () => {
+  const { bytes, document } = fixture();
+  const ca = 'proxy-ca-fixture';
+  const stopHeader = 'v1.stop-fixture';
+  const result = await loadLaunchFromProxy({
+    address: async () => '10.84.0.10',
+    wait: async () => assert.fail('must not wait for a launch document'),
+    fetch: async url =>
+      url.endsWith('/ca.pem')
+        ? new Response(ca)
+        : new Response(bytes, { headers: { [STOP_HEADER]: stopHeader } }),
+  });
+  assert.equal(result.stopProof, stopHeader);
+  assert.deepEqual(result.document.argv, document.argv);
+  assert.deepEqual(result.document.env, { ...document.env, KILO_AWS_EGRESS_CA_CERTIFICATE: ca });
+  assert.equal(
+    Object.values(result.document.env).includes(stopHeader),
+    false,
+    'the stop token must never enter document.env'
+  );
+});
+
 test('a sandbox VM polls the proxy until its grant and launch document exist', async () => {
   const { bytes, document } = fixture();
   const ca = '-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n';

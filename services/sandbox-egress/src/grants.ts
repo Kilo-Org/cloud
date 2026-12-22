@@ -108,6 +108,14 @@ export function createGrantRegistry(
       const address = sourceAddress(source);
       return address && fresh() ? entries.get(address)?.grant : undefined;
     },
+    /** Whether an allocation is still granted, so callers can avoid evicting live state. */
+    hasAllocation(instanceId: string, allocationId: string): boolean {
+      if (!fresh()) return false;
+      for (const entry of entries.values())
+        if (entry.grant.instanceId === instanceId && entry.grant.allocationId === allocationId)
+          return true;
+      return false;
+    },
     async acquire(
       source: string | undefined,
       hostname: string,

@@ -270,6 +270,7 @@ export class RegistryDO extends DurableObject<Env> {
     retryable(this.prototype.legacyHead);
     retryable(this.prototype.stsBundleCustody);
     retryable(this.prototype.noteCustodyStream);
+    retryable(this.prototype.listCustodyStreams);
     retryable(this.prototype.noteAxiomAcked);
     retryable(this.prototype.noteAxiomAckedBatch);
     retryable(this.prototype.readInfisicalAuditCursor);
@@ -292,6 +293,29 @@ export class RegistryDO extends DurableObject<Env> {
   async noteCustodyStream(stream: string): Promise<void> {
     if (typeof stream !== 'string' || stream === '' || stream.length > 512) return;
     await this.ctx.storage.put(`custody_stream:${stream}`, true);
+  }
+
+  /** Lists every stream in the durable custody inventory, bounded and fail-closed. */
+  async listCustodyStreams(): Promise<string[]> {
+    const streams: string[] = [];
+    let startAfter: string | undefined;
+    for (let page = 0; page < CUSTODY_LIST_MAX_PAGES; page += 1) {
+      const listed = await this.ctx.storage.list({
+        prefix: 'custody_stream:',
+        limit: CUSTODY_LIST_PAGE_SIZE + 1,
+        ...(startAfter === undefined ? {} : { startAfter }),
+      });
+      const entries = [...listed.keys()];
+      const hasMore = entries.length > CUSTODY_LIST_PAGE_SIZE;
+      const scanned = hasMore ? entries.slice(0, CUSTODY_LIST_PAGE_SIZE) : entries;
+      for (const key of scanned) streams.push(key.slice('custody_stream:'.length));
+      if (!hasMore) return streams;
+      startAfter = scanned[scanned.length - 1];
+      if (page === CUSTODY_LIST_MAX_PAGES - 1) {
+        throw new Error('custody storage listing truncated for prefix custody_stream:');
+      }
+    }
+    return streams;
   }
 
   /**

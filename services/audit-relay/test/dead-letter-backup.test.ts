@@ -1,4 +1,4 @@
-import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import type { StreamDO } from '../src/dos/StreamDO';
@@ -647,6 +647,247 @@ describe('dead-letter backup legacy drain', () => {
     expect(state.counters?.rows).toBe(firstPage);
     expect(state.counters?.conflicts).toBe(firstPage);
     expect(state.alarm).toBe(heldAt + ARCHIVE_RETENTION_MS);
+  });
+
+  it('wakes immediately for a missing-timestamp row when only the planner runs', async () => {
+    const stream = uniqueStream('backup-missing-timestamp-planner');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const bytes = bodyOf('legacy no timestamp');
+    const key = deadLetterKey(stream, new Date(now), crypto.randomUUID());
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put(`dead_letter_backup_conflict:${key}`, {
+          owner: stream,
+          bytes,
+          size: bytes.byteLength,
+          conflict: { detail: 'legacy' },
+        }),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 1,
+          bytes: bytes.byteLength,
+          conflicts: 1,
+          unpaged: 0,
+        }),
+      ]);
+    });
+
+    await abortAllDurableObjects();
+    const restarted = getStreamDOStub(env, stream);
+    expect((await backupState(restarted)).alarm).toBe(now);
+
+    expect(await runDurableObjectAlarm(restarted)).toBe(true);
+    const state = await backupState(restarted);
+    expect(state.conflicts).toHaveLength(1);
+    expect(state.alarm).toBe(now + ARCHIVE_RETENTION_MS);
+  });
+
+  it('deletes an expired active row due entry by its stored key, never its raw key field', async () => {
+    const stream = uniqueStream('backup-expired-due-key');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const sharedNotBefore = now + 60_000;
+    const storedKey = 'expired-stored-key';
+    const victimKey = deadLetterKey(stream, new Date(now), crypto.randomUUID());
+    const victimBytes = bodyOf('victim body');
+    const expiredBytes = bodyOf('expired body');
+    const dueEntry = (key: string): string =>
+      `dead_letter_backup_due:${String(sharedNotBefore).padStart(15, '0')}:${key}`;
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put(`dead_letter_backup:${storedKey}`, {
+          key: victimKey,
+          owner: stream,
+          heldAt: now - ARCHIVE_RETENTION_MS - 60_000,
+          bytes: expiredBytes,
+          size: expiredBytes.byteLength,
+          retry: {
+            attempts: 0,
+            notBefore: sharedNotBefore,
+            stage: null,
+            error: null,
+            stuck: false,
+          },
+        }),
+        state.storage.put(`dead_letter_backup:${victimKey}`, {
+          key: victimKey,
+          owner: stream,
+          heldAt: now - 30_000,
+          bytes: victimBytes,
+          size: victimBytes.byteLength,
+          retry: {
+            attempts: 0,
+            notBefore: sharedNotBefore,
+            stage: null,
+            error: null,
+            stuck: false,
+          },
+        }),
+        state.storage.put(dueEntry(storedKey), storedKey),
+        state.storage.put(dueEntry(victimKey), victimKey),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 2,
+          bytes: expiredBytes.byteLength + victimBytes.byteLength,
+          conflicts: 0,
+          unpaged: 0,
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.active.map(row => row.key)).toEqual([victimKey]);
+    expect(state.counters).toEqual({
+      rows: 1,
+      bytes: victimBytes.byteLength,
+      conflicts: 0,
+      unpaged: 0,
+    });
+    const due = await runInDurableObject(stub, async (_instance, storage) => ({
+      own: await storage.storage.get(dueEntry(storedKey)),
+      victim: await storage.storage.get(dueEntry(victimKey)),
+    }));
+    expect(due).toEqual({ own: undefined, victim: victimKey });
+  });
+
+  it('arms expiry for a conflict row parked by the due loop after an empty completed sweep', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('backup-due-park-after-sweep');
+    const stub = getStreamDOStub(env, stream);
+    const heldAt = Date.now() - 30_000;
+    const key = await seedBackupRow(stub, stream, 'held body', heldAt);
+    await env.AUDIT_ARCHIVE.put(key, bodyOf('other bytes already there'));
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('dead_letter_backup_sweep_cursor', {
+        active: null,
+        activeDone: true,
+        conflicts: null,
+        conflictsDone: true,
+        nextExpiry: null,
+      });
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.conflicts).toHaveLength(1);
+    expect(state.counters).toMatchObject({ rows: 1, conflicts: 1, unpaged: 0 });
+    expect(state.alarm).toBe(heldAt + ARCHIVE_RETENTION_MS);
+  });
+
+  it('releases accounting and page state for malformed non-object conflict rows', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-malformed-conflict');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put('dead_letter_backup_conflict:bad', 'not-an-object'),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 1,
+          bytes: 500,
+          conflicts: 1,
+          unpaged: 1,
+        }),
+        state.storage.put('dead_letter_backup_page', {
+          lastPageAt: null,
+          conflicts: 1,
+          invalid: 0,
+          sample: { stream, fromSeq: 1, toSeq: 1, detail: 'content' },
+          unpagedKeys: ['bad'],
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.conflicts).toEqual([]);
+    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
+    expect(state.page).toMatchObject({ conflicts: 0, invalid: 0, sample: null, unpagedKeys: [] });
+    expect(state.alarm).toBeNull();
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
+  });
+
+  it('purges a malformed non-object active row, its due entry, and its charged bytes', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-malformed-active');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const notBefore = now - 1_000;
+    const dueKey = `dead_letter_backup_due:${String(notBefore).padStart(15, '0')}:bad-active`;
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put('dead_letter_backup:bad-active', 'not-an-object'),
+        state.storage.put(dueKey, 'bad-active'),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 1,
+          bytes: 12_345,
+          conflicts: 0,
+          unpaged: 0,
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.active).toEqual([]);
+    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
+    expect(
+      await runInDurableObject(stub, (_instance, storage) => storage.storage.get(dueKey))
+    ).toBeUndefined();
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
+  });
+
+  it('never serialises unvalidated legacy row fields into expiry logs', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-expiry-log-fields');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const canary = 'CANARY_PII_MARKER_LOG_FIELDS_f00d';
+    const bytes = bodyOf('expired payload');
+    const heldAt = now - ARCHIVE_RETENTION_MS - 60_000;
+    const key = deadLetterKey(stream, new Date(heldAt), crypto.randomUUID());
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put(`dead_letter_backup_conflict:${key}`, {
+          key,
+          owner: { leak: canary },
+          queue: { leak: canary },
+          heldAt,
+          bytes,
+          size: bytes.byteLength,
+          disposition: {
+            fate: 'waiting',
+            fromSeq: { leak: canary },
+            toSeq: [canary],
+            leak: canary,
+          },
+          conflict: { detail: canary, at: heldAt },
+        }),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 1,
+          bytes: bytes.byteLength,
+          conflicts: 1,
+          unpaged: 0,
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
+    expect(logs.lines.join('\n')).not.toContain(canary);
+    const state = await backupState(stub);
+    expect(state.conflicts).toEqual([]);
+    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
   });
 
   it('never reads or replays a historical dead-letter object that no custody row names', async () => {

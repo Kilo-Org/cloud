@@ -190,6 +190,27 @@ async function readPage(storage: DurableObjectStorage): Promise<BackupPageState>
   );
 }
 
+async function listAllRows(
+  storage: DurableObjectStorage,
+  prefix: string
+): Promise<Map<string, unknown>> {
+  const rows = new Map<string, unknown>();
+  let startAfter: string | undefined;
+  for (let page = 0; page < 50; page += 1) {
+    const listed = await storage.list<unknown>({
+      prefix,
+      limit: SWEEP_LIMIT,
+      ...(startAfter === undefined ? {} : { startAfter }),
+    });
+    const entries = [...listed.entries()];
+    for (const [key, value] of entries) rows.set(key, value);
+    if (entries.length < SWEEP_LIMIT) return rows;
+    startAfter = entries[entries.length - 1][0];
+    if (page === 49) throw new Error(`dead_letter_backup_listing_truncated:${prefix}`);
+  }
+  return rows;
+}
+
 async function sha256Bytes(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -288,7 +309,7 @@ export async function hold(
   if (inspection.kind === 'blocked') return inspection.outcome;
   // Register custody before committing the row: a failed registration leaves nothing persisted
   // and a retry re-runs it, while never holding the state lock across the network call.
-  if (input.owner !== null) await ctx.noteStream(input.owner);
+  await ctx.noteStream(input.owner ?? UNKNOWN_STREAM_OBJECT);
   const result = await ctx.serialiseState(async () => {
     const checked = await inspectHold(ctx, input.key, digest, bytes.byteLength);
     if (checked.kind === 'blocked') return { outcome: checked.outcome, row: null };
@@ -321,13 +342,33 @@ export async function hold(
   return result.outcome;
 }
 
-function logFields(row: Partial<BackupRow>) {
+function asParkDetail(value: unknown): ParkDetail | null {
+  return value === 'size' || value === 'content' || value === 'row_integrity' ? value : null;
+}
+
+function asExpiryDetail(value: unknown): ParkDetail | 'legacy' | null {
+  if (value === 'legacy') return 'legacy';
+  return asParkDetail(value);
+}
+
+function logFields(row: unknown) {
+  type LogSource = {
+    queue?: unknown;
+    owner?: unknown;
+    disposition?: { fromSeq?: unknown; toSeq?: unknown; fate?: unknown } | null;
+  };
+  const source: LogSource = row && typeof row === 'object' ? (row as LogSource) : {};
+  const disposition =
+    source.disposition && typeof source.disposition === 'object' ? source.disposition : undefined;
+  const fromSeq = disposition?.fromSeq;
+  const toSeq = disposition?.toSeq;
+  const fate = disposition?.fate;
   return {
-    queue: row.queue ?? null,
-    stream: row.owner ?? null,
-    fromSeq: row.disposition?.fromSeq ?? null,
-    toSeq: row.disposition?.toSeq ?? null,
-    fate: row.disposition?.fate ?? null,
+    queue: typeof source.queue === 'string' ? source.queue : null,
+    stream: typeof source.owner === 'string' ? source.owner : null,
+    fromSeq: typeof fromSeq === 'number' && Number.isFinite(fromSeq) ? fromSeq : null,
+    toSeq: typeof toSeq === 'number' && Number.isFinite(toSeq) ? toSeq : null,
+    fate: fate === 'waiting' || fate === 'lost' || fate === 'refused' ? fate : null,
   };
 }
 
@@ -341,10 +382,12 @@ function intakeTimestamp(row: unknown): number | null {
   return null;
 }
 
-function rowBytes(row: Partial<BackupRow>): number {
-  const size = row.size;
+function rowBytes(row: unknown): number {
+  if (!row || typeof row !== 'object') return 0;
+  const candidate = row as Partial<BackupRow>;
+  const size = candidate.size;
   if (typeof size === 'number' && Number.isFinite(size) && size >= 0) return size;
-  return row.bytes instanceof Uint8Array ? row.bytes.byteLength : 0;
+  return candidate.bytes instanceof Uint8Array ? candidate.bytes.byteLength : 0;
 }
 
 function expiryLog(
@@ -354,18 +397,23 @@ function expiryLog(
   intakeAt: number,
   now: number
 ): string {
+  const storedDetail =
+    row && typeof row === 'object' && row.conflict && typeof row.conflict === 'object'
+      ? row.conflict.detail
+      : null;
   return JSON.stringify({
     event: 'audit_relay.dead_letter_backup_expired',
     ...logFields(row),
     reason,
-    detail: detail ?? row.conflict?.detail ?? null,
+    detail: asExpiryDetail(detail ?? storedDetail),
     ageMs: Math.max(0, now - intakeAt),
   });
 }
 
 /**
  * Earliest retention expiry across dead-letter custody rows, for the cold-start and resume wake
- * planners. Missing legacy timestamps get a bounded deadline anchored now, matching the sweep.
+ * planners. A malformed row or one missing its intake timestamp asks for an immediate wake so
+ * the first sweep stamps or removes it instead of inventing an unpersisted deadline.
  * When the bounded listing truncates, the caller is told to wake immediately so the alarm sweep
  * continues with its cursor instead of trusting a partial view.
  */
@@ -378,12 +426,23 @@ export async function earliestBackupExpiry(
     storage.list<ConflictRow>({ prefix: CONFLICT_PREFIX, limit: SWEEP_LIMIT }),
   ]);
   let next: number | null = null;
+  let immediate = false;
   for (const rows of [active, conflicts]) {
     for (const row of rows.values()) {
-      const expiry = (intakeTimestamp(row) ?? now) + ARCHIVE_RETENTION_MS;
+      if (!row || typeof row !== 'object') {
+        immediate = true;
+        continue;
+      }
+      const at = intakeTimestamp(row);
+      if (at === null) {
+        immediate = true;
+        continue;
+      }
+      const expiry = at + ARCHIVE_RETENTION_MS;
       next = next === null ? expiry : Math.min(next, expiry);
     }
   }
+  if (immediate) next = next === null ? now : Math.min(next, now);
   const truncated = active.size >= SWEEP_LIMIT || conflicts.size >= SWEEP_LIMIT;
   return { next, truncated };
 }
@@ -402,7 +461,8 @@ async function park(
 ): Promise<void> {
   // A parked row is retained custody: register its stream once ownership is verified, even
   // though no drain will ever deliver it.
-  if (row.owner !== null && ctx.ownsStream(row.owner)) await ctx.noteStream(row.owner);
+  const owner = row.owner ?? UNKNOWN_STREAM_OBJECT;
+  if (ctx.ownsStream(owner)) await ctx.noteStream(owner);
   await ctx.serialiseState(async () => {
     const storage = ctx.storage;
     const [counters, page] = await Promise.all([readCounters(storage), readPage(storage)]);
@@ -442,8 +502,14 @@ async function park(
   );
 }
 
+type SettleOutcome = 'written' | 'parked' | 'retried';
+
 /** One due row's turn: write it exactly, then release it, park it, or back it off. */
-async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): Promise<void> {
+async function settleRow(
+  ctx: BackupContext,
+  indexKey: string,
+  row: BackupRow
+): Promise<SettleOutcome> {
   const storage = ctx.storage;
   const write = await putImmutableExact(
     ctx.bucket,
@@ -476,11 +542,11 @@ async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): 
         heldMs: Date.now() - row.heldAt,
       })
     );
-    return;
+    return 'written';
   }
   if (write.kind === 'conflict') {
     await park(ctx, indexKey, row.key, row, write.detail);
-    return;
+    return 'parked';
   }
 
   const now = Date.now();
@@ -523,6 +589,7 @@ async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): 
       })
     );
   }
+  return 'retried';
 }
 
 /** Purges one expired active row and its index entry atomically with its counter release. */
@@ -585,8 +652,12 @@ export async function drain(
       ...initialPage,
       unpagedKeys: [...(initialPage.unpagedKeys ?? [])],
     };
-    const ops: Promise<unknown>[] = [];
+    const deletes: string[] = [];
+    const deletedKeys = new Set<string>();
+    const writes: Array<{ key: string; value: unknown }> = [];
     const logs: string[] = [];
+    const removedActiveKeys = new Set<string>();
+    let malformed = false;
     let countersChanged = false;
     let pageChanged = false;
     let nextExpiry = saved?.nextExpiry ?? null;
@@ -627,43 +698,44 @@ export async function drain(
       for (const [entryKey, raw] of entries) {
         const key = entryKey.slice(prefix.length);
         if (!raw || typeof raw !== 'object') {
-          ops.push(storage.delete(entryKey));
+          deletes.push(entryKey);
+          deletedKeys.add(entryKey);
+          malformed = true;
           nextCounters.rows = Math.max(0, nextCounters.rows - 1);
           if (activeLane) {
-            countersChanged = true;
+            removedActiveKeys.add(key);
+            logs.push(expiryLog({}, 'active', null, now, now));
           } else {
             nextCounters.conflicts = Math.max(0, nextCounters.conflicts - 1);
-            releaseUnpaged(key, null);
-            countersChanged = true;
+            releaseUnpaged(key, 'legacy');
+            logs.push(expiryLog({}, 'conflict', 'legacy', now, now));
           }
+          countersChanged = true;
           continue;
         }
         let at = intakeTimestamp(raw);
         if (at === null) {
           at = now;
-          ops.push(storage.put(entryKey, { ...raw, heldAt: at }));
+          writes.push({ key: entryKey, value: { ...raw, heldAt: at } });
         }
         const expiry = at + ARCHIVE_RETENTION_MS;
         if (now >= expiry) {
-          ops.push(storage.delete(entryKey));
+          deletes.push(entryKey);
+          deletedKeys.add(entryKey);
           nextCounters.rows = Math.max(0, nextCounters.rows - 1);
           nextCounters.bytes = Math.max(0, nextCounters.bytes - rowBytes(raw));
           countersChanged = true;
           if (activeLane) {
-            const retry = raw.retry;
-            if (
-              typeof raw.key === 'string' &&
-              typeof retry?.notBefore === 'number' &&
-              Number.isFinite(retry.notBefore)
-            ) {
-              ops.push(storage.delete(dueKey(retry.notBefore, raw.key)));
-            }
+            // Delete its due entry by the row's own stored key, never an untrusted field that
+            // could collide with another active row's due entry.
+            removedActiveKeys.add(key);
             logs.push(expiryLog(raw, 'active', null, at, now));
           } else {
             nextCounters.conflicts = Math.max(0, nextCounters.conflicts - 1);
-            const detail = raw.conflict?.detail;
-            releaseUnpaged(key, detail ?? 'legacy');
-            logs.push(expiryLog(raw, 'conflict', detail ?? 'legacy', at, now));
+            // Reject a malformed stored detail rather than serialising raw fields into the log.
+            const detail = asParkDetail(raw.conflict?.detail) ?? 'legacy';
+            releaseUnpaged(key, detail);
+            logs.push(expiryLog(raw, 'conflict', detail, at, now));
           }
         } else {
           nextExpiry = nextExpiry === null ? expiry : Math.min(nextExpiry, expiry);
@@ -688,29 +760,75 @@ export async function drain(
       saved?.conflicts ?? null,
       saved?.conflictsDone ?? false
     );
+    if (removedActiveKeys.size > 0) {
+      const dueEntries = await storage.list<string>({ prefix: DUE_PREFIX });
+      for (const [indexKey] of dueEntries) {
+        const suffix = indexKey.slice(DUE_PREFIX.length + DUE_DIGITS + 1);
+        if (removedActiveKeys.has(suffix)) {
+          deletes.push(indexKey);
+          deletedKeys.add(indexKey);
+        }
+      }
+    }
+    if (malformed) {
+      // A non-object row carries no size to release: recompute row/byte/conflict totals from
+      // the remaining stored entries so counters cannot stay charged for deleted payloads.
+      const [activeRows, parkedRows] = await Promise.all([
+        listAllRows(storage, ROW_PREFIX),
+        listAllRows(storage, CONFLICT_PREFIX),
+      ]);
+      let rows = 0;
+      let bytes = 0;
+      let conflicts = 0;
+      for (const [key, raw] of activeRows) {
+        if (deletedKeys.has(key)) continue;
+        rows += 1;
+        bytes += rowBytes(raw);
+      }
+      for (const [key, raw] of parkedRows) {
+        if (deletedKeys.has(key)) continue;
+        rows += 1;
+        bytes += rowBytes(raw);
+        conflicts += 1;
+      }
+      nextCounters.rows = rows;
+      nextCounters.bytes = bytes;
+      nextCounters.conflicts = conflicts;
+      nextCounters.unpaged = Math.min(nextCounters.unpaged, conflicts);
+      countersChanged = true;
+    }
     const more = activeLane.more || conflictLane.more;
     if (more) {
-      ops.push(
-        storage.put<BackupSweepCursor>(SWEEP_KEY, {
+      writes.push({
+        key: SWEEP_KEY,
+        value: {
           active: activeLane.done ? null : activeLane.cursor,
           activeDone: activeLane.done,
           conflicts: conflictLane.done ? null : conflictLane.cursor,
           conflictsDone: conflictLane.done,
           nextExpiry,
-        })
-      );
+        } satisfies BackupSweepCursor,
+      });
     } else if (saved !== undefined) {
-      ops.push(storage.delete(SWEEP_KEY));
+      deletes.push(SWEEP_KEY);
     }
     if (countersChanged) {
-      ops.push(storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, nextCounters));
+      writes.push({ key: DEAD_LETTER_BACKUP_COUNTERS_KEY, value: nextCounters });
     }
-    if (pageChanged) ops.push(storage.put<BackupPageState>(PAGE_KEY, nextPage));
-    if (ops.length > 0) await Promise.all(ops);
+    if (pageChanged) writes.push({ key: PAGE_KEY, value: nextPage });
+    if (deletes.length > 0 || writes.length > 0) {
+      // One synchronous batch: row removals, stamps, counters, page state and cursor commit
+      // together with the deletions that produced them.
+      await Promise.all([
+        ...deletes.map(key => storage.delete(key)),
+        ...writes.map(({ key, value }) => storage.put(key, value)),
+      ]);
+    }
     return { next: more ? null : nextExpiry, more, logs, counters: nextCounters };
   });
   for (const line of sweep.logs) console.error(line);
 
+  const parkedDueExpiries: number[] = [];
   if (hasActiveRows(sweep.counters)) {
     const startedAt = Date.now();
     const ready = await storage.list<string>({
@@ -721,8 +839,15 @@ export async function drain(
     for (const [indexKey, key] of ready) {
       if (Date.now() >= startedAt + DEAD_LETTER_BACKUP_SLICE_BUDGET_MS) break;
       const row = await storage.get<BackupRow>(rowKey(key));
-      // An entry whose row is gone, or that is not the row's current deadline, is stale.
-      if (!row || indexKey !== dueKey(row.retry.notBefore, key)) {
+      const notBefore = row && typeof row === 'object' ? row.retry?.notBefore : undefined;
+      // An entry whose row is gone, malformed, or not the row's current deadline is stale.
+      if (
+        !row ||
+        typeof row !== 'object' ||
+        typeof notBefore !== 'number' ||
+        !Number.isFinite(notBefore) ||
+        indexKey !== dueKey(notBefore, key)
+      ) {
         await storage.delete(indexKey);
         continue;
       }
@@ -734,8 +859,14 @@ export async function drain(
       }
       if (await rowIntact(ctx, key, row)) {
         if (row.owner !== null) await ctx.noteStream(row.owner);
-        await settleRow(ctx, indexKey, row);
-      } else await park(ctx, indexKey, key, row, 'row_integrity');
+        const outcome = await settleRow(ctx, indexKey, row);
+        if (outcome === 'parked') {
+          parkedDueExpiries.push((at ?? Date.now()) + ARCHIVE_RETENTION_MS);
+        }
+      } else {
+        await park(ctx, indexKey, key, row, 'row_integrity');
+        parkedDueExpiries.push((at ?? Date.now()) + ARCHIVE_RETENTION_MS);
+      }
     }
     const [next] = (await storage.list<string>({ prefix: DUE_PREFIX, limit: 1 })).keys();
     if (next !== undefined) {
@@ -774,15 +905,32 @@ export async function drain(
     );
   }
   if (sweep.more) {
-    // The bounded sweep has more pages: wake at once so its cursor finishes the scan.
+    // The bounded sweep has more pages: wake at once so its cursor finishes the scan, and
+    // carry rows parked by the due loop into the saved sweep's earliest expiry.
     dues.push(Date.now());
-  } else if (sweep.next !== null) {
-    // Re-read the remaining expiry so a row delivered or parked above does not leave a stale
-    // wake. When the bounded re-read truncates, the completed sweep's cursor-wide earliest is
-    // authoritative; treating truncation as an immediate wake would spin without a cursor.
+    if (parkedDueExpiries.length > 0) {
+      await ctx.serialiseState(async () => {
+        const saved = await storage.get<BackupSweepCursor>(SWEEP_KEY);
+        if (saved === undefined) return;
+        const earliest = Math.min(...parkedDueExpiries);
+        const nextExpiry =
+          saved.nextExpiry === null ? earliest : Math.min(saved.nextExpiry, earliest);
+        if (nextExpiry === saved.nextExpiry) return;
+        await storage.put<BackupSweepCursor>(SWEEP_KEY, { ...saved, nextExpiry });
+      });
+    }
+  } else {
+    // Always re-read the post-loop expiry so a conflict row parked by the due loop gets a wake
+    // even when the sweep saw no unexpired rows. On truncation, the sweep's exact earliest and
+    // this run's parked rows cover rows the bounded listing could not see.
     const remaining = await earliestBackupExpiry(storage);
-    const expiryWake = remaining.truncated ? sweep.next : remaining.next;
-    if (expiryWake !== null) dues.push(expiryWake);
+    const candidates = [
+      ...(remaining.truncated ? [sweep.next] : []),
+      remaining.next,
+      ...parkedDueExpiries,
+      ...(remaining.truncated && sweep.next === null ? [Date.now()] : []),
+    ].filter((wake): wake is number => wake !== null);
+    if (candidates.length > 0) dues.push(Math.min(...candidates));
   }
   return dues.length > 0 ? Math.min(...dues) : null;
 }

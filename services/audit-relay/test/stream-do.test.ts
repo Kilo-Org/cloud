@@ -5,7 +5,12 @@ import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
-import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS, RETENTION_SWEEP_ROWS } from '../src/dos/StreamDO';
+import {
+  getStreamDOStub,
+  LEGACY_DRAIN_RETRY_MS,
+  LEGACY_DRAIN_WATCHDOG_MS,
+  RETENTION_SWEEP_ROWS,
+} from '../src/dos/StreamDO';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import {
   ARCHIVE_RETENTION_MS,
@@ -892,6 +897,137 @@ describe('StreamDO legacy drain', () => {
     expect(afterSecond.pendingParked).toHaveLength(count);
     expect(afterSecond.keys).not.toContain('pending_sweep_cursor');
     expect(afterSecond.alarm).toBe(expected);
+  });
+
+  it('purges an expired pending row past the bounded sweep page instead of delivering it', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-pending-past-page-expired');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(65, 65, stream);
+    const envelope = await encodeAuditBatch(batch);
+    const digest = await sha256Hex(canonicalJson(batch));
+    const expiredAt = Date.now() - ARCHIVE_RETENTION_MS - 60_000;
+    const entries: Record<string, unknown> = {};
+    let bytes = 0;
+    for (let seq = 1; seq <= RETENTION_SWEEP_ROWS; seq += 1) {
+      const old = new TextEncoder().encode(`expired-${seq}`);
+      entries[`pending:${String(seq).padStart(12, '0')}`] = {
+        fromSeq: seq,
+        toSeq: seq,
+        stream,
+        digest: '0'.repeat(64),
+        envelope: old,
+        admittedAt: expiredAt,
+      };
+      bytes += old.byteLength;
+    }
+    entries[`pending:${String(65).padStart(12, '0')}`] = {
+      fromSeq: 65,
+      toSeq: 65,
+      stream,
+      digest,
+      envelope,
+      admittedAt: expiredAt,
+    };
+    bytes += envelope.byteLength;
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(entries);
+      await state.storage.put('pending_counters', { rows: 65, bytes });
+      await state.storage.put('pending_state', { expectedSeq: 1, since: Date.now(), retry: null });
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.pending).toEqual([]);
+    expect(view.counters).toBeUndefined();
+    expect(axiomRequests(http.requests)).toEqual([]);
+    expect(await listObjectKeys(directBatchPrefix(stream))).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.legacy_pending_expired');
+  });
+
+  it('keeps the drain watchdog armed before the sweep can fail', async () => {
+    const stream = uniqueStream('legacy-watchdog-before-sweep');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(1, 1, stream)], false);
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const internal = instance as unknown as {
+        sweepRetainedPending(): Promise<{ next: number | null; more: boolean }>;
+      };
+      internal.sweepRetainedPending = async () => {
+        throw new Error('sweep failed');
+      };
+      const expected = Date.now() + LEGACY_DRAIN_WATCHDOG_MS;
+      await expect(instance.alarm()).rejects.toThrow('sweep failed');
+      expect(await state.storage.getAlarm()).toBe(expected);
+    });
+  });
+
+  it('arms an immediate wake for malformed or unstamped parked pending rows', async () => {
+    const stream = uniqueStream('legacy-parked-planner-malformed');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put('pending_parked:000000000001', {
+          fromSeq: 1,
+          toSeq: 1,
+          stream,
+          digest: '0'.repeat(64),
+          envelope: new Uint8Array([1, 2, 3]),
+        }),
+        state.storage.put('pending_parked:000000000002', 'not-an-object'),
+      ]);
+    });
+
+    await abortAllDurableObjects();
+    const restarted = getStreamDOStub(env, stream);
+    expect((await storageView(restarted)).alarm).toBe(now);
+
+    expect(await runDurableObjectAlarm(restarted)).toBe(true);
+    const view = await storageView(restarted);
+    expect(view.pendingParked).toHaveLength(1);
+    expect(view.pendingParked[0].fromSeq).toBe(1);
+    expect(view.alarm).toBe(now + ARCHIVE_RETENTION_MS);
+  });
+
+  it('arms a newly parked pending row expiry when the sweep ended with no next expiry', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-parked-after-sweep');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(5, 6, stream);
+    await runInDurableObject(getRegistryDOStub(env), async (_instance, state) => {
+      await state.storage.put(`axiom_receipt:${stream}:5:6`, {
+        digest: '0'.repeat(64),
+        key: archiveObjectKey(stream, 6),
+        ackedAt: Date.now(),
+      });
+    });
+    const admittedAt = Date.now() - 30_000;
+    await seedPending(stub, [batch], true, admittedAt);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_sweep_cursor', {
+        pending: null,
+        pendingDone: true,
+        parked: null,
+        parkedDone: true,
+        nextExpiry: null,
+      });
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.pending).toEqual([]);
+    expect(view.pendingParked).toHaveLength(1);
+    expect(view.alarm).toBe(admittedAt + ARCHIVE_RETENTION_MS);
+    expect(logs.events()).toContain('audit_relay.legacy_pending_ack_conflict_parked');
   });
 
   it('resumeLegacyDrain(stream) marks a zero-row actor found only by its old R2 keys', async () => {

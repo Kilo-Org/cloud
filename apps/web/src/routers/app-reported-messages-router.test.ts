@@ -39,6 +39,32 @@ describe('app-reported-messages-router', () => {
     expect(row).toBeDefined();
     expect(row.report_type).toBe('unparsed');
     expect(row.message).toEqual(message);
+    expect(row.kilo_user_id).toBe(user.id);
+
+    await db
+      .delete(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+  });
+
+  it('records the authenticated owner and ignores spoofed ownership input', async () => {
+    const otherUser = await insertTestUser();
+    const caller = await createCallerForUser(user.id);
+
+    const result = await caller.appReportedMessages.createReport({
+      report_type: 'unparsed',
+      message: { foo: 'bar' },
+      cli_session_id: null,
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      kilo_user_id: otherUser.id,
+    });
+
+    const [row] = await db
+      .select({ kilo_user_id: app_reported_messages.kilo_user_id })
+      .from(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+
+    expect(row?.kilo_user_id).toBe(user.id);
 
     await db
       .delete(app_reported_messages)

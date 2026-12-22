@@ -3858,6 +3858,13 @@
       "when": 1797919248002,
       "tag": "0550_device_session_realtime_closes_pending_unique_index",
       "breakpoints": true
+    },
+    {
+      "idx": 551,
+      "version": "7",
+      "when": 1797919249000,
+      "tag": "0551_app_reported_messages_lifecycle",
+      "breakpoints": true
     }
   ]
 }

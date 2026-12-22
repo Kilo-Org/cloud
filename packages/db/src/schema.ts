@@ -9526,6 +9526,10 @@ export const app_reported_messages = pgTable('app_reported_messages', {
   }),
   mode: text(),
   model: text(),
+  kilo_user_id: text().references(() => kilocode_users.id, {
+    onDelete: 'set null',
+    onUpdate: 'cascade',
+  }),
 });
 
 export type AppReportedMessage = typeof app_reported_messages.$inferSelect;

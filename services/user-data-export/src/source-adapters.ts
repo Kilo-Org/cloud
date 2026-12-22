@@ -24,6 +24,8 @@ export type ExportRecord = {
  * referral and contact details that person supplied to the advocate program.
  * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
  * no organization column.
+ * `app_reported_messages` likewise scopes only to a Kilo user: the chat message reports
+ * they submitted, with no organization column.
  *
  * All are declared here rather than left to the probe, which would report their tables as
  * unavailable on every organization export and make an inapplicable source look like a
@@ -37,6 +39,7 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'orb_customer',
   'impact_advocate_participants',
   'user_feedback',
+  'app_reported_messages',
 ]);
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
@@ -447,6 +450,32 @@ const userFeedbackQuery = singleKeyPageQuery({
   columns: USER_FEEDBACK_COLUMNS.join(', '),
   scope: 'user',
 });
+
+/**
+ * Chat message reports submitted by a person, including the arbitrary message
+ * payload and its structural signature. User-only: the table has no organization
+ * column. See `USER_ONLY_SOURCES`.
+ */
+const APP_REPORTED_MESSAGE_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  report_type: warehouseText,
+  signature: jsonValue,
+  message: jsonValue,
+  cli_session_id: warehouseText,
+  mode: warehouseText,
+  model: warehouseText,
+};
+
+const APP_REPORTED_MESSAGE_COLUMNS = ['report_id', ...Object.keys(APP_REPORTED_MESSAGE_FIELDS)];
+
+const appReportedMessageQuery = `SELECT ${APP_REPORTED_MESSAGE_COLUMNS.join(', ')}
+FROM app_reported_messages
+WHERE kilo_user_id = $1
+  AND ($2::text IS NULL OR report_id > $2::text)
+ORDER BY report_id
+LIMIT $3`;
 
 /**
  * System prompts and user prompts ship as two independent sets.
@@ -1277,6 +1306,13 @@ const SECURITY_FINDING_PAGE_SIZE = 250;
 const USER_FEEDBACK_PAGE_SIZE = 250;
 
 /**
+ * Reported message payloads are arbitrary JSON from authenticated submissions, so a
+ * single row can carry an unbounded amount of data. Sized conservatively, matching
+ * user feedback.
+ */
+const APP_REPORTED_MESSAGE_PAGE_SIZE = 250;
+
+/**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
  *
@@ -1308,6 +1344,10 @@ type CloudAgentCodeReviewRow = {
   previous_summary_body: string | null;
   most_significant_position: string;
   least_significant_position: string;
+};
+type AppReportedMessageRow = {
+  report_id: string;
+  fields: { field: string; value: string | number | boolean | null }[];
 };
 type CloudAgentFeedbackRow = {
   id: string;
@@ -1797,6 +1837,43 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             }))
           ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      name: 'app_reported_messages',
+      warehouseTable: 'app_reported_messages',
+      pageSize: APP_REPORTED_MESSAGE_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. app_reported_messages has no organization column.
+        if (input.subject.type !== 'user') {
+          throw new Error('app_reported_messages has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: AppReportedMessageRow[] = await warehouseQuery(appReportedMessageQuery, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            report_id: requiredString(row.report_id, 'report_id'),
+            fields: Object.entries(APP_REPORTED_MESSAGE_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'app_reported_messages',
+              id: row.report_id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.report_id]),
         };
       },
     },
@@ -2572,6 +2649,8 @@ const warehouseSourceDefinitions = {
   },
   // No org counterpart, deliberately. See `USER_ONLY_SOURCES`.
   userFeedbackUserQuery: { query: userFeedbackQuery, scope: 'kilo_user_id = $1' },
+  // No org counterpart, deliberately. See `USER_ONLY_SOURCES`.
+  appReportedMessageUserQuery: { query: appReportedMessageQuery, scope: 'kilo_user_id = $1' },
   cloudAgentFeedbackOrgQuery: {
     query: cloudAgentFeedbackQueries.organization,
     scope: 'organization_id = $1',
@@ -2771,6 +2850,7 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
   ],
   cloud_agent_feedback: CLOUD_AGENT_FEEDBACK_COLUMNS,
   user_feedback: USER_FEEDBACK_COLUMNS,
+  app_reported_messages: APP_REPORTED_MESSAGE_COLUMNS,
   system_prompt_prefix: ['system_prompt_prefix_id', 'system_prompt_prefix'],
   microdollar_usage_metadata: ['id', 'user_prompt_prefix'],
   // Every column the query reads, and only those. The two owner columns are covered by

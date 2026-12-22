@@ -651,8 +651,9 @@ export async function exchangeCode(
       // re-reads the blocked status, so no family survives under a blocked client.
       .for('share', { of: [consent, client] });
     if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
-    // The document can change after `/authorize` admitted the scope.
-    if (oidc !== null && !servesIdTokenAlg(activeConsent.idTokenAlg)) {
+    // The document can change after `/authorize` admitted the scope. The family keeps every scope
+    // of the code, so an exchange that narrows an OIDC scope away is refused too.
+    if (code.scopes.some(isOidcScope) && !servesIdTokenAlg(activeConsent.idTokenAlg)) {
       return { outcome: 'invalid_scope', feedEntries: [] };
     }
     if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {

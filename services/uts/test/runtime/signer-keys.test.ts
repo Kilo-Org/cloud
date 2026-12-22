@@ -132,6 +132,13 @@ describe('SignerKeys entrypoint reads', () => {
       expect(await instance.evictOidcKid(oidcKid, auth)).toEqual({ status: 'evicted' });
       const after = before.filter(kid => kid !== oidcKid);
       expect(await allKids()).toEqual(after);
+      expect(await instance.signerKeys({ oidcAlgs: true })).toMatchObject({
+        answer: { evictedOidcKids: [oidcKid] },
+      });
+      // An earlier release asks without the option and gets no member it does not know.
+      const plain = await instance.signerKeys();
+      if (plain.status !== 'ok') throw new Error(`answered ${plain.status}`);
+      expect(plain.answer).not.toHaveProperty('evictedOidcKids');
       // The signer still lists the key, as a read that was in flight at the removal does.
       const later = Date.now() + SIGNER_KEYS_COPY_MS + 1_000;
       const clock = vi.spyOn(Date, 'now').mockReturnValue(later);

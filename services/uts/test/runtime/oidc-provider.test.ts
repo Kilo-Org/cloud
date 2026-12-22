@@ -304,7 +304,7 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       jwks_uri: config.endpoints.jwksUri,
       response_types_supported: ['code'],
       subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: ['ML-DSA-87', 'ES384', 'EdDSA'],
+      id_token_signing_alg_values_supported: ['ML-DSA-87', 'ES384'],
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,
@@ -1055,6 +1055,39 @@ describe('OIDC authorization code flow', () => {
     expect(unstamped.headers.get('Location')).toBeNull();
   });
 
+  it.each<[string, Record<string, string>]>([
+    ['prompt=login', { prompt: 'login' }],
+    ['a longer max_age', { max_age: '300' }],
+    ['prompt=login with a longer max_age', { prompt: 'login', max_age: '300' }],
+  ])('never relaxes max_age=10 by a stamp of %s under the same challenge', async (_name, other) => {
+    const t0 = Date.now();
+    const show = async (at: number, fields: Record<string, string>, cookie: string | null) => {
+      const seen: PendingAuthorization[] = [];
+      const request = new Request(await authorizeUrl({ scope: 'openid', ...fields }), {
+        headers: cookie === null ? {} : { Cookie: cookie },
+      });
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+      try {
+        const response = await call(
+          request,
+          withReauthKey(
+            oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting(seen) })
+          )
+        );
+        const stamp = response.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+        return { stamp, freshAfterMs: seen[0]?.oidc?.freshAfterMs };
+      } finally {
+        clock.mockRestore();
+      }
+    };
+    const { stamp } = await show(t0, other, null);
+    expect(stamp).toMatch(/^__Host-uts_oidc_reauth=./);
+    expect((await show(t0 + 60_000, { max_age: '10' }, stamp)).freshAfterMs).toBe(t0 + 50_000);
+    // Beside prompt=login too: the earlier demand did not name this max_age.
+    const both = await show(t0 + 60_000, { prompt: 'login', max_age: '10' }, stamp);
+    expect(both.freshAfterMs).toBe(t0 + 60_000);
+  });
+
   it('keeps a session within max_age usable when the stamp of the same request is newer', async () => {
     const url = await authorizeUrl({
       scope: 'openid',
@@ -1131,6 +1164,36 @@ describe('OIDC authorization code flow', () => {
     );
     expect(withRequestUri.status).toBe(400);
     expect(await errorOf(withRequestUri)).toBe('request_uri_not_supported');
+  });
+
+  it('answers a retryable failure when a signer of the previous release refuses the ES384 at_hash', async () => {
+    const stub = { signIdToken: async () => ({ status: 'refused', reason: 'invalid_claims' }) };
+    const previous = { ...env, UTS_SIGNER_DO: { getByName: () => stub } } as unknown as Env;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const iat = Math.floor(Date.now() / 1000);
+      const sign = (options?: { alg: 'ES384' | 'ML-DSA-87' }) =>
+        idTokenSignerAccess(previous, config)(
+          FAMILY,
+          {
+            iss: ISSUER,
+            sub: ACCOUNT,
+            aud: CLIENT_ID,
+            iat,
+            exp: iat + 300,
+            auth_time: iat - 60,
+            amr: ['mfa', 'pop', 'user'],
+            at_hash: 'A'.repeat(32),
+          },
+          options
+        );
+      expect(await sign({ alg: 'ES384' })).toEqual({ status: 'unavailable' });
+      const refused = { status: 'misconfigured', reason: 'invalid_claims' };
+      expect(await sign({ alg: 'ML-DSA-87' })).toEqual(refused);
+      expect(await sign()).toEqual(refused);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('refuses only the OIDC scopes of a client whose document names an unserved ID Token algorithm', async () => {

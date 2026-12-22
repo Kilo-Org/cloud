@@ -34,7 +34,8 @@ import type { KidRemoval } from './lifecycle';
  *
  * An OIDC key also leaves every key-set shard's held keys, since relying parties read the key set
  * and never the feed: a shard would otherwise publish it for up to 24 hours of a signer failure.
- * A shard that did not confirm answers 503, after the record and the publish.
+ * That runs last, so a hung shard never delays the audit row or the feed entry, and a shard that
+ * did not confirm answers 503.
  *
  * The signer object removes the key at once (so nothing signs under it again); the identity store
  * then records the feed entry and the audit row that names the operator, in one transaction, and
@@ -129,15 +130,6 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   if (removed.status === 'unknown_kid') {
     return jsonResponse({ error: 'unknown_kid' }, 404);
   }
-  let evicted = true;
-  if (signerOfOidcKid(kid) !== null) {
-    try {
-      await deps.evictOidcKid(kid);
-    } catch (error) {
-      logFailure('uts.keys.revoke_kid.evict_failed', { kid, signer, error: String(error) });
-      evicted = false;
-    }
-  }
   let entries: FeedEntry[];
   try {
     entries = await deps.record(kid, removed.removal, {
@@ -150,6 +142,16 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
     return retryLater(5);
   }
   const published = await deps.publish(entries);
+  // Also after a failed publish: relying parties never read the feed.
+  let evicted = true;
+  if (signerOfOidcKid(kid) !== null) {
+    try {
+      await deps.evictOidcKid(kid);
+    } catch (error) {
+      logFailure('uts.keys.revoke_kid.evict_failed', { kid, signer, error: String(error) });
+      evicted = false;
+    }
+  }
   if (published !== 'published') {
     // The row is durable and each feed object's backfill adds it within its next runs, but the
     // caller asked for a revocation now: answer a retry rather than success.

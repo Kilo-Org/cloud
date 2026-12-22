@@ -325,6 +325,58 @@ describe('UtsSignerDO cold start', () => {
     );
   });
 
+  it('replaces an OIDC state that holds a token key and never publishes that key as an OIDC key', async () => {
+    const state = await stateAt(Date.now());
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    const oidc = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
+    storage.data.set(OIDC_ES384_STATE_KEY, {
+      ...oidc,
+      current: { ...(await generateSigningKey(0)), activatedAt: oidc.current.activatedAt },
+    });
+    storage.alarm = nextChangeAt(state);
+
+    await start(storage);
+
+    const replaced = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
+    expect(replaced.next.kid).not.toBe(oidc.next.kid);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+  });
+
+  it.each(['current', 'next'] as const)(
+    'replaces an OIDC state whose %s key does not import and keeps the token keys',
+    async slot => {
+      const state = await stateAt(Date.now());
+      const storage = new FakeStorage();
+      await seed(storage, state);
+      const oidc = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
+      // Well-formed coordinates of a point that is not on the curve.
+      const point = { x: 'A'.repeat(64), y: 'A'.repeat(64) };
+      const broken = {
+        ...oidc,
+        [slot]: {
+          ...oidc[slot],
+          publicJwk: { ...oidc[slot].publicJwk, ...point },
+          privateJwk: { ...oidc[slot].privateJwk, ...point },
+        },
+      };
+      expect(OidcEs384StateSchema.safeParse(broken).success).toBe(true);
+      storage.data.set(OIDC_ES384_STATE_KEY, broken);
+      storage.alarm = nextChangeAt(state);
+
+      await start(storage);
+
+      const replaced = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
+      expect(replaced.current.kid).not.toBe(oidc.current.kid);
+      expect(replaced.next.kid).not.toBe(oidc.next.kid);
+      expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+      expect(errors).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"uts.signer.oidc_key_import_failed"')
+      );
+      expect(errors).not.toHaveBeenCalledWith(expect.stringContaining('uts.signer.load_failed'));
+    }
+  );
+
   it('refuses stored state owned by another object', async () => {
     const now = Date.now();
     const state = await stateAt(now);

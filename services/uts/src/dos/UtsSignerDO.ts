@@ -545,7 +545,10 @@ export class UtsSignerDO extends DurableObject<Env> {
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return await this.#keys.run(() =>
-      this.#transition<RemoveKidResult>(async (states, now) => {
+      this.#transition<RemoveKidResult>(async (held, now) => {
+        // A rotation that is due goes first: otherwise the removal of the overdue next key would
+        // leave the expired current key signing for 7 more days.
+        const { states, events } = await advanceKeys(held, now);
         const { token, oidc } = states;
         const ofOidcKey = signerOfOidcKid(target) !== null;
         const removed = ofOidcKey
@@ -553,13 +556,13 @@ export class UtsSignerDO extends DurableObject<Env> {
           : await removeKey(token, target, now, () => generateSigningKey(token.signer));
         switch (removed.status) {
           case 'unknown_kid':
-            return { states, events: [], result: removed };
+            return { states, events, result: removed };
           case 'already_removed':
-            return { states, events: [], result: { status: 'removed', removal: removed.removal } };
+            return { states, events, result: { status: 'removed', removal: removed.removal } };
           case 'removed':
             return {
               states: ofOidcKey ? { token, oidc: removed.state } : { token: removed.state, oidc },
-              events: [removed.event],
+              events: [...events, removed.event],
               result: { status: 'removed', removal: removed.removal },
             };
         }
@@ -696,7 +699,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     now: number,
     alarm: number | null
   ): Promise<void> {
-    const heldOidc = this.#parseOidcState(storedOidc, stored.signer);
+    const heldOidc = await this.#usableOidcState(storedOidc, stored.signer);
     const [token, oidc] = await Promise.all([
       advanceTokenKeys(stored, now),
       heldOidc === null ? this.#bootstrapOidc(stored.signer, now) : advanceOidcKeys(heldOidc, now),
@@ -716,15 +719,31 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /**
    * The stored `ES384` OIDC state, or null when there is none to use: a signer of an earlier
-   * release has none. A record that does not parse is replaced rather than refused, so it never
-   * stops the token keys; ID Tokens it signed live 10 minutes at most.
+   * release has none. A record that does not parse, or whose current or next private key does not
+   * import, is replaced rather than refused, so it never stops the token keys; ID Tokens it signed
+   * live 10 minutes at most.
    */
-  #parseOidcState(stored: unknown, signer: number): SignerState | null {
+  async #usableOidcState(stored: unknown, signer: number): Promise<SignerState | null> {
     if (stored === undefined) return null;
     const parsed = OidcEs384StateSchema.safeParse(stored);
-    if (parsed.success && parsed.data.signer === signer) return parsed.data;
-    console.error(JSON.stringify({ event: 'uts.signer.oidc_state_invalid', signer }));
-    return null;
+    if (!parsed.success || parsed.data.signer !== signer) {
+      console.error(JSON.stringify({ event: 'uts.signer.oidc_state_invalid', signer }));
+      return null;
+    }
+    const { current, next } = parsed.data;
+    try {
+      await Promise.all([importSigningKey(current.privateJwk), importSigningKey(next.privateJwk)]);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.signer.oidc_key_import_failed',
+          signer,
+          error: String(error),
+        })
+      );
+      return null;
+    }
+    return parsed.data;
   }
 
   async #bootstrapOidc(signer: number, now: number): Promise<Advanced> {

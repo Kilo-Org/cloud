@@ -1255,6 +1255,12 @@ it('refuses an OIDC scope at the exchange while the document names an unserved I
 
   const oidc = await issue({ audiences: ['uts'], scopes: ['uts:openid'] });
   expect(await grants.exchangeCode(oidc)).toEqual({ outcome: 'invalid_scope', feedEntries: [] });
+  // The family would keep the code's OIDC scope, so narrowing it away does not help.
+  const mixed = await issue({ audiences: ['kilo-mcp', 'uts'], scopes: [SCOPE, 'uts:openid'] });
+  expect(await grants.exchangeCode({ ...mixed, scopes: [SCOPE] })).toEqual({
+    outcome: 'invalid_scope',
+    feedEntries: [],
+  });
   await owner.query(
     `UPDATE uts.third_party_clients
      SET document = document - 'id_token_signed_response_alg' WHERE client_id = $1`,
@@ -3356,7 +3362,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     const sessionBId = sessionRows.find(r => r.token_hash.equals(sessionBTokenHash))!.id;
 
     const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
-    const seedClient = async () => {
+    const seedClient = async (members: Record<string, unknown> = {}) => {
       const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
       await owner.query(
         `INSERT INTO uts.third_party_clients
@@ -3370,6 +3376,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
             redirect_uris: ['https://rp.example.com/cb'],
             backchannel_logout_uri: logoutUri,
             backchannel_logout_session_required: true,
+            ...members,
           }),
         ]
       );
@@ -3432,6 +3439,16 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       sessionAId
     );
 
+    // A client that asks for an unserved algorithm gets no Logout Token, but its family still ends.
+    const unservedClient = await seedClient({ id_token_signed_response_alg: 'RS256' });
+    const unservedConsent = await seedConsent(unservedClient, ['uts:openid']);
+    const unservedFamily = await seedFamily(
+      unservedClient,
+      unservedConsent,
+      ['uts:openid'],
+      sessionAId
+    );
+
     const ended = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
     expect(ended.targets).toEqual([
       {
@@ -3444,9 +3461,10 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     // Only oidcFamilyA was revoked; nonOidcFamilyA and oidcFamilyB (same consent, other session) stay active.
     const { rows: statuses } = await owner.query<{ id: string; status: string }>(
       `SELECT id, status FROM uts.third_party_grant_families WHERE id = ANY($1::uuid[])`,
-      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB]]
+      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB, unservedFamily]]
     );
     const byId = new Map(statuses.map(r => [r.id, r.status]));
+    expect(byId.get(unservedFamily)).toBe('revoked');
     expect(byId.get(oidcFamilyA)).toBe('revoked');
     expect(byId.get(nonOidcFamilyA)).toBe('active');
     expect(byId.get(oidcFamilyB)).toBe('active');

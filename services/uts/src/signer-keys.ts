@@ -79,6 +79,12 @@ export const SIGNER_READ_DEADLINE_MS = 5 * 1000;
  */
 export const KEY_SET_SHARD_DEADLINE_MS = UTS_KEY_SET_SHARD_DEADLINE_MS;
 
+/**
+ * Every shard call of an OIDC key eviction, retries included, ends by this deadline, so the
+ * emergency removal route answers its retryable 503 inside the admin console's 8-second timeout.
+ */
+const EVICT_OIDC_KID_DEADLINE_MS = 3 * 1000;
+
 const WAIT_INITIAL_MS = 5;
 const WAIT_MAX_MS = 250;
 
@@ -237,8 +243,11 @@ export function newSignerKeysCache(): SignerKeysCache {
   };
 }
 
-/** `answers` without the signer keys whose kid is in `kids`. */
-export function withoutKids(answers: SignerAnswers, kids: ReadonlySet<string>): SignerAnswers {
+/** `answers` without the signer keys whose kid is a key of `kids`. */
+export function withoutKids(
+  answers: SignerAnswers,
+  kids: ReadonlyMap<string, unknown>
+): SignerAnswers {
   if (kids.size === 0) return answers;
   return {
     signers: answers.signers.map(answer =>
@@ -654,12 +663,14 @@ export async function signerKeysRead(
   }
   const read = await readKeySetShard(env, config, shard);
   if (read.status !== 'answered') return read;
-  const { feeds, signers, ...rest } = read.answer;
+  const { feeds, signers, evictedOidcKids, ...rest } = read.answer;
+  const wantsOidcKeys = asked?.oidcAlgs === true;
   return {
     status: 'answered',
     answer: {
       ...rest,
-      signers: asked?.oidcAlgs === true ? signers : signers.map(withoutOidcKeys),
+      signers: wantsOidcKeys ? signers : signers.map(withoutOidcKeys),
+      ...(wantsOidcKeys && evictedOidcKids !== undefined ? { evictedOidcKids } : {}),
       ...(wantsFeeds && feeds !== undefined ? { feeds } : {}),
     },
   };
@@ -708,7 +719,7 @@ export async function evictOidcKidFromShards(
   ctx: SecretsExecutionContext | undefined,
   kid: string
 ): Promise<void> {
-  const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
+  const deadlineAt = Date.now() + EVICT_OIDC_KID_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const results = await Promise.allSettled(
     Array.from({ length: KEY_SET_SHARD_COUNT }, async (_, shard) => {

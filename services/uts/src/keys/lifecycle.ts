@@ -1,13 +1,16 @@
 import {
+  Es384PublicJwkSchema,
   FEED_MAX_FUTURE_MS,
+  signerOfOidcKid,
   UTS_SIGNER_KEYS_HOLD_MS,
+  UtsOidcKidSchema,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { UTS_MAX_TOKEN_LIFETIME_SECONDS } from './claims';
-import { PrivateJwkSchema, type KeyMaterial } from './ed25519';
+import { Es384PrivateJwkSchema, PrivateJwkSchema, type KeyMaterial } from './ed25519';
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -129,8 +132,43 @@ export function storedSignerState(state: SignerState): StoredSignerState {
  */
 export const OIDC_ES384_STATE_KEY = 'oidc-es384-state';
 
-/** The whole `ES384` OIDC key state: the signer state's shape with its forgotten kids inside. */
-export const OidcEs384StateSchema = SignerStateSchema.extend({ forgotten: ForgottenKidsSchema });
+const OidcKeyMaterialShape = {
+  kid: UtsOidcKidSchema,
+  publicJwk: Es384PublicJwkSchema,
+  privateJwk: Es384PrivateJwkSchema,
+};
+
+/**
+ * The whole `ES384` OIDC key state: the signer state's shape with its forgotten kids inside. Every
+ * key is a P-384 key under an OIDC kid of this signer, never a token key.
+ */
+export const OidcEs384StateSchema = SignerStateSchema.extend({
+  current: z.strictObject({ ...OidcKeyMaterialShape, activatedAt: TimestampSchema }),
+  next: z.strictObject({
+    ...OidcKeyMaterialShape,
+    publishedAt: TimestampSchema,
+    activatesAt: TimestampSchema,
+  }),
+  retired: z.array(
+    z.strictObject({
+      kid: UtsOidcKidSchema,
+      publicJwk: Es384PublicJwkSchema,
+      retiredAt: TimestampSchema,
+      publishedUntil: TimestampSchema,
+    })
+  ),
+  removed: z.array(KidRemovalSchema.extend({ kid: UtsOidcKidSchema })).default([]),
+  forgotten: z.array(ForgottenKidSchema.extend({ kid: UtsOidcKidSchema })),
+}).refine(
+  state =>
+    [state.current, state.next, ...state.retired].every(
+      key => key.publicJwk.kid === key.kid && signerOfOidcKid(key.kid) === state.signer
+    ) &&
+    [state.current, state.next].every(
+      ({ publicJwk, privateJwk }) => publicJwk.x === privateJwk.x && publicJwk.y === privateJwk.y
+    ),
+  'every key must match its kid, its signer and its private half'
+);
 
 export type GenerateKey = () => Promise<KeyMaterial>;
 

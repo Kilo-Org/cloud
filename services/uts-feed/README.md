@@ -13,7 +13,9 @@ every object rotates together).
 
 The mint Worker lists the `uts-oidc-` keys only for a feed Worker that asks with `oidcAlgs`. Deploy
 this Worker before `services/uts`, so that the key set lists those keys before any `ES384` token is
-issued. An earlier mint Worker ignores the request and answers without them.
+issued. An earlier mint Worker ignores the request and answers without them. The answer also names
+the OIDC keys an emergency removal took out in the last 24 hours (`evictedOidcKids`), and this
+Worker drops them from the keys it holds, also while their signer fails.
 
 - `Cache-Control: max-age=<at most 300>, stale-if-error=<at most 86400>` (design 5.7), with two
   ages in whole seconds beside it:

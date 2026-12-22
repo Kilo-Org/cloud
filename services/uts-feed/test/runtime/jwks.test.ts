@@ -36,6 +36,17 @@ function base64Url32(seed: number): string {
   return `${String(seed).padStart(4, '0')}${'A'.repeat(39)}`;
 }
 
+/** A synthetic `ES384` OIDC key of signer 3. */
+const OIDC_KEY = {
+  kty: 'EC' as const,
+  crv: 'P-384' as const,
+  x: 'X'.repeat(64),
+  y: 'Y'.repeat(64),
+  kid: oidcKid(3, base64Url32(3)),
+  alg: 'ES384' as const,
+  use: 'sig' as const,
+};
+
 type OkEntry = Extract<SignerKeysEntry, { status: 'ok' }>;
 
 /** Signer `signer`'s two keys of `generation`, as its object answered at `readAt`. */
@@ -234,18 +245,9 @@ describe('key set endpoint', () => {
   });
 
   it("publishes a signer's ES384 OIDC keys beside its token keys", async () => {
-    const oidc = {
-      kty: 'EC' as const,
-      crv: 'P-384' as const,
-      x: 'X'.repeat(64),
-      y: 'Y'.repeat(64),
-      kid: oidcKid(3, base64Url32(3)),
-      alg: 'ES384' as const,
-      use: 'sig' as const,
-    };
     const signers = allSigners(0, T0);
     const entry = signerEntry(3, 0, T0);
-    signers[3] = { ...entry, keys: [...entry.keys, oidc] };
+    signers[3] = { ...entry, keys: [...entry.keys, OIDC_KEY] };
     const response = await get(
       mintBinding(async () => answered(signers)),
       T0
@@ -253,8 +255,46 @@ describe('key set endpoint', () => {
     expect(response.status).toBe(200);
     const keys = await keysOf(response);
     expect(keys).toHaveLength(37);
-    expect(keys.filter(key => key.kty === 'EC')).toEqual([oidc]);
+    expect(keys.filter(key => key.kty === 'EC')).toEqual([OIDC_KEY]);
   });
+
+  it.each([
+    ['the same read as', T0],
+    ['an older read than', T0 - 60_000],
+  ])(
+    'drops an evicted OIDC key from a warm isolate while its signer fails, from %s its own',
+    async (_name, heldReadAt) => {
+      const signers = allSigners(0, T0);
+      const entry = signerEntry(3, 0, T0);
+      signers[3] = { ...entry, keys: [...entry.keys, OIDC_KEY] };
+      const warm = await get(
+        mintBinding(async () => answered(signers)),
+        T0
+      );
+      expect((await keysOf(warm)).map(key => key.kid)).toContain(OIDC_KEY.kid);
+
+      // The signer now fails, so the shard stands in its held keys, without the evicted one.
+      const at = T0 + KEY_SET_MAX_SERVED_AGE_MS;
+      const later = allSigners(0, at);
+      later[3] = signerEntry(3, 0, heldReadAt);
+      const response = await get(
+        mintBinding(async () => ({
+          status: 'answered',
+          answer: {
+            signers: later,
+            heldSigners: [3],
+            incompleteSigners: [3],
+            evictedOidcKids: [OIDC_KEY.kid],
+            feeds: [feedEntry(0, 0, at), feedEntry(1, 0, at)],
+          },
+        })),
+        at
+      );
+      const kids = (await keysOf(response)).map(key => key.kid);
+      expect(kids).not.toContain(OIDC_KEY.kid);
+      expect(kids).toEqual(expect.arrayContaining(entry.keys.map(key => key.kid)));
+    }
+  );
 
   it('answers 404 to other paths and 405 to other methods without a read', async () => {
     const mint = mintBinding(async () => okAnswer());

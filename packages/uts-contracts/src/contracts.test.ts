@@ -668,6 +668,27 @@ describe('ES384 OIDC keys', () => {
     // An Ed25519 key stays bound to the token prefix.
     expect(entry(3, { ...jwk(3), kid: oidcKid(3, THUMBPRINT) })).toBe(false);
   });
+
+  it('never make a signer entry on their own: it needs a token key', () => {
+    expect(
+      SignerKeysEntrySchema.safeParse({ signer: 3, status: 'ok', keys: [es384(3)], readAt: 1 })
+        .success
+    ).toBe(false);
+  });
+
+  it('are named as evicted by an OIDC kid only', () => {
+    const answer = (evictedOidcKids: string[]) =>
+      SignerKeysAnswerSchema.safeParse({
+        signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => ({
+          signer,
+          status: 'unavailable',
+        })),
+        evictedOidcKids,
+      });
+    const kid = oidcKid(3, THUMBPRINT);
+    expect(answer([kid]).data?.evictedOidcKids).toEqual([kid]);
+    expect(answer([tokenKid(3, THUMBPRINT)]).success).toBe(false);
+  });
 });
 
 describe('UtsJwksSchema', () => {

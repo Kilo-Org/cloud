@@ -12,6 +12,7 @@ import {
   postLogoutRedirectUrisOfDocument,
   servesIdTokenAlg,
   signedResponseAlgOfDocument,
+  asksUnservedIdTokenAlg,
 } from '../../src/third-party/metadata';
 
 /** Client ID Metadata Documents: the URL guards, the redirect rule and the fetch checks. */
@@ -423,6 +424,7 @@ describe('metadata fetch', () => {
       if (outcome.kind !== 'document') throw new Error('expected a document');
       expect(outcome.metadata.id_token_signed_response_alg).toBe(alg);
       expect(servesIdTokenAlg(outcome.metadata.id_token_signed_response_alg)).toBe(false);
+      expect(asksUnservedIdTokenAlg(outcome.metadata)).toBe(true);
     }
   );
 
@@ -448,6 +450,8 @@ describe('metadata fetch', () => {
     for (const stored of [null, 'ES384', {}, { id_token_signed_response_alg: 'RS256' }]) {
       expect(signedResponseAlgOfDocument(stored)).toBeUndefined();
     }
+    expect(asksUnservedIdTokenAlg(null)).toBe(false);
+    expect(asksUnservedIdTokenAlg({})).toBe(false);
   });
 
   it('keeps the post-logout redirect URIs a document names, and tells none from an empty list', async () => {

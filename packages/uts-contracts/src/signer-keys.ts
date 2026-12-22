@@ -5,6 +5,7 @@ import {
   UTS_FEED_COUNT,
   UTS_SIGNER_COUNT,
   UtsFeedIndexSchema,
+  UtsOidcKidSchema,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
   type UtsPublicJwk,
@@ -62,7 +63,8 @@ export const SignerKeysEntrySchema = z.discriminatedUnion('status', [
     .refine(
       entry => entry.keys.every(key => signerOfPublicJwk(key) === entry.signer),
       'every kid must be a token or OIDC kid of this signer'
-    ),
+    )
+    .refine(entry => entry.keys.some(key => key.kty !== 'EC'), 'at least one token key'),
   z.strictObject({ signer: UtsSignerIndexSchema, status: z.literal('misconfigured') }),
   z.strictObject({ signer: UtsSignerIndexSchema, status: z.literal('unavailable') }),
 ]);
@@ -121,6 +123,12 @@ export const SignerKeysAnswerSchema = z
      * Worker of an earlier release omits it and a reader of an earlier release drops it.
      */
     incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
+    /**
+     * The `ES384` OIDC kids an emergency removal took out in the last 24 hours, the longest a
+     * reader holds keys. A reader drops them from the keys it holds, also when this answer's keys
+     * for that signer are older than its own. Present only for a request with `oidcAlgs`.
+     */
+    evictedOidcKids: z.array(UtsOidcKidSchema).optional(),
     // Present only when the request asks for it (`SignerKeysRequest`): a feed Worker of the
     // release before feed objects parses the answer strictly and would refuse it. An answer
     // without it holds no feed keys; the feed Worker keeps any it holds.

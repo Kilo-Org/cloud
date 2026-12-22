@@ -630,6 +630,21 @@ describe('rotation', () => {
     expect(await storedAlarm()).toBe(overdue + RETIRED_WINDOW);
   });
 
+  it('rotates first when an overdue next key is removed, so the expired key stops signing', async () => {
+    const start = await storedState();
+    const overdue = start.next.activatesAt + 1;
+    const removed = await inObjectAt(
+      overdue,
+      async instance =>
+        await instance.removeKid(start.next.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    );
+    expect(removed).toMatchObject({ status: 'removed', removal: { kid: start.next.kid } });
+    const after = await storedState();
+    expect([start.current.kid, start.next.kid]).not.toContain(after.current.kid);
+    expect(after.current.activatedAt).toBe(overdue);
+    expect(after.retired.map(key => key.kid)).toEqual([start.current.kid]);
+  });
+
   it('signs under the next key when the rotation is overdue at signing time', async () => {
     const start = await storedState();
     const overdue = start.current.activatedAt + 30 * DAY + 1;

@@ -22,7 +22,7 @@ const MlDsa87PrivateJwkSchema = z.strictObject({
   priv: z.string().min(1),
 });
 
-const Es384PrivateJwkSchema = z.strictObject({
+export const Es384PrivateJwkSchema = z.strictObject({
   kty: z.literal('EC'),
   crv: z.literal('P-384'),
   x: z.string().min(1),

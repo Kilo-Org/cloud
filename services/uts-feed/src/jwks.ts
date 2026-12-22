@@ -245,6 +245,17 @@ function merge<Entry extends SignerKeysEntry | FeedKeysEntry>(
   return held;
 }
 
+/** `held` without the evicted kids; every entry keeps its token keys and its read time. */
+function withoutEvicted(
+  held: ReadonlyArray<HeldSigner | null>,
+  evicted: readonly string[]
+): ReadonlyArray<HeldSigner | null> {
+  if (evicted.length === 0) return held;
+  return held.map(entry =>
+    entry === null ? null : { ...entry, keys: entry.keys.filter(key => !evicted.includes(key.kid)) }
+  );
+}
+
 /**
  * Runs one read and records its outcome. Keys newer than those held replace them signer by
  * signer, so a read that finishes late changes nothing a newer read brought. A cold isolate holds
@@ -261,7 +272,12 @@ async function runRead(
   const result = await readFromMint(mint, config);
   let outcome: ReadState;
   if (result.status === 'answered') {
-    state.signers = merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt);
+    // A relying party learns of a removed OIDC key only from this set, so an evicted kid leaves
+    // also when the answer's keys for its signer are older than those held here.
+    state.signers = withoutEvicted(
+      merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt),
+      result.answer.evictedOidcKids ?? []
+    );
     state.feeds = merge(state.feeds, result.answer.feeds ?? [], e => e.feed, result.receivedAt);
     // Every signer whose keys this answer does not carry from its own read: the answer's own
     // `incompleteSigners`, the signers whose keys it held from an earlier read, and every signer

@@ -24,6 +24,7 @@ import {
 } from '../oauth/backchannel-logout-dispatch';
 import {
   backchannelLogoutUriOfDocument,
+  asksUnservedIdTokenAlg,
   signedResponseAlgOfDocument,
 } from '../third-party/metadata';
 import { type FeedEntry, StoredFeedEntrySchema } from '../revocation/entries';
@@ -446,6 +447,8 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     const uri = backchannelLogoutUriOfDocument(row.document);
     if (uri === null) continue;
     allRevokeIds.push(row.sid);
+    // The family still ends; the client would refuse any Logout Token UTS can sign.
+    if (asksUnservedIdTokenAlg(row.document)) continue;
     if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
       const signedResponseAlg = signedResponseAlgOfDocument(row.document);
       targets.push({

@@ -4,6 +4,7 @@ import { backchannelLogoutOutbox, thirdPartyClients, thirdPartyGrantFamilies } f
 import type { UtsConfig } from '../env';
 import type { ClientIdTokenAlg } from '../keys/ed25519';
 import {
+  asksUnservedIdTokenAlg,
   backchannelLogoutUriOfDocument,
   signedResponseAlgOfDocument,
 } from '../third-party/metadata';
@@ -52,6 +53,8 @@ export type ClaimedBackchannelLogout = {
   currentLogoutUri?: string | null;
   /** The algorithm the client's cached document asks for now. */
   signedResponseAlg?: ClientIdTokenAlg;
+  /** The client's cached document asks for an algorithm UTS does not serve. */
+  idTokenAlgUnserved?: boolean;
 };
 
 export type SettleBackchannelLogoutResult =
@@ -303,6 +306,7 @@ export async function claimDueBackchannelLogouts(
       clientActive,
       currentLogoutUri,
       ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
+      ...(asksUnservedIdTokenAlg(row.client_document) ? { idTokenAlgUnserved: true } : {}),
     };
   });
 }
@@ -476,6 +480,9 @@ function staleClientRefusal(row: ClaimedBackchannelLogout): BackchannelLogoutOut
   }
   if (row.currentLogoutUri !== undefined && row.currentLogoutUri !== row.backchannelLogoutUri) {
     return { clientId: row.clientId, status: 'refused', reason: 'logout_uri_changed' };
+  }
+  if (row.idTokenAlgUnserved === true) {
+    return { clientId: row.clientId, status: 'refused', reason: 'id_token_alg_unserved' };
   }
   return null;
 }

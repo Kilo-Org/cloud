@@ -336,6 +336,7 @@ describe('the emergency key removal route', () => {
           return {
             kids: entry.keys.map(key => key.kid),
             held: read.answer.heldSigners?.includes(SIGNER) ?? false,
+            evicted: read.answer.evictedOidcKids,
           };
         } finally {
           clock.mockRestore();
@@ -364,12 +365,14 @@ describe('the emergency key removal route', () => {
       await restartSigner(SIGNER);
       const warm = await freshRead();
       expect(warm.held).toBe(true);
+      expect(warm.evicted).toEqual([current.kid]);
       expect(warm.kids).toContain(next.kid);
       expect(warm.kids).not.toContain(current.kid);
 
       await resetKeySetShards();
       const restarted = await freshRead();
       expect(restarted.held).toBe(true);
+      expect(restarted.evicted).toEqual([current.kid]);
       expect(restarted.kids).toContain(next.kid);
       expect(restarted.kids).not.toContain(current.kid);
     } finally {
@@ -390,12 +393,16 @@ describe('the emergency key removal route', () => {
         return OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY));
       }
     );
+    let doneBeforeEviction: number[] = [];
     const failed = await handleRevokeKid(post(TOKEN, { kid: current.kid }), {
       ...route,
       evictOidcKid: async () => {
+        // A shard that hangs here can no longer hold back the audit row or the feed entry.
+        doneBeforeEviction = [recorded.length, published.length];
         throw new Error('shard 3: unavailable');
       },
     });
+    expect(doneBeforeEviction).toEqual([1, 1]);
     expect(failed.status).toBe(503);
     expect(failed.headers.get('Retry-After')).toBe('5');
     expect(recorded.map(row => row.kid)).toEqual([current.kid]);

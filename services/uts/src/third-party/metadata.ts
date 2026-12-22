@@ -462,6 +462,19 @@ export function servesIdTokenAlg(value: unknown): boolean {
   return ServedIdTokenAlgSchema.safeParse(value).success;
 }
 
+const IdTokenAlgDocumentSchema = z.looseObject({
+  id_token_signed_response_alg: z.unknown().optional(),
+});
+
+/**
+ * Whether a stored client metadata document asks for an algorithm UTS does not serve: such a client
+ * would refuse any ID or Logout Token, so it gets none.
+ */
+export function asksUnservedIdTokenAlg(document: unknown): boolean {
+  const parsed = IdTokenAlgDocumentSchema.safeParse(document);
+  return parsed.success && !servesIdTokenAlg(parsed.data.id_token_signed_response_alg);
+}
+
 const SignedResponseAlgDocumentSchema = z.looseObject({
   id_token_signed_response_alg: z.enum(UTS_CLIENT_ID_TOKEN_ALGS),
 });

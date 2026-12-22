@@ -288,7 +288,8 @@ export function logLegacyAlgUsed(tokenKind: 'id_token' | 'logout_token', clientI
  * One relying-party token signed by `signer` through `method`; a failed call is `unavailable`, a
  * refused claim set `misconfigured`, as `signerAccess` answers. A signer whose current key does not
  * have the algorithm `options` names refuses, and one still on the release before `options` signs
- * with that key, which the client refuses; both answers are `unavailable` too.
+ * with that key, which the client refuses, or refuses the shorter `ES384` `at_hash`; each of these
+ * answers is `unavailable` too.
  */
 async function signRelyingPartyToken(
   env: Env,
@@ -336,6 +337,10 @@ async function signRelyingPartyToken(
     return { status: 'unavailable' };
   }
   console.error(JSON.stringify({ event: `${event}_refused`, signer, reason: result.reason }));
+  if (method === 'signIdToken' && options?.alg === 'ES384' && result.reason === 'invalid_claims') {
+    // These claims passed the same schema here, so the signer is on the release before `ES384`.
+    return { status: 'unavailable' };
+  }
   return { status: 'misconfigured', reason: result.reason };
 }
 

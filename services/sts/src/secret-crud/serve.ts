@@ -603,11 +603,14 @@ type ServeAuditContext = { devAttempted: boolean; ledger: SecretCrudLedger };
 
 /**
  * The Worker-side half of the tamper-evident stream: every dev operation and metadata
- * listing, and every refusal this layer or the ledger produced, lands in SecretCrudDO's
- * AUDIT_QUEUE stream under the cryptographic staff subject. Production transitions the
- * ledger commits are audited inside the object with the state change itself, so an ok
- * production result is never double-counted here. A record the object refuses to store
- * fails the call closed: no dev value leaves and no refusal answers unaudited.
+ * listing, and every refusal this layer or the ledger produced, is submitted to
+ * SecretCrudDO's AUDIT_QUEUE stream under the cryptographic staff subject. Success rows
+ * are never capped, but SecretCrudDO caps non-success rows per subject and action per
+ * minute and silently drops rows past that cap without refusing the caller. Production
+ * transitions the ledger commits are audited inside the object with the state change
+ * itself, so an ok production result is never double-counted here. When the object
+ * refuses an audit record, the call fails closed: no dev value leaves and the caller
+ * receives a refusal result.
  */
 async function auditServeOutcome(
   path: SecretCrudPath,

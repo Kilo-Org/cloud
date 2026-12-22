@@ -1,4 +1,8 @@
-import { SecureProxyRequestBodySchema } from '@kilocode/ai-gateway-secure-proxy-contracts';
+import {
+  SecureProxyRequestBodySchema,
+  parseTraceContext,
+  type TraceContext,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { ServiceTokenError } from '@kilocode/service-token-client';
 import { STS_SECURE_PROXY_FORWARD } from '@kilocode/sts-contracts';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -121,7 +125,8 @@ async function sendUpstream(
   user_hash_as_mt_user_id = false,
   prompt_cache_key = 'task-cache-key',
   signal?: AbortSignal,
-  respond: () => Response = () => new Response('{}')
+  respond: () => Response = () => new Response('{}'),
+  traceContext?: TraceContext
 ) {
   const fetchMock = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => respond());
   global.fetch = fetchMock;
@@ -151,6 +156,7 @@ async function sendUpstream(
     extraHeaders,
     provider,
     signal,
+    ...(traceContext ? { traceContext } : {}),
     reasoningEffort: null,
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
@@ -160,12 +166,16 @@ async function sendUpstream(
 async function sendThroughSecureProxy(
   disable_url_suffix: boolean,
   user_hash_as_mt_user_id = false,
-  prompt_cache_key = 'task-cache-key'
+  prompt_cache_key = 'task-cache-key',
+  traceContext?: TraceContext
 ) {
   const { result, fetchMock, sent } = await sendUpstream(
     disable_url_suffix,
     user_hash_as_mt_user_id,
-    prompt_cache_key
+    prompt_cache_key,
+    undefined,
+    () => new Response('{}'),
+    traceContext
   );
   expect(result.type).toBe('success');
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -220,6 +230,42 @@ describe('upstreamRequest through the secure proxy', () => {
       },
     });
     expect(sent).not.toHaveProperty('kilo_secure_proxy');
+  });
+
+  it('propagates validated trace context on the proxy hop and in the relayed upstream headers', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+    const traceContext = parseTraceContext(new Headers({ traceparent, tracestate }));
+
+    const { headers, body } = await sendThroughSecureProxy(
+      false,
+      false,
+      'task-cache-key',
+      traceContext
+    );
+
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe(tracestate);
+    expect(body.kilo_secure_proxy.headers.traceparent).toBe(traceparent);
+    expect(body.kilo_secure_proxy.headers.tracestate).toBe(tracestate);
+  });
+
+  it('adds no trace headers when the incoming trace context is absent or malformed', async () => {
+    const traceContext = parseTraceContext(
+      new Headers({ traceparent: '00-00000000000000000000000000000000-00f067aa0ba902b7-01' })
+    );
+
+    const { headers, body } = await sendThroughSecureProxy(
+      false,
+      false,
+      'task-cache-key',
+      traceContext
+    );
+
+    expect(headers.get('traceparent')).toBeNull();
+    expect(headers.get('tracestate')).toBeNull();
+    expect(body.kilo_secure_proxy.headers.traceparent).toBeUndefined();
+    expect(body.kilo_secure_proxy.headers.tracestate).toBeUndefined();
   });
 
   it('applies disable_url_suffix to the upstream URL and never changes the proxy URL', async () => {

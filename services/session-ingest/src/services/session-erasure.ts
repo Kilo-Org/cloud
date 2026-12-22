@@ -1,11 +1,10 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_retirements } from '@kilocode/db/schema';
-import { and, eq, isNotNull, lte, notInArray } from 'drizzle-orm';
+import { and, eq, isNotNull, lte, sql } from 'drizzle-orm';
 import type { Env } from '../env';
 import { clearSessionLocalState } from './session-local-state';
 
 const ERASE_BATCH_SIZE = 8;
-const ERASE_MAX_PER_USER_PER_ROUND = ERASE_BATCH_SIZE;
 const ERASE_RETRY_MS = 60_000;
 
 /** The caller that observed a failed erase step. */
@@ -21,6 +20,15 @@ class SessionEraseQueryError extends Error {
   constructor() {
     super('session_erase_query_failed');
     this.name = 'SessionEraseQueryError';
+  }
+}
+
+async function runPendingQuery<TResult>(query: () => Promise<TResult>): Promise<TResult> {
+  try {
+    return await query();
+  } catch {
+    // A scheduled caller catches this and resolves; an RPC caller must still reject.
+    throw new SessionEraseQueryError();
   }
 }
 
@@ -48,73 +56,10 @@ export async function drainSessionErases(
 ): Promise<boolean> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const pending = cli_session_retirements;
-  const attempted = new Set<string>();
-  let roundCounts = new Map<string, number>();
-  let completed = false;
-  let allErased = true;
 
-  for (;;) {
-    // Tree-scoped callers keep their single-batch behavior; scheduled sweeps drain in rounds
-    // until the deadline or until no due rows remain.
-    if (!tree && Date.now() >= deadlineAt) return false;
-
-    const excludedUsers = Array.from(roundCounts.entries())
-      .filter(([, count]) => count >= ERASE_MAX_PER_USER_PER_ROUND)
-      .map(([kiloUserId]) => kiloUserId);
-
-    let rows: { kiloUserId: string; sessionId: string }[] = [];
-    try {
-      rows = await db
-        .select({ kiloUserId: pending.kilo_user_id, sessionId: pending.session_id })
-        .from(pending)
-        .where(
-          and(
-            isNotNull(pending.erase_after),
-            tree
-              ? and(
-                  eq(pending.kilo_user_id, tree.kiloUserId),
-                  eq(pending.erase_root_session_id, tree.rootSessionId)
-                )
-              : and(
-                  lte(pending.erase_after, new Date().toISOString()),
-                  excludedUsers.length > 0
-                    ? notInArray(pending.kilo_user_id, excludedUsers)
-                    : undefined
-                )
-          )
-        )
-        .orderBy(tree ? pending.session_id : pending.erase_after)
-        .limit(tree ? ERASE_BATCH_SIZE + 1 : ERASE_BATCH_SIZE)
-        .for('key share');
-    } catch {
-      // A scheduled caller catches this and resolves; an RPC caller must still reject.
-      throw new SessionEraseQueryError();
-    }
-
-    const more = tree ? rows.length > ERASE_BATCH_SIZE : false;
-    if (more) rows.pop();
-
-    if (!tree && rows.length === 0) {
-      if (excludedUsers.length > 0) {
-        // Every tenant that still had due rows has had a turn in this round; start the next
-        // round for any remaining backlog.
-        roundCounts = new Map();
-        continue;
-      }
-      completed = true;
-      break;
-    }
-
-    const pendingRows = tree
-      ? rows
-      : rows.filter(({ kiloUserId, sessionId }) => !attempted.has(`${kiloUserId}\n${sessionId}`));
-    if (!tree && pendingRows.length === 0) break;
-    for (const { kiloUserId, sessionId } of pendingRows) {
-      attempted.add(`${kiloUserId}\n${sessionId}`);
-    }
-
-    const outcomes = await Promise.all(
-      pendingRows.map(async ({ kiloUserId, sessionId }) => {
+  const eraseRows = (rows: { kiloUserId: string; sessionId: string }[]): Promise<boolean[]> =>
+    Promise.all(
+      rows.map(async ({ kiloUserId, sessionId }) => {
         let retryAfter: string | null = null;
         try {
           await clearSessionLocalState(env, kiloUserId, sessionId, { deadlineAt });
@@ -136,12 +81,126 @@ export async function drainSessionErases(
       })
     );
 
-    if (tree) return !more && outcomes.every(Boolean);
+  if (tree) {
+    const rows = await runPendingQuery(() =>
+      db
+        .select({ kiloUserId: pending.kilo_user_id, sessionId: pending.session_id })
+        .from(pending)
+        .where(
+          and(
+            isNotNull(pending.erase_after),
+            eq(pending.kilo_user_id, tree.kiloUserId),
+            eq(pending.erase_root_session_id, tree.rootSessionId)
+          )
+        )
+        .orderBy(pending.session_id)
+        .limit(ERASE_BATCH_SIZE + 1)
+        .for('key share')
+    );
 
-    allErased = allErased && outcomes.every(Boolean);
-    for (const { kiloUserId } of pendingRows) {
-      roundCounts.set(kiloUserId, (roundCounts.get(kiloUserId) ?? 0) + 1);
+    const more = rows.length > ERASE_BATCH_SIZE;
+    if (more) rows.pop();
+    const outcomes = await eraseRows(rows);
+    return !more && outcomes.every(Boolean);
+  }
+
+  const selectDueUsers = async (): Promise<string[]> => {
+    const users = await runPendingQuery(() =>
+      db
+        .selectDistinct({ kiloUserId: pending.kilo_user_id })
+        .from(pending)
+        .where(
+          and(isNotNull(pending.erase_after), lte(pending.erase_after, new Date().toISOString()))
+        )
+        .orderBy(pending.kilo_user_id)
+    );
+    return users.map(({ kiloUserId }) => kiloUserId);
+  };
+
+  const attempted = new Set<string>();
+  const cursors = new Map<string, { rootSessionId: string; sessionId: string }>();
+  const activeUsers = new Set<string>(await selectDueUsers());
+  let completed = false;
+  let allErased = true;
+
+  for (;;) {
+    if (Date.now() >= deadlineAt) return false;
+
+    if (activeUsers.size === 0) {
+      const dueUsers = await selectDueUsers();
+      if (dueUsers.length === 0) {
+        completed = true;
+        break;
+      }
+      for (const kiloUserId of dueUsers) activeUsers.add(kiloUserId);
     }
+
+    let progressed = false;
+    for (const kiloUserId of Array.from(activeUsers)) {
+      if (Date.now() >= deadlineAt) return false;
+
+      const cursor = cursors.get(kiloUserId);
+      const rows = await runPendingQuery(() =>
+        db
+          .select({
+            kiloUserId: pending.kilo_user_id,
+            sessionId: pending.session_id,
+            rootSessionId: pending.erase_root_session_id,
+          })
+          .from(pending)
+          .where(
+            and(
+              isNotNull(pending.erase_after),
+              eq(pending.kilo_user_id, kiloUserId),
+              lte(pending.erase_after, new Date().toISOString()),
+              cursor
+                ? sql`(${pending.erase_root_session_id}, ${pending.session_id}) > (${cursor.rootSessionId}, ${cursor.sessionId})`
+                : undefined
+            )
+          )
+          .orderBy(pending.erase_root_session_id, pending.session_id)
+          .limit(ERASE_BATCH_SIZE + 1)
+          .for('key share')
+      );
+
+      const more = rows.length > ERASE_BATCH_SIZE;
+      if (more) rows.pop();
+
+      if (rows.length === 0) {
+        if (cursor !== undefined) {
+          // Reached the end of this user's key range; restart from the beginning next round.
+          cursors.delete(kiloUserId);
+        } else {
+          activeUsers.delete(kiloUserId);
+        }
+        continue;
+      }
+
+      if (more) {
+        const lastRow = rows[rows.length - 1];
+        cursors.set(kiloUserId, {
+          rootSessionId: lastRow.rootSessionId,
+          sessionId: lastRow.sessionId,
+        });
+      } else {
+        cursors.delete(kiloUserId);
+        activeUsers.delete(kiloUserId);
+      }
+
+      const pendingRows = rows.filter(
+        ({ kiloUserId: rowUserId, sessionId }) => !attempted.has(`${rowUserId}\n${sessionId}`)
+      );
+      for (const { kiloUserId: rowUserId, sessionId } of pendingRows) {
+        attempted.add(`${rowUserId}\n${sessionId}`);
+      }
+      if (pendingRows.length === 0) continue;
+
+      const outcomes = await eraseRows(pendingRows);
+      allErased = allErased && outcomes.every(Boolean);
+      progressed = true;
+    }
+
+    if (!progressed && activeUsers.size === 0) return false;
   }
 
   return completed && allErased;

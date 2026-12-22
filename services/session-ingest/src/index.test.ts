@@ -1027,11 +1027,27 @@ describe('scheduled session erase sweep', () => {
     });
   }
 
+  function makeDistinctSelect(users: string[]) {
+    const selectDistinct = {
+      from: vi.fn(() => selectDistinct),
+      where: vi.fn(() => selectDistinct),
+      orderBy: vi.fn(async () => users.map(kiloUserId => ({ kiloUserId }))),
+    };
+    return selectDistinct;
+  }
+
   function makeSweepDb(dueRows: { kiloUserId: string; sessionId: string }[]) {
-    const remaining = [...dueRows];
+    const remaining = dueRows.map(row => ({
+      ...row,
+      rootSessionId: `root_${row.sessionId}`,
+    }));
     const dialect = new PgDialect();
     let excludedUsers = new Set<string>();
+    let userEq: string | undefined;
+    let rootCursor: string | undefined;
+    let sessionCursor: string | undefined;
     let queryLimit = 0;
+    let scannedRows = 0;
 
     const select = {
       from: vi.fn((table: unknown) => {
@@ -1043,14 +1059,24 @@ describe('scheduled session erase sweep', () => {
         };
       }),
       where: vi.fn((condition: SQL | undefined) => {
-        if (!condition) {
-          excludedUsers = new Set();
-          return select;
+        excludedUsers = new Set();
+        userEq = undefined;
+        rootCursor = undefined;
+        sessionCursor = undefined;
+        if (!condition) return select;
+        const { sql, params } = dialect.sqlToQuery(condition);
+        const strings = params.filter((p): p is string => typeof p === 'string');
+        if (sql.includes('"kilo_user_id" =')) {
+          userEq = strings.find(p => p.startsWith('usr_'));
+        } else {
+          excludedUsers = new Set(strings.filter(p => p.startsWith('usr_')));
         }
-        const { params } = dialect.sqlToQuery(condition);
-        excludedUsers = new Set(
-          params.filter((p): p is string => typeof p === 'string' && p.startsWith('usr_'))
-        );
+        if (sql.includes('"erase_root_session_id"')) {
+          rootCursor = strings.find(p => p.startsWith('root_'));
+        }
+        if (sql.includes('"session_id"')) {
+          sessionCursor = strings.find(p => p.startsWith('ses_'));
+        }
         return select;
       }),
       orderBy: vi.fn(() => select),
@@ -1058,12 +1084,42 @@ describe('scheduled session erase sweep', () => {
         queryLimit = limit;
         return select;
       }),
-      for: vi.fn(async () =>
-        remaining
-          .filter(row => !excludedUsers.has(row.kiloUserId))
-          .slice(0, queryLimit)
-          .map(row => ({ ...row }))
-      ),
+      for: vi.fn(async () => {
+        if (userEq !== undefined) {
+          const batch = remaining
+            .filter(row => row.kiloUserId === userEq)
+            .filter(
+              row =>
+                rootCursor === undefined ||
+                row.rootSessionId > rootCursor ||
+                (row.rootSessionId === rootCursor &&
+                  sessionCursor !== undefined &&
+                  row.sessionId > sessionCursor)
+            )
+            .sort(
+              (a, b) =>
+                a.rootSessionId.localeCompare(b.rootSessionId) ||
+                a.sessionId.localeCompare(b.sessionId)
+            )
+            .slice(0, queryLimit);
+          scannedRows += batch.length;
+          return batch.map(row => ({ ...row }));
+        }
+        const candidates = remaining.filter(row => !excludedUsers.has(row.kiloUserId));
+        scannedRows += remaining.length;
+        return candidates.slice(0, queryLimit).map(row => ({ ...row }));
+      }),
+    };
+
+    const distinctSelect = {
+      from: vi.fn(() => distinctSelect),
+      where: vi.fn(() => distinctSelect),
+      orderBy: vi.fn(async () => {
+        scannedRows += remaining.length;
+        return Array.from(new Set(remaining.map(row => row.kiloUserId)))
+          .sort()
+          .map(kiloUserId => ({ kiloUserId }));
+      }),
     };
 
     const update = {
@@ -1086,9 +1142,11 @@ describe('scheduled session erase sweep', () => {
     return {
       db: {
         select: vi.fn(() => select),
+        selectDistinct: vi.fn(() => distinctSelect),
         update: vi.fn(() => update),
       } as unknown as ReturnType<typeof getWorkerDb>,
       update,
+      scannedRows: () => scannedRows,
     };
   }
 
@@ -1117,7 +1175,7 @@ describe('scheduled session erase sweep', () => {
 
   it('resolves and logs only the safe event when the pending query fails', async () => {
     vi.mocked(getWorkerDb).mockReturnValue({
-      select: vi.fn(() => {
+      selectDistinct: vi.fn(() => {
         throw eraseError();
       }),
     } as unknown as ReturnType<typeof getWorkerDb>);
@@ -1144,7 +1202,7 @@ describe('scheduled session erase sweep', () => {
   });
 
   it('resolves, retries the row later and logs only the safe event when one erase fails', async () => {
-    const rows = [{ kiloUserId: ownerId, sessionId }];
+    const rows = [{ kiloUserId: ownerId, sessionId, rootSessionId: sessionId }];
     const select = {
       from: vi.fn(() => select),
       where: vi.fn(() => select),
@@ -1155,6 +1213,7 @@ describe('scheduled session erase sweep', () => {
     const update = { set: vi.fn(() => update), where: vi.fn(async () => undefined) };
     vi.mocked(getWorkerDb).mockReturnValue({
       select: vi.fn(() => select),
+      selectDistinct: vi.fn(() => makeDistinctSelect([ownerId])),
       update: vi.fn(() => update),
     } as unknown as ReturnType<typeof getWorkerDb>);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
@@ -1202,6 +1261,7 @@ describe('scheduled session erase sweep', () => {
     };
     vi.mocked(getWorkerDb).mockReturnValue({
       select: vi.fn(() => select),
+      selectDistinct: vi.fn(() => makeDistinctSelect([ownerId])),
       update: vi.fn(() => update),
     } as unknown as ReturnType<typeof getWorkerDb>);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
@@ -1275,5 +1335,26 @@ describe('scheduled session erase sweep', () => {
     for (const deferred of backlog.slice(8)) {
       expect(otherIndex).toBeLessThan(cleared.indexOf(deferred.sessionId));
     }
+  });
+
+  it('drains a single-user backlog without re-scanning deferred rows', async () => {
+    const dueRows = Array.from({ length: 40 }, (_, index) => ({
+      kiloUserId: ownerId,
+      sessionId: `ses_sweep_${String(index).padStart(2, '0')}`,
+    }));
+    const { db, scannedRows } = makeSweepDb(dueRows);
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const cleared: string[] = [];
+    mockSuccessfulClear(cleared);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(cleared.sort()).toEqual(dueRows.map(row => row.sessionId).sort());
+    // One distinct-user discovery scan plus one primary-key range batch per batch of rows.
+    expect(scannedRows()).toBeLessThanOrEqual(
+      dueRows.length + Math.ceil(dueRows.length / 8) * 9 + 8
+    );
   });
 });

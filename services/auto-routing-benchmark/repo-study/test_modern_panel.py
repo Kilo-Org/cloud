@@ -1,5 +1,6 @@
 """Offline tests for host-side container audit in modern_panel."""
 
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -454,6 +455,124 @@ class CensusPanelEvidenceValidation(unittest.TestCase):
         self.assertEqual(evidence, self.expected_evidence(self.tasks[0]))
         self.assertEqual(self.candidate_calls, 0)
         self.assertEqual(self.validate_calls, [(self.tasks[0]["instance_id"], {"hashes": self.hashes})])
+
+
+class CensusReadinessLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.out = Path(self.temporary.name) / "out"
+        self.task = {"instance_id": "fixture__task-1", "family": "owner/repo", "repo": "owner/repo"}
+        self.manifest = {"tasks": [{"instance_id": self.task["instance_id"]}], "implementation_hashes": {"census_panel.py": "driver-hash"}}
+        self.cfg = {}
+
+    def test_creates_record_once_and_reuses_validated_record(self):
+        calls = []
+
+        def checker(out, task, cfg):
+            calls.append((out, task["instance_id"], cfg))
+            return {"ready": False, "rejections": [{"stage": "validate", "reason": "fixture_semantic_failure"}]}
+
+        record = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=checker)
+        expected = {"ready": False, "rejections": [{"stage": "validate", "reason": "fixture_semantic_failure"}], "instance_id": "fixture__task-1", "family": "owner/repo", "fixture_sha256": study.digest(self.task), "implementation_hashes": census_panel.implementation_hashes(), "candidates_sha256": study.digest(self.manifest)}
+        self.assertEqual(record, expected)
+        self.assertEqual(calls, [(self.out.resolve(), "fixture__task-1", self.cfg)])
+        path = self.out / "readiness-tasks" / "fixture__task-1.json"
+        self.assertEqual(study.load(path), expected)
+
+        reused = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: (_ for _ in ()).throw(AssertionError("checker must not rerun")))
+        self.assertEqual(reused, expected)
+        self.assertEqual(len(calls), 1)
+
+    def test_rejects_existing_record_with_mismatched_provenance(self):
+        original = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: {"ready": True})
+        path = self.out / "readiness-tasks" / "fixture__task-1.json"
+        for field in ["candidates_sha256", "implementation_hashes"]:
+            with self.subTest(field=field):
+                stored = dict(original)
+                stored[field] = "tampered"
+                study.save(path, stored)
+                with self.assertRaisesRegex(RuntimeError, "^Interrupted readiness record has mismatched provenance$"):
+                    census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: {"ready": True})
+                study.save(path, original)
+
+    def test_rejects_nonterminal_checker_decision_without_persisting(self):
+        for decision in [{"ready": False, "rejections": []}, {"ready": None, "rejections": [{"reason": "x"}]}]:
+            with self.subTest(decision=decision):
+                out = Path(self.temporary.name) / f"invalid-{decision['ready']}"
+                with self.assertRaisesRegex(RuntimeError, "^Readiness checker did not retain a terminal structural decision$"):
+                    census_panel.readiness_record(out, self.task, self.manifest, self.cfg, checker=lambda *args: decision)
+                self.assertFalse((out / "readiness-tasks" / "fixture__task-1.json").exists())
+
+    def test_records_image_removal_errors_and_successes(self):
+        def failing(out, task):
+            raise RuntimeError("daemon unavailable")
+
+        failed = census_panel.record_image_removal(self.out, self.task, remover=failing)
+        expected_error = {"removed": [], "errors": [{"kind": "RuntimeError", "message": "daemon unavailable"}]}
+        self.assertEqual(failed, expected_error)
+        path = self.out / "image-removals" / "fixture__task-1.json"
+        self.assertEqual(study.load(path), expected_error)
+
+        success = {"removed": ["swerebench/fixture@sha256:" + "a" * 64], "errors": [], "digest_retained": "sha256:" + "a" * 64}
+        self.assertEqual(census_panel.record_image_removal(self.out, self.task, remover=lambda out, task: success), success)
+        self.assertEqual(study.load(path), success)
+
+
+class RouterPanelReadiness(unittest.TestCase):
+    def test_failed_family_records_rejections_and_does_not_block_early_stop(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        out = Path(temporary.name) / "out"
+        families = [
+            {"repo": f"owner/repo-{index}", "instance_ids": [f"fixture__task-{index}"]}
+            for index in range(3)
+        ]
+        manifest = {"families": families}
+        cfg = {"target_tasks": 1, "min_tasks_per_repository": 1, "max_tasks_per_repository": 1, "families": 1}
+        launched = []
+
+        class FakeResult:
+            def __init__(self, value=None, error=None):
+                self.value, self.error = value, error
+
+            def ready(self):
+                return True
+
+            def get(self):
+                if self.error:
+                    raise self.error
+                return self.value
+
+            def wait(self, timeout=None):
+                pass
+
+        class FakePool:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def apply_async(self, function, arguments):
+                family = arguments[0][3]
+                launched.append(family)
+                if family == ["fixture__task-0"]:
+                    return FakeResult(error=RuntimeError("readiness failed"))
+                return FakeResult(value=[(family[0], True)])
+
+        spec = importlib.util.spec_from_file_location("router_panel_readiness", HERE.parent / "scripts" / "router-panel-readiness.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        driver = SimpleNamespace(census=SimpleNamespace(select_ready=census_panel.select_ready))
+        panel = SimpleNamespace(load_driver=lambda driver_dir: driver, frozen_spec=lambda out: Path(out) / "spec.json",
+                                load_config=lambda driver, out, spec_path: cfg, check_candidates=lambda driver, out, spec_path: manifest)
+        with mock.patch.object(module, "load_router_panel", lambda: panel), mock.patch.object(module.multiprocessing, "get_context", lambda method: SimpleNamespace(Pool=lambda workers, maxtasksperchild: FakePool())), mock.patch.object(sys, "argv", ["router-panel-readiness.py", "--driver-dir", str(HERE), "--out", str(out), "--github-cache", "cache", "--workers", "1"]), mock.patch("sys.stdout", new=io.StringIO()) as stdout:
+            module.main()
+        self.assertEqual(sum(1 for family in launched if family == ["fixture__task-0"]), 1)
+        self.assertIn(["fixture__task-1"], launched)
+        self.assertNotIn(["fixture__task-2"], launched)
+        self.assertIn('"launched": 2', stdout.getvalue())
 
 
 class EndpointPriceEvidence(unittest.TestCase):

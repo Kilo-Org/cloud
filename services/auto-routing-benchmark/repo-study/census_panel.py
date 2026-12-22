@@ -347,6 +347,34 @@ def remove_task_images(out, task):
     return {"removed": removed, "errors": errors, "digest_retained": image["digest"]}
 
 
+def record_image_removal(out, task, *, remover=None):
+    out = Path(out).resolve()
+    remover = remove_task_images if remover is None else remover
+    try:
+        removal = remover(out, task)
+    except Exception as error:
+        removal = {"removed": [], "errors": [{"kind": type(error).__name__, "message": str(error)}]}
+    modern.private_save(out / "image-removals" / f"{task['instance_id']}.json", removal)
+    return removal
+
+
+def readiness_record(out, task, manifest, cfg, *, checker=None):
+    out = Path(out).resolve()
+    task_id = task["instance_id"]
+    record_path = out / "readiness-tasks" / f"{task_id}.json"
+    if record_path.exists():
+        record = study.load(record_path)
+        if record.get("candidates_sha256") != study.digest(manifest) or record.get("implementation_hashes") != implementation_hashes():
+            raise RuntimeError("Interrupted readiness record has mismatched provenance")
+        return record
+    checker = readiness_task if checker is None else checker
+    record = {**checker(out, task, cfg), "instance_id": task_id, "family": task["family"], "fixture_sha256": study.digest(task), "implementation_hashes": implementation_hashes(), "candidates_sha256": study.digest(manifest)}
+    if not isinstance(record.get("ready"), bool) or (not record["ready"] and not record.get("rejections")):
+        raise RuntimeError("Readiness checker did not retain a terminal structural decision")
+    create_only(record_path, record)
+    return record
+
+
 def readiness(out, instance=None, remove_images=False, *, checker=None):
     out = Path(out).resolve()
     manifest, cfg, tasks = check_candidates(out)
@@ -358,25 +386,12 @@ def readiness(out, instance=None, remove_images=False, *, checker=None):
     checker = readiness_task if checker is None else checker
     while state["next_instance"] is not None:
         task_id = state["next_instance"]
-        record_path = out / "readiness-tasks" / f"{task_id}.json"
-        if record_path.exists():
-            record = study.load(record_path)
-            if record.get("candidates_sha256") != study.digest(manifest) or record.get("implementation_hashes") != implementation_hashes():
-                raise RuntimeError("Interrupted readiness record has mismatched provenance")
-        else:
-            record = {**checker(out, by_id[task_id], cfg), "instance_id": task_id, "family": by_id[task_id]["family"], "fixture_sha256": study.digest(by_id[task_id]), "implementation_hashes": implementation_hashes(), "candidates_sha256": study.digest(manifest)}
-            if not isinstance(record.get("ready"), bool) or (not record["ready"] and not record.get("rejections")):
-                raise RuntimeError("Readiness checker did not retain a terminal structural decision")
-            create_only(record_path, record)
+        record = readiness_record(out, by_id[task_id], manifest, cfg, checker=checker)
         progress["records"][task_id] = record
         progress["attempt_order"].append(task_id)
         modern.private_save(out / "readiness-progress.json", progress)
         if remove_images:
-            try:
-                removal = remove_task_images(out, by_id[task_id])
-            except Exception as error:
-                removal = {"removed": [], "errors": [{"kind": type(error).__name__, "message": str(error)}]}
-            modern.private_save(out / "image-removals" / f"{task_id}.json", removal)
+            record_image_removal(out, by_id[task_id])
         state = select_ready(manifest, progress["records"], cfg)
         if instance is not None:
             break

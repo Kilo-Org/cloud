@@ -78,6 +78,7 @@ import {
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
 } from './scopes';
@@ -348,6 +349,17 @@ describe('BFF attribution resource scopes', () => {
   it('offers attribution only with a registered origin', () => {
     expect(bffAttributionResourceScopes(false)).toEqual([]);
     expect(bffAttributionResourceScopes(true)).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
+  });
+});
+
+describe('event-service subscribe scope', () => {
+  it('registers the shared constant with browser-session minting metadata', () => {
+    expect(EVENT_SERVICE_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
+    const entry = UTS_SCOPE_REGISTRY[EVENT_SERVICE_SUBSCRIBE_SCOPE];
+    expect(entry?.audience).toBe('event-service');
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
+    expect(entry?.browserSessionCoalescable).toBe(true);
   });
 });
 

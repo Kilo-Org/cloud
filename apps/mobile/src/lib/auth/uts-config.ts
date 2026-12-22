@@ -1,5 +1,6 @@
 import {
   audienceOfScope,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
   firstPartyClient,
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
@@ -28,7 +29,7 @@ export const ORGANIZATIONS_SCOPE = KILO_API_UTS_SCOPES.organizationsRead;
 export const ACCOUNT_SECURITY_WRITE_SCOPE = KILO_API_UTS_SCOPES.accountSecurityWrite;
 export const EXA_SCOPE = KILO_API_UTS_SCOPES.exaSearch;
 export const CLOUD_AGENT_SESSIONS_READ_SCOPE = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
-export const EVENT_SCOPE = 'event-service:events.subscribe';
+export const EVENT_SCOPE = EVENT_SERVICE_SUBSCRIBE_SCOPE;
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
  * The client latency telemetry write: the ingest Worker verifies it, so the app sends a token

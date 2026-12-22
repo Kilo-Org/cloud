@@ -17,12 +17,19 @@ import type { Env } from '../env';
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as unknown as Env;
 
-type PendingRow = { kiloUserId: string; sessionId: string };
+type PendingRow = {
+  kiloUserId: string;
+  sessionId: string;
+  nextUserId: string | null;
+  hasMoreUsers: boolean;
+};
 
 function pendingRows(count: number): PendingRow[] {
   return Array.from({ length: count }, (_, index) => ({
     kiloUserId: `usr_${index % 3}`,
     sessionId: `ses_${index}`,
+    nextUserId: 'usr_2',
+    hasMoreUsers: false,
   }));
 }
 
@@ -53,21 +60,26 @@ describe('drainSessionErases scheduled sweep', () => {
     const { execute, update } = mockDb(async statement => {
       statements.push(statement);
       call += 1;
-      return { rows: call === 1 ? rows.slice(0, 9) : rows.slice(8) };
+      if (call === 1) return { rows: rows.slice(0, 9) };
+      if (call === 2) return { rows: [] };
+      return { rows: rows.slice(8) };
     });
 
     await expect(drainSessionErases(env, 'scheduled_sweep', Date.now() + 20_000)).resolves.toBe(
       true
     );
 
-    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(3);
     expect(update.where).toHaveBeenCalledTimes(10);
 
     const query = new PgDialect().sqlToQuery(statements[0]!).sql.replace(/\s+/g, ' ').trim();
     expect(query).not.toContain('WITH RECURSIVE');
     expect(query).toContain('WITH due_users AS');
     expect(query).toContain('SELECT DISTINCT ON (r.kilo_user_id) r.kilo_user_id');
-    expect(query).toContain('FROM due_users AS u CROSS JOIN LATERAL');
+    expect(query).toContain('r.kilo_user_id >');
+    expect(query).toContain(
+      'FROM selected_users AS u CROSS JOIN batch_state AS b CROSS JOIN LATERAL'
+    );
     expect(query).toContain(
       'ROW_NUMBER() OVER ( PARTITION BY c.kilo_user_id ORDER BY c.erase_after ASC, c.session_id ASC ) AS user_rank'
     );

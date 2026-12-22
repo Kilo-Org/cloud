@@ -46,24 +46,55 @@ export function logSessionErasePending(
  * then the next oldest row per user, and so on. A large backlog for one user cannot fill the
  * whole batch while other users have due rows.
  *
- * The candidate set is bounded before ranking: one bounded pass takes at most `limit` due users
- * from the supporting partial index, and the lateral step reads at most `limit` due rows per
- * user, so the window never sorts an entire user's backlog.
+ * The candidate set is bounded before ranking: one bounded pass takes at most `userLimit` due
+ * users from the supporting partial index, plus one lookahead user only to report whether more
+ * due users remain. The lateral step reads at most `limit` due rows per selected user, so the
+ * window never sorts an entire user's backlog. Callers pass the last selected user as a cursor
+ * so successive batches walk past it instead of reselecting the same users. The cursor and
+ * lookahead flag come from the database so they follow the same collation as the selection.
  */
-async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<PendingSessionErase[]> {
+async function selectDueEraseBatch(
+  db: WorkerDb,
+  userLimit: number,
+  limit: number,
+  afterUserId: string | null
+): Promise<{ rows: PendingSessionErase[]; nextUserId: string | null; hasMoreUsers: boolean }> {
   const now = new Date().toISOString();
-  const result = await db.execute<{ kiloUserId: string; sessionId: string }>(sql`
+  const cursor = afterUserId;
+  const result = await db.execute<{
+    kiloUserId: string;
+    sessionId: string;
+    nextUserId: string | null;
+    hasMoreUsers: boolean;
+  }>(sql`
     WITH due_users AS (
-      SELECT DISTINCT ON (r.kilo_user_id) r.kilo_user_id
-      FROM cli_session_retirements AS r
-      WHERE r.erase_after IS NOT NULL
-        AND r.erase_after <= ${now}
-      ORDER BY r.kilo_user_id ASC, r.erase_after ASC, r.session_id ASC
-      LIMIT ${limit}
+      SELECT
+        u.kilo_user_id,
+        ROW_NUMBER() OVER (ORDER BY u.kilo_user_id ASC) AS window_rank
+      FROM (
+        SELECT DISTINCT ON (r.kilo_user_id) r.kilo_user_id
+        FROM cli_session_retirements AS r
+        WHERE r.erase_after IS NOT NULL
+          AND r.erase_after <= ${now}
+          AND (${cursor}::text IS NULL OR r.kilo_user_id > ${cursor}::text)
+        ORDER BY r.kilo_user_id ASC, r.erase_after ASC, r.session_id ASC
+        LIMIT ${userLimit + 1}
+      ) AS u
+    ),
+    selected_users AS (
+      SELECT kilo_user_id
+      FROM due_users
+      WHERE window_rank <= ${userLimit}
+    ),
+    batch_state AS (
+      SELECT
+        (SELECT max(kilo_user_id) FROM selected_users) AS next_user_id,
+        EXISTS (SELECT 1 FROM due_users WHERE window_rank > ${userLimit}) AS has_more_users
     ),
     candidates AS (
-      SELECT r.kilo_user_id, r.session_id, r.erase_after
-      FROM due_users AS u
+      SELECT u.kilo_user_id, r.session_id, r.erase_after, b.next_user_id, b.has_more_users
+      FROM selected_users AS u
+      CROSS JOIN batch_state AS b
       CROSS JOIN LATERAL (
         SELECT r.kilo_user_id, r.session_id, r.erase_after
         FROM cli_session_retirements AS r
@@ -79,6 +110,8 @@ async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<Pending
         c.kilo_user_id,
         c.session_id,
         c.erase_after,
+        c.next_user_id,
+        c.has_more_users,
         ROW_NUMBER() OVER (
           PARTITION BY c.kilo_user_id
           ORDER BY c.erase_after ASC, c.session_id ASC
@@ -87,7 +120,9 @@ async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<Pending
     )
     SELECT
       r.kilo_user_id AS "kiloUserId",
-      r.session_id AS "sessionId"
+      r.session_id AS "sessionId",
+      ranked.next_user_id AS "nextUserId",
+      ranked.has_more_users AS "hasMoreUsers"
     FROM ranked
     JOIN cli_session_retirements AS r
       ON r.kilo_user_id = ranked.kilo_user_id
@@ -96,7 +131,12 @@ async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<Pending
     LIMIT ${limit}
     FOR KEY SHARE OF r
   `);
-  return result.rows;
+  const first = result.rows[0];
+  return {
+    rows: result.rows.map(({ kiloUserId, sessionId }) => ({ kiloUserId, sessionId })),
+    nextUserId: first?.nextUserId ?? null,
+    hasMoreUsers: first?.hasMoreUsers ?? false,
+  };
 }
 
 async function erasePendingRows(
@@ -174,18 +214,32 @@ async function drainScheduledSessionErases(
 ): Promise<boolean> {
   const attempted = new Set<string>();
   let allOk = true;
+  let cursor: string | null = null;
   while (Date.now() < deadlineAt) {
-    let rows: PendingSessionErase[] = [];
+    let fetched: PendingSessionErase[] = [];
+    let nextCursor: string | null = null;
+    let hasMoreUsers = false;
     try {
-      rows = await selectDueEraseBatch(db, ERASE_BATCH_SIZE + 1);
+      const batch = await selectDueEraseBatch(db, ERASE_BATCH_SIZE, ERASE_BATCH_SIZE + 1, cursor);
+      fetched = batch.rows;
+      nextCursor = batch.nextUserId;
+      hasMoreUsers = batch.hasMoreUsers;
     } catch {
       // A scheduled caller catches this and resolves; an RPC caller must still reject.
       throw new SessionEraseQueryError();
     }
 
-    if (rows.length === 0) return allOk;
-    const more = rows.length > ERASE_BATCH_SIZE;
-    if (more) rows.pop();
+    if (fetched.length === 0) {
+      if (cursor !== null) {
+        cursor = null;
+        continue;
+      }
+      return allOk;
+    }
+
+    const startedFromFirstUser = cursor === null;
+    const more = fetched.length > ERASE_BATCH_SIZE || hasMoreUsers;
+    const rows = fetched.length > ERASE_BATCH_SIZE ? fetched.slice(0, ERASE_BATCH_SIZE) : fetched;
 
     const fresh = rows.filter(row => {
       const key = `${row.kiloUserId}\n${row.sessionId}`;
@@ -197,7 +251,8 @@ async function drainScheduledSessionErases(
 
     const complete = await erasePendingRows(db, env, route, deadlineAt, fresh);
     allOk = allOk && complete;
-    if (!more) return allOk;
+    if (!more && startedFromFirstUser) return allOk;
+    cursor = nextCursor;
     if (Date.now() >= deadlineAt) return false;
   }
   return false;

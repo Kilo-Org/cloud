@@ -163,6 +163,54 @@ describe('scheduled session erase batch', () => {
     expect(await pendingSessionIds()).toEqual([]);
   });
 
+  it('rotates past a full user window while earlier users keep a due backlog', async () => {
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const deadlineAt = base + 5_000;
+    let current = base;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => current);
+    let clearedCount = 0;
+    const clearMock = vi.mocked(clearSessionLocalState);
+    clearMock.mockImplementation(async () => {
+      clearedCount += 1;
+      if (clearedCount === 12) current = base + 10_000;
+    });
+    try {
+      const users = Array.from(
+        { length: 12 },
+        (_, index) => `user-${String(index).padStart(2, '0')}`
+      );
+      const rowOffsets = [0, 100_000, 200_000];
+      const rowLabels = ['first', 'second', 'third'];
+      for (const [index, user] of users.entries()) {
+        for (const [row, label] of rowLabels.entries()) {
+          await seedRetirement(
+            user,
+            `${user}-${label}`,
+            new Date(base - 3_600_000 + rowOffsets[row]! + index * 1_000).toISOString()
+          );
+        }
+      }
+
+      await expect(drainSessionErases(env, 'scheduled_sweep', deadlineAt)).resolves.toBe(false);
+
+      const cleared = clearedSessions();
+      expect(cleared).toHaveLength(16);
+      for (const user of users) {
+        expect(cleared).toContain(`${user}-first`);
+      }
+      for (const user of users.slice(8)) {
+        expect(cleared).toContain(`${user}-second`);
+      }
+      const remaining = await pendingSessionIds();
+      expect(remaining).toHaveLength(20);
+      expect(remaining).toContain('user-00-second');
+      expect(remaining).toContain('user-00-third');
+    } finally {
+      nowSpy.mockRestore();
+      clearMock.mockImplementation(async () => undefined);
+    }
+  });
+
   it('clears every due user across multiple bounded batches', async () => {
     const base = Date.now() - 3_600_000;
     const users = Array.from(

@@ -26,9 +26,9 @@ import { useTRPC } from '@/lib/trpc/utils';
 import type { ByokModel } from '@/lib/byok/types';
 import { cn } from '@/lib/utils';
 
-const disclaimer = 'Cost tracking is best effort and may differ from your bill.';
+export const costTrackingDisclaimer = 'Cost tracking is best effort and may differ from your bill.';
 const keyPreviewRows = 5;
-const subscriptionNote =
+export const subscriptionNote =
   'We assume a subscription covers this usage, so we don’t estimate per-request costs.';
 
 function SubscriptionIndicator() {
@@ -95,25 +95,34 @@ export function ByokModelsTable({
   const rows = compact && !expanded ? matches.slice(0, keyPreviewRows) : matches;
   const showAvailability = models.some(model => model.available !== undefined);
   // A gateway can report costs even for managed plans, such as MiniMax via Vercel.
-  const showSubscriptionNote = subscription && models.some(model => !model.costTracking);
+  // The key form shows the cost tracking notes itself.
+  const showSubscriptionNote =
+    !compact && subscription && models.some(model => !model.costTracking);
+  const filter = (models.length > 8 || search.length > 0) && (
+    <Input
+      type="search"
+      className={compact ? 'h-8 min-w-40 flex-1' : 'shrink-0'}
+      aria-label="Filter models"
+      placeholder="Filter by name or model ID"
+      value={search}
+      onChange={event => setSearch(event.target.value)}
+    />
+  );
 
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-2">
-      {compact && <p className="text-muted-foreground text-xs">{disclaimer}</p>}
       {showSubscriptionNote && (
         <p className="text-muted-foreground hidden text-xs pointer-coarse:block">
           {subscriptionNote}
         </p>
       )}
-      {(models.length > 8 || search.length > 0) && (
-        <Input
-          type="search"
-          className="shrink-0"
-          aria-label="Filter models"
-          placeholder="Filter by name or model ID"
-          value={search}
-          onChange={event => setSearch(event.target.value)}
-        />
+      {compact ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h3 className="text-sm font-medium">Supported models</h3>
+          {filter}
+        </div>
+      ) : (
+        filter
       )}
       {/* Contain the absolute screen-reader labels here, and let the key form own its scroll. */}
       <div
@@ -223,7 +232,7 @@ function ModelsDialog({
           <DialogTitle className="pr-8 wrap-anywhere">{title}</DialogTitle>
           <DialogDescription className="text-xs">
             {note && `${note} `}
-            {disclaimer}
+            {costTrackingDisclaimer}
           </DialogDescription>
         </DialogHeader>
         {children}

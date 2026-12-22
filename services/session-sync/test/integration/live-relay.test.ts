@@ -240,6 +240,16 @@ async function subscribe(stream: Inbox, afterSeq = 0) {
   return stream.next('subscribed');
 }
 
+it('routes relay stubs by the canonical tenant/session object name', () => {
+  const principal = personal(`relay-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const stub = getRelayStub(testEnv, principal.tenant, sessionID);
+  const canonical = JSON.stringify([principal.tenant.type, principal.tenant.id, sessionID]);
+  expect(stub.id.equals(testEnv.SESSION_RELAY_DO.idFromName(canonical))).toBe(true);
+  const otherSession = JSON.stringify([principal.tenant.type, principal.tenant.id, newSessionID()]);
+  expect(stub.id.equals(testEnv.SESSION_RELAY_DO.idFromName(otherSession))).toBe(false);
+});
+
 it('verifies tickets inside the DO and rejects tickets routed to another tenant/session', async () => {
   const fixture = await setup();
   for (const token of [

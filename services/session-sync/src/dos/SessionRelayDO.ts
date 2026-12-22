@@ -70,6 +70,8 @@ const encoder = new TextEncoder();
 const receiptMs = LIVE_LIMITS.mailboxMaxMs;
 const sequenceBlock = 1024;
 const watchRefreshMs = 75_000;
+const relayName = (tenant: Tenant, sessionID: string) =>
+  JSON.stringify([tenant.type, tenant.id, sessionID]);
 
 function error(status: number, code: string, message: string): Response {
   const headers = new Headers();
@@ -408,7 +410,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (this.purged) return undefined;
     const ticket = await verifyTicket(token, this.env, 'session-relay', this.ctx, source);
     if (this.purged || !ticket?.sessionID) return undefined;
-    const name = JSON.stringify([ticket.tenant.type, ticket.tenant.id, ticket.sessionID]);
+    const name = relayName(ticket.tenant, ticket.sessionID);
     if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
     const parsed = attachmentSchema.shape.ticket.safeParse(ticket);
     return parsed.success ? parsed.data : undefined;
@@ -1266,11 +1268,8 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 }
 
-export function getRelayStub(
+export const getRelayStub = (
   env: Pick<Env, 'SESSION_RELAY_DO'>,
   tenant: Tenant,
   sessionID: string
-) {
-  const name = JSON.stringify([tenant.type, tenant.id, sessionID]);
-  return env.SESSION_RELAY_DO.get(env.SESSION_RELAY_DO.idFromName(name));
-}
+) => env.SESSION_RELAY_DO.get(env.SESSION_RELAY_DO.idFromName(relayName(tenant, sessionID)));

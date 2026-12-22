@@ -107,7 +107,8 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     return upstreamErrorResponse;
   }
 
-  // Reading the body is side-effectful, so accounting reads a clone.
+  // Providers may report usage only at the end of the response. Let accounting read
+  // its clone past any diagnostic capture limit, or Kilo may pay for unrecorded usage.
   const accounting = accountForMicrodollarUsage(
     response.clone(),
     usageContext,

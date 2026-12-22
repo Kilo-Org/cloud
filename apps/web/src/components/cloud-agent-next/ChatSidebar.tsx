@@ -1167,6 +1167,19 @@ export function ChatSidebar({
     () => new Set(activeSessions.map(session => session.id)),
     [activeSessions]
   );
+  const interruptibleSessionIds = useMemo(() => {
+    const scopeOrganizationId = organizationId ?? null;
+    return new Set(
+      activeSessions
+        .filter(
+          session =>
+            Boolean(session.scopedRosterFence) &&
+            session.scopedRosterWorktreeId !== undefined &&
+            session.organizationId === scopeOrganizationId
+        )
+        .map(session => session.id)
+    );
+  }, [activeSessions, organizationId]);
   const activeSessionStatuses = useMemo(
     () => new Map(activeSessions.map(session => [session.id, session.status])),
     [activeSessions]
@@ -1638,7 +1651,7 @@ export function ChatSidebar({
           isActive={session.sessionId === currentSessionId}
           isLive={activeSessionIds.has(session.sessionId)}
           onInterruptSession={
-            activeSessionIds.has(session.sessionId) ? onInterruptSession : undefined
+            interruptibleSessionIds.has(session.sessionId) ? onInterruptSession : undefined
           }
           isInterruptingSession={isInterruptingSession}
           onDeleteSession={onDeleteSession}
@@ -1667,6 +1680,7 @@ export function ChatSidebar({
     },
     [
       activeSessionIds,
+      interruptibleSessionIds,
       canEditFolders,
       clearDrag,
       currentSessionId,
@@ -2021,7 +2035,7 @@ export function ChatSidebar({
                       >
                         {activeS.title}
                       </span>
-                      {onInterruptSession && (
+                      {onInterruptSession && interruptibleSessionIds.has(activeS.id) && (
                         <button
                           type="button"
                           className="text-muted-foreground hover:text-foreground shrink-0"

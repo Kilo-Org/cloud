@@ -16,7 +16,25 @@ import {
   PRIVATE_DISCOVERY_TTL_MS,
   UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
 } from './protocol-2026';
-import type { Catalog, ForwardedAuth } from './types';
+import {
+  JSON_RPC_ERROR_CODES,
+  ProtocolAuthorityFailure,
+  UnknownToolFailure,
+  type Catalog,
+  type ForwardedAuth,
+} from './types';
+
+describe('JSON-RPC error code table', () => {
+  it('is frozen and shared by protocol helpers and error classes', () => {
+    expect(Object.isFrozen(JSON_RPC_ERROR_CODES)).toBe(true);
+    expect(HEADER_MISMATCH_ERROR_CODE).toBe(JSON_RPC_ERROR_CODES.HEADER_MISMATCH);
+    expect(UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE).toBe(
+      JSON_RPC_ERROR_CODES.UNSUPPORTED_PROTOCOL_VERSION
+    );
+    expect(new UnknownToolFailure('missing').code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+    expect(new ProtocolAuthorityFailure('denied').code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+  });
+});
 
 const AUTH: ForwardedAuth = {
   authorization: 'Bearer kilo-token',

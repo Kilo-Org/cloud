@@ -210,6 +210,7 @@ function faviconIcon(siteUrl: string): DirectByokProviderListing['icon'] {
  */
 export function providerListing(listing: {
   siteUrl: string;
+  iconTreatment?: 'mono';
   training: boolean;
   retainsPrompts: boolean;
   termsOfServiceURL: string;
@@ -223,7 +224,10 @@ export function providerListing(listing: {
       termsOfServiceURL: listing.termsOfServiceURL,
       privacyPolicyURL: listing.privacyPolicyURL,
     },
-    icon: faviconIcon(listing.siteUrl),
+    icon: {
+      ...faviconIcon(listing.siteUrl),
+      ...(listing.iconTreatment && { treatment: listing.iconTreatment }),
+    },
   };
 }
 

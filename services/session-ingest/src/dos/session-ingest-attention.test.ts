@@ -30,6 +30,29 @@ describe('completedAssistantMessageIdFromItemData', () => {
     ).toBeUndefined();
   });
 
+  it('returns the id for a completed assistant message with extra fields', () => {
+    expect(
+      completedAssistantMessageIdFromItemData(
+        JSON.stringify({
+          id: 'msg-1',
+          role: 'assistant',
+          time: { created: 1, completed: 2 },
+          error: { name: 'APIError' },
+          cost: 0.5,
+          extra: true,
+        })
+      )
+    ).toBe('msg-1');
+  });
+
+  it('returns undefined for a completed assistant message without an id', () => {
+    expect(
+      completedAssistantMessageIdFromItemData(
+        JSON.stringify({ role: 'assistant', time: { created: 1, completed: 2 } })
+      )
+    ).toBeUndefined();
+  });
+
   it('returns undefined for a user message', () => {
     expect(
       completedAssistantMessageIdFromItemData(

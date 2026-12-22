@@ -70,7 +70,9 @@ import type { DeliveryTail } from '../audit/log';
  * never BFF-asserted. Staff entitlement is re-checked against STS's own allowlist before
  * anything else on every route except dev list/read/export, which any verified Kilo admin
  * may use; the ledger re-checks the same split. All Infisical calls and the approval ledger
- * live on this side of the boundary. No production value read exists in this file.
+ * live on this side of the boundary. Execute-write reads production `/shared` values into
+ * memory for blind-hash duplicate detection, but no production value is returned to clients,
+ * logged, or persisted.
  */
 
 type RawSecretCrudLedger = Pick<

@@ -7,7 +7,6 @@ import {
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_metadata,
   organization_invitations,
   organization_memberships,
   organization_user_limits,
@@ -18,6 +17,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 
 import { demoOrganizationSettings } from './sales-demo-settings';
@@ -287,13 +287,7 @@ export async function restoreSalesDemoOrganization(args: {
     });
   }
 
-  await txn.execute(sql`
-    DELETE FROM ${microdollar_usage_metadata}
-    WHERE id IN (
-      SELECT id FROM microdollar_usage WHERE organization_id = ${organizationId}
-    )
-  `);
-  await txn.delete(microdollar_usage).where(eq(microdollar_usage.organization_id, organizationId));
+  await deleteUsageRows(txn, eq(microdollar_usage.organization_id, organizationId));
   await txn.delete(exa_usage_log).where(eq(exa_usage_log.organization_id, organizationId));
   await txn.delete(exa_monthly_usage).where(eq(exa_monthly_usage.organization_id, organizationId));
   await txn

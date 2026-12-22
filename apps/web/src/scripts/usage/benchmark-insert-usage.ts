@@ -5,6 +5,7 @@ import path from 'path';
 import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
 import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
+import { microdollar_usage_v2 } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import type {
   CoreUsage,
@@ -46,6 +47,13 @@ function pickRandom<T>(arr: T[], rand: number): T {
   return arr[Math.floor(rand * arr.length)];
 }
 
+// Reuse a bounded key space across runs. Truncating these shared dictionaries would orphan
+// references in rollups, guardrail usage and manual labels that the benchmark doesn't own.
+function benchmarkKey(kind: string, count: number, length: number): string {
+  const index = Math.floor(Math.random() * count);
+  return `bench-${kind}-${index}`.padEnd(Math.round(length), 'x');
+}
+
 type UniquePools = {
   userAgents: string[];
   ips: string[];
@@ -69,11 +77,7 @@ function generateRandomRecord(
     kilo_user_id: pickRandom(uniquePools.userIds, Math.random()),
     organization_id: maybeNull(randomUUID(), usageStats.organization_id_null_pct),
     provider: maybeNull(
-      randomString(
-        usageStats.provider_avg_len,
-        usageStats.provider_min_len,
-        usageStats.provider_max_len
-      ),
+      benchmarkKey('p', 16, usageStats.provider_avg_len),
       usageStats.provider_null_pct
     ),
     cost: randomInt(usageStats.cost_avg, usageStats.cost_min, usageStats.cost_max),
@@ -83,32 +87,20 @@ function generateRandomRecord(
     cache_hit_tokens: randomInt(usageStats.cache_hit_tokens_avg),
     created_at,
     model: maybeNull(
-      randomString(usageStats.model_avg_len, usageStats.model_min_len, usageStats.model_max_len),
+      benchmarkKey('model', 256, usageStats.model_avg_len),
       usageStats.model_null_pct
     ),
     requested_model: maybeNull(
-      randomString(
-        usageStats.requested_model_avg_len,
-        usageStats.requested_model_min_len,
-        usageStats.requested_model_max_len
-      ),
+      benchmarkKey('model', 256, usageStats.requested_model_avg_len),
       usageStats.requested_model_null_pct
     ),
     has_error: Math.random() < 0.01,
     inference_provider: maybeNull(
-      randomString(
-        usageStats.inference_provider_avg_len,
-        usageStats.inference_provider_min_len,
-        usageStats.inference_provider_max_len
-      ),
+      benchmarkKey('p', 32, usageStats.inference_provider_avg_len),
       usageStats.inference_provider_null_pct
     ),
     project_id: maybeNull(
-      randomString(
-        usageStats.project_id_avg_len,
-        usageStats.project_id_min_len,
-        usageStats.project_id_max_len
-      ),
+      benchmarkKey('project', uniquePools.userIds.length, usageStats.project_id_avg_len),
       usageStats.project_id_null_pct
     ),
   };
@@ -148,12 +140,12 @@ function generateRandomRecord(
     editor_name: maybeNull(pickRandom(['vscode', 'cursor', 'windsurf', 'vim'], Math.random()), 30),
     api_kind: maybeNull(pickRandom(GatewayApiKindSchema.options, Math.random()), 20),
     has_tools: maybeNull(Math.random() < 0.3, 20),
-    machine_id: maybeNull(`machine-${Math.random().toString(36).substring(2, 10)}`, 40),
+    machine_id: maybeNull(benchmarkKey('machine', uniquePools.userIds.length * 2, 64), 40),
     feature: maybeNull(
       pickRandom(['vscode-extension', 'cloud-agent', 'autocomplete', 'cli'], Math.random()),
       50
     ),
-    session_id: maybeNull(`session-${randomUUID().slice(0, 8)}`, 60),
+    session_id: maybeNull(benchmarkKey('session', uniquePools.userIds.length * 20, 32), 60),
     client_request_id: null,
     mode: maybeNull(
       pickRandom(['code', 'build', 'architect', 'ask', 'debug', 'plan', 'general'], Math.random()),
@@ -191,8 +183,9 @@ function generateStringPool(
 
 async function truncateTables() {
   console.log('Truncating tables and cleaning up benchmark users...');
-  await db.execute(sql`TRUNCATE TABLE microdollar_usage_metadata CASCADE`);
-  await db.execute(sql`TRUNCATE TABLE microdollar_usage CASCADE`);
+  await db.execute(
+    sql`TRUNCATE TABLE microdollar_usage_metadata, microdollar_usage, ${microdollar_usage_v2} CASCADE`
+  );
   await db.execute(sql`TRUNCATE TABLE http_user_agent CASCADE`);
   await db.execute(sql`TRUNCATE TABLE http_ip CASCADE`);
   await db.execute(sql`TRUNCATE TABLE vercel_ip_country CASCADE`);

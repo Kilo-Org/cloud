@@ -289,10 +289,46 @@ describe('computeSessionMetrics', () => {
         cost: 0,
         error: { name: 'MessageOutputLengthError', data: {} },
       }),
+      makeItem('message', { role: 'assistant', error: { name: 'UnknownError' } }),
     ];
     const result = computeSessionMetrics(items, 'completed');
-    expect(result.totalErrors).toBe(2);
-    expect(result.errorsByType).toEqual({ APIError: 1, MessageOutputLengthError: 1 });
+    expect(result.totalErrors).toBe(3);
+    expect(result.errorsByType).toEqual({
+      APIError: 1,
+      MessageOutputLengthError: 1,
+      UnknownError: 1,
+    });
+  });
+
+  it('reads independently present assistant message fields', () => {
+    const items = [
+      makeItem('message', { role: 'assistant', cost: 0.25 }),
+      makeItem('message', { role: 'assistant', tokens: { input: 5 } }),
+      makeItem('message', { role: 'assistant', time: { created: 2000 } }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalCost).toBeCloseTo(0.25);
+    expect(result.totalTokens.input).toBe(5);
+    expect(result.timeToFirstResponseMs).toBeUndefined();
+  });
+
+  it('counts tool parts with omitted input', () => {
+    const items = [
+      makeItem('part', {
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'completed' },
+      }),
+      makeItem('part', {
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'error' },
+      }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.toolCallsByType).toEqual({ bash: 2 });
+    expect(result.toolErrorsByType).toEqual({ bash: 1 });
+    expect(result.totalErrors).toBe(1);
   });
 
   describe('termination reason', () => {

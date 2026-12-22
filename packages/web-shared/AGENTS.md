@@ -25,6 +25,13 @@ The usage wire contract lives in `@kilocode/usage-contracts`. Import it directly
 
 ## AI gateway request compatibility
 
+Resolve conflicts in incoming requests in favor of OpenRouter's documented
+fields for that endpoint. Accept aliases when the documented field is absent.
+Do this before applying custom LLM or private model configuration. Respect
+`reasoning_effort_map`, `remove_from_body`, and `extra_body` as configured.
+A selected reasoning transform is also explicit configuration: let it produce
+the upstream format. Do not reapply client alias rules to the configured body.
+
 Accept unknown request fields by default for forward compatibility: SDKs and
 providers can add options before the gateway knows about them. Validate the
 fields the gateway relies on. On proxy paths, preserve other fields, including
@@ -83,6 +90,10 @@ work, work after the upstream request starts, and exceptional paths may use it.
   `logMicrodollarUsageAndReportToBouncer`. This file owns that policy: the usage
   wire contract in `@kilocode/usage-contracts` states only the wire invariants
   and points here.
+- `processUsage.ts` dual-writes `microdollar_usage_v2` atomically with the legacy
+  usage and metadata rows. The legacy tables remain authoritative for queries
+  and deduplication. Follow [the database dual-write rules](../db/AGENTS.md#microdollar-usage-dual-writes)
+  for every usage schema or writer change.
 - Selected usage publishes its finalized record through the selected queue
   transport; in production that is the authenticated Cloudflare ingress, whose
   consumer calls the existing Frankfurt `/api/internal/usage/record` writer.

@@ -1130,7 +1130,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       return { settings: updatedSettings };
     }),
 
-  updateDataCollection: organizationBillingMutationProcedure
+  updateDataCollection: organizationAdminMutationProcedure
     .input(UpdateDataCollectionInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -1178,7 +1178,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       };
     }),
 
-  updateProjectsUIEnabled: organizationBillingMutationProcedure
+  updateProjectsUIEnabled: organizationAdminMutationProcedure
     .input(UpdateProjectsUIEnabledInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {

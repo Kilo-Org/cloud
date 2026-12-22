@@ -78,6 +78,15 @@ const ACCOUNT_AND_SESSION_SUFFIX = sql.raw(`
           and "organization_memberships"."kilo_user_id" = `);
 
 const DIRECT_ACCESS_MIDDLE = sql.raw(`
+          and NOT EXISTS (
+            SELECT 1
+            FROM "organization_service_accounts" AS "membership_service_account"
+            WHERE "membership_service_account"."kilo_user_id" = "organization_memberships"."kilo_user_id"
+              AND (
+                "membership_service_account"."status" <> 'active'
+                OR "membership_service_account"."deleted_at" IS NOT NULL
+              )
+          )
         )
       WHERE a.organization_id IS NOT NULL
         AND `);
@@ -103,6 +112,15 @@ const INHERITED_ACCESS_BEFORE_ROLES = sql.raw(`
           and "parent_organization_memberships"."role" in `);
 
 const INHERITED_ACCESS_WHERE = sql.raw(`
+          and NOT EXISTS (
+            SELECT 1
+            FROM "organization_service_accounts" AS "membership_service_account"
+            WHERE "membership_service_account"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id"
+              AND (
+                "membership_service_account"."status" <> 'active'
+                OR "membership_service_account"."deleted_at" IS NOT NULL
+              )
+          )
         )
       WHERE a.organization_id IS NOT NULL
         AND `);

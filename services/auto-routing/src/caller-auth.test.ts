@@ -183,24 +183,28 @@ describe('organization-context caller authentication', () => {
     expect(result.organizationMemberBalanceMicrodollars).toBe(0);
   });
 
-  it('gives an inactive or deleted service account no member allowance', async () => {
-    const suspended = await caller(
+  it('refuses an inactive or deleted service account through effective membership', async () => {
+    const suspended = await refusal(
       accountRow({
+        direct_role: null,
         service_account_id: 'sa-1',
         service_account_status: 'suspended',
         service_account_deleted_at: null,
       })
     );
-    expect(suspended.organizationMemberBalanceMicrodollars).toBe(0);
+    expect(suspended.code).toBe('forbidden');
+    expect(suspended.message).toBe('Not a member of the organization');
 
-    const deleted = await caller(
+    const deleted = await refusal(
       accountRow({
+        direct_role: null,
         service_account_id: 'sa-1',
         service_account_status: 'active',
         service_account_deleted_at: '2026-01-01T00:00:00.000Z',
       })
     );
-    expect(deleted.organizationMemberBalanceMicrodollars).toBe(0);
+    expect(deleted.code).toBe('forbidden');
+    expect(deleted.message).toBe('Not a member of the organization');
 
     const active = await caller(
       accountRow({

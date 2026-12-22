@@ -44,6 +44,14 @@ beforeAll(async () => {
       organization_id uuid NOT NULL,
       kilo_user_id text NOT NULL,
       role text NOT NULL
+    );
+    CREATE TEMP TABLE organization_service_accounts (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      name text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      deleted_at timestamptz
     )
   `);
 });
@@ -55,7 +63,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.db.execute(sql`
     TRUNCATE pg_temp.kilocode_users, pg_temp.cli_sessions_v2,
-      pg_temp.organizations, pg_temp.organization_memberships
+      pg_temp.organizations, pg_temp.organization_memberships,
+      pg_temp.organization_service_accounts
   `);
   await client.db.execute(sql`
     INSERT INTO pg_temp.kilocode_users (id) VALUES (${user})
@@ -134,6 +143,72 @@ describe('scoped upload access lock PostgreSQL queries', () => {
     `);
     await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
     await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+  });
+
+  it('rejects a direct membership whose service account is suspended or soft-deleted', async () => {
+    await insertSession(childOrg);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${childOrg}::uuid, ${user}, 'member')
+    `);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_service_accounts (organization_id, kilo_user_id, name, status)
+      VALUES (${childOrg}::uuid, ${user}, 'Direct service account', 'suspended')
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+
+    await client.db.execute(sql`
+      UPDATE pg_temp.organization_service_accounts
+      SET status = 'active', deleted_at = now()
+      WHERE kilo_user_id = ${user}
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+
+    await client.db.execute(sql`
+      UPDATE pg_temp.organization_service_accounts
+      SET deleted_at = NULL
+      WHERE kilo_user_id = ${user}
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
+      organizationId: childOrg,
+      revision: 'rev-1',
+      personalDiffEligible: false,
+    });
+  });
+
+  it('rejects an inherited parent membership whose service account is suspended or soft-deleted', async () => {
+    await insertSession(childOrg);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${parentOrg}::uuid, ${user}, 'owner')
+    `);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_service_accounts (organization_id, kilo_user_id, name, status)
+      VALUES (${parentOrg}::uuid, ${user}, 'Parent service account', 'suspended')
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+
+    await client.db.execute(sql`
+      UPDATE pg_temp.organization_service_accounts
+      SET status = 'active', deleted_at = now()
+      WHERE kilo_user_id = ${user}
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+
+    await client.db.execute(sql`
+      UPDATE pg_temp.organization_service_accounts
+      SET deleted_at = NULL
+      WHERE kilo_user_id = ${user}
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
+      organizationId: childOrg,
+      revision: 'rev-1',
+      personalDiffEligible: false,
+    });
   });
 
   it('rejects a blocked account and a missing membership', async () => {

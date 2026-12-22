@@ -50,6 +50,7 @@ beforeAll(async () => {
   for (const statement of [
     `GRANT SELECT (id, api_token_pepper, blocked_at, blocked_reason) ON kilocode_users TO ${READER}`,
     `GRANT SELECT (id, kilo_user_id, organization_id) ON organization_memberships TO ${READER}`,
+    `GRANT SELECT (kilo_user_id, status, deleted_at) ON organization_service_accounts TO ${READER}`,
     `GRANT SELECT (id, deleted_at, parent_organization_id, external_org_id) ON organizations TO ${READER}`,
     `GRANT SELECT (organization_id, domain) ON organization_sso_domains TO ${READER}`,
     `GRANT SELECT ON organization_local_session_sync_policy TO ${READER}`,

@@ -36,6 +36,15 @@ function compile(query: unknown) {
   return new PgDialect().sqlToQuery(query as SQL);
 }
 
+function expectServiceAccountExclusion(cte: string, membershipAlias: string): void {
+  expect(cte).toMatch(
+    new RegExp(
+      String.raw`and NOT EXISTS \(\s*SELECT 1\s+FROM "organization_service_accounts" AS "membership_service_account"\s+WHERE "membership_service_account"\."kilo_user_id" = "${membershipAlias}"\."kilo_user_id"\s+AND \(\s+"membership_service_account"\."status" <> 'active'\s+OR "membership_service_account"\."deleted_at" IS NOT NULL\s+\)\s+\)`,
+      'i'
+    )
+  );
+}
+
 describe('scoped upload access lock', () => {
   it('locks a personal upload with one direct statement and preserves lock order', async () => {
     const { tx, execute } = makeTx(personalRow);
@@ -106,7 +115,14 @@ describe('scoped upload access lock', () => {
     );
     expect(sql).toMatch(/"organizations"\."deleted_at" is null/i);
     expect(sql).toMatch(/"parent_organizations"\."deleted_at" is null/i);
-    const inheritedAccess = sql.slice(sql.indexOf('inherited_access AS MATERIALIZED'));
+    const directAccessStart = sql.indexOf('direct_access AS MATERIALIZED');
+    const inheritedAccessStart = sql.indexOf('inherited_access AS MATERIALIZED');
+    expect(directAccessStart).toBeGreaterThan(-1);
+    expect(inheritedAccessStart).toBeGreaterThan(directAccessStart);
+    const directAccess = sql.slice(directAccessStart, inheritedAccessStart);
+    const inheritedAccess = sql.slice(inheritedAccessStart);
+    expectServiceAccountExclusion(directAccess, 'organization_memberships');
+    expectServiceAccountExclusion(inheritedAccess, 'parent_organization_memberships');
     expect(inheritedAccess).toMatch(
       /WHERE a\.organization_id IS NOT NULL\s+AND "organizations"\."deleted_at" is null\s+FOR SHARE OF "organizations", parent_organizations, parent_organization_memberships/i
     );

@@ -1816,9 +1816,8 @@ source version. Every check runs before the first write: `imported` or `already_
 `409 retry_later sso_connection_unknown` until the organization's SSO sync arrives; `409 refused`
 with `deleted`, `stale`, `credential_recovery_required`, `identity_taken`, `email_taken`,
 `passkey_taken` or `sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a
-connection of another organization, or on an inactive connection). The independent
-`UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE` switch enables the required-domain import check; it stays
-off by default. Broad admission must always enforce the synced SSO policy.
+connection of another organization, or on an inactive connection). Snapshot imports always enforce
+the synced SSO domain policy.
 
 **Credential removal.** The Web authority scope can additionally send `credential-removal`.
 The event identifies one legacy identity or passkey, not all methods on the account. An import that changes a provider

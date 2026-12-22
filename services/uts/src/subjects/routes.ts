@@ -74,7 +74,6 @@ export type InternalDeps = {
     request: SelectedOrganizationMobileCurrentRequest
   ) => Promise<{ current: boolean }>;
   bulk?: BulkImportDeps | null;
-  importSsoPolicyEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;

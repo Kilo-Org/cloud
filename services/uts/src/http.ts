@@ -1154,7 +1154,6 @@ async function handleMintRequest(
         pathname === UTS_AUTHORITY_READINESS_HEARTBEAT_PATH
           ? bulkReadinessDeps(env, config, ctx, importContinuity, mintOf().ssoAuthority)
           : null,
-      importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
       serviceTokens: mintOf().serviceTokens,
       subjects: subjectDeps(env, ctx, config, mintOf().ssoAuthority),
       importSubjects:

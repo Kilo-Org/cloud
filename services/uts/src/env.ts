@@ -61,7 +61,6 @@ const EnvVarsSchema = z
      */
     UTS_PERSONAL_DOMAIN_SSO_MODE: z.enum(['observe', 'enforce']).optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
-    UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -203,8 +202,6 @@ export type UtsConfig = {
   personalDomainSsoMode?: 'observe' | 'enforce';
   /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
   accountImportBulkReceiver?: true;
-  /** Enforces the synced SSO domain policy at the account import boundary. */
-  accountImportSsoPolicy?: true;
   /**
    * The platform-admin staff accounts the staff-only routes (emergency key removal and
    * credential-recovery clear) and staff-only scope mints admit; absent refuses all.
@@ -305,8 +302,6 @@ export type Env = {
   STS_URL?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
-  /** `on` enforces the synced SSO domain policy at the account import boundary. */
-  UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
   /**
    * Exact production registration pairs with approved owned-account evidence, inline JSON or the
    * `bundled:production` selector derived from `import-continuity-evidence.json`. Unset disables
@@ -418,9 +413,6 @@ export function readConfig(env: Env): UtsConfig {
     personalDomainSsoMode: vars.UTS_PERSONAL_DOMAIN_SSO_MODE ?? 'observe',
     ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
       ? { accountImportBulkReceiver: true as const }
-      : {}),
-    ...(vars.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on'
-      ? { accountImportSsoPolicy: true as const }
       : {}),
 
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),

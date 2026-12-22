@@ -13,10 +13,9 @@ import pg from 'pg';
 import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
-// Run one local mint Worker with UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE=on at UTS_E2E_BASE_URL and
-// one with it off at UTS_E2E_DISABLED_BASE_URL; UTS_E2E_ADMIN_URL is the admin Postgres
-// connection. The expected 503 Retry-After: 60 response is the unbound IDENTITY_STORE route
-// guard, not the SSO policy mode.
+// Run one local mint Worker with IDENTITY_STORE bound at UTS_E2E_BASE_URL and one with
+// IDENTITY_STORE unbound at UTS_E2E_DISABLED_BASE_URL; UTS_E2E_ADMIN_URL is the admin Postgres
+// connection. Snapshot imports unconditionally enforce the required-SSO domain policy.
 function base(name: string) {
   const url = new URL(process.env[name] ?? '');
   assert(
@@ -434,15 +433,6 @@ try {
     ],
   } satisfies AccountImportRequest;
   await expectImport(ssoSnapshot, { outcome: 'refused', error: 'sso_authority_mismatch' }, 409);
-  assert.equal(
-    (
-      await post(UTS_ACCOUNT_IMPORT_PATH, ssoSnapshot, {
-        scope: UTS_ACCOUNT_IMPORT_SCOPE,
-        url: disabled,
-      })
-    ).status,
-    200
-  );
 
   console.log(
     'PASS credential removal HTTP admission, import fencing, reordering, recovery containment and deletion'

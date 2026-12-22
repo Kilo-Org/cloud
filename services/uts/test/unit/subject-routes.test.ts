@@ -764,7 +764,6 @@ describe('import and authority sync', () => {
     expect(
       await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
         ...baseDeps,
-        importSsoPolicyEnabled: false,
         importSubjects: {
           ...trackingImporter,
           subjects: work =>

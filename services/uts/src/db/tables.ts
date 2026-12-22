@@ -2,6 +2,12 @@ import {
   firstPartyClient,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  UTS_ATTESTATION_TYPES,
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_DELIVERY_STATES,
+  UTS_NOTICE_KINDS,
+  UTS_SIGN_IN_PROVIDERS,
+  UTS_TICKET_PURPOSES,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import {
@@ -23,7 +29,6 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { UTS_NOTICE_ATTEMPT_OUTCOMES, UTS_NOTICE_KINDS } from '@kilocode/uts-contracts';
 import {
   accountId,
   audience,
@@ -49,12 +54,7 @@ export const attestationState = uts.enum('attestation_state', [
   'refused',
   'exempt',
 ]);
-export const attestationType = uts.enum('attestation_type', [
-  'app_attest_key',
-  'app_attest_assertion',
-  'play_integrity',
-  'e2e_ed25519',
-]);
+export const attestationType = uts.enum('attestation_type', UTS_ATTESTATION_TYPES);
 export const authMethod = uts.enum('auth_method', [
   'oauth',
   'sso',
@@ -118,12 +118,7 @@ export const gatedAction = uts.enum('gated_action', [
 export const grantStatus = uts.enum('grant_status', ['active', 'revoked']);
 export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', UTS_NOTICE_ATTEMPT_OUTCOMES);
 export const noticeChannel = uts.enum('notice_channel', ['push', 'email', 'in_app']);
-export const noticeDelivery = uts.enum('notice_delivery', [
-  'pending',
-  'sending',
-  'delivered',
-  'failed',
-]);
+export const noticeDelivery = uts.enum('notice_delivery', UTS_NOTICE_DELIVERY_STATES);
 export const noticeKind = uts.enum('notice_kind', UTS_NOTICE_KINDS);
 export const revocationKind = uts.enum('revocation_kind', [
   'subject',
@@ -163,19 +158,7 @@ export const revokeReason = uts.enum('revoke_reason', [
 export const sandboxGrantStatus = uts.enum('sandbox_grant_status', ['active', 'ended']);
 export const sessionStatus = uts.enum('session_status', ['active', 'revoked']);
 export const signInIntent = uts.enum('sign_in_intent', ['sign_in', 'link']);
-export const signInProvider = uts.enum('sign_in_provider', [
-  'google',
-  'openai',
-  'anthropic',
-  'anaconda',
-  'apple',
-  'github',
-  'gitlab',
-  'discord',
-  'linkedin',
-  'workos',
-  'email',
-]);
+export const signInProvider = uts.enum('sign_in_provider', UTS_SIGN_IN_PROVIDERS);
 export const signInSessionKind = uts.enum('sign_in_session_kind', ['browser', 'device']);
 export const stepUpPurpose = uts.enum('step_up_purpose', ['gate', 'admin']);
 export const subjectOperation = uts.enum('subject_operation', [
@@ -198,12 +181,8 @@ export const REVOKING_TOMBSTONE_OPERATIONS = [
 ] as const satisfies readonly (typeof subjectOperation.enumValues)[number][];
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',
-  'stream',
-  'terminal',
-  'preview',
-  'dispatch',
-  'download',
-]);
+  ...UTS_TICKET_PURPOSES,
+] as const);
 export const webauthnCeremony = uts.enum('webauthn_ceremony', [
   'registration',
   'sign_in',

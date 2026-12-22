@@ -14,7 +14,7 @@ import {
   ImportContinuityAttestationSchema,
   importContinuityProvider,
 } from './account-import-continuity';
-import { UTS_OAUTH_PROVIDERS } from './signin-methods';
+import { UTS_SIGN_IN_PROVIDERS } from './signin-methods';
 
 /**
  * Subject operations, identity import and authority sync (design 5.2, 5.6). The web app and Workers
@@ -197,7 +197,7 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
 ]);
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
 
-const IMPORTABLE_PROVIDERS = [...UTS_OAUTH_PROVIDERS, 'workos', 'email'] as const;
+const IMPORTABLE_PROVIDERS = UTS_SIGN_IN_PROVIDERS;
 const ProviderSchema = z.enum(IMPORTABLE_PROVIDERS);
 
 /**

@@ -5,6 +5,7 @@ export const SENSITIVE_QUERY_PARAMS = new Set([
   'confirm_code',
   'email',
   'fuzzysearch',
+  'repofullname',
   'state',
   'token',
 ]);

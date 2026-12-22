@@ -211,6 +211,34 @@ describe('sanitizeSentryRequestData', () => {
     expect(result.request?.query_string).toBe('installation_id=12345');
   });
 
+  test('redacts repository filter canaries from request metadata', () => {
+    const repoCanary = 'canary-private-repo-marker-9e4a2c';
+    const reportPath = '/organizations/acme/security/audit-report';
+    const reportUrl = `https://app.kilo.ai${reportPath}?repoFullName=${repoCanary}&tab=findings`;
+    const sanitizedUrl = `https://app.kilo.ai${reportPath}?tab=findings`;
+    const event: Event = {
+      request: {
+        url: reportUrl,
+        query_string: `repoFullName=${repoCanary}&tab=findings`,
+        headers: { referer: reportUrl },
+        method: 'GET',
+      },
+      contexts: {
+        nextjs: {
+          request_path: `${reportPath}?repoFullName=${repoCanary}&tab=findings`,
+        },
+      },
+    };
+
+    const result = sanitizeSentryRequestData(event);
+
+    expect(JSON.stringify(result)).not.toContain(repoCanary);
+    expect(result.request?.url).toBe(sanitizedUrl);
+    expect(result.request?.query_string).toBe('tab=findings');
+    expect(result.request?.headers?.referer).toBe(sanitizedUrl);
+    expect(result.contexts?.nextjs?.request_path).toBe(`${reportPath}?tab=findings`);
+  });
+
   test('removes duplicate and mixed-case keys while keeping encoded values', () => {
     const event: Event = {
       request: {

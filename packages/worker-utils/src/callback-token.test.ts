@@ -6,6 +6,7 @@ import {
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
   CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
+  deriveCallbackTokenV2,
   verifyCallbackToken,
 } from './callback-token.js';
 import { resetInternalAuthObservation } from './internal-auth-observation.js';
@@ -18,18 +19,20 @@ const BASE_PARAMS = {
 } as const;
 
 describe('callback tokens', () => {
-  it('emits and verifies v2 HMAC-SHA-384 tokens and refuses legacy v1 tokens', async () => {
+  it('emits v2 by default and still verifies legacy v1 bytes bound to version, secret and resource', async () => {
     const message = 'security-analysis-callback:9:finding-1';
     const v1 = createHmac('sha256', SECRET).update(`callback:v1:${message}`).digest('hex');
     const v2 = await deriveCallbackToken(BASE_PARAMS);
+    expect(v2).toBe(await deriveCallbackTokenV2(BASE_PARAMS));
     const tag = createHmac('sha384', SECRET).update(`callback:v2:${message}`).digest('hex');
     expect(v2).toBe(`v2.${tag}`);
-    const params = { ...BASE_PARAMS, token: v2 };
-    expect(await verifyCallbackToken(params)).toBe(true);
-    expect(await verifyCallbackToken({ ...params, secret: 'wrong' })).toBe(false);
-    expect(await verifyCallbackToken({ ...params, resourceParts: ['finding-2'] })).toBe(false);
+    for (const token of [v1, v2]) {
+      const params = { ...BASE_PARAMS, token };
+      expect(await verifyCallbackToken(params)).toBe(true);
+      expect(await verifyCallbackToken({ ...params, secret: 'wrong' })).toBe(false);
+      expect(await verifyCallbackToken({ ...params, resourceParts: ['finding-2'] })).toBe(false);
+    }
     for (const token of [
-      v1,
       v1.slice(1),
       `v2.${v1}`,
       v2.slice(3),

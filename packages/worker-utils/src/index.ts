@@ -237,6 +237,7 @@ export {
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
   CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
+  deriveCallbackTokenV2,
   verifyCallbackToken,
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';

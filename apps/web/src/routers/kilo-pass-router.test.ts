@@ -4577,8 +4577,8 @@ describe('kiloPassRouter', () => {
       const phases = updateArgs.phases ?? [];
       expect(phases).toHaveLength(2);
       for (const phase of phases) {
-        expect(phase.discounts).toEqual([]);
-        expect(phase.default_tax_rates).toEqual([]);
+        expect(phase.discounts).toBe('');
+        expect(phase.default_tax_rates).toBe('');
         expect(phase.automatic_tax).toEqual({ enabled: false });
       }
     });

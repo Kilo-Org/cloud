@@ -164,8 +164,8 @@ function preservedSchedulePhaseSettings(
 
   const liability = phase.automatic_tax?.liability;
   return {
-    discounts,
-    default_tax_rates: defaultTaxRateIds,
+    discounts: discounts.length > 0 ? discounts : '',
+    default_tax_rates: defaultTaxRateIds.length > 0 ? defaultTaxRateIds : '',
     ...(phase.automatic_tax
       ? {
           automatic_tax: {

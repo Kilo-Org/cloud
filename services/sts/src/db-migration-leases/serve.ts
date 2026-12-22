@@ -55,7 +55,9 @@ export function recordDbMigrationLeaseDenial(
 /**
  * Issues one short-lived Postgres migration login for a verified GitHub Actions job. The policy
  * must list a `db-migration-lease` grant; if the request names `target`, it must match the grant's
- * target. Never retried by STS: creating a Postgres role has a side effect at the database.
+ * target. STS sends the request once; `DbMigrationLeaseDO` retries transient SQLSTATE 08006
+ * connection failures a bounded number of times and schedules defensive cleanup for a create whose
+ * answer may have been lost.
  */
 export async function serveDbMigrationLease(
   env: Env,

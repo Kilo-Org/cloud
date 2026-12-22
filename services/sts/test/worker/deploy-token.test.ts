@@ -1114,13 +1114,13 @@ describe('mint', () => {
           ttlSeconds: 900,
         };
       });
-    const issue = (workload: string, jobWorkflowRef: string) =>
+    const issue = (workload: string, jobWorkflowRef: string, request: { script?: string } = {}) =>
       serveDeployToken(
         env,
         { ...config, environment: 'production' },
         {
           caller: { workload, identity: 'github', run: { jobWorkflowRef, runId: '1' }, claims: {} },
-          request: {},
+          request,
           policies: policyIndex,
           waitUntil: promise => pending.push(promise),
         }
@@ -1134,8 +1134,9 @@ describe('mint', () => {
     ).toMatchObject({ status: 'unavailable' });
     expect(
       await issue(
-        'ci-deploy-kilo-bench',
-        'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main'
+        'ci-deploy-sts',
+        'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
+        { script: 'sts' }
       )
     ).toMatchObject({ status: 'ok' });
     expect(oldMint.mock.calls[0]?.[0].grant.allowAllScripts).toBe(true);

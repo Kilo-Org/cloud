@@ -6,6 +6,7 @@ import {
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
   withGrafanaProxySecret,
+  type GrafanaProxySecretContract,
 } from './proxy-secret';
 
 describe('deriveGrafanaProxySecret', () => {
@@ -28,9 +29,24 @@ describe('proxy header contract', () => {
 });
 
 describe('fingerprintGrafanaProxySecret', () => {
+  const contract: GrafanaProxySecretContract = {
+    version: 1,
+    derivationDomain: 'kilo-ops-grafana-proxy:',
+    headerName: GRAFANA_PROXY_SECRET_HEADER,
+    nginxVar: GRAFANA_PROXY_SECRET_NGINX_VAR,
+  };
+
   it('identifies the start secret without reusing the header derivation', async () => {
     const expected = createHash('sha512')
-      .update('kilo-ops-grafana-proxy-fingerprint:synthetic-key')
+      .update(
+        `kilo-ops-grafana-proxy-fingerprint:${JSON.stringify([
+          contract.version,
+          contract.derivationDomain,
+          contract.headerName,
+          contract.nginxVar,
+          'synthetic-key',
+        ])}`
+      )
       .digest('hex');
 
     expect(await fingerprintGrafanaProxySecret('synthetic-key')).toBe(expected);
@@ -40,6 +56,35 @@ describe('fingerprintGrafanaProxySecret', () => {
     expect(await fingerprintGrafanaProxySecret('synthetic-key')).not.toBe(
       await fingerprintGrafanaProxySecret('other-key')
     );
+  });
+
+  it('changes when the header contract or derivation version changes', async () => {
+    const baseline = await fingerprintGrafanaProxySecret('synthetic-key', contract);
+
+    expect(
+      await fingerprintGrafanaProxySecret('synthetic-key', {
+        ...contract,
+        headerName: 'X-Other-Proxy-Secret',
+      })
+    ).not.toBe(baseline);
+    expect(
+      await fingerprintGrafanaProxySecret('synthetic-key', {
+        ...contract,
+        nginxVar: '$http_x_other_proxy_secret',
+      })
+    ).not.toBe(baseline);
+    expect(
+      await fingerprintGrafanaProxySecret('synthetic-key', {
+        ...contract,
+        version: contract.version + 1,
+      })
+    ).not.toBe(baseline);
+    expect(
+      await fingerprintGrafanaProxySecret('synthetic-key', {
+        ...contract,
+        derivationDomain: 'kilo-ops-grafana-proxy:v2:',
+      })
+    ).not.toBe(baseline);
   });
 });
 

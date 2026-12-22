@@ -86,8 +86,8 @@ export class GrafanaContainer extends Container<WorkerEnv> {
     const startSecretMatches = storedFingerprint === fingerprint;
 
     if (active && !startSecretMatches) {
-      // The running container was started with a different (or unknown) secret. Stop it so
-      // the next request starts one with the current secret and derived proxy header.
+      // The running container was started with a different (or unknown) secret or proxy-header
+      // contract. Stop it so the next request starts one with the current contract.
       await this.stop();
     }
 

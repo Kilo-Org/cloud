@@ -1,3 +1,6 @@
+import * as z from 'zod';
+import type { BenchmarkInferenceApi } from '@kilocode/auto-routing-contracts';
+
 /**
  * Which captured request template answers for a model, decided the way the pinned CLI
  * decides it: `packages/opencode/src/session/system.ts` (`provider`) picks the system prompt
@@ -6,8 +9,26 @@
  * from the catalog's `opencode.ai_sdk_provider`.
  */
 
+/**
+ * The canonical endpoint descriptors. The gateway API segment also names the capture suffix
+ * (`/<gatewayApi>`) and the gateway path (`/api/gateway/v1/<gatewayApi>`).
+ */
+export const PROBE_ENDPOINTS = {
+  chat: { gatewayApi: 'chat/completions' },
+  responses: { gatewayApi: 'responses' },
+  anthropic: { gatewayApi: 'messages' },
+} as const satisfies Record<string, { gatewayApi: BenchmarkInferenceApi }>;
+
 /** The endpoint a HTTP probe can speak. `anthropic` uses the Messages API instead. */
-export type ProbeEndpoint = 'chat' | 'responses' | 'anthropic';
+export type ProbeEndpoint = keyof typeof PROBE_ENDPOINTS;
+
+const PROBE_ENDPOINT_KEYS = Object.keys(PROBE_ENDPOINTS) as [ProbeEndpoint, ...ProbeEndpoint[]];
+
+export const ProbeEndpointSchema = z.enum(PROBE_ENDPOINT_KEYS);
+
+export function probeEndpointGatewayApi(endpoint: ProbeEndpoint): BenchmarkInferenceApi {
+  return PROBE_ENDPOINTS[endpoint].gatewayApi;
+}
 
 export type ProbePromptId =
   | 'default'

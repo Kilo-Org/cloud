@@ -6,7 +6,13 @@ import { describe, expect, it } from 'vitest';
 import { readProbeCliVersion } from '../../scripts/probe-cli-version';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { comparableBody } from './body-compare';
-import { probeEndpoint, probeFamily, probePromptId } from './family';
+import {
+  PROBE_ENDPOINTS,
+  ProbeEndpointSchema,
+  probeEndpoint,
+  probeFamily,
+  probePromptId,
+} from './family';
 import {
   PROBE_MODEL_PLACEHOLDER,
   PROBE_TEMPLATES,
@@ -77,6 +83,15 @@ function transcriptOf(capture: z.infer<typeof CaptureSchema>): ProbeTranscript {
 }
 
 describe('probe request builder', () => {
+  it('derives the template endpoint validator from the canonical descriptor table', () => {
+    expect(ProbeEndpointSchema.options).toEqual(Object.keys(PROBE_ENDPOINTS));
+    expect(ProbeEndpointSchema.options).toEqual(['chat', 'responses', 'anthropic']);
+    expect(ProbeEndpointSchema.safeParse('messages').success).toBe(false);
+    for (const endpoint of ProbeEndpointSchema.options) {
+      expect(ProbeEndpointSchema.safeParse(endpoint).success).toBe(true);
+    }
+  });
+
   it('captured at least the prompt families the pool needs', () => {
     expect(captures.length).toBeGreaterThan(0);
     for (const capture of captures) {

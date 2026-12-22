@@ -1349,7 +1349,8 @@ export async function handleOrganizationKiloPassInvoicePaid(params: {
     agreement.next_purchased_pass_capacity !== null &&
     seats > agreement.next_purchased_pass_capacity;
   const expandsPaidCapacity =
-    agreement.state === KiloPassOrgAgreementState.Active &&
+    (agreement.state === KiloPassOrgAgreementState.Active ||
+      agreement.state === KiloPassOrgAgreementState.CancelAtPeriodEnd) &&
     (seats > previousSeats || paidIncreaseSupersedesPendingCapacity);
   if (expandsPaidCapacity && params.invoice.amount_paid <= 0) {
     // $0 proration invoices must not expand capacity or issue supplement credits.

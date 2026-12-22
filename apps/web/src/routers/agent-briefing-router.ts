@@ -1,6 +1,6 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -16,6 +16,7 @@ import {
   DEFAULT_BRIEFING_SCHEDULE,
   type BriefingContext,
 } from '@kilocode/app-shared/agent-briefing';
+import type { OrganizationRole } from '@kilocode/app-shared/organizations';
 import {
   admitsSsoPolicy,
   browserSsoProof,
@@ -24,15 +25,21 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import {
-  briefingContextSettings,
+  briefingContextSettingFromState,
   briefingContexts,
-  getBriefingReport,
+  formatBriefingPreferences,
   getBriefingPreferences,
+  getBriefingReport,
+  getBriefingSnapshotTarget,
   listBriefings,
+  loadBriefingPreferencesState,
   saveBriefingPreferences,
+  type BriefingContextPreferenceRow,
+  type BriefingPreferencesRow,
   type BriefingTenantScope,
 } from '@/lib/agent-briefing/store';
 import {
+  assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -70,10 +77,42 @@ const safeguardInput = {
  */
 async function assertBriefingTenant(
   ctx: TRPCContext,
-  organizationId: string | null
+  organizationId: string | null,
+  options?: { membershipRole: OrganizationRole | null }
 ): Promise<void> {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId) await ensureOrganizationAccess(ctx, organizationId);
+  if (!organizationId) return;
+  if (options) {
+    if (!options.membershipRole) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Briefing context is no longer accessible',
+      });
+    }
+    await ensureOrganizationAccess(ctx, organizationId, undefined, [
+      { role: options.membershipRole },
+    ]);
+    return;
+  }
+  await ensureOrganizationAccess(ctx, organizationId);
+}
+
+async function authorizeBriefingMutation(ctx: TRPCContext, reportId: string): Promise<void> {
+  const target = await getBriefingSnapshotTarget(ctx.user.id, reportId);
+  const expectedContextKey = target.organizationId ?? 'personal';
+  if (
+    target.contextKey !== expectedContextKey ||
+    (target.organizationId !== null &&
+      (!target.organizationIsLive || target.membershipRole === null))
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Briefing context is no longer accessible',
+    });
+  }
+  await assertBriefingTenant(ctx, target.organizationId, {
+    membershipRole: target.membershipRole,
+  });
 }
 
 /** The preferences tenant a credential may see, from its signed scope. */
@@ -189,8 +228,15 @@ export const agentBriefingRouter = createTRPCRouter({
     .output(briefingPreferencesSchema)
     .mutation(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);
-      const current = await briefingContextSettings(ctx.user.id, input.organizationId);
-      if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
+      const tenant = briefingTenant(ctx);
+      const [stateResult, ssoResult] = await Promise.allSettled([
+        loadBriefingPreferencesState(ctx.user.id, tenant),
+        input.organizationId ? assertOrganizationSso(ctx, input.organizationId) : Promise.resolve(),
+      ]);
+      if (stateResult.status === 'rejected') throw stateResult.reason;
+      const state = stateResult.value;
+      const current = briefingContextSettingFromState(state, input.organizationId);
+      if (ssoResult.status === 'rejected') throw ssoResult.reason;
       const model = input.model ?? current.model;
       const maxSpendMicrodollars = input.maxSpendMicrodollars ?? current.maxSpendMicrodollars;
       const maxDurationSeconds = input.maxDurationSeconds ?? current.maxDurationSeconds;
@@ -207,23 +253,27 @@ export const agentBriefingRouter = createTRPCRouter({
           maxSpendMicrodollars,
           maxDurationSeconds,
         });
-        const estimate = await estimateBriefingSummary(ctx.user, {
-          organizationId: input.organizationId,
-          model,
-          maxSpendMicrodollars,
-          maxDurationSeconds,
-        });
+        const estimate = await estimateBriefingSummary(
+          ctx.user,
+          {
+            organizationId: input.organizationId,
+            model,
+            maxSpendMicrodollars,
+            maxDurationSeconds,
+          },
+          { setting: current }
+        );
         if (!estimate.canGenerate)
           throw new TRPCError({
             code: 'FORBIDDEN',
             message: estimate.unavailableReason ?? 'Summary unavailable',
           });
       }
-      const tenant = briefingTenant(ctx);
-      await db.transaction(async tx => {
+      const mutation = await db.transaction(async tx => {
+        let preferenceRow: BriefingPreferencesRow | undefined;
         if (input.enabled) {
           const timezone = tenant === undefined ? (input.timezone ?? 'UTC') : 'UTC';
-          await tx
+          const [inserted] = await tx
             .insert(agent_briefing_preferences)
             .values({
               kilo_user_id: ctx.user.id,
@@ -234,13 +284,17 @@ export const agentBriefingRouter = createTRPCRouter({
                 new Date()
               ).toISOString(),
             })
-            .onConflictDoNothing();
+            .onConflictDoNothing()
+            .returning();
+          preferenceRow = inserted;
         }
         if (tenant === undefined && input.language !== undefined) {
-          await tx
+          const [updated] = await tx
             .update(agent_briefing_preferences)
             .set({ language: input.language, updated_at: new Date().toISOString() })
-            .where(eq(agent_briefing_preferences.kilo_user_id, ctx.user.id));
+            .where(eq(agent_briefing_preferences.kilo_user_id, ctx.user.id))
+            .returning();
+          if (updated) preferenceRow = updated;
         }
         const values = {
           kilo_user_id: ctx.user.id,
@@ -251,7 +305,7 @@ export const agentBriefingRouter = createTRPCRouter({
           max_spend_microdollars: maxSpendMicrodollars,
           max_duration_seconds: maxDurationSeconds,
         };
-        await tx
+        const [contextPreference]: BriefingContextPreferenceRow[] = await tx
           .insert(agent_briefing_context_preferences)
           .values(values)
           .onConflictDoUpdate({
@@ -260,7 +314,8 @@ export const agentBriefingRouter = createTRPCRouter({
               agent_briefing_context_preferences.context_key,
             ],
             set: values,
-          });
+          })
+          .returning();
         if (!input.enabled) {
           await tx
             .update(cli_sessions_v2)
@@ -270,12 +325,27 @@ export const agentBriefingRouter = createTRPCRouter({
                 eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
                 input.organizationId
                   ? eq(cli_sessions_v2.organization_id, input.organizationId)
-                  : isNull(cli_sessions_v2.organization_id)
+                  : isNull(cli_sessions_v2.organization_id),
+                isNotNull(cli_sessions_v2.briefing_excerpt)
               )
             );
         }
+        return { preferenceRow, contextPreference };
       });
-      return getBriefingPreferences(ctx.user.id, 'UTC', 'en', tenant);
+      const settingsByContext = new Map(
+        state.settings.map(setting => [setting.context_key, setting])
+      );
+      if (mutation.contextPreference)
+        settingsByContext.set(mutation.contextPreference.context_key, mutation.contextPreference);
+      return formatBriefingPreferences(
+        {
+          preferences: mutation.preferenceRow ?? state.preferences,
+          contexts: state.contexts,
+          settings: [...settingsByContext.values()],
+        },
+        'UTC',
+        'en'
+      );
     }),
   estimateSummary: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
@@ -369,8 +439,7 @@ export const agentBriefingRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(reportInput)
     .mutation(async ({ ctx, input }) => {
-      const report = await getBriefingReport(ctx.user.id, input.reportId);
-      await assertBriefingTenant(ctx, report.context.organizationId);
+      await authorizeBriefingMutation(ctx, input.reportId);
       await db
         .update(agent_briefing_snapshots)
         .set({ read_at: new Date().toISOString() })
@@ -386,8 +455,7 @@ export const agentBriefingRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(reportInput)
     .mutation(async ({ ctx, input }) => {
-      const report = await getBriefingReport(ctx.user.id, input.reportId);
-      await assertBriefingTenant(ctx, report.context.organizationId);
+      await authorizeBriefingMutation(ctx, input.reportId);
       await db
         .update(agent_briefing_snapshots)
         .set({ dismissed_at: new Date().toISOString() })

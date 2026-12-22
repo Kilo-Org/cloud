@@ -53,6 +53,7 @@ import {
   briefingContexts,
   briefingContextSettings,
   assertBriefingSourcesAccessible,
+  type BriefingContextSetting,
   type BriefingReportRow,
 } from './store';
 
@@ -365,9 +366,11 @@ export async function estimateBriefingSummary(
     model?: string;
     maxSpendMicrodollars?: number;
     maxDurationSeconds?: number;
-  }
+  },
+  options?: { setting?: BriefingContextSetting }
 ): Promise<BriefingEstimate> {
-  const setting = await briefingContextSettings(user.id, input.organizationId);
+  const setting =
+    options?.setting ?? (await briefingContextSettings(user.id, input.organizationId));
   const model = input.model ?? setting.model;
   const maxSpendMicrodollars = input.maxSpendMicrodollars ?? setting.maxSpendMicrodollars;
   const maxDurationSeconds = input.maxDurationSeconds ?? setting.maxDurationSeconds;
@@ -682,14 +685,6 @@ export async function reconcileBriefingCharges(
   }
   return updated;
 }
-
-/** The context settings the authorization match reads, as live settings report them. */
-type BriefingContextSetting = {
-  enabled: boolean;
-  model: string;
-  maxSpendMicrodollars: number;
-  maxDurationSeconds: number;
-};
 
 const briefingAuthorizationSchema = z.object({
   model: z.string(),

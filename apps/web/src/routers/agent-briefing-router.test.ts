@@ -259,6 +259,54 @@ it('clears only the signed organization excerpts when a delegated caller disable
   );
 });
 
+it('leaves sessions without a briefing excerpt untouched when disabling briefings', async () => {
+  const user = await insertTestUser();
+  const staleUpdatedAt = '2020-01-01T00:00:00.000Z';
+  await db.insert(cli_sessions_v2).values([
+    {
+      session_id: 'ses_without_excerpt',
+      kilo_user_id: user.id,
+      briefing_excerpt: null,
+      updated_at: staleUpdatedAt,
+    },
+    {
+      session_id: 'ses_with_excerpt',
+      kilo_user_id: user.id,
+      briefing_excerpt: { messageId: 'done', completedAt: staleUpdatedAt, text: 'Final' },
+      updated_at: staleUpdatedAt,
+    },
+  ]);
+
+  await agentBriefingRouter.createCaller({ user }).updateContextPreferences({ enabled: false });
+
+  const sessions = await db.select().from(cli_sessions_v2);
+  const untouched = sessions.find(session => session.session_id === 'ses_without_excerpt');
+  expect(new Date(untouched?.updated_at ?? 0).toISOString()).toBe(staleUpdatedAt);
+  const cleared = sessions.find(session => session.session_id === 'ses_with_excerpt');
+  expect(cleared?.briefing_excerpt).toBeNull();
+  expect(new Date(cleared?.updated_at ?? 0).toISOString()).not.toBe(staleUpdatedAt);
+});
+
+it('reads and dismisses organization reports without loading facts or source sessions', async () => {
+  const user = await insertTestUser();
+  const org = await createTestOrganization('Lightweight briefing target', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'lightweight-day',
+  });
+  const caller = agentBriefingRouter.createCaller({ user });
+  await expect(caller.read({ reportId: report.id })).resolves.toEqual({ success: true });
+  await expect(caller.dismiss({ reportId: report.id })).resolves.toEqual({ success: true });
+  const [stored] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  expect(stored?.read_at).not.toBeNull();
+  expect(stored?.dismissed_at).not.toBeNull();
+});
+
 it('refuses context settings after membership revocation', async () => {
   const user = await insertTestUser();
   const org = await createTestOrganization('Revoked scope', user.id, 0);

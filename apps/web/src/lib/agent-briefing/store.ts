@@ -20,6 +20,7 @@ import {
   type BriefingPreferences,
   type BriefingReport,
 } from '@kilocode/app-shared/agent-briefing';
+import type { OrganizationRole } from '@kilocode/app-shared/organizations';
 import { briefingFactsSchema, type BriefingFacts } from './evidence';
 import { nextBriefingTime, validateBriefingSchedule } from './schedule';
 const DEFAULT_BRIEFING_MODEL = '~deepseek/deepseek-flash-latest';
@@ -79,7 +80,22 @@ export async function briefingContextsByUsers(
   return contexts;
 }
 
-export async function briefingContexts(userId: string): Promise<BriefingContext[]> {
+/**
+ * The tenant a preferences read may expose: a delegated personal grant sees
+ * only the personal context, an organization-bound credential only its own
+ * organization. Absent for an ordinary first-party session (all contexts).
+ */
+export type BriefingTenantScope =
+  | { kind: 'personal' }
+  | { kind: 'organization'; organizationId: string };
+
+export async function briefingContexts(
+  userId: string,
+  tenant?: BriefingTenantScope
+): Promise<BriefingContext[]> {
+  if (tenant?.kind === 'personal') {
+    return [{ id: 'personal', organizationId: null, name: 'Personal' }];
+  }
   const rows = await db
     .select({ id: organizations.id, name: organizations.name })
     .from(organizations)
@@ -87,13 +103,17 @@ export async function briefingContexts(userId: string): Promise<BriefingContext[
       organization_memberships,
       and(
         eq(organization_memberships.organization_id, organizations.id),
-        eq(organization_memberships.kilo_user_id, userId)
+        eq(organization_memberships.kilo_user_id, userId),
+        tenant?.kind === 'organization'
+          ? eq(organization_memberships.organization_id, tenant.organizationId)
+          : undefined
       )
     )
     .where(
       and(
         isNull(organizations.deleted_at),
-        sql`${organization_memberships.role} <> 'billing_manager'`
+        sql`${organization_memberships.role} <> 'billing_manager'`,
+        tenant?.kind === 'organization' ? eq(organizations.id, tenant.organizationId) : undefined
       )
     );
   return [
@@ -112,39 +132,84 @@ export async function requireBriefingContext(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   return context;
 }
-/**
- * The tenant a preferences read may expose: a delegated personal grant sees
- * only the personal context, an organization-bound credential only its own
- * organization. Absent for an ordinary first-party session (all contexts).
- */
-export type BriefingTenantScope =
-  | { kind: 'personal' }
-  | { kind: 'organization'; organizationId: string };
+export type BriefingPreferencesRow = typeof agent_briefing_preferences.$inferSelect;
+export type BriefingContextPreferenceRow = typeof agent_briefing_context_preferences.$inferSelect;
 
-export async function getBriefingPreferences(
+export type BriefingPreferencesState = {
+  preferences: BriefingPreferencesRow | undefined;
+  contexts: BriefingContext[];
+  settings: BriefingContextPreferenceRow[];
+};
+
+export type BriefingContextSetting = {
+  context: BriefingContext;
+  enabled: boolean;
+  model: string;
+  maxDurationSeconds: number;
+  maxSpendMicrodollars: number;
+};
+
+function tenantContextKey(tenant: BriefingTenantScope): string {
+  return tenant.kind === 'personal' ? 'personal' : tenant.organizationId;
+}
+
+export async function loadBriefingPreferencesState(
   userId: string,
-  timezone = 'UTC',
-  language = 'en',
   tenant?: BriefingTenantScope
-): Promise<BriefingPreferences> {
+): Promise<BriefingPreferencesState> {
   const [[row], accessibleContexts, settings] = await Promise.all([
     db
       .select()
       .from(agent_briefing_preferences)
       .where(eq(agent_briefing_preferences.kilo_user_id, userId)),
-    briefingContexts(userId),
+    briefingContexts(userId, tenant),
     db
       .select()
       .from(agent_briefing_context_preferences)
-      .where(eq(agent_briefing_context_preferences.kilo_user_id, userId)),
+      .where(
+        and(
+          eq(agent_briefing_context_preferences.kilo_user_id, userId),
+          tenant === undefined
+            ? undefined
+            : eq(agent_briefing_context_preferences.context_key, tenantContextKey(tenant))
+        )
+      ),
   ]);
-  const contexts = accessibleContexts.filter(
-    context =>
-      tenant === undefined ||
-      (tenant.kind === 'personal'
-        ? context.organizationId === null
-        : context.organizationId === tenant.organizationId)
-  );
+  const contexts =
+    tenant === undefined
+      ? accessibleContexts
+      : accessibleContexts.filter(context =>
+          tenant.kind === 'personal'
+            ? context.organizationId === null
+            : context.organizationId === tenant.organizationId
+        );
+  return { preferences: row, contexts, settings };
+}
+
+export function briefingContextSettingFromState(
+  state: BriefingPreferencesState,
+  organizationId?: string | null
+): BriefingContextSetting {
+  const context = state.contexts.find(value => value.organizationId === (organizationId ?? null));
+  if (!context)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
+  const setting = state.settings.find(value => value.context_key === context.id);
+  return {
+    context,
+    enabled: setting?.enabled ?? false,
+    model: setting?.model ?? DEFAULT_BRIEFING_MODEL,
+    maxDurationSeconds: setting?.max_duration_seconds ?? DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
+    maxSpendMicrodollars:
+      setting?.max_spend_microdollars ?? DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
+  };
+}
+
+export function formatBriefingPreferences(
+  state: BriefingPreferencesState,
+  timezone = 'UTC',
+  language = 'en'
+): BriefingPreferences {
+  const { preferences: row, contexts, settings } = state;
   const settingsByContext = new Map(settings.map(setting => [setting.context_key, setting]));
   return {
     timezone: row?.timezone ?? timezone,
@@ -166,6 +231,16 @@ export async function getBriefingPreferences(
       };
     }),
   };
+}
+
+export async function getBriefingPreferences(
+  userId: string,
+  timezone = 'UTC',
+  language = 'en',
+  tenant?: BriefingTenantScope
+): Promise<BriefingPreferences> {
+  const state = await loadBriefingPreferencesState(userId, tenant);
+  return formatBriefingPreferences(state, timezone, language);
 }
 export async function saveBriefingPreferences(
   userId: string,
@@ -245,9 +320,12 @@ export async function briefingContextSettings(
   userId: string,
   organizationId?: string | null,
   options?: { contexts?: readonly BriefingContext[] }
-) {
+): Promise<BriefingContextSetting> {
+  const tenant: BriefingTenantScope = organizationId
+    ? { kind: 'organization', organizationId }
+    : { kind: 'personal' };
   const [contexts, settings] = await Promise.all([
-    options?.contexts ?? briefingContexts(userId),
+    options?.contexts ?? briefingContexts(userId, tenant),
     db
       .select()
       .from(agent_briefing_context_preferences)
@@ -388,6 +466,59 @@ export async function assertBriefingSourcesAccessible(
       message: 'Briefing sources are no longer accessible',
     });
   return { context, facts };
+}
+
+export type BriefingSnapshotTarget = {
+  contextKey: string;
+  organizationId: string | null;
+  organizationIsLive: boolean;
+  membershipRole: OrganizationRole | null;
+};
+
+/**
+ * Lightweight ownership and authorization target for read/dismiss mutations:
+ * selects only the context keys and the caller's direct non-billing_manager
+ * membership role, never snapshot facts, summaries, or source sessions.
+ */
+export async function getBriefingSnapshotTarget(
+  userId: string,
+  reportId: string
+): Promise<BriefingSnapshotTarget> {
+  const [row] = await db
+    .select({
+      contextKey: agent_briefing_snapshots.context_key,
+      organizationId: agent_briefing_snapshots.organization_id,
+      liveOrganizationId: organizations.id,
+      organizationDeletedAt: organizations.deleted_at,
+      membershipRole: organization_memberships.role,
+    })
+    .from(agent_briefing_snapshots)
+    .leftJoin(organizations, eq(organizations.id, agent_briefing_snapshots.organization_id))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, agent_briefing_snapshots.organization_id),
+        eq(organization_memberships.kilo_user_id, userId),
+        sql`${organization_memberships.role} <> 'billing_manager'`
+      )
+    )
+    .where(
+      and(
+        eq(agent_briefing_snapshots.id, reportId),
+        eq(agent_briefing_snapshots.kilo_user_id, userId),
+        isNotNull(agent_briefing_snapshots.published_at),
+        gt(agent_briefing_snapshots.expires_at, new Date().toISOString())
+      )
+    );
+  if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
+  return {
+    contextKey: row.contextKey,
+    organizationId: row.organizationId,
+    organizationIsLive:
+      row.organizationId === null ||
+      (row.liveOrganizationId !== null && row.organizationDeletedAt === null),
+    membershipRole: row.organizationId === null ? null : (row.membershipRole ?? null),
+  };
 }
 
 export async function getBriefingReport(userId: string, reportId: string): Promise<BriefingReport> {

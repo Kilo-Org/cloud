@@ -3844,6 +3844,13 @@
       "when": 1797919248000,
       "tag": "0548_organizations_live_enterprise_id",
       "breakpoints": true
+    },
+    {
+      "idx": 549,
+      "version": "7",
+      "when": 1797924985996,
+      "tag": "0549_cli_session_retirements_pending_user_due_index",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_session_retirements } from '@kilocode/db/schema';
-import { and, eq, isNotNull, lte, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Env } from '../env';
 import { clearSessionLocalState } from './session-local-state';
 
@@ -45,21 +45,59 @@ export function logSessionErasePending(
  * Selects the due worklist in per-user round-robin order: each user's oldest due row first,
  * then the next oldest row per user, and so on. A large backlog for one user cannot fill the
  * whole batch while other users have due rows.
+ *
+ * The candidate set is bounded before ranking: the recursive step takes each due user from the
+ * supporting partial index, and the lateral step reads at most `limit` due rows per user, so the
+ * window never sorts an entire user's backlog.
  */
 async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<PendingSessionErase[]> {
+  const now = new Date().toISOString();
   const result = await db.execute<{ kiloUserId: string; sessionId: string }>(sql`
-    WITH ranked AS (
+    WITH RECURSIVE due_users AS (
+      (
+        SELECT r.kilo_user_id
+        FROM cli_session_retirements AS r
+        WHERE r.erase_after IS NOT NULL
+          AND r.erase_after <= ${now}
+        ORDER BY r.kilo_user_id ASC, r.erase_after ASC, r.session_id ASC
+        LIMIT 1
+      )
+      UNION ALL
+      SELECT next_user.kilo_user_id
+      FROM due_users AS u
+      CROSS JOIN LATERAL (
+        SELECT r.kilo_user_id
+        FROM cli_session_retirements AS r
+        WHERE r.erase_after IS NOT NULL
+          AND r.erase_after <= ${now}
+          AND r.kilo_user_id > u.kilo_user_id
+        ORDER BY r.kilo_user_id ASC, r.erase_after ASC, r.session_id ASC
+        LIMIT 1
+      ) AS next_user
+    ),
+    candidates AS (
+      SELECT r.kilo_user_id, r.session_id, r.erase_after
+      FROM due_users AS u
+      CROSS JOIN LATERAL (
+        SELECT r.kilo_user_id, r.session_id, r.erase_after
+        FROM cli_session_retirements AS r
+        WHERE r.kilo_user_id = u.kilo_user_id
+          AND r.erase_after IS NOT NULL
+          AND r.erase_after <= ${now}
+        ORDER BY r.erase_after ASC, r.session_id ASC
+        LIMIT ${limit}
+      ) AS r
+    ),
+    ranked AS (
       SELECT
-        r.kilo_user_id,
-        r.session_id,
-        r.erase_after,
+        c.kilo_user_id,
+        c.session_id,
+        c.erase_after,
         ROW_NUMBER() OVER (
-          PARTITION BY r.kilo_user_id
-          ORDER BY r.erase_after ASC, r.session_id ASC
+          PARTITION BY c.kilo_user_id
+          ORDER BY c.erase_after ASC, c.session_id ASC
         ) AS user_rank
-      FROM cli_session_retirements AS r
-      WHERE r.erase_after IS NOT NULL
-        AND r.erase_after <= ${new Date().toISOString()}
+      FROM candidates AS c
     )
     SELECT
       r.kilo_user_id AS "kiloUserId",
@@ -68,7 +106,7 @@ async function selectDueEraseBatch(db: WorkerDb, limit: number): Promise<Pending
     JOIN cli_session_retirements AS r
       ON r.kilo_user_id = ranked.kilo_user_id
      AND r.session_id = ranked.session_id
-    ORDER BY ranked.user_rank ASC, r.erase_after ASC, r.session_id ASC
+    ORDER BY ranked.user_rank ASC, ranked.erase_after ASC, ranked.session_id ASC
     LIMIT ${limit}
     FOR KEY SHARE OF r
   `);

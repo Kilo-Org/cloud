@@ -8586,6 +8586,10 @@ export const cli_session_retirements = pgTable(
       .on(table.kilo_user_id, table.erase_root_session_id)
       .where(sql`${table.erase_after} IS NULL`)
       .concurrently(),
+    index('cli_session_retirements_pending_user_due')
+      .on(table.kilo_user_id, table.erase_after, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

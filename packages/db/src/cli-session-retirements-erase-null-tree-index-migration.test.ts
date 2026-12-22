@@ -19,6 +19,7 @@ const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'cli_session_retirements_erase_null_tree';
 const PENDING_TREE_INDEX = 'cli_session_retirements_pending_tree';
 const PENDING_DUE_INDEX = 'cli_session_retirements_pending_due';
+const PENDING_USER_DUE_INDEX = 'cli_session_retirements_pending_user_due';
 
 type WhereQuery = { sql: string; params: unknown[] };
 type DeclaredIndex = {
@@ -156,7 +157,22 @@ describe('cli_session_retirements erase_null_tree index migration', () => {
         params: [],
       },
     });
-    expect([...indexes.keys()]).toEqual([PENDING_TREE_INDEX, PENDING_DUE_INDEX, INDEX_NAME]);
+    expect(indexes.get(PENDING_USER_DUE_INDEX)).toEqual({
+      columns: ['kilo_user_id', 'erase_after', 'session_id'],
+      unique: false,
+      concurrently: true,
+      method: 'btree',
+      where: {
+        sql: `"cli_session_retirements"."erase_after" IS NOT NULL`,
+        params: [],
+      },
+    });
+    expect([...indexes.keys()]).toEqual([
+      PENDING_TREE_INDEX,
+      PENDING_DUE_INDEX,
+      INDEX_NAME,
+      PENDING_USER_DUE_INDEX,
+    ]);
 
     const tableConfig = getTableConfig(schema.cli_session_retirements);
     const columns = tableConfig.columns.map(column => column.name);

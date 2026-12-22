@@ -20,6 +20,10 @@ import {
   type StaffBrowserContext,
   type StaffCredentials,
 } from '@/lib/admin/staff-credentials';
+import {
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
+} from '@/lib/admin/admin-error-codes';
 
 /**
  * The UTS-origin confirmation URL for one approval decision: the operator's browser
@@ -57,14 +61,14 @@ export class StsSecretCrudError extends Error {
 
 /**
  * The staff browser session cannot currently mint a UTS token (no handle, an ended
- * session, or a session UTS refuses). The router maps this to `uts_step_up_required` so
+ * session, or a session UTS refuses). The router maps this to the step-up wire code so
  * the admin UI sends the staff member through UTS re-authentication (the admin layout's
  * step-up interstitial / a fresh sign-in) instead of surfacing an unrecoverable conflict;
  * retrying after re-auth mints a fresh token and the flow continues.
  */
 export class StsStaffStepUpRequiredError extends Error {
   constructor() {
-    super('uts_step_up_required');
+    super(STEP_UP_REQUIRED_ERROR);
   }
 }
 
@@ -75,7 +79,7 @@ export class StsStaffStepUpRequiredError extends Error {
  */
 export class StsConfirmationExpiredError extends Error {
   constructor() {
-    super('approval_confirmation_expired');
+    super(APPROVAL_CONFIRMATION_EXPIRED_ERROR);
   }
 }
 

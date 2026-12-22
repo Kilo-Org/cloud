@@ -704,6 +704,11 @@ describe('ConnectionTicketDO', () => {
     await instance.alarm();
 
     expect(listCalls.length).toBeGreaterThan(1);
+    // Page 1 holds '_shard' plus expired tickets 0..998 in sorted order.
+    expect(listCalls[1]).toEqual({
+      limit: 1_000,
+      startAfter: `ticket:${(998).toString(16).padStart(64, '0')}`,
+    });
     expect(store.get(liveKey)).toEqual({
       tenant: 'account',
       userId: 'usr_live',
@@ -715,6 +720,39 @@ describe('ConnectionTicketDO', () => {
     expect(getAlarm()).toBe(liveExpiresAt);
     expect(Math.max(...deleteCalls)).toBeLessThanOrEqual(128);
     expect(deleteCalls.reduce((sum, size) => sum + size, 0)).toBe(1_050);
+  });
+
+  it('advances past a full page of live tickets to sweep an expired key after them', async () => {
+    const { instance, store, getAlarm, deleteCalls, listCalls } = makeDO('ticket-shard-0');
+    const now = Date.now();
+    store.set('_shard', true);
+    for (let index = 0; index < 1_050; index++) {
+      store.set(`ticket:${index.toString(16).padStart(64, '0')}`, {
+        tenant: 'account',
+        userId: 'usr_1',
+        expiresAt: index === 1_049 ? now + 30_000 : now + 60_000,
+        secret: `live-${index}`,
+      });
+    }
+    const expiredKey = `ticket:${'f'.repeat(64)}`;
+    store.set(expiredKey, {
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: now - 1,
+      secret: 'expired-secret',
+    });
+
+    await instance.alarm();
+
+    // Nothing on page 1 is deletable, so reaching page 2 proves the cursor advanced.
+    expect(listCalls).toEqual([
+      { limit: 1_000 },
+      { limit: 1_000, startAfter: `ticket:${(998).toString(16).padStart(64, '0')}` },
+    ]);
+    expect(store.get(expiredKey)).toBeUndefined();
+    expect(store.size).toBe(1_051);
+    expect(deleteCalls).toEqual([1]);
+    expect(getAlarm()).toBe(now + 30_000);
   });
 
   it('dual-writes the legacy ticket slot on an unnamed object so rolled-back code redeems it once', async () => {
@@ -799,6 +837,47 @@ describe('ConnectionTicketDO', () => {
     expect(store.get(await interruptKey(interrupt.secret))).toBeUndefined();
     expect(store.get('interrupt')).toBeUndefined();
     expect(store.get(await ticketKey(SECRET))).toEqual(ticket);
+  });
+
+  it('keeps the newer legacy ticket mirror when consuming the older keyed ticket', async () => {
+    const { instance, store } = makeDO();
+    const older = {
+      tenant: 'account' as const,
+      userId: 'usr_older',
+      expiresAt: Date.now() + 60_000,
+      secret: 'older-secret',
+    };
+    const newer = {
+      tenant: 'account' as const,
+      userId: 'usr_newer',
+      expiresAt: Date.now() + 60_000,
+      secret: 'newer-secret',
+    };
+    await instance.mint(older);
+    await instance.mint(newer);
+
+    await expect(instance.consume('older-secret')).resolves.toEqual({
+      userId: 'usr_older',
+      tenant: 'account',
+    });
+
+    expect(store.get(await ticketKey('older-secret'))).toBeUndefined();
+    expect(store.get('ticket')).toEqual(newer);
+    expect(store.get(await ticketKey('newer-secret'))).toEqual(newer);
+  });
+
+  it('keeps the newer legacy interrupt mirror when consuming the older keyed interrupt', async () => {
+    const { instance, store } = makeDO();
+    const older = makeInterrupt(Date.now() + 60_000);
+    const newer = makeInterrupt(Date.now() + 60_000);
+    await instance.mintInterrupt(older);
+    await instance.mintInterrupt(newer);
+
+    await expect(instance.consumeInterrupt(older.secret)).resolves.toEqual(older);
+
+    expect(store.get(await interruptKey(older.secret))).toBeUndefined();
+    expect(store.get('interrupt')).toEqual(newer);
+    expect(store.get(await interruptKey(newer.secret))).toEqual(newer);
   });
 
   it('writes only the keyed slot when minting on a marker-only reloaded shard', async () => {

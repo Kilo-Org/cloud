@@ -4111,7 +4111,7 @@ describe('agent browser calls', () => {
     expect([cdp.downloadsDenied(), cdp.downloadsRestored()]).toStrictEqual([1, 1]);
   });
 
-  it('runs one download guard on the retry an upload approval covers', async () => {
+  it('carries a browser_drop retry through upload and download approvals', async () => {
     const downloads = createFakeDownloads();
     const { cdp, runtime } = await createHarness({ downloadsApi: downloads.api });
     let dropping = false;
@@ -4158,6 +4158,19 @@ describe('agent browser calls', () => {
       kind: 'needs_permission',
     });
     expect(downloads.cancelled).toStrictEqual([61]);
+
+    // The download approval that refusal issues allows the same drop to run on its retry:
+    // The file it starts again is kept instead of stopped.
+    dropping = true;
+    const approved = await drop([expectStepToken(guarded)], {
+      paths: ['/tmp/receipt.pdf'],
+      target: '#zone',
+    });
+
+    expect(approved.kind).toBe('result');
+    expect(approved.kind === 'result' ? approved.result.ok : false).toBe(true);
+    expect(downloads.cancelled).toStrictEqual([61]);
+    expect(cdp.sent().filter(entry => entry.method === 'Input.dispatchDragEvent')).toHaveLength(6);
   });
 
   it('runs a side-panel drop that carries MIME-typed data without upload approval', async () => {

@@ -13,17 +13,17 @@ import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { BrowserToolResolvedTarget, BrowserToolUniqueTarget } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
 
+export interface BrowserInteractToolOptions {
+  /** Whether a `browser_drop` may hand local filesystem paths to the page; only a call covered by an upload or download approval may. */
+  readonly allowLocalFilePaths?: boolean | undefined;
+}
+
 /**
  * The slice of `BrowserToolSession` the interaction tools need: the snapshot ref
  * registry and the CDP command channel. A full `BrowserToolSession` satisfies it
  * structurally; naming only these two keeps the tools testable with a fake and
  * independent of the session's platform wiring.
  */
-export interface BrowserInteractToolOptions {
-  /** Whether a `browser_drop` may hand local filesystem paths to the page; only an upload-approved call may. */
-  readonly allowLocalFilePaths?: boolean | undefined;
-}
-
 export interface BrowserToolInteractSession {
   readonly resolveTarget: (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
   readonly send: (
@@ -1017,8 +1017,25 @@ const dropArgsSchema = z.object({
 /** Upstream rule, verbatim: neither a file list nor a MIME payload makes a drop. */
 const DROP_REQUIRES_PAYLOAD_ERROR = 'At least one of "paths" or "data" must be provided.';
 
-const LOCAL_FILE_PATHS_NEED_APPROVAL_ERROR =
+export const LOCAL_FILE_PATHS_NEED_APPROVAL_ERROR =
   'browser_drop: dropping local file paths requires upload approval.';
+
+/** The refusal for a `browser_drop` that carries local paths without an upload or download approval. */
+export const browserDropPathsRefusal = (
+  toolName: string,
+  args: Record<string, unknown>,
+  options: BrowserInteractToolOptions = {}
+): EvalTabResult | undefined => {
+  if (toUpstreamToolName(toolName) !== 'browser_drop' || options.allowLocalFilePaths === true) {
+    return undefined;
+  }
+
+  const paths = dropPathsSchema.safeParse(args['paths']);
+
+  return paths.success && paths.data.length > 0
+    ? { error: LOCAL_FILE_PATHS_NEED_APPROVAL_ERROR, ok: false }
+    : undefined;
+};
 
 const handleDrop = async (
   args: Record<string, unknown>,
@@ -1306,6 +1323,7 @@ const handlePressKey = async (
  * name (`browser_click`) or the model-facing `kilo_browser_click`; `args` are
  * the model's verbatim arguments, parsed per tool at this boundary.
  */
+// eslint-disable-next-line max-params -- the dispatcher mirrors the executor's call shape: name, verbatim arguments, session, overrides
 export const runInteractBrowserTool = async (
   name: string,
   args: Record<string, unknown>,

@@ -111,6 +111,19 @@ describe('Factory personal API admission', () => {
     }
   );
 
+  it('admits standard browser sessions without a device session identifier', async () => {
+    mockGetUserFromAuth.mockResolvedValue(
+      personalAuth({ credential: 'session', deviceSessionId: undefined })
+    );
+
+    await expect(admit(new Request(contentUrl))).resolves.toEqual({
+      allowed: true,
+      ownerId,
+      credential: 'browser',
+    });
+    expect(mockGetFactoryAccess).toHaveBeenCalledWith(ownerId);
+  });
+
   it('admits normal UTS browser sessions that carry the cookie generation binding', async () => {
     mockGetUserFromAuth.mockResolvedValue(
       personalAuth({
@@ -182,6 +195,33 @@ describe('Factory personal API admission', () => {
       expect(mockGetFactoryAccess).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
       expect(error).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['session', 'uts_session'])(
+    'rejects %s browser sessions carrying a non-personal marker without storage access',
+    async credential => {
+      const markers = [
+        { cloudAgentAuthority: { ownerId } },
+        { cloudAgentRuntimeProxied: true },
+        { internalApiUse: true },
+        { botId: 'bot-1' },
+        { organizationId: 'org-1' },
+        { signedOrganizationId: 'org-1' },
+        { tokenSource: 'cloud-agent' },
+      ];
+
+      for (const marker of markers) {
+        jest.clearAllMocks();
+        mockFactoryEnabled.mockReturnValue(true);
+        mockGetFactoryAccess.mockResolvedValue('allowed');
+        mockGetUserFromAuth.mockResolvedValue(
+          personalAuth({ credential, deviceSessionId: undefined, ...marker })
+        );
+
+        await expectPrivateEmpty(await admit(new Request(contentUrl)), 404);
+        expect(mockGetFactoryAccess).not.toHaveBeenCalled();
+      }
     }
   );
 

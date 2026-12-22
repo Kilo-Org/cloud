@@ -943,7 +943,9 @@ describe('paced transport concurrency', () => {
 });
 
 describe('bucket count memory', () => {
-  const all = Array.from({ length: 8 }, (_, i) => [`/api/r${i}`, i]);
+  // 600 rows: too many for the step-down (which needs at most 500 at one bucket),
+  // so the remembered 4 holds across ticks in the first test.
+  const all = Array.from({ length: 600 }, (_, i) => [`/api/r${i}`, i]);
   function splittingTransport(sent: string[]): ReplayTransport {
     return async request => {
       sent.push(request.apl);
@@ -976,7 +978,7 @@ describe('bucket count memory', () => {
       startMs: T0 - HOUR,
       endMs: T0,
       rowSchema: RowSchema,
-      maxRows: 100,
+      maxRows: 1_000,
     });
     expect(cold.status).toBe('ok');
     expect(sent).toHaveLength(5);
@@ -988,7 +990,7 @@ describe('bucket count memory', () => {
       startMs: T0 + HOUR,
       endMs: T0 + 2 * HOUR,
       rowSchema: RowSchema,
-      maxRows: 100,
+      maxRows: 1_000,
     });
     expect(warm).toEqual(cold);
     expect(sent).toHaveLength(4);
@@ -1004,10 +1006,65 @@ describe('bucket count memory', () => {
       startMs: T0 + HOUR,
       endMs: T0 + 2 * HOUR,
       rowSchema: RowSchema,
-      maxRows: 100,
+      maxRows: 1_000,
     });
     expect(coldAgain).toEqual(cold);
     expect(freshSent).toHaveLength(5);
+  });
+
+  it('steps back down after one large tick so small ticks cost one request, rows unchanged', async () => {
+    const small = Array.from({ length: 8 }, (_, i) => [`/api/r${i}`, i]);
+    let large = true;
+    const sent: string[] = [];
+    const transport: ReplayTransport = async request => {
+      sent.push(request.apl);
+      const bucket = /% 4\) == (\d+)/.exec(request.apl);
+      if (bucket === null) {
+        return large
+          ? { columns: ['route', 'n'], rows: [], truncated: true, isPartial: false }
+          : okResult(small);
+      }
+      return okResult(small.filter((_, i) => i % 4 === Number(bucket[1])));
+    };
+    let cutoff = T0;
+    const client = createReplayAxiomClient({ cutoffMs: () => cutoff, transport });
+    const query = (apl: string, startMs: number, endMs: number) => ({
+      apl,
+      startMs,
+      endMs,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    const sortedRows = (result: AxiomQueryResult<{ route: string; n: number }>) =>
+      result.status === 'ok' ? [...result.rows].sort((a, b) => a.n - b.n) : result;
+
+    const largeRun = await client(query(SUMMARIZE_APL, T0 - HOUR, T0));
+    expect(largeRun.status).toBe('ok');
+    expect(sent).toHaveLength(5);
+
+    // The large read returned 8 rows, which fit one bucket with room to spare, so
+    // the next tick of this shape starts at a single request.
+    sent.length = 0;
+    large = false;
+    cutoff = T0 + 2 * HOUR;
+    const smallRun = await client(query(laterApl, T0 + HOUR, cutoff));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toContain('% 4)');
+    expect(sortedRows(smallRun)).toEqual(sortedRows(largeRun));
+
+    const fresh = createReplayAxiomClient({
+      cutoffMs: () => cutoff,
+      transport: async () => okResult(small),
+    });
+    expect(await fresh(query(laterApl, T0 + HOUR, cutoff))).toEqual(smallRun);
+
+    // A large tick after the step-down escalates again within the same query.
+    sent.length = 0;
+    large = true;
+    cutoff = T0 + 4 * HOUR;
+    const again = await client(query(SUMMARIZE_APL, T0 + 3 * HOUR, cutoff));
+    expect(sent).toHaveLength(5);
+    expect(sortedRows(again)).toEqual(sortedRows(largeRun));
   });
 });
 

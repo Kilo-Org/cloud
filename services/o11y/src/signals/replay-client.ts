@@ -541,7 +541,14 @@ export function createReplayAxiomClient(deps: {
   transport: ReplayTransport;
   cache?: ReplayResponseCache;
 }): AxiomClient {
-  /** Bucket count that last read each query shape whole; see `queryShape`. */
+  /**
+   * Bucket count to start each query shape at; see `queryShape`. A complete
+   * read raises it to the count that worked, or steps it one notch down
+   * when the rows would fit the next lower count with room to spare, so a
+   * shape that shrinks after one large tick returns to a single request
+   * instead of splitting forever. A stepped-down count that truncates
+   * escalates again within the same query, so rows never change.
+   */
   const bucketsByShape = new Map<string, number>();
   return async <Row>(query: {
     apl: string;
@@ -624,7 +631,14 @@ export function createReplayAxiomClient(deps: {
         if (!row.success) return { status: 'unavailable', reason: 'invalid_response' };
         rows.push(row.data);
       }
-      bucketsByShape.set(shape, buckets);
+      const lowerCounts = REPLAY_BUCKET_COUNTS.filter(count => count < buckets);
+      const nextLower = lowerCounts[lowerCounts.length - 1];
+      bucketsByShape.set(
+        shape,
+        nextLower !== undefined && rawRows.length <= (REPLAY_PROXY_MAX_ROWS * nextLower) / 2
+          ? nextLower
+          : buckets
+      );
       return { status: 'ok', rows };
     }
     // Every split still truncated (or unsplittable): incomplete, never partial.

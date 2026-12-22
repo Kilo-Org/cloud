@@ -497,6 +497,7 @@ describe('local agents settings', () => {
       return Promise.resolve(true);
     });
     const view = render(<LocalAgentsSettings />);
+    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
 
     fireEvent.click(await view.findByRole('button', { name: 'Allow permission' }));
     await vi.waitFor(() => {
@@ -504,7 +505,6 @@ describe('local agents settings', () => {
         permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
       });
     });
-    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
     await vi.waitFor(() => {
       expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
     });

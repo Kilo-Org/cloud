@@ -13,6 +13,10 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import {
+  runHeldWebAuthorityMutation,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   invalidateDeviceSession,
@@ -34,6 +38,7 @@ import {
   blockUser,
   blockUsers,
   blockUsersAndCloseSockets,
+  committedBlockedIdsFromError,
   withBlockUserTransaction,
 } from '@/lib/user/block';
 import { consumeAppShellHandoff, createAppShellHandoff } from '@/lib/app-shell/handoff-token';
@@ -155,6 +160,83 @@ describe('blockUser (integration)', () => {
     expect((await getUser(held.id))?.blocked_reason).toBe('mixed bulk block');
     expect((await getUser(plain.id))?.blocked_reason).toBe('mixed bulk block');
     expect(await getAuthorityVersion(held.id)).toBe(41);
+  });
+
+  test('bulk blocking leaves the batch unblocked when a hold-enrolled account cannot block', async () => {
+    resetDeviceSessionCacheForTest();
+    const held = await insertTestUser();
+    const plain = await insertTestUser();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: held.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    const plainSessionId = await seedActiveDeviceSession(plain.id);
+    jest
+      .mocked(runHeldWebAuthorityMutation)
+      .mockRejectedValueOnce(new WebAuthorityHoldUnavailable());
+    const close = jest.mocked(closeBlockedAccounts);
+    close.mockClear();
+
+    await withWebAuthorityEnabled(async () => {
+      await expect(
+        blockUsersAndCloseSockets({
+          where: inArray(kilocode_users.id, [held.id, plain.id]),
+          reason: 'blocked hold-enrolled batch',
+        })
+      ).rejects.toBeInstanceOf(WebAuthorityHoldUnavailable);
+      const load = jest.fn(async () => false);
+      await expect(isDeviceSessionActive(plainSessionId, plain.id, load)).resolves.toBe(true);
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    expect((await getUser(held.id))?.blocked_reason).toBeNull();
+    expect((await getUser(plain.id))?.blocked_reason).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  test('blockUsersAndCloseSockets closes committed accounts when a later step fails', async () => {
+    resetDeviceSessionCacheForTest();
+    const held = await insertTestUser();
+    const plain = await insertTestUser();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: held.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    const close = jest.mocked(closeBlockedAccounts);
+    close.mockClear();
+    const constraint = `fixture_reject_block_${crypto.randomUUID().replaceAll('-', '_')}`;
+    let failure: unknown;
+
+    await withWebAuthorityEnabled(async () => {
+      await db.execute(
+        sql.raw(
+          `ALTER TABLE kilocode_users ADD CONSTRAINT ${constraint} CHECK (id <> '${plain.id}' OR blocked_reason IS DISTINCT FROM 'rejected bulk block') NOT VALID`
+        )
+      );
+      try {
+        failure = await blockUsersAndCloseSockets({
+          where: inArray(kilocode_users.id, [held.id, plain.id]),
+          reason: 'rejected bulk block',
+        }).then(
+          () => new Error('expected bulk block to fail'),
+          error => error
+        );
+        expect(failure).toMatchObject({ cause: { constraint } });
+      } finally {
+        await db.execute(
+          sql.raw(`ALTER TABLE kilocode_users DROP CONSTRAINT IF EXISTS ${constraint}`)
+        );
+      }
+    });
+
+    expect(committedBlockedIdsFromError(failure)).toEqual([held.id]);
+    expect((await getUser(held.id))?.blocked_reason).toBe('rejected bulk block');
+    expect(close).toHaveBeenCalledWith([held.id], undefined);
+    expect((await getUser(plain.id))?.blocked_reason).toBeNull();
   });
 
   test('withBlockUserTransaction blocks a hold-enrolled account and invalidates its device session', async () => {

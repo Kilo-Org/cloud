@@ -12,12 +12,16 @@ import {
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { webAuthorityHoldEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import {
+  requiresWebAuthorityHold,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import {
@@ -538,7 +542,6 @@ export async function handleKiloPassInvoicePaid(params: {
   let shouldTrackPurchase = false;
 
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
-  let duplicateCardBlockDeferred = false;
   const duplicateCardRevokedDeviceSessionIds: string[] = [];
   const needsAuthorityFence = webAuthorityEnabled();
 
@@ -730,6 +733,11 @@ export async function handleKiloPassInvoicePaid(params: {
       }
 
       if (gateResult.blocked) {
+        if ((await requiresWebAuthorityHold(kiloUserId, tx)) && !webAuthorityHoldEnabled()) {
+          throw new WebAuthorityHoldUnavailable(
+            'Hold-enrolled account block requires active copy transport'
+          );
+        }
         await appendKiloPassAuditLog(tx, {
           action: KiloPassAuditLogAction.DuplicateCardSubscriptionCanceled,
           result: KiloPassAuditLogResult.SkippedIdempotent,
@@ -755,16 +763,12 @@ export async function handleKiloPassInvoicePaid(params: {
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
         if (!needsAuthorityFence) {
-          if (await requiresWebAuthorityHold(kiloUserId, tx)) {
-            duplicateCardBlockDeferred = true;
-          } else {
-            await blockUser({
-              kiloUserId,
-              reason: 'kilo_pass_duplicate_card',
-              dbOrTx: tx,
-              revokedDeviceSessionIds: duplicateCardRevokedDeviceSessionIds,
-            });
-          }
+          await blockUser({
+            kiloUserId,
+            reason: 'kilo_pass_duplicate_card',
+            dbOrTx: tx,
+            revokedDeviceSessionIds: duplicateCardRevokedDeviceSessionIds,
+          });
         }
 
         affiliateSaleState.context = null;
@@ -980,7 +984,7 @@ export async function handleKiloPassInvoicePaid(params: {
     for (const sessionId of duplicateCardRevokedDeviceSessionIds) {
       invalidateDeviceSession(sessionId);
     }
-    if (duplicateCardEnforcement && (needsAuthorityFence || duplicateCardBlockDeferred)) {
+    if (duplicateCardEnforcement && needsAuthorityFence) {
       // The committed decision can be replayed if the block has to wait for readiness.
       const { kiloUserId } = duplicateCardEnforcement;
       await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card' });

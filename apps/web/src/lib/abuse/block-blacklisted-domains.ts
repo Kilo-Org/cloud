@@ -10,6 +10,7 @@ import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
 import {
   ACCOUNT_BLOCK_BATCH_SIZE,
   blockUsersAndCloseSockets,
+  committedBlockedIdsFromError,
   unblockedUserCondition,
 } from '@/lib/user/block';
 
@@ -135,14 +136,24 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
     }
 
     if (Date.now() + DB_AND_AUDIT_RESERVE_MS + BULK_DEVICE_CLOSE_BUDGET_MS > deadlineAt) break;
-    const batch = await blockUsersAndCloseSockets(
-      {
-        where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
-        reason: BLOCKED_REASON,
-        blockedByKiloUserId: params.actorId,
-      },
-      deadlineAt
-    );
+    let batch: Awaited<ReturnType<typeof blockUsersAndCloseSockets>>;
+    try {
+      batch = await blockUsersAndCloseSockets(
+        {
+          where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
+          reason: BLOCKED_REASON,
+          blockedByKiloUserId: params.actorId,
+        },
+        deadlineAt
+      );
+    } catch (error) {
+      const committedIds = committedBlockedIdsFromError(error);
+      if (committedIds.length > 0) {
+        totalProcessed += committedIds.length;
+        await params.onBlocked?.(committedIds);
+      }
+      throw error;
+    }
     const updatedIds = batch.blockedIds;
     accumulateUnconfirmedDeviceClosures(unconfirmedClosures, batch.unconfirmedClosures);
 

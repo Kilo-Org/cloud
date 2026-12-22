@@ -170,9 +170,12 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
   return { ids, revokedDeviceSessionIds };
 }
 
-async function heldWebAuthorityUserIds(tx: DrizzleTransaction, where: SQL): Promise<string[]> {
-  const rows = await tx
-    .select({ id: kilocode_users.id })
+async function heldWebAuthorityUserIds(
+  fromDb: typeof defaultDb | DrizzleTransaction,
+  where: SQL
+): Promise<string[]> {
+  const rows = await fromDb
+    .selectDistinct({ id: kilocode_users.id })
     .from(kilocode_users)
     .innerJoin(
       uts_web_authority_versions,
@@ -232,6 +235,13 @@ async function blockHeldUser(
   return { blocked, revokedDeviceSessionIds };
 }
 
+const committedBlockedIdsByError = new WeakMap<object, string[]>();
+
+export function committedBlockedIdsFromError(error: unknown): string[] {
+  if (typeof error !== 'object' || error === null) return [];
+  return committedBlockedIdsByError.get(error) ?? [];
+}
+
 export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
   assertNotReservedBlockReason(params.reason);
   const tx = params.tx;
@@ -257,46 +267,69 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
     return blockedIds;
   }
 
-  let revokedDeviceSessionIds: string[] = [];
-  let heldIds: string[] = [];
-  const blockedIds = await withWebAuthorityWriter(async tx => {
-    heldIds = await heldWebAuthorityUserIds(tx, params.where);
-    const where =
-      heldIds.length > 0
-        ? and(params.where, notInArray(kilocode_users.id, heldIds))!
-        : params.where;
-    const { ids, revokedDeviceSessionIds: revoked } = await applyBlock(tx, { ...params, where });
-    revokedDeviceSessionIds = revoked;
-    if (ids.length > 0 && webAuthorityEnabled()) {
-      const actor = userAuthorityActor(params.blockedByKiloUserId, 'access-block');
-      await enqueueUserAuthorities(
-        tx,
-        ids.map(subject => ({
-          kind: 'revoke',
-          subject,
-          body: { actor, reason: 'access_block' },
-        }))
-      );
-    }
-    return ids;
-  });
-  for (const sessionId of revokedDeviceSessionIds) {
-    invalidateDeviceSession(sessionId);
-  }
-
-  const heldRevokedDeviceSessionIds: string[] = [];
-  for (const subject of heldIds) {
-    const held = await blockHeldUser(subject, params);
-    if (held.blocked) {
-      heldRevokedDeviceSessionIds.push(...held.revokedDeviceSessionIds);
-      for (const sessionId of held.revokedDeviceSessionIds) {
-        invalidateDeviceSession(sessionId);
+  const blockedIds: string[] = [];
+  const committedRevokedDeviceSessionIds: string[] = [];
+  const blockHeldSubjects = async (subjects: string[]) => {
+    for (const subject of subjects) {
+      const held = await blockHeldUser(subject, params);
+      if (held.blocked) {
+        blockedIds.push(subject);
+        committedRevokedDeviceSessionIds.push(...held.revokedDeviceSessionIds);
+        for (const sessionId of held.revokedDeviceSessionIds) {
+          invalidateDeviceSession(sessionId);
+        }
       }
-      blockedIds.push(subject);
     }
+  };
+  const throwWithCommitted = (error: unknown): never => {
+    if (params.revokedDeviceSessionIds && committedRevokedDeviceSessionIds.length > 0) {
+      params.revokedDeviceSessionIds.push(...committedRevokedDeviceSessionIds);
+    }
+    if (blockedIds.length > 0 && typeof error === 'object' && error !== null) {
+      committedBlockedIdsByError.set(error, [...blockedIds]);
+    }
+    throw error;
+  };
+
+  try {
+    const heldIds = await heldWebAuthorityUserIds(defaultDb, params.where);
+    await blockHeldSubjects(heldIds);
+
+    let revokedDeviceSessionIds: string[] = [];
+    let remainingHeldIds: string[] = [];
+    const bulkBlockedIds = await withWebAuthorityWriter(async tx => {
+      remainingHeldIds = await heldWebAuthorityUserIds(tx, params.where);
+      const where =
+        remainingHeldIds.length > 0
+          ? (and(params.where, notInArray(kilocode_users.id, remainingHeldIds)) ?? params.where)
+          : params.where;
+      const { ids, revokedDeviceSessionIds: revoked } = await applyBlock(tx, { ...params, where });
+      revokedDeviceSessionIds = revoked;
+      if (ids.length > 0 && webAuthorityEnabled()) {
+        const actor = userAuthorityActor(params.blockedByKiloUserId, 'access-block');
+        await enqueueUserAuthorities(
+          tx,
+          ids.map(subject => ({
+            kind: 'revoke',
+            subject,
+            body: { actor, reason: 'access_block' },
+          }))
+        );
+      }
+      return ids;
+    });
+    for (const sessionId of revokedDeviceSessionIds) {
+      invalidateDeviceSession(sessionId);
+    }
+    blockedIds.push(...bulkBlockedIds);
+    committedRevokedDeviceSessionIds.push(...revokedDeviceSessionIds);
+
+    await blockHeldSubjects(remainingHeldIds);
+  } catch (error) {
+    throwWithCommitted(error);
   }
   if (params.revokedDeviceSessionIds) {
-    params.revokedDeviceSessionIds.push(...revokedDeviceSessionIds, ...heldRevokedDeviceSessionIds);
+    params.revokedDeviceSessionIds.push(...committedRevokedDeviceSessionIds);
   }
   return blockedIds;
 }
@@ -447,7 +480,16 @@ export async function blockUsersAndCloseSockets(
   params: Omit<BlockUsersParams, 'tx'>,
   deadlineAt?: number
 ) {
-  const blockedIds = await blockUsers(params);
+  let blockedIds: string[];
+  try {
+    blockedIds = await blockUsers(params);
+  } catch (error) {
+    const committedIds = committedBlockedIdsFromError(error);
+    if (committedIds.length > 0) {
+      await closeBlockedAccounts(committedIds, deadlineAt);
+    }
+    throw error;
+  }
   const unconfirmedClosures = await closeBlockedAccounts(blockedIds, deadlineAt);
   return { blockedIds, unconfirmedClosures };
 }

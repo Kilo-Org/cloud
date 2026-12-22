@@ -14,7 +14,11 @@ import {
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsersAndCloseSockets } from '@/lib/user/block';
+import {
+  ACCOUNT_BLOCK_BATCH_SIZE,
+  blockUsersAndCloseSockets,
+  committedBlockedIdsFromError,
+} from '@/lib/user/block';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueUserAuthorities,
@@ -130,7 +134,12 @@ export async function bulkBlockUsers(
       });
       updatedIds = result.blockedIds;
       accumulateUnconfirmedDeviceClosures(unconfirmedClosures, result.unconfirmedClosures);
-    } catch {
+    } catch (error) {
+      const committedIds = committedBlockedIdsFromError(error);
+      if (committedIds.length > 0) {
+        updatedCount += committedIds.length;
+        await onBlocked?.(committedIds);
+      }
       return {
         success: false,
         error: `Confirmed ${updatedCount} blocks. Already blocked: ${alreadyBlockedCount}. Batch outcome unknown; re-check and resubmit the IDs shown.`,

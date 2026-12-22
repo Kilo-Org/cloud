@@ -597,4 +597,30 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
       mintWithPurpose('uts:keys.revoke-kid', 'staff:sts:secret-crud.manage')
     ).resolves.toEqual({ outcome: 'step_up_required' });
   });
+
+  it('fails closed for an unmapped step-up scope with a fresh passkey and null handle purpose', async () => {
+    const { db, queries } = database(query => {
+      if (isSnapshot(query)) {
+        return [
+          {
+            ...snapshot(false),
+            fresh_passkey: true,
+            handle_amr: ['oauth', 'passkey'],
+            handle_step_up_purpose: null,
+          },
+        ];
+      }
+      const control = controlRows(query);
+      if (control !== undefined) return control;
+      if (isShareLock(query)) return [[SESSION_ID, REFRESHED_DEADLINE, false]];
+      if (isAudit(query)) return [];
+      return undefined;
+    });
+
+    await expect(
+      mintBrowserToken(db, { ...input, scope: 'uts:browser-session.read', stepUp: true }, null)
+    ).resolves.toEqual({ outcome: 'step_up_required' });
+    expect(queries.some(isAudit)).toBe(false);
+    expect(queries.some(isTouchUpdate)).toBe(false);
+  });
 });

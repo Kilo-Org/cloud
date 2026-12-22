@@ -107,11 +107,7 @@ export type WatchPrStatus = 'watching' | 'paused' | 'finished';
 
 // --- KiloPass enums ---
 
-export enum KiloPassTier {
-  Tier19 = 'tier_19',
-  Tier49 = 'tier_49',
-  Tier199 = 'tier_199',
-}
+export { KiloPassTier } from '@kilocode/app-shared/commerce';
 
 export enum KiloPassCadence {
   Monthly = 'monthly',

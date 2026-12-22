@@ -1,6 +1,6 @@
 import {
   KiloPassCadence,
-  type KiloPassTier,
+  KiloPassTier,
   type StripeSubscriptionStatus,
 } from '@kilocode/db/schema-types';
 import {
@@ -36,19 +36,19 @@ export const KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT = 0.05;
 export const KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT = 0.4;
 
 export const KILO_PASS_TIER_CONFIG = {
-  tier_19: {
+  [KiloPassTier.Tier19]: {
     monthlyPriceUsd: 19,
     monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
     monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
     monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
   },
-  tier_49: {
+  [KiloPassTier.Tier49]: {
     monthlyPriceUsd: 49,
     monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
     monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
     monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
   },
-  tier_199: {
+  [KiloPassTier.Tier199]: {
     monthlyPriceUsd: 199,
     monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
     monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,

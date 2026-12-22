@@ -218,24 +218,24 @@ const iso = (value: string | Date | null) =>
 const requiredIso = (value: string | Date) => new Date(value).toISOString();
 const asDate = (value: string | Date) => new Date(value);
 const termPrice: Record<Tier, number> = {
-  tier_19: 19_000_000,
-  tier_49: 49_000_000,
-  tier_199: 199_000_000,
+  [KiloPassTier.Tier19]: 19_000_000,
+  [KiloPassTier.Tier49]: 49_000_000,
+  [KiloPassTier.Tier199]: 199_000_000,
 };
 const termBonus: Record<Tier, number> = {
-  tier_19: 4_000_000,
-  tier_49: 12_000_000,
-  tier_199: 50_000_000,
+  [KiloPassTier.Tier19]: 4_000_000,
+  [KiloPassTier.Tier49]: 12_000_000,
+  [KiloPassTier.Tier199]: 50_000_000,
 };
 const tierName: Record<Tier, string> = {
-  tier_19: 'Starter',
-  tier_49: 'Pro',
-  tier_199: 'Expert',
+  [KiloPassTier.Tier19]: 'Starter',
+  [KiloPassTier.Tier49]: 'Pro',
+  [KiloPassTier.Tier199]: 'Expert',
 };
 const dbTier: Record<Tier, KiloPassTier> = {
-  tier_19: KiloPassTier.Tier19,
-  tier_49: KiloPassTier.Tier49,
-  tier_199: KiloPassTier.Tier199,
+  [KiloPassTier.Tier19]: KiloPassTier.Tier19,
+  [KiloPassTier.Tier49]: KiloPassTier.Tier49,
+  [KiloPassTier.Tier199]: KiloPassTier.Tier199,
 };
 const dbCadence: Record<Cadence, KiloPassCadence> = {
   monthly: KiloPassCadence.Monthly,

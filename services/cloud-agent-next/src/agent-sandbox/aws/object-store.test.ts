@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES } from '@kilocode/worker-utils/aws-ec2';
 import { createAwsObjectStore } from './object-store.js';
 
 const credentials = {
@@ -134,6 +135,73 @@ describe('EC2 object store', () => {
       await expect(promise).rejects.toThrow('Invalid AWS EC2 object key');
     }
     expect(fetchCalls).toBe(0);
+  });
+
+  it('accepts an ASCII launch document at the UTF-8 byte limit', async () => {
+    const requests: Request[] = [];
+    const body = 'a'.repeat(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES);
+    const store = createAwsObjectStore({
+      credentials,
+      region: 'us-east-1',
+      bucket: 'customer-artifacts',
+      fetch: async input => {
+        requests.push(input);
+        return new Response(null, { status: 200 });
+      },
+    });
+
+    await expect(store.putLaunch(launchKey, body)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe('PUT');
+    expect(requests[0]?.headers.get('if-none-match')).toBe('*');
+    expect(await requests[0]!.text()).toBe(body);
+  });
+
+  it('rejects an ASCII launch document one byte over the UTF-8 byte limit before fetch', async () => {
+    let fetchCalls = 0;
+    const store = createAwsObjectStore({
+      credentials,
+      region: 'us-east-1',
+      bucket: 'customer-artifacts',
+      fetch: async () => {
+        fetchCalls += 1;
+        throw new Error('unexpected S3 request');
+      },
+    });
+
+    await expect(
+      store.putLaunch(launchKey, 'a'.repeat(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES + 1))
+    ).rejects.toThrow('AWS launch document exceeds the size limit');
+    expect(fetchCalls).toBe(0);
+  });
+
+  it('enforces the UTF-8 byte limit for multi-byte launch documents before fetch', async () => {
+    const exact = 'é'.repeat(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES / 2);
+    expect(exact.length).toBeLessThan(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES);
+    expect(new TextEncoder().encode(exact).byteLength).toBe(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES);
+
+    const requests: Request[] = [];
+    const store = createAwsObjectStore({
+      credentials,
+      region: 'us-east-1',
+      bucket: 'customer-artifacts',
+      fetch: async input => {
+        requests.push(input);
+        return new Response(null, { status: 200 });
+      },
+    });
+
+    await expect(store.putLaunch(launchKey, exact)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(await requests[0]!.text()).toBe(exact);
+
+    const over = exact + 'a';
+    expect(over.length).toBeLessThan(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES);
+    expect(new TextEncoder().encode(over).byteLength).toBe(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES + 1);
+    await expect(store.putLaunch(launchKey, over)).rejects.toThrow(
+      'AWS launch document exceeds the size limit'
+    );
+    expect(requests).toHaveLength(1);
   });
 
   it('writes only an instance-scoped launch key and prevents replacement', async () => {

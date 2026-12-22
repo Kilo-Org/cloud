@@ -90,9 +90,6 @@ export function authorizationUrl(
     if (reauthenticate) {
       params.set('prompt', 'login');
       params.set('max_age', '0');
-      if (spec.reauthentication === 'requested_auth_time') {
-        params.set('claims', JSON.stringify({ id_token: { auth_time: { essential: true } } }));
-      }
     }
   }
   return url;
@@ -514,9 +511,10 @@ export function oidcEmailProven(
 /**
  * OIDC Core 3.1.3.7: refuses an ID token whose `auth_time` is absent, precedes the flow that asked
  * for a new authentication, or lies in the future, so UTS never states a new `auth_time` for an
- * older upstream session.
+ * older upstream session. Answers when the user authenticated, never before the flow's start or
+ * after now, which the clock skew it admits would otherwise allow.
  */
-function requireNewAuthentication(authTime: unknown, since: Date): void {
+function requireNewAuthentication(authTime: unknown, since: Date): Date {
   const seconds = AuthTimeSchema.safeParse(authTime).data;
   if (seconds === undefined) throw new ProviderError('stale', 'id_token_auth_time_missing');
   if (
@@ -525,6 +523,7 @@ function requireNewAuthentication(authTime: unknown, since: Date): void {
   ) {
     throw new ProviderError('stale', 'id_token_auth_time_stale');
   }
+  return new Date(Math.max(since.getTime(), Math.min(seconds * 1000, Date.now())));
 }
 
 const OidcTokenSchema = z.looseObject({ id_token: z.string().min(1) });
@@ -555,8 +554,10 @@ async function oidcIdentity(
   const nonceHolds =
     claims.nonce === undefined ? spec.idTokenNonce === 'if_present' : claims.nonce === nonce;
   if (!nonceHolds) throw new ProviderError('refused', 'id_token_nonce');
-  if (reauthenticatedSince !== undefined)
-    requireNewAuthentication(payload.auth_time, reauthenticatedSince);
+  const authenticatedAt =
+    reauthenticatedSince === undefined
+      ? undefined
+      : requireNewAuthentication(payload.auth_time, reauthenticatedSince);
   const email = normalizeEmail(claims.email);
   // Google's hosted domain, only where Google proved the address: the claim is Google's alone.
   const hostedDomain =
@@ -571,6 +572,7 @@ async function oidcIdentity(
     subject: claims.sub,
     issuer: claims.iss,
     ...(sid === undefined ? {} : { sid }),
+    ...(authenticatedAt === undefined ? {} : { authenticatedAt }),
     email,
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,

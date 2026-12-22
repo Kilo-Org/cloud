@@ -71,6 +71,7 @@ type IssuerSessionRow = {
   accountId: string;
   primaryEmail: string;
   authTime: string;
+  provenAuthTime: string | null;
   amr: typeof browserSessions.$inferSelect.amr;
   ssoConnectionId: string | null;
   ssoOrganizationId: string | null;
@@ -84,6 +85,7 @@ type SelectedIssuerSessionRow = {
   account_id: string | null;
   primary_email: string | null;
   auth_time: string | null;
+  proven_auth_time: string | null;
   amr: typeof browserSessions.$inferSelect.amr | null;
   sso_connection_id: string | null;
   sso_organization_id: string | null;
@@ -119,6 +121,7 @@ const selectedSnapshotBody = `
         live.account_id,
         live.primary_email,
         live.auth_time,
+        live.proven_auth_time,
         live.amr,
         live.sso_connection_id,
         live.sso_organization_id,
@@ -131,6 +134,7 @@ const selectedSnapshotBody = `
           uts.browser_sessions.account_id AS account_id,
           uts.accounts.primary_email AS primary_email,
           uts.browser_sessions.auth_time::text AS auth_time,
+          uts.browser_sessions.proven_auth_time::text AS proven_auth_time,
           uts.browser_sessions.amr::text[] AS amr,
           uts.browser_sessions.sso_connection_id AS sso_connection_id,
           uts.browser_sessions.sso_organization_id AS sso_organization_id,
@@ -193,6 +197,7 @@ export async function readIssuerBrowserSession(
       accountId: row.account_id,
       primaryEmail: row.primary_email,
       authTime: row.auth_time,
+      provenAuthTime: row.proven_auth_time,
       amr: row.amr,
       ssoConnectionId: row.sso_connection_id,
       ssoOrganizationId: row.sso_organization_id,
@@ -206,6 +211,7 @@ export async function readIssuerBrowserSession(
         accountId: browserSessions.accountId,
         primaryEmail: accounts.primaryEmail,
         authTime: browserSessions.authTime,
+        provenAuthTime: browserSessions.provenAuthTime,
         amr: browserSessions.amr,
         ssoConnectionId: browserSessions.ssoConnectionId,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
@@ -246,6 +252,7 @@ export async function readIssuerBrowserSession(
     accountId: live.accountId,
     primaryEmail: live.primaryEmail,
     authTime,
+    provenAuthTime: live.provenAuthTime === null ? null : new Date(live.provenAuthTime),
     amr: live.amr,
     hasHandle: live.hasHandle,
     ssoConnectionId: live.ssoConnectionId,

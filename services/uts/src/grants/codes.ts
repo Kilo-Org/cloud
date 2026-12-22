@@ -296,6 +296,7 @@ export async function issueCode(
 }
 
 type BrowserSessionOrigin = {
+  provenAuthTime: string | null;
   ssoOrganizationId: string | null;
   providerIssuer: string | null;
   providerClientId: string | null;
@@ -303,6 +304,7 @@ type BrowserSessionOrigin = {
 };
 
 const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
+  provenAuthTime: null,
   ssoOrganizationId: null,
   providerIssuer: null,
   providerClientId: null,
@@ -474,6 +476,7 @@ export async function exchangeCode(
     const [liveSession] = await tx
       .select({
         id: browserSessions.id,
+        provenAuthTime: browserSessions.provenAuthTime,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
         providerIssuer: browserSessions.providerIssuer,
         providerClientId: browserSessions.providerClientId,
@@ -549,8 +552,7 @@ export async function exchangeCode(
   // OIDC Core 3.1.3.3: the ID Token's inputs are read before the code is consumed, so a refusal
   // here leaves nothing written.
   const oidcScope = chosen.scopes.find(isOidcScope);
-  let oidc: { nonce: string | null; email: { address: string; verified: boolean } | null } | null =
-    null;
+  let oidc: Extract<ExchangeResult, { outcome: 'issued' }>['oidc'];
   if (oidcScope !== undefined) {
     if (code.serviceAccountId !== null) return { outcome: 'invalid_scope', feedEntries: [] };
     let email: { address: string; verified: boolean } | null = null;
@@ -565,7 +567,12 @@ export async function exchangeCode(
       if (!account) return { outcome: 'invalid_grant', feedEntries: [] };
       email = { address: account.address, verified: account.verified };
     }
-    oidc = { nonce: code.nonce ?? null, email };
+    const { provenAuthTime } = browserOrigin;
+    oidc = {
+      nonce: code.nonce ?? null,
+      email,
+      ...(provenAuthTime === null ? {} : { provenAuthTime: new Date(provenAuthTime) }),
+    };
   }
   const details = storedAuthorizationDetails(code.authorizationDetails);
 
@@ -717,7 +724,7 @@ export async function exchangeCode(
     amr: code.amr,
     tokenIds,
     scopes: chosen.scopes,
-    ...(oidc === null ? {} : { oidc }),
+    ...(oidc === undefined ? {} : { oidc }),
     ...details,
   };
 }

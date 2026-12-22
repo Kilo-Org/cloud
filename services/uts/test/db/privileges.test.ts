@@ -1300,6 +1300,7 @@ describe('relation privileges', () => {
         'selected_sso_activation',
         'cleanup_kept_at',
         'handle_step_up_purpose',
+        'replaced_by_session_id',
       ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
       ...[
         'account_id',
@@ -1322,6 +1323,7 @@ describe('relation privileges', () => {
         'provider_issuer',
         'provider_client_id',
         'provider_sid',
+        'proven_auth_time',
       ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
       ...['issuer', 'client_id', 'jti', 'expires_at', 'feed_entries'].map(column =>

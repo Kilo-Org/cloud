@@ -1043,7 +1043,7 @@ organization a request names against the subject itself.
 
 | Route | Scope | Behaviour | TypeScript owner |
 |---|---|---|---|
-| `POST /account/pats` | `uts:pats.manage` | Tier B gate (a sign-in within 10 minutes, or a passkey step-up of the same session); the scope must be registered and PAT-eligible; 90 days unless `expires_in_days` (1 to 365) says otherwise; at most 100 live PATs per account, and at most 20 created per account in any hour (429 with `Retry-After`); the PAT appears once in the answer. A gate refusal answers 401 with the RFC 9470 challenge (`insufficient_user_authentication`, `max_age="600"`) | `createPat` (`src/account/credential-writes.ts`) |
+| `POST /account/pats` | `uts:pats.manage` | Tier B gate (a proven sign-in within 10 minutes, or a passkey step-up of the same session); the scope must be registered and PAT-eligible; 90 days unless `expires_in_days` (1 to 365) says otherwise; at most 100 live PATs per account, and at most 20 created per account in any hour (429 with `Retry-After`); the PAT appears once in the answer. A gate refusal answers 401 with the RFC 9470 challenge (`insufficient_user_authentication`, `max_age="600"`) | `createPat` (`src/account/credential-writes.ts`) |
 | `GET /account/pats` | `uts:pats.manage` | The live PATs, newest first, with the last four characters | `listPats` (`src/account/store.ts`) |
 | `DELETE /account/pats/<id>` | `uts:pats.manage` | Revokes; writes a 15-minute feed entry; 204 also when already revoked, once a feed object took the entry | `revokePat` (`src/account/credential-writes.ts`) |
 | `POST /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | An owner or admin of the organization; tier B gate; at most 100 live keys per organization (a key flagged within 7 days counts), and at most 20 created per organization in any hour (429) | `createBotKey` (`src/account/credential-writes.ts`) |
@@ -1376,14 +1376,20 @@ so a callback's code never reaches the invocation logs, and the callback page se
 
 **New authentication.** An OIDC request with `prompt=login` or `max_age`, and the `kilo-web` request
 behind a Tier B `recent_sign_in` check, need a new sign-in that the provider's own session cannot
-supply (`src/signin/reauthentication.ts`). UTS sends `prompt=login` and `max_age=0` to Google,
-OpenAI, Anthropic, Anaconda and GitLab, and refuses an ID token whose `auth_time` is absent or more
-than 60 seconds older than the flow. Google states `auth_time` only for an app with "Session age
-claims" enabled (Google Auth Platform, Settings, Advanced settings); without it, Google cannot
-satisfy such a request. GitHub, Discord, Apple and LinkedIn state no `auth_time`: the page does not
-offer them for such a request, and a direct start answers 403. WorkOS gets `prompt=login`, which
-makes the organization's identity provider authenticate the user again, but its profile states no
+supply (`src/signin/reauthentication.ts`). UTS sends `prompt=login` and `max_age=0` to Anthropic and
+Anaconda, and refuses an ID token whose `auth_time` is absent or more than 60 seconds older than the
+flow. The other providers document no such proof: the page does not offer them for such a request,
+and a direct start answers 403, unless the browser just proved the account's address by email for
+this same request and the provider only names the account. WorkOS gets `prompt=login`, which makes
+the organization's identity provider authenticate the user again, but its profile states no
 `auth_time`, so UTS relies on that request. Passkeys and email always count as new.
+
+`browser_sessions.proven_auth_time` records that authentication; `auth_time` is only when the
+session was created. It is null after a provider sign-in that could be silent, whatever path that
+sign-in returned to, so such a session never satisfies `prompt=login`, `max_age`, a `kilo-web`
+recovery or the Tier B gate of a credential write. The first consent to a third-party app and a
+typed device code still accept any sign-in within 10 minutes. An ID Token's `auth_time` is the
+proven time where there is one.
 
 | Provider | Protocol | PKCE | ID-token `nonce` | Client authentication | Scopes | Proof of the address |
 |---|---|---|---|---|---|---|

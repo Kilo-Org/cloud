@@ -78,12 +78,11 @@ export type OidcSpec = {
   resource: string | null;
   /**
    * How the ID token proves that the user authenticated again for a flow that must
-   * (src/signin/reauthentication.ts). `auth_time`: the provider honors `prompt=login` and states
-   * `auth_time`. `requested_auth_time`: the same, but only when the `claims` parameter asks for it
-   * (Google, whose console must also enable "Session age claims"). `none`: no `auth_time`, so the
-   * provider never satisfies such a flow.
+   * (src/signin/reauthentication.ts). `oidc_auth_time`: the provider honors `prompt=login`, and its
+   * discovery document lists the `auth_time` claim that proves it. `none`: the provider documents
+   * no such proof, so it never satisfies such a flow by itself.
    */
-  reauthentication: 'auth_time' | 'requested_auth_time' | 'none';
+  reauthentication: 'oidc_auth_time' | 'none';
 };
 
 export type GitHubSpec = { protocol: 'github'; endpoints: GitHubEndpoints; scope: string };
@@ -124,7 +123,6 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['RS256'],
     idTokenNonce: 'required',
     emailProof: 'google',
-    reauthentication: 'requested_auth_time',
   }),
   openai: oidc({
     endpoints: {
@@ -141,7 +139,6 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     emailProof: 'email_verified',
     // The app's registration grants its tokens for this resource; the code exchange must repeat it.
     resource: 'https://api.openai.com/v1',
-    reauthentication: 'auth_time',
   }),
   anthropic: oidc({
     endpoints: {
@@ -156,7 +153,7 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['ES256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
-    reauthentication: 'auth_time',
+    reauthentication: 'oidc_auth_time',
   }),
   anaconda: oidc({
     endpoints: {
@@ -171,7 +168,7 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['RS256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
-    reauthentication: 'auth_time',
+    reauthentication: 'oidc_auth_time',
   }),
   apple: oidc({
     endpoints: {
@@ -212,7 +209,6 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['RS256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
-    reauthentication: 'auth_time',
   }),
   discord: {
     protocol: 'discord',

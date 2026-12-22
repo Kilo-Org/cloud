@@ -359,15 +359,17 @@ export type PendingAuthorization = {
   /**
    * An OpenID Connect request (an OIDC scope): `promptNone` answers with an error instead of any
    * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login`, `prompt=create` or
-   * `max_age`) needs a sign-in after that Unix millisecond. `promptCreate` (Initiating User
-   * Registration via OpenID Connect 1.0) shows the account-creation page instead of the sign-in
-   * page, even over a live session. `nonce` goes into the ID Token unchanged. `hintedUser` is the
-   * user a verified `id_token_hint` named: another account's session never approves the request,
-   * and one that signed in after `receivedAtMs`, so on the request's own sign-in page, refuses it.
+   * `max_age`) needs an authentication after that Unix millisecond (`oidcSignInMs`); `maxAge`
+   * marks a request that named `max_age`. `promptCreate` (Initiating User Registration via OpenID
+   * Connect 1.0) shows the account-creation page instead of the sign-in page, even over a live
+   * session. `nonce` goes into the ID Token unchanged. `hintedUser` is the user a verified
+   * `id_token_hint` named: another account's session never approves the request, and one that
+   * signed in after `receivedAtMs`, so on the request's own sign-in page, refuses it.
    */
   oidc?: {
     promptNone: boolean;
     promptCreate?: true;
+    maxAge?: true;
     freshAfterMs?: number;
     nonce: string | null;
     hintedUser?: { subject: string; receivedAtMs: number };
@@ -386,11 +388,27 @@ export type PendingAuthorization = {
   authorizationDetails?: UtsAuthorizationDetails;
 };
 
+/**
+ * The time an OIDC request's `freshAfterMs` is compared with: when the user proved who they are,
+ * which a silent provider sign-in never did. `prompt=create` alone asks for a new sign-in only,
+ * because a provider that cannot prove an authentication can still create an account.
+ */
+export function oidcSignInMs(
+  oidc: NonNullable<PendingAuthorization['oidc']>,
+  signIn: { authTime: Date; provenAuthTime?: Date | null }
+): number {
+  const time =
+    oidc.promptCreate === true && oidc.maxAge !== true ? signIn.authTime : signIn.provenAuthTime;
+  return time?.getTime() ?? -Infinity;
+}
+
 type ApprovalSubject = {
   accountId: string;
   /** The browser session the user approved in, when there is one. */
   browserSessionId: string | null;
   authTime: Date;
+  /** `BrowserSession.provenAuthTime` of the approving session. */
+  provenAuthTime?: Date | null;
   amr: ReadonlyArray<(typeof authMethod.enumValues)[number]>;
   orgId: string | null;
 };
@@ -1238,7 +1256,7 @@ async function authorize(
         // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`, and `prompt=create`, whose account
         // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
-        // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
+        // that returned from THIS endpoint's own sign-in prompt with a newer sign-in passes.
         const freshAfter = await reauthFreshAfterMs(
           nowMs,
           promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
@@ -1253,6 +1271,7 @@ async function authorize(
     oidc = {
       promptNone,
       ...(promptCreate ? { promptCreate: true as const } : {}),
+      ...(maxAge === null ? {} : { maxAge: true as const }),
       nonce: nonceParam.status === 'present' ? nonceParam.value : null,
       ...(oidcFreshAfterMs === undefined ? {} : { freshAfterMs: oidcFreshAfterMs }),
     };
@@ -1484,10 +1503,13 @@ async function authorize(
       : refuse(decision.error, 'the authorization could not be completed');
   }
   const { approval } = decision;
-  if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
+  if (
+    freshAfterMs !== undefined &&
+    (approval.provenAuthTime?.getTime() ?? -Infinity) <= freshAfterMs
+  ) {
     return fail('access_denied', 'a fresh browser sign-in is required');
   }
-  if (oidc?.freshAfterMs !== undefined && approval.authTime.getTime() <= oidc.freshAfterMs) {
+  if (oidc?.freshAfterMs !== undefined && oidcSignInMs(oidc, approval) <= oidc.freshAfterMs) {
     return oidc.promptNone
       ? promptNoneFail('login_required')
       : fail('access_denied', 'a fresh browser sign-in is required');

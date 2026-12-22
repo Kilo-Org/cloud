@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
+import { lockReplacedSession } from '../../bff/session-end';
 import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
 import {
   type IdentityStore,
@@ -143,6 +144,8 @@ export type ProviderIdentity = {
   issuer?: string;
   /** Upstream OIDC session id (`sid`) from the verified ID token, when provided. */
   sid?: string;
+  /** When the user authenticated, only where the flow needed a new authentication and got one. */
+  authenticatedAt?: Date;
   /** Lower case; null when the provider gave none. */
   email: string | null;
   /** The provider proved control of `email` (src/signin/providers/specs.ts). */
@@ -166,6 +169,8 @@ export type CompleteFlowInput = ReplacedSession & {
   identity: ProviderIdentity;
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
+  /** When the user proved who they are; absent where the provider may have signed in silently. */
+  provenAuthTime?: Date;
   expectedAccount?: string;
   /**
    * The hash of the issuer session cookie the callback presented, for an automatic device
@@ -794,13 +799,14 @@ export function identityStoreProviderSignIn(
         cliAuthorityPromise,
         sessionSsoPromise,
       ]);
-      return store.transaction(tx =>
-        completeFlow(
+      return store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, ssoDecision);
+        return await completeFlow(
           tx,
           { ...input, authority, sso: ssoDecision, membership, sessionSso },
           cliAuthority
-        )
-      );
+        );
+      });
     },
     localSignInOwner: (provider, subject) =>
       store.drizzle(async db => {
@@ -840,7 +846,10 @@ export function identityStoreProviderSignIn(
           : await store.drizzle(db =>
               ssoRequiredForSignIn(db, freshSso, { kind: 'email_code', emailHash: input.emailHash })
             );
-      return await store.transaction(tx => verifyEmailCode(tx, input, decision));
+      return await store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+        return await verifyEmailCode(tx, input, decision);
+      });
     },
     completeEmailLink: async input => {
       const decision =
@@ -849,7 +858,10 @@ export function identityStoreProviderSignIn(
           : await store.drizzle(db =>
               ssoRequiredForSignIn(db, freshSso, { kind: 'email_link', linkHash: input.linkHash })
             );
-      return await store.transaction(tx => completeEmailLink(tx, input, decision));
+      return await store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+        return await completeEmailLink(tx, input, decision);
+      });
     },
     finishResolvedEmail: async input => {
       if (input.proof.mailboxRecovery !== undefined && input.recoveryObservedAt === undefined)
@@ -865,9 +877,17 @@ export function identityStoreProviderSignIn(
       // first: nothing can be settled, so skip opening a write transaction.
       if (input.expectedAccount === undefined && decision.checkedAccountId === null)
         return { outcome: 'account_missing', returnTo: input.proof.returnTo };
-      return await store.transaction(tx =>
-        finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount, decision)
-      );
+      return await store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+        return await finishEmailSignIn(
+          tx,
+          input,
+          input.proof,
+          input.method,
+          input.expectedAccount,
+          decision
+        );
+      });
     },
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
     beginSignUp: input => store.drizzle(db => beginSignUp(db, input)),
@@ -877,7 +897,10 @@ export function identityStoreProviderSignIn(
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'signup', id: input.id })
       );
-      return await store.transaction(tx => completeSignUp(tx, input, decision));
+      return await store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+        return await completeSignUp(tx, input, decision);
+      });
     },
   };
 }

@@ -292,7 +292,10 @@ export async function claimDueBackchannelLogouts(
       clientId: row.client_id,
       subject: row.subject_id,
       sid: row.sid,
-      backchannelLogoutUri: row.logout_uri,
+      // A row queued before UTS stored the canonical form is compared, and sent, in that form.
+      backchannelLogoutUri:
+        backchannelLogoutUriOfDocument({ backchannel_logout_uri: row.logout_uri }) ??
+        row.logout_uri,
       attempts: row.attempts,
       createdAt: new Date(row.created_at),
       clientActive,

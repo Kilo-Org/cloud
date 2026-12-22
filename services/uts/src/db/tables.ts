@@ -2188,6 +2188,13 @@ export const browserSessions = uts.table(
     providerIssuer: text('provider_issuer'),
     providerClientId: text('provider_client_id'),
     providerSid: text('provider_sid'),
+    /**
+     * When the user proved who they are for this session; null for a provider sign-in that could
+     * have been silent. `auth_time` is only when the session was created.
+     */
+    provenAuthTime: timestamp('proven_auth_time', { withTimezone: true, mode: 'string' }),
+    /** The session that took over this one's OIDC families (src/bff/session-end.ts). */
+    replacedBySessionId: uuid('replaced_by_session_id'),
   },
   table => [
     index('browser_sessions_account_idx')

@@ -179,8 +179,9 @@ export async function insertAccount(client: pg.Client): Promise<string> {
 
 export async function insertBrowserSession(client: pg.Client, accountId: string): Promise<string> {
   const result = await client.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, proven_auth_time)
+     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days', now())
      RETURNING id`,
     [accountId, randomHash()]
   );

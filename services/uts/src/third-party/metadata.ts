@@ -423,7 +423,9 @@ export function backchannelLogoutUrlProblem(uri: string): limits.ClientIdProblem
 
 /**
  * Extracts and re-validates `backchannel_logout_uri` from a stored third-party client metadata
- * document, failing closed (`null`) if absent or unsafe.
+ * document, failing closed (`null`) if absent or unsafe. The answer is the URL parser's canonical
+ * form (lower-case scheme and host, no backslashes or percent-encoded host), so the outbox groups
+ * receivers by the host `fetch` connects to.
  */
 export function backchannelLogoutUriOfDocument(document: unknown): string | null {
   if (
@@ -434,7 +436,10 @@ export function backchannelLogoutUriOfDocument(document: unknown): string | null
     return null;
   }
   const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;
-  return typeof uri === 'string' && backchannelLogoutUrlProblem(uri) === null ? uri : null;
+  if (typeof uri !== 'string' || backchannelLogoutUrlProblem(uri) !== null) return null;
+  const canonical = new URL(uri).href;
+  // Percent-encoding can lengthen the value past the bound the raw one passed.
+  return canonical.length > limits.THIRD_PARTY_CLIENT_ID_MAX_LENGTH ? null : canonical;
 }
 
 /** `fetch` as the deployed Worker calls it; the development entry routes test hosts locally. */

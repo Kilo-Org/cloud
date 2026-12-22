@@ -41,6 +41,23 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       expect(backchannelLogoutUriOfDocument({ backchannel_logout_uri: specValid })).toBe(specValid);
     }
 
+    // Every spelling of one receiver gives the canonical URL, so the outbox sees one host.
+    for (const spelling of [
+      'HTTPS://RP.Example.com/oidc/backchannel-logout',
+      'https:\\\\rp.example.com\\oidc\\backchannel-logout',
+      'https://rp%2Eexample.com/oidc/backchannel-logout',
+      'https://rp.example.com:443/oidc/backchannel-logout',
+    ]) {
+      expect(backchannelLogoutUriOfDocument({ backchannel_logout_uri: spelling }), spelling).toBe(
+        LOGOUT_URI
+      );
+    }
+    expect(
+      backchannelLogoutUriOfDocument({
+        backchannel_logout_uri: `https://rp.example.com/${'é'.repeat(1_000)}`,
+      })
+    ).toBeNull();
+
     // Unsafe backchannel_logout_uri values never brick the CIMD document itself, while
     // backchannelLogoutUriOfDocument fails closed (`null`) at outbound dispatch time.
     for (const badUri of [

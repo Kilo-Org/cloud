@@ -45,6 +45,8 @@ type SessionInput = ReplacedSession & {
   network: NetworkContext;
   sessionTokenHash: Uint8Array;
   providerSession?: ProviderSessionBinding;
+  /** The new authentication a provider or SSO sign-in proved; every other method proves one now. */
+  provenAuthTime?: Date;
 };
 type Result = { outcome: 'signed_in'; signedIn: SignedIn } | { outcome: AccountRefusal };
 
@@ -282,6 +284,14 @@ export async function openBrowserSession(
   const { userAgent, clientIp, asn, country, city } = input.network;
   const tokenHash = bytes(input.sessionTokenHash);
   const providerSession = input.providerSession;
+  let provenAuthTime = sql`now()`;
+  if (method === 'oauth' || method === 'sso') {
+    // The provider can answer from its own old session without asking the user.
+    provenAuthTime =
+      input.provenAuthTime === undefined
+        ? sql`null::timestamptz`
+        : sql`least(${input.provenAuthTime.toISOString()}::timestamptz, now())`;
+  }
   const auditRow = auditInsertRow(
     crypto.randomUUID(),
     {
@@ -327,10 +337,11 @@ export async function openBrowserSession(
       insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
         ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
         ${col(b.asn)}, ${col(b.country)}, ${col(b.city)}, ${col(b.providerIssuer)},
-        ${col(b.providerClientId)}, ${col(b.providerSid)})
+        ${col(b.providerClientId)}, ${col(b.providerSid)}, ${col(b.provenAuthTime)})
       select ${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
         now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
-        ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null}
+        ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null},
+        ${provenAuthTime}
       from ${accounts} as a
       where a.${col(accounts.id)} = ${accountId}
         and (a.${col(accounts.revokedBefore)} is null or a.${col(accounts.revokedBefore)} < now())

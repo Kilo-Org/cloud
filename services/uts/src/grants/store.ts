@@ -183,6 +183,8 @@ export type Minted = {
     nonce: string | null;
     email: { address: string; verified: boolean } | null;
     sid?: string;
+    /** When the user proved who they are, where the sign-in did; else `authTime` stands. */
+    provenAuthTime?: Date;
   };
   /**
    * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token

@@ -85,7 +85,7 @@ export async function tierBChecks(
           )
       : await tx
           .select({
-            recent: sql<boolean>`${b.tokenHash} is not null and ${b.authTime} > ${recent} and ${b.authTime} <= ${now}`,
+            recent: sql<boolean>`${b.tokenHash} is not null and ${b.provenAuthTime} > ${recent} and ${b.provenAuthTime} <= ${now}`,
             step: hasStepUp,
           })
           .from(b)

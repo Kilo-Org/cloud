@@ -218,7 +218,7 @@ export async function idTokenClaims(
     aud: clientId,
     iat: nowSeconds,
     exp: nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
-    auth_time: Math.floor(minted.authTime.getTime() / 1000),
+    auth_time: Math.floor((oidc?.provenAuthTime ?? minted.authTime).getTime() / 1000),
     ...(amr.length === 0 ? {} : { amr }),
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),

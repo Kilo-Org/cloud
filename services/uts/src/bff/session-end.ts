@@ -1,5 +1,6 @@
 import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, inArray, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { advisoryLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
@@ -91,6 +92,7 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
       accountId: browserSessions.accountId,
       status: browserSessions.status,
       revokedAt: browserSessions.revokedAt,
+      replacedBySessionId: browserSessions.replacedBySessionId,
     })
     .from(browserSessions)
     .where(
@@ -101,15 +103,36 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
     )
     .for('update');
   if (!named) return { outcome: 'invalid_session' };
+  // A later sign-in in this browser took over the session's relying parties: signing out of the
+  // web app ends that session too, unless it holds a web session of its own.
+  const [successor] =
+    named.replacedBySessionId === null
+      ? []
+      : await tx
+          .select({ id: browserSessions.id })
+          .from(browserSessions)
+          .where(
+            and(
+              eq(browserSessions.id, named.replacedBySessionId),
+              eq(browserSessions.accountId, accountId),
+              isNull(browserSessions.handleHash),
+              // A retry names the successor its first call ended.
+              named.revokedAt === null
+                ? eq(browserSessions.status, 'active')
+                : eq(browserSessions.revokedAt, named.revokedAt)
+            )
+          )
+          .for('update');
+  const sessionIds = successor === undefined ? [named.id] : [named.id, successor.id];
   if (named.status === 'revoked') {
-    const sessionEntries = await liveFeedEntries(tx, 'session', named.id);
+    const sessionEntries = await liveFeedEntries(tx, 'session', sessionIds);
     const familyEntries =
       named.revokedAt === null
         ? []
         : await liveRevokedBackchannelFamilyFeedEntries(
             tx,
             named.accountId,
-            [named.id],
+            sessionIds,
             named.revokedAt
           );
     return {
@@ -123,14 +146,14 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
   const revokedFamilies = await revokeBackchannelOidcFamiliesForSessions(
     tx,
     named.accountId,
-    [named.id],
+    sessionIds,
     'user_revoke',
     deferredFamilyFeedIds
   );
-  await tx.update(browserSessions).set(endedAt).where(eq(browserSessions.id, named.id));
+  await tx.update(browserSessions).set(endedAt).where(inArray(browserSessions.id, sessionIds));
   await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
-  await auditEnd(tx, input.environment, named, 'current_session', 1, true);
-  const sessionEntries = await liveFeedEntries(tx, 'session', named.id);
+  await auditEnd(tx, input.environment, named, 'current_session', sessionIds.length, true);
+  const sessionEntries = await liveFeedEntries(tx, 'session', sessionIds);
   const familyEntries =
     revokedFamilies.length === 0
       ? []
@@ -493,14 +516,43 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
 }
 
 /**
+ * Takes the subject locks a sign-in needs before it settles the session it replaces: of the
+ * account that signs in and of the replaced session's account, in one order. Every session end
+ * takes them first, before any account or session row, so none runs between the insert of the new
+ * session and the move of the families to it. Without a live replaced session it locks nothing.
+ */
+export async function lockReplacedSession(
+  tx: UtsDb,
+  replacedTokenHash: Uint8Array | undefined,
+  { checkedAccountId }: { checkedAccountId: string | null }
+): Promise<void> {
+  if (replacedTokenHash === undefined || checkedAccountId === null) return;
+  await tx.execute(sql`
+    WITH replaced AS (
+      SELECT account_id::text AS id FROM uts.browser_sessions
+      WHERE token_hash = ${byteaParameter(replacedTokenHash)} AND status = 'active'
+    )
+    SELECT ${advisoryLockSql('subject', sql`subject.id`, 'exclusive')}
+    FROM (
+      SELECT id FROM replaced
+      UNION
+      SELECT ${checkedAccountId}::text FROM replaced
+      ORDER BY id
+    ) AS subject
+  `);
+}
+
+/**
  * Settles the issuer session whose cookie a completed sign-in overwrites, in the sign-in's own
- * transaction, so no relying party stays signed in under a session that no sign-out can name.
+ * transaction, so no relying party stays signed in under a session that no sign-out can name. The
+ * caller holds the locks of `lockReplacedSession`.
  *
  * * Another account's session ends as its own sign-out does, with its Logout Tokens.
  * * The same account's OIDC families move to the new session, so its sign-out notifies every
  *   relying party of this browser. The old row then ends without a Logout Token, unless it still
  *   backs something that signing in again must not end: the web app's session (its BFF handle) or
- *   an organization grant whose SSO proof it holds.
+ *   an organization grant whose SSO proof it holds. A row that stays names the new session, so
+ *   signing out of the web app still reaches the relying parties that moved (`endWebSession`).
  */
 export async function replaceIssuerBrowserSession(
   tx: UtsDb,
@@ -523,20 +575,43 @@ export async function replaceIssuerBrowserSession(
   }
   // The browser session locks before its families, as in every session end.
   const [replaced] = await tx
-    .select({ id: browserSessions.id })
+    .select({
+      id: browserSessions.id,
+      hasHandle: sql<boolean>`${browserSessions.handleHash} IS NOT NULL`,
+    })
     .from(browserSessions)
     .where(match)
     .for('update');
   if (!replaced) return;
   const family = thirdPartyGrantFamilies;
-  await tx
-    .update(family)
-    .set({ issuerBrowserSessionId: next.id })
+  // Families lock in id order, as `revokeThirdPartyFamilies` locks them.
+  const moving = tx
+    .select({ id: family.id })
+    .from(family)
     .where(
       and(
         eq(family.accountId, next.accountId),
         eq(family.issuerBrowserSessionId, replaced.id),
         activeOidcFamily
+      )
+    )
+    .orderBy(family.id)
+    .for('update');
+  await tx
+    .update(family)
+    .set({ issuerBrowserSessionId: next.id })
+    .where(inArray(family.id, moving));
+  // A web session that named the replaced one follows its families to the new one. A replaced
+  // session with a web session of its own keeps its place: its own sign-out ends it.
+  const names = eq(browserSessions.id, replaced.id);
+  await tx
+    .update(browserSessions)
+    .set({ replacedBySessionId: next.id })
+    .where(
+      and(
+        eq(browserSessions.accountId, next.accountId),
+        eq(browserSessions.status, 'active'),
+        replaced.hasHandle ? names : or(names, eq(browserSessions.replacedBySessionId, replaced.id))
       )
     );
   const [ended] = await tx

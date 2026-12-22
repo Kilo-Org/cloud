@@ -1660,11 +1660,12 @@ async function webSession(
   const result = await owner.query<{ id: string }>(
     `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
        expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
-       sso_connection_id, sso_organization_id)
+       sso_connection_id, sso_organization_id, proven_auth_time)
      VALUES ($1, $2, now() - make_interval(mins => $3::integer), $4::uts.auth_method[],
        now() + interval '14 days', now() + interval '30 days', $5, CASE WHEN $6::boolean THEN now() END,
        CASE WHEN $6::boolean THEN now() - make_interval(mins => $3::integer) END,
-       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END, $7, $8)
+       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END, $7, $8,
+       now() - make_interval(mins => $3::integer))
      RETURNING id`,
     [
       accountId,

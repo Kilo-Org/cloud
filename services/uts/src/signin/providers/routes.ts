@@ -18,6 +18,7 @@ import {
   returnPathOf,
 } from '../flows';
 import { appOriginOf, appSignInHref, messagePage, unavailablePage } from '../pages';
+import { readMailboxProof } from '../email/recovery';
 import { requiresReauthentication } from '../reauthentication';
 import { logMisconfigured } from './config';
 import { authorizationUrl, providerIdentity } from './exchange';
@@ -87,7 +88,13 @@ export async function handleProviderRequest(
     if (!isDocumentNavigation(request)) return jsonResponse({ error: 'forbidden' }, 403);
     const params = new URL(request.url).searchParams;
     const returnTo = returnPathOf(params.get('return_to'));
-    const reauthenticate = params.get('intent') !== 'link' && requiresReauthentication(returnTo);
+    // An email address proved for this request is the new authentication: the provider then only
+    // names the account.
+    const reauthenticate =
+      params.get('intent') !== 'link' &&
+      requiresReauthentication(returnTo) &&
+      (methods.email.status !== 'on' ||
+        (await readMailboxProof(request, methods.email.hashKey, returnTo)) === null);
     // The sign-in page does not offer such a provider here; a direct start gets the way back to it.
     if (reauthenticate && !provesReauthentication(spec))
       return refusalPage('reauthentication_required', returnTo);

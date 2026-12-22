@@ -1445,10 +1445,17 @@ export async function finishFlow(
       await deviceRecovery()
     );
   const { verifier, nonce } = await flowSecrets(binder);
+  const reauthenticate = flow.intent === 'sign_in' && requiresReauthentication(storedReturnTo);
+  // The address an email sign-in proved in this browser for this same request, whose account still
+  // needs one of its own providers. It is the new authentication, so the provider proves none.
+  const mailboxProof =
+    flow.intent === 'sign_in' && provider !== 'workos' && methods.email.status === 'on'
+      ? await readMailboxProof(request, methods.email.hashKey, storedReturnTo)
+      : null;
   const secrets = {
     verifier,
     nonce,
-    ...(flow.intent === 'sign_in' && requiresReauthentication(storedReturnTo)
+    ...(reauthenticate && mailboxProof === null
       ? { reauthenticatedSince: flow.startedAt ?? new Date() }
       : {}),
   };
@@ -1581,7 +1588,7 @@ export async function finishFlow(
             result.accountId !== undefined
           ) {
             const accountId = result.accountId;
-            const proof = await readMailboxProof(request, methods.email.hashKey, storedReturnTo);
+            const proof = mailboxProof;
             const local =
               proof === null || proof.claims.accountId !== accountId
                 ? null
@@ -1696,11 +1703,24 @@ export async function finishFlow(
             return withCleared(response);
           }
           if (result.outcome === 'email_in_use' && result.providers !== undefined) {
-            const offered = offeredStepUpProviders(methods, result.providers);
+            const known = offeredStepUpProviders(methods, result.providers);
+            // Without a proved address, only a provider that proves a new authentication can
+            // finish a request for one; the refusal steers to the passkey and email sign-in.
+            const offered =
+              reauthenticate && mailboxProof === null
+                ? known.filter(name => {
+                    const settings = methods.settings.providers[name];
+                    return settings.status === 'on' && provesReauthentication(settings.spec);
+                  })
+                : known;
             if (offered.length === 0) {
               logStepUp('email_in_use_step_up_unavailable', provider);
               return withCleared(
-                refusalPage('link_required', await pageBack(storedReturnTo), await deviceRecovery())
+                refusalPage(
+                  known.length === 0 ? 'link_required' : 'reauthentication_required',
+                  await pageBack(storedReturnTo),
+                  await deviceRecovery()
+                )
               );
             }
             const dest = continuedReturnPath(storedReturnTo);
@@ -1794,6 +1814,24 @@ export async function finishFlow(
     );
     if (linked !== null) return linked;
   }
+  // WorkOS states no authentication time: its flow asked the identity provider for a new one.
+  let provenAuthTime =
+    provider === 'workos' && reauthenticate ? new Date() : proved.authenticatedAt;
+  if (reauthenticate && mailboxProof !== null) {
+    // The proved address belongs to one account; the provider must name that same one.
+    const provedAccount = mailboxProof.claims.accountId;
+    expectedAccount ??= provedAccount;
+    if (expectedAccount !== provedAccount) {
+      const refused = refusalPage(
+        'reauthentication_required',
+        await pageBack(storedReturnTo),
+        await deviceRecovery()
+      );
+      refused.headers.append('Set-Cookie', CLEARED_MAILBOX_PROOF);
+      return withCleared(refused);
+    }
+    provenAuthTime = new Date();
+  }
   const sessionToken = randomCredential();
   let result;
   try {
@@ -1806,6 +1844,7 @@ export async function finishFlow(
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
         ...(await replacedSession(request)),
+        ...(provenAuthTime === undefined ? {} : { provenAuthTime }),
         expectedAccount,
         ...(prefetchedMethod === undefined ? {} : { prefetchedMethod }),
         ...(provider === 'workos' &&
@@ -1879,7 +1918,11 @@ export async function finishFlow(
         back.returnTo,
         provider === 'workos' ? identity.identity.workosConnectionId : null
       );
-      return signedInRedirect(sessionToken, completed, provider, [cleared, ...back.cookies]);
+      return signedInRedirect(sessionToken, completed, provider, [
+        cleared,
+        ...(mailboxProof === null ? [] : [CLEARED_MAILBOX_PROOF]),
+        ...back.cookies,
+      ]);
     }
     case 'linked': {
       const back = continuedReturnPath(result.returnTo);

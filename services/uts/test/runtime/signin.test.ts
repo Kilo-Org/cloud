@@ -380,7 +380,12 @@ describe('sign-in hand-off', () => {
       expect(html).toContain('Sign in with a passkey');
       expect(html).not.toContain(live.accountId);
 
-      live = { ...session(0), amr: [method], authTime: new Date(cutoff + 1) };
+      // A newer session that proved no authentication still has to sign in.
+      const authTime = new Date(cutoff + 1);
+      live = { ...session(0), amr: [method], authTime, provenAuthTime: null };
+      expect((await handoff(withCookie(url), web)).status).toBe('interaction');
+
+      live = { ...live, provenAuthTime: authTime };
       expect(await handoff(withCookie(url), web)).toMatchObject({
         status: 'approved',
         approval: { accountId: live.accountId, amr: [method] },

@@ -13,7 +13,7 @@ import {
   openMailboxRecovery,
   readMailboxRecovery,
 } from '../../src/signin/email/recovery';
-import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
+import { openBrowserTierAGatePass, tierBChecks } from '../../src/signin/gates-store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import {
   ssoConnectionCard,
@@ -526,6 +526,103 @@ describe('provider sign-in', () => {
     expect(
       (await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [freshEmail])).rows
     ).toEqual([]);
+  });
+
+  it('records a proven authentication only where the sign-in had one, and Tier B needs it', async () => {
+    const email = address();
+    const subject = randomUUID();
+    const accountId = await accountWithEmail(email);
+    await seedMethod(accountId, 'google', subject, email);
+    const signedIn = async (provenAuthTime?: Date) => {
+      const { flow } = await startFlow('google');
+      const result = await store.completeFlow({
+        environment,
+        stateHash: sha256(flow.state),
+        binderHash: sha256(flow.binder),
+        provider: 'google',
+        identity: {
+          subject,
+          email: null,
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+        sessionTokenHash: randomBytes(32),
+        network,
+        ...(provenAuthTime === undefined ? {} : { provenAuthTime }),
+      });
+      if (result.outcome !== 'signed_in') throw new Error(result.outcome);
+      const { sessionId } = result.signedIn;
+      const { rows } = await owner.query<{ auth_time: Date; proven_auth_time: Date | null }>(
+        'SELECT auth_time, proven_auth_time FROM uts.browser_sessions WHERE id = $1',
+        [sessionId]
+      );
+      const checks = await new IdentityStore(app).transaction(tx =>
+        tierBChecks(tx, accountId, sessionId, null)
+      );
+      return { ...rows[0], checks };
+    };
+
+    // The provider may have answered from its own old session.
+    const silent = await signedIn();
+    expect(silent.proven_auth_time).toBeNull();
+    expect(silent.checks).toEqual([]);
+
+    const upstream = new Date(Date.now() - 120_000);
+    const proven = await signedIn(upstream);
+    expect(proven.proven_auth_time).toEqual(upstream);
+    expect(proven.auth_time.getTime()).toBeGreaterThan(upstream.getTime());
+    expect(proven.checks).toEqual(['recent_sign_in']);
+
+    // A provider's clock ahead of the database never dates an authentication in the future.
+    const ahead = await signedIn(new Date(Date.now() + 3_600_000));
+    expect(ahead.proven_auth_time).toEqual(ahead.auth_time);
+  });
+
+  it('waits for the subject lock of the session it replaces before it locks the account', async () => {
+    const email = address();
+    const subject = randomUUID();
+    const accountId = await accountWithEmail(email);
+    await seedMethod(accountId, 'google', subject, email);
+    const held = await browserSession(accountId);
+    const { flow } = await startFlow('google');
+    const ending = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await ending.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await ending.query('BEGIN');
+    await ending.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+      [accountId]
+    );
+    const sessionToken = token();
+    const pending = store.completeFlow({
+      environment,
+      stateHash: sha256(flow.state),
+      binderHash: sha256(flow.binder),
+      provider: 'google',
+      identity: {
+        subject,
+        email: null,
+        emailProven: false,
+        workosConnectionId: null,
+        workosOrganizationId: null,
+      },
+      sessionTokenHash: sha256(sessionToken),
+      replacedSessionTokenHash: sha256(held.token),
+      network,
+    });
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+      // The waiting sign-in holds no account row, so the session end can take it.
+      await ending.query('SELECT id FROM uts.accounts WHERE id = $1 FOR UPDATE NOWAIT', [
+        accountId,
+      ]);
+    } finally {
+      await ending.query('COMMIT');
+    }
+    expect((await pending).outcome).toBe('signed_in');
+    expect(await sessionRow(held.token)).toMatchObject({ status: 'revoked' });
   });
 
   it('replaces the session the finishing browser held, and dates the flow from its start', async () => {

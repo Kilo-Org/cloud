@@ -24,6 +24,7 @@ import {
 } from '../sso-authority/ports';
 import {
   endIssuerBrowserSessionWithBackchannelLogouts,
+  lockReplacedSession,
   type SessionEndWithBackchannelLogouts,
 } from '../bff/session-end';
 import {
@@ -94,6 +95,8 @@ export type BrowserSession = {
   /** The account's primary email, joined from `accounts` by the issuer session read. */
   primaryEmail?: string;
   authTime: Date;
+  /** When the user proved who they are; null or absent for a sign-in that could be silent. */
+  provenAuthTime?: Date | null;
   amr: AuthMethod[];
   /** Whether the session carries a BFF handle (only handle-backed sessions can redeem codes). */
   hasHandle?: boolean;
@@ -848,7 +851,10 @@ export function identityStoreSignIn(
         const decision = await store.drizzle(db =>
           ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
         );
-        return await store.transaction(tx => completeSignIn(tx, input, decision));
+        return await store.transaction(async tx => {
+          await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+          return await completeSignIn(tx, input, decision);
+        });
       } finally {
         invalidateSessionSso(input.sessionTokenHash);
       }

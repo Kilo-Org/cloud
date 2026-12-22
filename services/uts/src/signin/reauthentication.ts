@@ -1,4 +1,5 @@
 import { UTS_AUTHORIZE_PATH, UTS_BROWSER_RECOVERY_REQUEST_PARAM } from '@kilocode/uts-contracts';
+import { paramsOf } from '../oauth/params';
 
 /**
  * Whether the authorization request a sign-in returns to asks for a new authentication: an OIDC
@@ -10,12 +11,16 @@ import { UTS_AUTHORIZE_PATH, UTS_BROWSER_RECOVERY_REQUEST_PARAM } from '@kilocod
 export function requiresReauthentication(returnTo: string): boolean {
   const url = new URL(returnTo, 'https://issuer.invalid');
   if (url.pathname !== UTS_AUTHORIZE_PATH) return false;
-  const params = url.searchParams;
-  if (params.has(UTS_BROWSER_RECOVERY_REQUEST_PARAM)) return true;
-  // `prompt` and `max_age` count only beside the `openid` scope, as `/authorize` reads them.
-  const words = (name: string) => params.get(name)?.split(' ') ?? [];
+  // Read as `/authorize` reads them: an empty value is absent, and `prompt` and `max_age` count
+  // only beside the `openid` scope.
+  const params = paramsOf(url.searchParams);
+  if (params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM).status !== 'absent') return true;
+  const words = (name: string) => {
+    const param = params.one(name);
+    return param.status === 'present' ? param.value.split(' ') : [];
+  };
   return (
     words('scope').includes('openid') &&
-    (params.has('max_age') || words('prompt').includes('login'))
+    (params.one('max_age').status !== 'absent' || words('prompt').includes('login'))
   );
 }

@@ -40,7 +40,7 @@ import {
 } from '../../src/oauth/userinfo';
 import { shardAccessTokenKeys } from '../../src/signer-keys';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
-import { idTokenSignerAccess } from '../../src/token/mint';
+import { idTokenClaims, idTokenSignerAccess } from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, minted, oauthDeps, storeFailure } from './oauth-support';
 import { claims, fixtureRpcAuth, keySet } from './support';
 import { config, env } from './test-env';
@@ -108,6 +108,7 @@ function approving(
         accountId: ACCOUNT,
         browserSessionId: null,
         authTime,
+        provenAuthTime: authTime,
         amr,
         orgId: null,
         consentId: CONSENT_ID,
@@ -457,6 +458,24 @@ describe('OIDC authorization code flow', () => {
         expect(decodeJwt(token.access_token).amr, label).toEqual(methods);
       }
     }
+  });
+
+  it('states the proven authentication as auth_time, not the later creation of the session', async () => {
+    const authTime = new Date();
+    const provenAuthTime = new Date(authTime.getTime() - 90_000);
+    const claimsWith = (oidc: { provenAuthTime?: Date }) =>
+      idTokenClaims(
+        config,
+        CLIENT_ID,
+        minted({ authTime, oidc: { nonce: null, email: null, ...oidc } }),
+        'access-token',
+        Math.floor(authTime.getTime() / 1000),
+        'EdDSA'
+      );
+    expect((await claimsWith({ provenAuthTime })).auth_time).toBe(
+      Math.floor(provenAuthTime.getTime() / 1000)
+    );
+    expect((await claimsWith({})).auth_time).toBe(Math.floor(authTime.getTime() / 1000));
   });
 
   it('sends a prompt=none error back only to an HTTPS redirect on the client id origin', async () => {

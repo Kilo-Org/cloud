@@ -34,7 +34,7 @@ import {
 } from '../../src/grants/store';
 import { grantIssuanceAllowed } from '../../src/grants/limits';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
-import { endAllWebSessions, endWebSession } from '../../src/bff/session-end';
+import { endAllWebSessions, endWebSession, lockReplacedSession } from '../../src/bff/session-end';
 import { endGrant } from '../../src/grants/end';
 import { identityStoreBackchannelLogoutOutbox } from '../../src/oauth/backchannel-logout-outbox';
 import type { FeedPublish } from '../../src/revocation/publish';
@@ -3896,6 +3896,110 @@ describe('relying-party sessions of an issuer browser session', () => {
     );
     await signInOver(accountId, proof);
     expect(await sessionStatus(proof.id)).toBe('active');
+  });
+
+  const endWeb = (handleHash: Buffer) =>
+    new IdentityStore(app).transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+
+  it('notifies the moved relying parties when the user signs out of the web app', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const first = await expiredFamily(accountId, web.id);
+    const second = await signInOver(accountId, web);
+    const afterSecond = await expiredFamily(accountId, second.id);
+    // The session in between ends here; the web session follows to the newest one.
+    const third = await signInOver(accountId, second);
+
+    const ended = await endWeb(handleHash);
+    expect(ended.outcome).toBe('ended');
+    expect(await queuedLogouts([first.id, afterSecond.id])).toEqual(
+      [first.id, afterSecond.id].sort()
+    );
+    expect(await sessionStatus(web.id)).toBe('revoked');
+    expect(await sessionStatus(third.id)).toBe('revoked');
+    // A retry republishes the feed entries of both sessions.
+    const retry = await endWeb(handleHash);
+    if (retry.outcome !== 'already_ended') throw new Error(retry.outcome);
+    expect(retry.feedEntries.map(entry => entry.id).sort()).toEqual([web.id, third.id].sort());
+  });
+
+  it('leaves a newer web session alone when the one it replaced signs out', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const family = await expiredFamily(accountId, web.id);
+    const next = await signInOver(accountId, web);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now(),
+         handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1`,
+      [next.id, randomBytes(32)]
+    );
+    expect((await endWeb(handleHash)).outcome).toBe('ended');
+    expect(await sessionStatus(next.id)).toBe('active');
+    expect(await familyRow(family.id)).toEqual({ status: 'active', session: next.id });
+    expect(await queuedLogouts([family.id])).toEqual([]);
+  });
+
+  it('ends the moved families when signing out everywhere races a repeated sign-in', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const family = await expiredFamily(accountId, web.id);
+    const signingIn = await db.connect('uts_app_a');
+    const { rows } = await signingIn.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    const settled = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    const signedIn = new IdentityStore(signingIn).transaction(async tx => {
+      await lockReplacedSession(tx, web.hash, { checkedAccountId: accountId });
+      const opened = await openBrowserSession(
+        tx,
+        {
+          environment,
+          network,
+          sessionTokenHash: randomBytes(32),
+          replacedSessionTokenHash: web.hash,
+        },
+        accountId,
+        'passkey',
+        {}
+      );
+      settled.resolve();
+      await commit.promise;
+      return opened;
+    });
+    await Promise.race([settled.promise, signedIn]);
+    const endedAll = new IdentityStore(app).transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+    try {
+      await waitForLockWaiters(owner, rows[0].pid, 1);
+    } finally {
+      commit.resolve();
+    }
+    const next = await signedIn;
+    expect((await endedAll).outcome).toBe('ended');
+    expect(await sessionStatus(next.id)).toBe('revoked');
+    expect(await familyRow(family.id)).toEqual({ status: 'revoked', session: next.id });
+    expect(await queuedLogouts([family.id])).toEqual([family.id]);
   });
 
   it("ends another account's replaced session with its Logout Tokens", async () => {

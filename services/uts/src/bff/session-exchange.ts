@@ -210,7 +210,8 @@ export async function exchangeWebCode(
     const recoverySessionPredicates = and(
       eq(lockedSession.accountId, prepared.subject),
       isNotNull(lockedSession.tokenHash),
-      gt(lockedSession.authTime, prepared.freshAfter.toISOString())
+      // The code's `auth_time` is the session's creation, which a silent provider sign-in renews.
+      gt(lockedSession.provenAuthTime, prepared.freshAfter.toISOString())
     );
     const recoverySessionLive = and(
       eq(lockedSession.status, 'active'),

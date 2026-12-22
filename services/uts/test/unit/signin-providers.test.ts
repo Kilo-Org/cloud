@@ -115,6 +115,10 @@ describe('new authentication', () => {
       'scope=openid&max_age=0',
       'scope=openid&max_age=3600',
       'client_id=kilo-web&recovery_request=signed',
+      // An empty value counts as absent, as at `/authorize`.
+      'scope=openid&prompt=&prompt=login',
+      'scope=&scope=openid&prompt=login',
+      'scope=openid&max_age=&max_age=60',
     ]) {
       expect(requiresReauthentication(`/authorize?${query}`), query).toBe(true);
     }
@@ -122,6 +126,9 @@ describe('new authentication', () => {
       '/authorize?scope=openid',
       '/authorize?scope=openid&prompt=consent',
       '/authorize?scope=openid&prompt=create',
+      '/authorize?scope=openid&max_age=',
+      '/authorize?scope=openid&prompt=',
+      '/authorize?scope=openid&recovery_request=',
       // An OAuth request without an OIDC scope ignores both parameters.
       '/authorize?scope=kilo-gateway%3Ainference&prompt=login&max_age=0',
       '/device?prompt=login&scope=openid',
@@ -135,17 +142,13 @@ describe('new authentication', () => {
     const proving: string[] = [];
     for (const [provider, spec] of Object.entries(PROVIDER_SPECS)) {
       const plain = authorizationUrl(spec, 'client-1', REDIRECT, FLOW).searchParams;
-      expect(plain.has('prompt') || plain.has('max_age') || plain.has('claims')).toBe(false);
+      expect(plain.has('prompt') || plain.has('max_age')).toBe(false);
       if (!provesReauthentication(spec)) continue;
       proving.push(provider);
       const params = authorizationUrl(spec, 'client-1', REDIRECT, FLOW, true).searchParams;
       expect([params.get('prompt'), params.get('max_age')], provider).toEqual(['login', '0']);
-      // Google states `auth_time` only when the request asks for the claim.
-      expect(params.get('claims'), provider).toBe(
-        provider === 'google' ? '{"id_token":{"auth_time":{"essential":true}}}' : null
-      );
     }
-    expect(proving.sort()).toEqual(['anaconda', 'anthropic', 'gitlab', 'google', 'openai']);
+    expect(proving.sort()).toEqual(['anaconda', 'anthropic']);
   });
 
   it('reaches the identity provider behind WorkOS as prompt=login', () => {
@@ -449,6 +452,7 @@ describe('OpenID Connect identity', () => {
     const reauthenticatedSince = new Date();
     const started = Math.floor(reauthenticatedSince.getTime() / 1000);
     const cases: [unknown, string | null][] = [
+      [started, null],
       [started + 5, null],
       // Within the clock skew the two servers may have.
       [started - 30, null],
@@ -459,23 +463,30 @@ describe('OpenID Connect identity', () => {
       [undefined, 'id_token_auth_time_missing'],
     ];
     for (const [authTime, reason] of cases) {
-      const spec = testSpec();
+      const spec = testSpec({ reauthentication: 'oidc_auth_time' });
       const token = await idToken({
         sub: 'user-1',
         nonce: 'n-1',
         ...(authTime === undefined ? {} : { auth_time: authTime }),
       });
       oidcStandIn(spec, token);
-      expect(
-        await providerIdentity(spec, secret, { ...callback, reauthenticatedSince }),
-        String(authTime)
-      ).toMatchObject(
-        reason === null
-          ? { status: 'ok' }
-          : { status: 'failed', failure: { kind: 'stale', reason } }
-      );
-      // An ordinary sign-in reads no `auth_time`.
-      expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+      const result = await providerIdentity(spec, secret, { ...callback, reauthenticatedSince });
+      if (reason !== null) {
+        expect(result, String(authTime)).toEqual({
+          status: 'failed',
+          failure: { kind: 'stale', reason },
+        });
+      } else {
+        if (result.status !== 'ok') throw new Error(`refused ${String(authTime)}`);
+        // The skew it admits never dates the authentication before the flow or after now.
+        const at = result.identity.authenticatedAt?.getTime() ?? 0;
+        expect(at, String(authTime)).toBeGreaterThanOrEqual(reauthenticatedSince.getTime());
+        expect(at, String(authTime)).toBeLessThanOrEqual(Date.now());
+      }
+      // An ordinary sign-in reads no `auth_time`, and proves no authentication.
+      const ordinary = await providerIdentity(spec, secret, callback);
+      if (ordinary.status !== 'ok') throw new Error('refused an ordinary sign-in');
+      expect(ordinary.identity).not.toHaveProperty('authenticatedAt');
       vi.restoreAllMocks();
     }
   });
@@ -483,6 +494,9 @@ describe('OpenID Connect identity', () => {
   it('never spends the code of a provider that cannot prove a new authentication', async () => {
     const calls = standIn({});
     const specs: ProviderSpec[] = [
+      PROVIDER_SPECS.google,
+      PROVIDER_SPECS.openai,
+      PROVIDER_SPECS.gitlab,
       PROVIDER_SPECS.github,
       PROVIDER_SPECS.discord,
       PROVIDER_SPECS.linkedin,

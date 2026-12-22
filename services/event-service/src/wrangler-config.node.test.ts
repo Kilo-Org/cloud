@@ -18,6 +18,13 @@ describe('event-service wrangler.jsonc', () => {
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: EVENT_SERVICE_PRODUCTION_ORIGIN,
     });
+    expect(production.routes).toEqual([
+      {
+        pattern: new URL(EVENT_SERVICE_PRODUCTION_ORIGIN).hostname,
+        zone_name: 'kiloapps.io',
+        custom_domain: true,
+      },
+    ]);
     expect(production.services).toEqual([
       {
         binding: 'STS',

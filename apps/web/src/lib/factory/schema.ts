@@ -20,6 +20,19 @@ export const instructionState = factory.enum('instruction_state', [
   'abandoned',
 ]);
 export const contentState = factory.enum('content_state', ['pending', 'ready', 'abandoned']);
+export const profileBindingStatus = factory.enum('profile_binding_status', [
+  'pending_create',
+  'connected',
+]);
+export const profilePublicationStatus = factory.enum('profile_publication_status', [
+  'pending',
+  'confirmed',
+  'partial',
+]);
+export const profileManagedItemKind = factory.enum('profile_managed_item_kind', [
+  'instruction',
+  'skill',
+]);
 
 // Historical enrollment only. Keep the table in the migration schema, never in authorization.
 export const factoryAccessGrants = factory.table('access_grants', {
@@ -182,5 +195,78 @@ export const configurationRevisionSkills = factory.table(
     primaryKey({ columns: [table.revisionId, table.name] }),
     index('factory_configuration_skills_content_idx').on(table.contentId),
     check('factory_configuration_skill_name', sql`length(${table.name}) between 1 and 100`),
+  ]
+);
+
+export const configurationProfileBindings = factory.table(
+  'configuration_profile_bindings',
+  {
+    configurationId: uuid('configuration_id')
+      .primaryKey()
+      .references(() => configurations.id),
+    ownerId: text('owner_id').notNull(),
+    profileId: uuid('profile_id').notNull(),
+    status: profileBindingStatus('status').notNull(),
+    pendingProfileName: text('pending_profile_name'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    unique('factory_configuration_profile_bindings_profile_unique').on(table.profileId),
+    check('factory_profile_binding_owner', sql`length(${table.ownerId}) > 0`),
+    check(
+      'factory_profile_binding_pending',
+      sql`(${table.status} = 'pending_create' and ${table.pendingProfileName} is not null and length(${table.pendingProfileName}) between 1 and 100) or (${table.status} = 'connected' and ${table.pendingProfileName} is null)`
+    ),
+  ]
+);
+
+export const configurationProfileManagedItems = factory.table(
+  'configuration_profile_managed_items',
+  {
+    configurationId: uuid('configuration_id')
+      .notNull()
+      .references(() => configurationProfileBindings.configurationId),
+    kind: profileManagedItemKind('kind').notNull(),
+    name: text('name').notNull(),
+    cloudId: uuid('cloud_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.configurationId, table.kind, table.name] }),
+    unique('factory_configuration_profile_managed_cloud_unique').on(table.kind, table.cloudId),
+    check('factory_profile_managed_item_name', sql`length(${table.name}) between 1 and 100`),
+  ]
+);
+
+export const configurationProfilePublications = factory.table(
+  'configuration_profile_publications',
+  {
+    configurationId: uuid('configuration_id')
+      .primaryKey()
+      .references(() => configurationProfileBindings.configurationId),
+    ownerId: text('owner_id').notNull(),
+    revisionId: uuid('revision_id')
+      .notNull()
+      .references(() => configurationRevisions.id),
+    status: profilePublicationStatus('status').notNull(),
+    confirmedRevisionId: uuid('confirmed_revision_id').references(() => configurationRevisions.id),
+    lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }).defaultNow().notNull(),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    index('factory_configuration_profile_publications_revision_idx').on(table.revisionId),
+    check('factory_profile_publication_owner', sql`length(${table.ownerId}) > 0`),
+    check(
+      'factory_profile_publication_confirmed_pair',
+      sql`(${table.confirmedRevisionId} is null) = (${table.confirmedAt} is null)`
+    ),
+    check(
+      'factory_profile_publication_confirmed_status',
+      sql`${table.status} <> 'confirmed' or ${table.confirmedRevisionId} = ${table.revisionId}`
+    ),
   ]
 );

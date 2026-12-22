@@ -2,7 +2,9 @@ import 'server-only';
 
 import { attachDatabasePool } from '@vercel/functions';
 import { sql } from 'drizzle-orm';
+import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { factoryBlobStore } from './blob';
 import * as factoryConfigurations from './configurations';
@@ -11,7 +13,16 @@ import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { readFactoryInstructions } from './instructions';
 import { readFactoryJournalPage } from './journal';
 import {
+  bindFactoryConfigurationProfile,
+  type FactoryConfigurationProfileInput,
+} from './profile-bindings';
+import { publishFactoryConfigurationProfile } from './profile-publication';
+import { createCloudProfileStore } from './profile-store';
+import {
   attemptInstructions,
+  configurationProfileBindings,
+  configurationProfileManagedItems,
+  configurationProfilePublications,
   configurationRevisions,
   configurationRevisionSkills,
   configurations,
@@ -81,6 +92,9 @@ export async function getFactoryAccess(
         union all select 1 from ${configurations} where false
         union all select 1 from ${configurationRevisions} where false
         union all select 1 from ${configurationRevisionSkills} where false
+        union all select 1 from ${configurationProfileBindings} where false
+        union all select 1 from ${configurationProfileManagedItems} where false
+        union all select 1 from ${configurationProfilePublications} where false
       `)
     );
     await factoryBlobStore();
@@ -164,5 +178,51 @@ export function readFactoryConfigurationJournalForOwner(
 ) {
   return withFactoryDatabase(db =>
     readFactoryJournalPage(db, { ownerId, configurationId, ...input })
+  );
+}
+
+function cloudProfileStoreForOwner(ownerId: string) {
+  return createCloudProfileStore({
+    db: cloudDb,
+    ownerId,
+    encryption: agentSecretEncryption(),
+  });
+}
+
+export function bindFactoryConfigurationProfileForOwner(
+  ownerId: string,
+  configurationId: string,
+  input: {
+    idempotencyKey: string;
+    choice: FactoryConfigurationProfileInput;
+  }
+) {
+  return withFactoryDatabase(db =>
+    bindFactoryConfigurationProfile({
+      db,
+      store: cloudProfileStoreForOwner(ownerId),
+      ownerId,
+      configurationId,
+      idempotencyKey: input.idempotencyKey,
+      choice: input.choice,
+    })
+  );
+}
+
+export function publishFactoryConfigurationProfileForOwner(
+  ownerId: string,
+  configurationId: string,
+  input: { idempotencyKey: string; revisionId: string }
+) {
+  return withFactoryDatabase(async db =>
+    publishFactoryConfigurationProfile({
+      db,
+      store: await factoryBlobStore(),
+      profileStore: cloudProfileStoreForOwner(ownerId),
+      ownerId,
+      configurationId,
+      idempotencyKey: input.idempotencyKey,
+      revisionId: input.revisionId,
+    })
   );
 }

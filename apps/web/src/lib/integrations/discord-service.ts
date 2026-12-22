@@ -74,19 +74,20 @@ const DISCORD_BOT_REMOVAL_TIMEOUT_MS = 10_000;
 export const DISCORD_API_TIMEOUT_MS = 10_000;
 
 /**
- * Budget for the release's removal request, the external call in its locked
- * section. The section runs at most two lookups at
+ * Budget for the release's removal request, the external call made after the
+ * server-lock check has committed. The locked check runs at most two lookups at
  * `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS` each, so its worst case is
- * `2 statements x 1s + 2s removal = 4s < 5s wait`.
+ * `2 statements x 1s = 2s < 5s wait`.
  */
 export const DISCORD_RELEASE_REMOVAL_TIMEOUT_MS = 2_000;
 
 /**
- * Budget for the disconnect's removal request, the external call in its locked
- * section. That section runs at most three statements (row read, ownership
- * check, delete) at `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS` each, so its
- * worst case is `3 statements x 1s + 1.5s removal = 4.5s < 5s wait`. Another
- * statement in the section needs this budget re-checked against the lock wait.
+ * Budget for the disconnect's removal request, the external call made after the
+ * validating lock section has committed. That section runs at most two
+ * statements (row read, ownership check) and the finalizing section runs at
+ * most two (row read, delete), each at
+ * `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS`, so each locked section stays
+ * below the 5s wait.
  */
 export const DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS = 1_500;
 
@@ -541,8 +542,8 @@ export async function upsertDiscordInstallation(
  * not act on that guild, so it is reported as `unavailable` for the support step,
  * because repeating the same request cannot change it.
  *
- * `timeoutMs` bounds the request. A caller inside the installation lock passes a
- * value below that lock's wait; without one the full default applies.
+ * `timeoutMs` bounds the request. Callers pass the removal budget for their
+ * flow; without one the full default applies.
  */
 export async function removeBotFromGuild(
   guildId: string | null,
@@ -766,33 +767,28 @@ export async function discardDiscordGuildRows(
  *
  * The previous server is released only while it is still unclaimed. A server
  * that another owner has since recorded belongs to that connection, so it is
- * left alone. The lookup and the removal hold the per-server lock the connect
- * write takes, so the two steps are one decision. That lock takes no owner key,
- * so a release in flight never delays another connection of the same owner.
+ * left alone. The lookup holds the per-server lock the connect write takes, and
+ * the Discord request runs after that lock is released. That lock takes no owner
+ * key, so a release in flight never delays another connection of the same owner.
  */
 export async function releasePreviousDiscordGuild(
   owner: Owner,
   previousGuildId: string
 ): Promise<void> {
   try {
-    const removal = await withInstallationServerLock(
-      PLATFORM.DISCORD,
-      previousGuildId,
-      async tx => {
-        const recordedByAnotherOwner = await getConflictingDiscordInstallation(
-          owner,
-          previousGuildId,
-          tx
-        );
-        if (recordedByAnotherOwner) {
-          return null;
-        }
+    let recordedByAnotherOwner = false;
+    await withInstallationServerLock(PLATFORM.DISCORD, previousGuildId, async tx => {
+      recordedByAnotherOwner =
+        (await getConflictingDiscordInstallation(owner, previousGuildId, tx)) !== null;
+    });
 
-        return removeBotFromGuild(previousGuildId, DISCORD_RELEASE_REMOVAL_TIMEOUT_MS);
-      }
-    );
+    if (recordedByAnotherOwner) {
+      return;
+    }
 
-    if (removal === null || removal.status === 'left' || removal.status === 'already_absent') {
+    const removal = await removeBotFromGuild(previousGuildId, DISCORD_RELEASE_REMOVAL_TIMEOUT_MS);
+
+    if (removal.status === 'left' || removal.status === 'already_absent') {
       return;
     }
 
@@ -819,28 +815,36 @@ type DiscordDisconnectOutcome =
   | { kind: 'missing' }
   | { kind: 'moved'; guildId: string | null }
   | { kind: 'shared' }
+  | { kind: 'changed' }
   | { kind: 'removal'; removal: DiscordBotRemoval };
 
 /** How many times a disconnect may follow the row to the server it now records. */
 const DISCORD_DISCONNECT_ATTEMPTS = 2;
 
+/** The row a disconnect checked before calling Discord, to re-verify before deleting. */
+type DiscordInstallationSnapshot = Pick<PlatformIntegration, 'id' | 'updated_at'>;
+
+type DiscordDisconnectCheck =
+  | { kind: 'missing' }
+  | { kind: 'moved'; guildId: string | null }
+  | { kind: 'shared' }
+  | { kind: 'ready'; snapshot: DiscordInstallationSnapshot };
+
 /**
- * The disconnect's serialized section. It holds the locks the connect path takes
- * for this owner and server, reads the row, requires the server to be
- * exclusively this connection's, removes the bot, and deletes the rows this
- * owner records that server in, only for a server it just removed. It runs at
- * most three statements (row read, ownership check, delete), which is what
- * `DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS` budgets for.
+ * Validate the disconnect inside the locks the connect path takes: read the
+ * row, follow a moved row, and require the server to be exclusively this
+ * connection's. It runs no external calls, so its statements stay within the
+ * server lock statement budget.
  */
-async function runLockedDiscordDisconnect(
+async function inspectLockedDiscordDisconnect(
   owner: Owner,
   guildId: string
-): Promise<DiscordDisconnectOutcome> {
+): Promise<DiscordDisconnectCheck> {
   return withWorkspaceInstallationLock(
     PLATFORM.DISCORD,
     owner,
     guildId,
-    async (tx): Promise<DiscordDisconnectOutcome> => {
+    async (tx): Promise<DiscordDisconnectCheck> => {
       const current = await getInstallation(owner, tx);
       if (!current) {
         return { kind: 'missing' };
@@ -868,15 +872,46 @@ async function runLockedDiscordDisconnect(
         return { kind: 'shared' };
       }
 
-      const removal = await removeBotFromGuild(guildId, DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS);
-      if (removal.status === 'unavailable' || removal.status === 'temporary_failure') {
-        return { kind: 'removal', removal };
+      return {
+        kind: 'ready',
+        snapshot: { id: current.id, updated_at: current.updated_at },
+      };
+    },
+    { statementTimeoutMs: INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS }
+  );
+}
+
+/**
+ * Delete the connection rows for `guildId` after Discord confirmed the bot
+ * left, inside a fresh lock section that re-verifies the row was not moved or
+ * re-authorized while the external call ran.
+ */
+async function finalizeLockedDiscordDisconnect(
+  owner: Owner,
+  guildId: string,
+  snapshot: DiscordInstallationSnapshot
+): Promise<'missing' | 'changed' | 'removed'> {
+  return withWorkspaceInstallationLock(
+    PLATFORM.DISCORD,
+    owner,
+    guildId,
+    async tx => {
+      const current = await getInstallation(owner, tx);
+      if (!current) {
+        return 'missing';
       }
 
-      // The row was re-read and the server was checked above, so the delete
-      // names the owner and the server: a row that moved matches nothing here.
-      // Naming the owner and the server covers every row that records the
-      // server, whichever identifier column carries it.
+      const currentGuildId = current.platform_installation_id ?? current.platform_account_id;
+      if (
+        currentGuildId !== guildId ||
+        current.id !== snapshot.id ||
+        current.updated_at !== snapshot.updated_at
+      ) {
+        return 'changed';
+      }
+
+      // Every row of this owner that records the server goes with it, whichever
+      // identifier column carries the server.
       const removed = await tx
         .delete(platform_integrations)
         .where(
@@ -892,10 +927,41 @@ async function runLockedDiscordDisconnect(
         removed.map(({ id }) => id)
       );
 
-      return { kind: 'removal', removal };
+      return 'removed';
     },
     { statementTimeoutMs: INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS }
   );
+}
+
+/**
+ * Disconnect one server. The ownership and exclusivity checks run in a short
+ * DB-only locked section, the Discord HTTP call runs after that lock is
+ * released, and a second short locked section re-verifies the row before
+ * deleting it.
+ */
+async function runLockedDiscordDisconnect(
+  owner: Owner,
+  guildId: string
+): Promise<DiscordDisconnectOutcome> {
+  const checked = await inspectLockedDiscordDisconnect(owner, guildId);
+  if (checked.kind !== 'ready') {
+    return checked;
+  }
+
+  const removal = await removeBotFromGuild(guildId, DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS);
+  if (removal.status === 'unavailable' || removal.status === 'temporary_failure') {
+    return { kind: 'removal', removal };
+  }
+
+  const finalized = await finalizeLockedDiscordDisconnect(owner, guildId, checked.snapshot);
+  if (finalized === 'missing') {
+    return { kind: 'missing' };
+  }
+  if (finalized === 'changed') {
+    return { kind: 'changed' };
+  }
+
+  return { kind: 'removal', removal };
 }
 
 /**
@@ -907,21 +973,21 @@ async function runLockedDiscordDisconnect(
  * removal does not settle, the association is kept and the caller reports the
  * failure, so the owner can repeat the same action.
  *
- * The disconnect reads and decides in one serialized section. It takes the owner
- * and server locks the connect path takes, so a connect that moves this owner's
- * connection to another server cannot interleave with it. Inside the locks it
- * reads the row, requires the server to be exclusively this connection's, and
- * removes the bot; its delete then names the owner and the server it removed, so
- * it removes the rows of that server. Every delete this call makes names a
- * server it checked in the same locked section.
+ * The disconnect takes the owner and server locks the connect path takes in a
+ * short DB-only section: it reads the row and requires the server to be
+ * exclusively this connection's. It then releases the locks and asks Discord to
+ * remove the bot, so external latency holds no transaction or advisory lock.
+ * Once Discord confirms removal, a second short locked section re-verifies the
+ * row was not moved or re-authorized before deleting the rows of this server.
  *
  * A row that records a different server when the lock is held is followed to
  * that server, at most `DISCORD_DISCONNECT_ATTEMPTS` times, so the call acts on
  * the server the row records while the lock is held and never deletes a row it
  * did not check. The server the row left is released by the connect that moved
- * it, not by this call. A row that is still moving after the last attempt was
- * not disconnected, and repeating the disconnect is the safe action, so the
- * caller gets the retryable message rather than a success it cannot back.
+ * it, not by this call. A row that is still moving after the last attempt, or
+ * that changed while Discord removed the bot, was not disconnected against the
+ * current row, and repeating the disconnect is the safe action, so the caller
+ * gets the retryable message rather than a success it cannot back.
  */
 export async function uninstallApp(owner: Owner) {
   const integration = await getInstallation(owner);
@@ -971,6 +1037,17 @@ export async function uninstallApp(owner: Owner) {
       }
       targetGuildId = outcome.guildId;
       continue;
+    }
+
+    if (outcome.kind === 'changed') {
+      // A connect moved or re-authorized the row while Discord was removing the
+      // bot, so its delete would remove a connection this section did not
+      // validate. The removal did not settle against the current row, so the
+      // caller may retry.
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
+      });
     }
 
     if (outcome.kind === 'missing') {

@@ -7,13 +7,16 @@ import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/sc
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   originalConnectionLive,
   preparedHoldAccountMaskSql,
+  preparedHoldSql,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
@@ -288,6 +291,11 @@ export async function exchangeWebCode(
   if (code.orgId !== null) {
     authorityForBoundRow(code.orgId, authority);
     await lockSelectedOrgAuthority(tx, code.accountId, authority);
+  } else if (!(await tryLockSubjectShared(tx, code.accountId))) {
+    // A personal exchange is fenced against a concurrent authority hold before reading the
+    // session or account standing and before consuming the code or rotating the handle. The
+    // non-blocking lock refuses retryably rather than queueing behind the hold.
+    orgAuthorityUnavailable();
   }
 
   let session: BrowserSessionProjection;
@@ -359,6 +367,7 @@ export async function exchangeWebCode(
     .select({
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
       accountHeld: accountHeldSql,
+      preparedHold: preparedHoldSql(code.accountId),
       stepAt: stepAtSql,
     })
     .from(accounts)
@@ -367,6 +376,7 @@ export async function exchangeWebCode(
   const stepAt = account?.stepAt ?? null;
   if (standing === 'held') return { outcome: 'account_held' };
   if (standing !== 'active') return { outcome: 'invalid_grant' };
+  if (account?.preparedHold === true) orgAuthorityUnavailable();
   let live = session;
   if (!retry) {
     const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${stepAt}::timestamptz)`;

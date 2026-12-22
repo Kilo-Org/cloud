@@ -2533,6 +2533,12 @@ export type CodingPlanInventoryCredentialEnvelope = BYOKApiKeyEnvelope;
  */
 export type OpenAiChatGptConnectionEnvelope = BYOKApiKeyEnvelope & {
   key_id: string;
+  /**
+   * Set by a terminal refresh failure: the key id of the credential whose refresh
+   * OpenAI rejected. A concurrent successful refresh of that same credential may
+   * supersede this failure, because the token was rotated rather than dead.
+   */
+  terminal_failure_for_key_id?: string;
 };
 
 /**

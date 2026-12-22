@@ -54,6 +54,7 @@ import {
   TRIGGER_ID_MAX_LENGTH,
   normalizeTriggerId,
 } from '@kilocode/app-shared/utils';
+import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   triggerIdSchema,
   triggerIdCreateSchema,
@@ -79,11 +80,7 @@ const BUILTIN_TRIGGER_MODE_OPTIONS = NEXT_MODE_OPTIONS;
  * one, otherwise as the runtime agent the mode stands for. Editing must keep it
  * as a built-in instead of falling back to the free-form custom-agent field.
  */
-const STORED_TRIGGER_MODE_VALUES = new Set<string>([
-  ...BUILTIN_TRIGGER_MODE_OPTIONS.map(option => option.value),
-  'architect',
-  'build',
-]);
+const STORED_TRIGGER_MODE_VALUES = new Set<string>(DIRECT_CLOUD_AGENT_MODES);
 const TRIGGER_MODE_OPTIONS = [
   ...BUILTIN_TRIGGER_MODE_OPTIONS,
   {

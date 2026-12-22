@@ -4,14 +4,19 @@ import { db, pool, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilo_pass_audit_log,
   kilo_pass_pause_events,
+  kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
 } from '@kilocode/db/schema';
-import { KiloPassAuditLogResult } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KiloPassAuditLogResult,
+  KiloPassScheduledChangeStatus,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassAuditLogAction } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq, sql } from 'drizzle-orm';
+import crypto from 'crypto';
 import type Stripe from 'stripe';
 import {
   ensureKiloPassStripePriceIdEnv,
@@ -224,6 +229,83 @@ describe('handleKiloPassSubscriptionEvent', () => {
     expect(updated?.status).toBe('canceled');
     expect(toIso(updated?.ended_at)).toBe(new Date(endedAtSeconds * 1000).toISOString());
     expect(updated?.current_streak_months).toBe(0);
+  });
+
+  test('ended subscription soft-deletes any active scheduled change', async () => {
+    const { handleKiloPassSubscriptionEvent } =
+      await import('@/lib/kilo-pass/stripe-handlers-subscription-events');
+
+    const user = await insertTestUser();
+    const stripeSubId = `sub_ended_schedule_${Math.random()}`;
+    await db.insert(kilo_pass_subscriptions).values({
+      kilo_user_id: user.id,
+      provider_subscription_id: stripeSubId,
+      stripe_subscription_id: stripeSubId,
+      tier: KiloPassTier.Tier49,
+      cadence: KiloPassCadence.Monthly,
+      status: 'active',
+      cancel_at_period_end: false,
+      started_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+      ended_at: null,
+      current_streak_months: 7,
+    });
+    const scheduledChangeId = crypto.randomUUID();
+    await db.insert(kilo_pass_scheduled_changes).values({
+      id: scheduledChangeId,
+      kilo_user_id: user.id,
+      stripe_subscription_id: stripeSubId,
+      from_tier: KiloPassTier.Tier49,
+      from_cadence: KiloPassCadence.Monthly,
+      to_tier: KiloPassTier.Tier199,
+      to_cadence: KiloPassCadence.Yearly,
+      stripe_schedule_id: `sched_ended_${Math.random()}`,
+      effective_at: '2099-02-01T00:00:00.000Z',
+      status: KiloPassScheduledChangeStatus.Active,
+    });
+
+    const activeSubscription = makeStripeSubscription({
+      id: stripeSubId,
+      start_date_seconds: 1_767_225_600,
+      status: 'active',
+      metadata: kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      }),
+    });
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_active_schedule_${Math.random()}`,
+      eventType: 'customer.subscription.updated',
+      subscription: activeSubscription,
+    });
+
+    const beforeEnd = await db.query.kilo_pass_scheduled_changes.findFirst({
+      where: eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+    });
+    expect(beforeEnd?.status).toBe(KiloPassScheduledChangeStatus.Active);
+    expect(beforeEnd?.deleted_at).toBeNull();
+
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_ended_schedule_${Math.random()}`,
+      eventType: 'customer.subscription.deleted',
+      subscription: makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: 1_767_225_600,
+        status: 'canceled',
+        ended_at_seconds: 1_767_311_000,
+        metadata: kiloPassMetadata({
+          kiloUserId: user.id,
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Monthly,
+        }),
+      }),
+    });
+
+    const afterEnd = await db.query.kilo_pass_scheduled_changes.findFirst({
+      where: eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+    });
+    expect(afterEnd?.status).toBe(KiloPassScheduledChangeStatus.Canceled);
+    expect(afterEnd?.deleted_at).not.toBeNull();
   });
 
   test('ended subscription: falls back to canceled_at and, when missing, uses current time', async () => {

@@ -714,6 +714,16 @@ describe('UserSessionDO UTS socket liveness', () => {
       expiresAt: now - 1,
     });
     expect((await stub.fetch('https://do/connect', { headers: expiredHeaders })).status).toBe(401);
+
+    const missingExpiryHeaders = new Headers({ Upgrade: 'websocket' });
+    setUtsSocketHeaders(missingExpiryHeaders, {
+      sub: userId,
+      sid: crypto.randomUUID(),
+      issuedAt: now - 10,
+    });
+    expect((await stub.fetch('https://do/connect', { headers: missingExpiryHeaders })).status).toBe(
+      401
+    );
   });
 
   it('accepts a live UTS socket, persists liveness and schedules its alarm', async () => {

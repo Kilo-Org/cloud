@@ -50,6 +50,7 @@ import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-se
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { syncOrganizationSeatCount } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
 
 const sentryError = sentryLogger('organization_seats', 'error');
 
@@ -447,6 +448,7 @@ async function handleSubscriptionEventInternal(
   });
 
   invalidateOrganizationEntitlementCache(meta.organizationId);
+  invalidateActiveKiloPassSeatSubscriptionCache(meta.organizationId);
 
   if (isCreation) {
     handleSubscriptionCreatedNonEssential(meta);

@@ -5,11 +5,12 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { SCIM_SYNC_WORKLOAD } from './util/constants';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
-  'cloudflare-scim-sync',
+  SCIM_SYNC_WORKLOAD,
   env => env.ENVIRONMENT
 );
 

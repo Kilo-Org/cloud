@@ -4975,6 +4975,23 @@
       "page": "ପୃଷ୍ଠା {{page}} · ସର୍ବାଧିକ 100 ଧାଡ଼ି",
       "previous": "ପୂର୍ବବର୍ତ୍ତୀ",
       "next": "ପରବର୍ତ୍ତୀ"
+    },
+    "filters": {
+      "title": "ବ୍ୟବହାର ଫିଲ୍ଟର୍ କରନ୍ତୁ",
+      "open": "ଫିଲ୍ଟର୍ ଯୋଡ଼ନ୍ତୁ",
+      "dimensionPicker": "ଫିଲ୍ଟର୍ ଆୟାମ",
+      "directionPicker": "ଫିଲ୍ଟର୍ ଦିଗ",
+      "exclude": "ବାଦ ଦିଅନ୍ତୁ",
+      "searchPlaceholder": "ମୂଲ୍ୟ ଖୋଜନ୍ତୁ",
+      "emptyTitle": "କୌଣସି ମେଳ ଖାଉଥିବା ମୂଲ୍ୟ ନାହିଁ",
+      "emptyDescription": "ଅନ୍ୟ ଖୋଜ କିମ୍ବା ଆୟାମ ଚେଷ୍ଟା କରନ୍ତୁ।",
+      "activeFilters": "ସକ୍ରିୟ ଫିଲ୍ଟର୍",
+      "removeFilter": "ଫିଲ୍ଟର୍ {{filter}} ହଟାନ୍ତୁ",
+      "chipInclude": "{{dimension}} ଅନ୍ତର୍ଭୁକ୍ତ କରନ୍ତୁ: {{value}}",
+      "chipExclude": "{{dimension}} ବାଦ ଦିଅନ୍ତୁ: {{value}}",
+      "dimensions": {
+        "feature": "ଫିଚର୍"
+      }
     }
   },
   "integrations": {

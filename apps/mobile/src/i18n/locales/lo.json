@@ -4892,6 +4892,23 @@
       "page": "ໜ້າ {{page}} · ສູງສຸດ 100 ແຖວ",
       "previous": "ກ່ອນໜ້າ",
       "next": "ຕໍ່ໄປ"
+    },
+    "filters": {
+      "title": "ຕົວກອງການນຳໃຊ້",
+      "open": "ເພີ່ມຕົວກອງ",
+      "dimensionPicker": "ມິຕິຕົວກອງ",
+      "directionPicker": "ທິດທາງຕົວກອງ",
+      "exclude": "ຍົກເວັ້ນ",
+      "searchPlaceholder": "ຄົ້ນຫາຄ່າ",
+      "emptyTitle": "ບໍ່ມີຄ່າທີ່ກົງກັນ",
+      "emptyDescription": "ລອງຄົ້ນຫາຫຼືມິຕິອື່ນ.",
+      "activeFilters": "ຕົວກອງທີ່ເປີດໃຊ້ງານ",
+      "removeFilter": "ລຶບຕົວກອງ {{filter}}",
+      "chipInclude": "ລວມເຂົ້າ {{dimension}}: {{value}}",
+      "chipExclude": "ຍົກເວັ້ນ {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "ຄຸນສົມບັດ"
+      }
     }
   },
   "integrations": {

@@ -4975,6 +4975,23 @@
       "page": "Страница {{page}} · До 100 реда",
       "previous": "Предишна",
       "next": "Следваща"
+    },
+    "filters": {
+      "title": "Филтриране на потреблението",
+      "open": "Добавяне на филтър",
+      "dimensionPicker": "Измерение на филтъра",
+      "directionPicker": "Посока на филтъра",
+      "exclude": "Изключване",
+      "searchPlaceholder": "Търсене на стойности",
+      "emptyTitle": "Няма съвпадащи стойности",
+      "emptyDescription": "Опитайте с различно търсене или измерение.",
+      "activeFilters": "Активни филтри",
+      "removeFilter": "Премахване на филтъра {{filter}}",
+      "chipInclude": "Включване на {{dimension}}: {{value}}",
+      "chipExclude": "Изключване на {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Функция"
+      }
     }
   },
   "integrations": {

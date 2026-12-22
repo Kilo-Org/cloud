@@ -33,7 +33,7 @@ function unusedKid(): string {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-let signing: { pkcs8: string; publicKey: CryptoKey; x: string };
+let signing: { pkcs8: string; privateKey: CryptoKey; publicKey: CryptoKey; x: string };
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -45,6 +45,7 @@ beforeEach(async () => {
   const pair = await generateKeyPair('EdDSA', { extractable: true });
   signing = {
     pkcs8: await exportPKCS8(pair.privateKey),
+    privateKey: pair.privateKey,
     publicKey: pair.publicKey,
     x: (await exportJWK(pair.publicKey)).x ?? '',
   };
@@ -564,6 +565,61 @@ describe('signed key-set snapshot', () => {
       }).success
     ).toBe(false);
   });
+
+  it('enforces expiry, clock skew, zero-lifetime, and max-lifetime boundaries exactly', async () => {
+    const version = 'snapshot-temporal';
+    const pins = parseJwksSnapshotPins(signing.x);
+    expect(pins).not.toBeNull();
+    const signTemporal = async (issuedAt: number, expiresAt: number): Promise<string> =>
+      await new CompactSign(
+        new TextEncoder().encode(
+          JSON.stringify({
+            issuer: config.issuer,
+            key_version: version,
+            issued_at: issuedAt,
+            expires_at: expiresAt,
+            jwks: { keys: [] },
+          })
+        )
+      )
+        .setProtectedHeader({ alg: 'EdDSA', typ: JWKS_SNAPSHOT_TYPE, kid: version })
+        .sign(signing.privateKey);
+    const check = async (
+      issuedAt: number,
+      expiresAt: number,
+      expectedOptions: { nowMs: number; clockSkewMs?: number }
+    ): Promise<boolean> =>
+      (
+        await verifyJwksSnapshot(await signTemporal(issuedAt, expiresAt), pins!, {
+          issuer: config.issuer,
+          ...expectedOptions,
+        })
+      ).ok;
+
+    const now = 1_800_000_000_000;
+
+    // Expiry: expires_at <= nowMs rejects.
+    expect(await check(now - 1_000, now, { nowMs: now })).toBe(false);
+    expect(await check(now - 1_000, now + 1, { nowMs: now })).toBe(true);
+
+    // Clock skew: default 60_000 ms included, +1 rejected.
+    expect(await check(now + 60_000, now + 61_000, { nowMs: now })).toBe(true);
+    expect(await check(now + 60_001, now + 61_001, { nowMs: now })).toBe(false);
+
+    // Explicit clock skew, including 0 and a custom positive value.
+    expect(await check(now, now + 1_000, { nowMs: now, clockSkewMs: 0 })).toBe(true);
+    expect(await check(now + 1, now + 1_001, { nowMs: now, clockSkewMs: 0 })).toBe(false);
+    expect(await check(now + 5_000, now + 6_000, { nowMs: now, clockSkewMs: 5_000 })).toBe(true);
+    expect(await check(now + 5_001, now + 6_001, { nowMs: now, clockSkewMs: 5_000 })).toBe(false);
+
+    // Zero lifetime: expires_at === issued_at rejects even while within skew and after now.
+    expect(await check(now + 1_000, now + 1_000, { nowMs: now })).toBe(false);
+    expect(await check(now + 1_000, now + 1_001, { nowMs: now })).toBe(true);
+
+    // Max lifetime: exact lifetime accepted, +1 rejected.
+    expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS, { nowMs: now })).toBe(true);
+    expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS + 1, { nowMs: now })).toBe(false);
+  });
 });
 
 describe('snapshot signing key bootstrap rejection', () => {
@@ -763,5 +819,212 @@ describe('snapshot signing key bootstrap rejection', () => {
     expect(outcome.persistedAfterAccept).toBe(signing.pkcs8);
     const { payload } = await payloadOf(outcome.retried.jws ?? '');
     expect(payload.key_version).toBe(version);
+  });
+
+  it('bootstraps an Ed25519 OKP JSON JWK with or without alg, persists it, and signs after a cold start', async () => {
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    const publicJwk = await exportJWK(pair.publicKey);
+    const privateJwk = await exportJWK(pair.privateKey);
+    expect(privateJwk).toMatchObject({ kty: 'OKP', crv: 'Ed25519' });
+    expect(typeof privateJwk.x).toBe('string');
+    expect(typeof privateJwk.d).toBe('string');
+    const pin = publicJwk.x ?? '';
+    const pins = parseJwksSnapshotPins(pin);
+    expect(pins).toHaveLength(1);
+    if (pins === null) return;
+    const baseJwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: privateJwk.x,
+      d: privateJwk.d,
+    };
+
+    for (const [index, alg] of [undefined, 'EdDSA'].entries()) {
+      const version = `snapshot-okp-jwk-${index}`;
+      const material = JSON.stringify(alg === undefined ? baseJwk : { ...baseJwk, alg });
+      const bootstrapped = await runInDurableObject(keySet(), async (_instance, state) => {
+        const instance = new TokenKeySetDO(state, {
+          ...env,
+          JWKS_SNAPSHOT_KEY_VERSION: version,
+          JWKS_SNAPSHOT_PUBLIC_KEY: pin,
+          JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: undefined,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: material,
+        });
+        const { jws } = await instance.signSnapshot(version, [unusedKid()]);
+        return {
+          jws,
+          persisted: await state.storage.get<string>(`${SNAPSHOT_KEY_PREFIX}${version}`),
+        };
+      });
+      expect(bootstrapped.jws).not.toBeNull();
+      expect(bootstrapped.persisted).toBe(material);
+      const verified = await verifyJwksSnapshot(bootstrapped.jws ?? '', pins, {
+        issuer: config.issuer,
+      });
+      expect(verified.ok).toBe(true);
+      if (verified.ok) {
+        expect(verified.alg).toBe('EdDSA');
+        expect(verified.payload.key_version).toBe(version);
+      }
+
+      const cold = await runInDurableObject(keySet(), (_instance, state) =>
+        new TokenKeySetDO(state, {
+          ...env,
+          JWKS_SNAPSHOT_KEY_VERSION: version,
+          JWKS_SNAPSHOT_PUBLIC_KEY: undefined,
+          JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: undefined,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: undefined,
+        }).signSnapshot(version, [unusedKid()])
+      );
+      expect(cold.jws).not.toBeNull();
+      const coldVerified = await verifyJwksSnapshot(cold.jws ?? '', pins, {
+        issuer: config.issuer,
+      });
+      expect(coldVerified.ok).toBe(true);
+      if (coldVerified.ok) {
+        expect(coldVerified.alg).toBe('EdDSA');
+        expect(coldVerified.payload.key_version).toBe(version);
+      }
+    }
+  });
+
+  it('rejects malformed or unsupported JSON JWKs without persisting them', async () => {
+    const ed = await generateKeyPair('EdDSA', { extractable: true });
+    const edPublicJwk = await exportJWK(ed.publicKey);
+    const edPrivateJwk = await exportJWK(ed.privateKey);
+    const ecPrivateJwk = await exportJWK(
+      (await generateKeyPair('ES256', { extractable: true })).privateKey
+    );
+    const pq = await mlDsaMaterial();
+    const pqPrivateJwk = JSON.parse(pq.privateJwkJson) as {
+      kty: string;
+      alg: string;
+      pub: string;
+      priv: string;
+    };
+    const edBase = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: edPrivateJwk.x,
+      d: edPrivateJwk.d,
+    };
+    const cases: Array<{ name: string; material: string; pin: string }> = [
+      { name: 'malformed-json', material: '{"kty":"OKP","crv":"Ed25519"', pin: signing.x },
+      {
+        name: 'public-only-okp',
+        material: JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x: edPublicJwk.x }),
+        pin: edPublicJwk.x ?? '',
+      },
+      {
+        name: 'public-only-akp',
+        material: JSON.stringify({ kty: 'AKP', alg: 'ML-DSA-87', pub: pq.pub }),
+        pin: pq.pub,
+      },
+      { name: 'ec-p256', material: JSON.stringify(ecPrivateJwk), pin: signing.x },
+      { name: 'okp-ed448', material: JSON.stringify({ ...edBase, crv: 'Ed448' }), pin: signing.x },
+      {
+        name: 'okp-ml-dsa-87-alg',
+        material: JSON.stringify({ ...edBase, alg: 'ML-DSA-87' }),
+        pin: signing.x,
+      },
+      {
+        name: 'akp-ml-dsa-65-alg',
+        material: JSON.stringify({ ...pqPrivateJwk, alg: 'ML-DSA-65' }),
+        pin: pq.pub,
+      },
+      {
+        name: 'okp-invalid-bytes',
+        material: JSON.stringify({ ...edBase, d: 'AAAA' }),
+        pin: signing.x,
+      },
+      {
+        name: 'akp-invalid-bytes',
+        material: JSON.stringify({ kty: 'AKP', alg: 'ML-DSA-87', pub: 'AAAA', priv: 'AAAA' }),
+        pin: pq.pub,
+      },
+    ];
+    for (const [index, { name, material, pin }] of cases.entries()) {
+      const version = `snapshot-invalid-jwk-${index}-${name}`;
+      const { jws, persisted } = await rejectedBootstrap(version, {
+        JWKS_SNAPSHOT_PUBLIC_KEY: pin,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: undefined,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: material,
+      });
+      expect(jws).toBeNull();
+      expect(persisted).toBeUndefined();
+    }
+  });
+
+  it('accepts a valid Ed25519 OKP JSON JWK for the same version after rejecting invalid ones', async () => {
+    const version = 'snapshot-okp-jwk-recover-v1';
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    const publicJwk = await exportJWK(pair.publicKey);
+    const privateJwk = await exportJWK(pair.privateKey);
+    const pin = publicJwk.x ?? '';
+    const pins = parseJwksSnapshotPins(pin);
+    expect(pins).toHaveLength(1);
+    if (pins === null) return;
+    const validMaterial = JSON.stringify({
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: privateJwk.x,
+      d: privateJwk.d,
+    });
+
+    const outcome = await runInDurableObject(keySet(), async (_instance, state) => {
+      const malformed = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: version,
+        JWKS_SNAPSHOT_PUBLIC_KEY: pin,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: '{"kty":"OKP"',
+      });
+      const malformedResult = await malformed.signSnapshot(version, [unusedKid()]);
+      const unsupported = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: version,
+        JWKS_SNAPSHOT_PUBLIC_KEY: pin,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: JSON.stringify({
+          kty: 'OKP',
+          crv: 'Ed25519',
+          alg: 'ML-DSA-87',
+          x: privateJwk.x,
+          d: privateJwk.d,
+        }),
+      });
+      const unsupportedResult = await unsupported.signSnapshot(version, [unusedKid()]);
+      const persistedAfterReject = await state.storage.get<string>(
+        `${SNAPSHOT_KEY_PREFIX}${version}`
+      );
+      const accepted = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: version,
+        JWKS_SNAPSHOT_PUBLIC_KEY: pin,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: validMaterial,
+      });
+      const acceptedResult = await accepted.signSnapshot(version, [unusedKid()]);
+      const persistedAfterAccept = await state.storage.get<string>(
+        `${SNAPSHOT_KEY_PREFIX}${version}`
+      );
+      return {
+        malformedResult,
+        unsupportedResult,
+        persistedAfterReject,
+        acceptedResult,
+        persistedAfterAccept,
+      };
+    });
+    expect(outcome.malformedResult).toEqual({ jws: null });
+    expect(outcome.unsupportedResult).toEqual({ jws: null });
+    expect(outcome.persistedAfterReject).toBeUndefined();
+    expect(outcome.acceptedResult.jws).not.toBeNull();
+    expect(outcome.persistedAfterAccept).toBe(validMaterial);
+    const verified = await verifyJwksSnapshot(outcome.acceptedResult.jws ?? '', pins, {
+      issuer: config.issuer,
+    });
+    expect(verified.ok).toBe(true);
+    if (verified.ok) {
+      expect(verified.alg).toBe('EdDSA');
+      expect(verified.payload.key_version).toBe(version);
+    }
   });
 });

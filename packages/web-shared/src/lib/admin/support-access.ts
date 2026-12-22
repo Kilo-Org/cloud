@@ -7,6 +7,8 @@
  * `support-access-resolver.ts` and grant lifecycle in `apps/web`.
  */
 
+import type { OrganizationRole } from '@kilocode/app-shared/organizations';
+
 export type SupportActionClass = 'support_read' | 'support_write';
 export type SupportSurface = 'trpc' | 'rest' | 'server-component';
 
@@ -130,7 +132,7 @@ export type SupportContext = {
 
 export type MemberAccess = {
   kind: 'member';
-  role: 'owner' | 'admin' | 'billing_manager' | 'member';
+  role: OrganizationRole;
 };
 
 /**

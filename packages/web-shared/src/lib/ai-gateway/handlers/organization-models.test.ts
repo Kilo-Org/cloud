@@ -310,4 +310,106 @@ describe('GET /api/organizations/[id]/models', () => {
       expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
     }
   );
+
+  function botRuntimeRequest(search = '') {
+    const header = Buffer.from('{"alg":"EdDSA","typ":"at+jwt"}').toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({
+        client_id: 'kilo-web',
+        req: 'cloud-agent-next',
+        sub: 'user-1',
+        scope: 'kilo-gateway:inference',
+        workflow_grant: true,
+        workflow_root: '11111111-1111-4111-8111-111111111111',
+      })
+    ).toString('base64url');
+    return request({ authorization: `Bearer ${header}.${payload}.signature` }, search);
+  }
+
+  test('an attested org-scoped bot-runtime lease reads its bound organization catalog', async () => {
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'uts-bot-runtime',
+      subject: 'user-1',
+      organizationId: KILO_ORG,
+      leaseId: '22222222-2222-4222-8222-222222222222',
+      target: 'workspace_22222222-2222-4222-8222-222222222222',
+      purpose: 'github-bot',
+    });
+    getGatewayUserFromAuth.mockResolvedValue({
+      user: { id: 'user-1' },
+      authFailedResponse: null,
+    });
+    loadAvailableModelsForOrganization.mockResolvedValue({ data: [makeModel('openai/gpt-5.4')] });
+
+    const response = await handleOrganizationModelsRequest(botRuntimeRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(resolveGatewayBearer).toHaveBeenCalledWith(expect.any(Headers), 'catalog');
+    expect(loadAvailableModelsForOrganization).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-1',
+        organizationId: KILO_ORG,
+        audience: 'member',
+        allowNonMember: false,
+      })
+    );
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+  });
+
+  test('refuses a bot-runtime lease for a different organization, personal lease, or non-member audience', async () => {
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'uts-bot-runtime',
+      subject: 'user-1',
+      organizationId: KILO_ORG,
+      leaseId: '22222222-2222-4222-8222-222222222222',
+      target: 'workspace_22222222-2222-4222-8222-222222222222',
+    });
+
+    const wrongOrg = await handleOrganizationModelsRequest(botRuntimeRequest(), {
+      params: Promise.resolve({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
+    });
+    expect(wrongOrg.status).toBe(403);
+
+    const sharedServicesAudience = await handleOrganizationModelsRequest(
+      botRuntimeRequest('?audience=shared_services'),
+      { params: Promise.resolve({ id: KILO_ORG }) }
+    );
+    expect(sharedServicesAudience.status).toBe(403);
+
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'uts-bot-runtime',
+      subject: 'user-1',
+      organizationId: null,
+      leaseId: '22222222-2222-4222-8222-222222222222',
+      target: 'workspace_22222222-2222-4222-8222-222222222222',
+    });
+    const personal = await handleOrganizationModelsRequest(botRuntimeRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+    expect(personal.status).toBe(403);
+    expect(loadAvailableModelsForOrganization).not.toHaveBeenCalled();
+  });
+
+  test('refuses an unattested bot-runtime lease on the organization catalog', async () => {
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'uts-bot-runtime',
+      subject: 'user-1',
+      organizationId: KILO_ORG,
+      leaseId: '22222222-2222-4222-8222-222222222222',
+      target: 'workspace_22222222-2222-4222-8222-222222222222',
+    });
+    getGatewayUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json({ error: 'access_denied' }, { status: 403 }),
+    });
+
+    const response = await handleOrganizationModelsRequest(botRuntimeRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(loadAvailableModelsForOrganization).not.toHaveBeenCalled();
+  });
 });

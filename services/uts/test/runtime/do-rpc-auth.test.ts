@@ -10,7 +10,6 @@ import {
   feedRpcIdentity,
   managerAuthRpcIdentity,
   mintDoRpcAuth,
-  mintDoRpcAuthV2,
   signerRpcIdentity,
   verifyDoRpcAuth,
   type DoRpcAuthConfig,
@@ -104,17 +103,14 @@ afterEach(() => {
 });
 
 describe('do rpc auth: signer', () => {
-  it('accepts both versions without confusing cached keys or wire formats', async () => {
+  it('accepts v2 HMAC-SHA-384 tokens and refuses legacy v1 tokens', async () => {
     const nowMs = 7 * 30_000;
     const target = signerTarget('sign');
     const direct = { ...env, UTS_DO_RPC_HMAC_KEY: PRIMARY };
-    const args = [direct, config, undefined, target, { nowMs }] as const;
-    const minted = await mintDoRpcAuth(...args);
-    const next = await mintDoRpcAuthV2(...args);
-    if (minted.status !== 'token' || next.status !== 'token') throw new Error('Missing RPC token');
+    const minted = await mintDoRpcAuth(direct, config, undefined, target, { nowMs });
+    if (minted.status !== 'token') throw new Error('Missing RPC token');
     const v1 = tokenV1(PRIMARY, target, 0, nowMs);
     const v2 = minted.token;
-    expect(v2).toBe(next.token);
     const tag = createHmac('sha384', PRIMARY)
       .update(`v2\n${target.class}\n${target.method}\n${target.object}\n7`)
       .digest('base64url');
@@ -123,12 +119,11 @@ describe('do rpc auth: signer', () => {
       const keys = { ...direct, UTS_DO_RPC_HMAC_KEY: key };
       return (await verifyDoRpcAuth(keys, config, undefined, scope, proof, nowMs)).mode;
     };
-    for (const proof of [v1, v2]) {
-      expect(await verify(proof)).toBe('verified');
-      expect(await verify(proof, WRONG)).toBe('refused');
-      expect(await verify(proof, PRIMARY, signerTarget('other'))).toBe('refused');
-    }
+    expect(await verify(v2)).toBe('verified');
+    expect(await verify(v2, WRONG)).toBe('refused');
+    expect(await verify(v2, PRIMARY, signerTarget('other'))).toBe('refused');
     for (const proof of [
+      v1,
       v1.slice(1),
       `v2.${v1}`,
       v2.slice(3),
@@ -136,33 +131,6 @@ describe('do rpc auth: signer', () => {
       `v1.${v2.slice(3)}`,
     ]) {
       expect(await verify(proof)).toBe('refused');
-    }
-  });
-
-  it('refuses non-canonical v1 tokens whose trailing base64url pad bits are non-zero', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const nowMs = 7 * 30_000;
-    const target = signerTarget('sign');
-    const canonical = tokenV1(PRIMARY, target, 0, nowMs);
-    expect(canonical).toHaveLength(43);
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-    const lastIndex = alphabet.indexOf(canonical.slice(-1));
-    expect(lastIndex).toBeGreaterThanOrEqual(0);
-    expect(lastIndex % 4).toBe(0);
-    const decode = (proof: string): Uint8Array =>
-      Uint8Array.from(atob(proof.replaceAll('-', '+').replaceAll('_', '/').padEnd(44, '=')), char =>
-        char.charCodeAt(0)
-      );
-    const canonicalBytes = decode(canonical);
-    expect(canonicalBytes).toHaveLength(32);
-    const keys = { ...env, UTS_DO_RPC_HMAC_KEY: PRIMARY };
-    const verify = (proof: string) =>
-      verifyDoRpcAuth(keys, config, undefined, target, proof, nowMs);
-    await expect(verify(canonical)).resolves.toEqual({ mode: 'verified' });
-    for (const offset of [1, 2, 3]) {
-      const mutated = `${canonical.slice(0, -1)}${alphabet[lastIndex + offset]}`;
-      expect(decode(mutated)).toEqual(canonicalBytes);
-      await expect(verify(mutated)).resolves.toEqual({ mode: 'refused' });
     }
   });
 
@@ -529,7 +497,8 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     expect(binding.getBundle).not.toHaveBeenCalled();
   });
 
-  it('re-reads rotated keys and verifies v2 and v1 tokens on the fresh attempt', async () => {
+  it('re-reads rotated keys and verifies v2 tokens on the fresh attempt while refusing v1', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const now = midBucketNow();
     const v2 = rotatingDirectEnv([{ primary: PRIMARY }, { primary: ROTATED, previous: PRIMARY }]);
     await expect(
@@ -554,8 +523,8 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
         tokenV1(ROTATED, prodTarget, 0, now),
         now
       )
-    ).resolves.toEqual({ mode: 'verified' });
-    expect(v1.reads()).toBe(2);
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(v1.reads()).toBe(1);
   });
 
   it('refuses a v2 token when the fresh re-read returns the same key set', async () => {

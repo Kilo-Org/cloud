@@ -4,7 +4,13 @@ import { blacklisted_domains, kilocode_users } from '@kilocode/db';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { generateVercelDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { backfillKiloUserLinkTtls } from '@/lib/bot-identity';
 import { runScheduledBackfills } from './scheduled';
+
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+jest.mock('@/lib/bot-identity', () => ({
+  backfillKiloUserLinkTtls: jest.fn(async () => ({ processed: 0, remaining: false })),
+}));
 
 const originalOrg = process.env.OPENROUTER_ORG_ID;
 const blockedUpdatedAt = '2026-01-15T12:00:00.000Z';
@@ -16,6 +22,7 @@ const backfillOrder = [
   'blocked_at',
   'blocked_user_pepper',
   'safety_identifiers',
+  'bot_identity_ttl',
 ];
 
 async function selectUser(id: string) {
@@ -67,6 +74,7 @@ describe('runScheduledBackfills', () => {
       { name: 'blocked_at', status: 'completed', processed: 1, remaining: false },
       { name: 'blocked_user_pepper', status: 'completed', processed: 1, remaining: false },
       { name: 'safety_identifiers', status: 'completed', processed: 3, remaining: false },
+      { name: 'bot_identity_ttl', status: 'completed', processed: 0, remaining: false },
     ]);
 
     expect(await selectUser(regular.id)).toMatchObject({
@@ -144,8 +152,15 @@ describe('runScheduledBackfills', () => {
     const outcomes = await runScheduledBackfills({ deadlineAt: Number.POSITIVE_INFINITY });
 
     expect(outcomes.map(outcome => outcome.name)).toEqual(backfillOrder);
-    expect(outcomes.at(-1)).toEqual({ name: 'safety_identifiers', status: 'failed' });
-    expect(outcomes.slice(0, -1).every(outcome => outcome.status === 'completed')).toBe(true);
+    expect(outcomes.find(outcome => outcome.name === 'safety_identifiers')).toEqual({
+      name: 'safety_identifiers',
+      status: 'failed',
+    });
+    expect(
+      outcomes
+        .filter(outcome => outcome.name !== 'safety_identifiers')
+        .every(outcome => outcome.status === 'completed')
+    ).toBe(true);
     expect(console.error).toHaveBeenCalledWith('Scheduled backfill failed', {
       backfill: 'safety_identifiers',
       exception_name: 'Error',
@@ -154,6 +169,28 @@ describe('runScheduledBackfills', () => {
     expect(await selectUser(regular.id)).toMatchObject({
       normalized_email: 'some.one@example.com',
       vercel_downstream_safety_identifier: null,
+    });
+  });
+
+  it('bounds the bot identity TTL scan budget after safety identifiers', async () => {
+    await insertScenario();
+    jest.mocked(backfillKiloUserLinkTtls).mockClear();
+    const before = Date.now();
+
+    const outcomes = await runScheduledBackfills({ deadlineAt: Number.POSITIVE_INFINITY });
+    const after = Date.now();
+
+    const names = outcomes.map(outcome => outcome.name);
+    expect(names.indexOf('bot_identity_ttl')).toBeGreaterThan(names.indexOf('safety_identifiers'));
+    const options = jest.mocked(backfillKiloUserLinkTtls).mock.calls.at(-1)?.[1];
+    expect(options?.deadlineMs).toEqual(expect.any(Number));
+    expect(options?.deadlineMs).toBeGreaterThanOrEqual(before);
+    expect(options?.deadlineMs).toBeLessThanOrEqual(after + 20_000);
+    expect(outcomes.find(outcome => outcome.name === 'bot_identity_ttl')).toEqual({
+      name: 'bot_identity_ttl',
+      status: 'completed',
+      processed: 0,
+      remaining: false,
     });
   });
 });

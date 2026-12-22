@@ -12,7 +12,12 @@ import {
   ScanSearch,
   Settings,
 } from 'lucide-react';
-import { MAX_SLA_DAYS, MIN_SLA_DAYS, isValidDayCount } from '@kilocode/app-shared/security-agent';
+import {
+  MAX_SLA_DAYS,
+  MIN_SLA_DAYS,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+  isValidDayCount,
+} from '@kilocode/app-shared/security-agent';
 import { RepositoryMultiSelect } from '@/components/code-reviews/RepositoryMultiSelect';
 import { ModelCombobox } from '@/components/shared/ModelCombobox';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -264,39 +269,51 @@ const ANALYSIS_MODE_OPTIONS: RadioOption<AnalysisMode>[] = [
   },
 ];
 
-const AUTO_ANALYSIS_OPTIONS: RadioOption<AutoAnalysisMinSeverity>[] = [
-  { value: 'critical', label: 'Critical only', description: 'Analyze critical findings.' },
-  { value: 'high', label: 'High and above', description: 'Analyze high and critical findings.' },
-  {
-    value: 'medium',
+type AutomationSeverityOptionCopy = Omit<RadioOption<AutoAnalysisMinSeverity>, 'value'>;
+
+const AUTO_ANALYSIS_OPTION_COPY: Record<AutoAnalysisMinSeverity, AutomationSeverityOptionCopy> = {
+  critical: { label: 'Critical only', description: 'Analyze critical findings.' },
+  high: { label: 'High and above', description: 'Analyze high and critical findings.' },
+  medium: {
     label: 'Medium and above',
     description: 'Analyze medium, high, and critical findings.',
   },
-  { value: 'all', label: 'All severities', description: 'Analyze every finding.' },
-];
+  all: { label: 'All severities', description: 'Analyze every finding.' },
+};
 
-const AUTO_REMEDIATION_OPTIONS: RadioOption<AutoRemediationMinSeverity>[] = [
-  {
-    value: 'critical',
+const AUTO_REMEDIATION_OPTION_COPY: Record<
+  AutoRemediationMinSeverity,
+  AutomationSeverityOptionCopy
+> = {
+  critical: {
     label: 'Critical only',
     description: 'Open remediation PRs for critical exploitable findings.',
   },
-  {
-    value: 'high',
+  high: {
     label: 'High and above',
     description: 'Open remediation PRs for high and critical exploitable findings.',
   },
-  {
-    value: 'medium',
+  medium: {
     label: 'Medium and above',
     description: 'Open remediation PRs for medium, high, and critical findings.',
   },
-  {
-    value: 'all',
+  all: {
     label: 'All severities',
     description: 'Open remediation PRs for every eligible exploitable finding.',
   },
-];
+};
+
+const AUTO_ANALYSIS_OPTIONS: RadioOption<AutoAnalysisMinSeverity>[] =
+  SECURITY_AUTOMATION_MIN_SEVERITIES.map(value => ({
+    value,
+    ...AUTO_ANALYSIS_OPTION_COPY[value],
+  }));
+
+const AUTO_REMEDIATION_OPTIONS: RadioOption<AutoRemediationMinSeverity>[] =
+  SECURITY_AUTOMATION_MIN_SEVERITIES.map(value => ({
+    value,
+    ...AUTO_REMEDIATION_OPTION_COPY[value],
+  }));
 
 const NOTIFICATION_SEVERITY_OPTIONS: RadioOption<NotificationMinSeverity>[] = [
   { value: 'critical', label: 'Critical only', description: 'Email for critical findings.' },

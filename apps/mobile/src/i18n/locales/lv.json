@@ -5069,6 +5069,23 @@
       "page": "Lapa {{page}} · Līdz 100 rindām",
       "previous": "Iepriekšējā",
       "next": "Nākamā"
+    },
+    "filters": {
+      "title": "Filtrēt lietojumu",
+      "open": "Pievienot filtru",
+      "dimensionPicker": "Filtra dimensija",
+      "directionPicker": "Filtra virziens",
+      "exclude": "Izslēgt",
+      "searchPlaceholder": "Meklēt vērtības",
+      "emptyTitle": "Nav atbilstošu vērtību",
+      "emptyDescription": "Mēģiniet citu meklējumu vai dimensiju.",
+      "activeFilters": "Aktīvie filtri",
+      "removeFilter": "Noņemt filtru {{filter}}",
+      "chipInclude": "Iekļaut {{dimension}}: {{value}}",
+      "chipExclude": "Izslēgt {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcija"
+      }
     }
   },
   "integrations": {

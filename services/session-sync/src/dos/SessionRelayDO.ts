@@ -7,6 +7,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle-relay/migrations';
 import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay-sqlite-schema';
 import type { Env } from '../env';
+import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import { commandFrame } from '../live/command-frame';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
@@ -644,15 +645,16 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   private controlText(type: string, body: unknown): string {
-    return JSON.stringify({
-      v: 1,
-      channel: 'control',
-      seq: this.seq,
-      from: 'server',
-      at: Date.now(),
-      type,
-      body,
-    });
+    return encodeLiveEnvelope(
+      {
+        channel: 'control',
+        seq: this.seq,
+        from: 'server',
+        at: Date.now(),
+        type,
+      },
+      body
+    );
   }
 
   private sendEncoded(ws: WebSocket, text: string): boolean {
@@ -873,15 +875,16 @@ export class SessionRelayDO extends DurableObject<Env> {
     }
     const at = Date.now();
     const seq = this.seq + 1;
-    const encoded = JSON.stringify({
-      v: 1,
-      channel: 'events',
-      seq,
-      from: ticket.userID,
-      at,
-      type: event.type,
-      body: event.body,
-    });
+    const encoded = encodeLiveEnvelope(
+      {
+        channel: 'events',
+        seq,
+        from: ticket.userID,
+        at,
+        type: event.type,
+      },
+      event.body
+    );
     const bytes = encoder.encode(encoded).byteLength;
     if (bytes > LIVE_LIMITS.messageBytes) {
       this.control(ws, 'error', { code: 'message_too_large' });

@@ -4888,6 +4888,23 @@
       "page": "ページ {{page}} · 最大100行",
       "previous": "前へ",
       "next": "次へ"
+    },
+    "filters": {
+      "title": "使用状況をフィルタ",
+      "open": "フィルタを追加",
+      "dimensionPicker": "フィルタのディメンション",
+      "directionPicker": "フィルタの方向",
+      "exclude": "除外",
+      "searchPlaceholder": "値を検索",
+      "emptyTitle": "一致する値がありません",
+      "emptyDescription": "別の検索語またはディメンションを試してください。",
+      "activeFilters": "有効なフィルタ",
+      "removeFilter": "フィルタ {{filter}} を削除",
+      "chipInclude": "{{dimension}}を含める: {{value}}",
+      "chipExclude": "{{dimension}}を除外: {{value}}",
+      "dimensions": {
+        "feature": "機能"
+      }
     }
   },
   "integrations": {

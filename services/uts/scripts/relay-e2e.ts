@@ -29,24 +29,16 @@
  */
 import { type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { gunzipSync } from 'node:zlib';
 import pg from 'pg';
 import { z } from 'zod';
 import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
 import { openE2eStore } from './e2e-store';
+import { readArchive } from './relay-archive';
 
 const PORT = z.coerce
   .number()
@@ -79,14 +71,6 @@ const WatermarkSchema = z.object({
   total: z.number(),
 });
 type Watermark = z.infer<typeof WatermarkSchema>;
-
-const ArchivedBatchSchema = z.object({
-  batch: z.looseObject({
-    stream: z.string(),
-    fromSeq: z.number(),
-    events: z.array(z.looseObject({ id: z.string() })),
-  }),
-});
 
 let failures = 0;
 
@@ -199,55 +183,6 @@ async function triggerCron(): Promise<void> {
   url.searchParams.set('cron', '* * * * *');
   const response = await fetch(url);
   log('cron', String(response.status));
-}
-
-type Archived = { archived: Map<string, Map<number, string>>; objects: number; conflicts: number };
-
-/** Reads the miniflare R2 blobs of the archive, keeping each stream's sequence to event id. */
-function readArchive(): Archived {
-  const archived = new Map<string, Map<number, string>>();
-  let objects = 0;
-  let conflicts = 0;
-  const walk = (dir: string): string[] => {
-    const files: string[] = [];
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) files.push(...walk(path));
-      else files.push(path);
-    }
-    return files;
-  };
-  const root = join(STATE, 'v3', 'r2');
-  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
-    return { archived, objects, conflicts };
-  }
-  for (const path of walk(root)) {
-    let body: unknown;
-    try {
-      body = JSON.parse(gunzipSync(readFileSync(path)).toString('utf8'));
-    } catch {
-      continue;
-    }
-    const parsed = ArchivedBatchSchema.safeParse(body);
-    if (!parsed.success || !parsed.data.batch.stream.startsWith('uts:')) continue;
-    const { stream, fromSeq, events } = parsed.data.batch;
-    objects += 1;
-    let seqs = archived.get(stream);
-    if (seqs === undefined) {
-      seqs = new Map();
-      archived.set(stream, seqs);
-    }
-    for (const [offset, event] of events.entries()) {
-      const seq = fromSeq + offset;
-      const held = seqs.get(seq);
-      if (held !== undefined) {
-        conflicts += 1;
-        if (held !== event.id) console.log(`MISMATCH ${stream} seq ${seq}`);
-      }
-      seqs.set(seq, event.id);
-    }
-  }
-  return { archived, objects, conflicts };
 }
 
 function countMatches(text: string, pattern: RegExp): number {
@@ -410,7 +345,7 @@ async function main(): Promise<void> {
       expectedRows.set(stream, [...(expectedRows.get(stream) ?? []), row.event_id]);
     }
 
-    const { archived, objects, conflicts } = readArchive();
+    const { archived, objects, conflicts } = readArchive(join(STATE, 'v3', 'r2'));
     let matched = true;
     for (const [stream, ids] of expectedRows) {
       const seqs = archived.get(stream) ?? new Map<number, string>();

@@ -4975,6 +4975,23 @@
       "page": "Pagina {{page}} · Tot 100 rijen",
       "previous": "Vorige",
       "next": "Volgende"
+    },
+    "filters": {
+      "title": "Gebruik filteren",
+      "open": "Filter toevoegen",
+      "dimensionPicker": "Filterdimensie",
+      "directionPicker": "Filterrichting",
+      "exclude": "Uitsluiten",
+      "searchPlaceholder": "Waarden zoeken",
+      "emptyTitle": "Geen overeenkomende waarden",
+      "emptyDescription": "Probeer een andere zoekopdracht of dimensie.",
+      "activeFilters": "Actieve filters",
+      "removeFilter": "Filter {{filter}} verwijderen",
+      "chipInclude": "{{dimension}} opnemen: {{value}}",
+      "chipExclude": "{{dimension}} uitsluiten: {{value}}",
+      "dimensions": {
+        "feature": "Functie"
+      }
     }
   },
   "integrations": {

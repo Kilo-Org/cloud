@@ -4975,6 +4975,23 @@
       "page": "ገጽ {{page}} · እስከ 100 ረድፎች",
       "previous": "ቀዳሚ",
       "next": "ቀጣይ"
+    },
+    "filters": {
+      "title": "አጠቃቀምን ማጣራት",
+      "open": "ማጣሪያ ይጨምሩ",
+      "dimensionPicker": "የማጣሪያ ገጽታ",
+      "directionPicker": "የማጣሪያ አቅጣጫ",
+      "exclude": "ያስወግዱ",
+      "searchPlaceholder": "እሴቶችን ይፈልጉ",
+      "emptyTitle": "ተዛማጅ እሴቶች የሉም",
+      "emptyDescription": "ሌላ ፍለጋ ወይም ገጽታ ይሞክሩ።",
+      "activeFilters": "ንቁ ማጣሪያዎች",
+      "removeFilter": "{{filter}} ማጣሪያን ያስወግዱ",
+      "chipInclude": "{{dimension}}ን ያካትቱ፦ {{value}}",
+      "chipExclude": "{{dimension}}ን ያስወግዱ፦ {{value}}",
+      "dimensions": {
+        "feature": "ባህሪ"
+      }
     }
   },
   "integrations": {

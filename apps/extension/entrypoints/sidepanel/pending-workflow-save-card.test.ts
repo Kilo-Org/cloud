@@ -18,6 +18,13 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
   PENDING_WORKFLOW_SAVE_STORAGE_KEY: 'local:kiloPendingWorkflowSave',
   WORKFLOW_SETTINGS_STORAGE_KEY: 'local:kiloWorkflowSettings',
   addAgentWorkflow: vi.fn(),
+  captureWorkflowWriteScope: () => ({
+    generation: 0,
+    indexKey: 'local:kiloAgentWorkflowsIndex',
+    pendingDraftKey: 'local:kiloPendingWorkflowSave',
+    revisionKey: 'local:kiloAgentWorkflowsIndexRevision',
+    workflowsKey: 'local:kiloAgentWorkflows',
+  }),
   clearPendingWorkflowDraft: vi.fn(),
   deleteAgentWorkflow: vi.fn(),
   loadAgentWorkflows: vi.fn(),

@@ -1,10 +1,28 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   type KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
 } from '@kilocode/uts-contracts';
 import { JSON_RPC_ERROR_CODES, JsonRpcFailure } from '../types';
 
 const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
+
+/**
+ * The single mapping from a delegated call target to the Kilo API scope it requests and the
+ * exchanged token is verified against. An org-pending connection has one dedicated scope; otherwise
+ * a target names one exact invoke procedure (`call`), and no target is an ordinary read.
+ */
+export function delegatedApiScope(
+  target: string | undefined,
+  dedicatedScope?: typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+):
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_MCP_CALL_SCOPE
+  | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE {
+  if (dedicatedScope !== undefined) return dedicatedScope;
+  return target === undefined ? KILO_API_MCP_READ_SCOPE : KILO_API_MCP_CALL_SCOPE;
+}
 
 export type KiloApiDelegationRequest = {
   /** The verified kilo-mcp access token. Never logged; sent only to UTS. */

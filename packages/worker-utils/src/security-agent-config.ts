@@ -1,6 +1,10 @@
 import * as z from 'zod';
 import { SecuritySeverity } from '@kilocode/db/schema-types';
-import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
+import {
+  DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY,
+  SecurityAutomationMinSeveritySchema,
+  SlaDayCountSchema,
+} from '@kilocode/app-shared/security-agent';
 import {
   DEFAULT_SECURITY_NOTIFICATION_POLICY,
   SecurityNotificationSeveritySchema,
@@ -41,10 +45,14 @@ export const SecurityAgentConfigSchema = z
     auto_dismiss_enabled: z.boolean().default(false),
     auto_dismiss_confidence_threshold: z.enum(['high', 'medium', 'low']).default('high'),
     auto_analysis_enabled: z.boolean().default(false),
-    auto_analysis_min_severity: z.enum(['critical', 'high', 'medium', 'all']).default('high'),
+    auto_analysis_min_severity: SecurityAutomationMinSeveritySchema.default(
+      DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY
+    ),
     auto_analysis_include_existing: z.boolean().default(false),
     auto_remediation_enabled: z.boolean().default(false),
-    auto_remediation_min_severity: z.enum(['critical', 'high', 'medium', 'all']).default('high'),
+    auto_remediation_min_severity: SecurityAutomationMinSeveritySchema.default(
+      DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY
+    ),
     auto_remediation_include_existing: z.boolean().default(false),
     auto_remediation_require_approval: z.boolean().default(false),
     auto_remediation_enabled_at: z.string().nullable().default(null),
@@ -86,10 +94,10 @@ export const DEFAULT_SECURITY_AGENT_CONFIG: SecurityAgentConfig = {
   auto_dismiss_enabled: false,
   auto_dismiss_confidence_threshold: 'high',
   auto_analysis_enabled: false,
-  auto_analysis_min_severity: 'high',
+  auto_analysis_min_severity: DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY,
   auto_analysis_include_existing: false,
   auto_remediation_enabled: false,
-  auto_remediation_min_severity: 'high',
+  auto_remediation_min_severity: DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY,
   auto_remediation_include_existing: false,
   auto_remediation_require_approval: false,
   auto_remediation_enabled_at: null,

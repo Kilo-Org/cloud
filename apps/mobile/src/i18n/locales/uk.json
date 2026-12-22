@@ -5163,6 +5163,23 @@
       "page": "Сторінка {{page}} · До 100 рядків",
       "previous": "Назад",
       "next": "Далі"
+    },
+    "filters": {
+      "title": "Фільтрувати використання",
+      "open": "Додати фільтр",
+      "dimensionPicker": "Вимір фільтра",
+      "directionPicker": "Напрямок фільтра",
+      "exclude": "Виключити",
+      "searchPlaceholder": "Пошук значень",
+      "emptyTitle": "Немає відповідних значень",
+      "emptyDescription": "Спробуйте інший пошук або вимір.",
+      "activeFilters": "Активні фільтри",
+      "removeFilter": "Видалити фільтр {{filter}}",
+      "chipInclude": "Включити {{dimension}}: {{value}}",
+      "chipExclude": "Виключити {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Функція"
+      }
     }
   },
   "integrations": {

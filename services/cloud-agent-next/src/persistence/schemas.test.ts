@@ -1279,6 +1279,51 @@ describe('prepareSession config caps', () => {
     expect(MCPServerConfigSchema.safeParse(withUrl(urlOf(4097))).success).toBe(false);
   });
 
+  it('rejects fractional and non-positive MCP server timeouts', () => {
+    for (const timeout of [0, -1, 1.5]) {
+      expect(
+        MCPServerConfigSchema.safeParse({ type: 'local', command: ['node'], timeout }).success
+      ).toBe(false);
+      expect(
+        MCPServerConfigSchema.safeParse({
+          type: 'remote',
+          url: 'https://example.com/mcp',
+          timeout,
+        }).success
+      ).toBe(false);
+    }
+    expect(
+      MCPServerConfigSchema.safeParse({ type: 'local', command: ['node'], timeout: 3_600_000 })
+        .success
+    ).toBe(true);
+  });
+
+  it('still reads a stored MCP server with a legacy fractional timeout', () => {
+    const fractional = { type: 'remote' as const, url: 'https://example.test/mcp', timeout: 1.5 };
+    expect(StoredMCPServerConfigSchema.safeParse(fractional).success).toBe(true);
+    expect(MCPServerConfigSchema.safeParse(fractional).success).toBe(false);
+    expect(StoredMCPServerConfigSchema.safeParse({ ...fractional, timeout: 0 }).success).toBe(
+      false
+    );
+    expect(
+      StoredMCPServerConfigSchema.safeParse({ ...fractional, timeout: 3_600_001 }).success
+    ).toBe(false);
+  });
+
+  it('caps plain MCP secret values at 8192 characters like the attach schema', () => {
+    const environment = (value: string) => ({
+      type: 'local' as const,
+      command: ['node'],
+      environment: { KEY: value },
+    });
+    expect(MCPServerConfigSchema.safeParse(environment('x'.repeat(8192))).success).toBe(true);
+    expect(MCPServerConfigSchema.safeParse(environment('x'.repeat(8193))).success).toBe(false);
+    expect(StoredMCPServerConfigSchema.safeParse(environment('x'.repeat(8192))).success).toBe(true);
+    expect(StoredMCPServerConfigSchema.safeParse(environment('x'.repeat(8193))).success).toBe(
+      false
+    );
+  });
+
   it('rejects an empty server name and an empty environment or header key', () => {
     const metadataWith = (mcpServers: Record<string, MCPServerConfig>) => ({
       version: 1,

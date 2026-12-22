@@ -24,6 +24,7 @@ import {
   MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  parseSkillFrontmatter as parseSharedSkillFrontmatter,
   RESERVED_INSTRUCTION_NAMES,
   SKILL_NAME_PATTERN,
 } from '@kilocode/app-shared/agent-profile';
@@ -98,28 +99,11 @@ export function validateProfileDescription(value: string): ProfileDescriptionErr
  */
 export type SkillFrontmatter = { name?: string; description?: string };
 
-function stripQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
 export function parseSkillFrontmatter(markdown: string): SkillFrontmatter {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n/.exec(markdown);
-  if (!match) {
-    return {};
-  }
-  const frontmatter = match[1] ?? '';
-  const nameMatch = /^name\s*:\s*(.+)$/m.exec(frontmatter);
-  const descriptionMatch = /^description\s*:\s*(.+)$/m.exec(frontmatter);
+  const { name, description } = parseSharedSkillFrontmatter(markdown);
   return {
-    name: nameMatch?.[1] === undefined ? undefined : stripQuotes(nameMatch[1]),
-    description: descriptionMatch?.[1] === undefined ? undefined : stripQuotes(descriptionMatch[1]),
+    name: name ?? undefined,
+    description: description ?? undefined,
   };
 }
 

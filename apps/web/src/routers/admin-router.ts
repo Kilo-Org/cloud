@@ -124,7 +124,6 @@ import {
 } from '@/lib/internal-read-proxy/revocation-outbox';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
-import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
 import { adminModelEvalIngestRouter } from '@/routers/admin-model-eval-ingest-router';
 import { adminUserDataExportsRouter } from '@/routers/admin/user-data-exports-router';
 import { adminSupportAccessRouter } from '@/routers/admin/admin-support-access-router';
@@ -184,8 +183,17 @@ import {
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import { kilo_pass_issuances, kilo_pass_issuance_items, type User } from '@kilocode/db/schema';
-import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  kilo_pass_audit_log,
+  kilo_pass_issuances,
+  kilo_pass_issuance_items,
+  type User,
+} from '@kilocode/db/schema';
+import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
+  KiloPassIssuanceItemKind,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { readAdminKiloPassUsageMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -1555,22 +1563,54 @@ export const adminRouter = createTRPCRouter({
           };
         }
 
-        const issuanceRows = await db
-          .select({
-            issueMonth: kilo_pass_issuances.issue_month,
-            issuanceCreatedAt: kilo_pass_issuances.created_at,
-            itemKind: kilo_pass_issuance_items.kind,
-            itemAmountUsd: kilo_pass_issuance_items.amount_usd,
-            itemCreatedAt: kilo_pass_issuance_items.created_at,
-            bonusPercentApplied: kilo_pass_issuance_items.bonus_percent_applied,
-          })
-          .from(kilo_pass_issuances)
-          .innerJoin(
-            kilo_pass_issuance_items,
-            eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
-          )
-          .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId))
-          .orderBy(desc(kilo_pass_issuances.issue_month), asc(kilo_pass_issuance_items.created_at));
+        const [issuanceRows, topUpRows] = await Promise.all([
+          db
+            .select({
+              issuanceId: kilo_pass_issuances.id,
+              issueMonth: kilo_pass_issuances.issue_month,
+              issuanceCreatedAt: kilo_pass_issuances.created_at,
+              itemKind: kilo_pass_issuance_items.kind,
+              itemAmountUsd: kilo_pass_issuance_items.amount_usd,
+              itemCreatedAt: kilo_pass_issuance_items.created_at,
+              bonusPercentApplied: kilo_pass_issuance_items.bonus_percent_applied,
+            })
+            .from(kilo_pass_issuances)
+            .innerJoin(
+              kilo_pass_issuance_items,
+              eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
+            )
+            .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId))
+            .orderBy(
+              desc(kilo_pass_issuances.issue_month),
+              asc(kilo_pass_issuance_items.created_at)
+            ),
+          db
+            .select({
+              issuanceId: kilo_pass_audit_log.related_monthly_issuance_id,
+              totalMicrodollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+            })
+            .from(kilo_pass_audit_log)
+            .innerJoin(
+              credit_transactions,
+              eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
+            )
+            .where(
+              and(
+                eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscription.subscriptionId),
+                eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+                eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+                sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
+              )
+            )
+            .groupBy(kilo_pass_audit_log.related_monthly_issuance_id),
+        ]);
+
+        const topUpCentsByIssuanceId = new Map<string, number>();
+        for (const row of topUpRows) {
+          if (row.issuanceId) {
+            topUpCentsByIssuanceId.set(row.issuanceId, Math.round(row.totalMicrodollars / 10_000));
+          }
+        }
 
         const latestBaseIssuance = issuanceRows.find(
           r => r.itemKind === KiloPassIssuanceItemKind.Base
@@ -1599,14 +1639,20 @@ export const adminRouter = createTRPCRouter({
           subscription: {
             ...subscription,
           },
-          issuances: issuanceRows.map(r => ({
-            issueMonth: r.issueMonth,
-            issuanceCreatedAt: r.issuanceCreatedAt,
-            itemKind: r.itemKind,
-            itemAmountUsd: r.itemAmountUsd,
-            itemCreatedAt: r.itemCreatedAt,
-            bonusPercentApplied: r.bonusPercentApplied,
-          })),
+          issuances: issuanceRows.map(r => {
+            const topUpCents =
+              r.itemKind === KiloPassIssuanceItemKind.Base
+                ? (topUpCentsByIssuanceId.get(r.issuanceId) ?? 0)
+                : 0;
+            return {
+              issueMonth: r.issueMonth,
+              issuanceCreatedAt: r.issuanceCreatedAt,
+              itemKind: r.itemKind,
+              itemAmountUsd: (Math.round(r.itemAmountUsd * 100) + topUpCents) / 100,
+              itemCreatedAt: r.itemCreatedAt,
+              bonusPercentApplied: r.bonusPercentApplied,
+            };
+          }),
           currentPeriodUsageUsd,
           thresholds: {
             kiloPassThreshold_mUsd: user.kilo_pass_threshold,
@@ -3638,7 +3684,6 @@ export const adminRouter = createTRPCRouter({
   // Backing router renamed to `adminShellSecurityContentRouter` as part of
   // the shell-security rebrand; the key/symbol asymmetry is intentional.
   securityAdvisorContent: adminShellSecurityContentRouter,
-  modelTraffic: adminModelTrafficRouter,
   modelEvalIngest: adminModelEvalIngestRouter,
   userDataExports: adminUserDataExportsRouter,
   userDeletionQueue: adminUserDeletionQueueRouter,

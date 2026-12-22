@@ -16,6 +16,7 @@ import {
   APP_CLIENT_HEADER,
   APP_PLATFORM_HEADER,
   APP_VERSION_HEADER,
+  APP_VERSION_MAX_LENGTH,
   KNOWN_PLATFORMS,
   MOBILE_CLIENT,
   isAppVersion,
@@ -47,12 +48,6 @@ const DEFAULT_SAMPLE_RATE = 0.01;
 const KNOWN_CLIENTS = [MOBILE_CLIENT, 'web', 'extension'] as const;
 const OTHER = 'other';
 
-/**
- * Timing-only bound on the logged version: a log line stays readable, where the
- * minimum-version gate has no length limit of its own.
- */
-const VERSION_MAX_LENGTH = 32;
-
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 
 function readAllowlisted(
@@ -71,7 +66,7 @@ export function readClientDimensions(headersList?: AppHeaderList | null): Client
     client: readAllowlisted(headersList?.get(APP_CLIENT_HEADER), KNOWN_CLIENTS),
     platform: readAllowlisted(headersList?.get(APP_PLATFORM_HEADER), KNOWN_PLATFORMS),
     version:
-      version !== null && version.length <= VERSION_MAX_LENGTH && isAppVersion(version)
+      version !== null && version.length <= APP_VERSION_MAX_LENGTH && isAppVersion(version)
         ? version
         : null,
     requestId: requestId !== null && REQUEST_ID_PATTERN.test(requestId) ? requestId : null,

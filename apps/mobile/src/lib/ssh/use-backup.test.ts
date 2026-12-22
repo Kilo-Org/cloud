@@ -10,11 +10,11 @@ vi.mock('@tanstack/react-query', () => ({
   },
 }));
 vi.mock('./use-ssh', () => ({ SSH_KEY: ['ssh'] }));
-vi.mock('./use-ssh-client-enabled', () => ({ useSshClientEnabled: () => true }));
 vi.mock('./store', () => ({ sshDatabase: () => Promise.resolve({}) }));
 vi.mock('./backup-payload', () => ({ readSshBackup: () => ({}) }));
 
 it('reads the on-device backup instead of waiting for the connectivity manager', () => {
   useSshBackup();
-  expect(state.options).toMatchObject({ enabled: true, networkMode: 'always' });
+  expect(state.options).toMatchObject({ networkMode: 'always' });
+  expect(state.options).not.toHaveProperty('enabled', false);
 });

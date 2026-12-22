@@ -1,5 +1,7 @@
 import { getRegistryDOStub } from './dos/RegistryDO';
+import { getStreamDOStub } from './dos/StreamDO';
 import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
+import { UNKNOWN_STREAM_OBJECT } from './dos/stream/dead-letter-backup';
 import type { Env } from './env';
 import { runInfisicalAuditExport } from './infisical-audit-export';
 import { ARCHIVE_PREFIX } from './relay/archive';
@@ -37,6 +39,7 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
   let cursor = await getVerifierCoordinatorStub(env).readSweepCursor();
   let checked = 0;
   let failures = 0;
+  const checkedStreams = new Set<string>();
   for (let chunk = 0; chunk < MAX_PAGES; chunk += 1) {
     const page = await env.AUDIT_ARCHIVE.list({
       prefix: ARCHIVE_PREFIX,
@@ -54,6 +57,7 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
             // A page can reach Slack before its cooldown marker is stored.
             await getVerifierDOStub(env, stream).check(stream);
             checked += 1;
+            checkedStreams.add(stream);
           } catch (error) {
             failures += 1;
             // StreamDO already logs this retryable failure for the short custody window.
@@ -73,6 +77,37 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     if (cursor === undefined) break;
   }
   await getVerifierCoordinatorStub(env).writeSweepCursor(cursor);
+  // Periodically activate every registered custody actor (and the unknown-stream actor) so a
+  // dormant actor holding only parked rows still has its retention expiry wake armed.
+  try {
+    const registered = await getRegistryDOStub(env).listCustodyStreams();
+    const pending = new Set(registered);
+    pending.add(UNKNOWN_STREAM_OBJECT);
+    for (const stream of checkedStreams) pending.delete(stream);
+    const ordered = [...pending];
+    for (let at = 0; at < ordered.length; at += CONCURRENT_STREAMS) {
+      await Promise.all(
+        ordered.slice(at, at + CONCURRENT_STREAMS).map(async stream => {
+          try {
+            await getStreamDOStub(env, stream).resumeLegacyDrain(stream);
+          } catch (error) {
+            if (error instanceof Error && error.message === 'custody_registration_failed') return;
+            console.error(
+              JSON.stringify({
+                event: 'audit_relay.custody_activation_failed',
+                stream,
+                error: errorName(error),
+              })
+            );
+          }
+        })
+      );
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({ event: 'audit_relay.custody_activation_failed', error: errorName(error) })
+    );
+  }
   // The STS delete gate verifies this line: custody counts come from the registry's
   // authoritative per-stream read. A failed read omits every count (never a false zero),
   // which the gate treats as unverified and fails closed.

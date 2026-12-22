@@ -102,7 +102,7 @@ export type OfflineSweepSummary = z.infer<typeof OfflineSweepSummarySchema>;
 
 export const OfflineSweepSchema = z.object({
   startedAt: z.iso.datetime({ offset: true }),
-  suite: z.enum(['efficient', 'frontier']).optional(),
+  suite: AutoRouterSchema.optional(),
   truncated: z.boolean(),
   costUsd: z.number().nonnegative(),
   graderCostUsd: z.number().nonnegative(),

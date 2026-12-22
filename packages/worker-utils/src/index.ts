@@ -4,12 +4,14 @@ export { withCallScope, stubRetryForDeadline } from './call-scope.js';
 export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
+  classifyDurableObjectFailure,
   isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
+export type { DurableObjectFailureKind } from './durable-object-failure.js';
 
 export { withTimeout } from './timeout.js';
 export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout.js';

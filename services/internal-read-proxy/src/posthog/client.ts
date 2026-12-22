@@ -35,11 +35,27 @@ export type PosthogRequest = {
   query?: Readonly<Record<string, string | number | undefined>>;
 };
 
+export type PosthogFetchResult<Payload> =
+  | { ok: true; data: Payload }
+  | { ok: false; error: InternalReadProxyServiceError };
+
+export type PosthogSession = {
+  fetchProjected<Payload>(
+    request: PosthogRequest,
+    projection: z.ZodType<Payload>
+  ): Promise<PosthogFetchResult<Payload>>;
+  elapsedMs(): number;
+};
+
 /** Builds the ok result from the projected payload; `rowCount` is audit-only metadata. */
 export type PosthogBuildResult<Payload> = (
   data: Payload,
   durationMs: number
 ) => { result: Extract<InternalReadProxyPosthogResult, { status: 'ok' }>; rowCount?: number };
+
+type PosthogRunOutcome =
+  | { result: Extract<InternalReadProxyPosthogResult, { status: 'ok' }>; rowCount?: number }
+  | { error: InternalReadProxyServiceError };
 
 export function posthogUrl(request: PosthogRequest): URL {
   const path = [
@@ -55,27 +71,21 @@ export function posthogUrl(request: PosthogRequest): URL {
   return url;
 }
 
-export async function connectPosthog<Payload>(
-  env: Env,
-  deps: RouteDeps,
-  waitUntil: WaitUntil,
-  request: PosthogRequest,
-  projection: z.ZodType<Payload>,
-  buildResult: PosthogBuildResult<Payload>
-): Promise<RouteExecutor | InternalReadProxyServiceError> {
-  const secret = await readRequiredProxySecret(env, 'IRP_POSTHOG_READ_TOKEN', { waitUntil });
-  if (!secret.ok) return secret.refusal;
-  const token = secret.value;
-  const fetchImpl = deps.fetch ?? fetch;
-  const url = posthogUrl(request);
-  return async ({ hardDeadlineMs }) => {
-    const startedAt = Date.now();
-    const timeoutMs = Math.min(POSTHOG_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
-    if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, POSTHOG_MAX_BYTES);
-    return await withTimeoutSignal(timeoutMs, async signal => {
+function createSession(
+  fetchImpl: typeof fetch,
+  token: string,
+  signal: AbortSignal,
+  deadlineAt: number,
+  startedAt: number
+): PosthogSession {
+  return {
+    async fetchProjected<Payload>(
+      request: PosthogRequest,
+      projection: z.ZodType<Payload>
+    ): Promise<PosthogFetchResult<Payload>> {
       let response: Response;
       try {
-        response = await fetchImpl(url, {
+        response = await fetchImpl(posthogUrl(request), {
           method: 'GET',
           redirect: 'manual',
           headers: {
@@ -86,36 +96,89 @@ export async function connectPosthog<Payload>(
           signal,
         });
       } catch {
-        return refuse(signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE);
+        return {
+          ok: false,
+          error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+        };
       }
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
-        return refuse(mapUpstreamStatus(response.status, response.headers.get('Retry-After')));
+        return {
+          ok: false,
+          error: mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
+        };
       }
-      const read = await readBoundedResponse(response, POSTHOG_MAX_BYTES, startedAt + timeoutMs);
+      const read = await readBoundedResponse(response, POSTHOG_MAX_BYTES, deadlineAt);
       if (!read.ok) {
         if (read.kind === 'unavailable') {
-          return refuse(signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE);
+          return {
+            ok: false,
+            error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+          };
         }
-        return refuse({ status: read.kind });
+        return { ok: false, error: { status: read.kind } };
       }
       let value: unknown;
       try {
         value = JSON.parse(decoder.decode(read.bytes));
       } catch {
-        return refuse(UPSTREAM_UNAVAILABLE);
+        return { ok: false, error: UPSTREAM_UNAVAILABLE };
       }
       const parsed = projection.safeParse(value);
-      if (!parsed.success) return refuse(UPSTREAM_UNAVAILABLE);
-      const durationMs = Math.max(0, Date.now() - startedAt);
-      const { result, rowCount } = buildResult(parsed.data, durationMs);
-      const encodedBody = encoder.encode(JSON.stringify(result));
-      if (encodedBody.byteLength > POSTHOG_MAX_BYTES)
+      if (!parsed.success) return { ok: false, error: UPSTREAM_UNAVAILABLE };
+      return { ok: true, data: parsed.data };
+    },
+    elapsedMs: () => Math.max(0, Date.now() - startedAt),
+  };
+}
+
+export async function withPosthogSession(
+  env: Env,
+  deps: RouteDeps,
+  waitUntil: WaitUntil,
+  run: (session: PosthogSession) => Promise<PosthogRunOutcome>
+): Promise<RouteExecutor | InternalReadProxyServiceError> {
+  const secret = await readRequiredProxySecret(env, 'IRP_POSTHOG_READ_TOKEN', { waitUntil });
+  if (!secret.ok) return secret.refusal;
+  const token = secret.value;
+  const fetchImpl = deps.fetch ?? fetch;
+  return async ({ hardDeadlineMs }) => {
+    const startedAt = Date.now();
+    const timeoutMs = Math.min(POSTHOG_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
+    if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, POSTHOG_MAX_BYTES);
+    const deadlineAt = startedAt + timeoutMs;
+    return await withTimeoutSignal(timeoutMs, async signal => {
+      const session = createSession(fetchImpl, token, signal, deadlineAt, startedAt);
+      const outcome = await run(session);
+      if ('error' in outcome) return refuse(outcome.error);
+      const encodedBody = encoder.encode(JSON.stringify(outcome.result));
+      if (encodedBody.byteLength > POSTHOG_MAX_BYTES) {
         return refuse({ status: 'response_too_large' });
-      const metadata: RouteOkResult = { status: 'ok', durationMs, rowCount };
+      }
+      const metadata: RouteOkResult = {
+        status: 'ok',
+        durationMs: outcome.result.durationMs,
+        rowCount: outcome.rowCount,
+      };
       return compactRouteOutput(metadata, encodedBody);
     });
   };
+}
+
+export async function connectPosthog<Payload>(
+  env: Env,
+  deps: RouteDeps,
+  waitUntil: WaitUntil,
+  request: PosthogRequest,
+  projection: z.ZodType<Payload>,
+  buildResult: PosthogBuildResult<Payload>
+): Promise<RouteExecutor | InternalReadProxyServiceError> {
+  return withPosthogSession(env, deps, waitUntil, async session => {
+    const fetched = await session.fetchProjected(request, projection);
+    if (!fetched.ok) return { error: fetched.error };
+    const built = buildResult(fetched.data, session.elapsedMs());
+    return { result: built.result, rowCount: built.rowCount };
+  });
 }
 
 function refuse(error: InternalReadProxyServiceError): RouteExecutionOutput {

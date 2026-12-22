@@ -187,8 +187,43 @@ export const STRIPPED_REQUEST_HEADERS = new Set([
   'cookie',
 ]);
 
+function isAllowedRequestOrigin(request: Request): boolean {
+  const method = request.method.toUpperCase();
+  const url = new URL(request.url);
+  const origin = request.headers.get('origin');
+  const secFetchSite = request.headers.get('sec-fetch-site')?.toLowerCase();
+  const secFetchMode = request.headers.get('sec-fetch-mode')?.toLowerCase();
+  const secFetchDest = request.headers.get('sec-fetch-dest')?.toLowerCase();
+  const isWebSocket = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+  const requiresSameOrigin = (method !== 'GET' && method !== 'HEAD') || isWebSocket;
+
+  if (requiresSameOrigin) {
+    if (origin !== url.origin) return false;
+    if (secFetchSite !== undefined && secFetchSite !== 'same-origin') return false;
+    return true;
+  }
+
+  if (origin !== null && origin !== url.origin) return false;
+  if (secFetchSite === undefined || secFetchSite === 'same-origin' || secFetchSite === 'none') {
+    return true;
+  }
+
+  // Top-level GET document navigations carry no Origin header and may come from an external link.
+  return (
+    method === 'GET' &&
+    origin === null &&
+    secFetchMode === 'navigate' &&
+    secFetchDest === 'document' &&
+    (secFetchSite === 'same-site' || secFetchSite === 'cross-site')
+  );
+}
+
 app.all('/*', async c => {
   const userIdentity = c.get('userIdentity');
+
+  if (!isAllowedRequestOrigin(c.req.raw)) {
+    return c.text('Cross-origin request forbidden', 403);
+  }
 
   const country = (c.req.header('cf-ipcountry') ?? DEFAULT_COUNTRY).toUpperCase();
   const container = getGrafanaContainerStub(c.env, country);

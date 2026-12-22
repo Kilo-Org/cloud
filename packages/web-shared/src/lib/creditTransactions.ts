@@ -95,6 +95,10 @@ export async function summarizeUserPayments(kiloUserId: string, fromDb: typeof d
               .select({ id: kilo_pass_issuance_items.id })
               .from(kilo_pass_issuance_items)
               .where(eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id))
+          ),
+          or(
+            isNull(credit_transactions.stripe_payment_id),
+            sql`NOT starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
           )
         )
       )

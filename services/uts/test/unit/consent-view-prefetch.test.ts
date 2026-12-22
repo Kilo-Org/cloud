@@ -582,9 +582,12 @@ describe('grant consent folded statements', () => {
       select(fields: Record<string, unknown>) {
         const isSession = Object.hasOwn(fields, 'clientActive');
         if (isSession) selects.push('session');
-        return new SelectQuery(isSession ? [sessionRow] : [], () => {
-          if (!isSession) selects.push('lock');
-        });
+        return new SelectQuery(
+          isSession ? [sessionRow] : [{ id: ACCOUNT_ID, status: 'active' }],
+          () => {
+            if (!isSession) selects.push('lock');
+          }
+        );
       },
       async execute(query: SQL) {
         const rendered = dialect.sqlToQuery(query);
@@ -592,10 +595,12 @@ describe('grant consent folded statements', () => {
         statements.push({ text, params: rendered.params });
         if (text.includes('pg_try_advisory_xact_lock_shared')) return { rows: [{ locked: true }] };
         if (text.includes('AS fenced')) return { rows: [{ fenced: false }] };
-        if (text.includes('WITH existing_consent AS')) {
+        if (text.includes('WITH live_session AS MATERIALIZED')) {
           return {
             rows: [
               {
+                session_active: true,
+                client_active: true,
                 existing_consent_id: options.existingConsentId ?? null,
                 recent: true,
                 passkey: false,
@@ -619,10 +624,14 @@ describe('grant consent folded statements', () => {
     expect(fake.selects).toEqual(['session', 'lock']);
     expect(fake.statements).toHaveLength(3);
     const combined = fake.statements.find(statement =>
-      statement.text.includes('WITH existing_consent AS')
+      statement.text.includes('WITH live_session AS MATERIALIZED')
     );
-    expect(combined?.text).toContain('WITH existing_consent AS MATERIALIZED');
+    expect(combined?.text).toContain('live_session AS MATERIALIZED');
+    expect(combined?.text).toContain('live_client AS MATERIALIZED');
+    expect(combined?.text).toContain('existing_consent AS MATERIALIZED');
     expect(combined?.text).toContain('(SELECT id FROM existing_consent LIMIT 1)');
+    expect(combined?.text).toContain('EXISTS (SELECT 1 FROM live_session) AS session_active');
+    expect(combined?.text).toContain('EXISTS (SELECT 1 FROM live_client) AS client_active');
     expect(combined?.text).toContain('FOR SHARE');
     expect(fake.statements.some(statement => statement.text.includes('WITH pass AS'))).toBe(false);
   });

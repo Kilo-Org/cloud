@@ -4980,6 +4980,23 @@
     "historyNotBuiltNotice": "Usage history isn't available yet.",
     "viewDetails": "View usage details",
     "orgSelfEntryTitle": "Your usage",
+    "filters": {
+      "title": "Filter usage",
+      "open": "Add filter",
+      "dimensionPicker": "Filter dimension",
+      "directionPicker": "Filter direction",
+      "exclude": "Exclude",
+      "searchPlaceholder": "Search values",
+      "emptyTitle": "No matching values",
+      "emptyDescription": "Try a different search or dimension.",
+      "activeFilters": "Active filters",
+      "removeFilter": "Remove filter {{filter}}",
+      "chipInclude": "Include {{dimension}}: {{value}}",
+      "chipExclude": "Exclude {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Feature"
+      }
+    },
     "compute": {
       "title": "Compute charges",
       "groupPicker": "Group compute charges",

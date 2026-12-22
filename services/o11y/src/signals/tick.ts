@@ -36,8 +36,11 @@ import {
 import { invariantHourStartMs, isInvariantCheckDue, runInvariantChecks } from './invariant-runner';
 import { isFailureStatus, isNotFoundOrMethodNotAllowed } from './noise-filters';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
+// State shapes come from `./state-types`, and the Durable Object stub is loaded dynamically in
+// `runScheduledSignals`, so this module has no top-level `cloudflare:` import: the offline
+// replay (`scripts/replay-signals.ts`) loads `evaluateSignals` under Node. The Worker entry
+// still imports `SignalStateDO` directly, so its registration does not depend on this.
 import {
-  getSignalStateDOStub,
   HISTORY_REFRESH_MS,
   REFUSAL_KEY_RETENTION_MS,
   SERVED_ROUTE_RETENTION_MS,
@@ -46,7 +49,7 @@ import {
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
-} from './SignalStateDO';
+} from './state-types';
 import {
   NEW_REFUSAL_WINDOW_MINUTES,
   readActorLoops,
@@ -78,7 +81,8 @@ export const BACKFILL_MAX_ATTEMPTS = 3;
  * after the deployment started; a never-served route that appears later is not new code.
  */
 export const FIRST_SEEN_IN_DEPLOYMENT_MS = RELEASE_DELTA_WINDOW_MINUTES * MINUTE_MS;
-const DETECTORS: readonly DetectorId[] = [
+/** Every detector the tick runs; the offline replay shares this list instead of copying it. */
+export const DETECTORS: readonly DetectorId[] = [
   'zero_success',
   'repetition_loop',
   'new_refusal_reason',
@@ -493,6 +497,9 @@ export async function runScheduledSignals(
       return;
     }
 
+    // Dynamic on purpose: `./SignalStateDO` imports `cloudflare:workers`, which does not exist
+    // under Node, where the offline replay loads `evaluateSignals` from this module.
+    const { getSignalStateDOStub } = await import('./SignalStateDO');
     const stub = getSignalStateDOStub(env);
     const lease = await stub.beginSignalRun();
     if (lease.status === 'busy') {

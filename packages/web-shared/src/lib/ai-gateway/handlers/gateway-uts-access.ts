@@ -9,7 +9,8 @@ import {
   BOT_INFERENCE_SCOPES,
   BOT_RUNTIME_PROVIDER_BY_PURPOSE,
   BOT_SESSION_APPLICATIONS,
-  BOUNCER_WATCH_BOT,
+  BENCHMARK_BOT_GRANT,
+  BOUNCER_WATCH_BOT_GRANT,
   BotRuntimePurposeSchema,
   BotRuntimeSessionIdSchema,
   GATEWAY_CI_BOTS,
@@ -22,7 +23,6 @@ import {
   KWF_INFERENCE_GRANTS,
   isServiceAccountUserId,
   matchesInternalBotGrant,
-  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UtsInstallationTargetSchema,
   THIRD_PARTY_CLIENTS,
@@ -31,7 +31,6 @@ import {
   type BotRuntimePurpose,
   type BotSessionApplication,
 } from '@kilocode/uts-contracts';
-import { BENCHMARK_BOT_GRANT } from '../../user/benchmark-bot-grant';
 import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
@@ -124,11 +123,7 @@ const gatewayInternalBotPolicies = new Map<string, GatewayInternalBotPolicy>(
   (
     [
       {
-        grant: {
-          ...BOUNCER_WATCH_BOT,
-          subjects: [BOUNCER_WATCH_BOT.userId],
-          maxLifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
-        },
+        grant: BOUNCER_WATCH_BOT_GRANT,
         kind: 'uts-watch',
         orgMismatch: 'watch_org',
         admits: route => route.watch === true,

@@ -3,7 +3,6 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import {
   clearOidcJwksCache,
-  fetchIssuerJwks,
   fetchIssuerJwksWithStatus,
   type JwksDocument,
 } from '../../src/oidc-exchange/ssrf-jwks';
@@ -116,6 +115,7 @@ function harness(
       jwksRefreshes.push(forceRefresh);
       return {
         jwks,
+        issuer: ISSUER,
         refreshed: options.jwksFresh ? options.jwksFresh(forceRefresh) : true,
       };
     },
@@ -527,11 +527,11 @@ describe('SSF transmitter configuration and discovery', () => {
           : jwks
       );
     }) as typeof fetch;
-    const fetched = await fetchIssuerJwks(`${ISSUER}/tenant`, {
+    const fetched = await fetchIssuerJwksWithStatus(`${ISSUER}/tenant`, {
       fetcher,
       metadata: 'ssf-configuration',
     });
-    expect(fetched.keys).toHaveLength(1);
+    expect(fetched.jwks.keys).toHaveLength(1);
     expect(urls).toEqual([
       `${ISSUER}/.well-known/ssf-configuration/tenant`,
       `${ISSUER}/tenant/jwks`,
@@ -789,6 +789,71 @@ describe('SSF push receiver: RISC identifier-changed phone_number carve-out boun
         expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
         expect(h.lookups).toHaveLength(0);
         expect(h.applied).toHaveLength(0);
+      }
+    }
+  });
+
+  it('rejects malformed identifier-changed payloads on revocable subjects with no store side effects', async () => {
+    const revocableSubjects = [
+      { format: 'opaque', id: 'ext-1' },
+      { format: 'email', email: 'user@example.com' },
+      { format: 'iss_sub', iss: ISSUER, sub: 'google-sub-1' },
+    ];
+    const malformedPayloads = [
+      { 'new-value': '' },
+      { 'new-value': 123 },
+      { 'new-value': null },
+      { 'new-value': 'a'.repeat(321) },
+    ];
+    for (const subId of revocableSubjects) {
+      for (const payload of malformedPayloads) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({
+          sub_id: subId,
+          events: { [RISC_IDENTIFIER_CHANGED]: payload },
+        });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+        expect(h.lookups).toHaveLength(0);
+        expect(h.applied).toHaveLength(0);
+        expect(h.published).toHaveLength(0);
+      }
+    }
+  });
+
+  it('rejects over-length identifier-changed payloads on phone_number subjects instead of ignoring them', async () => {
+    for (const subId of phoneSubjects) {
+      const h = harness({ accounts: ['acc-risc'] });
+      const token = await signSet({
+        sub_id: subId,
+        events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': 'a'.repeat(321) } },
+      });
+      const res = await handleSsfEvents(post(token), h.deps);
+      expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+      expect(h.lookups).toHaveLength(0);
+      expect(h.applied).toHaveLength(0);
+      expect(h.published).toHaveLength(0);
+    }
+  });
+
+  it('accepts valid identifier-changed boundary payloads on revocable subjects and revokes', async () => {
+    const revocableSubjects = [
+      { format: 'opaque', id: 'ext-1' },
+      { format: 'email', email: 'user@example.com' },
+      { format: 'iss_sub', iss: ISSUER, sub: 'google-sub-1' },
+    ];
+    const validPayloads = [{}, { 'new-value': 'a'.repeat(320) }];
+    for (const subId of revocableSubjects) {
+      for (const payload of validPayloads) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({
+          sub_id: subId,
+          events: { [RISC_IDENTIFIER_CHANGED]: payload },
+        });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(res.status).toBe(202);
+        expect(h.applied.map(input => input.operation)).toEqual(['revoke']);
+        expect(h.published.flat()).not.toHaveLength(0);
       }
     }
   });

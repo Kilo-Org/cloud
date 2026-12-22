@@ -4975,6 +4975,23 @@
       "page": "Fuula {{page}} · Sararoota hanga 100",
       "previous": "Kan duraa",
       "next": "Kan itti aanu"
+    },
+    "filters": {
+      "title": "Itti fayyadama filtaruu",
+      "open": "Filtara dabaluu",
+      "dimensionPicker": "Dimenshinii filtaruu",
+      "directionPicker": "Qajeelfama filtaruu",
+      "exclude": "Irraa baasuu",
+      "searchPlaceholder": "Gatiiwwan barbaadi",
+      "emptyTitle": "Gatiiwwan walsimu hin jiru",
+      "emptyDescription": "Barbaacha yookaan dimenshinii biraa yaali.",
+      "activeFilters": "Filtaroota hojjechaa jiran",
+      "removeFilter": "Filtara {{filter}} irraa baasi",
+      "chipInclude": "{{dimension}}: {{value}} dabalii",
+      "chipExclude": "{{dimension}}: {{value}} irraa baasi",
+      "dimensions": {
+        "feature": "Amala"
+      }
     }
   },
   "integrations": {

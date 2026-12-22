@@ -4975,6 +4975,23 @@
       "page": "Seite {{page}} · Bis zu 100 Zeilen",
       "previous": "Zurück",
       "next": "Weiter"
+    },
+    "filters": {
+      "title": "Nutzung filtern",
+      "open": "Filter hinzufügen",
+      "dimensionPicker": "Filterdimension",
+      "directionPicker": "Filterrichtung",
+      "exclude": "Ausschließen",
+      "searchPlaceholder": "Werte suchen",
+      "emptyTitle": "Keine passenden Werte",
+      "emptyDescription": "Versuche eine andere Suche oder Dimension.",
+      "activeFilters": "Aktive Filter",
+      "removeFilter": "Filter {{filter}} entfernen",
+      "chipInclude": "{{dimension}} einschließen: {{value}}",
+      "chipExclude": "{{dimension}} ausschließen: {{value}}",
+      "dimensions": {
+        "feature": "Funktion"
+      }
     }
   },
   "integrations": {

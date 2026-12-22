@@ -58,6 +58,68 @@ describe('bundled production continuity selector', () => {
     expect(continuitySettingsFromEvidence(null)).toBeNull();
     expect(continuitySettingsFromEvidence({ apple: { basis: 'same_registration' } })).toBeNull();
   });
+
+  const sharedRegistrationEntry = {
+    basis: 'same_registration',
+    registration: {
+      issuer: 'https://appleid.apple.com',
+      clientId: 'ai.kilo.web',
+      teamId: 'X96D76J65Z',
+    },
+    evidence: 'fixture-shared',
+  };
+
+  const distinctRegistrationEntry = {
+    basis: 'public_oidc_subject',
+    legacy: {
+      issuer: 'https://auth.anaconda.com/api/auth',
+      clientId: 'fixture-legacy-client',
+      teamId: null,
+    },
+    uts: {
+      issuer: 'https://auth.anaconda.com/api/auth',
+      clientId: 'fixture-uts-client',
+      teamId: null,
+    },
+    evidence: 'fixture-distinct',
+  };
+
+  it('rejects unrecognized provider keys even when the entry is structurally valid', () => {
+    expect(continuitySettingsFromEvidence({ apple: sharedRegistrationEntry })).not.toBeNull();
+    expect(continuitySettingsFromEvidence({ anaconda: distinctRegistrationEntry })).not.toBeNull();
+
+    expect(continuitySettingsFromEvidence({ unknown: sharedRegistrationEntry })).toBeNull();
+    expect(continuitySettingsFromEvidence({ unknown: distinctRegistrationEntry })).toBeNull();
+    expect(
+      continuitySettingsFromEvidence({
+        apple: sharedRegistrationEntry,
+        unknown: sharedRegistrationEntry,
+      })
+    ).toBeNull();
+    expect(
+      continuitySettingsFromEvidence({
+        unknown: distinctRegistrationEntry,
+        anaconda: distinctRegistrationEntry,
+      })
+    ).toBeNull();
+    expect(continuitySettingsFromEvidence({ Apple: sharedRegistrationEntry })).toBeNull();
+    expect(
+      continuitySettingsFromEvidence({
+        apple: sharedRegistrationEntry,
+        OpenAI: sharedRegistrationEntry,
+      })
+    ).toBeNull();
+  });
+
+  it('rejects non-object evidence without throwing', () => {
+    expect(continuitySettingsFromEvidence(undefined)).toBeNull();
+    expect(continuitySettingsFromEvidence('evidence')).toBeNull();
+    expect(continuitySettingsFromEvidence(42)).toBeNull();
+    expect(continuitySettingsFromEvidence(true)).toBeNull();
+    expect(continuitySettingsFromEvidence([])).toBeNull();
+    expect(continuitySettingsFromEvidence([sharedRegistrationEntry])).toBeNull();
+    expect(continuitySettingsFromEvidence([distinctRegistrationEntry])).toBeNull();
+  });
 });
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];

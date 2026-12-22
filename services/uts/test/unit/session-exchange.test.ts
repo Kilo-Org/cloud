@@ -263,6 +263,23 @@ describe('personal authorization-code exchange authority fence', () => {
     );
   });
 
+  it('fences session liveness at creation time against both revocation cutoffs', async () => {
+    const { tx, calls } = fakeTx(validExchangeResponder({ lock: true }));
+
+    await exchangeWebCode(tx, codeInput, null);
+
+    const session = calls.find(
+      call =>
+        call.kind === 'select' &&
+        call.tables.includes('browser_sessions') &&
+        call.lock.includes('browser_sessions')
+    );
+    expect(session?.text).toContain('revocations');
+    expect(session?.text).toContain('subject_cutoff');
+    expect(session?.text).toContain('created_at');
+    expect(session?.text).not.toContain('handle_issued_at');
+  });
+
   it('takes the shared subject lock before the session lock and standing read', async () => {
     const { tx, calls } = fakeTx(validExchangeResponder({ lock: true }));
 

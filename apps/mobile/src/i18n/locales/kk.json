@@ -4975,6 +4975,23 @@
       "page": "Бет {{page}} · 100 жолға дейін",
       "previous": "Алдыңғы",
       "next": "Келесі"
+    },
+    "filters": {
+      "title": "Пайдалануды сүзу",
+      "open": "Сүзгі қосу",
+      "dimensionPicker": "Сүзгі өлшемі",
+      "directionPicker": "Сүзгі бағыты",
+      "exclude": "Шығарып тастау",
+      "searchPlaceholder": "Мәндерді іздеу",
+      "emptyTitle": "Сәйкес мәндер жоқ",
+      "emptyDescription": "Басқа іздеу немесе өлшемді көріңіз.",
+      "activeFilters": "Белсенді сүзгілер",
+      "removeFilter": "{{filter}} сүзгісін жою",
+      "chipInclude": "Қосу {{dimension}}: {{value}}",
+      "chipExclude": "Шығарып тастау {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Функция"
+      }
     }
   },
   "integrations": {

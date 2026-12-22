@@ -203,6 +203,77 @@ describe('episode state machine', () => {
     expect(EpisodeStateSchema.safeParse(result.state).success).toBe(true);
   });
 
+  it('retains a cycle timestamp at the exact inclusive flap-window boundary', () => {
+    const closed: EpisodeState = {
+      state: 'closed',
+      consecutiveBelowCount: 0,
+      cycleTimestampsMs: [T0],
+    };
+    const exact = transitionSignalEpisode(closed, {
+      kind: 'above',
+      atMs: T0 + FLAP_WINDOW_MS,
+    });
+    expect(exact.state.state).toBe('open');
+    expect(exact.notify).toBe(false);
+    expect(exact.state.cycleTimestampsMs).toEqual([T0, T0 + FLAP_WINDOW_MS]);
+
+    const expired = transitionSignalEpisode(closed, {
+      kind: 'above',
+      atMs: T0 + FLAP_WINDOW_MS + 1,
+    });
+    expect(expired.state.state).toBe('open');
+    expect(expired.notify).toBe(true);
+    expect(expired.state.cycleTimestampsMs).toEqual([T0 + FLAP_WINDOW_MS + 1]);
+  });
+
+  it('prunes expired timestamps on a below observation only past the flap window', () => {
+    const closed: EpisodeState = {
+      state: 'closed',
+      consecutiveBelowCount: 0,
+      cycleTimestampsMs: [T0],
+    };
+    const exact = transitionSignalEpisode(closed, {
+      kind: 'below',
+      atMs: T0 + FLAP_WINDOW_MS,
+    });
+    expect(exact.stateChanged).toBe(false);
+    expect(exact.state).toBe(closed);
+    expect(exact.notify).toBe(false);
+    expect(exact.transition).toBe('closed->closed');
+
+    const expired = transitionSignalEpisode(closed, {
+      kind: 'below',
+      atMs: T0 + FLAP_WINDOW_MS + 1,
+    });
+    expect(expired.stateChanged).toBe(true);
+    expect(expired.state).toMatchObject({ state: 'closed', cycleTimestampsMs: [] });
+    expect(expired.notify).toBe(false);
+    expect(expired.transition).toBe('closed->closed');
+  });
+
+  it('prunes only expired cycles across multiple prior cycles before reopening', () => {
+    const closed: EpisodeState = {
+      state: 'closed',
+      consecutiveBelowCount: 0,
+      cycleTimestampsMs: [T0, T0 + HOUR],
+    };
+    const partialExpiry = transitionSignalEpisode(closed, {
+      kind: 'above',
+      atMs: T0 + FLAP_WINDOW_MS + 1,
+    });
+    expect(partialExpiry.state.state).toBe('open');
+    expect(partialExpiry.notify).toBe(false);
+    expect(partialExpiry.state.cycleTimestampsMs).toEqual([T0 + HOUR, T0 + FLAP_WINDOW_MS + 1]);
+
+    const fullExpiry = transitionSignalEpisode(closed, {
+      kind: 'above',
+      atMs: T0 + HOUR + FLAP_WINDOW_MS + 1,
+    });
+    expect(fullExpiry.state.state).toBe('open');
+    expect(fullExpiry.notify).toBe(true);
+    expect(fullExpiry.state.cycleTimestampsMs).toEqual([T0 + HOUR + FLAP_WINDOW_MS + 1]);
+  });
+
   it('mute expiry resumes the suspended active episode with hysteresis intact', () => {
     // Open at T0, one clean window (resolving, count 1), then mute for 1h.
     let state = transitionSignalEpisode(createClosedEpisode(), { kind: 'above', atMs: T0 }).state;

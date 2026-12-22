@@ -4975,6 +4975,23 @@
       "page": "Faqja {{page}} · Deri në 100 rreshta",
       "previous": "E mëparshme",
       "next": "Tjetra"
+    },
+    "filters": {
+      "title": "Filtro përdorimin",
+      "open": "Shto filtër",
+      "dimensionPicker": "Dimensioni i filtrit",
+      "directionPicker": "Drejtimi i filtrit",
+      "exclude": "Përjashto",
+      "searchPlaceholder": "Kërko vlera",
+      "emptyTitle": "Asnjë vlerë përputhëse",
+      "emptyDescription": "Provoni një kërkim ose dimension tjetër.",
+      "activeFilters": "Filtrat aktivë",
+      "removeFilter": "Hiq filtrin {{filter}}",
+      "chipInclude": "Përfshi {{dimension}}: {{value}}",
+      "chipExclude": "Përjashto {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Veçori"
+      }
     }
   },
   "integrations": {

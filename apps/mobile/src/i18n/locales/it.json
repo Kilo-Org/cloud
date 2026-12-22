@@ -5069,6 +5069,23 @@
       "page": "Pagina {{page}} · Fino a 100 righe",
       "previous": "Precedente",
       "next": "Successivo"
+    },
+    "filters": {
+      "title": "Filtra utilizzo",
+      "open": "Aggiungi filtro",
+      "dimensionPicker": "Dimensione filtro",
+      "directionPicker": "Direzione filtro",
+      "exclude": "Escludi",
+      "searchPlaceholder": "Cerca valori",
+      "emptyTitle": "Nessun valore corrispondente",
+      "emptyDescription": "Prova una ricerca o una dimensione diversa.",
+      "activeFilters": "Filtri attivi",
+      "removeFilter": "Rimuovi filtro {{filter}}",
+      "chipInclude": "Includi {{dimension}}: {{value}}",
+      "chipExclude": "Escludi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funzionalità"
+      }
     }
   },
   "integrations": {

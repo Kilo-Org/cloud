@@ -4975,6 +4975,23 @@
       "page": "पृष्ठ {{page}} · 100 पर्यंत पंक्ती",
       "previous": "मागील",
       "next": "पुढील"
+    },
+    "filters": {
+      "title": "वापर फिल्टर करा",
+      "open": "फिल्टर जोडा",
+      "dimensionPicker": "फिल्टरचे परिमाण",
+      "directionPicker": "फिल्टर दिशा",
+      "exclude": "वगळा",
+      "searchPlaceholder": "मूल्ये शोधा",
+      "emptyTitle": "जुळणारी मूल्ये नाहीत",
+      "emptyDescription": "वेगळा शोध किंवा परिमाण वापरून पहा.",
+      "activeFilters": "सक्रिय फिल्टर",
+      "removeFilter": "फिल्टर {{filter}} काढा",
+      "chipInclude": "{{dimension}} समाविष्ट करा: {{value}}",
+      "chipExclude": "{{dimension}} वगळा: {{value}}",
+      "dimensions": {
+        "feature": "वैशिष्ट्य"
+      }
     }
   },
   "integrations": {

@@ -7,6 +7,7 @@ import {
   getRoleLabel,
 } from '@/lib/organizations/organization-shared-utils';
 import { formatMicrodollars } from '@/lib/admin-utils';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 
 export type OrganizationCardOrg = {
   organizationId: string;
@@ -26,7 +27,7 @@ type OrganizationCardProps = {
 };
 
 export function OrganizationCard({ org }: OrganizationCardProps) {
-  const canManageWorkspace = org.role === 'owner' || org.role === 'admin';
+  const canManageWorkspace = ORGANIZATION_MANAGE_ROLES.some(role => role === org.role);
   const workspaceActionLabel = canManageWorkspace ? 'Manage workspace' : 'Open workspace';
 
   return (

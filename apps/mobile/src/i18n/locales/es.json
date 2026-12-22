@@ -5069,6 +5069,23 @@
       "page": "Página {{page}} · Hasta 100 filas",
       "previous": "Anterior",
       "next": "Siguiente"
+    },
+    "filters": {
+      "title": "Filtrar uso",
+      "open": "Añadir filtro",
+      "dimensionPicker": "Dimensión del filtro",
+      "directionPicker": "Dirección del filtro",
+      "exclude": "Excluir",
+      "searchPlaceholder": "Buscar valores",
+      "emptyTitle": "No hay valores coincidentes",
+      "emptyDescription": "Prueba con otra búsqueda o dimensión.",
+      "activeFilters": "Filtros activos",
+      "removeFilter": "Quitar filtro {{filter}}",
+      "chipInclude": "Incluir {{dimension}}: {{value}}",
+      "chipExclude": "Excluir {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Función"
+      }
     }
   },
   "integrations": {

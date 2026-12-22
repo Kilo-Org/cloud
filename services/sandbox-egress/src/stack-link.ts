@@ -41,6 +41,8 @@ export type LinkSocket = {
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const PROTOCOL_ERROR = 4400;
 const SOCKET_OPEN = 1;
+/** One sandbox cannot take every shared RPC slot and starve the rest of the stack proxy. */
+export const MAX_PENDING_REQUESTS_PER_SANDBOX = 32;
 /** Keep the last ten unsent intervals while the Worker link is disconnected. */
 export const MAX_PENDING_EGRESS_DIAGNOSTICS = 10;
 /** Why a stack proxy link failed; a closed set so failure logs stay low-cardinality. */
@@ -184,7 +186,8 @@ export type GitSignRefusalReason =
   | 'bearer_missing'
   | 'declared_too_large'
   | 'body_too_large'
-  | 'body_unreadable';
+  | 'body_unreadable'
+  | 'rate_limit';
 
 /** One body-free event per refused signing request, so operators can count these separately. */
 export function logGitSignRefusal(reason: GitSignRefusalReason): void {
@@ -338,6 +341,7 @@ export function createStackLink(input: {
   connect?: (url: string) => LinkSocket;
   now?: () => number;
   maxPendingRequests?: number;
+  maxPendingRequestsPerSandbox?: number;
   reconnectDelayMs?: (attempt: number) => number;
   /** Bounds the pre-snapshot WebSocket handshake. Defaults to AWS_EGRESS_CONTROL_TIMEOUT_MS. */
   handshakeTimeoutMs?: number;
@@ -372,11 +376,14 @@ export function createStackLink(input: {
   }
   const connect = input.connect ?? ((url: string) => new WebSocket(url) as LinkSocket);
   const maxPending = input.maxPendingRequests ?? 256;
+  const maxPendingRequestsPerSandbox =
+    input.maxPendingRequestsPerSandbox ?? MAX_PENDING_REQUESTS_PER_SANDBOX;
   const handshakeTimeoutMs = input.handshakeTimeoutMs ?? AWS_EGRESS_CONTROL_TIMEOUT_MS;
   const reconnectDelay =
     input.reconnectDelayMs ??
     ((attempt: number) => Math.min(30_000, 500 * 2 ** attempt) * (0.5 + Math.random() / 2));
   const pending = new Map<string, Pending>();
+  const pendingBySandbox = new Map<string, number>();
   const pendingEgressDiagnostics: EgressDiagnosticsMessage[] = [];
   let ready: LinkSocket | undefined;
   let closeExpiredSession: (() => void) | undefined;
@@ -638,6 +645,7 @@ export function createStackLink(input: {
   /** One request and its reply on the current link, bounded in count and time. */
   async function ask<T extends Reply['type']>(
     kind: T,
+    sandboxId: string,
     message: (id: string) => AwsStackProxyMessage,
     signal: AbortSignal
   ): Promise<Extract<Reply, { type: T }>> {
@@ -645,12 +653,15 @@ export function createStackLink(input: {
     const socket = ready;
     if (!socket || socket.readyState !== SOCKET_OPEN || pending.size >= maxPending)
       throw new ControlPlaneUnavailable();
+    const sandboxPending = pendingBySandbox.get(sandboxId) ?? 0;
+    if (sandboxPending >= maxPendingRequestsPerSandbox) throw new ControlPlaneUnavailable();
     const id = randomUUID();
     // The Worker closes the link on a malformed message, which would drop every grant on the stack.
     const outgoing = awsStackProxyMessageSchema.safeParse(message(id));
     if (!outgoing.success) throw new UnsendableRequest();
     const reply = Promise.withResolvers<Reply>();
     pending.set(id, { kind, ...reply });
+    pendingBySandbox.set(sandboxId, sandboxPending + 1);
     const abort = () => reply.reject(new ControlPlaneUnavailable());
     const timeout = setTimeout(abort, AWS_EGRESS_CONTROL_TIMEOUT_MS);
     signal.addEventListener('abort', abort, { once: true });
@@ -665,6 +676,9 @@ export function createStackLink(input: {
       clearTimeout(timeout);
       signal.removeEventListener('abort', abort);
       pending.delete(id);
+      const remaining = (pendingBySandbox.get(sandboxId) ?? 1) - 1;
+      if (remaining <= 0) pendingBySandbox.delete(sandboxId);
+      else pendingBySandbox.set(sandboxId, remaining);
     }
   }
 
@@ -672,6 +686,7 @@ export function createStackLink(input: {
     const request = EgressAuditRequestSchema.parse(row);
     const reply = await ask(
       'audit_result',
+      grant.sandboxId,
       id => ({
         type: 'audit',
         id,
@@ -716,6 +731,7 @@ export function createStackLink(input: {
     try {
       reply = await ask(
         'scm_result',
+        grant.sandboxId,
         id => ({
           type: 'scm',
           id,
@@ -792,6 +808,7 @@ export function createStackLink(input: {
     try {
       const reply = await ask(
         'git_sign_result',
+        grant.sandboxId,
         id => ({
           type: 'git_sign',
           id,
@@ -834,6 +851,7 @@ export function createStackLink(input: {
   ): Promise<unknown> {
     const reply = await ask(
       'secret_result',
+      grant.sandboxId,
       id => ({
         type: 'secret',
         id,

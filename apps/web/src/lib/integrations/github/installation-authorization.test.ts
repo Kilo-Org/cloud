@@ -32,12 +32,24 @@ const listInstallations = jest.fn<
     };
   }>
 >();
+const getMembership = jest.fn<
+  (_params: { org: string; request: { signal: AbortSignal } }) => Promise<{
+    data: {
+      state: string;
+      role: string;
+      organization: { id: number; login: string };
+    };
+  }>
+>();
 
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
     rest: {
       users: { getAuthenticated },
-      orgs: { listMembershipsForAuthenticatedUser: listMemberships },
+      orgs: {
+        listMembershipsForAuthenticatedUser: listMemberships,
+        getMembershipForAuthenticatedUser: getMembership,
+      },
       apps: { listInstallationsForAuthenticatedUser: listInstallations },
     },
   })),
@@ -82,6 +94,9 @@ describe('discoverAuthorizedGitHubInstallations', () => {
         },
       ])
     );
+    getMembership.mockResolvedValue({
+      data: { state: 'active', role: 'admin', organization: { id: 99, login: 'allowed' } },
+    });
   });
 
   afterEach(() => {
@@ -148,12 +163,10 @@ describe('discoverAuthorizedGitHubInstallations', () => {
 
   test.each([false, true])('logs rejection safely with installation present: %s', async present => {
     if (!present) listInstallations.mockResolvedValueOnce(installationPage([]));
-    listMemberships.mockResolvedValueOnce(
-      page([
-        { state: 'active', role: 'member', organization: { id: 99, login: 'allowed' } },
-        { state: 'active', role: 'member', organization: { id: 101, login: 'unrelated-org' } },
-      ])
-    );
+    if (present)
+      getMembership.mockResolvedValueOnce({
+        data: { state: 'active', role: 'member', organization: { id: 99, login: 'allowed' } },
+      });
     await expect(
       verifyGitHubInstallationAuthorization({
         accessToken: 'secret-access-token',
@@ -196,6 +209,7 @@ describe('discoverAuthorizedGitHubInstallations', () => {
       })
     );
     expect(console.log).toHaveBeenCalledTimes(2);
+    expect(getMembership).toHaveBeenCalledTimes(present ? 1 : 0);
   });
 
   test('pages through two installations pages', async () => {
@@ -279,6 +293,26 @@ describe('discoverAuthorizedGitHubInstallations', () => {
     expect(result.candidates[9_999].installationId).toBe('9999');
   });
 
+  test('verify stops at the installation page limit', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, index) => ({
+      id: 1000 + index,
+      app_id: 7,
+      account: { id: 500 + index, login: `org-${index}`, type: 'Organization' },
+    }));
+    listInstallations.mockResolvedValue(installationPage(fullPage));
+
+    const thrown: unknown = await verifyGitHubInstallationAuthorization({
+      accessToken: 'token',
+      githubAppType: 'standard',
+      expectedAppId: '7',
+      installationId: '44',
+    }).catch((error: unknown) => error);
+
+    expect(thrown).toBeInstanceOf(GitHubListingBudgetExceededError);
+    expect(listInstallations).toHaveBeenCalledTimes(101);
+    expect(getMembership).not.toHaveBeenCalled();
+  });
+
   test('stops at the time limit', async () => {
     jest.useFakeTimers();
     try {
@@ -314,5 +348,286 @@ describe('discoverAuthorizedGitHubInstallations', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+const membershipRejections: Array<
+  [string, { state: string; role: string; organization: { id: number; login: string } }]
+> = [
+  ['member role', { state: 'active', role: 'member', organization: { id: 99, login: 'allowed' } }],
+  [
+    'pending state',
+    { state: 'pending', role: 'admin', organization: { id: 99, login: 'allowed' } },
+  ],
+  [
+    'org id mismatch',
+    { state: 'active', role: 'admin', organization: { id: 100, login: 'allowed' } },
+  ],
+];
+
+describe('verifyGitHubInstallationAuthorization', () => {
+  beforeEach(() => {
+    getAuthenticated.mockReset();
+    listMemberships.mockReset();
+    listInstallations.mockReset();
+    getMembership.mockReset();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    getAuthenticated.mockResolvedValue({ data: { id: 12, login: 'owner' } });
+    listMemberships.mockResolvedValue(
+      page([{ state: 'active', role: 'admin', organization: { id: 99, login: 'allowed' } }])
+    );
+    getMembership.mockResolvedValue({
+      data: { state: 'active', role: 'admin', organization: { id: 99, login: 'allowed' } },
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('early-exits installation pagination and checks only the target organization membership', async () => {
+    const firstPage = [
+      { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+      ...Array.from({ length: 99 }, (_, index) => ({
+        id: 1000 + index,
+        app_id: 7,
+        account: { id: 500 + index, login: `org-${index}`, type: 'Organization' },
+      })),
+    ];
+    listInstallations
+      .mockResolvedValueOnce(installationPage(firstPage))
+      .mockResolvedValueOnce(installationPage([]));
+
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      })
+    ).resolves.toEqual({
+      identity: { id: '12', login: 'owner' },
+      candidate: {
+        installationId: '44',
+        accountId: '99',
+        accountLogin: 'allowed',
+        accountType: 'Organization',
+      },
+    });
+
+    expect(listInstallations).toHaveBeenCalledTimes(1);
+    expect(listMemberships).not.toHaveBeenCalled();
+    expect(getMembership).toHaveBeenCalledTimes(1);
+    expect(getMembership).toHaveBeenCalledWith({
+      org: 'allowed',
+      request: { signal: expect.any(AbortSignal) },
+    });
+  });
+
+  test('reports a pending membership as not active in the diagnostic log', async () => {
+    listInstallations.mockResolvedValueOnce(
+      installationPage([
+        { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+      ])
+    );
+    getMembership.mockResolvedValueOnce({
+      data: { state: 'pending', role: 'admin', organization: { id: 99, login: 'allowed' } },
+    });
+
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      })
+    ).resolves.toBeNull();
+
+    expect(console.log).toHaveBeenCalledWith(
+      '[github_admin_proof:discovery]',
+      JSON.stringify({
+        github_app_type: 'standard',
+        expected_app_id: 7,
+        github_user_id: '12',
+        installation_id: '44',
+        target: {
+          app_id: 7,
+          app_id_matches: true,
+          account_id: 99,
+          account_type: 'Organization',
+          account_login_present: true,
+          active_membership_visible: false,
+          membership_role: 'admin',
+          personal_account_matches_user: false,
+          authorized_candidate: false,
+        },
+      })
+    );
+  });
+
+  test('bounds the membership lookup with the listing deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      listInstallations.mockResolvedValueOnce(
+        installationPage([
+          { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+        ])
+      );
+      let membershipSignal: AbortSignal | undefined;
+      const membershipStarted = Promise.withResolvers<void>();
+      getMembership.mockImplementationOnce(
+        (params: { org: string; request: { signal: AbortSignal } }) => {
+          const { signal } = params.request;
+          membershipSignal = signal;
+          membershipStarted.resolve();
+          const { promise, reject } = Promise.withResolvers<never>();
+          const abort = () => reject(signal.reason);
+          if (signal.aborted) {
+            abort();
+            return promise;
+          }
+          signal.addEventListener('abort', abort, { once: true });
+          return promise;
+        }
+      );
+
+      const verification = verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      });
+      const settled = verification.catch((error: unknown) => error);
+      await membershipStarted.promise;
+      expect(getMembership).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(GITHUB_LISTING_TIMEOUT_MS);
+      const thrown: unknown = await settled;
+
+      expect(thrown).toBeInstanceOf(GitHubListingBudgetExceededError);
+      expect(membershipSignal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test.each(membershipRejections)(
+    'rejects an organization installation when membership is %s',
+    async (_label, membership) => {
+      listInstallations.mockResolvedValueOnce(
+        installationPage([
+          { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+        ])
+      );
+      getMembership.mockResolvedValueOnce({ data: membership });
+
+      await expect(
+        verifyGitHubInstallationAuthorization({
+          accessToken: 'token',
+          githubAppType: 'standard',
+          expectedAppId: '7',
+          installationId: '44',
+        })
+      ).resolves.toBeNull();
+      expect(getMembership).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test('treats an HTTP 404 membership response as non-member', async () => {
+    listInstallations.mockResolvedValueOnce(
+      installationPage([
+        { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+      ])
+    );
+    getMembership.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
+
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      })
+    ).resolves.toBeNull();
+    expect(getMembership).toHaveBeenCalledTimes(1);
+  });
+
+  test('authorizes a personal installation without any membership call', async () => {
+    listInstallations.mockResolvedValueOnce(
+      installationPage([{ id: 45, app_id: 7, account: { id: 12, login: 'owner', type: 'User' } }])
+    );
+
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '45',
+      })
+    ).resolves.toEqual({
+      identity: { id: '12', login: 'owner' },
+      candidate: {
+        installationId: '45',
+        accountId: '12',
+        accountLogin: 'owner',
+        accountType: 'User',
+      },
+    });
+    expect(getMembership).not.toHaveBeenCalled();
+  });
+
+  test('makes no membership call for a wrong-app or missing installation', async () => {
+    listInstallations
+      .mockResolvedValueOnce(
+        installationPage([
+          { id: 44, app_id: 8, account: { id: 99, login: 'allowed', type: 'Organization' } },
+        ])
+      )
+      .mockResolvedValueOnce(installationPage([]));
+
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      })
+    ).resolves.toBeNull();
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      })
+    ).resolves.toBeNull();
+    expect(getMembership).not.toHaveBeenCalled();
+  });
+
+  test('preserves account id and account type filtering', async () => {
+    listInstallations.mockResolvedValue(
+      installationPage([
+        { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+      ])
+    );
+
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+        accountId: '100',
+      })
+    ).resolves.toBeNull();
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+        accountType: 'User',
+      })
+    ).resolves.toBeNull();
+    expect(getMembership).toHaveBeenCalledTimes(2);
   });
 });

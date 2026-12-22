@@ -1,4 +1,4 @@
-import { mintBrokerCallerProof, mintBrokerCallerProofV2 } from '@kilocode/sts-contracts';
+import { mintBrokerCallerProof } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { verifyBrokerCaller } from '../../src/broker-auth';
 
@@ -29,7 +29,7 @@ afterEach(() => {
 describe('verifyBrokerCaller', () => {
   it('verifies v2 with the preimported previous key', async () => {
     const env = keysEnv({ o11y: [O11Y_KEY, O11Y_PREVIOUS_KEY] });
-    const proof = await mintBrokerCallerProofV2(
+    const proof = await mintBrokerCallerProof(
       O11Y_PREVIOUS_KEY,
       'getBundle',
       'production',

@@ -4,7 +4,10 @@ import {
   type FactoryWorkflowBinding,
   type SandboxV1Allowlist,
   SANDBOX_V1_SCOPES,
-  UTS_WORKFLOW_PURPOSES,
+  UTS_FACTORY_WORKFLOW_PURPOSE,
+  UTS_FACTORY_WORKFLOW_WORKLOAD,
+  UTS_GIT_FORGE_PURPOSE,
+  UTS_GIT_FORGE_WORKLOAD,
   deriveFactoryWorkflowGrantId,
   deriveMigratedGitForgeGrantId,
   isCanonicalGitForgeGrantScopeSet,
@@ -268,13 +271,13 @@ export async function admitWorkflowAuthorizer(
   if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const live = state.session;
-  if (input.purpose === 'factory-workflow') {
+  if (input.purpose === UTS_FACTORY_WORKFLOW_PURPOSE) {
     if (!input.idempotencyKey || !factoryWorkflowBinding({ ...input, accountId: live.accountId }))
       return { outcome: 'org_denied' };
   } else if (
     input.factory !== undefined ||
     input.idempotencyKey !== undefined ||
-    input.requestingWorkload === UTS_WORKFLOW_PURPOSES['factory-workflow']
+    input.requestingWorkload === UTS_FACTORY_WORKFLOW_WORKLOAD
   ) {
     invalidInput();
   }
@@ -474,8 +477,8 @@ export async function migrateGitForgeGrant(
     const matches =
       existing.accountId === input.accountId &&
       existing.orgId === org &&
-      existing.purpose === 'git-forge' &&
-      existing.requestingWorkload === 'web' &&
+      existing.purpose === UTS_GIT_FORGE_PURPOSE &&
+      existing.requestingWorkload === UTS_GIT_FORGE_WORKLOAD &&
       existing.allowedScopes.length === scopes.length &&
       existing.allowedScopes.every((scope, i) => scope === scopes[i]);
     if (
@@ -493,7 +496,7 @@ export async function migrateGitForgeGrant(
     insert into ${workflowGrants}
       (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound,
         server_migration)
-    values (${grantId}, ${input.accountId}, 'git-forge', 'web',
+    values (${grantId}, ${input.accountId}, ${UTS_GIT_FORGE_PURPOSE}, ${UTS_GIT_FORGE_WORKLOAD},
       'kilo-web', ${sql.param(scopes)}, ${org}, false, true)
   `);
   await writeAuditEvent(tx, {
@@ -508,8 +511,8 @@ export async function migrateGitForgeGrant(
       clientId: 'kilo-web',
       clientKind: 'confidential_web',
       grantId,
-      purpose: 'git-forge',
-      requestingWorkload: 'web',
+      purpose: UTS_GIT_FORGE_PURPOSE,
+      requestingWorkload: UTS_GIT_FORGE_WORKLOAD,
       scopes,
       audiences: audiences(scopes),
       source: 'server_migration',
@@ -605,8 +608,8 @@ async function revokeFactoryConsent(tx: UtsDb, input: FactoryConsent) {
       .where(eq(accounts.id, input.accountId));
     if (!account) return null;
     const consent = {
-      purpose: 'factory-workflow',
-      requestingWorkload: UTS_WORKFLOW_PURPOSES['factory-workflow'],
+      purpose: UTS_FACTORY_WORKFLOW_PURPOSE,
+      requestingWorkload: UTS_FACTORY_WORKFLOW_WORKLOAD,
       scopes: [SANDBOX_V1_SCOPES.use],
       orgId: input.orgId,
       factory: input.factory,
@@ -693,11 +696,7 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
   const grantId = input.grantId.toLowerCase();
   const orgId = input.organizationId.toLowerCase();
   const scopes = codeReview
-    ? [
-        BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
-        BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete,
-        BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure,
-      ]
+    ? [...Object.values(BITBUCKET_CODE_REVIEW_SCOPES)].sort()
     : [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE];
   const g = workflowGrants;
   const [grant] = await tx
@@ -707,8 +706,8 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
       and(
         eq(g.id, grantId),
         eq(g.orgId, orgId),
-        eq(g.purpose, 'git-forge'),
-        eq(g.requestingWorkload, 'web'),
+        eq(g.purpose, UTS_GIT_FORGE_PURPOSE),
+        eq(g.requestingWorkload, UTS_GIT_FORGE_WORKLOAD),
         sql`${g.allowedScopes} = ${sql.param(scopes)}::text[]`
       )
     )
@@ -727,7 +726,7 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
       attributes: {
         grantIds: [grantId],
         org: orgId,
-        ...(codeReview ? {} : { requestingWorkload: 'web' }),
+        ...(codeReview ? {} : { requestingWorkload: UTS_GIT_FORGE_WORKLOAD }),
       },
     });
     if (codeReview) return feedEntriesOfTransaction(tx);
@@ -810,8 +809,8 @@ async function revokeMigratedGitForgeGrant(
   }
   if (
     grant.accountId !== input.accountId ||
-    grant.purpose !== 'git-forge' ||
-    grant.requestingWorkload !== 'web'
+    grant.purpose !== UTS_GIT_FORGE_PURPOSE ||
+    grant.requestingWorkload !== UTS_GIT_FORGE_WORKLOAD
   )
     return [];
   if (!grant.serverMigration) {
@@ -971,9 +970,9 @@ export function identityStoreWorkflowGrants(
     return withGrant(
       {
         ...input,
-        workload: UTS_WORKFLOW_PURPOSES['factory-workflow'],
+        workload: UTS_FACTORY_WORKFLOW_WORKLOAD,
         scope: SANDBOX_V1_SCOPES.use,
-        purposes: ['factory-workflow'],
+        purposes: [UTS_FACTORY_WORKFLOW_PURPOSE],
         expected: { accountId: input.accountId, orgId: input.orgId.toLowerCase() },
       },
       async (_tx, _grant, refusal, factory) => (refusal === null ? factory : null)
@@ -1050,8 +1049,8 @@ export function identityStoreWorkflowGrants(
       if (!purposes.includes(grant.purpose)) return deny('purpose_not_allowed');
       let factory: FactoryWorkflowBinding | null = null;
       if (
-        grant.purpose === 'factory-workflow' ||
-        workload === UTS_WORKFLOW_PURPOSES['factory-workflow']
+        grant.purpose === UTS_FACTORY_WORKFLOW_PURPOSE ||
+        workload === UTS_FACTORY_WORKFLOW_WORKLOAD
       ) {
         factory = factoryWorkflowBinding({
           ...grant,

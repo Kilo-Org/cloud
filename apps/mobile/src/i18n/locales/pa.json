@@ -4975,6 +4975,23 @@
       "page": "ਸਫ਼ਾ {{page}} · ਵੱਧ ਤੋਂ ਵੱਧ 100 ਕਤਾਰਾਂ",
       "previous": "ਪਿਛਲਾ",
       "next": "ਅੱਗਲਾ"
+    },
+    "filters": {
+      "title": "ਵਰਤੋਂ ਫਿਲਟਰ ਕਰੋ",
+      "open": "ਫਿਲਟਰ ਸ਼ਾਮਲ ਕਰੋ",
+      "dimensionPicker": "ਫਿਲਟਰ ਆਯਾਮ",
+      "directionPicker": "ਫਿਲਟਰ ਦਿਸ਼ਾ",
+      "exclude": "ਬਾਹਰ ਰੱਖੋ",
+      "searchPlaceholder": "ਮੁੱਲ ਖੋਜੋ",
+      "emptyTitle": "ਕੋਈ ਮੇਲ ਖਾਂਦੇ ਮੁੱਲ ਨਹੀਂ",
+      "emptyDescription": "ਕੋਈ ਵੱਖਰੀ ਖੋਜ ਜਾਂ ਆਯਾਮ ਅਜ਼ਮਾਓ।",
+      "activeFilters": "ਸਰਗਰਮ ਫਿਲਟਰ",
+      "removeFilter": "ਫਿਲਟਰ {{filter}} ਹਟਾਓ",
+      "chipInclude": "ਸ਼ਾਮਲ ਕਰੋ {{dimension}}: {{value}}",
+      "chipExclude": "ਬਾਹਰ ਰੱਖੋ {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "ਵਿਸ਼ੇਸ਼ਤਾ"
+      }
     }
   },
   "integrations": {

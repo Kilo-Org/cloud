@@ -4886,6 +4886,23 @@
       "page": "페이지 {{page}} · 최대 100개 행",
       "previous": "이전",
       "next": "다음"
+    },
+    "filters": {
+      "title": "사용량 필터",
+      "open": "필터 추가",
+      "dimensionPicker": "필터 차원",
+      "directionPicker": "필터 방향",
+      "exclude": "제외",
+      "searchPlaceholder": "값 검색",
+      "emptyTitle": "일치하는 값이 없습니다",
+      "emptyDescription": "다른 검색어나 차원을 시도해 보세요.",
+      "activeFilters": "활성 필터",
+      "removeFilter": "{{filter}} 필터 제거",
+      "chipInclude": "{{dimension}} 포함: {{value}}",
+      "chipExclude": "{{dimension}} 제외: {{value}}",
+      "dimensions": {
+        "feature": "기능"
+      }
     }
   },
   "integrations": {

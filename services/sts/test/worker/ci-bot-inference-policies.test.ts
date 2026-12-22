@@ -28,6 +28,8 @@ type Case = {
   secrets?: readonly string[];
   /** A `github-app-token` grant this policy adds beside the bot mint. */
   dynamic?: Record<string, unknown>[];
+  /** Whether the policy requires GitHub's `ref_protected` claim to be `"true"`. */
+  requireRefProtected?: true;
 };
 
 const BENCH_INGEST_SECRETS = ['KILO_BENCH_CF_ACCESS_CLIENT_SECRET'];
@@ -84,6 +86,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'smoke-test.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
     // The release tag and asset download live in Kilo-Org/kilocode.
     dynamic: [
       {
@@ -142,6 +145,7 @@ function claims(c: Case, event = c.events[0] ?? ''): Record<string, string> {
     repository_owner_id: OWNER_ID,
     environment: c.environment,
     ref: MAIN,
+    ref_protected: 'true',
     event_name: event,
     job_workflow_ref: ref,
     workflow_ref: ref,
@@ -201,6 +205,7 @@ describe.each(CASES)('$workload', c => {
       events: c.events,
       directWorkflow: true,
     });
+    expect(identity.requireRefProtected).toBe(c.requireRefProtected === true ? true : undefined);
     expect(identity.legacySubject).toBe(c.legacySubject === true ? true : undefined);
     expect(identity.jobWorkflowEvents).toBeUndefined();
     expect(identity.repoContextRef).toBeUndefined();
@@ -273,6 +278,28 @@ describe.each(CASES)('$workload', c => {
       status: 'denied',
       reason: 'identity_rejected',
     });
+  });
+
+  it('requires a protected ref when the policy asks for one', async () => {
+    const base = claims(c);
+    if (c.requireRefProtected === true) {
+      for (const ref_protected of [undefined, 'false']) {
+        const body = { ...base };
+        if (ref_protected === undefined) delete body.ref_protected;
+        else body.ref_protected = ref_protected;
+        expect(await verify(production, body)).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+        });
+      }
+    } else {
+      const unprotected = { ...base };
+      delete unprotected.ref_protected;
+      expect(await verify(production, unprotected)).toMatchObject({
+        status: 'verified',
+        workload: c.workload,
+      });
+    }
   });
 
   it('accepts only the subject form GitHub issues for the repository', async () => {

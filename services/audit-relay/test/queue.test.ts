@@ -1204,6 +1204,40 @@ describe('audit-relay direct hot path', () => {
     expect(rows).toEqual([]);
   });
 
+  it('final DLQ attempt whose canonical gzip fails acks as batch_delivery_lost, never silently', async () => {
+    const stream = uniqueStream('final-encode-fail');
+    const body = await encoded(auditBatch(1, 1, stream));
+    const logs = captureLogs();
+    const sink = axiomSink(() => new Response('down', { status: 503 }));
+    vi.stubGlobal('fetch', sink.impl);
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 down');
+        },
+      },
+    };
+    vi.stubGlobal(
+      'CompressionStream',
+      class {
+        constructor() {
+          throw new Error('gzip down');
+        }
+      }
+    );
+    const { batch, result } = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body, attempts: 101 }],
+      failing
+    );
+    expect(result.explicitAcks).toEqual([batch.messages[0].id]);
+    expect(result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.batch_delivery_lost');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');
+  });
+
   it('load: 864 shuffled deliveries across 8 streams, duplicates and DLQ redeliveries', async () => {
     const started = performance.now();
     const streams = Array.from({ length: 8 }, (_, index) => uniqueStream(`load-${index}`));

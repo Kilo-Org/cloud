@@ -55,7 +55,8 @@ export function archiveRetryDelaySeconds(attempts: number): number {
  * Handles one delivery. Every valid batch is an independent create-only R2 write keyed by its
  * stream, range and canonical digest; there is no stream object, custody or ordering in this path,
  * so out-of-order, duplicate and DLQ messages settle on their own. At most `MESSAGE_CONCURRENCY`
- * messages are decoded and written at once, and none is retained after its own write.
+ * messages are decoded and written at once, and a batch body is not retained after its own write
+ * unless a final DLQ attempt still needs it for dead-letter preservation.
  */
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
   let next = 0;
@@ -91,7 +92,11 @@ type BatchIdentity = Pick<AuditBatch, 'stream' | 'fromSeq' | 'toSeq'>;
 type PendingAck = {
   message: Message<unknown>;
   queue: string;
-  batch: AuditBatch;
+  /**
+   * Retained only on a final DLQ attempt, where a conflict may still need dead-letter preservation.
+   */
+  batch: AuditBatch | null;
+  sensitive: boolean;
   identity: BatchIdentity;
   archive: 'written' | 'existing';
   r2Ms: number;
@@ -219,10 +224,10 @@ async function settleAckConflict(
     item.identity,
     'ack_conflict',
     env,
-    isSensitiveDelivery(item.queue, item.batch),
+    item.sensitive,
     { retryOnFailure: !finalDlqAttempt }
   );
-  if (!proven && finalDlqAttempt) {
+  if (!proven && finalDlqAttempt && item.batch !== null) {
     await preserveFinalDeadLetter(item.message, item.queue, item.batch, env, error, 'ack_conflict');
   }
 }
@@ -302,10 +307,12 @@ async function handleMessage(
 
   try {
     const { archive, r2Ms, axiomMs, key, digest } = await deliverBatchSinks(env, auditBatch);
+    const finalDlqAttempt = isAuditDeadLetterQueue(queue) && message.attempts >= FINAL_DLQ_ATTEMPT;
     return {
       message,
       queue,
-      batch: auditBatch,
+      batch: finalDlqAttempt ? auditBatch : null,
+      sensitive: isSensitiveDelivery(queue, auditBatch),
       identity: {
         stream: auditBatch.stream,
         fromSeq: auditBatch.fromSeq,
@@ -376,53 +383,62 @@ async function preserveFinalDeadLetter(
   error: unknown,
   reason = 'final_dlq_attempt'
 ): Promise<void> {
-  const bytes = isSensitiveDelivery(queue, auditBatch)
-    ? new TextEncoder().encode(JSON.stringify({ queue, reason }))
-    : await gzipText(canonicalJson(auditBatch));
   const key = deadLetterKey(auditBatch.stream, new Date(message.timestamp), message.id);
   let detail = '';
+  let bytes: Uint8Array | null = null;
   try {
-    const stored = await putImmutableExact(
-      env.AUDIT_ARCHIVE,
-      key,
-      bytes,
-      await sha256BytesHex(bytes),
-      'application/octet-stream'
-    );
-    if (stored.kind === 'written' || stored.kind === 'existing') {
-      message.ack();
-      return;
-    }
-    detail =
-      stored.kind === 'conflict' ? `conflict_${stored.detail}` : `${stored.stage}:${stored.error}`;
+    bytes = isSensitiveDelivery(queue, auditBatch)
+      ? new TextEncoder().encode(JSON.stringify({ queue, reason }))
+      : await gzipText(canonicalJson(auditBatch));
   } catch (caught) {
-    detail = errorName(caught);
+    detail = `encode:${errorName(caught)}`;
   }
-  try {
-    const admission = await getStreamDOStub(env, auditBatch.stream).holdDeadLetterBackup({
-      key,
-      owner: auditBatch.stream,
-      enqueuedAt: message.timestamp.getTime(),
-      messageId: message.id,
-      queue,
-      bytes,
-      disposition: {
-        fate: 'waiting',
-        reason: 'final_dlq_attempt',
-        attempts: message.attempts,
-        final: true,
-        stream: auditBatch.stream,
-        fromSeq: auditBatch.fromSeq,
-        toSeq: auditBatch.toSeq,
-      },
-    });
-    if (admission.kind === 'held') {
-      message.ack();
-      return;
+  if (bytes !== null) {
+    try {
+      const stored = await putImmutableExact(
+        env.AUDIT_ARCHIVE,
+        key,
+        bytes,
+        await sha256BytesHex(bytes),
+        'application/octet-stream'
+      );
+      if (stored.kind === 'written' || stored.kind === 'existing') {
+        message.ack();
+        return;
+      }
+      detail =
+        stored.kind === 'conflict'
+          ? `conflict_${stored.detail}`
+          : `${stored.stage}:${stored.error}`;
+    } catch (caught) {
+      detail = errorName(caught);
     }
-    detail = `${detail};backup_${admission.kind}`;
-  } catch (caught) {
-    detail = `${detail};backup_${errorName(caught)}`;
+    try {
+      const admission = await getStreamDOStub(env, auditBatch.stream).holdDeadLetterBackup({
+        key,
+        owner: auditBatch.stream,
+        enqueuedAt: message.timestamp.getTime(),
+        messageId: message.id,
+        queue,
+        bytes,
+        disposition: {
+          fate: 'waiting',
+          reason: 'final_dlq_attempt',
+          attempts: message.attempts,
+          final: true,
+          stream: auditBatch.stream,
+          fromSeq: auditBatch.fromSeq,
+          toSeq: auditBatch.toSeq,
+        },
+      });
+      if (admission.kind === 'held') {
+        message.ack();
+        return;
+      }
+      detail = `${detail};backup_${admission.kind}`;
+    } catch (caught) {
+      detail = `${detail};backup_${errorName(caught)}`;
+    }
   }
   console.error(
     JSON.stringify({

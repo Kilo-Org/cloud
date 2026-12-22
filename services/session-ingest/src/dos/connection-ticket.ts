@@ -168,7 +168,7 @@ export async function createConnectionTicket(
   }
   const shardBytes = new Uint8Array(1);
   crypto.getRandomValues(shardBytes);
-  const shard = (shardBytes[0] ?? 0) & (CONNECTION_TICKET_SHARD_COUNT - 1);
+  const shard = (shardBytes[0] ?? 0) % CONNECTION_TICKET_SHARD_COUNT;
   const id = namespace.idFromName(connectionTicketShardName(shard));
   const random = crypto.randomUUID();
   const secret = subscriptionOnly ? `subscription.${random}` : random;

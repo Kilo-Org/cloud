@@ -28,11 +28,18 @@ async function interruptKey(secret: string): Promise<string> {
   return `interrupt:${await sha256Hex(secret)}`;
 }
 
+const SHARD_ALARM_BUCKET_MS = 10_000;
+
+function shardAlarmTarget(expiresAt: number): number {
+  return Math.ceil(expiresAt / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS;
+}
+
 function makeStorage() {
   const store = new Map<string, unknown>();
   const operations: string[] = [];
   const deleteCalls: number[] = [];
   const listCalls: unknown[] = [];
+  const txnGetKeys: string[] = [];
   let alarm: number | null = null;
 
   const storage = {
@@ -81,7 +88,10 @@ function makeStorage() {
       }) => Promise<T>
     ): Promise<T> => {
       const txn = {
-        get: async <T2>(key: string): Promise<T2 | undefined> => store.get(key) as T2 | undefined,
+        get: async <T2>(key: string): Promise<T2 | undefined> => {
+          txnGetKeys.push(key);
+          return store.get(key) as T2 | undefined;
+        },
         delete: async (key: string) => {
           store.delete(key);
         },
@@ -90,17 +100,36 @@ function makeStorage() {
     },
   };
 
-  return { store, storage, getAlarm: () => alarm, operations, deleteCalls, listCalls };
+  return {
+    store,
+    storage,
+    getAlarm: () => alarm,
+    operations,
+    deleteCalls,
+    listCalls,
+    txnGetKeys,
+  };
 }
 
 function makeDO(name?: string) {
-  const { store, storage, getAlarm, operations, deleteCalls, listCalls } = makeStorage();
+  const { store, storage, getAlarm, operations, deleteCalls, listCalls, txnGetKeys } =
+    makeStorage();
   const waitUntil = vi.fn<(work: Promise<void>) => void>();
   const instance = new ConnectionTicketDO(
     { storage, waitUntil, id: name === undefined ? {} : { name } } as never,
     {} as never
   );
-  return { instance, store, storage, getAlarm, operations, waitUntil, deleteCalls, listCalls };
+  return {
+    instance,
+    store,
+    storage,
+    getAlarm,
+    operations,
+    waitUntil,
+    deleteCalls,
+    listCalls,
+    txnGetKeys,
+  };
 }
 
 const SECRET = 'ticket-secret';
@@ -597,7 +626,7 @@ describe('ConnectionTicketDO', () => {
     // Consume is O(1) on a shard: no list scan, and the armed alarm reaps later.
     expect(listCalls).toEqual([]);
     expect(operations).toEqual([]);
-    expect(getAlarm()).toBe(expiresAt);
+    expect(getAlarm()).toBe(shardAlarmTarget(expiresAt));
     expect(store.get('_shard')).toBe(true);
     expect(store.size).toBe(1);
 
@@ -717,7 +746,7 @@ describe('ConnectionTicketDO', () => {
     });
     expect(store.get('_shard')).toBe(true);
     expect(store.size).toBe(2);
-    expect(getAlarm()).toBe(liveExpiresAt);
+    expect(getAlarm()).toBe(shardAlarmTarget(liveExpiresAt));
     expect(Math.max(...deleteCalls)).toBeLessThanOrEqual(128);
     expect(deleteCalls.reduce((sum, size) => sum + size, 0)).toBe(1_050);
   });
@@ -752,7 +781,135 @@ describe('ConnectionTicketDO', () => {
     expect(store.get(expiredKey)).toBeUndefined();
     expect(store.size).toBe(1_051);
     expect(deleteCalls).toEqual([1]);
-    expect(getAlarm()).toBe(now + 30_000);
+    expect(getAlarm()).toBe(shardAlarmTarget(now + 30_000));
+  });
+
+  it('replaces a stale past alarm on a named shard and keeps a recent one', async () => {
+    const stale = makeDO('ticket-shard-0');
+    const staleDue = Date.now() - 6 * 60_000;
+    await stale.storage.setAlarm(staleDue);
+    const staleExpiresAt = Date.now() + 60_000;
+    await stale.instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: staleExpiresAt,
+      secret: SECRET,
+    });
+    expect(stale.getAlarm()).toBe(shardAlarmTarget(staleExpiresAt));
+
+    const recent = makeDO('ticket-shard-0');
+    const recentDue = Date.now() - 5_000;
+    await recent.storage.setAlarm(recentDue);
+    await recent.instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
+    expect(recent.getAlarm()).toBe(recentDue);
+  });
+
+  it('coalesces a burst of shard mints into one 10s-bucketed alarm', async () => {
+    const { instance, storage, getAlarm } = makeDO('ticket-shard-0');
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    const base = Math.floor(Date.now() / SHARD_ALARM_BUCKET_MS) * SHARD_ALARM_BUCKET_MS;
+    const target = base + 20_000;
+
+    for (const offset of [11_000, 13_000, 17_000]) {
+      await instance.mint({
+        tenant: 'account',
+        userId: `usr_${offset}`,
+        expiresAt: base + offset,
+        secret: `secret-${offset}`,
+      });
+    }
+
+    expect(setAlarm).toHaveBeenCalledTimes(1);
+    expect(setAlarm).toHaveBeenCalledWith(target);
+    expect(getAlarm()).toBe(target);
+  });
+
+  it('keeps the alarm armed by a concurrent mint when the sweep finds no live tickets', async () => {
+    const { instance, storage, store, getAlarm, operations } = makeDO('ticket-shard-0');
+    const listEntered = Promise.withResolvers<void>();
+    const releaseList = Promise.withResolvers<void>();
+    vi.spyOn(storage, 'list').mockImplementation(async () => {
+      listEntered.resolve();
+      await releaseList.promise;
+      return new Map<string, unknown>();
+    });
+    const expiresAt = Date.now() + 60_000;
+
+    const sweep = instance.alarm();
+    await listEntered.promise;
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt,
+      secret: SECRET,
+    });
+    releaseList.resolve();
+    await sweep;
+
+    expect(operations).not.toContain('deleteAlarm');
+    expect(operations).not.toContain('deleteAll');
+    expect(getAlarm()).toBe(shardAlarmTarget(expiresAt));
+    expect(store.get(await ticketKey(SECRET))).toBeDefined();
+  });
+
+  it('does not push back an earlier alarm armed by a concurrent mint during a live scan', async () => {
+    const { instance, storage, getAlarm } = makeDO('ticket-shard-0');
+    const now = Date.now();
+    const liveExpiresAt = now + 60_000;
+    const live = {
+      tenant: 'account' as const,
+      userId: 'usr_late',
+      expiresAt: liveExpiresAt,
+      secret: 'live-secret',
+    };
+    const listEntered = Promise.withResolvers<void>();
+    const releaseList = Promise.withResolvers<void>();
+    vi.spyOn(storage, 'list').mockImplementation(async () => {
+      listEntered.resolve();
+      await releaseList.promise;
+      return new Map([[await ticketKey(live.secret), live]]);
+    });
+
+    const sweep = instance.alarm();
+    await listEntered.promise;
+    const earlierExpiresAt = now + 10_000;
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_early',
+      expiresAt: earlierExpiresAt,
+      secret: 'early-secret',
+    });
+    releaseList.resolve();
+    await sweep;
+
+    expect(getAlarm()).toBe(shardAlarmTarget(earlierExpiresAt));
+  });
+
+  it('never reads legacy ticket or interrupt slots on a named shard', async () => {
+    const { instance, txnGetKeys } = makeDO('ticket-shard-0');
+    const expiresAt = Date.now() + 60_000;
+    await instance.mint({ tenant: 'account', userId: 'usr_1', expiresAt, secret: SECRET });
+    txnGetKeys.length = 0;
+
+    await expect(instance.consume(SECRET)).resolves.toEqual({
+      userId: 'usr_1',
+      tenant: 'account',
+    });
+    await expect(instance.consume(SECRET)).resolves.toBeNull();
+    expect(txnGetKeys.every(key => key.startsWith('ticket:'))).toBe(true);
+
+    const interrupt = makeInterrupt(expiresAt);
+    await instance.mintInterrupt(interrupt);
+    txnGetKeys.length = 0;
+
+    await expect(instance.consumeInterrupt(interrupt.secret)).resolves.toEqual(interrupt);
+    await expect(instance.consumeInterrupt(crypto.randomUUID())).resolves.toBeNull();
+    expect(txnGetKeys.every(key => key.startsWith('interrupt:'))).toBe(true);
   });
 
   it('dual-writes the legacy ticket slot on an unnamed object so rolled-back code redeems it once', async () => {

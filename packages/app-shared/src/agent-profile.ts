@@ -124,6 +124,25 @@ export const MAX_INSTRUCTION_COUNT = 50;
 export const MAX_INSTRUCTION_NAME_LENGTH = 100;
 export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
 
+/**
+ * Profile slash-command validation bounds shared by the server contracts, web
+ * editor, and mobile command screen. The name pattern starts with a letter to
+ * match the kilocode extension's import validator.
+ */
+export const MAX_PROFILE_KILO_COMMANDS = 50;
+export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
+export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
+export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
+export const KILO_COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+
+/** Command names the Kilo CLI reserves as built-ins. */
+export const BUILTIN_COMMAND_NAMES: Set<string> = new Set([
+  'init',
+  'review',
+  'local-review',
+  'local-review-uncommitted',
+]);
+
 /** Instruction names the Cloud-Agent-owned rules file reserves. */
 export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
 

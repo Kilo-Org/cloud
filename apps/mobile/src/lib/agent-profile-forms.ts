@@ -11,6 +11,7 @@ import {
   MAX_INSTRUCTION_CONTENT_LENGTH,
   MAX_INSTRUCTION_COUNT,
   MAX_INSTRUCTION_NAME_LENGTH,
+  MAX_PROFILE_KILO_COMMANDS,
   RESERVED_INSTRUCTION_NAMES,
 } from '@kilocode/app-shared/agent-profile';
 
@@ -314,12 +315,10 @@ export const MAX_PROFILE_AGENTS = 20;
 export const MAX_PROFILE_MCP_SERVERS = 20;
 
 /**
- * Server cap: `contracts/kilo-commands.ts`'s `MAX_PROFILE_KILO_COMMANDS`. The
- * server counts every slash command row of a profile, enabled or not, so the
- * slash commands screen compares the loaded list's length against it before a
- * create goes out.
+ * Server cap shared with `contracts/kilo-commands.ts`, re-exported so existing
+ * mobile imports keep resolving.
  */
-export const MAX_PROFILE_KILO_COMMANDS = 50;
+export { MAX_PROFILE_KILO_COMMANDS };
 
 /**
  * Append a blank setup command for the user to type into. The server caps the

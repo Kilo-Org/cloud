@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_SLUG_PATTERN,
+  BUILTIN_COMMAND_NAMES,
   buildProfileConfigIndicatorState,
+  KILO_COMMAND_NAME_PATTERN,
   isRedundantAgentSlug,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PROFILE_KILO_COMMANDS,
   mergePermissions,
   PERMISSION_TOOLS,
   readDisabledTools,
@@ -146,6 +152,27 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+});
+
+describe('slash command validation bounds', () => {
+  it('shares the command limits and reserved built-in names', () => {
+    expect(MAX_PROFILE_KILO_COMMANDS).toBe(50);
+    expect(MAX_KILO_COMMAND_NAME_LENGTH).toBe(50);
+    expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
+    expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
+    expect([...BUILTIN_COMMAND_NAMES].sort()).toEqual([
+      'init',
+      'local-review',
+      'local-review-uncommitted',
+      'review',
+    ]);
+  });
+
+  it('accepts lowercase command names that start with a letter', () => {
+    expect(KILO_COMMAND_NAME_PATTERN.test('review-notes')).toBe(true);
+    expect(KILO_COMMAND_NAME_PATTERN.test('1cmd')).toBe(false);
+    expect(KILO_COMMAND_NAME_PATTERN.test('Bad Name')).toBe(false);
   });
 });
 

@@ -10,7 +10,6 @@ import {
   cleanVariableKey,
   isValidVariableKey,
   MAX_PROFILE_AGENTS,
-  MAX_PROFILE_KILO_COMMANDS,
   MAX_PROFILE_MCP_SERVERS,
   MAX_SETUP_COMMANDS,
   moveCommand,
@@ -276,7 +275,7 @@ describe('profile list caps', () => {
     return Number(match[1]);
   };
 
-  it('mirrors the agent, MCP server and slash command caps', () => {
+  it('mirrors the agent and MCP server caps', () => {
     expect(MAX_PROFILE_AGENTS).toBe(
       serverCap('packages/cloud-agent-profile/src/contracts/agents.ts', 'MAX_PROFILE_AGENTS')
     );
@@ -284,12 +283,6 @@ describe('profile list caps', () => {
       serverCap(
         'packages/cloud-agent-profile/src/profile-mcp-service.ts',
         'MAX_PROFILE_MCP_SERVERS'
-      )
-    );
-    expect(MAX_PROFILE_KILO_COMMANDS).toBe(
-      serverCap(
-        'packages/cloud-agent-profile/src/contracts/kilo-commands.ts',
-        'MAX_PROFILE_KILO_COMMANDS'
       )
     );
   });

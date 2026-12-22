@@ -13,34 +13,25 @@
  * update" optional-field rule.
  */
 
+import {
+  BUILTIN_COMMAND_NAMES,
+  KILO_COMMAND_NAME_PATTERN,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 import { moveCommand } from '@/lib/agent-profile-forms';
 
 /**
- * Built-in command names reserved by the CLI. Mirrors `BUILTIN_COMMAND_NAMES`
- * in `@kilocode/cloud-agent-profile`; the mobile app does not depend on that
- * server package, so the set is repeated here. The server refuses a create or
- * rename that collides, so the form refuses it first.
+ * Shared validation bounds consumed by the form's `maxLength` inputs, matching
+ * the web editor's `KiloCommandsTab`. Re-exported so existing mobile imports
+ * keep resolving.
  */
-const BUILTIN_COMMAND_NAMES = new Set([
-  'init',
-  'review',
-  'local-review',
-  'local-review-uncommitted',
-]);
-
-const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
-
-/**
- * Server bounds, mirrored so the form can refuse an over-long value before it
- * reaches the API: `kiloCommandNameSchema` caps the name at 50,
- * `kiloCommandCreateInputSchema` caps the description at 2000 and the template
- * at 100,000 (`packages/cloud-agent-profile/src/profile-kilo-commands-service.ts`).
- * The form passes these to the fields' `maxLength`, matching web's
- * `KiloCommandsTab` maxLength inputs, so the over-long value is never typed.
- */
-export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
-export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
-export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
+export {
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+};
 
 /** The fields of a kilo command the screen reads. Structural, so tests are easy. */
 export type KiloCommandSource = Readonly<{
@@ -153,7 +144,7 @@ export function validateKiloCommandForm(
   if (name.length === 0) {
     return 'name-required';
   }
-  if (!COMMAND_NAME_PATTERN.test(name)) {
+  if (!KILO_COMMAND_NAME_PATTERN.test(name)) {
     return 'name-invalid';
   }
   if (BUILTIN_COMMAND_NAMES.has(name)) {

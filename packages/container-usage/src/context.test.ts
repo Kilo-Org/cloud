@@ -1,11 +1,43 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { stopDetailsSchema, usageContextSchema } from './contracts';
 import {
   getBillingContext,
   setBillingContext,
   updateBillingContext,
   usageContextFromBillingContext,
+  type BillingContext,
   type BillingContextStorage,
 } from './context';
+
+const BILLING_CONTEXT_KEY = 'container-usage:billing-context:v1';
+
+const nMinus1BillingContextSchema = usageContextSchema
+  .extend({
+    startEpochMs: z.number().int().nonnegative().finite(),
+    generation: z.uuid(),
+    measurementStarted: z.boolean(),
+    nextSeq: z.number().int().positive().max(2_147_483_647).default(1),
+    usageMeasuredAtMs: z.number().int().nonnegative().finite(),
+    stoppedObservedAtMs: z.number().int().nonnegative().finite().optional(),
+    pendingHeartbeat: z
+      .object({
+        seq: z.number().int().positive().finite(),
+        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
+        measuredAtMs: z.number().int().nonnegative().finite(),
+      })
+      .strict()
+      .optional(),
+    pendingStop: stopDetailsSchema
+      .extend({
+        seq: z.number().int().positive().max(2_147_483_647),
+        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
+        measuredAtMs: z.number().int().nonnegative().finite(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 function memoryStorage(): BillingContextStorage {
   const values = new Map<string, unknown>();
@@ -101,5 +133,120 @@ describe('billing context', () => {
     await expect(
       setBillingContext(storage, { ...input, sku: 'cloud-agent-next:SandboxSmall' })
     ).rejects.toThrow('cannot change within an active interval');
+  });
+
+  it('reads an N-1 v1 record that omits defaulted nextSeq', async () => {
+    const storage = memoryStorage();
+    const legacyRecord = {
+      service: input.service,
+      instanceId: input.instanceId,
+      startEpochMs: input.startEpochMs,
+      sku: input.sku,
+      subject: input.subject,
+      actor: input.actor,
+      generation: '11111111-1111-4111-8111-111111111111',
+      measurementStarted: false,
+      usageMeasuredAtMs: 123,
+    };
+    await storage.put(BILLING_CONTEXT_KEY, legacyRecord);
+
+    const parsed = await getBillingContext(storage);
+
+    expect(parsed).toMatchObject({
+      generation: legacyRecord.generation,
+      nextSeq: 1,
+    });
+    expect(parsed?.pendingHeartbeat).toBeUndefined();
+    expect(parsed?.pendingStop).toBeUndefined();
+    expect(nMinus1BillingContextSchema.parse(parsed)).toMatchObject(legacyRecord);
+  });
+
+  it('reads N+1 additive fields and preserves them across same-generation updates', async () => {
+    const storage = memoryStorage();
+    const botInput = {
+      ...input,
+      actor: { type: 'bot' as const, id: 'bot-1' },
+      onBehalfOf: input.subject,
+    };
+    const created = await setBillingContext(storage, botInput);
+    const nPlusOne = {
+      ...created,
+      futureTopLevel: { version: 2 },
+      subject: { ...created.subject, futureSubject: 'subject-extra' },
+      actor: { ...created.actor, futureActor: 'actor-extra' },
+      onBehalfOf: { ...botInput.onBehalfOf, futureOnBehalfOf: 'on-behalf-of-extra' },
+      pendingHeartbeat: {
+        seq: 1,
+        usageSinceLast: 0,
+        measuredAtMs: 123,
+        futureHeartbeat: 'heartbeat-extra',
+      },
+      pendingStop: {
+        seq: 1,
+        usageSinceLast: 0,
+        measuredAtMs: 123,
+        reason: 'exit' as const,
+        futureStop: 'stop-extra',
+      },
+    };
+    await storage.put(BILLING_CONTEXT_KEY, nPlusOne);
+
+    const parsed = await getBillingContext(storage);
+    expect(parsed).toMatchObject(nPlusOne);
+
+    const usage = usageContextFromBillingContext(parsed!);
+    expect(usage).toMatchObject({
+      service: botInput.service,
+      instanceId: botInput.instanceId,
+      sku: botInput.sku,
+      subject: input.subject,
+      actor: botInput.actor,
+      onBehalfOf: input.subject,
+    });
+    expect(Object.keys(usage.subject).sort()).toEqual(['id', 'type']);
+    expect(Object.keys(usage.actor).sort()).toEqual(['id', 'type']);
+    expect(Object.keys(usage.onBehalfOf!).sort()).toEqual(['id', 'type']);
+
+    const { futureTopLevel: _futureTopLevel, ...withoutAdditiveTopLevel } = nPlusOne;
+    await updateBillingContext(storage, withoutAdditiveTopLevel as BillingContext);
+
+    const afterSameGenerationUpdate = await getBillingContext(storage);
+    expect(afterSameGenerationUpdate).toMatchObject({
+      futureTopLevel: { version: 2 },
+      subject: { futureSubject: 'subject-extra' },
+      actor: { futureActor: 'actor-extra' },
+      onBehalfOf: { futureOnBehalfOf: 'on-behalf-of-extra' },
+      pendingHeartbeat: { futureHeartbeat: 'heartbeat-extra' },
+      pendingStop: { futureStop: 'stop-extra' },
+    });
+
+    await updateBillingContext(storage, {
+      ...withoutAdditiveTopLevel,
+      generation: '22222222-2222-4222-8222-222222222222',
+    } as BillingContext);
+    const afterGenerationChange = await storage.get<Record<string, unknown>>(BILLING_CONTEXT_KEY);
+    expect(afterGenerationChange).not.toHaveProperty('futureTopLevel');
+  });
+
+  it('writes standard v1 records that remain parseable by an N-1 strict reader', async () => {
+    const storage = memoryStorage();
+    const created = await setBillingContext(storage, input);
+    await updateBillingContext(storage, {
+      ...created,
+      nextSeq: 2,
+      pendingHeartbeat: { seq: 2, usageSinceLast: 10, measuredAtMs: 1_000 },
+      pendingStop: { seq: 2, usageSinceLast: 10, measuredAtMs: 1_000, reason: 'exit' },
+    });
+
+    const stored = await storage.get(BILLING_CONTEXT_KEY);
+    expect(nMinus1BillingContextSchema.parse(stored)).toMatchObject({
+      service: input.service,
+      instanceId: input.instanceId,
+      startEpochMs: input.startEpochMs,
+      nextSeq: 2,
+      measurementStarted: false,
+      pendingHeartbeat: { seq: 2, usageSinceLast: 10, measuredAtMs: 1_000 },
+      pendingStop: { seq: 2, usageSinceLast: 10, measuredAtMs: 1_000, reason: 'exit' },
+    });
   });
 });

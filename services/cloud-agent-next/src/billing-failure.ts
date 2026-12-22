@@ -15,7 +15,7 @@ export function billingFailureFromAdmission(
         : failure.code === 'stopping'
           ? 'COMPUTE_STOPPING'
           : 'BILLING_UNAVAILABLE',
-    payer,
+    payer: { type: payer.type, id: payer.id },
     retryable: true,
     remainingMicrodollars: failure.remainingMicrodollars,
     minimumRequiredMicrodollars: failure.minimumRequiredMicrodollars,

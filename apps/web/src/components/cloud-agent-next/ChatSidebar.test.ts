@@ -175,6 +175,7 @@ import { SessionPrIndicator } from './SessionPrIndicator';
 import { Tooltip } from '@/components/ui/tooltip';
 import { getDefaultStore } from 'jotai';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
+import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
 
 type ChatSidebarProps = React.ComponentProps<typeof ChatSidebar>;
 
@@ -432,6 +433,45 @@ describe('ChatSidebar row rendering', () => {
       root.render(React.createElement(ChatSidebar, props));
     });
   }
+
+  it('disables New session and explains why while repository provider onboarding is active', () => {
+    const store = getDefaultStore();
+    store.set(repositoryProviderOnboardingActiveAtom, true);
+    try {
+      renderSidebar({ organizationId: 'org_1' });
+
+      const button = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="New session"]'
+      );
+      expect(button).not.toBeNull();
+      expect(button?.disabled).toBe(true);
+      expect(button?.parentElement?.getAttribute('tabindex')).toBe('0');
+      expect(dom.container.querySelector('[role="tooltip"]')?.textContent).toBe(
+        'Connect a repository provider to start a new session'
+      );
+
+      act(() => button?.click());
+      expect(mockRouterPush).not.toHaveBeenCalled();
+    } finally {
+      store.set(repositoryProviderOnboardingActiveAtom, false);
+    }
+  });
+
+  it('keeps New session enabled and navigates to the base path when a provider is connected', () => {
+    const onMobileSheetOpenChange = jest.fn();
+    renderSidebar({ organizationId: 'org_1', onMobileSheetOpenChange });
+
+    const button = dom.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New session"]'
+    );
+    expect(button).not.toBeNull();
+    expect(button?.disabled).toBe(false);
+    expect(dom.container.querySelector('[role="tooltip"]')?.textContent).toBe('New session');
+
+    act(() => button?.click());
+    expect(mockRouterPush).toHaveBeenCalledWith('/organizations/org_1/cloud');
+    expect(onMobileSheetOpenChange).toHaveBeenCalledWith(false);
+  });
 
   it('does not flash an empty state while the session list loads', () => {
     renderSidebar({ isLoading: true });

@@ -538,7 +538,7 @@ describe('bot mention authorization', () => {
     });
     expect(mockedIsBotUserAccountAvailable).not.toHaveBeenCalled();
     expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
-    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity, 'kilo-user-1');
     expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
       expect.objectContaining({ identity, platformIntegration: integration })
     );
@@ -564,7 +564,7 @@ describe('bot mention authorization', () => {
       providerAccountId: 'U123',
       subject: 'kilo-user-1',
     });
-    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity, 'kilo-user-1');
     expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
       expect.objectContaining({ identity, platformIntegration: integration })
     );
@@ -586,7 +586,7 @@ describe('bot mention authorization', () => {
 
     await getMentionHandler()(makeThread(), makeMessage());
 
-    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity, 'kilo-user-1');
     expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
       expect.objectContaining({
         thread: expect.objectContaining({ id: 'thread-1' }),
@@ -599,7 +599,25 @@ describe('bot mention authorization', () => {
     expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });
 
-  it('unlinks and prompts when a Linear link no longer matches the current session pepper', async () => {
+  it('scopes the missing-user Linear unlink to the Kilo user that was resolved', async () => {
+    const identity = { platform: 'linear', teamId: 'linear-org', userId: 'L123' };
+    const integration = {
+      id: slackIntegrationId,
+      platform: 'linear',
+      owned_by_organization_id: 'org-1',
+    };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(null as never);
+
+    await getMentionHandler()(makeThread(), makeMessage());
+
+    expect(mockedVerifyKiloUserLink).not.toHaveBeenCalled();
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity, 'kilo-user-1');
+  });
+
+  it('prompts without unlinking when a Linear link fails verification', async () => {
     const identity = { platform: 'linear', teamId: 'linear-org', userId: 'L123' };
     const integration = {
       id: slackIntegrationId,
@@ -621,7 +639,7 @@ describe('bot mention authorization', () => {
       'kilo-user-1',
       'current-pepper'
     );
-    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
     expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
       expect.objectContaining({ identity, platformIntegration: integration })
     );
@@ -701,7 +719,7 @@ describe('bot mention authorization', () => {
       providerAccountId: 'U123',
       subject: 'kilo-user-1',
     });
-    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity, 'kilo-user-1');
     expect(mockSlackBotPlatform.promptLinkAccount).not.toHaveBeenCalled();
     expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });

@@ -18,6 +18,7 @@ import {
 import { getBotState } from '@/lib/bot/state';
 import { verifyKiloUserLink } from '@/lib/bot-identity';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -276,46 +277,53 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
 
   const legacyFallbackSsoRefusal =
     'Kilo Bot cannot use legacy credentials for this organization while SSO is required or its configuration cannot be verified. Use Kilo in a browser instead or contact your organization owner.';
-  let legacyFallbackCheckPromise:
-    | Promise<{ allowed: true } | { allowed: false; reason: 'link' | 'sso' }>
-    | undefined;
-  const checkLegacyFallback = () => {
-    legacyFallbackCheckPromise ??= (async () => {
-      if (params.platformIntegration.platform === PLATFORM.LINEAR) {
-        const teamId = params.platformIntegration.platform_installation_id;
-        const providerAccountId = sourceMessage?.author.userId;
-        if (
-          typeof teamId !== 'string' ||
-          teamId.length === 0 ||
-          !providerAccountId ||
-          !(await verifyKiloUserLink(
-            getBotState(),
-            { platform: PLATFORM.LINEAR, teamId, userId: providerAccountId },
-            params.user.id,
-            params.user.web_session_pepper ?? null
-          ))
-        ) {
-          return { allowed: false as const, reason: 'link' as const };
-        }
+  const checkLegacyFallback = async (): Promise<
+    { allowed: true } | { allowed: false; reason: 'link' | 'sso' }
+  > => {
+    if (params.platformIntegration.platform === PLATFORM.LINEAR) {
+      const teamId = params.platformIntegration.platform_installation_id;
+      const providerAccountId = sourceMessage?.author.userId;
+      if (typeof teamId !== 'string' || teamId.length === 0 || !providerAccountId) {
+        return { allowed: false, reason: 'link' };
       }
-      const organizationId = params.platformIntegration.owned_by_organization_id;
-      if (organizationId) {
-        try {
-          const status = await findEffectiveOrganizationSsoStatus(db, organizationId);
-          if (status !== 'not_required') {
-            return { allowed: false as const, reason: 'sso' as const };
-          }
-        } catch (error) {
-          captureException(error, {
-            tags: { component: 'kilo-bot', op: 'legacy-fallback-sso-check' },
-            extra: { organizationId },
-          });
-          return { allowed: false as const, reason: 'sso' as const };
-        }
+      let currentUser: User | undefined;
+      try {
+        currentUser = await findUserById(params.user.id);
+      } catch (error) {
+        captureException(error, {
+          tags: { component: 'kilo-bot', op: 'legacy-fallback-user-lookup' },
+          extra: { userId: params.user.id },
+        });
+        return { allowed: false, reason: 'link' };
       }
-      return { allowed: true as const };
-    })();
-    return legacyFallbackCheckPromise;
+      if (
+        !currentUser ||
+        !(await verifyKiloUserLink(
+          getBotState(),
+          { platform: PLATFORM.LINEAR, teamId, userId: providerAccountId },
+          currentUser.id,
+          currentUser.web_session_pepper ?? null
+        ))
+      ) {
+        return { allowed: false, reason: 'link' };
+      }
+    }
+    const organizationId = params.platformIntegration.owned_by_organization_id;
+    if (organizationId) {
+      try {
+        const status = await findEffectiveOrganizationSsoStatus(db, organizationId);
+        if (status !== 'not_required') {
+          return { allowed: false, reason: 'sso' };
+        }
+      } catch (error) {
+        captureException(error, {
+          tags: { component: 'kilo-bot', op: 'legacy-fallback-sso-check' },
+          extra: { organizationId },
+        });
+        return { allowed: false, reason: 'sso' };
+      }
+    }
+    return { allowed: true };
   };
   const reconnectForStaleLink = async (): Promise<BotAgentContinuation> => {
     const postedToThread = await promptReconnect();
@@ -508,6 +516,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
             if (grantToken) {
               cloudAgentToken = grantToken;
             } else {
+              const workflowUser = await prepareCloudAgentWorkflowUser(params.user);
               const fallback = await checkLegacyFallback();
               if (!fallback.allowed) {
                 if (fallback.reason === 'link') {
@@ -520,15 +529,12 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
                 }
                 return { response: legacyFallbackSsoRefusal };
               }
-              cloudAgentToken = await generateCloudAgentWorkflowToken(
-                await prepareCloudAgentWorkflowUser(params.user),
-                {
-                  organizationId: owner.type === 'org' ? owner.id : undefined,
-                  tokenSource: 'kilo-bot',
-                  createdOnPlatform: chatPlatform,
-                  expiresIn: TOKEN_EXPIRY.oneHour,
-                }
-              );
+              cloudAgentToken = await generateCloudAgentWorkflowToken(workflowUser, {
+                organizationId: owner.type === 'org' ? owner.id : undefined,
+                tokenSource: 'kilo-bot',
+                createdOnPlatform: chatPlatform,
+                expiresIn: TOKEN_EXPIRY.oneHour,
+              });
             }
           } catch (error) {
             if (error instanceof BotCloudAgentReconnectRequired) {

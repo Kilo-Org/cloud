@@ -119,7 +119,9 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
           subject: kiloUserId,
         });
       }
-      await unlinkKiloUser(chatBot.getState(), identity);
+      if (identity.platform !== 'linear' || linkCurrent) {
+        await unlinkKiloUser(chatBot.getState(), identity, kiloUserId);
+      }
       const authorization = await botPlatform.authorizeBotActions?.({
         thread,
         message,

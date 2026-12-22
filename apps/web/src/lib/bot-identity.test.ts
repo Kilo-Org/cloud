@@ -156,3 +156,97 @@ it("preserves another user's Linear link when verifying a stale in-flight user",
     true
   );
 });
+
+it('keeps a relinked Linear account when stale-link cleanup reads the older value', async () => {
+  const { state, values } = createTrackingState();
+  const identity = { platform: 'linear' as const, teamId: 'linear-org', userId: 'linear-user' };
+  const key = 'identity:linear:linear-org:linear-user';
+  const freshLink = {
+    kiloUserId: 'kilo-user-2',
+    webSessionPepperBinding: browserSessionPepperBinding('fresh-pepper'),
+  };
+  values.set(key, 'kilo-user-1');
+
+  const originalGet = state.get;
+  let reads = 0;
+  state.get = async (requestedKey: string) => {
+    const snapshot = await originalGet(requestedKey);
+    if (requestedKey === key && reads++ === 0) values.set(key, freshLink);
+    return snapshot;
+  };
+
+  await expect(resolveKiloUserId(state as never, identity)).resolves.toBeNull();
+  expect(values.get(key)).toEqual(freshLink);
+});
+
+it('keeps a relinked Linear account when pepper verification reads the older value', async () => {
+  const { state, values } = createTrackingState();
+  const identity = { platform: 'linear' as const, teamId: 'linear-org', userId: 'linear-user' };
+  const key = 'identity:linear:linear-org:linear-user';
+  const freshLink = {
+    kiloUserId: 'kilo-user-2',
+    webSessionPepperBinding: browserSessionPepperBinding('current-pepper'),
+  };
+  values.set(key, {
+    kiloUserId: 'kilo-user-1',
+    webSessionPepperBinding: browserSessionPepperBinding('rotated-pepper'),
+  });
+
+  const originalGet = state.get;
+  let reads = 0;
+  state.get = async (requestedKey: string) => {
+    const snapshot = await originalGet(requestedKey);
+    if (requestedKey === key && reads++ === 0) values.set(key, freshLink);
+    return snapshot;
+  };
+
+  await expect(
+    verifyKiloUserLink(state as never, identity, 'kilo-user-1', 'current-pepper')
+  ).resolves.toBe(false);
+  expect(values.get(key)).toEqual(freshLink);
+});
+
+it('uses an atomic compare-and-delete for stale Linear links when Redis is available', async () => {
+  const values = new Map<string, unknown>([
+    ['identity:linear:linear-org:linear-user', 'kilo-user-1'],
+  ]);
+  const evalMock = jest.fn(async () => 1);
+  const deleteMock = jest.fn(async () => {});
+  const state = {
+    get: async (key: string) => values.get(key),
+    delete: deleteMock,
+    getClient: () => ({
+      scanIterator: async function* () {},
+      del: async () => 0,
+      eval: evalMock,
+    }),
+  };
+  const identity = { platform: 'linear' as const, teamId: 'linear-org', userId: 'linear-user' };
+
+  await expect(resolveKiloUserId(state as never, identity)).resolves.toBeNull();
+
+  expect(evalMock).toHaveBeenCalledWith(expect.any(String), {
+    keys: ['chat-sdk:cache:identity:linear:linear-org:linear-user'],
+    arguments: [JSON.stringify('kilo-user-1')],
+  });
+  expect(deleteMock).not.toHaveBeenCalled();
+});
+
+it('does not unlink a Linear account that was relinked to another Kilo user', async () => {
+  const { state, values } = createTrackingState();
+  const identity = { platform: 'linear' as const, teamId: 'linear-org', userId: 'linear-user' };
+  const key = 'identity:linear:linear-org:linear-user';
+
+  await linkKiloUser(state as never, identity, 'kilo-user-2', {
+    webSessionPepper: 'current-pepper',
+  });
+  await unlinkKiloUser(state as never, identity, 'kilo-user-1');
+
+  expect(values.get(key)).toEqual({
+    kiloUserId: 'kilo-user-2',
+    webSessionPepperBinding: browserSessionPepperBinding('current-pepper'),
+  });
+
+  await unlinkKiloUser(state as never, identity, 'kilo-user-2');
+  expect(values.has(key)).toBe(false);
+});

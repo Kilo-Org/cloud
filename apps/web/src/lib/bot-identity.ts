@@ -21,6 +21,7 @@ export const LINEAR_BOT_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 type RedisScanClient = {
   scanIterator(options: { MATCH: string; COUNT: number }): AsyncIterable<string | string[]>;
   del(keys: string[]): Promise<unknown>;
+  eval?(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
 };
 
 type StateAdapterWithRedisClient = StateAdapter & {
@@ -30,6 +31,45 @@ type StateAdapterWithRedisClient = StateAdapter & {
 function hasRedisClient(state: StateAdapter): state is StateAdapterWithRedisClient {
   return 'getClient' in state && typeof state.getClient === 'function';
 }
+
+const identityLinkLocks = new Map<string, Promise<void>>();
+
+async function withIdentityLinkLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const previous = identityLinkLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  identityLinkLocks.set(key, chained);
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (identityLinkLocks.get(key) === chained) identityLinkLocks.delete(key);
+  }
+}
+
+const COMPARE_AND_DELETE_LINK_SCRIPT = [
+  "local current = redis.call('GET', KEYS[1])",
+  'if not current then return 0 end',
+  'local expected = cjson.decode(ARGV[1])',
+  'local ok, parsed = pcall(cjson.decode, current)',
+  'if not ok then return 0 end',
+  'if type(expected) ~= type(parsed) then return 0 end',
+  "if type(expected) == 'table' then",
+  '  for key, value in pairs(expected) do',
+  '    if parsed[key] ~= value then return 0 end',
+  '  end',
+  '  for key, value in pairs(parsed) do',
+  '    if expected[key] ~= value then return 0 end',
+  '  end',
+  'elseif expected ~= parsed then',
+  '  return 0',
+  'end',
+  "return redis.call('DEL', KEYS[1])",
+].join('\n');
 
 /**
  * Platform identity coordinates — the minimum info needed to identify
@@ -81,6 +121,46 @@ function parseStoredKiloUserLink(value: unknown): string | BoundLinearKiloUserLi
   return null;
 }
 
+function storedKiloUserLinksEqual(
+  left: string | BoundLinearKiloUserLink,
+  right: string | BoundLinearKiloUserLink
+): boolean {
+  if (typeof left === 'string' || typeof right === 'string') return left === right;
+  return (
+    left.kiloUserId === right.kiloUserId &&
+    left.webSessionPepperBinding === right.webSessionPepperBinding
+  );
+}
+
+/**
+ * Delete one stored link only if it still holds the exact value that was read.
+ * Redis performs the compare-and-delete atomically; adapters without the Redis
+ * scripting client re-read before deleting.
+ */
+async function deleteStoredKiloUserLinkIfUnchanged(
+  state: StateAdapter,
+  identity: PlatformIdentity,
+  expected: string | BoundLinearKiloUserLink
+): Promise<void> {
+  const key = botIdentityRedisKey(identity.platform, identity.teamId, identity.userId);
+  if (hasRedisClient(state)) {
+    const client = await state.getClient();
+    if (client && typeof client.eval === 'function') {
+      await client.eval(COMPARE_AND_DELETE_LINK_SCRIPT, {
+        keys: [`${CHAT_SDK_CACHE_KEY_PREFIX}${key}`],
+        arguments: [JSON.stringify(expected)],
+      });
+      return;
+    }
+  }
+  await withIdentityLinkLock(key, async () => {
+    const current = parseStoredKiloUserLink(await state.get<unknown>(key));
+    if (current && storedKiloUserLinksEqual(current, expected)) {
+      await state.delete(key);
+    }
+  });
+}
+
 /**
  * Look up the Kilo user ID linked to a chat-platform user.
  * Returns `null` when no mapping exists yet.
@@ -99,7 +179,7 @@ export async function resolveKiloUserId(
   if (!parsed) return null;
   if (typeof parsed === 'string') {
     if (platform === PLATFORM.LINEAR) {
-      await unlinkKiloUser(state, identity);
+      await deleteStoredKiloUserLinkIfUnchanged(state, identity, parsed);
       return null;
     }
     return parsed;
@@ -121,15 +201,17 @@ export async function linkKiloUser(
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
   const key = botIdentityRedisKey(platform, teamId, userId);
-  if (platform === PLATFORM.LINEAR) {
-    const link: BoundLinearKiloUserLink = {
-      kiloUserId,
-      webSessionPepperBinding: browserSessionPepperBinding(options?.webSessionPepper ?? null),
-    };
-    await state.set(key, link, LINEAR_BOT_LINK_TTL_MS);
-    return;
-  }
-  await state.set(key, kiloUserId);
+  await withIdentityLinkLock(key, async () => {
+    if (platform === PLATFORM.LINEAR) {
+      const link: BoundLinearKiloUserLink = {
+        kiloUserId,
+        webSessionPepperBinding: browserSessionPepperBinding(options?.webSessionPepper ?? null),
+      };
+      await state.set(key, link, LINEAR_BOT_LINK_TTL_MS);
+      return;
+    }
+    await state.set(key, kiloUserId);
+  });
 }
 
 /**
@@ -152,12 +234,12 @@ export async function verifyKiloUserLink(
   );
   if (!parsed) return false;
   if (typeof parsed === 'string') {
-    await unlinkKiloUser(state, identity);
+    await deleteStoredKiloUserLinkIfUnchanged(state, identity, parsed);
     return false;
   }
   if (parsed.kiloUserId !== kiloUserId) return false;
   if (!isBrowserSessionBindingCurrent(parsed.webSessionPepperBinding, webSessionPepper)) {
-    await unlinkKiloUser(state, identity);
+    await deleteStoredKiloUserLinkIfUnchanged(state, identity, parsed);
     return false;
   }
   return true;
@@ -165,13 +247,26 @@ export async function verifyKiloUserLink(
 
 /**
  * Remove a previously stored link.
+ *
+ * When `expectedKiloUserId` is provided, the link is removed only while it
+ * still belongs to that Kilo user, so a concurrent relink is left untouched.
  */
 export async function unlinkKiloUser(
   state: StateAdapter,
-  identity: PlatformIdentity
+  identity: PlatformIdentity,
+  expectedKiloUserId?: string
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
-  await state.delete(botIdentityRedisKey(platform, teamId, userId));
+  const key = botIdentityRedisKey(platform, teamId, userId);
+  if (expectedKiloUserId === undefined) {
+    await state.delete(key);
+    return;
+  }
+  const parsed = parseStoredKiloUserLink(await state.get<unknown>(key));
+  if (!parsed) return;
+  const storedKiloUserId = typeof parsed === 'string' ? parsed : parsed.kiloUserId;
+  if (storedKiloUserId !== expectedKiloUserId) return;
+  await deleteStoredKiloUserLinkIfUnchanged(state, identity, parsed);
 }
 
 export async function unlinkTeamKiloUsers(

@@ -40,6 +40,7 @@ import {
 import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
 import { verifyKiloUserLink } from '@/lib/bot-identity';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
@@ -102,6 +103,9 @@ jest.mock('./cloud-agent-authorization', () => ({
 }));
 jest.mock('@/lib/bot-identity', () => ({
   verifyKiloUserLink: jest.fn(async () => true),
+}));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
+  findUserById: jest.fn(),
 }));
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   findEffectiveOrganizationSsoStatus: jest.fn(async () => 'not_required'),
@@ -277,6 +281,10 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(botCloudAgentToken).mockResolvedValue(null);
   jest.mocked(verifyKiloUserLink).mockResolvedValue(true);
+  jest.mocked(findUserById).mockResolvedValue({
+    id: 'user-1',
+    web_session_pepper: 'current-pepper',
+  } as User);
   jest.mocked(findEffectiveOrganizationSsoStatus).mockResolvedValue('not_required');
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
@@ -599,11 +607,13 @@ describe('legacy token fallback guards', () => {
   });
 
   it('refuses legacy tokens on a stale Linear link during a callback continuation', async () => {
-    const params = runParams('linear');
+    const params: Parameters<typeof runBotAgent>[0] = runParams('linear');
     const sourceMessage = params.rawMessage;
+    if (!sourceMessage) throw new Error('Expected rawMessage');
     delete params.rawMessage;
     params.callbackSourceMessage = sourceMessage;
     params.user = { ...params.user, web_session_pepper: 'rotated-pepper' } as User;
+    jest.mocked(findUserById).mockResolvedValueOnce(params.user);
     jest.mocked(verifyKiloUserLink).mockResolvedValueOnce(false);
     jest.mocked(generateApiToken).mockClear();
     jest.mocked(generateCloudAgentWorkflowToken).mockClear();
@@ -620,6 +630,56 @@ describe('legacy token fallback guards', () => {
     expect(result.finalText).toMatch(/reconnect/i);
     expect(generateApiToken).not.toHaveBeenCalled();
     expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+  });
+
+  it('re-verifies the current Linear link before minting the legacy workflow token', async () => {
+    jest
+      .mocked(findUserById)
+      .mockResolvedValueOnce({
+        id: 'user-1',
+        web_session_pepper: 'current-pepper',
+      } as User)
+      .mockResolvedValueOnce({
+        id: 'user-1',
+        web_session_pepper: 'rotated-pepper',
+      } as User);
+    jest.mocked(verifyKiloUserLink).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    jest.mocked(generateApiToken).mockClear();
+    jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(findUserById).toHaveBeenCalledTimes(2);
+    expect(verifyKiloUserLink).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      { platform: 'linear', teamId: 'linear-org-1', userId: 'requester-1' },
+      'user-1',
+      'rotated-pepper'
+    );
+    expect(generateApiToken).toHaveBeenCalledTimes(1);
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.finalText).toMatch(/reconnect/i);
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('re-checks organization SSO before minting the legacy workflow token', async () => {
+    jest
+      .mocked(findEffectiveOrganizationSsoStatus)
+      .mockResolvedValueOnce('not_required')
+      .mockResolvedValueOnce('required');
+    jest.mocked(generateApiToken).mockClear();
+    jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+    const result = await runBotAgent(runParams('slack'));
+
+    expect(findEffectiveOrganizationSsoStatus).toHaveBeenCalledTimes(2);
+    expect(generateApiToken).toHaveBeenCalledTimes(1);
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.finalText).toMatch(/SSO/i);
+    expect(mockPrepareSession).not.toHaveBeenCalled();
   });
 });
 

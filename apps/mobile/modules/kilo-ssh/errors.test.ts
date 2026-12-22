@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SSH_ERROR_CODES } from './src/ReactNativeSsh.types';
-import ReactNativeSsh from './src/ReactNativeSshModule';
 import { guard, isRetryableError, SshError, translate } from './src/errors';
 
 const native = vi.hoisted(() => ({
@@ -102,7 +101,7 @@ describe('translate non-Error causes', () => {
 
 describe('guard', () => {
   it('resolves with the callback value on success', async () => {
-    await expect(guard(async () => 'ok')).resolves.toBe('ok');
+    await expect(guard(() => Promise.resolve('ok'))).resolves.toBe('ok');
   });
 
   it('translates a rejected promise into an SshError', async () => {
@@ -148,6 +147,6 @@ describe('isRetryableError', () => {
     native.isRetryableCode.mockReturnValue(expected);
 
     expect(isRetryableError(new SshError(code, 'failure'))).toBe(expected);
-    expect(ReactNativeSsh.isRetryableCode).toHaveBeenCalledWith(code);
+    expect(native.isRetryableCode).toHaveBeenCalledWith(code);
   });
 });

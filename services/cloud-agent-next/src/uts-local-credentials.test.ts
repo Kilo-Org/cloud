@@ -190,8 +190,12 @@ describe('requestUtsLocalCredential', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('keeps a 403 refusal fail-closed for a malformed body', async () => {
+  it('keeps a 403 refusal fail-closed for a malformed or oversized body', async () => {
     answer(403, '{');
+    await expect(
+      requestUtsLocalCredential(env, '/internal/sandbox-grants', 'uts:sandbox-grant.issue', END)
+    ).resolves.toEqual({ status: 'unavailable', dispatched: true });
+    answer(403, JSON.stringify({ error: 'access_denied', error_description: 'x'.repeat(8_192) }));
     await expect(
       requestUtsLocalCredential(env, '/internal/sandbox-grants', 'uts:sandbox-grant.issue', END)
     ).resolves.toEqual({ status: 'unavailable', dispatched: true });
@@ -205,7 +209,7 @@ describe('requestUtsLocalCredential', () => {
     });
   });
 
-  it('aborts a stalled STS token mint at the default deadline', async () => {
+  it('aborts a stalled STS token mint at the STS client deadline', async () => {
     vi.useFakeTimers();
     let mintCalls = 0;
     const stalled = stsWithMint(() => {
@@ -230,10 +234,67 @@ describe('requestUtsLocalCredential', () => {
       }
     );
     await vi.advanceTimersByTimeAsync(3_000);
+    expect(outcome).toBe('pending');
+    await vi.advanceTimersByTimeAsync(7_000);
     expect(outcome).toEqual({ status: 'unavailable' });
     await expect(request).resolves.toEqual({ status: 'unavailable' });
     expect(mintCalls).toBe(1);
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('gives a cold STS mint its attempt window before starting the UTS deadline', async () => {
+    vi.useFakeTimers();
+    const minted = stsWithMint(
+      request =>
+        new Promise<MintResult>(resolve => {
+          setTimeout(
+            () =>
+              resolve({
+                status: 'ok',
+                tokens: request.tokens.map(entry => ({
+                  status: 'issued' as const,
+                  audience: entry.audience,
+                  scope: entry.scope,
+                  token: 'synthetic-cold-sts-token',
+                  jti: crypto.randomUUID(),
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                })),
+              }),
+            4_000
+          );
+        })
+    );
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ grant_id: 'grant-1', expires_at: 1_800 }), { status: 200 })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const request = requestUtsLocalCredential(
+      { ...env, STS: minted },
+      '/internal/sandbox-grants',
+      'uts:sandbox-grant.issue',
+      END
+    );
+    let outcome: Awaited<typeof request> | 'pending' | 'rejected' = 'pending';
+    void request.then(
+      value => {
+        outcome = value;
+      },
+      () => {
+        outcome = 'rejected';
+      }
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(outcome).toBe('pending');
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The mint starts after the token client's 10 ms batch window, so allow that on top of 4 s.
+    await vi.advanceTimersByTimeAsync(1_100);
+    await expect(request).resolves.toMatchObject({
+      status: 'ok',
+      body: { grant_id: 'grant-1', expires_at: 1_800 },
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -279,10 +340,8 @@ describe('requestUtsLocalCredential', () => {
       },
       cancel,
     });
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(stream, { status: 200 }))
-    );
+    const fetchMock = vi.fn(async () => new Response(stream, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
     const request = requestUtsLocalCredential(
       freshEnv(),
       '/internal/sandbox-grants',
@@ -298,6 +357,10 @@ describe('requestUtsLocalCredential', () => {
         outcome = 'rejected';
       }
     );
+    // The token client mints after its 10 ms batch window; the UTS body deadline starts then.
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(outcome).toBe('pending');
     await vi.advanceTimersByTimeAsync(3_000);
     expect(outcome).toEqual({ status: 'unavailable', dispatched: true });
     await expect(request).resolves.toEqual({ status: 'unavailable', dispatched: true });

@@ -489,7 +489,11 @@ describe('retireSandboxGrants', () => {
     request.mockImplementation((...args) => {
       calls++;
       const options = args[6] as { signal?: AbortSignal } | undefined;
-      if (calls === 1) return Promise.resolve({ status: 'ok', body: null });
+      if (calls === 1) {
+        return new Promise(resolve =>
+          setTimeout(() => resolve({ status: 'ok', body: null }), 3_000)
+        );
+      }
       const signal = options?.signal;
       if (signal === undefined) return Promise.resolve({ status: 'unavailable' });
       return new Promise(resolve => {
@@ -502,8 +506,10 @@ describe('retireSandboxGrants', () => {
     });
     const retiring = retireSandboxGrants({ env, storage, all: false, now: NOW });
     await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(calls).toBe(2);
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(await retiring).toBe(NOW + 60_000);
     expect(request).toHaveBeenCalledTimes(2);
     await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({

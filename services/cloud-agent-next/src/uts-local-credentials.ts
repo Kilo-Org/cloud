@@ -1,6 +1,6 @@
 import { stsBrokerProof, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { MintBinding } from '@kilocode/service-token-client';
+import { WORKER_ATTEMPT_TIMEOUT_MS, type MintBinding } from '@kilocode/service-token-client';
 import { UTS_ENDPOINTS, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
@@ -75,15 +75,23 @@ export async function requestUtsLocalCredential(
 > {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
+  // STS may need its full client attempt window to mint on a cold object, so the UTS fetch/body
+  // deadline starts once the token is held. The caller signal still caps both steps.
+  const tokenDeadline = requestDeadline(options?.signal, WORKER_ATTEMPT_TIMEOUT_MS);
+  let token: Awaited<ReturnType<typeof readStsToken>>;
+  try {
+    token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx, {
+      brokerProof: stsBrokerProof(env),
+      signal: tokenDeadline.signal,
+    });
+  } finally {
+    tokenDeadline.clear();
+  }
+  if (token.kind !== 'token') return { status: 'unavailable' };
   const deadline = requestDeadline(options?.signal, options?.timeoutMs ?? 3_000);
   let response: Response | undefined;
   let bodyClaimed = false;
   try {
-    const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx, {
-      brokerProof: stsBrokerProof(env),
-      signal: deadline.signal,
-    });
-    if (token.kind !== 'token') return { status: 'unavailable' };
     try {
       response = await fetch(`${UTS_ENDPOINTS[environment.data].issuer}${path}`, {
         method,
@@ -102,9 +110,7 @@ export async function requestUtsLocalCredential(
         if (response.body) {
           bodyClaimed = true;
           refusal = await readBoundedBody(response.body, 8192, { signal: deadline.signal });
-          if (!refusal.ok && refusal.reason !== 'too_large') {
-            return { status: 'unavailable', dispatched: true };
-          }
+          if (!refusal.ok) return { status: 'unavailable', dispatched: true };
         }
         const parsed = refusal?.ok
           ? DenialSchema.safeParse(JSON.parse(new TextDecoder().decode(refusal.bytes)))

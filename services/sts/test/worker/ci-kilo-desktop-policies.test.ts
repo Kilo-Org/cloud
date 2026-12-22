@@ -125,13 +125,19 @@ describe.each(CASES)('$workload', entry => {
       expect(identity.jobWorkflowRefs).toEqual([workflow(entry.job)]);
       expect(identity.repoContextRef).toEqual({ callerWorkflowRef: workflow(entry.caller) });
       expect(policy.secrets).toEqual(entry.names);
-      // Every name resolves through /shared; a plain local /ci row may still shadow its /shared
-      // twin until the cleanup deletes it, so none is local-only.
-      expect(policy.localOnlySecrets).toBeUndefined();
+      const preview = entry.environment === 'preview';
+      if (preview) {
+        // Preview policies are isolated from /shared production signing, notarization, and Sentry
+        // secrets: every granted name must resolve from its own /ci/<workload> folder only.
+        expect(policy.localOnlySecrets).toEqual(entry.names);
+      } else {
+        // Production policies keep resolving their existing names through /shared.
+        expect(policy.localOnlySecrets).toBeUndefined();
+      }
       const { path } = bundleFolder(policy);
       expect(path).toBe(`/ci/${entry.workload}`);
-      // Wave 4 drops the temporary Desktop preview aliases; no Desktop CI policy approves an
-      // alias, so every granted name resolves straight from its canonical /shared row.
+      // No Desktop CI policy approves an alias, so every granted name resolves from its own row
+      // or (production only) its canonical /shared row.
       expect(policy.aliases).toBeUndefined();
       const shared = {
         entries: [...entry.names, 'SENTRY_AUTH_TOKEN'].map(name => ({
@@ -151,13 +157,20 @@ describe.each(CASES)('$workload', entry => {
         policy.aliases,
         policy.localOnlySecrets
       );
-      expect(fallback).toMatchObject({
-        missing: [],
-        secrets: Object.fromEntries(
-          entry.names.map(name => [name, { value: `shared-fixture-for-${name}`, source: 'shared' }])
-        ),
-      });
-      expect(Object.keys(fallback.secrets)).toEqual(entry.names);
+      if (preview) {
+        expect(fallback).toEqual({ missing: entry.names, secrets: {}, retainedSince: {} });
+      } else {
+        expect(fallback).toMatchObject({
+          missing: [],
+          secrets: Object.fromEntries(
+            entry.names.map(name => [
+              name,
+              { value: `shared-fixture-for-${name}`, source: 'shared' },
+            ])
+          ),
+        });
+        expect(Object.keys(fallback.secrets)).toEqual(entry.names);
+      }
       // The local /ci plain rows stay until the Infisical cleanup deletes them; while they exist
       // they serve first with their own value, so a same-named /shared row never masks them.
       const plain = [...RELEASE_NAMES, 'UNRELATED_TOKEN'].map(name => ({
@@ -346,6 +359,91 @@ describe('Desktop custom GitHub subjects', () => {
       })
     ).toContain('identity.repoContextRef must pin the caller workflow to the only listed ref');
   });
+
+  it.each(CASES.filter(entry => entry.environment === 'preview'))(
+    'rejects $workload if a granted secret is not local-only or an alias targets /shared',
+    entry => {
+      const { policy } = desktopPolicy(entry.workload);
+      expect(policyFileProblems(policy)).toEqual([]);
+      for (const name of entry.names) {
+        const missingLocal = {
+          ...policy,
+          localOnlySecrets: (policy.localOnlySecrets ?? []).filter(secret => secret !== name),
+        };
+        expect(policyFileProblems(missingLocal)).toContain(
+          `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+        );
+      }
+      expect(
+        policyFileProblems({ ...policy, aliases: { [entry.names[0]!]: 'OTHER_SECRET' } })
+      ).toContain('a preview github-oidc policy cannot declare aliases into /shared');
+    }
+  );
+
+  it.each(['Preview', 'PREVIEW'])(
+    'applies the preview requirement when identity.environment is %s',
+    environment => {
+      const { policy, identity } = desktopPolicy('ci-kilo-desktop-sentry-preview');
+      const name = policy.secrets[0]!;
+      const mixed = { ...policy, identity: { ...identity, environment } };
+      expect(policyFileProblems(mixed)).toEqual([]);
+      expect(policyFileProblems({ ...mixed, localOnlySecrets: undefined }).join('\n')).toContain(
+        `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+      );
+      expect(
+        policyFileProblems({ ...mixed, aliases: { [name]: 'OTHER_SECRET' } }).join('\n')
+      ).toContain('a preview github-oidc policy cannot declare aliases into /shared');
+    }
+  );
+
+  it('checks preview rules on each served environment with its environment grants merged', () => {
+    const { policy } = desktopPolicy('ci-kilo-desktop-sentry-preview');
+    const name = policy.secrets[0]!;
+    const productionLocalOnly = {
+      ...policy,
+      localOnlySecrets: undefined,
+      environmentGrants: {
+        production: {
+          audiences: policy.audiences,
+          scopes: policy.scopes,
+          secrets: [],
+          localOnlySecrets: [...policy.secrets],
+          dynamic: [],
+          aliases: undefined,
+        },
+      },
+    };
+    expect(policyFileProblems(productionLocalOnly)).toEqual([]);
+    expect(
+      policyFileProblems({
+        ...productionLocalOnly,
+        environments: ['development', 'production'],
+      }).join('\n')
+    ).toContain(
+      `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+    );
+    expect(
+      policyFileProblems({
+        ...productionLocalOnly,
+        environmentGrants: {
+          production: {
+            ...productionLocalOnly.environmentGrants.production,
+            aliases: { [name]: 'OTHER_SECRET' },
+          },
+        },
+      }).join('\n')
+    ).toContain('a preview github-oidc policy cannot declare aliases into /shared');
+  });
+
+  it.each(CASES.filter(entry => entry.environment === 'production'))(
+    'keeps $workload resolving production secrets from /shared without local-only overrides',
+    entry => {
+      const { policy } = desktopPolicy(entry.workload);
+      expect(policyFileProblems(policy)).toEqual([]);
+      expect(policy.localOnlySecrets).toBeUndefined();
+      expect(policy.aliases).toBeUndefined();
+    }
+  );
 
   it.each(CASES.map(entry => entry.workload))('requires a protected ref on %s', workload => {
     const { policy, identity } = desktopPolicy(workload);

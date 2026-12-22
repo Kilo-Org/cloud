@@ -2124,6 +2124,28 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
 }
 
 /**
+ * Rules a policy served in one STS environment must meet when its GitHub identity binds the
+ * preview environment, whatever its case: every granted secret resolves from its own workload
+ * folder, and no alias targets /shared.
+ */
+function previewProblems(policy: Policy, identity: GithubIdentity): string[] {
+  if (identity.environment?.toLowerCase() !== 'preview') return [];
+  const problems: string[] = [];
+  const localOnly = new Set(policy.localOnlySecrets ?? []);
+  for (const name of policy.secrets) {
+    if (!localOnly.has(name)) {
+      problems.push(
+        `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+      );
+    }
+  }
+  if (Object.keys(policy.aliases ?? {}).length > 0) {
+    problems.push('a preview github-oidc policy cannot declare aliases into /shared');
+  }
+  return problems;
+}
+
+/**
  * Cross-field checks a single schema cannot express. Returns one message per problem. `registry`
  * is the scope registry the grants are checked against, and `pins` the Cloudflare permission
  * groups and zones deploy grants are checked against; tests pass their own.
@@ -2145,29 +2167,37 @@ export function policyFileProblems(
   }
   for (const environment of STS_ENVIRONMENTS) {
     const grants = policy.environmentGrants[environment];
-    if (grants === undefined) continue;
-    if (!policy.environments.includes(environment)) {
-      problems.push(
-        `environmentGrants.${environment} names an environment the policy does not list`
-      );
-    }
-    if (
-      grants.audiences.length +
-        grants.scopes.length +
-        grants.secrets.length +
-        grants.dynamic.length +
-        (grants.localOnlySecrets?.length ?? 0) ===
-        0 &&
-      Object.keys(grants.aliases ?? {}).length === 0
-    ) {
-      problems.push(`environmentGrants.${environment} grants nothing`);
-    }
-    for (const problem of appliedPolicyProblems(
-      effectivePolicy(policy, environment),
-      registry,
-      pins
-    )) {
-      if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
+    if (grants !== undefined) {
+      if (!policy.environments.includes(environment)) {
+        problems.push(
+          `environmentGrants.${environment} names an environment the policy does not list`
+        );
+      }
+      if (
+        grants.audiences.length +
+          grants.scopes.length +
+          grants.secrets.length +
+          grants.dynamic.length +
+          (grants.localOnlySecrets?.length ?? 0) ===
+          0 &&
+        Object.keys(grants.aliases ?? {}).length === 0
+      ) {
+        problems.push(`environmentGrants.${environment} grants nothing`);
+      }
+      const effective = effectivePolicy(policy, environment);
+      const effectiveProblems = appliedPolicyProblems(effective, registry, pins);
+      if (effective.identity.kind === 'github-oidc') {
+        effectiveProblems.push(...previewProblems(effective, effective.identity));
+      }
+      for (const problem of effectiveProblems) {
+        if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
+      }
+    } else if (policy.environments.includes(environment)) {
+      const effective = effectivePolicy(policy, environment);
+      if (effective.identity.kind !== 'github-oidc') continue;
+      for (const problem of previewProblems(effective, effective.identity)) {
+        if (!problems.includes(problem)) problems.push(problem);
+      }
     }
   }
   return problems;

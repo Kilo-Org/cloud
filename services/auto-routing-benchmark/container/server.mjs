@@ -70,6 +70,29 @@ const LEGACY_STOP_REASONS = [
   'server_misconfigured',
   'model_permanently_failed',
 ];
+// Transport, credential and identity headers the proxy controls. A protocol role mapped to
+// one of these could collide with the capability or break the hop, so the snapshot is refused.
+const RESERVED_PROTOCOL_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-api-key',
+  'x-internal-api-key',
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+  'content-type',
+  'accept',
+  'accept-encoding',
+  'expect',
+  'forwarded',
+]);
 const PROTOCOL_RESULT = parseCaseProtocol();
 const PROTOCOL = PROTOCOL_RESULT.config;
 const PROXY_HEADERS = PROTOCOL?.headers ?? LEGACY_CASE_HEADERS;
@@ -84,6 +107,22 @@ function parsePositiveInteger(value) {
 
 function isHeaderName(value) {
   return typeof value === 'string' && /^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(value);
+}
+
+function isSafeInferencePath(value) {
+  if (typeof value !== 'string' || value.length < 2) return false;
+  if (!value.startsWith('/') || value.startsWith('//') || value.endsWith('/')) return false;
+  if (value.includes('\\') || value.includes('?') || value.includes('#') || value.includes('..')) {
+    return false;
+  }
+  if (/[\s\x00-\x1f\x7f]/.test(value)) return false;
+  // Refuse percent-encoded dot segments or any spelling URL parsing would rewrite.
+  try {
+    const resolved = new URL(value, 'https://example.test');
+    return resolved.origin === 'https://example.test' && resolved.pathname === value;
+  } catch {
+    return false;
+  }
 }
 
 function parseCaseProtocol() {
@@ -125,12 +164,7 @@ function parseCaseProtocol() {
     probeBodyMaxBytes,
     probeResponseMaxBytes,
   } = value;
-  if (
-    typeof inferencePath !== 'string' ||
-    !inferencePath.startsWith('/') ||
-    inferencePath.includes('..') ||
-    /\s/.test(inferencePath)
-  ) {
+  if (!isSafeInferencePath(inferencePath)) {
     return { invalid: true, config: null };
   }
   if (
@@ -155,9 +189,19 @@ function parseCaseProtocol() {
     'stop',
   ];
   const normalizedHeaders = {};
+  const seenHeaders = new Set();
   for (const name of headerNames) {
-    if (!isHeaderName(headers[name])) return { invalid: true, config: null };
-    normalizedHeaders[name] = headers[name];
+    const header = headers[name];
+    if (
+      !isHeaderName(header) ||
+      RESERVED_PROTOCOL_HEADERS.has(header) ||
+      header.startsWith('x-forwarded-') ||
+      seenHeaders.has(header)
+    ) {
+      return { invalid: true, config: null };
+    }
+    seenHeaders.add(header);
+    normalizedHeaders[name] = header;
   }
   if (!Array.isArray(stopReasons) || stopReasons.length === 0) {
     return { invalid: true, config: null };
@@ -287,6 +331,8 @@ const PERMANENT_RESULT_REJECTION_STATUSES = new Set([400, 401, 403, 404, 413]);
 const RUN_DELIVERY_STATE_HEADER = PROXY_HEADERS.deliveryState;
 const ADMISSION_HEADER = PROXY_HEADERS.admission;
 const PROXY_DROPPED_HEADERS = new Set([
+  // Proxy-owned protocol headers, including any contract rename outside the x-kilo- prefix.
+  ...Object.values(PROXY_HEADERS),
   'authorization',
   'x-api-key',
   'cookie',
@@ -304,12 +350,6 @@ const PROXY_DROPPED_HEADERS = new Set([
   'content-length',
   'accept-encoding',
   'expect',
-  'x-kilo-benchmark-case',
-  // Set by this proxy only: a CLI value must never choose the billing identity.
-  'x-kilo-benchmark-model-request-id',
-  // Never accepted inbound: a stop is a Worker-origin refusal marker only.
-  'x-kilo-benchmark-stop',
-  'x-kilo-benchmark-admission',
 ]);
 // Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
 // credentials; no legitimate CLI protocol header uses them.
@@ -506,6 +546,13 @@ async function proxyRequest(req, res, proxy) {
       api !== undefined
         ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
         : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
+    if (api !== undefined && target.origin !== new URL(proxy.url).origin) {
+      // Protocol validation refuses such a path; keep the origin check as a fail-closed
+      // backstop so the capability can never reach another host.
+      revokeCaseProxy(proxy, 'invalid_inference_target');
+      sendJson(res, 503, { error: 'benchmark case grant invalid' });
+      return;
+    }
     // One id per outbound model request, minted here and sent once: a CLI-supplied value is
     // stripped above, and the Worker requires a UUID for its one-time admission. Each route
     // class sends exactly its own credential: the capability for inference, the organization

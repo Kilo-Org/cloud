@@ -21,7 +21,6 @@ import {
   BENCHMARK_CASE_INFERENCE_URL_PATH,
   BENCHMARK_CASE_MAX_ENCODED_LENGTH,
   BENCHMARK_CASE_PROTOCOL_ENV,
-  BENCHMARK_CASE_PROTOCOL_VERSION,
   BENCHMARK_CASE_RESULT_BODY_MAX_BYTES,
   BENCHMARK_CASE_RESULT_HEADER,
   BENCHMARK_CASE_RESULT_SCOPE,
@@ -89,8 +88,10 @@ describe('benchmark inference wire contract', () => {
     expect(BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS).toBe(128_000);
     const protocol = benchmarkCaseProtocolConfig();
     expect(BENCHMARK_CASE_PROTOCOL_ENV).toBe('KILO_BENCHMARK_CASE_PROTOCOL');
+    // The container accepts only wire version 1; pin the literal so constant drift fails.
+    expect(protocol.version).toBe(1);
     expect(protocol).toEqual({
-      version: BENCHMARK_CASE_PROTOCOL_VERSION,
+      version: 1,
       caseCapabilityTtlMs: BENCHMARK_CASE_TTL_MS,
       inferencePath: BENCHMARK_CASE_INFERENCE_PATH,
       bodyMaxBytes: BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,

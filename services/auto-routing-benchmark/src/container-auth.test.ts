@@ -2195,6 +2195,116 @@ it('fails closed when the injected protocol configuration is malformed', async (
   await running.done;
 });
 
+async function expectInjectedProtocolRejected(protocol: unknown) {
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(protocol));
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant expired' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+}
+
+const unsafeProtocolPaths: Array<[string, string]> = [
+  ['protocol-relative', '//evil.test'],
+  ['backslash', '/\\evil.test'],
+  ['root', '/'],
+  ['trailing slash', '/case-inference/'],
+  ['query', '/case-inference?x=1'],
+  ['fragment', '/case-inference#x'],
+  ['parent segment', '/case-inference/../elsewhere'],
+  ['encoded parent segment', '/case-inference/%2e%2e/elsewhere'],
+];
+
+it.each(unsafeProtocolPaths)(
+  'fails closed on an unsafe injected inferencePath (%s)',
+  async (_label, inferencePath) => {
+    const canonical = benchmarkCaseProtocolConfig();
+    await expectInjectedProtocolRejected({ ...canonical, inferencePath });
+  }
+);
+
+const invalidProtocolHeaders: Array<[string, Record<string, string>]> = [
+  [
+    'duplicate role target',
+    { admission: 'x-shared-benchmark-header', stop: 'x-shared-benchmark-header' },
+  ],
+  ['authorization', { modelRequestId: 'authorization' }],
+  ['host', { usageId: 'host' }],
+  ['content-length', { caseResult: 'content-length' }],
+  ['forwarded prefix', { deliveryState: 'x-forwarded-for' }],
+];
+
+it.each(invalidProtocolHeaders)(
+  'fails closed on an invalid injected protocol header mapping (%s)',
+  async (_label, overrides) => {
+    const canonical = benchmarkCaseProtocolConfig();
+    await expectInjectedProtocolRejected({
+      ...canonical,
+      headers: { ...canonical.headers, ...overrides },
+    });
+  }
+);
+
+it('strips configured protocol headers from CLI requests outside the x-kilo prefix', async () => {
+  const canonical = benchmarkCaseProtocolConfig();
+  const headers = {
+    ...canonical.headers,
+    admission: 'x-custom-admission',
+    usageId: 'x-custom-usage-id',
+    modelRequestId: 'x-custom-model-request-id',
+    case: 'x-custom-case',
+    caseResult: 'x-custom-case-result',
+    controlToken: 'x-custom-control-token',
+    deliveryState: 'x-custom-delivery-state',
+    stop: 'x-custom-stop',
+  };
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify({ ...canonical, headers }));
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy }, undefined, {
+    headers: { [headers.controlToken]: CONTROL_TOKEN },
+  });
+  await flushServer();
+
+  const inbound = Object.fromEntries(Object.values(headers).map(name => [name, 'cli-supplied']));
+  expect(
+    await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
+      accept: 'application/json',
+      ...inbound,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+
+  const [, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  const sent = init.headers as Record<string, string>;
+  for (const name of Object.values(headers)) {
+    if (name === headers.modelRequestId) continue;
+    expect(sent).not.toHaveProperty(name);
+  }
+  expect(sent).toMatchObject({
+    authorization: caseInferenceProxy.authorization,
+    accept: 'application/json',
+  });
+  expect(sent[headers.modelRequestId]).not.toBe('cli-supplied');
+  expect(sent[headers.modelRequestId]).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  );
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
 it.each(['', 'not-a-number', '0', '-1'])(
   'fails closed on an invalid case TTL configuration %j',
   async ttl => {

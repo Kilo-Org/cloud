@@ -23,6 +23,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import { productionStsRoute } from './production-sts-route';
 
+export { BENCHMARK_CASE_INFERENCE_STS_PATH };
+
 const route = productionStsRoute({
   scopeContract: STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   path: BENCHMARK_CASE_INFERENCE_STS_PATH,

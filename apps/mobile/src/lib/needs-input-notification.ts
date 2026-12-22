@@ -39,6 +39,7 @@ import {
   needsInputAttentionKindForStatus,
   needsInputCategoryId,
   NOTIFICATION_PREFERENCE_DEFAULTS,
+  NOTIFICATION_PREVIEW_MODES,
   type NotificationPreviews,
   type PushData,
 } from '@kilocode/notifications';
@@ -316,7 +317,7 @@ function needsRepublish(
     postedRaiseChanged(notifiedRow, next) ||
     notifiedRow.prUrl !== next.prUrl ||
     notifiedRow.previews !== next.previews ||
-    (next.previews === 'full' && notifiedRow.title !== next.title)
+    (next.previews === NOTIFICATION_PREVIEW_MODES[1] && notifiedRow.title !== next.title)
   );
 }
 
@@ -336,7 +337,7 @@ function pushDataForRow(
 }
 
 function notificationContentForRow(row: NeedsInputNotificationRow) {
-  if (row.previews === 'full') {
+  if (row.previews === NOTIFICATION_PREVIEW_MODES[1]) {
     return { title: row.title, body: i18n.t('agentChat.questionCard.title') };
   }
   return genericPushContentForPushData(pushDataForRow(row), getLanguageSnapshot());

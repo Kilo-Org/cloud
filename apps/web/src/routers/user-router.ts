@@ -1,4 +1,9 @@
-import { NOTIFICATION_PREFERENCE_DEFAULTS } from '@kilocode/notifications';
+import {
+  NOTIFICATION_CATEGORY_KEYS,
+  NOTIFICATION_PREFERENCE_COLUMNS,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  NotificationPreferenceUpdateSchema,
+} from '@kilocode/notifications';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -3187,67 +3192,29 @@ export const userRouter = createTRPCRouter({
 
   setNotificationPreferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
-    .input(
-      z.object({
-        chatMessages: z.boolean().optional(),
-        agentAttention: z.boolean().optional(),
-        agentUpdates: z.boolean().optional(),
-        sessionStatus: z.boolean().optional(),
-        kiloclawActivity: z.boolean().optional(),
-        balanceAlerts: z.boolean().optional(),
-        spendAlerts: z.boolean().optional(),
-        securityFindings: z.boolean().optional(),
-        notificationPreviews: z.enum(['generic', 'full']).optional(),
-        // Legacy shipped-client input: still accepted and writes the same column as `agentUpdates`.
-        agentPushEnabled: z.boolean().optional(),
-      })
-    )
+    .input(NotificationPreferenceUpdateSchema)
     .mutation(async ({ ctx, input }) => {
       // When both are provided, the explicit `agentUpdates` key wins over the legacy
       // `agentPushEnabled` key. Clients normally send only one.
       const agentPush = input.agentUpdates ?? input.agentPushEnabled;
 
-      // Map the new camelCase API keys to the underlying physical columns. Only
+      // Map the canonical camelCase keys to the underlying physical columns. Only
       // include a column in the upsert when the caller actually provided it, so
       // omitted columns keep their DB default on insert and are left untouched
       // on update.
       const set: Record<string, boolean | string> = {};
       const values: Record<string, boolean | string> = {};
-      if (input.chatMessages !== undefined) {
-        set.chat_messages_enabled = input.chatMessages;
-        values.chat_messages_enabled = input.chatMessages;
-      }
-      if (input.agentAttention !== undefined) {
-        set.agent_attention_enabled = input.agentAttention;
-        values.agent_attention_enabled = input.agentAttention;
-      }
-      if (input.sessionStatus !== undefined) {
-        set.session_status_enabled = input.sessionStatus;
-        values.session_status_enabled = input.sessionStatus;
-      }
-      if (input.kiloclawActivity !== undefined) {
-        set.kiloclaw_activity_enabled = input.kiloclawActivity;
-        values.kiloclaw_activity_enabled = input.kiloclawActivity;
-      }
-      if (input.balanceAlerts !== undefined) {
-        set.balance_alerts_enabled = input.balanceAlerts;
-        values.balance_alerts_enabled = input.balanceAlerts;
-      }
-      if (input.spendAlerts !== undefined) {
-        set.spend_alerts_enabled = input.spendAlerts;
-        values.spend_alerts_enabled = input.spendAlerts;
-      }
-      if (input.securityFindings !== undefined) {
-        set.security_findings_enabled = input.securityFindings;
-        values.security_findings_enabled = input.securityFindings;
+      for (const key of NOTIFICATION_CATEGORY_KEYS) {
+        const value = key === 'agentUpdates' ? agentPush : input[key];
+        if (value !== undefined) {
+          const column = NOTIFICATION_PREFERENCE_COLUMNS[key];
+          set[column] = value;
+          values[column] = value;
+        }
       }
       if (input.notificationPreviews !== undefined) {
         set.notification_previews = input.notificationPreviews;
         values.notification_previews = input.notificationPreviews;
-      }
-      if (agentPush !== undefined) {
-        set.agent_push_enabled = agentPush;
-        values.agent_push_enabled = agentPush;
       }
 
       if (Object.keys(set).length > 0) {

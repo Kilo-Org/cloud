@@ -390,8 +390,12 @@ export async function fetchIsolatedWorkspace(
     const seed = blobless || historyStep ? null : await readLocalSeed(input, scratch);
     await createBareRepository(bare);
     if (seed !== null) await seedBareRepository(bare, seed);
+    // The scratch repository is discarded after the import; prevent fetch from
+    // starting a detached maintenance process that could repack it concurrently.
     const fetched = await input.runRemote(
       [
+        '-c',
+        'maintenance.auto=false',
         ...input.remoteConfig,
         'fetch',
         '--no-write-fetch-head',

@@ -134,8 +134,51 @@ function objectCount(stdout: string): number {
       .split('\n')
       .map(line => line.split(': '))
   );
-  return Number(values.count) + Number(values['in-pack']);
+  // A loose object that is also stored in a pack is reported by both counts;
+  // subtract the redundant loose copies so only unique stored objects remain.
+  return Number(values.count) + Number(values['in-pack']) - Number(values['prune-packable'] ?? 0);
 }
+
+it('counts each stored object once when loose and packed copies coexist', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-objects-'));
+  try {
+    const fixture = await createFetchFixture(root, 2);
+    await gitOutput(fixture.checkout, ['repack', '-a'], fixture.env);
+    const counted = await gitOutput(fixture.checkout, ['count-objects', '-v'], fixture.env);
+    const uniqueObjects = (
+      await gitOutput(fixture.checkout, ['rev-list', '--objects', '--all'], fixture.env)
+    )
+      .split('\n')
+      .filter(Boolean).length;
+    expect(objectCount(counted)).toBe(uniqueObjects);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('disables automatic maintenance during the isolated fetch', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-maintenance-'));
+  try {
+    const fixture = await createFetchFixture(root, 2);
+    const remoteCalls: string[][] = [];
+    const input = isolatedFetchInput(
+      fixture,
+      async args => {
+        remoteCalls.push(args);
+      },
+      []
+    );
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    const fetchCall = remoteCalls.find(args => args.includes('fetch'));
+    expect(fetchCall).toBeDefined();
+    const configIndex = fetchCall!.findIndex(
+      (arg, index) => arg === '-c' && fetchCall![index + 1] === 'maintenance.auto=false'
+    );
+    expect(configIndex).toBeGreaterThanOrEqual(0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 it.skipIf(process.platform !== 'linux' || process.getuid?.() !== 0)(
   'fetches protected refs and resolves the default branch without exposing the credential',

@@ -24,6 +24,7 @@ import { KiloPassIssuanceSource } from './enums';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
 import type { PaidCreditGrant } from '@kilocode/web-shared/lib/paidCreditPolicy';
+import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { KiloPassPaymentProvider } from './enums';
 import {
   grantCreditForCategory,
@@ -414,7 +415,12 @@ export async function issueBaseCreditsForIssuance(
   const [termCredit] = params.paidCredit
     ? []
     : await tx
-        .select({ policy: credit_transactions.paid_credit_policy })
+        .select({
+          policy: credit_transactions.paid_credit_policy,
+          stripePaymentId: credit_transactions.stripe_payment_id,
+          issueMonth: kilo_pass_issuances.issue_month,
+          stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id,
+        })
         .from(kilo_pass_issuances)
         .innerJoin(
           kilo_pass_issuance_items,
@@ -434,11 +440,50 @@ export async function issueBaseCreditsForIssuance(
         )
         .orderBy(sql`${kilo_pass_issuances.issue_month} DESC`)
         .limit(1);
+
+  // If the latest `stripe_invoice` header was promoted from a raced `cron` issuance
+  // (its Base credit_transaction has a `kilo-pass-yearly-base:` payment ID), check any
+  // upgrade top-up transaction first, then derive the paid term's policy from the
+  // promoted issuance month so post-cutoff upgrades do not inherit a prior `legacy` term.
+  let inheritedTermPolicy: 'legacy' | 'one_year' =
+    termCredit?.policy === 'one_year' ? 'one_year' : 'legacy';
+  if (
+    !params.paidCredit &&
+    termCredit &&
+    inheritedTermPolicy !== 'one_year' &&
+    termCredit.stripePaymentId?.startsWith('kilo-pass-yearly-base:')
+  ) {
+    if (termCredit.stripeInvoiceId) {
+      const [topUpCredit] = await tx
+        .select({ policy: credit_transactions.paid_credit_policy })
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.kilo_user_id, kiloUserId),
+            eq(
+              credit_transactions.stripe_payment_id,
+              `kilo-pass-base-upgrade-topup:${termCredit.stripeInvoiceId}:${termCredit.issueMonth}`
+            )
+          )
+        )
+        .limit(1);
+      if (topUpCredit?.policy === 'one_year') {
+        inheritedTermPolicy = 'one_year';
+      }
+    }
+    if (
+      inheritedTermPolicy !== 'one_year' &&
+      getPaidCreditTerms('pass', `${termCredit.issueMonth}T00:00:00.000Z`) === 'one_year'
+    ) {
+      inheritedTermPolicy = 'one_year';
+    }
+  }
+
   const paidCredit: PaidCreditGrant = params.paidCredit ?? {
     source: subscription.payment_provider === KiloPassPaymentProvider.AppStore ? 'apple' : 'pass',
     purchasedAt: subscription.started_at ?? issuance.created_at,
     issuedAt: params.issuedAt ?? issuance.created_at,
-    terms: termCredit?.policy === 'one_year' ? 'one_year' : 'legacy',
+    terms: inheritedTermPolicy,
   };
 
   // Use processTopUp() as the canonical way to create paid credits, while keeping

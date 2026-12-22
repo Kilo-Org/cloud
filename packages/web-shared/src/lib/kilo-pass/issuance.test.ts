@@ -438,6 +438,86 @@ test('createOrGetIssuanceHeader promotes an existing cron header to stripe_invoi
   );
 });
 
+test('promoted post-cutoff cron header grants one_year on subsequent cron months without mutating prior legacy credits', async () => {
+  const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+  const { subscriptionId } = await createTestSubscription({
+    kiloUserId: user.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-01T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const initial = await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-06-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_legacy_${crypto.randomUUID()}`,
+    });
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId,
+      issuanceId: initial.issuanceId,
+      kiloUserId: user.id,
+      amountUsd: 19,
+      stripeInvoiceId: `in_legacy_${crypto.randomUUID()}`,
+      description: 'Legacy annual Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-01T00:00:00.000Z', terms: 'legacy' },
+    });
+
+    // Simulate a raced post-cutoff cron grant (2026-11-01) that inherited legacy, then got promoted.
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const racedGrant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId,
+      issuanceId: raced.issuanceId,
+      kiloUserId: user.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subscriptionId}:2026-11-01`,
+      description: 'Raced cron Month 1',
+      issuedAt: '2026-11-17T08:50:28.000Z',
+    });
+    const racedCredit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, racedGrant.creditTransactionId ?? ''),
+    });
+    expect(racedCredit?.paid_credit_policy).toBe('legacy');
+
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_promoted_${crypto.randomUUID()}`,
+    });
+
+    // Month 2 (2026-12-01) must now receive one_year, not legacy.
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-12-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId,
+      issuanceId: month2.issuanceId,
+      kiloUserId: user.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subscriptionId}:2026-12-01`,
+      description: 'Month 2 after promoted upgrade',
+      issuedAt: '2026-12-17T08:50:28.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('one_year');
+    expect(new Date(month2Credit?.expiry_date ?? '').toISOString()).toBe(
+      '2027-12-17T08:50:28.000Z'
+    );
+  });
+});
+
 test('bonus issuance creates expiry and correct baseline microdollars_used', async () => {
   const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 123 });
   const { subscriptionId } = await createTestSubscription({

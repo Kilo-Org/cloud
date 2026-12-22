@@ -74,7 +74,11 @@ import {
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { randomUUID } from 'node:crypto';
-import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
+import {
+  hasPaidScheduledChangeInvoice,
+  releaseScheduledChangeForSubscription,
+} from '@/lib/kilo-pass/scheduled-change-release';
+import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import {
   computeMonthlyKiloPassStreak,
   updateKiloPassThresholdAfterBaseCredits,
@@ -267,10 +271,18 @@ async function maybeIssueYearlyRemainingCredits(params: {
   stripeEventId: string;
   stripeInvoiceId: string;
   stripeSubscriptionId: string;
+  issueMonth: string;
   scheduledChangeId: string;
 }): Promise<boolean> {
-  const { tx, stripe, stripeEventId, stripeInvoiceId, stripeSubscriptionId, scheduledChangeId } =
-    params;
+  const {
+    tx,
+    stripe,
+    stripeEventId,
+    stripeInvoiceId,
+    stripeSubscriptionId,
+    issueMonth,
+    scheduledChangeId,
+  } = params;
 
   // Match active scheduled changes AND changes released at/after their effective time
   // (e.g. cancelSubscription released the schedule while a draft/open/uncollectible
@@ -287,6 +299,17 @@ async function maybeIssueYearlyRemainingCredits(params: {
   });
 
   if (!row) {
+    return false;
+  }
+
+  const effectiveAtUtc = dayjs(row.effective_at).utc();
+  if (!effectiveAtUtc.isValid()) return false;
+
+  // Stripe leaves phase metadata (including kiloPassScheduledChangeId) on the
+  // subscription after release, so a renewal invoice a year later carries the same ID.
+  // Restrict soft-deleted rows strictly to their own effective month so a later renewal
+  // never double-grants remaining credits that the cron already issued.
+  if (row.deleted_at !== null && issueMonth !== computeIssueMonth(effectiveAtUtc)) {
     return false;
   }
 
@@ -315,9 +338,6 @@ async function maybeIssueYearlyRemainingCredits(params: {
 
   const subscriptionId = subscription?.id ?? null;
   if (!subscriptionId) return false;
-
-  const effectiveAtUtc = dayjs(row.effective_at).utc();
-  if (!effectiveAtUtc.isValid()) return false;
 
   // Determine the start of the current yearly billing cycle from the most recent
   // yearly invoice on this Stripe subscription. This is reliable across cadence
@@ -563,12 +583,32 @@ export async function handleKiloPassInvoicePaid(params: {
 
   try {
     duplicateCardEnforcement = await db.transaction(async tx => {
+      // Acquire the per-subscription advisory lock BEFORE retrieving the live Stripe
+      // subscription snapshot so a concurrent subscription reconciliation cannot commit
+      // newer state (such as `canceled`) between the Stripe read and this upsert.
+      const invoiceSubscriptionRef = invoice.parent?.subscription_details?.subscription;
+      const preLockSubscriptionId =
+        typeof invoiceSubscriptionRef === 'string'
+          ? invoiceSubscriptionRef
+          : (invoiceSubscriptionRef?.id ?? null);
+      if (preLockSubscriptionId) {
+        const preLockKey = `kilo-pass:subscription:${preLockSubscriptionId}`;
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${preLockKey}, 0))`);
+      }
+
       const subscription = await getInvoiceSubscription({ invoice, stripe });
       if (!subscription) {
         throw new KiloPassError('Kilo Pass invoice has no subscription reference', {
           stripe_event_id: eventId,
           stripe_invoice_id: invoice.id,
         });
+      }
+
+      if (subscription.id !== preLockSubscriptionId) {
+        const resolvedLockKey = `kilo-pass:subscription:${subscription.id}`;
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${resolvedLockKey}, 0))`
+        );
       }
 
       const metadata = metadataFromInvoice ?? getKiloPassSubscriptionMetadata(subscription);
@@ -624,11 +664,6 @@ export async function handleKiloPassInvoicePaid(params: {
         stripeSubscriptionId: subscription.id,
         payload: { type: 'invoice.paid' },
       });
-
-      const subscriptionLockKey = `kilo-pass:subscription:${subscription.id}`;
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionLockKey}, 0))`
-      );
 
       const isEligibleDuplicateCardAttempt =
         invoice.amount_paid > 0 && invoice.billing_reason === 'subscription_create';
@@ -800,6 +835,7 @@ export async function handleKiloPassInvoicePaid(params: {
           stripeEventId: eventId,
           stripeInvoiceId: invoice.id,
           stripeSubscriptionId: subscription.id,
+          issueMonth,
           scheduledChangeId: metadata.kiloPassScheduledChangeId,
         });
         await releaseScheduledChangeForSubscription({
@@ -910,30 +946,45 @@ export async function handleKiloPassInvoicePaid(params: {
       });
       didMutateBalance ||= baseCreditsResult.wasIssued;
 
-      // If an earlier cron run issued `from_tier` base credits for this month after
-      // a schedule was released during the draft window, top up the Month 1 shortfall
-      // when the upgraded invoice later settles so the customer receives full tier value.
-      let baseThresholdDeltaUsd = baseCreditsResult.wasIssued ? tierConfig.monthlyPriceUsd : 0;
-      if (!baseCreditsResult.wasIssued && baseCreditsResult.issuanceItemId) {
-        const [existingBaseItem] = await tx
+      // If earlier cron runs issued `from_tier` base credits for this month (or later months
+      // while a released/overdue upgrade invoice remained unpaid), top up every underfunded
+      // Base item from `issueMonth` onward so the customer receives full paid tier value.
+      let totalTopUpShortfallCents = 0;
+      if (!baseCreditsResult.wasIssued) {
+        const targetAmountCents = Math.round(baseAmountUsd * 100);
+        const underfundedBaseItems = await tx
           .select({
-            id: kilo_pass_issuance_items.id,
+            itemId: kilo_pass_issuance_items.id,
+            issuanceId: kilo_pass_issuances.id,
+            itemIssueMonth: kilo_pass_issuances.issue_month,
             amountUsd: kilo_pass_issuance_items.amount_usd,
           })
           .from(kilo_pass_issuance_items)
-          .where(eq(kilo_pass_issuance_items.id, baseCreditsResult.issuanceItemId))
-          .limit(1);
-        const existingAmountCents = Math.round((existingBaseItem?.amountUsd ?? 0) * 100);
-        const targetAmountCents = Math.round(baseAmountUsd * 100);
-        const shortfallCents = targetAmountCents - existingAmountCents;
-        if (existingBaseItem && shortfallCents > 0) {
+          .innerJoin(
+            kilo_pass_issuances,
+            eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
+          )
+          .where(
+            and(
+              eq(kilo_pass_issuances.kilo_pass_subscription_id, kiloPassSubscriptionId),
+              gte(kilo_pass_issuances.issue_month, issueMonth),
+              eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
+            )
+          )
+          .orderBy(asc(kilo_pass_issuances.issue_month));
+
+        for (const baseItem of underfundedBaseItems) {
+          const existingAmountCents = Math.round(baseItem.amountUsd * 100);
+          const shortfallCents = targetAmountCents - existingAmountCents;
+          if (shortfallCents <= 0) continue;
+
           const userForTopUp = await tx.query.kilocode_users.findFirst({
             where: eq(kilocode_users.id, kiloUserId),
           });
           if (!userForTopUp) {
             throw new Error(`User not found: ${kiloUserId}`);
           }
-          const topUpPaymentId = `kilo-pass-base-upgrade-topup:${invoice.id}`;
+          const topUpPaymentId = `kilo-pass-base-upgrade-topup:${invoice.id}:${baseItem.itemIssueMonth}`;
           const topUpCreditTransactionId = randomUUID();
           const topUpOk = await processTopUp(
             userForTopUp,
@@ -942,7 +993,7 @@ export async function handleKiloPassInvoicePaid(params: {
             {
               dbOrTx: tx,
               creditTransactionId: topUpCreditTransactionId,
-              creditDescription: `Kilo Pass base credit top-up (${tier}, ${cadence})`,
+              creditDescription: `Kilo Pass base credit top-up (${tier}, ${cadence}, ${baseItem.itemIssueMonth})`,
               skipPostTopUpFreeStuff: true,
               paidCredit: basePaidCredit,
             }
@@ -951,7 +1002,7 @@ export async function handleKiloPassInvoicePaid(params: {
             await tx
               .update(kilo_pass_issuance_items)
               .set({ amount_usd: targetAmountCents / 100 })
-              .where(eq(kilo_pass_issuance_items.id, existingBaseItem.id));
+              .where(eq(kilo_pass_issuance_items.id, baseItem.itemId));
             await appendKiloPassAuditLog(tx, {
               action: KiloPassAuditLogAction.BaseCreditsIssued,
               result: KiloPassAuditLogResult.Success,
@@ -961,16 +1012,19 @@ export async function handleKiloPassInvoicePaid(params: {
               stripeInvoiceId: invoice.id,
               stripeSubscriptionId: subscription.id,
               relatedCreditTransactionId: topUpCreditTransactionId,
-              relatedMonthlyIssuanceId: issuanceHeader.issuanceId,
+              relatedMonthlyIssuanceId: baseItem.issuanceId,
               payload: {
                 kind: 'base_upgrade_topup',
+                issueMonth: baseItem.itemIssueMonth,
                 priorAmountUsd: existingAmountCents / 100,
                 topUpAmountUsd: shortfallCents / 100,
                 targetAmountUsd: targetAmountCents / 100,
               },
             });
             didMutateBalance = true;
-            baseThresholdDeltaUsd = shortfallCents / 100;
+            if (baseItem.itemIssueMonth === issueMonth) {
+              totalTopUpShortfallCents += shortfallCents;
+            }
           }
         }
       }
@@ -1012,11 +1066,35 @@ export async function handleKiloPassInvoicePaid(params: {
         didMutateBalance ||= referralBonusResult.wasIssued;
       }
 
-      if (baseThresholdDeltaUsd > 0 && !referralBonusBlocksNormalBonus) {
+      if (baseCreditsResult.wasIssued && !referralBonusBlocksNormalBonus) {
         await updateKiloPassThresholdAfterBaseCredits(tx, {
           kiloUserId,
-          baseAmountUsd: baseThresholdDeltaUsd,
+          baseAmountUsd: tierConfig.monthlyPriceUsd,
         });
+      } else if (totalTopUpShortfallCents > 0 && !referralBonusBlocksNormalBonus) {
+        // Extend an already-pending threshold by the Month 1 shortfall instead of
+        // resetting it to `used + shortfall` (which would unlock the bonus early).
+        const latestUser = await tx.query.kilocode_users.findFirst({
+          columns: {
+            microdollars_used: true,
+            total_microdollars_acquired: true,
+            kilo_pass_threshold: true,
+          },
+          where: eq(kilocode_users.id, kiloUserId),
+        });
+        if (latestUser) {
+          const shortfallMicrodollars = toMicrodollars(totalTopUpShortfallCents / 100);
+          const targetThreshold =
+            latestUser.kilo_pass_threshold !== null &&
+            latestUser.kilo_pass_threshold > latestUser.microdollars_used
+              ? latestUser.kilo_pass_threshold + shortfallMicrodollars
+              : latestUser.microdollars_used + shortfallMicrodollars;
+          const nextThreshold = Math.min(targetThreshold, latestUser.total_microdollars_acquired);
+          await tx
+            .update(kilocode_users)
+            .set({ kilo_pass_threshold: nextThreshold })
+            .where(eq(kilocode_users.id, kiloUserId));
+        }
       }
 
       if (cadence === KiloPassCadence.Yearly) {
@@ -1282,6 +1360,19 @@ export async function handleKiloPassVoidedScheduledChangeInvoice(params: {
       if (paidIssuance) {
         return { released: false };
       }
+    }
+
+    // Also verify directly with Stripe in case a replacement invoice for this same
+    // scheduled change has already been paid while its `invoice.paid` webhook is still
+    // in flight or delayed.
+    if (
+      await hasPaidScheduledChangeInvoice({
+        stripe,
+        stripeSubscriptionId,
+        scheduledChangeId: activeScheduledChange.id,
+      })
+    ) {
+      return { released: false };
     }
 
     await releaseScheduledChangeForSubscription({

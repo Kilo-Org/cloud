@@ -85,11 +85,13 @@ import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pa
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
-import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
 import { createOrReuseKiloPassCheckoutSession } from '@/lib/kilo-pass/checkout-session';
 import {
+  hasPaidScheduledChangeInvoice,
+  invoiceMatchesScheduledChangeId,
   isTerminalKiloPassScheduleStatus,
+  listAllStripeSubscriptionInvoicesByStatus,
   maybeMapStripeScheduleStatusToDb,
   reconcileKiloPassScheduledChangeTerminalStatus,
   releaseScheduledChangeForSubscription,
@@ -1319,24 +1321,6 @@ export async function createPersonalKiloPassCheckoutSession(params: {
 
 export type CreatePersonalKiloPassCheckoutSession = typeof createPersonalKiloPassCheckoutSession;
 
-async function hasPaidScheduledChangeInvoice(params: {
-  stripe: Stripe;
-  stripeSubscriptionId: string;
-  scheduledChangeId: string;
-}): Promise<boolean> {
-  const paidInvoices = await params.stripe.invoices.list({
-    subscription: params.stripeSubscriptionId,
-    status: 'paid',
-    limit: 12,
-  });
-  return paidInvoices.data.some(inv => {
-    const invMeta =
-      getKiloPassMetadataFromStripeMetadata(inv.parent?.subscription_details?.metadata) ??
-      getKiloPassMetadataFromStripeMetadata(inv.metadata);
-    return invMeta?.kiloPassScheduledChangeId === params.scheduledChangeId;
-  });
-}
-
 async function guardAndAbandonEffectiveScheduledChangeInvoices(params: {
   stripe: Stripe;
   subscriptionId: string;
@@ -1391,16 +1375,13 @@ async function guardAndAbandonEffectiveScheduledChangeInvoices(params: {
     stripeSubscriptionId,
   });
 
-  const uncollectibleInvoices = await stripe.invoices.list({
-    subscription: stripeSubscriptionId,
+  const uncollectibleInvoices = await listAllStripeSubscriptionInvoicesByStatus({
+    stripe,
+    stripeSubscriptionId,
     status: 'uncollectible',
-    limit: 12,
   });
-  for (const inv of uncollectibleInvoices.data) {
-    const invMeta =
-      getKiloPassMetadataFromStripeMetadata(inv.parent?.subscription_details?.metadata) ??
-      getKiloPassMetadataFromStripeMetadata(inv.metadata);
-    if (invMeta?.kiloPassScheduledChangeId !== scheduledChange.id) continue;
+  for (const inv of uncollectibleInvoices) {
+    if (!invoiceMatchesScheduledChangeId(inv, scheduledChange.id)) continue;
     try {
       await stripe.invoices.voidInvoice(inv.id);
     } catch (error) {
@@ -2548,12 +2529,20 @@ export const kiloPassRouter = createTRPCRouter({
           });
         }
 
-        const parsed = dayjs(nextYearlyIssueAt).utc();
+        let parsed = dayjs(nextYearlyIssueAt).utc();
         if (!parsed.isValid()) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: `Invalid next_yearly_issue_at timestamp: ${nextYearlyIssueAt}`,
           });
+        }
+
+        // If the yearly cron deferred an already-effective unpaid change, `next_yearly_issue_at`
+        // can sit at or before `now`. Advance by whole months to the next future refill boundary
+        // so the replacement Stripe schedule phase always starts in the future.
+        const nowUtcMs = dayjs().utc().valueOf();
+        while (parsed.valueOf() <= nowUtcMs) {
+          parsed = parsed.add(1, 'month');
         }
 
         effectiveAtIso = parsed.toISOString();

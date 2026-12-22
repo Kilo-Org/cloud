@@ -60,7 +60,11 @@ def container_create_kwargs():
         "mem_limit": CONTAINER_ISOLATION["memory"],
         "nano_cpus": CONTAINER_ISOLATION["nano_cpus"],
     }
-PUBLIC_FIELDS = ("instance_id", "repo", "base_commit", "problem_statement", "image")
+PUBLIC_FIELDS = ("instance_id", "repo", "base_commit", "problem_statement", "created_at", "image")
+
+
+def public_task_fields(row):
+    return {key: row[key] for key in PUBLIC_FIELDS}
 
 
 class BudgetLimited(RuntimeError):
@@ -153,7 +157,7 @@ def prepare(out):
             raise RuntimeError(f"Insufficient public tasks for {family}")
         for row in candidates[:cfg["tasks_per_family"]]:
             private.append(row)
-            selected.append({**{key: row[key] for key in PUBLIC_FIELDS}, "split": split, "fixture_sha256": digest(row), "created_at": row["created_at"]})
+            selected.append({**public_task_fields(row), "split": split, "fixture_sha256": digest(row)})
     panel = {"config_sha256": digest(cfg), "dataset_revision": cfg["dataset_revision"], "seed": cfg["seed"], "tasks": selected, "selection": "sha256(seed,family), sha256(seed,instance_id), before inference; no outcome-based replacements"}
     save(out / "panel.json", panel)
     save(out / "evaluator" / "tasks.json", private)

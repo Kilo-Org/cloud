@@ -260,6 +260,155 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attr__href).toBe(event.properties.$current_url);
   });
 
+  it('scrubs sensitive query parameters from embedded URLs in element text fields', () => {
+    const canaryEmail = 'canary.pii.marker@example.test';
+    const canarySecret = 'canary-secret-marker-7f3a9c';
+    const absoluteUrl = `https://app.kilo.ai/cloud/sessions?tab=recent&EMAIL=${encodeURIComponent(
+      canaryEmail
+    )}&token=${canarySecret}&utm_source=copy`;
+    const customUrl = `vscode://kilocode.kilo-code/kilocode/open?actorEmail=${encodeURIComponent(
+      canaryEmail
+    )}&file=src%2Fapp.ts`;
+    const rootRelativeUrl = `/profile?STATE=${canarySecret}&foo=bar`;
+    const nestedCallbackPath = `/users/sign_in?callbackPath=${encodeURIComponent(
+      `/credits?token=${canarySecret}&tab=usage`
+    )}&plan=pro`;
+    const sensitivePathUrl = `/auth/verify-magic-link?email=${encodeURIComponent(
+      canaryEmail
+    )}&next=home`;
+    const benignUrl = 'https://app.kilo.ai/cloud/sessions?tab=recent';
+    const benignCustomUrl = 'vscode://kilocode.kilo-code/kilocode/open?file=src%2Fapp.ts';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Links: ${absoluteUrl} ${rootRelativeUrl} ${benignUrl}`,
+        $elements_chain: `a:attr__href="${customUrl}" b:attr__href="${sensitivePathUrl}"`,
+        $elements: [
+          {
+            tag_name: 'a',
+            $el_text: `Go ${nestedCallbackPath}`,
+            attr__href: benignCustomUrl,
+            attributes: { attr__class: 'Plain label: no links here' },
+          },
+        ],
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('canary.pii.marker');
+    expect(serialized).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe(
+      `Links: https://app.kilo.ai/cloud/sessions?tab=recent&utm_source=copy /profile?foo=bar ${benignUrl}`
+    );
+    expect(event.properties.$elements_chain).toBe(
+      'a:attr__href="vscode://kilocode.kilo-code/kilocode/open?file=src%2Fapp.ts" b:attr__href="/auth/verify-magic-link"'
+    );
+    expect(event.properties.$elements[0].$el_text).toBe(
+      'Go /users/sign_in?callbackPath=%2Fcredits%3Ftab%3Dusage&plan=pro'
+    );
+    expect(event.properties.$elements[0].attr__href).toBe(benignCustomUrl);
+    expect(event.properties.$elements[0].attributes.attr__class).toBe('Plain label: no links here');
+  });
+
+  it('sanitizes root-relative URLs after arbitrary delimiters and preserves trailing punctuation', () => {
+    const canarySecret = 'canary-secret-marker-2d9a4e';
+    const canaryEmail = 'canary.pii.marker@example.test';
+    const delimited = [
+      `\`/profile?token=${canarySecret}\``,
+      `{/profile?state=${canarySecret}}`,
+      `|/profile?token=${canarySecret}|`,
+      `>/profile?state=${canarySecret}`,
+      `;/profile?token=${canarySecret}`,
+      String.raw`\/profile?state=${canarySecret}`,
+    ].join(' ');
+    const punctuated = `See (https://app.kilo.ai/help?email=${encodeURIComponent(canaryEmail)}).`;
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `${delimited} ${punctuated}`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(JSON.stringify(event)).not.toContain('canary.pii.marker');
+    expect(event.properties.$el_text).toBe(
+      [
+        `\`/profile\``,
+        '{/profile}',
+        '|/profile|',
+        '>/profile',
+        ';/profile',
+        String.raw`\/profile`,
+        'See (https://app.kilo.ai/help).',
+      ].join(' ')
+    );
+  });
+
+  it('preserves sanitized fragments and protocol-relative authorities in embedded URLs', () => {
+    const canarySecret = 'canary-secret-marker-6e1c7b';
+    const fragments = [
+      `https://app.kilo.ai/profile?state=${canarySecret}&foo=bar#section`,
+      `/profile?state=${canarySecret}&foo=bar#section`,
+      `//app.kilo.ai/profile?state=${canarySecret}&foo=bar#section`,
+      `vscode://kilocode.kilo-code/profile?state=${canarySecret}&foo=bar#section`,
+      `https://app.kilo.ai/profile?state=${canarySecret}#note=hello%20world`,
+      `https://app.kilo.ai/profile?state=${canarySecret}&foo=bar#token=${canarySecret}&section=help`,
+    ];
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: fragments.join(' '),
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe(
+      [
+        'https://app.kilo.ai/profile?foo=bar#section',
+        '/profile?foo=bar#section',
+        '//app.kilo.ai/profile?foo=bar#section',
+        'vscode://kilocode.kilo-code/profile?foo=bar#section',
+        'https://app.kilo.ai/profile#note=hello%20world',
+        'https://app.kilo.ai/profile?foo=bar#section=help',
+      ].join(' ')
+    );
+  });
+
+  it('leaves benign normalized fragments and punctuation untouched', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text:
+          'See (https://app.kilo.ai/help?topic=billing#note=hello%20world), then https://app.kilo.ai/help?topic=billing.',
+      },
+    });
+
+    expect(event.properties.$el_text).toBe(
+      'See (https://app.kilo.ai/help?topic=billing#note=hello%20world), then https://app.kilo.ai/help?topic=billing.'
+    );
+  });
+
+  it('returns unchanged events without mutating them', () => {
+    const event = {
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: 'Contact support at https://app.kilo.ai/help?topic=billing',
+        $elements_chain: 'a:attr__href="https://app.kilo.ai/help?topic=billing"',
+        $elements: [{ tag_name: 'a', $el_text: 'Help' }],
+      },
+    };
+
+    expect(sanitizePostHogEvent(event)).toBe(event);
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

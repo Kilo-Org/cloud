@@ -738,6 +738,62 @@ describe('organization SSO policy', () => {
       admitsSsoPolicy(notRequired, browserSsoProof({ kiloSourceOrganizationId: 'any-org' }))
     ).toBe(true);
   });
+
+  test('enforces the live SSO policy for legacy Kilo API bearers without browser SSO', async () => {
+    const ssoOrganization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example',
+    ]);
+    const plainOrganization = await createOrganization({
+      name: 'Legacy Bearer Plain Organization',
+    });
+
+    for (const ctx of [
+      {},
+      { credential: 'human_bearer' as const },
+      { authViaToken: true, credential: 'human_bearer' as const, tokenSource: null },
+    ]) {
+      await expect(assertOrganizationSso(ctx, ssoOrganization.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+      await expect(assertOrganizationSso(ctx, plainOrganization.id)).resolves.toBeUndefined();
+    }
+  });
+
+  test('normalizes an unwrapped personal non-interactive UTS bearer into the live SSO policy', async () => {
+    const ssoOrganization = await createOrganization(
+      { name: 'Personal Non-Interactive UTS SSO Organization' },
+      ['personal-uts.example']
+    );
+    const plainOrganization = await createOrganization({
+      name: 'Personal Non-Interactive UTS Plain Organization',
+    });
+    const ctx = { userBearerFamily: 'uts' };
+
+    await expect(assertOrganizationSso(ctx, ssoOrganization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    await expect(assertOrganizationSso(ctx, plainOrganization.id)).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for org-bound UTS and delegated or service credentials', async () => {
+    const ssoOrganization = await createOrganization({ name: 'Grant Based SSO Organization' }, [
+      'grant-based.example',
+    ]);
+
+    for (const ctx of [
+      { userBearerFamily: 'uts', signedOrganizationId: ssoOrganization.id },
+      { credential: 'delegated_workload' as const },
+      { credential: 'service_assertion' as const },
+      { internalApiUse: true },
+      { delegatedWorkload: true },
+      { cloudAgentAuthority: {} },
+      { tokenSource: 'cloud-agent' },
+    ]) {
+      await expect(assertOrganizationSso(ctx, ssoOrganization.id)).resolves.toBeUndefined();
+    }
+  });
 });
 
 type EffectivePolicyExpectation = {

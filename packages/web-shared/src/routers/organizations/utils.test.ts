@@ -2514,6 +2514,41 @@ describe('organization credential binding', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('enforces the live SSO policy for legacy and unwrapped personal UTS bearers in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const ssoOrganization = await ownedOrganization(user.id);
+    const plainOrganization = await ownedOrganization(user.id);
+    await requireSso(ssoOrganization.id);
+
+    for (const ctx of [{ ...utsCtx(user), userBearerFamily: undefined }, utsCtx(user)]) {
+      await expect(ensureOrganizationsAccess(ctx, [ssoOrganization.id])).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+      await expect(ensureOrganizationsAccess(ctx, [plainOrganization.id])).resolves.toBeUndefined();
+    }
+  });
+
+  test('keeps grant-based admission for org-bound UTS and delegated or service credentials in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const ssoOrganization = await ownedOrganization(user.id);
+    await requireSso(ssoOrganization.id);
+
+    for (const ctx of [
+      utsCtx(user, { signedOrganizationId: ssoOrganization.id }),
+      utsCtx(user, { userBearerFamily: undefined, credential: 'delegated_workload' }),
+      utsCtx(user, { userBearerFamily: undefined, credential: 'service_assertion' }),
+      utsCtx(user, { userBearerFamily: undefined, internalApiUse: true }),
+      utsCtx(user, {
+        userBearerFamily: undefined,
+        cloudAgentAuthority: {} as TRPCContext['cloudAgentAuthority'],
+      }),
+      utsCtx(user, { userBearerFamily: undefined, tokenSource: 'cloud-agent' }),
+    ]) {
+      await expect(ensureOrganizationsAccess(ctx, [ssoOrganization.id])).resolves.toBeUndefined();
+    }
+  });
+
   test('the support-aware resolver binds the signed organization before the staff branch', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const signed = await ownedOrganization(admin.id);

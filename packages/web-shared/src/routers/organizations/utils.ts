@@ -65,6 +65,8 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   assertOrganizationSso,
+  isGrantBasedOrganizationCredential,
+  personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -72,6 +74,7 @@ import {
   admitsSsoPolicy,
   browserSsoProof,
   interactiveSsoProof,
+  NO_SSO_PROOF,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 
@@ -149,6 +152,7 @@ export type OrganizationAccessContext = Pick<
   | 'tokenSource'
   | 'credential'
   | 'internalApiUse'
+  | 'cloudAgentAuthority'
   | 'ip'
   | 'headersList'
   | 'trpcPath'
@@ -1022,27 +1026,47 @@ export { assertOrganizationSso };
 export async function assertOrganizationsSso(
   ctx: Pick<
     OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
+    | 'userBearerFamily'
+    | 'utsInteractiveSso'
+    | 'signedOrganizationId'
+    | 'browserSso'
+    | 'credential'
+    | 'internalApiUse'
+    | 'delegatedWorkload'
+    | 'cloudAgentAuthority'
+    | 'tokenSource'
+    | 'authViaToken'
   >,
   organizationIds: readonly string[]
 ): Promise<void> {
   if (organizationIds.length === 0) return;
-  const sso = ctx.utsInteractiveSso;
+  const ssoCtx = personalUtsBearerSsoContext(ctx);
+  const sso = ssoCtx.utsInteractiveSso;
   let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+  if (ssoCtx.userBearerFamily === 'uts') {
+    // A non-interactive UTS bearer bound to an organization keeps its grant-based admission.
+    if (sso === undefined) return;
+    const signedOrganizationId =
+      typeof ssoCtx.signedOrganizationId === 'string' && ssoCtx.signedOrganizationId.length > 0
+        ? ssoCtx.signedOrganizationId
+        : undefined;
     proof = interactiveSsoProof({
       amr: sso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
+      ...(signedOrganizationId !== undefined && { tokenOrganizationId: signedOrganizationId }),
       workosOrganizationId: sso.ssoOrganizationId,
     });
-  } else {
+  } else if (ssoCtx.browserSso !== undefined) {
     // Browser credentials: one live policy read for the batch, enforced
     // against the session's verified SSO provenance per organization.
-    if (ctx.browserSso === undefined) return;
     proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+      kiloSourceOrganizationId: ssoCtx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ssoCtx.browserSso.workosOrganizationId,
     });
+  } else if (isGrantBasedOrganizationCredential(ssoCtx)) {
+    return;
+  } else {
+    // Legacy Kilo API bearers and other unproven credentials carry no SSO proof.
+    proof = NO_SSO_PROOF;
   }
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;

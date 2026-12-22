@@ -10,7 +10,10 @@
  * JSON/SSE routes use none of the proxy's request stamps, editor cookies,
  * admin edge guards, or HTML CSP headers, so invoking the Node.js proxy for
  * them only adds hot-path latency. Static security headers from
- * `next.config.mjs` still apply.
+ * `next.config.mjs` still apply. This includes
+ * `/api/organizations/:id/policy/permission`, a bearer-only `kilo-cli`
+ * direct-member snapshot with no staff/support branch; it has no `?source=`
+ * re-enable entry because it rejects every query parameter other than `os`.
  *
  * A tRPC batch can still end in an image extension
  * (`/api/trpc/foo,admin.users.list.png`), an admin page or route can be named
@@ -20,14 +23,14 @@
  * `/api/organizations/:id/user-tokens`, `/api/uploads`) still run the proxy.
  */
 export const PROXY_MATCHER = [
-  '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|organizations/[^/%]+/models(?:/validate)?/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$|profile(?:/balance)?/?$|marketplace/(?:agents|mcps|modes|plugins|skills)/?$|defaults/?$|user/?$|kilo-chat/(?:event-)?token/?$|upload-cli-session-blob-v2/?$|models/stats/?$|users/notifications/?$|cloud-agent-next/balance/?$|trpc/kiloPass\\.getState/?$|trpc/activeSessions\\.list/?$|trpc/cliSessionsV2\\.getSessionMessagesPage/?$).*)',
+  '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$|profile(?:/balance)?/?$|marketplace/(?:agents|mcps|modes|plugins|skills)/?$|defaults/?$|user/?$|kilo-chat/(?:event-)?token/?$|upload-cli-session-blob-v2/?$|models/stats/?$|users/notifications/?$|cloud-agent-next/balance/?$|trpc/kiloPass\\.getState/?$|trpc/activeSessions\\.list/?$|trpc/cliSessionsV2\\.getSessionMessagesPage/?$).*)',
   '/admin/:path*',
   // A path carrying a `%` never takes the static-asset exclusion: an encoded
   // spelling of an admin path named with an image extension must still run
   // the proxy (and its admin edge guard) instead of skipping it as an asset.
   // The AI Gateway / M2M / S2S exclusions are repeated here so the catch-all
   // cannot re-include a path the `/api` entry above excludes.
-  '/((?!_next/(?:static|image)(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$|api/profile(?:/balance)?/?$|api/marketplace/(?:agents|mcps|modes|plugins|skills)/?$|api/defaults/?$|api/user/?$|api/kilo-chat/(?:event-)?token/?$|api/upload-cli-session-blob-v2/?$|api/models/stats/?$|api/users/notifications/?$|api/cloud-agent-next/balance/?$|api/trpc/kiloPass\\.getState/?$|api/trpc/activeSessions\\.list/?$|api/trpc/cliSessionsV2\\.getSessionMessagesPage/?$|site\\.webmanifest$).*)',
+  '/((?!_next/(?:static|image)(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$|api/profile(?:/balance)?/?$|api/marketplace/(?:agents|mcps|modes|plugins|skills)/?$|api/defaults/?$|api/user/?$|api/kilo-chat/(?:event-)?token/?$|api/upload-cli-session-blob-v2/?$|api/models/stats/?$|api/users/notifications/?$|api/cloud-agent-next/balance/?$|api/trpc/kiloPass\\.getState/?$|api/trpc/activeSessions\\.list/?$|api/trpc/cliSessionsV2\\.getSessionMessagesPage/?$|site\\.webmanifest$).*)',
   {
     source:
       '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage)/?|site\\.webmanifest)$)',
@@ -62,7 +65,8 @@ const API_EXACT_EXCLUSIONS = new Set([
   '/discord/webhook',
 ]);
 
-const ORGANIZATIONS_MODELS = /^\/api\/organizations\/[^/%]+\/models(?:\/validate)?\/?$/;
+const ORGANIZATION_NON_BROWSER_ROUTES =
+  /^\/api\/organizations\/[^/%]+\/(?:models(?:\/validate)?|policy\/permission)\/?$/;
 
 // Hot non-browser JSON/YAML/manifest routes. Kept separate from
 // `API_EXACT_EXCLUSIONS` so an editor `?source=` query only re-enables these
@@ -110,7 +114,7 @@ function isProxyExcludedApiPath(pathname: string): boolean {
   if (API_EXACT_EXCLUSIONS.has(pathname) || API_EXACT_EXCLUSIONS.has(pathname.replace(/\/$/, ''))) {
     return true;
   }
-  return ORGANIZATIONS_MODELS.test(pathname);
+  return ORGANIZATION_NON_BROWSER_ROUTES.test(pathname);
 }
 
 /** Whether the proxy matcher above runs for a request path. */

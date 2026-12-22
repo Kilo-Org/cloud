@@ -1,14 +1,16 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { GitHubAppType } from '../app-selector';
 
-const mockRenameGitHubInstallationRepository =
-  jest.fn<
-    (input: {
+const mockRenameGitHubInstallationRepository = jest.fn<
+  Promise<boolean>,
+  [
+    {
       installationId: string;
       appType: GitHubAppType;
       repository: { id: number; name: string; full_name: string; private?: boolean };
-    }) => Promise<boolean>
-  >();
+    },
+  ]
+>();
 
 jest.mock('@/lib/integrations/db/github-installations', () => ({
   renameGitHubInstallationRepository: (input: {

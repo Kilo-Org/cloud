@@ -269,11 +269,12 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  let impactAffiliateAttributionProcessed = false;
   if (user && attributionProofValid && affiliateTrackingId) {
     const userId = user.id;
     const trackingId = affiliateTrackingId;
     const customerEmail = user.google_user_email;
-    after(async () => {
+    const persistAffiliateAttribution = async (): Promise<boolean> => {
       try {
         const existingAttribution = await getAffiliateAttribution(userId, 'impact');
 
@@ -292,22 +293,40 @@ export async function GET(request: NextRequest) {
             eventDate: new Date(),
           });
         }
+        return true;
       } catch (error) {
         console.error('[after-sign-in] failed to persist affiliate attribution', {
           userId,
           error: error instanceof Error ? error.message : String(error),
         });
+        return false;
       }
-    });
+    };
+
+    if (impactCookieValue) {
+      // The app-tracked marker cookie can only be written on this redirect
+      // response, so cookie-derived attribution must finish first. Otherwise a
+      // persistence failure would burn the marker and suppress the retry on the
+      // next sign-in.
+      impactAffiliateAttributionProcessed = await persistAffiliateAttribution();
+    } else {
+      // URL-only im_ref attribution has no marker cookie to set; deferring it
+      // keeps failures retryable because the next sign-in still resolves the
+      // same im_ref.
+      after(async () => {
+        await persistAffiliateAttribution();
+      });
+    }
   }
 
   const response = NextResponse.redirect(new URL(browserLandingPath(responsePath), APP_URL));
 
   // Only set the marker after we've confirmed a user is present and the
-  // cookie-based attribution path has been processed (deferred to after()).
-  // Without this guard, an unauthenticated hit would burn the marker and
-  // suppress the fallback on the next real sign-in.
-  if (user && attributionProofValid && impactCookieValue) {
+  // cookie-based attribution path has been processed (recorded or skipped
+  // because one already existed). Without this guard, an unauthenticated hit
+  // or a failed persistence would burn the marker and suppress the fallback on
+  // the next real sign-in.
+  if (user && attributionProofValid && impactCookieValue && impactAffiliateAttributionProcessed) {
     logImpactReferralDebug('After sign-in setting app-tracked Impact click cookie marker', {
       userId: user.id,
       impactCookieValueLength: impactCookieValue.length,

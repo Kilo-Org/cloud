@@ -9,6 +9,7 @@ import {
   markServiceFeeAssessmentCharged,
   markServiceFeeAssessmentMissed,
   prepareServiceFeeAssessmentDecision,
+  settleServiceFeeAssessment,
   upsertServiceFeeAssessment,
   type EffectiveExemptionLookup,
   type ServiceFeeAssessmentRecord,
@@ -182,6 +183,26 @@ export async function handleKiloPassInvoiceCreated(params: {
     });
 
     if (record.outcome !== 'pending') {
+      const isAlreadyPaid =
+        params.invoice.status === 'paid' ||
+        typeof params.invoice.status_transitions?.paid_at === 'number';
+      if (isAlreadyPaid && !record.settledAt) {
+        const settledAt =
+          unixToDate(params.invoice.status_transitions?.paid_at) ??
+          unixToDate(params.invoice.created) ??
+          now;
+        const settled = await settleServiceFeeAssessment({
+          store: params.store,
+          assessmentKey: record.assessmentKey,
+          settledAt,
+          settledProductMinor: eligibleSubtotalMinor,
+          grossPaidMinor: Math.max(0, params.invoice.amount_paid ?? 0),
+          chargedFeeMinor: 0,
+          stripeIds,
+          now,
+        });
+        return { status: 'assessed', assessment: settled };
+      }
       return { status: 'assessed', assessment: record };
     }
 

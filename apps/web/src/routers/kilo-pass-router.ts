@@ -1302,7 +1302,7 @@ export async function createPersonalKiloPassCheckoutSession(params: {
       success_url: `${APP_URL}/payments/kilo-pass/awarding?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${APP_URL}/profile?kilo_pass_checkout=cancelled`,
       subscription_data: {
-        metadata: productMetadata,
+        metadata: sessionMetadata,
       },
       metadata: sessionMetadata,
       expand: ['line_items.data.price.product'],

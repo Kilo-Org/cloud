@@ -643,6 +643,45 @@ export async function fetchGitHubInstallationDetails(
   };
 }
 
+const GitHubRepositoryByIdSchema = z.object({
+  id: z.number(),
+  name: z.string().min(1),
+  full_name: z.string().min(1),
+  private: z.boolean(),
+});
+
+/**
+ * Fetches a single repository's authoritative live metadata by immutable numeric GitHub ID so
+ * out-of-order `repository.renamed` webhook deliveries cannot regress newer cached names.
+ * Returns null when the repository no longer exists or is no longer accessible to the installation.
+ */
+export async function fetchGitHubRepositoryById(
+  installationId: string,
+  repositoryId: number,
+  appType: GitHubAppType = 'standard'
+): Promise<{
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+} | null> {
+  // Webhook routing already verified the signature and installation routability/sharing; use the
+  // maintenance token path so agent_only and multi-workflow shared installations work too.
+  const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
+  const octokit = await installationOctokit(installationId, tokenData.token);
+  try {
+    const response = await octokit.request('GET /repositories/{repository_id}', {
+      repository_id: repositoryId,
+    });
+    return GitHubRepositoryByIdSchema.parse(response.data);
+  } catch (error) {
+    if (isHttpError(error) && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 /**
  * Used to show that Kilo is reviewing a PR (e.g., 👀 eyes reaction).
  */

@@ -8,6 +8,8 @@ import {
   organizations,
   platform_bot_grants,
   platform_integrations,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
@@ -22,8 +24,10 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as WebBrowserAuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { KiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
+import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   enrollBotGrant,
+  flushPendingBotGrantRevocations,
   lookupBotGrant,
   retireInstallationBotGrants,
   revokeBotGrant,
@@ -43,6 +47,23 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
   ),
   readBrowserAuthority: jest.fn(),
+}));
+
+jest.mock('@/lib/internal-api-auth', () => {
+  const { LOCAL_STS_ISSUER } = jest.requireActual<{ LOCAL_STS_ISSUER: string }>(
+    '@kilocode/sts-contracts'
+  );
+  return {
+    webStsDeployment: jest.fn(async () => ({
+      environment: 'development',
+      issuer: LOCAL_STS_ISSUER,
+      origin: 'https://uts.example.test',
+    })),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: jest.fn(async () => 'fixture-service-token'),
 }));
 
 const organizationId = randomUUID();
@@ -86,6 +107,7 @@ function browserSessionSetup(): BrowserSessionSetup {
 }
 
 beforeEach(async () => {
+  jest.mocked(stsServiceTokenFrom).mockClear();
   mockCreateWorkflowGrant.mockReset();
   mockCreateWorkflowGrant.mockResolvedValue({ kind: 'ok', value: randomUUID() });
   jest.mocked(existingBrowserSessionSetup).mockReturnValue(browserSessionSetup());
@@ -139,6 +161,31 @@ afterEach(async () => {
   await db.delete(organizations).where(eq(organizations.id, organizationId));
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, [owner, member]));
 });
+
+function stubRevocationFetch(respond: (grantId: string) => Promise<Response> | Response) {
+  return jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { grant_id: string };
+    return respond(body.grant_id);
+  });
+}
+
+function revokedGrantValues(
+  grantId: string,
+  overrides: Partial<typeof platform_bot_grants.$inferInsert> = {}
+) {
+  return {
+    grant_id: grantId,
+    environment: 'development',
+    platform: 'slack',
+    platform_integration_id: integrationId,
+    provider_installation_id: providerInstallation,
+    provider_account_id: randomUUID(),
+    kilo_user_id: null,
+    organization_id: organizationId,
+    revoked_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    ...overrides,
+  };
+}
 
 it('confines each linked actor to its own grant, subject, installation, and tenant', async () => {
   await expect(
@@ -477,6 +524,191 @@ it('requires a live workflow GitHub installation and an unsuspended integration'
       .delete(github_app_installations)
       .where(eq(github_app_installations.id, githubInstallationId));
   }
+});
+
+it('reconciles cascade-deleted 404 revocations and defers non-cascaded 404 rows', async () => {
+  const tombstone = randomUUID();
+  const authorityDeleted = randomUUID();
+  const pendingOutbox = randomUUID();
+  const nonCascaded = randomUUID();
+  const version = 41;
+  await db
+    .insert(platform_bot_grants)
+    .values([
+      revokedGrantValues(tombstone, { provider_account_id: null }),
+      revokedGrantValues(authorityDeleted, { kilo_user_id: owner }),
+      revokedGrantValues(pendingOutbox, { kilo_user_id: member }),
+      revokedGrantValues(nonCascaded),
+    ]);
+  await db.insert(uts_web_authority_versions).values([
+    { stream: 'user', subject: owner, source_version: version, deleted: true },
+    { stream: 'user', subject: member, source_version: version, deleted: true },
+  ]);
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject: member,
+    source_version: version,
+    kind: 'user-deleted',
+    body: {},
+  });
+  const before = await db
+    .select({ grant_id: platform_bot_grants.grant_id, revoked_at: platform_bot_grants.revoked_at })
+    .from(platform_bot_grants)
+    .where(inArray(platform_bot_grants.grant_id, [pendingOutbox, nonCascaded]));
+  const fetchSpy = stubRevocationFetch(() => new Response(null, { status: 404 }));
+  try {
+    await flushPendingBotGrantRevocations();
+  } finally {
+    fetchSpy.mockRestore();
+    await db
+      .delete(uts_web_authority_outbox)
+      .where(
+        and(
+          eq(uts_web_authority_outbox.stream, 'user'),
+          inArray(uts_web_authority_outbox.subject, [owner, member])
+        )
+      );
+    await db
+      .delete(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'user'),
+          inArray(uts_web_authority_versions.subject, [owner, member])
+        )
+      );
+  }
+  const remaining = await db
+    .select({ grant_id: platform_bot_grants.grant_id, revoked_at: platform_bot_grants.revoked_at })
+    .from(platform_bot_grants)
+    .where(
+      inArray(platform_bot_grants.grant_id, [
+        tombstone,
+        authorityDeleted,
+        pendingOutbox,
+        nonCascaded,
+      ])
+    );
+  expect(remaining.map(row => row.grant_id).sort()).toEqual([pendingOutbox, nonCascaded].sort());
+  for (const grantId of [pendingOutbox, nonCascaded]) {
+    const after = remaining.find(row => row.grant_id === grantId);
+    const previous = before.find(row => row.grant_id === grantId);
+    expect(new Date(after!.revoked_at!).getTime()).toBeGreaterThan(
+      new Date(previous!.revoked_at!).getTime()
+    );
+  }
+});
+
+it('paginates past deferred 404 rows and flushes newer revocations', async () => {
+  const olderIds: string[] = Array.from({ length: 20 }, () => randomUUID());
+  const newer = randomUUID();
+  await db.insert(platform_bot_grants).values([
+    ...olderIds.map((grantId, index) =>
+      revokedGrantValues(grantId, {
+        kilo_user_id: member,
+        revoked_at: new Date(Date.now() - (10 * 60 - index) * 1_000).toISOString(),
+      })
+    ),
+    revokedGrantValues(newer, {
+      kilo_user_id: owner,
+      revoked_at: new Date(Date.now() - 60_000).toISOString(),
+    }),
+  ]);
+  const requested: string[] = [];
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  let warnings: unknown[][] = [];
+  const fetchSpy = stubRevocationFetch(grantId => {
+    requested.push(grantId);
+    return new Response(null, { status: olderIds.includes(grantId) ? 404 : 204 });
+  });
+  try {
+    await flushPendingBotGrantRevocations();
+    warnings = warnSpy.mock.calls;
+  } finally {
+    fetchSpy.mockRestore();
+    warnSpy.mockRestore();
+  }
+  expect(warnings).toContainEqual(['bot_grant_revoke_unavailable']);
+  expect(requested).toHaveLength(21);
+  expect(requested.filter(grantId => olderIds.includes(grantId))).toHaveLength(20);
+  const rows = await db
+    .select({ grant_id: platform_bot_grants.grant_id })
+    .from(platform_bot_grants)
+    .where(inArray(platform_bot_grants.grant_id, [...olderIds, newer]));
+  expect(rows.map(row => row.grant_id).sort()).toEqual([...olderIds].sort());
+});
+
+it('does not acquire a service token when no grants are pending', async () => {
+  const fetchSpy = stubRevocationFetch(() => new Response(null, { status: 204 }));
+  try {
+    await flushPendingBotGrantRevocations();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+  expect(stsServiceTokenFrom).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('stops paginating when the sweep budget is exhausted', async () => {
+  const olderIds = Array.from({ length: 20 }, () => randomUUID());
+  const newer = randomUUID();
+  await db.insert(platform_bot_grants).values([
+    ...olderIds.map((grantId, index) =>
+      revokedGrantValues(grantId, {
+        kilo_user_id: member,
+        revoked_at: new Date(Date.now() - (10 * 60 - index) * 1_000).toISOString(),
+      })
+    ),
+    revokedGrantValues(newer, {
+      kilo_user_id: owner,
+      revoked_at: new Date(Date.now() - 60_000).toISOString(),
+    }),
+  ]);
+  const realNow = Date.now.bind(Date);
+  let advance = 0;
+  const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + advance);
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const requested: string[] = [];
+  const fetchSpy = stubRevocationFetch(grantId => {
+    requested.push(grantId);
+    advance = 120_000;
+    return new Response(null, { status: 404 });
+  });
+  try {
+    await flushPendingBotGrantRevocations();
+  } finally {
+    fetchSpy.mockRestore();
+    warnSpy.mockRestore();
+    nowSpy.mockRestore();
+  }
+  expect(requested).toHaveLength(20);
+  expect(requested).not.toContain(newer);
+});
+
+it('stops pagination and preserves rows when UTS is unavailable', async () => {
+  const grantIds = Array.from({ length: 21 }, () => randomUUID());
+  await db
+    .insert(platform_bot_grants)
+    .values(grantIds.map(grantId => revokedGrantValues(grantId, { kilo_user_id: owner })));
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const fetchSpy = stubRevocationFetch(() => Promise.reject(new TypeError('network unavailable')));
+  let fetchCount = 0;
+  let warnings: unknown[][] = [];
+  try {
+    await flushPendingBotGrantRevocations();
+    fetchCount = fetchSpy.mock.calls.length;
+    warnings = warnSpy.mock.calls;
+  } finally {
+    fetchSpy.mockRestore();
+    warnSpy.mockRestore();
+  }
+  expect(fetchCount).toBe(20);
+  expect(warnings).toContainEqual(['bot_grant_revoke_unavailable']);
+  const rows = await db
+    .select({ grant_id: platform_bot_grants.grant_id })
+    .from(platform_bot_grants)
+    .where(inArray(platform_bot_grants.grant_id, grantIds));
+  expect(rows).toHaveLength(21);
 });
 
 it('rejects a superseded grant and does not revive retired consent after unsuspension', async () => {

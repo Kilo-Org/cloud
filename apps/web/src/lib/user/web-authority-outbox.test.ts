@@ -75,16 +75,22 @@ describe('Web lifecycle authority outbox', () => {
           send: async () => ({ state: 'dead', reason: 'invalid_event' }),
         })
       ).resolves.toMatchObject({ dead: 1 });
-      const deadLogs = warn.mock.calls.filter(
-        ([line]) => line === '[uts-web-authority] operation dead-lettered'
-      );
+      const deadLogs = warn.mock.calls
+        .map(([line]) => line)
+        .filter(
+          (line): line is string =>
+            typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
+        )
+        .map(line => JSON.parse(line) as Record<string, unknown>);
       expect(deadLogs).toEqual([
-        [
-          '[uts-web-authority] operation dead-lettered',
-          expect.objectContaining({ deadReason: 'invalid_event', kind: 'revoke', attempts: 1 }),
-        ],
+        expect.objectContaining({
+          event: 'web.uts_bff.authority_outbox_dead',
+          reason: 'invalid_event',
+          kind: 'revoke',
+          attempts: 1,
+          operationId: expect.any(String),
+        }),
       ]);
-      expect(deadLogs[0][1]).toMatchObject({ operationId: expect.any(String) });
     } finally {
       warn.mockRestore();
     }
@@ -114,16 +120,22 @@ describe('Web lifecycle authority outbox', () => {
           send: async () => ({ state: 'dead', reason: 'invalid_event' }),
         })
       ).resolves.toMatchObject({ dead: 1 });
-      const deadLogs = warn.mock.calls.filter(
-        ([line]) => line === '[uts-web-authority] operation dead-lettered'
-      );
+      const deadLogs = warn.mock.calls
+        .map(([line]) => line)
+        .filter(
+          (line): line is string =>
+            typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
+        )
+        .map(line => JSON.parse(line) as Record<string, unknown>);
       expect(deadLogs).toEqual([
-        [
-          '[uts-web-authority] operation dead-lettered',
-          expect.objectContaining({ deadReason: 'invalid_event', kind: 'unknown', attempts: 1 }),
-        ],
+        expect.objectContaining({
+          event: 'web.uts_bff.authority_outbox_dead',
+          reason: 'invalid_event',
+          kind: 'unknown',
+          attempts: 1,
+          operationId: expect.any(String),
+        }),
       ]);
-      expect(deadLogs[0][1]).toMatchObject({ operationId: expect.any(String) });
     } finally {
       warn.mockRestore();
     }
@@ -163,7 +175,9 @@ describe('Web lifecycle authority outbox', () => {
       });
       expect(send).not.toHaveBeenCalled();
       expect(
-        warn.mock.calls.filter(([line]) => line === '[uts-web-authority] operation dead-lettered')
+        warn.mock.calls.filter(
+          ([line]) => typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
+        )
       ).toEqual([]);
       await expect(
         db

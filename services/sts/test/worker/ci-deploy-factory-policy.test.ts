@@ -22,6 +22,13 @@ const SCRIPT_TAGS = {
   'factory-vault': '85174f28b36d45779399cbd1d11c32ad',
 };
 
+// What the deploy job needs beyond the Worker itself: its queue, database and bucket.
+const RESOURCE_GROUPS = [
+  { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
+  { id: '09b2857d1c31407795e75e3fed8617a1', name: 'D1 Write', scope: 'account' },
+  { id: 'bf7481a1826f439697cb59a20b22293e', name: 'Workers R2 Storage Write', scope: 'account' },
+];
+
 afterEach(() => vi.unstubAllGlobals());
 
 function claims(
@@ -91,10 +98,12 @@ describe('shipped ci-deploy-factory policy', () => {
             name: 'Workers Scripts Write',
             scope: 'account',
           },
+          ...RESOURCE_GROUPS,
         ],
         zones: [],
         intendedScripts: ['factory', 'factory-vault'],
         scriptTags: SCRIPT_TAGS,
+        permissionGroupsByScript: { 'factory-vault': [CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId] },
         intendedRoutes: [],
         ttlSeconds: 900,
         maxActive: 2,
@@ -116,8 +125,18 @@ describe('shipped ci-deploy-factory policy', () => {
       deployTokenPolicies(account, grant, {
         scriptTags: [selectedTag],
         pins: CLOUDFLARE_DEPLOY_PINS,
+        script,
       })
     ).toEqual([
+      ...(script === 'factory'
+        ? [
+            {
+              effect: 'allow',
+              permission_groups: RESOURCE_GROUPS.map(({ id }) => ({ id })),
+              resources: { [`com.cloudflare.api.account.${account}`]: '*' },
+            },
+          ]
+        : []),
       {
         effect: 'allow',
         permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],

@@ -391,7 +391,11 @@ export async function evaluateSignals(
     const invariants = await runInvariantChecks(client, nowMs);
     evaluation.detectorStatus.invariant = invariants.status;
     if (invariants.completed) {
-      addFindings('invariant', invariants.findings);
+      // Prepend so the per-run cap never slices off the bounded hourly
+      // invariant findings behind a burst of telemetry findings while
+      // still marking this hour complete.
+      evaluation.findings.unshift(...invariants.findings);
+      if (invariants.findings.length >= MAX_FINDINGS_PER_DETECTOR) capped.add('invariant');
       evaluation.observedDetectors.add('invariant');
       // Only a completed check marks the hour done; an unavailable one
       // retries on the next tick of the same hour.

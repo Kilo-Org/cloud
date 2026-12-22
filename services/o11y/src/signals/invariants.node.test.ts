@@ -91,6 +91,7 @@ describe('stuck-job invariant', () => {
     expect(apl).toContain('by jobName=parsedJobName');
     expect(apl).not.toContain('by jobName=job_name');
     expect(apl).toContain(`datetime(${new Date(NOW).toISOString()})`);
+    expect(apl).toContain('| take 501');
     // The lookback covers the longest gap, so a daily job inside its gap is
     // still visible to the check that must not fire on it.
     expect(STUCK_JOB_LOOKBACK_MINUTES).toBeGreaterThan(

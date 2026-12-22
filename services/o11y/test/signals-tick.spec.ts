@@ -154,6 +154,7 @@ async function completeBaseline(): Promise<void> {
       startedAtMs: T0 - 15 * DAY,
       backfilledFromMs: T0 - 30 * DAY,
       backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
     },
     episodes: [],
     servedSightings: [],

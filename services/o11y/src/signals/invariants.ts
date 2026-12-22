@@ -104,7 +104,8 @@ export function stuckJobApl(nowMs: number): string {
     "| where eventName == 'scheduled_job.completed' and eventVersion == 1",
     `  and outcome == 'succeeded' and parsedJobName in (${jobList})`,
     "| summarize lastCompletedMs=tolong(datetime_diff('millisecond', todatetime(max(_time)), datetime(1970-01-01))) by jobName=parsedJobName",
-    '| take 500',
+    // One past the runner's 500-row limit so createAxiomClient detects truncation.
+    '| take 501',
   ].join('\n');
 }
 

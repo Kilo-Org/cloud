@@ -369,12 +369,8 @@ function findVercelServingProviderAttempt(
 }
 
 /**
- * Extracts whether the Vercel AI Gateway served the request with BYOK credentials.
- *
- * The gateway reports per-attempt `credentialType` ("byok" | "system") in
- * `provider_metadata.gateway.routing.modelAttempts[].providerAttempts[]`. We look
- * at the successful provider attempt within the successful model attempt. Returns
- * `null` when credentialType is absent or no successful attempt is found.
+ * Read Vercel's credential type, not the key owner. At both model and provider level,
+ * use the last attempt if none succeeded. An unknown credential type yields null.
  */
 export function extractVercelIsByok(
   vercelGateway: NonNullable<VercelProviderMetaData['gateway']> | undefined | null

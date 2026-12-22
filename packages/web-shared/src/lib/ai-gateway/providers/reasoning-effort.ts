@@ -15,7 +15,7 @@ type EffortPath = readonly string[];
 type ReasoningEffortField = {
   /** Path from the request body to the field. */
   path: EffortPath;
-  /** Reads the field as a lowercase effort string, or null when it is not one. */
+  /** Reads a string effort or null; only Gemini's thinking level needs lowercasing. */
   readEffort: (value: unknown) => string | null;
   /** Parses a field value into a canonical effort for `reasoning_effort_map`. */
   parseEffort: (value: unknown) => ReasoningEffort | null;
@@ -94,8 +94,8 @@ const CHAT_EFFORT_ALIAS = standardField(['reasoning_effort']);
 const REASONING_OBJECT_EFFORT_FIELD = standardField(['reasoning', 'effort']);
 
 /**
- * OpenRouter documents `reasoning.effort` for both Chat Completions and Responses.
- * Only Chat Completions also accepts OpenAI's `reasoning_effort` as a fallback.
+ * Incoming fields only. For precedence before provider overrides, see
+ * packages/web-shared/AGENTS.md, “AI gateway request compatibility”.
  */
 const REASONING_EFFORT_DESCRIPTORS: Record<GatewayRequest['kind'], ReasoningEffortKindDescriptor> =
   {

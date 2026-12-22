@@ -179,9 +179,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   // `insertUsageRecord`.
   const response: UsageRecordResponse = result
     ? {
-        // A recovered identity means an earlier delivery of this same record
-        // committed while this one was in flight, which is what `duplicate`
-        // describes; its post-commit side effects ran on that delivery.
+        // A recovered identity confirms the earlier commit, not its post-commit work.
         status: result.wasRedelivery ? 'duplicate' : 'recorded',
         result: {
           usageId: result.usageId,

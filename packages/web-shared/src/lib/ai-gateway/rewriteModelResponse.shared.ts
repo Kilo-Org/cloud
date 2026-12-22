@@ -189,7 +189,7 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
   delete value.generationId;
 }
 
-/** Bound only the diagnostic copy. Delivery and accounting need the full upstream response. */
+/** Diagnostic copy only. See packages/web-shared/AGENTS.md, “Admission and billing”. */
 export const MAX_CAPTURED_RESPONSE_BYTES = 32 * 1024 * 1024;
 const SSE_PARSE_CHUNK_BYTES = 64 * 1024;
 const CAPTURE_BLOCK_CHARS = 64 * 1024;
@@ -963,8 +963,7 @@ export function rewriteUsageFromTokens({
 }
 
 /**
- * Replaces the cost fields of `usage` with the cost the ledger already billed for it, so the
- * response and the ledger row cannot disagree.
+ * Reuse the price calculated for accounting. This is not confirmation of a committed debit.
  */
 export function rewriteBilledUsage(
   usage: ResponseUsage,

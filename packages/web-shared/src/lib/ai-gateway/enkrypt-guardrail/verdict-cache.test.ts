@@ -90,7 +90,7 @@ function characters(definitions: RequestToolDefinition[]): number {
   return definitions.reduce((total, definition) => total + toolText(definition).length, 0);
 }
 
-/** Scans start longest text first; where that order does not matter, compare sorted texts. */
+/** Compare scan contents independently of dispatch order. */
 function sorted(texts: string[]): string[] {
   return [...texts].sort();
 }

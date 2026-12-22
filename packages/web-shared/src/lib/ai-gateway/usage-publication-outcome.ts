@@ -10,9 +10,8 @@ export type PublicationOutcome =
 export const REGISTRATION_FAILED_REASON = 'registration_failed';
 
 /**
- * A publication that ends `not_sent`, or failed before any request was launched (missing publisher
- * configuration or a failed request-lifetime registration), sent nothing and is safe to write
- * directly or locally without duplicating a queued event.
+ * Classify the whole publication, not just its last attempt. A final rejection cannot rule
+ * out an earlier accepted send. See packages/web-shared/AGENTS.md, “Usage transport”.
  */
 export function isNothingSentOutcome(outcome: PublicationOutcome): boolean {
   return (

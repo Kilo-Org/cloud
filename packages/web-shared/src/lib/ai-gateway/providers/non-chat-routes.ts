@@ -106,7 +106,7 @@ function byokRefusal(
  * first enabled key that serves the model takes it:
  *
  * - a provider key the Vercel AI Gateway serves the mapped model with; every such key of the owner
- *   then travels with the request, as chat's Vercel BYOK route does,
+ *   that can be decrypted then travels with the request,
  * - the owner's OpenRouter key, which serves any model OpenRouter does,
  * - the owner's Vercel AI Gateway key, when Vercel serves the mapped model.
  *

@@ -40,7 +40,7 @@ function reasoningOptionsFor(
   models: GatewayModelMap,
   model: string
 ): ReasoningOption[] | undefined {
-  // A suffixed id such as `:free` has no metadata of its own and resolves to its base id.
+  // Prefer the variant's own metadata; only fall back to the base ID on a miss.
   const resolvedModelId = resolveCatalogModelId(models, model);
   const reasoning = models[resolvedModelId]?.reasoning;
   if (!reasoning) {

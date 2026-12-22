@@ -4,6 +4,10 @@
 
 Accepted
 
+This records the original decision. For current tier visibility, fallback targets,
+provider eligibility and stickiness, consult the [gateway policies](../../packages/web-shared/AGENTS.md#advanced-gateway-policies),
+`packages/web-shared/src/lib/ai-gateway/auto-model/` and `services/auto-routing/src/decision-engine.ts`.
+
 ## Context
 
 `kilo-auto/*` virtual models route a request to a concrete model on the user's

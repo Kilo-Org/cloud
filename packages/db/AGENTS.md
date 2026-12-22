@@ -230,8 +230,9 @@ column:
 
 Added columns go at the end of the physical row, so check row size with
 `pg_column_size`. Add no foreign keys and no index without a reader. Resolve new
-lookups in the single id statement of `recordEnkryptUsageLocally`. A proposal
-for a new column states its measured bytes per row.
+lookups in the existing lookup statements of both `recordEnkryptUsageLocally`
+and `recordEnkryptUsageBatchLocally`. A proposal for a new column states its
+measured bytes per row.
 
 ## User IDs
 

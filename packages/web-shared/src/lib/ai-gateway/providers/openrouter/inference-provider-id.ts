@@ -132,8 +132,8 @@ export type DirectUserByokInferenceProviderId = z.infer<
 
 /**
  * Keys for a whole gateway rather than one inference provider. They serve the
- * regular catalog models under their regular ids, ordered by preference: when a
- * user has both, the Vercel AI Gateway key wins for models Vercel can serve.
+ * regular catalog IDs. Enum order is the default, subject to the owner's
+ * explicit priorities in `byok/route-order.ts`.
  */
 export const GatewayUserByokProviderIdSchema = z.enum(['vercel-ai-gateway', 'openrouter']);
 

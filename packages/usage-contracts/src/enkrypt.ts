@@ -84,9 +84,8 @@ export const EnkryptUsageWriteSchema = z.strictObject({
    */
   detectorsFired: z.array(z.enum(ENKRYPT_DETECTOR_IDS)).nonempty().optional(),
   /**
-   * UTF-16 code units this call sent to Enkrypt: segments no cached verdict covers, packed into one
-   * call, including the separators between them and the headers of split segments. Optional so
-   * writes from a gateway deployed before it stay valid.
+   * UTF-16 length of the text sent in this call, including headers and any slice overlap.
+   * Optional for older senders.
    */
   scannedCharacters: z.int32().nonnegative().optional(),
   /**

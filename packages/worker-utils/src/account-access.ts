@@ -409,7 +409,8 @@ export function organizationMemberBalance(
   };
 }
 
-// Paid usage requires a positive balance. Free models and BYOK requests skip this check.
+// Admission uses the observed balance, not a reservation. See packages/web-shared/AGENTS.md,
+// “Admission and billing”, before changing the threshold or adding a synchronous check.
 export function canSpendPaidUsage(balance: number): boolean {
   return balance > 0;
 }

@@ -110,11 +110,12 @@ let searcher: User;
 let colleague: User;
 
 async function searchBody(overrides: Record<string, unknown> = {}) {
+  const audience = typeof overrides.audience === 'string' ? overrides.audience : PAGES_DEV;
   return {
     audience: PAGES_DEV,
     searcher_id: searcher.id,
     organization_id: organization.id,
-    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
+    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience }),
     query: 'jes',
     ...overrides,
   };

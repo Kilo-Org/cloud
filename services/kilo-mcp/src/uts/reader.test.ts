@@ -219,5 +219,19 @@ describe('UTS reader workload-oidc service account admission', () => {
       () => {}
     );
     expect(humanSub).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
+
+    for (const malformedSub of [
+      'bot-sa-not-a-uuid',
+      'bot-sa-22222222-2222-4222-8222-22222222222',
+      `bot-sa-${botSub.slice('bot-sa-'.length).replace('2', 'A')}`,
+    ]) {
+      const malformed = await signedReader.read(
+        mint({ sub: malformedSub, org: orgId }),
+        new Request(signedDeployment.resource, { method: 'POST' }),
+        signedDeployment,
+        () => {}
+      );
+      expect(malformed).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
+    }
   });
 });

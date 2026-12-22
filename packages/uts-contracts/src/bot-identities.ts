@@ -36,6 +36,13 @@ export const SERVICE_ACCOUNT_USER_ID_PATTERN = new RegExp(
 
 export const ServiceAccountUserIdSchema = z.string().regex(SERVICE_ACCOUNT_USER_ID_PATTERN);
 
+/**
+ * A stored or returned bot user id, including legacy non-service-account bot users such as
+ * `bot-user-1`. Write contracts for service accounts stay strict; read and persistence
+ * boundaries must not reject ids already stored before the canonical `bot-sa-<uuid>` shape.
+ */
+export const StoredServiceAccountUserIdSchema = z.string().min(1).max(128);
+
 export function serviceAccountUserId(serviceAccountId: string): string {
   return `${SERVICE_ACCOUNT_USER_ID_PREFIX}${serviceAccountId}`;
 }

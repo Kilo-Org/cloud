@@ -1087,12 +1087,16 @@ async function upsertFailureSummaryComment(
   if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     const appType: GitHubAppType = integration.github_app_type || 'standard';
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
     const existing = await findKiloReviewComment(
       integration.platform_installation_id,
       repoOwner,
       repoName,
       review.pr_number,
       appType,
+      integration.id,
+      purpose,
       clientScope
     );
 
@@ -1104,6 +1108,8 @@ async function upsertFailureSummaryComment(
         existing.commentId,
         body,
         appType,
+        integration.id,
+        purpose,
         clientScope
       );
     } else {
@@ -1114,6 +1120,8 @@ async function upsertFailureSummaryComment(
         review.pr_number,
         body,
         appType,
+        integration.id,
+        purpose,
         clientScope
       );
     }
@@ -1357,6 +1365,8 @@ async function updatePRGateCheck(
     if (!review.check_run_id) return;
 
     const [repoOwner, repoName] = review.repo_full_name.split('/');
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
 
     await updateCheckRun(
       integration.platform_installation_id,
@@ -1373,6 +1383,8 @@ async function updatePRGateCheck(
         },
       },
       integration.github_app_type ?? 'standard',
+      integration.id,
+      purpose,
       clientScope
     );
 
@@ -2862,6 +2874,8 @@ export async function POST(
             if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
               const [repoOwner, repoName] = review.repo_full_name.split('/');
               const appType: GitHubAppType = integration.github_app_type || 'standard';
+              const purpose =
+                integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
 
               // Reaction
               const reaction = status === 'completed' ? 'hooray' : 'confused';
@@ -2872,6 +2886,8 @@ export async function POST(
                 review.pr_number,
                 reaction,
                 appType,
+                integration.id,
+                purpose,
                 githubClientScope
               );
               logExceptInTest(
@@ -2910,6 +2926,8 @@ export async function POST(
                     review.pr_number,
                     observed.commentId,
                     appType,
+                    integration.id,
+                    purpose,
                     githubClientScope
                   );
                   if (
@@ -2935,6 +2953,8 @@ export async function POST(
                     repoName,
                     review.pr_number,
                     appType,
+                    integration.id,
+                    purpose,
                     githubClientScope
                   );
                 }
@@ -2966,6 +2986,8 @@ export async function POST(
                       existing.commentId,
                       updatedBody,
                       appType,
+                      integration.id,
+                      purpose,
                       githubClientScope
                     );
                     logExceptInTest(

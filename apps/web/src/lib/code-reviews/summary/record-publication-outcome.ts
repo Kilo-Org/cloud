@@ -5,6 +5,7 @@ import {
   findKiloReviewComment,
   type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveReviewProviderIntegration, type ReviewOwner } from '../provider-integration';
 import {
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
@@ -73,6 +74,30 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 
 function delay(ms: number): Promise<void> {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
+}
+
+async function resolvePublicationIntegration(
+  platformIntegrationId: string | null
+): Promise<PlatformIntegration | null> {
+  if (!platformIntegrationId) return null;
+  const raw = await getIntegrationById(platformIntegrationId);
+  if (!raw) return null;
+  const owner: ReviewOwner | null =
+    raw.owned_by_organization_id !== null && raw.owned_by_user_id === null
+      ? { type: 'org', id: raw.owned_by_organization_id }
+      : raw.owned_by_user_id !== null && raw.owned_by_organization_id === null
+        ? { type: 'user', id: raw.owned_by_user_id }
+        : null;
+  if (!owner) return null;
+  return resolveReviewProviderIntegration(
+    {
+      platform: raw.platform,
+      owned_by_organization_id: raw.owned_by_organization_id,
+      owned_by_user_id: raw.owned_by_user_id,
+      platform_integration_id: platformIntegrationId,
+    },
+    owner
+  );
 }
 
 /**
@@ -144,9 +169,7 @@ export async function recordCodeReviewPublicationOutcome(params: {
     const integration =
       params.integration !== undefined
         ? params.integration
-        : params.platformIntegrationId
-          ? await getIntegrationById(params.platformIntegrationId)
-          : null;
+        : await resolvePublicationIntegration(params.platformIntegrationId);
     const installationId = integration?.platform_installation_id;
     if (!installationId) {
       return {
@@ -158,6 +181,8 @@ export async function recordCodeReviewPublicationOutcome(params: {
       };
     }
     const [owner, repo] = params.repoFullName.split('/');
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
     const deadline = Date.now() + PUBLICATION_LOOKUP_TIMEOUT_MS;
     const readSummary = (readDeadline: number) =>
       withTimeout(
@@ -167,6 +192,8 @@ export async function recordCodeReviewPublicationOutcome(params: {
           repo,
           params.prNumber,
           integration.github_app_type ?? 'standard',
+          integration.id,
+          purpose,
           params.clientScope
         ),
         Math.max(0, readDeadline - Date.now())

@@ -368,6 +368,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
 }));
 
 jest.mock('@/lib/integrations/core/constants', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/integrations/core/constants'),
   PLATFORM: { GITHUB: 'github', GITLAB: 'gitlab', BITBUCKET: 'bitbucket' },
 }));
 
@@ -509,7 +510,7 @@ function makeIntegration(overrides: Partial<PlatformIntegration> = {}): Platform
     metadata: null,
     kilo_requester_user_id: null,
     platform_requester_account_id: null,
-    integration_status: null,
+    integration_status: 'active',
     suspended_at: null,
     suspended_by: null,
     github_app_type: 'standard',
@@ -722,6 +723,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           owned_by_user_id: user.id,
           platform: 'gitlab',
           integration_type: 'pat',
+          integration_status: 'active',
           metadata: { gitlab_instance_url: 'https://gitlab.example.com/work' },
         })
         .returning();
@@ -1129,7 +1131,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'action_required',
           output: expect.objectContaining({ title: 'Code Reviewer disabled: BYOK key issue' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -1305,7 +1309,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'action_required',
           output: expect.objectContaining({ title: 'Code Reviewer disabled: model unavailable' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
     });
@@ -1347,7 +1353,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'action_required',
           output: expect.objectContaining({ title: 'Code Reviewer disabled: model unavailable' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -1915,7 +1923,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
                 summary: errorMessage,
               }),
             }),
-            'standard'
+            'standard',
+            'int-1',
+            'workflow'
           );
           expect(mockUpdateKiloReviewComment).toHaveBeenCalledWith(
             'inst-1',
@@ -1923,7 +1933,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             'repo',
             99,
             expect.stringContaining('Your provider rejected the request.'),
-            'standard'
+            'standard',
+            'int-1',
+            'workflow'
           );
         } else {
           await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
@@ -4281,7 +4293,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Review failed.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(JSON.stringify(mockUpdateCheckRun.mock.calls)).not.toContain(errorMessage);
     });
@@ -4350,7 +4364,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
               'Code Reviewer was disabled after three repository clone timeouts today. Contact hi@kilo.ai for help, then enable Code Reviewer again.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4640,7 +4656,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'failure',
           output: expect.objectContaining({ title: 'Kilo Code Review failed' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4714,7 +4732,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'failure',
           output: expect.objectContaining({ title: 'Kilo Code Review failed' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4990,7 +5010,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'failure',
           output: expect.objectContaining({ title: 'Kilo Code Review found issues' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCaptureException).toHaveBeenCalledWith(
         expect.any(Error),
@@ -5406,7 +5428,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Review could not start because the account has insufficient credits.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -5438,7 +5462,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Your provider API key hit its rate limit.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -5527,7 +5553,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             title: 'Kilo Code Review failed',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -5558,7 +5586,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Review failed.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       const published = JSON.stringify(mockUpdateCheckRun.mock.calls);
       expect(published).not.toContain('upstream 502');
@@ -5622,7 +5652,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           status: 'in_progress',
           conclusion: undefined,
         }),
-        'lite'
+        'lite',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -5648,7 +5680,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             title: 'Insufficient credits to run review',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
   });
@@ -5673,7 +5707,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         '<!-- kilo-billing-notice -->',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).toHaveBeenCalledWith(
         'inst-1',
@@ -5681,7 +5717,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('your account is out of credits'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -5789,7 +5827,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('https://app.kilo.ai/'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -5812,7 +5852,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('switch to a free model'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
   });
@@ -5842,7 +5884,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: expect.stringContaining('https://app.kilo.ai/code-reviews'),
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       const publicOutputs = JSON.stringify({
         githubCheck: mockUpdateCheckRun.mock.calls,
@@ -5900,7 +5944,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'owner',
         'repo',
         1,
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).toHaveBeenCalledWith(
         'inst-1',
@@ -5908,7 +5954,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('<!-- kilo-review -->'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).toHaveBeenCalledWith(
         'inst-1',
@@ -5916,7 +5964,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('https://app.kilo.ai/code-reviews'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockHasPRCommentWithMarker).not.toHaveBeenCalled();
     });
@@ -5936,7 +5986,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         123,
         expect.stringContaining('selected model is no longer available'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).not.toHaveBeenCalled();
     });
@@ -6114,7 +6166,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'body with history',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -6138,7 +6192,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'body with bounded history',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -6171,7 +6227,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'owner',
         'repo',
         1,
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockAppendPreviousReviewSummaryHistory).toHaveBeenCalledWith(
         'existing body',
@@ -6204,7 +6262,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'body with footer',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -6327,7 +6387,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         99,
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockUpdateKiloReviewComment).toHaveBeenCalledTimes(1);
       expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(1);
@@ -6537,7 +6599,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'notice with history',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -6554,7 +6618,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         'notice only',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 

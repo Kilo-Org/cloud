@@ -46,8 +46,17 @@ beforeEach(() => {
   mockGetStatus.mockResolvedValue(null);
   mockClaim.mockResolvedValue('recorded');
   mockGetIntegrationById.mockResolvedValue({
+    id: 'integration-1',
+    platform: 'github',
     platform_installation_id: '123',
     github_app_type: 'standard',
+    owned_by_user_id: 'user-1',
+    owned_by_organization_id: null,
+    integration_status: 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
+    github_connection_role: 'workflow',
   });
   mockFindKiloReviewComment.mockResolvedValue(null);
 });
@@ -89,8 +98,10 @@ describe('recordCodeReviewPublicationOutcome', () => {
   it('uses the already-resolved integration and client scope without another lookup', async () => {
     const clientScope = { get: jest.fn() };
     const integration = {
+      id: 'integration-1',
       platform_installation_id: '123',
       github_app_type: 'standard',
+      github_connection_role: 'workflow',
     };
     mockFindKiloReviewComment.mockResolvedValueOnce({
       commentId: 7,
@@ -119,6 +130,8 @@ describe('recordCodeReviewPublicationOutcome', () => {
       'widgets',
       42,
       'standard',
+      'integration-1',
+      'workflow',
       clientScope
     );
   }, 10_000);

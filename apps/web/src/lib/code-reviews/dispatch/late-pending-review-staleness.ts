@@ -142,6 +142,8 @@ async function readGitHubHeadStatus(
     repo: repoName,
     number: review.pr_number,
     appType: (integration.github_app_type ?? 'standard') as GitHubAppType,
+    expectedIntegrationId: integration.id,
+    purpose: integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow',
     // A hung read must not stall the owner's batch; a timeout answers unknown.
     signal: AbortSignal.timeout(10_000),
   });

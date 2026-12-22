@@ -1,5 +1,6 @@
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import type { Owner } from './core';
 
 export type ReviewOwner = Pick<Owner, 'type' | 'id'>;
@@ -55,9 +56,9 @@ export function isProviderIntegrationOwnedByReview(
 
 /**
  * Resolve the integration a review's provider work may use. Returns null when the
- * review has no integration, when the row does not belong to the review's owner, or
- * when it serves another platform, so every caller fails closed instead of using a
- * credential that is not the review owner's.
+ * review has no integration, when the row does not belong to the review's owner,
+ * when it serves another platform, or when it is not active and healthy, so every
+ * caller fails closed instead of using a credential the review owner may not use.
  */
 export async function resolveReviewProviderIntegration(
   review: ReviewOwnershipColumns & Pick<CloudAgentCodeReview, 'platform_integration_id'>,
@@ -69,5 +70,6 @@ export async function resolveReviewProviderIntegration(
     owner.type === 'org' ? owner.id : undefined
   );
   if (!integration) return null;
-  return isProviderIntegrationOwnedByReview(integration, review, owner) ? integration : null;
+  if (!isProviderIntegrationOwnedByReview(integration, review, owner)) return null;
+  return isPlatformIntegrationHealthy(integration) ? integration : null;
 }

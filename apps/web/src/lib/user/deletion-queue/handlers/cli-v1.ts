@@ -1,5 +1,5 @@
-import { asc, eq, inArray, or } from 'drizzle-orm';
-import { cliSessions, sharedCliSessions } from '@kilocode/db/schema';
+import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { app_reported_messages, cliSessions, sharedCliSessions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cliSessionBlobSelect,
@@ -202,6 +202,18 @@ async function cleanupSessionRows(
 
   if (rows.length > 0) {
     const ids = rows.map(row => row.id);
+    // Reports written by the previous deployment after migration 0551's
+    // one-time backfill have no owner yet. Remove them before deleting the
+    // sessions: the FK's ON DELETE SET NULL would otherwise erase the only
+    // link back to them before anonymization runs.
+    await db
+      .delete(app_reported_messages)
+      .where(
+        and(
+          inArray(app_reported_messages.cli_session_id, ids),
+          isNull(app_reported_messages.kilo_user_id)
+        )
+      );
     await db.delete(cliSessions).where(inArray(cliSessions.session_id, ids));
     currentProgress = incrementProcessed(currentProgress, ids.length);
   }

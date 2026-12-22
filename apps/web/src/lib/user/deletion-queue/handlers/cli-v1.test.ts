@@ -1,5 +1,6 @@
 import { eq, getTableColumns } from 'drizzle-orm';
 import {
+  app_reported_messages,
   cliSessions,
   sharedCliSessions,
   type UserDeletionRequest,
@@ -106,6 +107,63 @@ describe('handleCliV1Blobs', () => {
       .from(cliSessions)
       .where(eq(cliSessions.kilo_user_id, user.id));
     expect(remainingSessions).toHaveLength(0);
+  });
+
+  it('deletes unowned reported messages linked to the erased user sessions', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const [userSession] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: user.id,
+        title: 'Reported session',
+        created_on_platform: 'vscode',
+      })
+      .returning();
+    const [otherSession] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: otherUser.id,
+        title: 'Other user session',
+        created_on_platform: 'vscode',
+      })
+      .returning();
+
+    await db.insert(app_reported_messages).values([
+      {
+        kilo_user_id: null,
+        cli_session_id: userSession.session_id,
+        report_type: 'unparsed',
+        signature: { canary: 'synthetic signature canary do-not-leak' },
+        message: { text: 'synthetic reported message canary do-not-leak' },
+      },
+      {
+        kilo_user_id: null,
+        cli_session_id: otherSession.session_id,
+        report_type: 'unstyled',
+        signature: { shape: 'string' },
+        message: { text: 'Other user reported message' },
+      },
+    ]);
+
+    const outcome = await handleCliV1Blobs({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: {
+        step_key: UserDeletionStepKey.CliV1Blobs,
+        status: UserDeletionStepStatus.Running,
+        progress_json: {},
+      } as UserDeletionStep,
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: 1 },
+    });
+    const reports = await db.select().from(app_reported_messages);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].cli_session_id).toBe(otherSession.session_id);
+    expect(reports[0].message).toEqual({ text: 'Other user reported message' });
   });
 
   it('deletes R2 blobs and database rows for user shared CLI sessions', async () => {
@@ -274,7 +332,8 @@ describe('handleCliV1Blobs', () => {
         progress: { processed_count: 5 },
       });
       expect(transactionSpy).toHaveBeenCalledTimes(1);
-      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      // Session teardown also removes unowned reports linked to the erased sessions.
+      expect(deleteSpy).toHaveBeenCalledTimes(2);
       expect(deleteBlobsBatchMock).toHaveBeenCalledTimes(1);
       const [batchKeys] = deleteBlobsBatchMock.mock.calls[0] as [string[]];
       expect(new Set(batchKeys)).toEqual(

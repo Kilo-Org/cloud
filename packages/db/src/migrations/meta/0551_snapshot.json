@@ -3020,7 +3020,44 @@
           "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "IDX_app_reported_messages_kilo_user_id_report_id": {
+          "name": "IDX_app_reported_messages_kilo_user_id_report_id",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "report_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_app_reported_messages_created_at": {
+          "name": "IDX_app_reported_messages_created_at",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "app_reported_messages_kilo_user_id_kilocode_users_id_fk": {
           "name": "app_reported_messages_kilo_user_id_kilocode_users_id_fk",

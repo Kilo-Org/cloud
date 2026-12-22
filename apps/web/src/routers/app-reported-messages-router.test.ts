@@ -56,6 +56,7 @@ describe('app-reported-messages-router', () => {
       cli_session_id: null,
       mode: 'code',
       model: 'openai/gpt-4.1',
+      // @ts-expect-error the input schema takes no caller-supplied owner, but older clients still send one.
       kilo_user_id: otherUser.id,
     });
 

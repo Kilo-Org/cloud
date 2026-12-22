@@ -100,6 +100,7 @@ import {
   agent_briefing_snapshots,
   agent_briefing_context_preferences,
   agent_briefing_preferences,
+  cliSessions,
   cli_sessions_v2,
   session_closed_turns,
   cli_session_retirements,
@@ -577,6 +578,7 @@ describe('User', () => {
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
+    await db.delete(cliSessions);
     await db.delete(cli_sessions_v2);
     await db.delete(kilocode_users);
   });
@@ -9426,6 +9428,50 @@ describe('User', () => {
       expect(reports[0].kilo_user_id).toBe(otherUser.id);
       expect(reports[0].message).toEqual({ text: 'Other user reported message' });
       expect(reports[0].signature).toEqual({ shape: 'string' });
+    });
+
+    it('should delete unowned app_reported_messages linked to the erased user CLI sessions', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const [userSession] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: user.id,
+          title: 'Reported session',
+          created_on_platform: 'vscode',
+        })
+        .returning();
+      const [otherSession] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: otherUser.id,
+          title: 'Other user session',
+          created_on_platform: 'vscode',
+        })
+        .returning();
+      await db.insert(app_reported_messages).values([
+        {
+          kilo_user_id: null,
+          cli_session_id: userSession.session_id,
+          report_type: 'unparsed',
+          signature: { canary: 'synthetic signature canary do-not-leak' },
+          message: { text: 'synthetic reported message canary do-not-leak' },
+        },
+        {
+          kilo_user_id: null,
+          cli_session_id: otherSession.session_id,
+          report_type: 'unstyled',
+          signature: { shape: 'string' },
+          message: { text: 'Other user reported message' },
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const reports = await db.select().from(app_reported_messages);
+      expect(reports).toHaveLength(1);
+      expect(reports[0].cli_session_id).toBe(otherSession.session_id);
+      expect(reports[0].message).toEqual({ text: 'Other user reported message' });
     });
 
     it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {

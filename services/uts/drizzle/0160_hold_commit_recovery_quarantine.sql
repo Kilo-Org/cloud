@@ -6,8 +6,10 @@ SET LOCAL ROLE uts_owner;
 -- did not finish.
 ALTER TABLE uts.authority_holds ADD COLUMN recovery_feed_entries jsonb;
 --> statement-breakpoint
+-- Added NOT VALID so live authority_holds reads and writes never wait on an inline full-table
+-- validation; 0161 validates the check under SHARE UPDATE EXCLUSIVE.
 ALTER TABLE uts.authority_holds ADD CONSTRAINT authority_holds_recovery_feed_entries_check
-  CHECK (recovery_feed_entries IS NULL OR jsonb_typeof(recovery_feed_entries) = 'array');
+  CHECK (recovery_feed_entries IS NULL OR jsonb_typeof(recovery_feed_entries) = 'array') NOT VALID;
 --> statement-breakpoint
 
 GRANT SELECT (recovery_feed_entries), UPDATE (recovery_feed_entries)
@@ -158,12 +160,26 @@ $$;
 
 -- A committed hold whose effect left an active account with no method at all must quarantine the
 -- account atomically, so the hold can commit instead of refusing forever. Committing it while the
--- account is active, or remains unquarantined, still fails closed.
+-- account is active, or remains unquarantined, still fails closed, and a recovery commit must
+-- persist a non-empty feed for retried calls to republish.
 CREATE OR REPLACE FUNCTION uts.guard_hold_progress() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   last_committed bigint;
+  recovery_commit boolean;
 BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    recovery_commit := NEW.state = 'committed' AND OLD.state = 'prepared'
+      AND OLD.saved_status IS NOT DISTINCT FROM 'active'
+      AND EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = NEW.subject
+        AND account.status = 'blocked' AND account.blocked_at IS NOT NULL
+        AND account.credential_recovery_required
+        AND account.credential_import_version IS NOT NULL)
+      AND EXISTS (SELECT 1 FROM uts.authority_hold_effects WHERE intent_id = NEW.intent_id
+        AND effect_kind IN ('email', 'credential-removal', 'credential-reset', 'workos-relink'))
+      AND NOT EXISTS (SELECT 1 FROM uts.sign_in_methods WHERE account_id = NEW.subject
+        UNION ALL SELECT 1 FROM uts.passkey_credentials WHERE account_id = NEW.subject);
+  END IF;
   IF TG_OP = 'INSERT' THEN
     PERFORM uts.lock_subject(NEW.subject);
     SELECT max(last_version) INTO last_committed FROM uts.authority_holds
@@ -211,17 +227,10 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = NEW.subject
         AND (account.status, account.blocked_at) IS NOT DISTINCT FROM (NEW.saved_status, NEW.saved_blocked_at)))
   ))
-  OR (NEW.recovery_feed_entries IS NOT NULL AND NOT (
-    NEW.state = 'committed' AND OLD.state = 'prepared' AND OLD.saved_status = 'active'
-    AND EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = NEW.subject
-      AND account.status = 'blocked' AND account.blocked_at IS NOT NULL
-      AND account.credential_recovery_required
-      AND account.credential_import_version IS NOT NULL)
-    AND EXISTS (SELECT 1 FROM uts.authority_hold_effects WHERE intent_id = NEW.intent_id
-      AND effect_kind IN ('email', 'credential-removal', 'credential-reset', 'workos-relink'))
-    AND NOT EXISTS (SELECT 1 FROM uts.sign_in_methods WHERE account_id = NEW.subject
-      UNION ALL SELECT 1 FROM uts.passkey_credentials WHERE account_id = NEW.subject)
-  )) THEN
+  OR (recovery_commit IS DISTINCT FROM (NEW.recovery_feed_entries IS NOT NULL))
+  OR (recovery_commit AND NOT (
+    jsonb_typeof(NEW.recovery_feed_entries) = 'array'
+    AND NEW.recovery_feed_entries <> '[]'::jsonb)) THEN
     RAISE EXCEPTION 'invalid authority hold transition' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;

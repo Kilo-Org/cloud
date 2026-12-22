@@ -1180,4 +1180,66 @@ describe('a held WorkOS relink', () => {
       account: { status: 'blocked', recovery: false },
     });
   });
+
+  it('requires a non-empty recovery feed on a recovery hold commit', async () => {
+    const attempt = async (recoveryFeedEntries: string | null) => {
+      const { subject, prepared } = await heldRelinkLeftEmpty();
+      await owner.query(
+        `UPDATE uts.accounts SET status = 'blocked', blocked_at = coalesce(blocked_at, now()),
+           credential_recovery_required = true WHERE id = $1`,
+        [subject]
+      );
+      const forger = await db.connect('uts_app_a');
+      await forger.query('BEGIN');
+      try {
+        await forger.query(
+          `UPDATE uts.authority_holds SET state = 'committed', resolved_at = now(),
+             saved_status = NULL, saved_blocked_at = NULL, recovery_feed_entries = $2::jsonb
+           WHERE intent_id = $1`,
+          [prepared.intent_id, recoveryFeedEntries]
+        );
+      } finally {
+        await forger.query('ROLLBACK');
+        await forger.end();
+      }
+    };
+    for (const missing of [null, '[]']) {
+      await expect(attempt(missing)).rejects.toMatchObject({
+        code: '23514',
+        message: 'invalid authority hold transition',
+      });
+    }
+    const { subject, prepared } = await heldRelinkLeftEmpty();
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = coalesce(blocked_at, now()),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+    const forger = await db.connect('uts_app_a');
+    await forger.query('BEGIN');
+    try {
+      await expect(
+        forger.query(
+          `UPDATE uts.authority_holds SET state = 'committed', resolved_at = now(),
+             saved_status = NULL, saved_blocked_at = NULL, recovery_feed_entries = $2::jsonb
+           WHERE intent_id = $1`,
+          [
+            prepared.intent_id,
+            JSON.stringify([
+              {
+                kind: 'subject',
+                id: subject,
+                revoked_before: 1,
+                revoked_at: 2,
+                expires_at: 3,
+              },
+            ]),
+          ]
+        )
+      ).resolves.toMatchObject({ rowCount: 1 });
+    } finally {
+      await forger.query('ROLLBACK');
+      await forger.end();
+    }
+  });
 });

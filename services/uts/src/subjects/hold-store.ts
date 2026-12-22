@@ -25,6 +25,7 @@ import { verifiedFeedEntries } from '../revocation/store';
 import { lockSubject } from './authority-locks';
 import { containCredentialRecovery } from './credential-authority';
 import { authorityEffectDigest, maskHeldAccount, restoreHeldAccount } from './held-effects';
+import { replayFeedEntries } from './operation-receipts';
 import { freshReadiness, freshReadinessPredicate } from './readiness-store';
 import type { AuthorityHoldInput, AuthorityHoldStoreAnswer } from './store';
 
@@ -46,10 +47,18 @@ function storedFeedEntries(entries: readonly FeedEntry[]) {
   }));
 }
 
-async function recoveryRefusal(tx: UtsDb, stored: unknown): Promise<AuthorityHoldStoreAnswer> {
+async function recoveryRefusal(
+  tx: UtsDb,
+  subject: string,
+  stored: unknown
+): Promise<AuthorityHoldStoreAnswer> {
   return {
     ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED),
-    feedEntries: await verifiedFeedEntries(tx, StatementFeedEntriesSchema.parse(stored)),
+    feedEntries: await replayFeedEntries(
+      tx,
+      subject,
+      await verifiedFeedEntries(tx, StatementFeedEntriesSchema.parse(stored))
+    ),
   };
 }
 
@@ -240,7 +249,7 @@ export async function authorityHold(
         held.recoveryFeedEntries !== null &&
         held.recoveryFeedEntries !== undefined
       )
-        return await recoveryRefusal(db, held.recoveryFeedEntries);
+        return await recoveryRefusal(db, subject, held.recoveryFeedEntries);
       return AuthorityHoldStateSchema.parse({
         outcome: held.state,
         intent_id: intentId,
@@ -275,7 +284,7 @@ export async function authorityHold(
         if ((held.state === 'committed') !== (action === 'commit'))
           return refuse('already_resolved');
         if (held.recoveryFeedEntries !== null && held.recoveryFeedEntries !== undefined)
-          return await recoveryRefusal(tx, held.recoveryFeedEntries);
+          return await recoveryRefusal(tx, subject, held.recoveryFeedEntries);
       } else {
         if (action === 'commit') {
           if (held.count !== Number(held.lastVersion) - Number(held.predecessorVersion))

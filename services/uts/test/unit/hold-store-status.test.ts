@@ -132,7 +132,7 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
   };
 }
 
-function recoveryFixture(held: Partial<HeldRow> = {}) {
+function recoveryFixture(held: Partial<HeldRow> = {}, accountStatus?: string) {
   const updates: { table: unknown; values: Record<string, unknown> }[] = [];
   const executed: { sql: string; params: unknown[] }[] = [];
   const txHeld: HeldRow = {
@@ -186,7 +186,14 @@ function recoveryFixture(held: Partial<HeldRow> = {}) {
         onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
       ): Promise<TResult1 | TResult2> {
         void condition;
-        const rows = table === authorityHolds ? [txHeld] : table === revocations ? feedRows : [];
+        const rows =
+          table === authorityHolds
+            ? [txHeld]
+            : table === revocations
+              ? feedRows
+              : table === accounts && accountStatus !== undefined
+                ? [{ status: accountStatus }]
+                : [];
         return Promise.resolve(rows).then(onFulfilled, onRejected);
       },
     };
@@ -368,6 +375,55 @@ describe('authority hold status', () => {
       status: null,
       recoveryFeedEntries: stored,
     });
+    await expect(status(retry.store)).resolves.toEqual(expected);
+    await expect(
+      authorityHold(
+        retry.store,
+        {
+          environment: 'development',
+          workload: 'web',
+          action: 'commit',
+          request: reference(),
+        },
+        false
+      )
+    ).resolves.toEqual(expected);
+  });
+
+  it('drops stale blocked_account entries on a retry once the account is active', async () => {
+    const stored = [
+      {
+        kind: 'subject',
+        id: SUBJECT,
+        revoked_before: 1_800_000_000_000,
+        revoked_at: 1_800_000_000_100,
+        expires_at: 1_800_000_060_000,
+      },
+      {
+        kind: 'blocked_account',
+        id: SUBJECT,
+        revoked_before: null,
+        revoked_at: 1_800_000_000_100,
+        expires_at: 1_800_000_060_000,
+      },
+    ];
+    const expected = {
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [
+        {
+          kind: 'subject',
+          id: SUBJECT,
+          revokedBefore: 1_800_000_000_000,
+          revokedAt: 1_800_000_000_100,
+          expiresAt: 1_800_000_060_000,
+        },
+      ],
+    };
+    const retry = recoveryFixture(
+      { state: 'committed', status: null, recoveryFeedEntries: stored },
+      'active'
+    );
     await expect(status(retry.store)).resolves.toEqual(expected);
     await expect(
       authorityHold(

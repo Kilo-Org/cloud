@@ -1623,16 +1623,6 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
   switch (policy.workload) {
     case 'ci-deploy-o11y':
       return matchesCustomDomainDeployIdentity(policy) && sameList(entry.intendedScripts, ['o11y']);
-    case 'ci-deploy-kilo-bench':
-      return (
-        identity.repository === 'Kilo-Org/kilo-bench' &&
-        identity.repositoryId === '1160413907' &&
-        identity.directWorkflow === true &&
-        sameList(identity.jobWorkflowRefs ?? [], [
-          'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main',
-        ]) &&
-        sameList(entry.intendedScripts, ['kilo-bench-dashboard', 'kilo-bench-ingest'])
-      );
     default:
       return false;
   }

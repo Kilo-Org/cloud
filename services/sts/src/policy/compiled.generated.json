@@ -1007,6 +1007,11 @@
           "kilo-bench-dashboard",
           "kilo-bench-ingest"
         ],
+        "scriptTags": {
+          "kilo-bench-dashboard": "f29106504f8a4673860a1ea6483e33b6",
+          "kilo-bench-ingest": "750de67b848c4fcb955d8a0f876d9ad8"
+        },
+        "allowAllScripts": true,
         "intendedRoutes": [
           "bench.kiloapps.io/*",
           "bench-ingest.kiloapps.io/*"

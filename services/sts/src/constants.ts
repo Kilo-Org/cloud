@@ -537,10 +537,7 @@ export type CloudflareDeployPins = {
  * each entry when T6-A1/A2 tags its Workers and its grant gains `scriptTags`. The deploy-token
  * object checks this same list, so no other workload can mint or keep an account-wide token.
  */
-export const ACCOUNT_WIDE_SCRIPTS_WORKLOADS: readonly string[] = [
-  'ci-deploy-o11y',
-  'ci-deploy-kilo-bench',
-];
+export const ACCOUNT_WIDE_SCRIPTS_WORKLOADS: readonly string[] = ['ci-deploy-o11y'];
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
 // `GET /user/tokens/permission_groups` and `GET /zones?name=kiloapps.io` in a Super

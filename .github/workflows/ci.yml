@@ -2183,7 +2183,8 @@ jobs:
       # without declaring it, so those rows add the imported workspace
       # closures: auto-routing reads auto-routing-benchmark; the review,
       # git-token, github-app, scim and session-sync suites read the STS test
-      # fixture; kilo-mcp reads worker-utils; session-ingest reads the
+      # fixture; kiloclaw runs the controller workspace's Vitest files;
+      # kilo-mcp reads worker-utils; session-ingest reads the
       # notifications and security-auto-analysis sources; UTS reads the web
       # source; uts-feed reads UTS; and STS's repo suites import the secrets
       # modules of the other services. Widen a case when a suite starts
@@ -2208,6 +2209,9 @@ jobs:
               ;;
             kilo-code-review-worker|cloudflare-git-token-service|github-app-relay|cloudflare-scim-sync|cloudflare-session-sync)
               args+=(--filter 'cloudflare-sts...')
+              ;;
+            kiloclaw)
+              args+=(--filter 'kiloclaw-controller...')
               ;;
             kilo-mcp)
               args+=(--filter '@kilocode/worker-utils...')

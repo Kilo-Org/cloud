@@ -6,10 +6,11 @@
 // pulling in lucide-react-native (whose ESM build uses `import.meta` in
 // ways the repo's vitest setup doesn't transform).
 
+import { MERGE_METHODS, type MergeMethod } from '@kilocode/app-shared/pr-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { i18n } from '@/i18n';
 
-export type PrMergeMethod = 'merge' | 'squash' | 'rebase';
+export type PrMergeMethod = MergeMethod;
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type PrOverviewDto = RouterOutputs['githubPrReview']['getPullRequest'];
@@ -323,7 +324,7 @@ export function prMergeDescription(method: AllowedMergeMethod): string {
 
 /** Narrows any string to a merge method this build can submit. */
 export function isAllowedMergeMethod(value: string): value is AllowedMergeMethod {
-  return value === 'merge' || value === 'squash' || value === 'rebase';
+  return MERGE_METHODS.some(method => method === value);
 }
 
 /**

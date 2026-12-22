@@ -468,6 +468,44 @@ describe('claudeBillingRouter organization connector state', () => {
     expect(status.connectedAt).not.toBeNull();
   });
 
+  it('reports reconnect_required for an organization row whose payer connector is gone while the grant writer is live', async () => {
+    const payerConnector = await insertTestUser();
+    const grantWriter = await insertTestUser();
+    const organization = await createTestOrganization('Diverged Connector Org', grantWriter.id, 0);
+    const row = await seedConnectedOrganization(organization.id, payerConnector.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: row.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: grantWriter.id,
+    });
+    const manager = await addManager(organization.id);
+    await eraseAccount(payerConnector.id);
+
+    const status = await (await callerFor(manager.id)).status({ organizationId: organization.id });
+
+    expect(status).toMatchObject({ state: 'reconnect_required', canManage: true });
+  });
+
+  it('keeps connected when an organization row grant writer is erased but the payer connector is live', async () => {
+    const payerConnector = await insertTestUser();
+    const grantWriter = await insertTestUser();
+    const organization = await createTestOrganization('Live Connector Org', grantWriter.id, 0);
+    const row = await seedConnectedOrganization(organization.id, payerConnector.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: row.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: grantWriter.id,
+    });
+    const manager = await addManager(organization.id);
+    await eraseAccount(grantWriter.id);
+
+    const status = await (await callerFor(manager.id)).status({ organizationId: organization.id });
+
+    expect(status).toMatchObject({ state: 'connected', canManage: true });
+  });
+
   it('keeps connected for a live connector and for a personal row', async () => {
     const connector = await insertTestUser();
     const { org } = await seedOrganizationConnection(connector.id);

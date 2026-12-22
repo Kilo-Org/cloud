@@ -261,7 +261,7 @@ export async function getGrantedClaudeBillingConnection(
     : sql``;
   const activeGrantConnectorJoin = organizationOwner
     ? sql`LEFT JOIN kilocode_users AS connector_user
-        ON connector_user.id = claude_billing_connection_grants.created_by`
+        ON connector_user.id = claude_billing_connections.created_by`
     : sql``;
   const initialConnectionConnectorJoin = organizationOwner
     ? sql`LEFT JOIN kilocode_users AS connector_user
@@ -354,7 +354,7 @@ export async function getGrantedClaudeBillingConnection(
   const [row] = result.rows;
   if (!row) return null;
   const connector = organizationOwner
-    ? classifyConnectionConnectorColumns(row.grant_created_by as string | null, {
+    ? classifyConnectionConnectorColumns(row.created_by as string | null, {
         connector_id: (row.connector_id as string | null) ?? null,
         connector_google_user_email: (row.connector_google_user_email as string | null) ?? null,
         connector_blocked_reason: (row.connector_blocked_reason as string | null) ?? null,

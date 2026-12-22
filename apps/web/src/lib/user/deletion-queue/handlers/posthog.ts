@@ -5,7 +5,7 @@ import {
   UserDeletionStepStatus,
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
-import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -88,14 +88,14 @@ function parsePersons(
   let missingUuid = false;
   for (const entry of payload.results) {
     if (!isRecord(entry)) return { kind: 'incomplete' };
-    if (options.distinctId !== undefined) {
-      if (
-        !Array.isArray(entry.distinct_ids) ||
-        entry.distinct_ids.some(value => typeof value !== 'string')
-      ) {
-        return { kind: 'incomplete' };
-      }
-      if (!entry.distinct_ids.includes(options.distinctId)) continue;
+    if (
+      !Array.isArray(entry.distinct_ids) ||
+      entry.distinct_ids.some(value => typeof value !== 'string')
+    ) {
+      return { kind: 'incomplete' };
+    }
+    if (options.distinctId !== undefined && !entry.distinct_ids.includes(options.distinctId)) {
+      continue;
     }
     const emails = collectEmails(entry);
     const targetEmail = options.email;
@@ -215,11 +215,7 @@ async function extraKiloUserIds(
   const extraDistinctIds = [
     ...new Set(
       persons.flatMap(person =>
-        person.distinctIds.filter(distinctId => {
-          if (distinctId.includes('@')) return false;
-          if (subjectUserId && distinctId === subjectUserId) return false;
-          return true;
-        })
+        person.distinctIds.filter(distinctId => !subjectUserId || distinctId !== subjectUserId)
       )
     ),
   ];
@@ -237,7 +233,7 @@ async function extraKiloUserIds(
       .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
       .from(kilocode_users)
       .where(match)
-  ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
+  ).filter(user => !isGoneOrDeletingBlockedReason(user.blocked_reason));
   const ids = new Set<string>();
   for (const user of users) {
     if (subjectUserId && user.id === subjectUserId) continue;

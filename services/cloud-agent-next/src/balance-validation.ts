@@ -53,12 +53,14 @@ function cancelUnreadResponseBody(response: Response): void {
  * @param orgId - Optional organization ID for org-specific balance check
  * @param env - Worker environment with secrets and bindings
  * @param ctx - The invocation's context, for a secret read's bundle revalidation
+ * @param timeoutMs - Maximum duration of the outbound balance request and body read
  */
 export async function validateBalanceOnly(
   token: string,
   orgId: string | undefined,
   env: Env,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  timeoutMs: number = BALANCE_VALIDATION_TIMEOUT_MS
 ): Promise<BalanceOnlyResult> {
   const backendUrl = env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL;
 
@@ -122,9 +124,12 @@ export async function validateBalanceOnly(
       `${backendUrl}${balancePath}`,
       {
         method: 'GET',
+        // Workerd rejects `redirect: 'error'`, so request manual handling and fail
+        // closed below instead of following redirects with billable credentials.
+        redirect: 'manual',
         headers,
       },
-      BALANCE_VALIDATION_TIMEOUT_MS
+      timeoutMs
     );
   } catch (error) {
     logger
@@ -134,6 +139,13 @@ export async function validateBalanceOnly(
   }
 
   try {
+    if (response.status >= 300 && response.status < 400) {
+      logger
+        .withFields({ status: response.status, statusText: response.statusText })
+        .error('Balance API returned a redirect');
+      return { success: false, status: 500, message: 'Failed to verify balance' };
+    }
+
     if (!response.ok) {
       logger
         .withFields({ status: response.status, statusText: response.statusText })

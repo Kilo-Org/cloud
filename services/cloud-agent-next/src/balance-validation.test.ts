@@ -1,3 +1,5 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import jwt from 'jsonwebtoken';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
@@ -641,6 +643,346 @@ describe('balance-validation', () => {
           message: 'Invalid balance response',
         });
         expect(vi.getTimerCount()).toBe(0);
+      });
+    });
+
+    describe('local HTTP stub fault injection', () => {
+      const LOCAL_TIMEOUT_MS = 80;
+      const STUB_FAULTS = [
+        'redirect',
+        'stalled_headers',
+        'stalled_json',
+        'truncated',
+        'rate_limited_429',
+        'bad_gateway_502',
+        'socket_reset',
+      ] as const;
+      type StubFault = (typeof STUB_FAULTS)[number];
+
+      function seededOrder<T>(items: readonly T[], seed: number): T[] {
+        const shuffled = [...items];
+        let state = seed >>> 0;
+        const next = () => {
+          state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+          return state / 0x1_0000_0000;
+        };
+        for (let index = shuffled.length - 1; index > 0; index -= 1) {
+          const swapIndex = Math.floor(next() * (index + 1));
+          const current = shuffled[index];
+          shuffled[index] = shuffled[swapIndex];
+          shuffled[swapIndex] = current;
+        }
+        return shuffled;
+      }
+
+      async function startStub(handler: (req: IncomingMessage, res: ServerResponse) => void) {
+        const server = createServer(handler);
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(0, '127.0.0.1', () => resolve());
+        });
+        const { port } = server.address() as AddressInfo;
+        return {
+          backendUrl: `http://127.0.0.1:${port}`,
+          close: () =>
+            new Promise<void>(resolve => {
+              server.closeAllConnections();
+              server.close(() => resolve());
+            }),
+        };
+      }
+
+      function localEnv(backendUrl: string): Env {
+        return { ...mockEnv, KILOCODE_BACKEND_BASE_URL: backendUrl } as unknown as Env;
+      }
+
+      beforeEach(() => {
+        global.fetch = originalFetch;
+      });
+
+      it('fails closed on a 302 redirect without requesting the redirect target', async () => {
+        let targetRequests = 0;
+        const stub = await startStub((req, res) => {
+          if (req.url === '/redirect-target') {
+            targetRequests += 1;
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ balance: 10, isDepleted: false }));
+            return;
+          }
+          res.writeHead(302, { location: '/redirect-target' });
+          res.end('redirect');
+        });
+        try {
+          await expect(
+            withDeadline(
+              validateBalanceOnly('valid-token', undefined, localEnv(stub.backendUrl)),
+              1_500
+            )
+          ).resolves.toEqual({
+            success: false,
+            status: 500,
+            message: 'Failed to verify balance',
+          });
+          expect(targetRequests).toBe(0);
+        } finally {
+          await stub.close();
+        }
+      });
+
+      it('cancels unread 302 redirect response bodies without stalling', async () => {
+        let targetRequests = 0;
+        let resolveBodyClosed: (() => void) | undefined;
+        const bodyClosed = new Promise<void>(resolve => {
+          resolveBodyClosed = resolve;
+        });
+        const stub = await startStub((req, res) => {
+          if (req.url === '/redirect-target') {
+            targetRequests += 1;
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ balance: 10, isDepleted: false }));
+            return;
+          }
+          res.writeHead(302, {
+            location: '/redirect-target',
+            'content-type': 'application/json',
+            'transfer-encoding': 'chunked',
+          });
+          res.write('{"balance":10');
+          res.on('close', () => resolveBodyClosed?.());
+        });
+        try {
+          await expect(
+            withDeadline(
+              validateBalanceOnly('valid-token', undefined, localEnv(stub.backendUrl)),
+              1_500
+            )
+          ).resolves.toEqual({
+            success: false,
+            status: 500,
+            message: 'Failed to verify balance',
+          });
+          await withDeadline(bodyClosed, 1_000);
+          expect(targetRequests).toBe(0);
+        } finally {
+          await stub.close();
+        }
+      });
+
+      it('bounds stalled response headers with the configured timeout', async () => {
+        const stub = await startStub(() => {});
+        try {
+          await expect(
+            withDeadline(
+              validateBalanceOnly(
+                'valid-token',
+                undefined,
+                localEnv(stub.backendUrl),
+                undefined,
+                LOCAL_TIMEOUT_MS
+              ),
+              1_500
+            )
+          ).resolves.toEqual({
+            success: false,
+            status: 500,
+            message: 'Failed to verify balance',
+          });
+        } finally {
+          await stub.close();
+        }
+      });
+
+      it('bounds a stalled partial JSON body with the configured timeout', async () => {
+        const stub = await startStub((_req, res) => {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'content-length': '64',
+          });
+          res.write('{"balance":');
+        });
+        try {
+          await expect(
+            withDeadline(
+              validateBalanceOnly(
+                'valid-token',
+                undefined,
+                localEnv(stub.backendUrl),
+                undefined,
+                LOCAL_TIMEOUT_MS
+              ),
+              1_500
+            )
+          ).resolves.toEqual({
+            success: false,
+            status: 500,
+            message: 'Invalid balance response',
+          });
+        } finally {
+          await stub.close();
+        }
+      });
+
+      it('fails closed on a truncated JSON body and on a socket reset', async () => {
+        const truncated = await startStub((_req, res) => {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'content-length': '128',
+          });
+          res.write('{"balance":10');
+          setTimeout(() => res.socket?.destroy(), 5);
+        });
+        const reset = await startStub(req => {
+          req.socket.destroy();
+        });
+        try {
+          const truncatedResult = await withDeadline(
+            validateBalanceOnly(
+              'valid-token',
+              undefined,
+              localEnv(truncated.backendUrl),
+              undefined,
+              LOCAL_TIMEOUT_MS
+            ),
+            1_500
+          );
+          expect(truncatedResult).toMatchObject({ success: false, status: 500 });
+
+          const resetResult = await withDeadline(
+            validateBalanceOnly(
+              'valid-token',
+              undefined,
+              localEnv(reset.backendUrl),
+              undefined,
+              LOCAL_TIMEOUT_MS
+            ),
+            1_500
+          );
+          expect(resetResult).toEqual({
+            success: false,
+            status: 500,
+            message: 'Failed to verify balance',
+          });
+        } finally {
+          await truncated.close();
+          await reset.close();
+        }
+      });
+
+      const STREAMING_ERROR_BODIES: ReadonlyArray<readonly [number, string]> = [
+        [429, 'text/plain'],
+        [502, 'text/event-stream'],
+      ];
+
+      it.each(STREAMING_ERROR_BODIES)(
+        'fails closed and cancels an unread %i %s streaming error body',
+        async (status, type) => {
+          let resolveBodyClosed: (() => void) | undefined;
+          const bodyClosed = new Promise<void>(resolve => {
+            resolveBodyClosed = resolve;
+          });
+          const stub = await startStub((_req, res) => {
+            res.writeHead(status, {
+              'content-type': type,
+              'transfer-encoding': 'chunked',
+            });
+            res.write('upstream failure');
+            res.on('close', () => resolveBodyClosed?.());
+          });
+          try {
+            await expect(
+              withDeadline(
+                validateBalanceOnly(
+                  'valid-token',
+                  undefined,
+                  localEnv(stub.backendUrl),
+                  undefined,
+                  LOCAL_TIMEOUT_MS * 25
+                ),
+                1_500
+              )
+            ).resolves.toEqual({
+              success: false,
+              status: 500,
+              message: 'Failed to verify balance',
+            });
+            await withDeadline(bodyClosed, 1_000);
+          } finally {
+            await stub.close();
+          }
+        }
+      );
+
+      it('fails closed under a seeded concurrent fault storm', async () => {
+        const scenario: StubFault[] = seededOrder([...STUB_FAULTS, ...STUB_FAULTS], 0x5eed);
+        const stubs: Awaited<ReturnType<typeof startStub>>[] = [];
+
+        function handlerFor(fault: StubFault): (req: IncomingMessage, res: ServerResponse) => void {
+          return (req, res) => {
+            if (fault === 'redirect') {
+              if (req.url === '/redirect-target') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ balance: 10, isDepleted: false }));
+                return;
+              }
+              res.writeHead(302, { location: '/redirect-target' });
+              res.end('redirect');
+              return;
+            }
+            if (fault === 'stalled_headers') return;
+            if (fault === 'stalled_json') {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.write('{"balance":');
+              return;
+            }
+            if (fault === 'truncated') {
+              res.writeHead(200, {
+                'content-type': 'application/json',
+                'content-length': '128',
+              });
+              res.write('{"balance":10');
+              setTimeout(() => res.socket?.destroy(), 5);
+              return;
+            }
+            if (fault === 'socket_reset') {
+              req.socket.destroy();
+              return;
+            }
+            res.writeHead(fault === 'rate_limited_429' ? 429 : 502, {
+              'content-type': fault === 'rate_limited_429' ? 'text/plain' : 'text/event-stream',
+              'transfer-encoding': 'chunked',
+            });
+            res.write('upstream failure');
+          };
+        }
+
+        try {
+          for (const fault of scenario) {
+            stubs.push(await startStub(handlerFor(fault)));
+          }
+          const results = await withDeadline(
+            Promise.all(
+              stubs.map(stub =>
+                validateBalanceOnly(
+                  'valid-token',
+                  undefined,
+                  localEnv(stub.backendUrl),
+                  undefined,
+                  LOCAL_TIMEOUT_MS
+                )
+              )
+            ),
+            3_000
+          );
+          expect(results).toEqual(
+            scenario.map(() => ({
+              success: false,
+              status: 500,
+              message: expect.any(String),
+            }))
+          );
+        } finally {
+          await Promise.all(stubs.map(stub => stub.close()));
+        }
       });
     });
 

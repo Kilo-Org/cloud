@@ -2150,6 +2150,135 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
 
+export const MAX_PERMISSION_TOOL_ENTRIES = 64;
+export const MAX_PERMISSION_PATTERN_ENTRIES = 128;
+export const MAX_PERMISSION_KEY_LENGTH = 256;
+export const MAX_PERMISSION_RULE_JSON_BYTES = 16 * 1024;
+export const MAX_PERMISSION_CONFIG_JSON_BYTES = 64 * 1024;
+
+export const MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS = 64;
+export const MAX_AGENT_OPTIONS_TOTAL_NODES = 2048;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 256;
+export const MAX_AGENT_OPTIONS_NESTING_DEPTH = 32;
+export const MAX_AGENT_OPTIONS_JSON_BYTES = 64 * 1024;
+
+const jsonByteEncoder = new TextEncoder();
+
+function serializedJsonByteLength(value: unknown): number {
+  return jsonByteEncoder.encode(JSON.stringify(value) ?? '').length;
+}
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Reflect.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+type AgentOptionStackEntry =
+  | { kind: 'value'; value: unknown; depth: number }
+  | { kind: 'leave'; value: object };
+
+/**
+ * Validate an agent `options` bag iteratively. Rejects non-JSON values,
+ * active reference cycles, excessive nesting, key/node counts, key lengths,
+ * and serialized byte size. Budgets are checked before children are queued
+ * and bytes are accumulated during traversal, so oversized payloads do not
+ * allocate a stack entry per item or trigger a full serialization.
+ */
+function validateAgentOptions(root: Record<string, unknown>): string | null {
+  const topLevelKeys = Object.keys(root);
+  if (topLevelKeys.length > MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS) {
+    return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS} top-level keys`;
+  }
+
+  const active = new Set<object>();
+  let nodes = 0;
+  let queued = 1;
+  let bytes = 0;
+  const stack: AgentOptionStackEntry[] = [{ kind: 'value', value: root, depth: 0 }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (entry === undefined) continue;
+    if (entry.kind === 'leave') {
+      active.delete(entry.value);
+      continue;
+    }
+    queued -= 1;
+    nodes += 1;
+    if (nodes > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+      return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+    }
+
+    const { value, depth } = entry;
+    if (value === null) {
+      bytes += 4;
+    } else if (typeof value === 'string') {
+      if (value.length + 2 > MAX_AGENT_OPTIONS_JSON_BYTES - bytes) {
+        return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+      }
+      bytes += serializedJsonByteLength(value);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return 'Agent options must contain only JSON-compatible values';
+      bytes += String(value).length;
+    } else if (typeof value === 'boolean') {
+      bytes += value ? 4 : 5;
+    } else if (typeof value === 'object') {
+      if (active.has(value)) return 'Agent options must not contain cycles';
+      active.add(value);
+      stack.push({ kind: 'leave', value });
+      if (depth >= MAX_AGENT_OPTIONS_NESTING_DEPTH) {
+        return `Agent options may not nest deeper than ${MAX_AGENT_OPTIONS_NESTING_DEPTH} levels`;
+      }
+
+      if (Array.isArray(value)) {
+        if (nodes + queued + value.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, value.length - 1);
+        if (bytes + value.length > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        const items: readonly unknown[] = value;
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          stack.push({ kind: 'value', value: items[index], depth: depth + 1 });
+        }
+        queued += value.length;
+      } else if (isPlainJsonObject(value)) {
+        const keys = Object.keys(value);
+        if (nodes + queued + keys.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, keys.length - 1);
+        if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        for (const key of keys.reverse()) {
+          if (key.length > MAX_AGENT_OPTIONS_KEY_LENGTH) {
+            return `Agent option keys may be at most ${MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
+          }
+          bytes += serializedJsonByteLength(key) + 1;
+          if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+            return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+          }
+          stack.push({ kind: 'value', value: value[key], depth: depth + 1 });
+        }
+        queued += keys.length;
+      } else {
+        return 'Agent options must contain only JSON-compatible values';
+      }
+    } else {
+      return 'Agent options must contain only JSON-compatible values';
+    }
+
+    if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+      return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+    }
+  }
+
+  return null;
+}
+
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
  * action. Used for tools like `read`, `edit`, `bash` that accept per-path
@@ -2157,7 +2286,17 @@ const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()])
  */
 const PermissionRuleSchema = z.union([
   PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
+  z
+    .record(z.string(), PermissionActionOrNullSchema)
+    .refine(rule => Object.keys(rule).length <= MAX_PERMISSION_PATTERN_ENTRIES, {
+      message: `Permission rules may contain at most ${MAX_PERMISSION_PATTERN_ENTRIES} patterns`,
+    })
+    .refine(rule => Object.keys(rule).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH), {
+      message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters`,
+    })
+    .refine(rule => serializedJsonByteLength(rule) <= MAX_PERMISSION_RULE_JSON_BYTES, {
+      message: `Permission rules must serialize to at most ${MAX_PERMISSION_RULE_JSON_BYTES} bytes`,
+    }),
 ]);
 
 /**
@@ -2188,7 +2327,50 @@ export const PermissionConfigSchema = z.union([
       skill: PermissionRuleSchema.optional(),
       agent_manager: PermissionRuleSchema.optional(),
     })
-    .catchall(PermissionRuleSchema),
+    .catchall(PermissionRuleSchema)
+    .refine(permission => Object.keys(permission).length <= MAX_PERMISSION_TOOL_ENTRIES, {
+      message: `Permission config may contain at most ${MAX_PERMISSION_TOOL_ENTRIES} tools`,
+    })
+    .refine(
+      permission => Object.keys(permission).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH),
+      { message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters` }
+    )
+    .refine(
+      permission => serializedJsonByteLength(permission) <= MAX_PERMISSION_CONFIG_JSON_BYTES,
+      {
+        message: `Permission config must serialize to at most ${MAX_PERMISSION_CONFIG_JSON_BYTES} bytes`,
+      }
+    ),
+]);
+
+const StoredPermissionRuleSchema = z.union([
+  PermissionActionOrNullSchema,
+  z.record(z.string(), PermissionActionOrNullSchema),
+]);
+
+const StoredPermissionConfigSchema = z.union([
+  PermissionActionSchema,
+  z
+    .object({
+      read: StoredPermissionRuleSchema.optional(),
+      edit: StoredPermissionRuleSchema.optional(),
+      glob: StoredPermissionRuleSchema.optional(),
+      grep: StoredPermissionRuleSchema.optional(),
+      list: StoredPermissionRuleSchema.optional(),
+      bash: StoredPermissionRuleSchema.optional(),
+      task: StoredPermissionRuleSchema.optional(),
+      external_directory: StoredPermissionRuleSchema.optional(),
+      todowrite: PermissionActionOrNullSchema.optional(),
+      question: PermissionActionOrNullSchema.optional(),
+      webfetch: PermissionActionOrNullSchema.optional(),
+      websearch: PermissionActionOrNullSchema.optional(),
+      codesearch: PermissionActionOrNullSchema.optional(),
+      doom_loop: PermissionActionOrNullSchema.optional(),
+      lsp: StoredPermissionRuleSchema.optional(),
+      skill: StoredPermissionRuleSchema.optional(),
+      agent_manager: StoredPermissionRuleSchema.optional(),
+    })
+    .catchall(StoredPermissionRuleSchema),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
@@ -2223,11 +2405,45 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: z
+      .record(z.string(), z.unknown())
+      .superRefine((value, ctx) => {
+        const message = validateAgentOptions(value);
+        if (message !== null) {
+          ctx.addIssue({ code: 'custom', message });
+        }
+      })
+      .optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no
   // anchor — reject it instead of silently dropping it at runtime.
+  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
+    message: 'variant requires a model — variants are model-specific',
+    path: ['variant'],
+  });
+
+/**
+ * Read-path validator for already stored agent configs. Rows written before
+ * the map and options limits were added may exceed them, so reading keeps the
+ * prior structural checks without applying the new write-time caps.
+ */
+export const StoredAgentConfigSchema = z
+  .object({
+    prompt: z.string().max(50_000).optional(),
+    description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
+    mode: AgentVisibilitySchema.optional(),
+    model: z.string().max(200).nullable().optional(),
+    variant: z.string().max(50).optional(),
+    temperature: z.number().optional(),
+    top_p: z.number().optional(),
+    steps: z.number().int().positive().optional(),
+    hidden: z.boolean().optional(),
+    disable: z.boolean().optional(),
+    color: AgentColorSchema.optional(),
+    permission: StoredPermissionConfigSchema.optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
+  })
   .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
     message: 'variant requires a model — variants are model-specific',
     path: ['variant'],

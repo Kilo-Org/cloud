@@ -3,7 +3,7 @@ import {
   agent_environment_profile_agents,
   type AgentEnvironmentProfileAgent,
 } from '@kilocode/db/schema';
-import { AgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
@@ -39,7 +39,7 @@ type AgentWriteTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[
 function toResponse(row: AgentEnvironmentProfileAgent): ProfileAgentResponse {
   // Parse rather than cast so a malformed stored row surfaces as a clear
   // validation error instead of crashing downstream consumers.
-  const config = AgentConfigSchema.parse(row.config ?? {});
+  const config = StoredAgentConfigSchema.parse(row.config ?? {});
   return {
     id: row.id,
     slug: row.slug,
@@ -238,7 +238,7 @@ export async function getAgentsForSession(db: WorkerDb, profileId: string): Prom
       .map(row => ({
         slug: row.slug,
         name: row.name,
-        config: AgentConfigSchema.parse(row.config ?? {}),
+        config: StoredAgentConfigSchema.parse(row.config ?? {}),
       })),
     skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
   };

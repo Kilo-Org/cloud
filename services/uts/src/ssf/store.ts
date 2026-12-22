@@ -1,11 +1,20 @@
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
-import { type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  createIdentityStoreSession,
+  type IdentityStore,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import { accounts, signInMethods } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { fetchIssuerJwks } from '../oidc-exchange/ssrf-jwks';
+import { revocationFeedWatermark } from '../revocation/store';
+import { lockSubject } from '../subjects/authority-locks';
 import { subjectDeps } from '../subjects/deps';
-import type { OperationRow } from '../subjects/store';
+import { applySubjectOperation } from '../subjects/revoke-store';
+import type { OperationInput, OperationRow } from '../subjects/store';
 import type { Window } from '../windows';
 import type { SsfTransmitter } from './config';
 import type { SsfDeps, SubjectLookup } from './receiver';
@@ -25,9 +34,13 @@ const MAX_ACCOUNTS_PER_SUBJECT = 8;
  * can carry no verified email; such a method matches the account's primary email instead, which
  * stays inside the transmitter's own connection because the method must still belong to it.
  */
-export function lookupSsfAccounts(connectionString: string, context: WaitUntil) {
-  return (transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]> =>
-    withIdentityStore(connectionString, context, store =>
+export function lookupSsfAccounts(
+  connectionString: string,
+  context: WaitUntil,
+  session?: IdentityStoreSession
+) {
+  return (transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]> => {
+    const query = (store: IdentityStore) =>
       store.drizzle(async db => {
         const m = signInMethods;
         const provider = eq(m.provider, transmitter.provider);
@@ -79,8 +92,36 @@ export function lookupSsfAccounts(connectionString: string, context: WaitUntil) 
           )
           .limit(MAX_ACCOUNTS_PER_SUBJECT);
         return rows.map(row => row.id);
-      })
-    );
+      });
+    return session === undefined
+      ? withIdentityStore(connectionString, context, query)
+      : session.access(query);
+  };
+}
+
+/**
+ * Applies one SSF event's ordered operations in one transaction over the shared identity-store
+ * connection. Subject locks are taken in ascending order up front so concurrent events touching
+ * overlapping accounts cannot deadlock; each operation reads only the revocation feed entries
+ * written after the previous operation's feed watermark.
+ */
+export function applySsfOperations(
+  session: IdentityStoreSession,
+  inputs: readonly OperationInput[]
+): Promise<OperationRow[]> {
+  if (inputs.length === 0) return Promise.resolve([]);
+  return session.access(store =>
+    store.transaction(async tx => {
+      const subjects = [...new Set(inputs.map(input => input.subject))].sort();
+      for (const subject of subjects) await lockSubject(tx, subject);
+      const rows: OperationRow[] = [];
+      for (const input of inputs) {
+        const afterFeedSeq = await revocationFeedWatermark(tx);
+        rows.push(await applySubjectOperation(tx, input, 'credential', afterFeedSeq));
+      }
+      return rows;
+    })
+  );
 }
 
 /** The receiver over this environment's issuer, key fetch, and identity store. */
@@ -92,25 +133,30 @@ export function ssfDeps(
 ): SsfDeps {
   const binding = identityStoreBinding(env);
   const subjects = subjectDeps(env, context, config);
+  if (binding.kind === 'unprovisioned' || subjects === null) {
+    return {
+      environment: config.environment,
+      audience: config.endpoints.issuer,
+      transmitters,
+      jwks: (issuer, forceRefresh) =>
+        fetchIssuerJwks(issuer, { forceRefresh, metadata: 'ssf-configuration' }),
+      store: null,
+      refusals,
+    };
+  }
+  const session = createIdentityStoreSession(binding.connectionString, context);
   return {
     environment: config.environment,
     audience: config.endpoints.issuer,
     transmitters,
     jwks: (issuer, forceRefresh) =>
       fetchIssuerJwks(issuer, { forceRefresh, metadata: 'ssf-configuration' }),
-    store:
-      binding.kind === 'unprovisioned' || subjects === null
-        ? null
-        : {
-            accounts: lookupSsfAccounts(binding.connectionString, context),
-            applyOperations: inputs =>
-              subjects.subjects(async store => {
-                const rows: OperationRow[] = [];
-                for (const input of inputs) rows.push(await store.applyOperation(input));
-                return rows;
-              }),
-            publish: subjects.publish,
-          },
+    store: {
+      scope: <Result>(work: () => Promise<Result>) => session.scope(work),
+      accounts: lookupSsfAccounts(binding.connectionString, context, session),
+      applyOperations: inputs => applySsfOperations(session, inputs),
+      publish: subjects.publish,
+    },
     refusals,
   };
 }

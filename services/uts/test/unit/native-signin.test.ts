@@ -1773,6 +1773,7 @@ describe('native sign-in identity-store connection scope', () => {
   it('wraps email start once and releases before the decode and mail delivery', async () => {
     const store = keyStore();
     let target: string | null = null;
+    // oxlint-disable-next-line prefer-const -- assigned once the store is constructed
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     let heldDuringDecode: boolean | undefined;
     let heldDuringMail: boolean | undefined;
@@ -1841,6 +1842,7 @@ describe('native sign-in identity-store connection scope', () => {
 
   it('keeps one connection through an App Attest email start until mail delivery', async () => {
     const store = keyStore();
+    // oxlint-disable-next-line prefer-const -- assigned once the store is constructed
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     const access: AttestationAccess = work => {
       tracker?.markDb('attestation');
@@ -1923,6 +1925,7 @@ describe('native sign-in identity-store connection scope', () => {
       }),
     });
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    // oxlint-disable-next-line prefer-const -- assigned once the store is constructed
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     let heldDuringResolve: boolean | undefined;
     const resolve = vi.fn(async () => {
@@ -2040,6 +2043,7 @@ describe('native sign-in identity-store connection scope', () => {
       settings: googleSettings,
       providerStore: provider.store,
     });
+    // oxlint-disable-next-line prefer-const -- assigned once the store is constructed
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     let heldDuringFetch: boolean | undefined;
     let fetches = 0;

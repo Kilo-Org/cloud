@@ -1,6 +1,6 @@
 import { and, eq, gt, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
-import { revocations } from '../db/schema';
+import { revocationFeedMeta, revocations } from '../db/schema';
 import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntryRowSchema } from './entries';
 
 /**
@@ -63,9 +63,29 @@ async function orderedEntries(tx: UtsDb, where: SQL | undefined): Promise<FeedEn
   return rows.map(row => StoredFeedEntryRowSchema.parse(row));
 }
 
-/** Call after the revoking write, before committing that same transaction. */
-export function feedEntriesOfTransaction(tx: UtsDb): Promise<FeedEntry[]> {
-  return orderedEntries(tx, eq(revocations.revokedAt, sql`now()`));
+/**
+ * The current revocation-feed revision. A caller applying several operations in one transaction
+ * reads it before each operation so each reads only the entries that operation wrote.
+ */
+export async function revocationFeedWatermark(tx: UtsDb): Promise<number> {
+  const [row] = await tx
+    .select({ rev: revocationFeedMeta.rev })
+    .from(revocationFeedMeta)
+    .where(eq(revocationFeedMeta.id, 1));
+  return row?.rev ?? 0;
+}
+
+/**
+ * Call after the revoking write, before committing that same transaction. When `afterFeedSeq`
+ * is given, only entries stamped after that feed revision are returned, scoping one operation's
+ * feed entries inside a transaction shared by several operations.
+ */
+export function feedEntriesOfTransaction(tx: UtsDb, afterFeedSeq?: number): Promise<FeedEntry[]> {
+  const written = eq(revocations.revokedAt, sql`now()`);
+  return orderedEntries(
+    tx,
+    afterFeedSeq === undefined ? written : and(written, gt(revocations.feedSeq, afterFeedSeq))
+  );
 }
 
 /** Republishes a previously revoked credential while its feed entry is still live. */

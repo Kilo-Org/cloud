@@ -638,7 +638,8 @@ async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
   operationId: string,
-  feedMode: FeedMode
+  feedMode: FeedMode,
+  afterFeedSeq?: number
 ): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
@@ -840,7 +841,7 @@ async function applyUnheld(
       .set({ statusVersion: version })
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
-  const feedEntries = await feedEntriesOfTransaction(tx);
+  const feedEntries = await feedEntriesOfTransaction(tx, afterFeedSeq);
   if (operation === 'end-browser-sessions') {
     const seen = new Set(feedEntries.map(entry => `${entry.kind}\0${entry.id}`));
     for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
@@ -866,7 +867,8 @@ async function applyUnheld(
 export async function applySubjectOperation(
   tx: UtsDb,
   input: OperationInput,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  afterFeedSeq?: number
 ): Promise<OperationRow> {
   if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
@@ -898,7 +900,13 @@ export async function applySubjectOperation(
         }
       : { outcome: effect.outcome, feedEntries: effect.feedEntries };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-  const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
+  const result = await applyUnheld(
+    tx,
+    { ...input, operationId },
+    operationId,
+    feedMode,
+    afterFeedSeq
+  );
   if (effect.kind === 'held') {
     const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
     await settleAuthorityEffect(tx, {

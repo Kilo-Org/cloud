@@ -102,6 +102,7 @@ function harness(
   const applied: OperationInput[] = [];
   const published: FeedEntry[][] = [];
   const jwksRefreshes: boolean[] = [];
+  const events: string[] = [];
   const deps: SsfDeps = {
     environment: 'development',
     audience: AUDIENCE,
@@ -113,12 +114,22 @@ function harness(
     store: options.noStore
       ? null
       : {
+          scope: async work => {
+            events.push('scope:start');
+            try {
+              return await work();
+            } finally {
+              events.push('scope:end');
+            }
+          },
           accounts: async (transmitter, lookup) => {
+            events.push('accounts');
             asked.push(transmitter);
             lookups.push(lookup);
             return options.accounts ?? ['acct-1'];
           },
           applyOperations: async inputs => {
+            events.push('applyOperations');
             if (options.storeFailure !== undefined) throw storeError(options.storeFailure);
             applied.push(...inputs);
             return inputs.map((input): OperationRow => ({
@@ -135,6 +146,7 @@ function harness(
             }));
           },
           publish: async entries => {
+            events.push('publish');
             published.push([...entries]);
             return options.publish ?? 'published';
           },
@@ -142,7 +154,7 @@ function harness(
     refusals: new Map(),
     nowSeconds: () => NOW,
   };
-  return { deps, lookups, asked, applied, published, jwksRefreshes };
+  return { deps, lookups, asked, applied, published, jwksRefreshes, events };
 }
 
 async function errorOf(response: Response) {
@@ -172,6 +184,44 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
       'end-browser-sessions:acct-1',
       'end-device-sessions:acct-1',
     ]);
+  });
+
+  it('releases the shared store scope before publishing feed entries', async () => {
+    const h = harness();
+    const response = await handleSsfEvents(post(await signSet()), h.deps);
+
+    expect(response.status).toBe(202);
+    expect(h.events).toEqual([
+      'scope:start',
+      'accounts',
+      'applyOperations',
+      'scope:end',
+      'publish',
+    ]);
+  });
+
+  it('opens no store scope for ignored, foreign-subject, or unprovisioned events', async () => {
+    const ignored = harness();
+    await handleSsfEvents(
+      post(await signSet({ events: { [SSF_VERIFICATION]: { state: 'example' } } })),
+      ignored.deps
+    );
+    expect(ignored.events).toEqual([]);
+
+    const foreign = harness();
+    await handleSsfEvents(
+      post(
+        await signSet({
+          sub_id: { format: 'iss_sub', iss: 'https://other.example.com', sub: 'sub-1' },
+        })
+      ),
+      foreign.deps
+    );
+    expect(foreign.events).toEqual([]);
+
+    const unprovisioned = harness({ noStore: true });
+    expect((await handleSsfEvents(post(await signSet()), unprovisioned.deps)).status).toBe(503);
+    expect(unprovisioned.events).toEqual([]);
   });
 
   it('replays a retransmitted SET under the same operation ids, and a new jti under new ones', async () => {

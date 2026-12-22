@@ -1002,6 +1002,22 @@ describe('SSF subject operations', () => {
     await expect(applySubjectOperation(tx, input)).rejects.toMatchObject({ sqlState: '22023' });
   });
 
+  it('scopes its revocation feed read after the supplied feed watermark', async () => {
+    const { tx: fakeTx } = applyTx();
+    storeMocks.feedEntriesOfTransaction.mockClear();
+    storeMocks.feedEntriesOfTransaction.mockResolvedValue([]);
+
+    await applySubjectOperation(
+      fakeTx,
+      operationInput({ operation: 'end-device-sessions' }),
+      'credential',
+      41
+    );
+
+    expect(storeMocks.feedEntriesOfTransaction).toHaveBeenCalledTimes(1);
+    expect(storeMocks.feedEntriesOfTransaction).toHaveBeenCalledWith(fakeTx, 41);
+  });
+
   it('ends SSF device sessions by revoking third-party grants, all codes, sandbox grants, runtime leases and the cutoff', async () => {
     const { tx: fakeTx, queries } = applyTx();
 

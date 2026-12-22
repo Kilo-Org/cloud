@@ -67,6 +67,11 @@ export type SsfStore = {
   accounts(transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]>;
   /** Applies each subject operation in order, over one identity-store connection. */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
+  /**
+   * Runs `work` inside one shared identity-store connection scope. The store releases that
+   * connection when the scope settles, before `publish` reaches external feed objects.
+   */
+  scope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
   publish: FeedPublish;
 };
 
@@ -294,23 +299,28 @@ async function applyEvent(
   const store = deps.store;
   if (store === null) return unavailable();
   try {
-    const accounts = await store.accounts(transmitter, lookup);
-    const inputs: OperationInput[] = [];
-    for (const account of accounts) {
-      for (const operation of operations) {
-        inputs.push({
-          environment: deps.environment,
-          workload: SSF_SIGNAL.workload,
-          operation,
-          operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
-          subject: account,
-          reason: SSF_SIGNAL.reason,
-          actor: SSF_SIGNAL.actor,
-          sourceVersion: 0,
-        });
+    const scoped = <Result>(work: () => Promise<Result>): Promise<Result> =>
+      store.scope === undefined ? work() : store.scope(work);
+    const { accounts, rows } = await scoped(async () => {
+      const accounts = await store.accounts(transmitter, lookup);
+      const inputs: OperationInput[] = [];
+      for (const account of accounts) {
+        for (const operation of operations) {
+          inputs.push({
+            environment: deps.environment,
+            workload: SSF_SIGNAL.workload,
+            operation,
+            operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
+            subject: account,
+            reason: SSF_SIGNAL.reason,
+            actor: SSF_SIGNAL.actor,
+            sourceVersion: 0,
+          });
+        }
       }
-    }
-    const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      return { accounts, rows };
+    });
     const entries = rows.flatMap(row => ('feedEntries' in row ? row.feedEntries : []));
     if ((await store.publish(entries)) === 'unpublished') return unavailable();
     log({

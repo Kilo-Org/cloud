@@ -7,6 +7,7 @@ import {
   type IssueTicketInput,
   type MintInput,
   type WebCodeInput,
+  type WebSessionStore,
   webSessionAccess,
 } from '../../src/bff/store';
 import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
@@ -162,7 +163,7 @@ describe('webSessionAccess connection release', () => {
   };
   const releaseCases: Array<{
     name: string;
-    run: (sessions: import('../../src/bff/store').WebSessionStore) => Promise<unknown>;
+    run: (sessions: WebSessionStore) => Promise<unknown>;
   }> = [
     { name: 'exchangeCode', run: sessions => sessions.exchangeCode(codeInput) },
     { name: 'read', run: sessions => sessions.read(handleInput) },

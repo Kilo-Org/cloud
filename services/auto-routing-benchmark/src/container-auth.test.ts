@@ -250,6 +250,8 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
   vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  vi.stubEnv('KILO_BENCHMARK_CHILD_UID', '10001');
+  vi.stubEnv('KILO_BENCHMARK_CHILD_GID', '10001');
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
   mocks.proxyPort = 40999;
@@ -414,6 +416,49 @@ it('drops privileges and gives each case a sanitized environment and private sta
     recursive: true,
     force: true,
   });
+});
+
+it('uses the image-configured bench uid/gid and removes the identity variables from the child environment', async () => {
+  vi.stubEnv('KILO_BENCHMARK_CHILD_UID', '20002');
+  vi.stubEnv('KILO_BENCHMARK_CHILD_GID', '20003');
+  await loadServer();
+  expect(process.env.KILO_BENCHMARK_CHILD_UID).toBeUndefined();
+  expect(process.env.KILO_BENCHMARK_CHILD_GID).toBeUndefined();
+  const pending = request('/run', runBody);
+  await flushServer();
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  const options = mocks.spawn.mock.calls[0][2];
+  expect(options.uid).toBe(20002);
+  expect(options.gid).toBe(20003);
+  expect(options.env.KILO_BENCHMARK_CHILD_UID).toBeUndefined();
+  expect(options.env.KILO_BENCHMARK_CHILD_GID).toBeUndefined();
+  expect(mocks.chown).toHaveBeenCalledWith('/tmp/benchmark-auth-test', 20002, 20003);
+  mocks.children[0].emit('close', 0);
+  expect((await pending.done).status).toBe(200);
+});
+
+it.each([
+  ['missing uid', undefined, '10001'],
+  ['missing gid', '10001', undefined],
+  ['zero uid', '0', '10001'],
+  ['negative gid', '10001', '-1'],
+  ['non-numeric uid', 'not-a-number', '10001'],
+  ['leading-zero gid', '10001', '010001'],
+  ['overflowing uid', '4294967296', '10001'],
+])('fails closed on an invalid bench identity (%s)', async (_label, uid, gid) => {
+  if (uid === undefined) {
+    delete process.env.KILO_BENCHMARK_CHILD_UID;
+  } else {
+    vi.stubEnv('KILO_BENCHMARK_CHILD_UID', uid);
+  }
+  if (gid === undefined) {
+    delete process.env.KILO_BENCHMARK_CHILD_GID;
+  } else {
+    vi.stubEnv('KILO_BENCHMARK_CHILD_GID', gid);
+  }
+  await expect(loadServer()).rejects.toThrow('must be a positive 32-bit integer');
+  expect(process.env.KILO_BENCHMARK_CHILD_UID).toBeUndefined();
+  expect(process.env.KILO_BENCHMARK_CHILD_GID).toBeUndefined();
 });
 
 it('reaps surviving child-user processes and purges shared temp state after a case settles', async () => {

@@ -19,10 +19,32 @@ const PORT = 3000;
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
-// The untrusted CLI runs as this unprivileged user, never as root (PID 1). The image
-// creates the same uid/gid and locks /app/server.mjs so the child cannot read or modify it.
-const BENCH_UID = 10001;
-const BENCH_GID = 10001;
+// The untrusted CLI runs as the image-configured unprivileged user, never as root (PID 1).
+// The Dockerfile defines the uid/gid once and exports them as environment variables; the
+// values are parsed once, removed from process.env, and missing/invalid configuration fails
+// closed instead of falling back to a duplicated literal.
+const { uid: BENCH_UID, gid: BENCH_GID } = parseBenchIdentity();
+
+function parseBenchIdentity() {
+  const uidRaw = process.env.KILO_BENCHMARK_CHILD_UID;
+  const gidRaw = process.env.KILO_BENCHMARK_CHILD_GID;
+  delete process.env.KILO_BENCHMARK_CHILD_UID;
+  delete process.env.KILO_BENCHMARK_CHILD_GID;
+  const parse = (raw, name) => {
+    if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+      throw new Error(`${name} must be a positive 32-bit integer`);
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value > 0xffffffff) {
+      throw new Error(`${name} must be a positive 32-bit integer`);
+    }
+    return value;
+  };
+  return {
+    uid: parse(uidRaw, 'KILO_BENCHMARK_CHILD_UID'),
+    gid: parse(gidRaw, 'KILO_BENCHMARK_CHILD_GID'),
+  };
+}
 // Shared writable directories where an untrusted child could leave state between cases.
 const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm', '/run/lock', '/dev/mqueue'];
 const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';

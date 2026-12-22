@@ -74,6 +74,13 @@ beforeAll(async () => {
       kilo_user_id text NOT NULL,
       role text NOT NULL
     );
+    CREATE TABLE organization_service_accounts (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      deleted_at timestamptz
+    );
     CREATE TABLE cloud_agent_worktrees (
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
@@ -127,7 +134,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.db.execute(sql`
     TRUNCATE cli_sessions_v2, cloud_agent_worktrees,
-      organization_memberships, organizations
+      organization_memberships, organization_service_accounts, organizations
   `);
   await client.db.execute(sql`
     INSERT INTO organizations (id, parent_organization_id, deleted_at)

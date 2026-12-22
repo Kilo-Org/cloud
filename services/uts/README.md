@@ -2065,8 +2065,8 @@ deletes issued first-party native authorization codes, ends active session-inges
 and sandbox grants, and advances the account's subject revocation cutoff. Both kinds of token also
 consume the matching unfinished OpenAI sign-ups, so their create card cannot start a session, and
 leave a 15-minute marker beside the receipts: a callback still running for that `sid`, or for a flow
-of that `sub` started before the logout, gets no create card and asks for a new sign-in. Valid
-tokens answer `200` (`Cache-Control: no-store`); invalid requests, including a bad signature under a
+of that `sub` started before the logout, gets no session or create card and asks for a new sign-in.
+Valid tokens answer `200` (`Cache-Control: no-store`); invalid requests, including a bad signature under a
 known `kid`, answer `400` without diagnostics; JWKS, store, or feed outages answer `503` with
 `Retry-After`. An unknown `kid` refreshes the JWKS at most once per 30 seconds; inside that cooldown
 it answers `503` with the cooldown's remaining seconds in `Retry-After` and logs

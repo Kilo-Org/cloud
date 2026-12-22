@@ -6,10 +6,11 @@ import { sha256 } from '../../token/credentials';
 import type { VerifiedLogoutToken } from './backchannel-logout';
 
 /**
- * What a back-channel logout leaves for a provider callback that is still running: a sign-up parked
- * after the logout committed has no row the logout could consume. Each logout stores a marker among
- * its receipts (`backchannel_logout_tokens`), and `beginSignUp` reads it. Both sides hold the same
- * advisory lock, so a sign-up is either parked before the logout consumes it or sees the marker.
+ * What a back-channel logout leaves for a provider callback that is still running: a session opened
+ * or a sign-up parked after the logout committed is a row the logout could not end. Each logout
+ * stores a marker among its receipts (`backchannel_logout_tokens`), and `completeFlow` and
+ * `beginSignUp` read it. Both sides hold the same advisory lock, so the callback's row is either
+ * committed before the logout looks for it, or the callback sees the marker.
  *
  * A marker outlives every flow that started before its logout (a flow lives 10 minutes).
  */

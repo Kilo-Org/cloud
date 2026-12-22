@@ -137,6 +137,13 @@ export function getActiveKiloPassSeatSubscription(
   return promise;
 }
 
+/** Clear all cached seat subscription lookups. */
+export function clearActiveKiloPassSeatSubscriptionCache(): void {
+  generation += 1;
+  cache.clear();
+  inFlight.clear();
+}
+
 /** Invalidate one organization after a seat subscription event or dispute enforcement commits. */
 export function invalidateActiveKiloPassSeatSubscriptionCache(organizationId: string): void {
   generation += 1;

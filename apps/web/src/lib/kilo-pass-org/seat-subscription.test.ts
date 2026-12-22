@@ -60,6 +60,7 @@ describe('getActiveKiloPassSeatSubscription', () => {
   });
 
   beforeEach(() => {
+    seatSubscription.clearActiveKiloPassSeatSubscriptionCache();
     jest.clearAllMocks();
     select.mockReturnValue(chain);
     limit.mockResolvedValue([]);

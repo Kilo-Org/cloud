@@ -35,6 +35,7 @@ import {
   type MirrorPayload,
   type ModelCapabilitiesCacheRow,
 } from '@kilocode/auto-routing-contracts';
+import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 import { LOCAL_STS_ISSUER, STS_AUTO_ROUTING_DECIDE } from '@kilocode/sts-contracts';
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 import {
@@ -175,8 +176,7 @@ export function buildWorkerRuntimeBindings(
   return { exports, env };
 }
 
-const CLASSIFIER_URL = 'https://openrouter.ai/api/v1/systemone';
-const CLASSIFIER_PATH = '/api/v1/systemone';
+const CLASSIFIER_PATH = new URL(OPENROUTER_SYSTEM_ONE_URL).pathname;
 const USAGE_URL = 'http://benchmark-usage.invalid/api/internal/usage/record';
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 const FIXTURE_JWKS_URL = `${LOCAL_STS_ISSUER}/.well-known/jwks.json`;
@@ -289,7 +289,7 @@ function validateVersion(version: Version, kv: Record<string, string>): VersionS
   };
 }
 
-function normalizeBrokerUrl(raw: string): string {
+export function normalizeBrokerUrl(raw: string): string {
   const url = new URL(raw);
   const loopback = ['127.0.0.1', 'localhost', '[::1]'];
   if (url.protocol !== 'http:' || !loopback.includes(url.hostname)) {
@@ -713,7 +713,7 @@ async function createRuntime(options: {
       if (request.method === 'GET' && request.url === FIXTURE_JWKS_URL) {
         return Response.json(signer.jwks);
       }
-      if (request.method === 'POST' && request.url === CLASSIFIER_URL) {
+      if (request.method === 'POST' && request.url === OPENROUTER_SYSTEM_ONE_URL) {
         const headers = new Headers(request.headers);
         for (const name of ['authorization', 'host', 'content-length', 'connection']) {
           headers.delete(name);

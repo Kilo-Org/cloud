@@ -114,6 +114,19 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
     }
   }
 
+  // Paths embed WorkOS identifiers from the same directory event, encoded with
+  // `encodeURIComponent`, so an embedded NUL byte arrives as `%00`. PostgreSQL
+  // rejects it in a text column with a 500 that would hold the cursor, so park
+  // the event before spending a request, the same as a rejected body field.
+  if (init.path.includes('%00')) {
+    return {
+      class: 'terminal',
+      status: null,
+      code: null,
+      reason: `${init.method} ${init.path} path rejected by the request contract`,
+    };
+  }
+
   const url = `${ctx.origin}${init.path}`;
 
   // No credential is an operator problem (STS down or refusing, a wrong

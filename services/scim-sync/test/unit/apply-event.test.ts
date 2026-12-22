@@ -262,13 +262,13 @@ describe('applyEvent dsync.user.created', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('parks a group whose name contains a NUL byte without calling the app', async () => {
+  it('parks a user whose id contains a NUL byte without calling the app', async () => {
     const fetchMock = vi.fn(() => {
-      throw new Error('group upsert should not have been called');
+      throw new Error('user upsert should not have been called');
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const outcome = await applyEvent(ctx, groupUpdatedEvent({ ...GROUP, name: `${GROUP.name}\0` }));
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, id: `${USER.id}\0` }));
 
     expect(outcome.class).toBe('terminal');
     expect(fetchMock).not.toHaveBeenCalled();
@@ -306,5 +306,35 @@ describe('applyEvent dsync.user.created', () => {
     expect(calls).toEqual([
       { method: 'DELETE', path: '/api/internal/scim/users/dir_usr_01/memberships' },
     ]);
+  });
+});
+
+describe('applyEvent dsync.group.updated', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('parks a group whose name contains a NUL byte without calling the app', async () => {
+    const fetchMock = vi.fn(() => {
+      throw new Error('group upsert should not have been called');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const outcome = await applyEvent(ctx, groupUpdatedEvent({ ...GROUP, name: `${GROUP.name}\0` }));
+
+    expect(outcome.class).toBe('terminal');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('parks a group whose id contains a NUL byte without calling the app', async () => {
+    const fetchMock = vi.fn(() => {
+      throw new Error('group upsert should not have been called');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const outcome = await applyEvent(ctx, groupUpdatedEvent({ ...GROUP, id: `${GROUP.id}\0` }));
+
+    expect(outcome.class).toBe('terminal');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

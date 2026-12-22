@@ -36,11 +36,7 @@ import { hasVisibleText } from '@kilocode/app-shared/text';
 const noNulByte = (value: string) => !value.includes('\0');
 
 /** A WorkOS identifier. Opaque to us; only non-emptiness is ours to check. */
-const workOSId = z
-  .string()
-  .min(1)
-  .max(255)
-  .refine(noNulByte, 'Must not contain NUL bytes');
+const workOSId = z.string().min(1).max(255).refine(noNulByte, 'Must not contain NUL bytes');
 
 /**
  * Request schemas are strict: an unknown field is a mismatch between the Worker
@@ -73,13 +69,7 @@ export const DirectoryOrganizationUpsertSchema = z.strictObject({
    * domain stays a deliberate administrative action.
    */
   capturedDomains: z
-    .array(
-      z
-        .string()
-        .min(1)
-        .max(255)
-        .refine(noNulByte, 'Must not contain NUL bytes')
-    )
+    .array(z.string().min(1).max(255).refine(noNulByte, 'Must not contain NUL bytes'))
     .max(50)
     .optional(),
 });
@@ -110,21 +100,9 @@ export const DirectoryUserUpsertSchema = z.strictObject({
    */
   directoryId: workOSId,
   /** `data.email`. Required: a user row cannot exist without one. */
-  email: z
-    .string()
-    .email()
-    .max(320)
-    .refine(noNulByte, 'Must not contain NUL bytes'),
-  firstName: z
-    .string()
-    .max(255)
-    .refine(noNulByte, 'Must not contain NUL bytes')
-    .nullish(),
-  lastName: z
-    .string()
-    .max(255)
-    .refine(noNulByte, 'Must not contain NUL bytes')
-    .nullish(),
+  email: z.string().email().max(320).refine(noNulByte, 'Must not contain NUL bytes'),
+  firstName: z.string().max(255).refine(noNulByte, 'Must not contain NUL bytes').nullish(),
+  lastName: z.string().max(255).refine(noNulByte, 'Must not contain NUL bytes').nullish(),
   // No `idp_id`. The `workos` auth provider row is keyed on the directory user
   // id from the path, because `idp_id` is assigned by the customer's identity
   // provider and is not unique across directories; keying on it let one

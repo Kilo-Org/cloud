@@ -10,6 +10,8 @@
 
 import { z } from 'zod';
 
+import { AUTH_ERROR_CODES } from './auth-error-codes';
+
 /** Platform a native admission payload was produced on. */
 export type AdmissionPlatform = 'ios' | 'android';
 
@@ -66,9 +68,9 @@ export function parseAdmissionRecoveryHint(value: unknown): AdmissionRecoveryHin
 
 export const PENDING_LINK_FAILURE_EXPIRED = 'EXPIRED';
 export const PENDING_LINK_FAILURE_WRONG_ACCOUNT = 'WRONG_ACCOUNT';
-export const PENDING_LINK_FAILURE_ACCOUNT_ALREADY_LINKED = 'ACCOUNT-ALREADY-LINKED';
-export const PENDING_LINK_FAILURE_PROVIDER_ALREADY_LINKED = 'PROVIDER-ALREADY-LINKED';
-export const PENDING_LINK_FAILURE_LINKING_FAILED = 'LINKING-FAILED';
+export const PENDING_LINK_FAILURE_ACCOUNT_ALREADY_LINKED = AUTH_ERROR_CODES.accountAlreadyLinked;
+export const PENDING_LINK_FAILURE_PROVIDER_ALREADY_LINKED = AUTH_ERROR_CODES.providerAlreadyLinked;
+export const PENDING_LINK_FAILURE_LINKING_FAILED = AUTH_ERROR_CODES.linkingFailed;
 
 export const PENDING_LINK_FAILURE_REASONS = [
   PENDING_LINK_FAILURE_EXPIRED,

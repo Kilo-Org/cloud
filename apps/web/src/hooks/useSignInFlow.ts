@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -25,20 +25,20 @@ export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'red
 export type Tier = 'returning' | 'new' | 'invite';
 
 const callbackAuthErrors = new Set([
-  'BLOCKED',
-  'DIFFERENT-OAUTH',
-  PENDING_LINK_FAILURES.accountAlreadyLinked,
-  PENDING_LINK_FAILURES.providerAlreadyLinked,
-  PENDING_LINK_FAILURES.linkingFailed,
-  'SIGNUP-RATE-LIMITED',
-  'SIGNUP-STEP-UP',
-  'SIGNUP-UNAVAILABLE',
-  'EMAIL-ALREADY-USED',
-  'EMAIL-SIGNUP-DISABLED',
+  AUTH_ERROR_CODES.blocked,
+  AUTH_ERROR_CODES.differentOAuth,
+  AUTH_ERROR_CODES.accountAlreadyLinked,
+  AUTH_ERROR_CODES.providerAlreadyLinked,
+  AUTH_ERROR_CODES.linkingFailed,
+  AUTH_ERROR_CODES.signupRateLimited,
+  AUTH_ERROR_CODES.signupStepUp,
+  AUTH_ERROR_CODES.signupUnavailable,
+  AUTH_ERROR_CODES.emailAlreadyUsed,
+  AUTH_ERROR_CODES.emailSignupDisabled,
   'EMAIL-INVALID-FORMAT',
   'EMAIL-MUST-BE-LOWERCASE',
   'EMAIL-CANNOT-CONTAIN-PLUS',
-  'EMAIL-REQUIRED',
+  AUTH_ERROR_CODES.emailRequired,
 ]);
 
 function getInitialCallbackError(error: string | undefined): string {
@@ -213,7 +213,7 @@ export function useSignInFlow({
   // Auto-show email input if DIFFERENT-OAUTH error - user needs to re-enter email
   const [showEmailInput, setShowEmailInput] = useState(
     storybookInitialState?.showEmailInput ??
-      (!isSignUp || ssoMode || initialError === 'DIFFERENT-OAUTH')
+      (!isSignUp || ssoMode || initialError === AUTH_ERROR_CODES.differentOAuth)
   );
 
   // Recover from a stale SSO hint. A hint pointing at a WorkOS organization that
@@ -317,7 +317,7 @@ export function useSignInFlow({
         const result = await sendMagicLink(email, callbackUrl);
         if (!isCurrentDiscoveryRequest(generation)) return false;
 
-        if (!result.success && result.error === 'TURNSTILE_REQUIRED') {
+        if (!result.success && result.error === AUTH_ERROR_CODES.turnstileRequired) {
           setPendingSignIn('email');
           requireFreshTurnstile();
           return false;
@@ -348,8 +348,8 @@ export function useSignInFlow({
         }
         setIsVerifying(false);
         setShowTurnstile(false);
-        if (result.error === 'EMAIL-SIGNUP-DISABLED') {
-          setError('EMAIL-SIGNUP-DISABLED');
+        if (result.error === AUTH_ERROR_CODES.emailSignupDisabled) {
+          setError(AUTH_ERROR_CODES.emailSignupDisabled);
           // On sign-up, return to the provider buttons the notice points at.
           if (isSignUp) {
             setPendingSignIn(null);
@@ -548,7 +548,7 @@ export function useSignInFlow({
         }
 
         if (checkResult.kind === 'new') {
-          if (checkResult.emailSignupDisabled) setError('EMAIL-SIGNUP-DISABLED');
+          if (checkResult.emailSignupDisabled) setError(AUTH_ERROR_CODES.emailSignupDisabled);
           setIsNewUser(true);
           setIsVerifying(false);
           setAvailableProviders(orderNewAccountProviders(checkResult.providers));

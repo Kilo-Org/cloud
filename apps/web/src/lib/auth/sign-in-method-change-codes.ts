@@ -1,3 +1,5 @@
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
+
 /** The number of digits in the code emailed before a sign-in method change. */
 export const SIGN_IN_METHOD_CHANGE_CODE_LENGTH = 6;
 /** How long an account stays locked after too many wrong codes. */
@@ -59,7 +61,7 @@ export const SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR =
 /** The page error code for a browser session that must sign in again first. */
 export const SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR = 'SIGN-IN-METHOD-REAUTH-REQUIRED';
 /** The page error code for a link that the account's SSO policy refuses. */
-export const SIGN_IN_METHOD_SSO_REQUIRED_ERROR = 'SIGN-IN-METHOD-SSO-REQUIRED';
+export const SIGN_IN_METHOD_SSO_REQUIRED_ERROR = AUTH_ERROR_CODES.signInMethodSsoRequired;
 /** The page error code for a wrong or expired code. The person can try again. */
 export const SIGN_IN_METHOD_CODE_INVALID_ERROR = 'SIGN-IN-METHOD-CODE-INVALID';
 /** The page error code for too many wrong codes. The person must wait. */

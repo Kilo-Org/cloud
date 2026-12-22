@@ -1,7 +1,7 @@
 import 'server-only';
 
 import type { NextRequest } from 'next/server';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { AUTH_ERROR_CODES, type AuthErrorType } from '@kilocode/app-shared/auth';
 import {
   clearAccountLinkingSession,
   isLinkingWebSession,
@@ -24,7 +24,6 @@ import {
   type OpenAiChatGptOwner,
   type OpenAiChatGptSealingKey,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
-import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
 import {
   isOpenAiTokenSharingGrant,
   OPENAI_REDIRECT_URI,
@@ -133,7 +132,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
   const queryState = request.nextUrl.searchParams.get('state');
   const fallbackReturnPath = '/byok';
-  const LINKING_FAILED = PENDING_LINK_FAILURES.linkingFailed;
+  const LINKING_FAILED = AUTH_ERROR_CODES.linkingFailed;
   const linkingFailedResponse = (path: string) =>
     redirectWithClearedCookie(request, path, secure, LINKING_FAILED);
 
@@ -173,8 +172,8 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     return linkingFailedResponse(returnPath);
   };
   const blockedFailure = async (userId: string, email: string) => {
-    await auditConnectFailure(request, 'BLOCKED', userId, email);
-    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+    await auditConnectFailure(request, AUTH_ERROR_CODES.blocked, userId, email);
+    return redirectWithClearedCookie(request, returnPath, secure, AUTH_ERROR_CODES.blocked);
   };
 
   const providerError = request.nextUrl.searchParams.get('error');
@@ -214,11 +213,16 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   if (policyRefusal) {
     await auditConnectFailure(
       request,
-      'SIGN-IN-METHOD-SSO-REQUIRED',
+      AUTH_ERROR_CODES.signInMethodSsoRequired,
       session.existingUserId,
       linkTarget.google_user_email
     );
-    return redirectWithClearedCookie(request, returnPath, secure, 'SIGN-IN-METHOD-SSO-REQUIRED');
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      AUTH_ERROR_CODES.signInMethodSsoRequired
+    );
   }
 
   const sessionRead =

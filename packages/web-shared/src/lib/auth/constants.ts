@@ -5,6 +5,8 @@ import {
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 
+export { AUTH_ERROR_CODES, type AuthErrorType } from '@kilocode/app-shared/auth';
+
 /** Only Claude uses different provider IDs in Web and UTS. */
 export function webProviderIdForUtsProvider<T extends UtsOAuthProvider | 'workos' | 'email'>(
   provider: T
@@ -40,28 +42,6 @@ export const AUTH_PROVIDER_DISPLAY_NAMES: Record<AuthProviderId, string> = {
   workos: 'Enterprise SSO',
   passkey: 'Passkey',
 };
-
-export type AuthErrorType =
-  | 'BLOCKED'
-  | 'DIFFERENT-OAUTH'
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED'
-  | 'USER-NOT-FOUND'
-  | 'UNKNOWN-ERROR'
-  | 'TURNSTILE_REQUIRED'
-  | 'SYSTEM_ERROR'
-  | 'INVALID_VERIFICATION'
-  | 'IP_MISMATCH'
-  | 'SIGNUP-RATE-LIMITED'
-  | 'SIGNUP-STEP-UP'
-  | 'SIGNUP-UNAVAILABLE'
-  | 'EMAIL-ALREADY-USED'
-  | 'EMAIL-SIGNUP-DISABLED'
-  | 'ADMISSION_REQUIRED'
-  | 'SSO_ERROR'
-  | 'EMAIL-REQUIRED'
-  | 'SIGN-IN-METHOD-SSO-REQUIRED';
 
 /**
  * The sign-in methods a signup step-up can ask for, in display order. Bouncer may list other

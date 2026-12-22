@@ -1,5 +1,5 @@
 import 'server-only';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { cookies, headers } from 'next/headers';
 
@@ -177,9 +177,9 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 import { logScopedOpenAiNextAuth } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 
 const turnstileFailureCode = {
-  missing: 'TURNSTILE_REQUIRED',
-  invalid: 'INVALID_VERIFICATION',
-  ip_mismatch: 'IP_MISMATCH',
+  missing: AUTH_ERROR_CODES.turnstileRequired,
+  invalid: AUTH_ERROR_CODES.invalidVerification,
+  ip_mismatch: AUTH_ERROR_CODES.ipMismatch,
 } as const satisfies Record<Exclude<TurnstileJwtVerification, { ok: true }>['reason'], string>;
 
 const warnInSentry = sentryLogger('user.server', 'warning');
@@ -1379,9 +1379,9 @@ const authProviders = new Map<string, AuthProviderDefinition>(
   } satisfies Record<string, AuthProviderDefinition>)
 );
 
-const LINKING_FAILED = PENDING_LINK_FAILURES.linkingFailed;
-const ACCOUNT_ALREADY_LINKED = PENDING_LINK_FAILURES.accountAlreadyLinked;
-const PROVIDER_ALREADY_LINKED = PENDING_LINK_FAILURES.providerAlreadyLinked;
+const LINKING_FAILED = AUTH_ERROR_CODES.linkingFailed;
+const ACCOUNT_ALREADY_LINKED = AUTH_ERROR_CODES.accountAlreadyLinked;
+const PROVIDER_ALREADY_LINKED = AUTH_ERROR_CODES.providerAlreadyLinked;
 
 const baseAuthOptions = {
   ...sessionAuthOptions,
@@ -1505,7 +1505,7 @@ const baseAuthOptions = {
         // address is the account key, so refuse with a specific reason instead
         // of an internal error.
         if (!user.email) {
-          return redirectUrlForCode('EMAIL-REQUIRED');
+          return redirectUrlForCode(AUTH_ERROR_CODES.emailRequired);
         }
 
         // normalize the account, user, and profile objects into a single object
@@ -1572,7 +1572,7 @@ const baseAuthOptions = {
               change: 'link',
               provider: accountInfo.provider,
             });
-            linkRefusal = authorization.refusal ? 'SIGN-IN-METHOD-SSO-REQUIRED' : null;
+            linkRefusal = authorization.refusal ? AUTH_ERROR_CODES.signInMethodSsoRequired : null;
             linkSsoAuthority = authorization.ssoAuthority;
           }
           if (linkRefusal) {
@@ -1593,7 +1593,7 @@ const baseAuthOptions = {
             // the session and performs the equality check there.
             if (account.provider === 'apple') {
               if (await isEmailBlacklisted(accountInfo.google_user_email)) {
-                return redirectUrlForCode('BLOCKED');
+                return redirectUrlForCode(AUTH_ERROR_CODES.blocked);
               }
               const appleOwnerId = await findUserIdByAuthProvider(
                 'apple',
@@ -1644,7 +1644,8 @@ const baseAuthOptions = {
             return redirectUrlForCode(LINKING_FAILED);
           }
           if (openAiLink && browserAttempt) {
-            if (isBlockedAccount(linkingPrincipal)) return redirectUrlForCode('BLOCKED');
+            if (isBlockedAccount(linkingPrincipal))
+              return redirectUrlForCode(AUTH_ERROR_CODES.blocked);
             if (linkingSession.organizationId) {
               const allowed = await ensureMemberOrganizationAccess(
                 linkingPrincipal,
@@ -1690,11 +1691,11 @@ const baseAuthOptions = {
               ),
               rejectedClaims: claims.error.issues.map(issue => issue.path.map(String).join('.')),
             });
-            return redirectUrlForCode('UNKNOWN-ERROR');
+            return redirectUrlForCode(AUTH_ERROR_CODES.unknownError);
           }
           if (claims.data.email !== accountInfo.google_user_email) {
             console.warn('[claude-auth] authorization refused', { reason: 'email_mismatch' });
-            return redirectUrlForCode('UNKNOWN-ERROR');
+            return redirectUrlForCode(AUTH_ERROR_CODES.unknownError);
           }
         }
         if (
@@ -1819,7 +1820,7 @@ const baseAuthOptions = {
         const domain = getLowerDomainFromEmail(accountInfo.google_user_email);
 
         if (!domain) {
-          return redirectUrlForCode('USER-NOT-FOUND');
+          return redirectUrlForCode(AUTH_ERROR_CODES.userNotFound);
         }
 
         if (await isEmailBlacklisted(accountInfo.google_user_email)) {
@@ -1849,7 +1850,7 @@ const baseAuthOptions = {
         }
 
         if (existingUser && isBlockedAccount(existingUser)) {
-          return redirectUrlForCode('BLOCKED');
+          return redirectUrlForCode(AUTH_ERROR_CODES.blocked);
         }
 
         // Block new signups from blocked TLDs (existing users can still sign in)
@@ -1883,7 +1884,7 @@ const baseAuthOptions = {
               warnInSentry('SSO authority is misconfigured', {
                 extra: { domain: domainToCheck, reason: ssoAuthority.reason },
               });
-              return redirectUrlForCode('UNKNOWN-ERROR');
+              return redirectUrlForCode(AUTH_ERROR_CODES.unknownError);
             }
             if (ssoAuthority.status === 'required') {
               refuse('sso_required');
@@ -2184,7 +2185,7 @@ const baseAuthOptions = {
 
         if (result.success === false) {
           if (
-            result.error === 'DIFFERENT-OAUTH' &&
+            result.error === AUTH_ERROR_CODES.differentOAuth &&
             !isAccountLinking &&
             !result.providerAlreadyPresent
           ) {
@@ -2204,7 +2205,7 @@ const baseAuthOptions = {
                   readProof
                 );
               receiptHandoff = undefined;
-              refuse('DIFFERENT-OAUTH');
+              refuse(AUTH_ERROR_CODES.differentOAuth);
               return pendingLinkPageUrl;
             }
           }
@@ -2212,11 +2213,11 @@ const baseAuthOptions = {
           const expectedErrors: AuthErrorType[] = [
             ACCOUNT_ALREADY_LINKED,
             PROVIDER_ALREADY_LINKED,
-            'DIFFERENT-OAUTH',
-            'SIGNUP-RATE-LIMITED',
-            'SIGNUP-STEP-UP',
-            'EMAIL-ALREADY-USED',
-            'EMAIL-SIGNUP-DISABLED',
+            AUTH_ERROR_CODES.differentOAuth,
+            AUTH_ERROR_CODES.signupRateLimited,
+            AUTH_ERROR_CODES.signupStepUp,
+            AUTH_ERROR_CODES.emailAlreadyUsed,
+            AUTH_ERROR_CODES.emailSignupDisabled,
           ];
 
           // Only log unexpected errors to Sentry
@@ -2234,7 +2235,7 @@ const baseAuthOptions = {
           }
           return redirectUrlForCode(
             result.error,
-            result.error === 'SIGNUP-STEP-UP' ? result.methods : undefined
+            result.error === AUTH_ERROR_CODES.signupStepUp ? result.methods : undefined
           );
         }
 
@@ -2336,7 +2337,7 @@ const baseAuthOptions = {
       } catch {
         if (scopedOpenAi) {
           warnInSentry('Scoped ChatGPT callback failed');
-          const redirect = redirectUrlForCode('UNKNOWN-ERROR');
+          const redirect = redirectUrlForCode(AUTH_ERROR_CODES.unknownError);
           refuse('unexpected_error');
           return redirect;
         }
@@ -2365,7 +2366,7 @@ const baseAuthOptions = {
           });
 
         // Clear linking session if it was an account linking attempt
-        const redirect = redirectUrlForCode('UNKNOWN-ERROR');
+        const redirect = redirectUrlForCode(AUTH_ERROR_CODES.unknownError);
         refuse('unexpected_error');
         return redirect;
       } finally {

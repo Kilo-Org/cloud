@@ -156,7 +156,13 @@ function discoveryUrlOf(issuer: URL, normalizedIssuer: string, metadata: IssuerM
     : `${issuer.origin}/.well-known/ssf-configuration${issuer.pathname.replace(/\/+$/, '')}`;
 }
 
-export async function fetchIssuerJwks(
+export type IssuerJwksResult = {
+  jwks: JwksDocument;
+  /** True only when this call fetched fresh keys from the network. */
+  refreshed: boolean;
+};
+
+export async function fetchIssuerJwksWithStatus(
   issuer: string,
   options: {
     fetcher?: typeof fetch;
@@ -164,7 +170,7 @@ export async function fetchIssuerJwks(
     forceRefresh?: boolean;
     metadata?: IssuerMetadataDocument;
   } = {}
-): Promise<JwksDocument> {
+): Promise<IssuerJwksResult> {
   const parsedIssuer = isAllowedOidcHttpsUrl(issuer);
   if (!parsedIssuer) {
     throw new Error('OIDC issuer must be a public HTTPS URL');
@@ -188,7 +194,7 @@ export async function fetchIssuerJwks(
       console.info(
         JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'hit', issuer: normalizedIssuer })
       );
-      return cached.jwks;
+      return { jwks: cached.jwks, refreshed: false };
     }
     const negativeUntil = negativeCache.get(discoveryUrl);
     if (negativeUntil !== undefined && negativeUntil > currentNow) {
@@ -252,7 +258,7 @@ export async function fetchIssuerJwks(
     }
     negativeCache.delete(discoveryUrl);
     jwksCache.set(discoveryUrl, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
-    return jwks;
+    return { jwks, refreshed: true };
   } catch (err) {
     if (!negativeCache.has(discoveryUrl) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
       const oldestKey = negativeCache.keys().next().value;
@@ -261,4 +267,17 @@ export async function fetchIssuerJwks(
     negativeCache.set(discoveryUrl, currentNow + JWKS_NEGATIVE_CACHE_TTL_MS);
     throw err;
   }
+}
+
+export async function fetchIssuerJwks(
+  issuer: string,
+  options: {
+    fetcher?: typeof fetch;
+    now?: () => number;
+    forceRefresh?: boolean;
+    metadata?: IssuerMetadataDocument;
+  } = {}
+): Promise<JwksDocument> {
+  const { jwks } = await fetchIssuerJwksWithStatus(issuer, options);
+  return jwks;
 }

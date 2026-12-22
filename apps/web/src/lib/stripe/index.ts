@@ -1804,31 +1804,19 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
       const client = await getStripeClient();
       const invoice = await getStripeChargeInvoice(client, charge);
-      let feeOnlyRefund = false;
-      try {
-        const feeRefund = await observeServiceFeeChargeRefunded({
-          store: createServiceFeeStores().assessments,
-          charge: { ...charge, invoice: invoice?.id ?? null },
+      const feeRefund = await observeServiceFeeChargeRefunded({
+        store: createServiceFeeStores().assessments,
+        charge: { ...charge, invoice: invoice?.id ?? null },
+        stripe: client,
+      });
+      const feeAssessment = feeRefund.assessment;
+      const feeOnlyRefund =
+        feeAssessment !== null &&
+        (await isServiceFeeOnlyRefundedCharge({
+          charge,
+          chargedFeeMinor: feeAssessment.chargedFeeMinor,
           stripe: client,
-        });
-        const feeAssessment = feeRefund.assessment;
-        feeOnlyRefund =
-          feeAssessment !== null &&
-          (await isServiceFeeOnlyRefundedCharge({
-            charge,
-            chargedFeeMinor: feeAssessment.chargedFeeMinor,
-            stripe: client,
-          }));
-      } catch (error) {
-        captureException(error, {
-          tags: { source: 'service_fee_charge_refunded' },
-          extra: {
-            stripeEventId: event.id,
-            stripeChargeId: charge.id,
-            stripeInvoiceId: invoice?.id ?? null,
-          },
-        });
-      }
+        }));
       if (!feeOnlyRefund) {
         await suspendOrganizationKiloPassForAdverseCharge(invoice);
         await recordPersonalStripeKiloPassAdversePayment({

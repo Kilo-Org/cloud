@@ -3043,6 +3043,42 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       })
     ).toBe('approved');
 
+    const consents = await owner.query<{
+      id: string;
+      requires_review: boolean;
+      resources: string[];
+    }>(
+      `SELECT id, requires_review, resources
+         FROM uts.third_party_consents
+        WHERE account_id = $1 AND client_id = $2`,
+      [accountId, clientId]
+    );
+    expect(consents.rows).toEqual([expect.objectContaining({ requires_review: true, resources })]);
+    expect(
+      await thirdParty.findConsent({
+        accountId,
+        clientId,
+        orgId: null,
+        scopes,
+        resources,
+      })
+    ).toBeNull();
+    expect(
+      await thirdParty.readConsentView({
+        accountId,
+        clientId,
+        browserSessionId: randomUUID(),
+        rpId: RP_ID,
+        scopes,
+        resources,
+        organizations: false,
+        freshGateStepUp: false,
+        passkey: false,
+        exactConsentedOrganizations: false,
+        reusableConsent: { orgId: null },
+      })
+    ).toMatchObject({ reusableConsentId: null });
+
     // Requesting an unapproved resource audience fails with invalid_target.
     expect(
       await signIn.exchangeDeviceCode({
@@ -3069,6 +3105,151 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE],
       authorizationDetails,
     });
+  });
+
+  it('marks device approval consents with authorization_details for review and keeps plain approvals reusable', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const scopes = [KILO_MCP_CATALOG_INVOKE_SCOPE];
+
+    const approve = async (
+      authorizationDetails?: Array<{
+        type: 'kilo_mcp_tool';
+        server: string;
+        actions: string[];
+      }>
+    ) => {
+      const deviceCodeHash = randomBytes(32);
+      const userCodeHash = randomBytes(32);
+      const created = await signIn.createDeviceCode({
+        deviceCodeHash,
+        userCodeHash,
+        clientId,
+        scopes,
+        resources: null,
+        ...(authorizationDetails !== undefined ? { authorizationDetails } : {}),
+        orgId: null,
+        network: { clientIp: null, userAgent: 'TestCLI/1.0', asn: null, city: null, country: null },
+      });
+      expect(created).toMatchObject({ outcome: 'created' });
+      const pending = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash,
+        clientIp: null,
+        rpId: RP_ID,
+      });
+      if (pending.outcome !== 'pending_third_party')
+        throw new Error(`expected pending_third_party, got ${pending.outcome}`);
+      expect(
+        await signIn.decideDeviceCode({
+          environment,
+          userCodeHash,
+          sessionTokenHash,
+          source: 'typed',
+          clientIp: null,
+          approve: true,
+          deviceCodeId: pending.deviceCodeId,
+          thirdParty: {
+            orgId: null,
+            consent: scopes,
+            scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+          },
+        })
+      ).toBe('approved');
+    };
+
+    await approve([{ type: 'kilo_mcp_tool', server: 'github', actions: ['read'] }]);
+    const detailed = await owner.query<{ requires_review: boolean; resources: string[] | null }>(
+      `SELECT requires_review, resources FROM uts.third_party_consents
+        WHERE account_id = $1 AND client_id = $2`,
+      [accountId, clientId]
+    );
+    expect(detailed.rows).toEqual([{ requires_review: true, resources: null }]);
+    expect(await thirdParty.findConsent({ accountId, clientId, orgId: null, scopes })).toBeNull();
+    expect(
+      await thirdParty.readConsentView({
+        accountId,
+        clientId,
+        browserSessionId: randomUUID(),
+        rpId: RP_ID,
+        scopes,
+        organizations: false,
+        freshGateStepUp: false,
+        passkey: false,
+        exactConsentedOrganizations: false,
+        reusableConsent: { orgId: null },
+      })
+    ).toMatchObject({ reusableConsentId: null });
+
+    const plainClientId = await client(true);
+    const plainAccountId = await insertAccount(owner);
+    const plainSessionTokenHash = await browserSession(plainAccountId);
+    const deviceCodeHash = randomBytes(32);
+    const userCodeHash = randomBytes(32);
+    expect(
+      await signIn.createDeviceCode({
+        deviceCodeHash,
+        userCodeHash,
+        clientId: plainClientId,
+        scopes,
+        resources: null,
+        orgId: null,
+        network: { clientIp: null, userAgent: 'TestCLI/1.0', asn: null, city: null, country: null },
+      })
+    ).toMatchObject({ outcome: 'created' });
+    const pendingPlain = await signIn.readDeviceCode({
+      userCodeHash,
+      sessionTokenHash: plainSessionTokenHash,
+      clientIp: null,
+      rpId: RP_ID,
+    });
+    if (pendingPlain.outcome !== 'pending_third_party')
+      throw new Error(`expected pending_third_party, got ${pendingPlain.outcome}`);
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        sessionTokenHash: plainSessionTokenHash,
+        source: 'typed',
+        clientIp: null,
+        approve: true,
+        deviceCodeId: pendingPlain.deviceCodeId,
+        thirdParty: {
+          orgId: null,
+          consent: scopes,
+          scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+        },
+      })
+    ).toBe('approved');
+    const plain = await owner.query<{ id: string; requires_review: boolean }>(
+      `SELECT id, requires_review FROM uts.third_party_consents
+        WHERE account_id = $1 AND client_id = $2`,
+      [plainAccountId, plainClientId]
+    );
+    expect(plain.rows).toEqual([{ id: expect.any(String), requires_review: false }]);
+    expect(
+      await thirdParty.findConsent({
+        accountId: plainAccountId,
+        clientId: plainClientId,
+        orgId: null,
+        scopes,
+      })
+    ).toBe(plain.rows[0]!.id);
+    expect(
+      await thirdParty.readConsentView({
+        accountId: plainAccountId,
+        clientId: plainClientId,
+        browserSessionId: randomUUID(),
+        rpId: RP_ID,
+        scopes,
+        organizations: false,
+        freshGateStepUp: false,
+        passkey: false,
+        exactConsentedOrganizations: false,
+        reusableConsent: { orgId: null },
+      })
+    ).toMatchObject({ reusableConsentId: plain.rows[0]!.id });
   });
 
   it('endSessionWithBackchannelLogouts scopes by issuer_browser_session_id even under remembered-consent reuse, revokes OIDC families atomically, and preserves feed entries on retry', async () => {

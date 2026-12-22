@@ -1,9 +1,6 @@
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
-import {
-  assertMinimumCount,
-  type MetadataSource,
-} from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
-import { isVercelLogoUrl } from '@/lib/providers/vercel-logo-url';
+import type { NormalizedProvider } from '@kilocode/db/schema-types';
+import { isVercelLogoUrl, providerInitialsUrl } from './vercel-logo-url';
 
 const catalogUrl = 'https://vercel.com/ai-gateway/models';
 
@@ -16,14 +13,12 @@ function parseLogos(raw: unknown): Map<string, string> {
       }
     }
   }
-  // A truncated or changed page must not replace the last usable map.
-  assertMinimumCount(catalogUrl, logos.size, 50);
   return logos;
 }
 
 // Vercel embeds logoUrls in its Next.js Flight data, not the gateway models API.
 // Reassemble the text chunks before parsing records: script boundaries can split a URL.
-function extractLogos(html: string): unknown {
+function extractLogos(html: string): Map<string, string> {
   const chunks: string[] = [];
   for (const match of html.matchAll(/self\.__next_f\.push\((\[1,.*?\])\)<\/script>/g)) {
     const chunk: unknown = JSON.parse(match[1]);
@@ -36,20 +31,41 @@ function extractLogos(html: string): unknown {
       if (key === 'logoUrls') logos = value;
       return value;
     });
-    if (logos) return Object.fromEntries(parseLogos(logos));
+    const valid = parseLogos(logos);
+    if (valid.size) return valid;
   }
   throw new Error('Missing Vercel provider logo metadata');
 }
 
-export const vercelProviderLogosSource: MetadataSource<ReadonlyMap<string, string>> = {
-  url: catalogUrl,
-  headers: () => ({ accept: 'text/html' }),
-  timeoutMs: 10_000,
-  async readBody(response, signal) {
-    if (!response.body) throw new Error('Empty Vercel catalog');
+export async function fetchVercelProviderLogos(): Promise<ReadonlyMap<string, string>> {
+  try {
+    const signal = AbortSignal.timeout(5_000);
+    const response = await fetch(catalogUrl, {
+      headers: { accept: 'text/html' },
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    });
+    if (!response.ok || !response.body) throw new Error('Vercel catalog unavailable');
     const body = await readBoundedBody(response.body, 8 * 1024 * 1024, { signal });
     if (!body.ok) throw new Error(`Cannot read Vercel catalog: ${body.reason}`);
     return extractLogos(new TextDecoder().decode(body.bytes));
-  },
-  parse: parseLogos,
-};
+  } catch {
+    console.warn('[sync-providers] Vercel logos unavailable; keeping previous provider icons');
+    return new Map();
+  }
+}
+
+/** Carry forward only a trusted logo for the same slug, never a stale provider or policy. */
+export function retainPreviousVercelLogos(
+  providers: NormalizedProvider[],
+  previous: NormalizedProvider[]
+) {
+  const previousUrls = new Map(previous.map(provider => [provider.slug, provider.icon?.url]));
+  for (const provider of providers) {
+    const url = previousUrls.get(provider.slug);
+    if (url && isVercelLogoUrl(url) && provider.icon?.url === providerInitialsUrl(provider.slug)) {
+      provider.icon.url = url;
+    }
+  }
+}

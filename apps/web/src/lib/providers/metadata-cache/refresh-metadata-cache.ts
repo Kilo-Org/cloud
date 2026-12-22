@@ -39,7 +39,6 @@ import {
 } from '@/lib/byok/private-provider-models-dev';
 import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
 import { parseIsoTimestamp } from '@/lib/providers/sync-state';
-import { vercelProviderLogosSource } from './vercel-provider-logos';
 
 const SOURCE_CONCURRENCY = 4;
 const PROVIDER_MODELS_CONCURRENCY = 3;
@@ -78,7 +77,6 @@ function catalogSources(): MetadataSource<unknown>[] {
     openRouterEmbeddingModelsMetadataSource,
     openRouterGatewayModelsSource,
     vercelGatewayModelsSource,
-    vercelProviderLogosSource,
     openRouterProvidersSource,
     openRouterZdrSource,
     modelsDevCatalogSource,

@@ -3,7 +3,6 @@ import { openRouterModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gate
 import {
   assertMinimumCount,
   getMetadata,
-  readStoredMetadata,
   type MetadataSource,
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
@@ -92,7 +91,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
-import { vercelProviderLogosSource } from '@/lib/providers/metadata-cache/vercel-provider-logos';
+import {
+  fetchVercelProviderLogos,
+  retainPreviousVercelLogos,
+} from '@/lib/providers/vercel-provider-logos';
 
 export const openRouterProvidersSource: MetadataSource<OpenRouterProvider[]> = {
   url: 'https://openrouter.ai/api/frontend/v1/all-providers',
@@ -276,7 +278,7 @@ export async function renderProviders(params: {
   zdrRoutes: ZdrRoutes | null;
   openRouterCatalogModels: OpenRouterCatalogModel[];
   vercelModels: GatewayModelMap;
-  vercelProviderLogos?: ReadonlyMap<string, string> | null;
+  vercelProviderLogos?: ReadonlyMap<string, string>;
   vercelModelIdOverrides: VercelModelIdOverrides;
   customLlms: CustomLlm[];
 }): Promise<NormalizedOpenRouterResponse> {
@@ -613,6 +615,8 @@ export async function applySnapshotChangesAndAudit(params: {
       .orderBy(desc(modelsByProvider.id))
       .limit(1);
     const previousSnapshot = previousSnapshotRow?.data ?? null;
+    if (previousSnapshot)
+      retainPreviousVercelLogos(providers.providers, previousSnapshot.providers);
     stageTrainingRestrictions(providers, previousSnapshot, Date.now());
     const diff = computeSnapshotDiff(previousSnapshot, providers);
     await preserveModelAccessOnCatalogChange(
@@ -670,11 +674,7 @@ export async function syncAndStoreProviders() {
   const openRouterModels = await fetchGatewayModels(OPENROUTER, openRouterGatewayModelsSource);
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
 
-  // Logos are optional: a cold cache must never trigger a website fetch during provider sync.
-  const [openrouterProviders, vercelProviderLogos] = await Promise.all([
-    getMetadata(openRouterProvidersSource, readDb),
-    readStoredMetadata(vercelProviderLogosSource, readDb),
-  ]);
+  const openrouterProviders = await getMetadata(openRouterProvidersSource, readDb);
   const zdrRoutes = await getMetadata(openRouterZdrSource, readDb).catch((err: unknown) => {
     captureException(err, { tags: { component: 'sync-providers-zdr-endpoints' } });
     console.warn('[sync-providers] ZDR endpoints unavailable; using provider and card policies');
@@ -705,7 +705,10 @@ export async function syncAndStoreProviders() {
 
   // One network fan-out per cycle. A refused promotion re-renders its snapshot from the targets
   // another run stored, and that must not repeat hundreds of provider fetches.
-  const providerModelData = await fetchProviderModelData(openrouterProviders);
+  const [providerModelData, vercelProviderLogos] = await Promise.all([
+    fetchProviderModelData(openrouterProviders),
+    fetchVercelProviderLogos(),
+  ]);
   const buildProviders = (targets: LatestAliasTargets) =>
     renderProviders({
       providerModelData,

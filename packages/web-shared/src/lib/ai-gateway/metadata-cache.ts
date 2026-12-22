@@ -10,8 +10,6 @@ const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 export type MetadataSource<T> = {
   url: string;
   parse: (raw: unknown) => T;
-  /** Decode a non-JSON response to the JSON value to cache. Stored reads only run parse. */
-  readBody?: (response: Response, signal: AbortSignal) => Promise<unknown>;
   /** Sent with the live fetch only; a source whose headers carry a secret reads it here. */
   headers?: () => Record<string, string> | Promise<Record<string, string>>;
   timeoutMs?: number;
@@ -51,9 +49,7 @@ export async function fetchMetadata<T>(
   if (!response.ok) {
     throw new Error(`Fetching ${source.url} failed: ${response.status} ${response.statusText}`);
   }
-  const raw: unknown = source.readBody
-    ? await source.readBody(response, signal)
-    : await response.json();
+  const raw: unknown = await response.json();
   return { raw, data: source.parse(raw) };
 }
 

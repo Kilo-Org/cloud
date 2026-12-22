@@ -372,7 +372,7 @@ export async function injectVercelModels({
   updatedAt,
 }: {
   vercelModels: GatewayModelMap;
-  vercelProviderLogos?: ReadonlyMap<string, string> | null;
+  vercelProviderLogos?: ReadonlyMap<string, string>;
   openRouterCatalogModels: readonly { id: string; name: string }[];
   openRouterModelIds: Iterable<string>;
   providerModelData: ProviderModelData;

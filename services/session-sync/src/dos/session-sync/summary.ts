@@ -1,3 +1,4 @@
+import { sessionStatusValueSchema } from '@kilocode/session-ingest-contracts';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { z } from 'zod';
 
@@ -7,7 +8,7 @@ import { LIMITS, principalSchema, sessionIDSchema, sessionTitleSchema } from '..
 /** The summary columns one session object writes; every value comes from the session row. */
 export const sessionSummaryFieldsSchema = z.strictObject({
   title: sessionTitleSchema.nullable(),
-  status: z.string().max(64).nullable(),
+  status: sessionStatusValueSchema.nullable(),
   statusUpdatedAt: z.number().int().nullable(),
   updatedAt: z.number().int().nonnegative(),
   lastActivityAt: z.number().int().nonnegative(),

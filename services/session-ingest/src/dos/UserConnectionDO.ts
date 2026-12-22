@@ -51,6 +51,11 @@ import {
   SESSION_OWNER_NOT_FOUND_ERROR,
   VIEWER_PING_FRAME,
   VIEWER_PONG_FRAME,
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
 } from '@kilocode/session-ingest-contracts';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
@@ -146,11 +151,11 @@ const attachmentHeartbeatSessionSchema = z
     platform: z.string().optional(),
     prLink: z
       .object({
-        platform: z.string(),
-        prUrl: z.string(),
-        prNumber: z.number(),
-        headRef: z.string().optional(),
-        headSha: z.string().optional(),
+        platform: prPlatformSchema,
+        prUrl: prUrlSchema,
+        prNumber: prNumberSchema,
+        headRef: prHeadRefSchema.optional(),
+        headSha: prHeadShaSchema.optional(),
       })
       .passthrough()
       .optional(),

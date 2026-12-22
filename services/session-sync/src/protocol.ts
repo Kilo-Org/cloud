@@ -1,6 +1,7 @@
 import {
   SESSION_SYNC_ID_MAX_CHARS,
   SESSION_TITLE_MAX_CHARS,
+  sessionStatusValueSchema,
   sessionSyncTenantSchema,
   sessionSyncUserIDSchema,
   type SessionSyncTenant,
@@ -267,11 +268,7 @@ export const registerRequestSchema = z.strictObject({
 export type RegisterRequest = z.infer<typeof registerRequestSchema>;
 
 export const sessionStatusSchema = z.strictObject({
-  value: z
-    .string()
-    .min(1)
-    .max(64)
-    .regex(/^[a-z][a-z0-9_-]*$/),
+  value: sessionStatusValueSchema.min(1).regex(/^[a-z][a-z0-9_-]*$/),
   version: positionSchema,
   updatedAt: z.number().int(),
 });

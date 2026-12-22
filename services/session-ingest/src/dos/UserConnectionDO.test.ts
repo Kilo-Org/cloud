@@ -3284,6 +3284,36 @@ describe('UserConnectionDO', () => {
       expect(cliWs.close).toHaveBeenCalledWith(1000, 'device session revoked');
     });
 
+    it('rejects a heartbeat session prLink above the PostgreSQL int4 range', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        sendHeartbeat(doInstance, cliWs, [
+          {
+            id: 's1',
+            status: 'busy',
+            title: 'PR session',
+            gitUrl: 'https://github.com/o/r',
+            prLink: {
+              platform: 'github',
+              prUrl: 'https://github.com/o/r/pull/42',
+              prNumber: 2_147_483_648,
+            },
+          },
+        ]);
+
+        expect(doInstance.getActiveSessions()).toEqual([]);
+        expect(allSent(webWs).filter(message => message.event === 'sessions.heartbeat')).toEqual(
+          []
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('broadcasts a heartbeat session prLink to web sockets', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
@@ -7401,6 +7431,33 @@ describe('UserConnectionDO', () => {
       }
     });
 
+    it('keeps stored attachment prLink metadata within shared bounds and preserves extra keys', () => {
+      const { doInstance, mockCtx } = setup();
+      const prLink = {
+        platform: 'github',
+        prUrl: 'https://github.com/o/r/pull/42',
+        prNumber: 2_147_483_647,
+        headRef: 'fix/typo',
+        headSha: 'abc123',
+        retained: true,
+      };
+      const storedCli = createMockWs(['cli'], {
+        role: 'cli',
+        connectionId: 'cli-stored',
+        sessions: [{ ...makeSession('s-stored'), prLink }],
+      });
+      mockCtx.addSocket(storedCli);
+
+      expect(doInstance.getActiveSessions()).toEqual([
+        expect.objectContaining({
+          id: 's-stored',
+          connectionId: 'cli-stored',
+          prLink,
+        }),
+      ]);
+      expect(storedCli.close).not.toHaveBeenCalled();
+    });
+
     it.each([
       {
         name: 'a missing connectionId',
@@ -7411,6 +7468,24 @@ describe('UserConnectionDO', () => {
         name: 'non-array sessions',
         expectedReason: 'sessions',
         attachment: { role: 'cli', connectionId: 'cli-corrupt', sessions: null },
+      },
+      {
+        name: 'a stored prLink above the PostgreSQL int4 range',
+        expectedReason: 'prNumber',
+        attachment: {
+          role: 'cli',
+          connectionId: 'cli-corrupt',
+          sessions: [
+            {
+              ...makeSession('corrupt-session'),
+              prLink: {
+                platform: 'github',
+                prUrl: 'https://github.com/o/r/pull/1',
+                prNumber: 2_147_483_648,
+              },
+            },
+          ],
+        },
       },
     ])(
       'evicts a hibernated CLI socket with $name and preserves healthy sockets',

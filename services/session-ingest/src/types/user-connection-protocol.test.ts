@@ -139,6 +139,7 @@ describe('CLIOutboundMessageSchema', () => {
     { headSha: 'x'.repeat(65) },
     { platform: '' },
     { prNumber: -1 },
+    { prNumber: 2_147_483_648 },
     { prUrl: 'x'.repeat(2049) },
   ])('rejects malformed PR input rather than treating it as absent: %j', invalid => {
     expect(
@@ -1172,6 +1173,12 @@ describe('CLIOutboundMessageSchema heartbeat session bounds', () => {
     const title = `${'a'.repeat(MAX_HEARTBEAT_TITLE_LENGTH - 1)}😀`;
     const [session] = parsedRows([row({ title })]);
     expect(session?.title).toBe('a'.repeat(MAX_HEARTBEAT_TITLE_LENGTH - 1));
+  });
+
+  it('shortens an over-limit gitUrl without leaving a lone surrogate', () => {
+    const gitUrl = `${'u'.repeat(MAX_HEARTBEAT_GIT_URL_LENGTH - 1)}😀`;
+    const [session] = parsedRows([row({ gitUrl })]);
+    expect(session?.gitUrl).toBe('u'.repeat(MAX_HEARTBEAT_GIT_URL_LENGTH - 1));
   });
 
   it('treats an over-limit wake time as absent', () => {

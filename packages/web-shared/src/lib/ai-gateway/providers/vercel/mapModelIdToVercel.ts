@@ -106,6 +106,24 @@ export function mapVercelModelIdToOpenRouter(
   );
 }
 
+/** Include every configured alias and each built-in ID that still routes to its target. */
+export function getVercelModelIdsWithAliases(
+  vercelIds: ReadonlySet<string>,
+  overrides: VercelModelIdOverrides
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const noOverrides = new Map<string, string>();
+  for (const id of vercelIds) {
+    ids.add(id);
+    const builtIn = mapVercelModelIdToOpenRouter(id, noOverrides);
+    if (builtIn && mapResolvedModelIdToVercel(builtIn, overrides) === id) ids.add(builtIn);
+  }
+  for (const [alias, target] of overrides) {
+    if (vercelIds.has(target)) ids.add(alias);
+  }
+  return ids;
+}
+
 export async function mapModelIdToVercel(modelId: string): Promise<string> {
   return (await resolveVercelModelId(modelId)).vercelModelId;
 }

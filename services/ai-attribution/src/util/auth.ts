@@ -5,7 +5,12 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
+import {
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+  isInteractiveUserUtsGrant,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   mergeProtectedResourceMetadata,
@@ -14,6 +19,7 @@ import {
   type StsFeedEnv,
   type UserBearerEnv,
   type UtsUserGate,
+  type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import { logger } from './logger';
 import type { HonoContext } from '../ai-attribution.worker';
@@ -62,17 +68,33 @@ const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) =>
 };
 
 /**
+ * Derives a route contract from its registry entry so the Worker cannot drift from the central
+ * scope registry. Construction fails closed if the registry stops requiring the session and
+ * organization claim these attribution routes rely on.
+ */
+function attributionUtsRoute(scope: string): UtsUserRoute {
+  const entry = utsScopeEntry(scope);
+  if (
+    entry === null ||
+    entry.audience !== AI_ATTRIBUTION_AUDIENCE ||
+    !entry.requiresSession ||
+    !entry.requiresOrgClaim
+  ) {
+    throw new Error(
+      `AI attribution UTS scope ${scope} does not require a session and organization`
+    );
+  }
+  return { scope, requiresSession: true, org: 'required' };
+}
+
+/**
  * The UTS contract of the two `/attributions` routes. Both act in the token's organization, so a
  * token without one is refused, and each route names the one scope it needs; the scope registry
  * decides which clients may hold it and caps its lifetime.
  */
 export const ATTRIBUTION_UTS_ROUTES = {
-  identityRead: { scope: 'ai-attribution:identity.read', requiresSession: true, org: 'required' },
-  attributionsWrite: {
-    scope: 'ai-attribution:attributions.write',
-    requiresSession: true,
-    org: 'required',
-  },
+  identityRead: attributionUtsRoute(AI_ATTRIBUTION_IDENTITY_READ_SCOPE),
+  attributionsWrite: attributionUtsRoute(AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE),
 } as const;
 
 export type AttributionUserRoute = keyof typeof ATTRIBUTION_UTS_ROUTES;

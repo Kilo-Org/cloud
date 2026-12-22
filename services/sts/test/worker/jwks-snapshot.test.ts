@@ -565,3 +565,203 @@ describe('signed key-set snapshot', () => {
     ).toBe(false);
   });
 });
+
+describe('snapshot signing key bootstrap rejection', () => {
+  async function rejectedBootstrap(
+    version: string,
+    overrides: Partial<Env>
+  ): Promise<{ jws: string | null; persisted: string | undefined }> {
+    return await runInDurableObject(keySet(), async (_instance, state) => {
+      const bootstrapped = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: version,
+        ...overrides,
+      });
+      const { jws } = await bootstrapped.signSnapshot(version, [unusedKid()]);
+      return {
+        jws,
+        persisted: await state.storage.get<string>(`${SNAPSHOT_KEY_PREFIX}${version}`),
+      };
+    });
+  }
+
+  async function mlDsaMaterial(): Promise<{ privateJwkJson: string; pub: string }> {
+    const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const privateJwk = await exportJWK(pair.privateKey);
+    const pub = 'pub' in privateJwk && typeof privateJwk.pub === 'string' ? privateJwk.pub : '';
+    return { privateJwkJson: JSON.stringify(privateJwk), pub };
+  }
+
+  it('rejects and does not persist bootstrap keys without a configured public-key pin', async () => {
+    const pq = await mlDsaMaterial();
+    const cases = [
+      { version: 'snapshot-unpinned-ed', material: signing.pkcs8 },
+      { version: 'snapshot-unpinned-pq', material: pq.privateJwkJson },
+    ];
+    for (const { version, material } of cases) {
+      const outcome = await runInDurableObject(keySet(), async (_instance, state) => {
+        const bootstrapped = new TokenKeySetDO(state, {
+          ...env,
+          JWKS_SNAPSHOT_KEY_VERSION: version,
+          JWKS_SNAPSHOT_PUBLIC_KEY: undefined,
+          JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: undefined,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: material,
+        });
+        const first = await bootstrapped.signSnapshot(version, [unusedKid()]);
+        const second = await bootstrapped.signSnapshot(version, [unusedKid()]);
+        return {
+          first,
+          second,
+          persisted: await state.storage.get<string>(`${SNAPSHOT_KEY_PREFIX}${version}`),
+        };
+      });
+      expect(outcome.first).toEqual({ jws: null });
+      expect(outcome.second).toEqual({ jws: null });
+      expect(outcome.persisted).toBeUndefined();
+    }
+  });
+
+  it('rejects and does not persist bootstrap keys that match no configured pin', async () => {
+    const otherEd = await generateKeyPair('EdDSA', { extractable: true });
+    const otherEdX = (await exportJWK(otherEd.publicKey)).x ?? '';
+    const secondEd = await generateKeyPair('EdDSA', { extractable: true });
+    const secondEdX = (await exportJWK(secondEd.publicKey)).x ?? '';
+    const pqBootstrap = await mlDsaMaterial();
+    const pqOther = await mlDsaMaterial();
+    const pqNext = await mlDsaMaterial();
+    const cases: Array<{ version: string; overrides: Partial<Env> }> = [
+      {
+        version: 'snapshot-mismatch-ed',
+        overrides: {
+          JWKS_SNAPSHOT_PUBLIC_KEY: otherEdX,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+        },
+      },
+      {
+        version: 'snapshot-mismatch-ed-dual',
+        overrides: {
+          JWKS_SNAPSHOT_PUBLIC_KEY: otherEdX,
+          JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: secondEdX,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+        },
+      },
+      {
+        version: 'snapshot-mismatch-pq',
+        overrides: {
+          JWKS_SNAPSHOT_PUBLIC_KEY: pqOther.pub,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: pqBootstrap.privateJwkJson,
+        },
+      },
+      {
+        version: 'snapshot-mismatch-pq-dual',
+        overrides: {
+          JWKS_SNAPSHOT_PUBLIC_KEY: pqOther.pub,
+          JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqNext.pub,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: pqBootstrap.privateJwkJson,
+        },
+      },
+    ];
+    for (const { version, overrides } of cases) {
+      const { jws, persisted } = await rejectedBootstrap(version, overrides);
+      expect(jws).toBeNull();
+      expect(persisted).toBeUndefined();
+    }
+  });
+
+  it('rejects and does not persist bootstrap keys whose algorithm has no matching pin', async () => {
+    const pq = await mlDsaMaterial();
+    const cases: Array<{ version: string; overrides: Partial<Env> }> = [
+      {
+        version: 'snapshot-alg-ed-with-pq-pin',
+        overrides: {
+          JWKS_SNAPSHOT_PUBLIC_KEY: pq.pub,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+        },
+      },
+      {
+        version: 'snapshot-alg-pq-with-ed-pin',
+        overrides: {
+          JWKS_SNAPSHOT_PUBLIC_KEY: signing.x,
+          JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: pq.privateJwkJson,
+        },
+      },
+    ];
+    for (const { version, overrides } of cases) {
+      const { jws, persisted } = await rejectedBootstrap(version, overrides);
+      expect(jws).toBeNull();
+      expect(persisted).toBeUndefined();
+    }
+  });
+
+  it('rejects an unstored version other than the configured bootstrap version without persisting either', async () => {
+    const bootstrapVersion = 'snapshot-bootstrap-function';
+    const requestedVersion = 'snapshot-requested-other';
+    const outcome = await runInDurableObject(keySet(), async (_instance, state) => {
+      const instance = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: bootstrapVersion,
+        JWKS_SNAPSHOT_PUBLIC_KEY: signing.x,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+      });
+      const requested = await instance.signSnapshot(requestedVersion, [unusedKid()]);
+      const persistedRequested = await state.storage.get<string>(
+        `${SNAPSHOT_KEY_PREFIX}${requestedVersion}`
+      );
+      const persistedBootstrap = await state.storage.get<string>(
+        `${SNAPSHOT_KEY_PREFIX}${bootstrapVersion}`
+      );
+      const bootstrap = await instance.signSnapshot(bootstrapVersion, [unusedKid()]);
+      return {
+        requested,
+        persistedRequested,
+        persistedBootstrap,
+        bootstrap,
+        persistedAfterBootstrap: await state.storage.get<string>(
+          `${SNAPSHOT_KEY_PREFIX}${bootstrapVersion}`
+        ),
+      };
+    });
+    expect(outcome.requested).toEqual({ jws: null });
+    expect(outcome.persistedRequested).toBeUndefined();
+    expect(outcome.persistedBootstrap).toBeUndefined();
+    expect(outcome.bootstrap.jws).not.toBeNull();
+    expect(outcome.persistedAfterBootstrap).toBe(signing.pkcs8);
+  });
+
+  it('does not poison state after rejecting a bootstrap key and accepts a later matching pin', async () => {
+    const version = 'snapshot-recover-v1';
+    const otherEd = await generateKeyPair('EdDSA', { extractable: true });
+    const otherEdX = (await exportJWK(otherEd.publicKey)).x ?? '';
+    const outcome = await runInDurableObject(keySet(), async (_instance, state) => {
+      const rejected = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: version,
+        JWKS_SNAPSHOT_PUBLIC_KEY: otherEdX,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+      });
+      const first = await rejected.signSnapshot(version, [unusedKid()]);
+      const second = await rejected.signSnapshot(version, [unusedKid()]);
+      const persistedAfterReject = await state.storage.get<string>(
+        `${SNAPSHOT_KEY_PREFIX}${version}`
+      );
+      const accepted = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: version,
+        JWKS_SNAPSHOT_PUBLIC_KEY: signing.x,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+      });
+      const retried = await accepted.signSnapshot(version, [unusedKid()]);
+      const persistedAfterAccept = await state.storage.get<string>(
+        `${SNAPSHOT_KEY_PREFIX}${version}`
+      );
+      return { first, second, persistedAfterReject, retried, persistedAfterAccept };
+    });
+    expect(outcome.first).toEqual({ jws: null });
+    expect(outcome.second).toEqual({ jws: null });
+    expect(outcome.persistedAfterReject).toBeUndefined();
+    expect(outcome.retried.jws).not.toBeNull();
+    expect(outcome.persistedAfterAccept).toBe(signing.pkcs8);
+    const { payload } = await payloadOf(outcome.retried.jws ?? '');
+    expect(payload.key_version).toBe(version);
+  });
+});

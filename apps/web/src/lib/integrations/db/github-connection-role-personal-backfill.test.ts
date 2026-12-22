@@ -376,12 +376,49 @@ describe('personal GitHub installation role backfill', () => {
     expect(await readRole(row.id)).toBe('workflow');
   });
 
-  test('keeps a pending row role that carries authorization provenance', async () => {
+  test.each([
+    ['github_authorized_at', { github_authorized_at: new Date().toISOString() }],
+    ['github_authorized_by_user_id', { github_authorized_by_user_id: userId }],
+    ['github_authorized_user_id', { github_authorized_user_id: '12345' }],
+    [
+      'complete authorization provenance',
+      {
+        github_authorized_by_user_id: userId,
+        github_authorized_user_id: '12345',
+        github_authorized_at: new Date().toISOString(),
+      },
+    ],
+  ])('keeps a pending row role that records %s', async (_label, provenance) => {
     const [row] = await db
       .insert(platform_integrations)
       .values(
         personalIntegration('890016', {
           metadata: { pending_approval: {} },
+          ...provenance,
+        })
+      )
+      .returning();
+
+    await applyMigration(EARLIER_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+
+    await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test.each([
+    ['shared canonical installation', { sharing_mode: 'web_cloud_agent' as const }],
+    ['canonical admission check', { sharing_admission_checked_at: new Date().toISOString() }],
+  ])('keeps an explicitly authorized workflow role on a %s', async (_label, overrides) => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({ ...installation('890021'), ...overrides })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890021', {
+          github_installation_id: canonical.id,
           github_authorized_by_user_id: userId,
           github_authorized_user_id: '12345',
           github_authorized_at: new Date().toISOString(),

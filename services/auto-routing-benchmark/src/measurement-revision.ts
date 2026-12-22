@@ -62,6 +62,12 @@ const PROBE_ERA_DECIDER_CASES: readonly DeciderCase[] = DECIDER_CASES.map(benchC
   benchCase.id === PWD_BASE_CASE_ID ? pwdBaseCase() : benchCase
 );
 
+/**
+ * The cases a revision-3 efficient run measures again instead of reusing: the probe cuts and
+ * the one decider case whose grading changed. Activation queueing consumes this same set.
+ */
+export const PROBE_REMEASURE_CASE_IDS: readonly string[] = [...PROBE_CASE_IDS, PWD_BASE_CASE_ID];
+
 const DECIDER_CASE_IDS: readonly string[] = DECIDER_CASES.map(benchCase => benchCase.id);
 const FRONTIER_CASE_IDS: readonly string[] = FRONTIER_CASES.map(benchCase => benchCase.id);
 const PROBE_ERA_EFFICIENT_CASE_IDS: readonly string[] = [...DECIDER_CASE_IDS, ...PROBE_CASE_IDS];
@@ -103,8 +109,7 @@ export function minimumCaseRevisions(
     minimums[benchCase.id] = PROMPT_TRANSPORT_REVISION;
   }
   if (router === 'efficient' && revision >= PROBE_REVISION) {
-    minimums[PWD_BASE_CASE_ID] = PROBE_REVISION;
-    for (const caseId of PROBE_CASE_IDS) minimums[caseId] = PROBE_REVISION;
+    for (const caseId of PROBE_REMEASURE_CASE_IDS) minimums[caseId] = PROBE_REVISION;
   }
   return minimums;
 }

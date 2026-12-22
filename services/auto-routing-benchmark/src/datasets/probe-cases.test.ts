@@ -16,8 +16,12 @@ describe('metadata-only probe accessors', () => {
     expect(probeCases.PROBE_CASE_IDS).toHaveLength(21);
     expect(eligibility.PROBE_ROUTE_KEYS).toHaveLength(3);
     expect(activation.PROBE_ACTIVATION_CASE_IDS).toHaveLength(22);
+    expect(activation.PROBE_ACTIVATION_CASE_IDS).toEqual(revisions.PROBE_REMEASURE_CASE_IDS);
     const minimums = revisions.minimumCaseRevisions('efficient', revisions.MEASUREMENT_REVISION);
     for (const caseId of probeCases.PROBE_CASE_IDS) {
+      expect(minimums[caseId]).toBe(revisions.PROBE_REVISION);
+    }
+    for (const caseId of revisions.PROBE_REMEASURE_CASE_IDS) {
       expect(minimums[caseId]).toBe(revisions.PROBE_REVISION);
     }
     const efficientIds = revisions.deciderCaseIdsForRouter(

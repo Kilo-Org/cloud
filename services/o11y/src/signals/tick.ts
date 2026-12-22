@@ -459,6 +459,7 @@ export async function runScheduledSignals(
           log,
           fetchImpl,
           nowMs,
+          leaseExpiresAtMs: lease.expiresAtMs,
           ...(intakeToken === undefined ? {} : { intakeToken }),
         }
       );

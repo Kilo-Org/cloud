@@ -60,7 +60,7 @@ export type SignalBaselineRecord = {
 };
 
 export type SignalRunLease =
-  | { status: 'acquired'; runId: string }
+  | { status: 'acquired'; runId: string; expiresAtMs: number }
   | { status: 'busy'; expiresAtMs: number };
 
 export type SignalStateSnapshot = {
@@ -143,7 +143,7 @@ export class SignalStateDO extends DurableObject<Env> {
       .values({ id: LEASE_ROW_ID, ...lease })
       .onConflictDoUpdate({ target: signalRunLease.id, set: lease })
       .run();
-    return { status: 'acquired', runId: lease.run_id };
+    return { status: 'acquired', runId: lease.run_id, expiresAtMs: lease.expires_at_ms };
   }
 
   /** Give the lease back early, for a run that stops without committing. */

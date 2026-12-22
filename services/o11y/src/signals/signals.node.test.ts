@@ -504,6 +504,8 @@ describe('signal runner', () => {
     intakeToken?: string | null;
     log?: (line: string) => void;
     monotonicNowMs?: () => number;
+    leaseExpiresAtMs?: number;
+    wallClockMs?: () => number;
   }) {
     const summary = await runSignalRunner(
       {
@@ -519,6 +521,8 @@ describe('signal runner', () => {
         ...(args.fetchImpl === undefined ? {} : { fetchImpl: args.fetchImpl }),
         ...(args.intakeToken === null ? {} : { intakeToken: args.intakeToken ?? 'intake-token' }),
         ...(args.monotonicNowMs === undefined ? {} : { monotonicNowMs: args.monotonicNowMs }),
+        ...(args.leaseExpiresAtMs === undefined ? {} : { leaseExpiresAtMs: args.leaseExpiresAtMs }),
+        ...(args.wallClockMs === undefined ? {} : { wallClockMs: args.wallClockMs }),
       }
     );
     const episodes = new Map(args.episodes ?? []);
@@ -743,6 +747,32 @@ describe('signal runner', () => {
     expect(state.get(finding.fingerprint)?.episode.state).toBe('open');
     expect(state.get(sibling.fingerprint)?.episode.state).toBe('open');
     expect(requests.map(request => request.body.episode.state)).toEqual(['open', 'open']);
+  });
+
+  it('sends no further POST once the run lease is about to expire mid-dispatch', async () => {
+    const first = sampleFinding();
+    const later = [1, 2].map(index => withMechanism(first, `zero_success:POST /later/${index}`));
+    let wallMs = 1_000_000;
+    let fetches = 0;
+    const lines: string[] = [];
+    const { summary, episodes } = await run({
+      findings: [first, ...later],
+      // Each POST takes 70 s of wall time; the lease has 100 s left when dispatch starts, so after
+      // the first POST less than one POST timeout plus the safety margin remains.
+      leaseExpiresAtMs: wallMs + 100_000,
+      wallClockMs: () => wallMs,
+      fetchImpl: (async () => {
+        fetches += 1;
+        wallMs += 70_000;
+        return new Response('ok');
+      }) as typeof fetch,
+      log: line => lines.push(line),
+    });
+    expect(fetches).toBe(1);
+    expect(summary).toMatchObject({ dispatched: 1, deferred: 2, dispatchErrors: 0 });
+    expect(episodes.has(first.fingerprint)).toBe(true);
+    for (const finding of later) expect(episodes.has(finding.fingerprint)).toBe(false);
+    expect(lines.filter(line => line.includes('"reason":"lease_expiring"'))).toHaveLength(2);
   });
 
   it('refuses to follow an intake redirect and keeps the notify pending', async () => {

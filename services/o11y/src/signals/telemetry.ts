@@ -50,12 +50,6 @@ export const RELEASE_PRIOR_WINDOW_MINUTES = 60;
 /** Per-query row cap; a larger result is an incomplete read, never a partial verdict. */
 export const MAX_TELEMETRY_ROWS = 20_000;
 
-/**
- * Route of a request Vercel matched to no route template (static files, rewrites, probes). One
- * constant bucket: a raw path would fan out per identifier and could carry one.
- */
-export const UNROUTED_ROUTE = '/unrouted';
-
 /** Vercel deployment ids are `dpl_` plus base62; anything else is never interpolated into APL. */
 const DeploymentIdSchema = z.string().regex(/^[A-Za-z0-9_]{1,128}$/);
 
@@ -73,7 +67,10 @@ function aplList(values: readonly string[]): string {
  * `actorId`, for production traffic of the two Next.js projects only. Every
  * tRPC mount (`/api/trpc/[trpc]`, `/app-shell/api/trpc/[trpc]`, or a tRPC path
  * without a template) expands per procedure, and empty batch parts are dropped,
- * as `expandTrpcBatch` does for rows.
+ * as `expandTrpcBatch` does for rows. Any other request Vercel matched to no
+ * route template is dropped: its path has no stable identity to judge per route
+ * (and a raw path could carry an identifier), and one shared bucket would let
+ * unrelated paths' successes close each other's incidents.
  */
 export function requestPrelude(startMs: number, endMs: number): string {
   return [
@@ -86,7 +83,7 @@ export function requestPrelude(startMs: number, endMs: number): string {
     "| extend trpcAt = indexof(path, '/trpc/')",
     "| extend isTrpc = trpcAt >= 0 and (template endswith '/trpc/[trpc]' or isempty(template))",
     "| extend trpcPrefix = iff(isTrpc, substring(path, 0, trpcAt + 6), '')",
-    `| extend routeParts = iff(isTrpc, split(substring(path, trpcAt + 6), ','), pack_array(iff(isempty(template), ${aplString(UNROUTED_ROUTE)}, template)))`,
+    "| extend routeParts = iff(isTrpc, split(substring(path, trpcAt + 6), ','), pack_array(template))",
     '| mv-expand routeParts to typeof(string)',
     '| where isnotempty(routeParts) and isnotempty(method)',
     '| extend route = strcat(trpcPrefix, routeParts)',

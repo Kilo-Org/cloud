@@ -49,6 +49,11 @@ export const MAX_FINDINGS_PER_RUN = 100;
 export const WEBHOOK_TIMEOUT_MS = 5000;
 /** Overall webhook dispatch budget for one run; later POSTs defer to the next run. */
 export const WEBHOOK_RUN_BUDGET_MS = 25_000;
+/**
+ * Slack kept between a POST's own timeout and the run lease's expiry, for clock drift between
+ * the Worker and the Durable Object and for the commit that follows the POSTs.
+ */
+export const LEASE_SAFETY_MARGIN_MS = 30_000;
 
 export const SignalRunnerConfigSchema = z
   .object({
@@ -126,6 +131,14 @@ export type SignalRunnerDeps = {
   monotonicNowMs?: () => number;
   /** Bearer token the KWF intake requires; absent means every POST fails closed this run. */
   intakeToken?: string;
+  /**
+   * When the run lease expires (wall clock). No POST starts unless it can finish, with
+   * `LEASE_SAFETY_MARGIN_MS` to spare, before then: once another run can take the lease, this
+   * run must not send from its stale snapshot.
+   */
+  leaseExpiresAtMs?: number;
+  /** Wall clock for the lease fence. Defaults to `Date.now`. */
+  wallClockMs?: () => number;
 };
 
 export type SignalRunSummary = {
@@ -268,6 +281,26 @@ export async function runSignalRunner(
       });
       return 'deferred';
     }
+    if (deps.leaseExpiresAtMs !== undefined) {
+      const leaseLeftMs = deps.leaseExpiresAtMs - (deps.wallClockMs ?? Date.now)();
+      if (leaseLeftMs < WEBHOOK_TIMEOUT_MS + LEASE_SAFETY_MARGIN_MS) {
+        summary.deferred += 1;
+        logJson(deps, {
+          event: 'o11y.signal.webhook.skipped',
+          fingerprint: finding.fingerprint,
+          detectorId: finding.detectorId,
+          reason: 'lease_expiring',
+          transition,
+        });
+        return 'deferred';
+      }
+    }
+    // A 2xx whose commit is then lost or rejected replays next run with a later observedAtMs.
+    // The KWF intake makes that harmless: it keys every delivery by (source, detector,
+    // fingerprint), coalesces repeats into one pending observation (`mergePendingObservations`
+    // in kilo-workflow src/incident-intake.ts), and correlates them to the one incident indexed
+    // under that key (`bySignalKey` in src/incident-intake-correlate.ts), so a repeated open or
+    // close of the same episode state adds a signal reference, never a second incident.
     try {
       const response = await fetchWithTimeout(
         deps.fetchImpl,

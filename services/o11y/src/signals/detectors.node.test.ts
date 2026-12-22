@@ -6,6 +6,7 @@ import {
   detectNewRefusalReason,
   detectRepetitionLoop,
   detectZeroSuccess,
+  evaluateNewRefusalReason,
   evaluateReleaseDelta,
   evaluateRepetitionLoop,
   evaluateZeroSuccess,
@@ -100,9 +101,9 @@ describe('route normalization', () => {
       '/api/cron/dispatch-bouncer-credit-event-outbox'
     );
     // A dotless segment after `trpc` gets no camelCase allowance: token
-    // shapes redact through the normal rule, plain lowercase words survive.
-    expect(normalizeRoute('/api/trpc/aB3dE9xQ')).toBe('/api/trpc/[param]');
-    expect(normalizeRoute('/api/trpc/aBcDeFgHiJkLmNoPqRsT')).toBe('/api/trpc/[param]');
+    // shapes collapse to `[procedure]`, plain lowercase words survive.
+    expect(normalizeRoute('/api/trpc/aB3dE9xQ')).toBe('/api/trpc/[procedure]');
+    expect(normalizeRoute('/api/trpc/aBcDeFgHiJkLmNoPqRsT')).toBe('/api/trpc/[procedure]');
     expect(normalizeRoute('/api/trpc/health')).toBe('/api/trpc/health');
     // Digits split across separators still add up outside tRPC.
     expect(normalizeRoute('/accounts/acct-123-456-789/view')).toBe('/accounts/[param]/view');
@@ -370,6 +371,39 @@ describe('evaluateReleaseDelta', () => {
     expect(
       evaluateReleaseDelta({ ...base, current: { okCount: 0, failCount: 10, distinctActors: 2 } })
     ).toBeNull();
+  });
+});
+
+describe('tRPC procedure labels', () => {
+  it('keeps only registered-name shapes and builds evidence from the canonical label', () => {
+    const EMAIL = 'jane.doe@example.com';
+    const TOKEN = 'tok_9f8e7d6c5b4a3210fedcba98';
+    const JWT_PART = 'eyJhbGciOiJIUzI1NiJ9';
+    expect(normalizeRoute(`/app-shell/api/trpc/${EMAIL}`)).toBe('/app-shell/api/trpc/[procedure]');
+    expect(normalizeRoute(`/api/trpc/user.get,${TOKEN}`)).toBe('/api/trpc/user.get,[procedure]');
+    expect(normalizeRoute(`/api/trpc/${encodeURIComponent('user.get')}x%40y`)).toBe(
+      '/api/trpc/[procedure]'
+    );
+    expect(normalizeRoute(`/api/trpc/user.${'a'.repeat(130)}`)).toBe('/api/trpc/[procedure]');
+    expect(normalizeRoute('/app-shell/api/trpc/cliSessionsV2.list')).toBe(
+      '/app-shell/api/trpc/cliSessionsV2.list'
+    );
+
+    const findings = evaluateNewRefusalReason(
+      [EMAIL, TOKEN, JWT_PART].map(label => ({
+        route: `/app-shell/api/trpc/${label}`,
+        status: 403,
+        failCount: 10,
+        distinctActors: 4,
+        peakWindowActors: 4,
+      })),
+      { priorRefusalKeys: new Set(), windowMinutes: 60 }
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence.route).toBe('/app-shell/api/trpc/[procedure]');
+    expect(findings[0]?.mechanism).toBe(
+      'new_refusal:route:/app-shell/api/trpc/[procedure]|status:403|code:'
+    );
   });
 });
 

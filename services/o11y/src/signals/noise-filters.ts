@@ -161,20 +161,45 @@ function isAllowedRouteSegment(segment: string, isTrpcProcedure: boolean): boole
   return WORD_SEGMENT_PATTERN.test(decoded);
 }
 
+/** The shape of a registered tRPC procedure name: dotted identifiers, at most 128 characters. */
+const TRPC_PROCEDURE_NAME_PATTERN = /^[a-zA-Z]\w*(\.[a-zA-Z]\w*)*$/;
+export const MAX_TRPC_PROCEDURE_CHARS = 128;
+const PLACEHOLDER_SEGMENTS: Readonly<Record<string, true>> = {
+  '[id]': true,
+  '[email]': true,
+  '[param]': true,
+  '[procedure]': true,
+};
+
+/**
+ * A tRPC procedure label is the request path's own text, so it can carry
+ * anything a caller puts there. No list of registered procedures exists at
+ * build time (the tRPC parity manifest maps REST routes, not every procedure),
+ * so a label survives only in a registered name's shape, verbatim (no
+ * percent-encoding) and passing the identifier checks; anything else becomes
+ * `[procedure]`.
+ */
+function isCanonicalTrpcProcedure(segment: string): boolean {
+  if (segment.length > MAX_TRPC_PROCEDURE_CHARS) return false;
+  if (!TRPC_PROCEDURE_NAME_PATTERN.test(segment)) return false;
+  return isAllowedRouteSegment(segment, true);
+}
+
 /**
  * Replace a dynamic path segment with a placeholder so raw identifiers never
  * reach a wire payload (`mechanism`, `evidence.route`) or a grouping key:
- * UUIDs and numeric IDs become `[id]`, email-like segments `[email]`, and
- * every other segment that is not on the allowlist above (base64 with
- * `+`/`/`/`=`, dotted JWTs, short or digit-free tokens) becomes `[param]`.
+ * UUIDs and numeric IDs become `[id]`, email-like segments `[email]`, a tRPC
+ * procedure label outside a registered name's shape `[procedure]`, and every
+ * other segment that is not on the allowlist above (base64 with `+`/`/`/`=`,
+ * dotted JWTs, short or digit-free tokens) becomes `[param]`.
  */
 function redactRouteSegment(segment: string, isTrpcProcedure: boolean): string {
   if (segment === '') return segment;
-  if (segment === '[id]' || segment === '[email]' || segment === '[param]') return segment;
-  if (isTrpcProcedure && segment.includes(',')) {
+  if (PLACEHOLDER_SEGMENTS[segment] === true) return segment;
+  if (isTrpcProcedure) {
     return segment
       .split(',')
-      .map(part => redactRouteSegment(part, true))
+      .map(part => (part === '' || isCanonicalTrpcProcedure(part) ? part : '[procedure]'))
       .join(',');
   }
   if (isEmailLike(segment)) return '[email]';

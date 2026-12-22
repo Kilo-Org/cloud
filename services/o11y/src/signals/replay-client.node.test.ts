@@ -19,6 +19,7 @@ import {
   createPacedTransport,
   createReplayAxiomClient,
   createReplaySignalState,
+  onTickGrid,
   parseKiloReadResult,
   ReplayCutoffError,
   ReplayTransportError,
@@ -504,6 +505,14 @@ describe('replay cutoff: second sources and todatetime', () => {
     ['join', `['vercel'] | join kind=inner (['vercel']) on route | summarize n = count() by route`],
     ['lookup', `['vercel'] | lookup (['vercel']) on route | summarize n = count() by route`],
     [
+      'union behind a block comment',
+      `['vercel'] | /* c */ union (['vercel']) | summarize n = count() by route`,
+    ],
+    [
+      'union behind a line comment',
+      `['vercel'] | // c\nunion (['vercel']) | summarize n = count() by route`,
+    ],
+    [
       'todatetime',
       `['vercel'] | where _time < todatetime('2999-01-01T00:00:00.000Z') | summarize n = count() by route`,
     ],
@@ -599,6 +608,31 @@ describe('actor identity through proxy redaction', () => {
     }
   });
 
+  it('keeps the actor of a request without an IP empty, so it never counts as an actor', () => {
+    expect(ACTOR_SURROGATE).toBe(
+      "actorId = iff(isempty(tostring(['request.ip'])), '', hash_sha256(tostring(['request.ip'])))"
+    );
+  });
+
+  it('accepts a URL inside a string literal, which is not a comment', async () => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: async request => {
+        sent.push(request.apl);
+        return okResult([]);
+      },
+    });
+    await client({
+      apl: `['vercel'] | where url != 'https://example.test' | summarize n = count() by route`,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(sent).toHaveLength(1);
+  });
+
   it('fails a read closed when an actorId still arrives as a redaction placeholder', async () => {
     const ActorSchema = z.object({ route: z.string(), actorId: z.string() });
     const client = createReplayAxiomClient({
@@ -643,6 +677,14 @@ describe('baseline lead-in', () => {
     expect(tick.complete).toBe(true);
     expect(tick.baselineComplete).toBe(false);
     expect(tick.payloads).toEqual([]);
+  });
+});
+
+describe('tick grid', () => {
+  it('accepts only bounds on production ticks', () => {
+    expect(onTickGrid(T0, T0 + 5 * MINUTE, T0 + DAY)).toBe(true);
+    expect(onTickGrid(T0 + 2 * MINUTE, T0 + DAY)).toBe(false);
+    expect(onTickGrid(T0, T0 + DAY + 3 * MINUTE)).toBe(false);
   });
 });
 

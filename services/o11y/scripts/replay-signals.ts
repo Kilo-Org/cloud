@@ -33,9 +33,8 @@
  * attempts retry with backoff: budget at least an hour of wall time for a
  * cold-cache day. Cache hits skip the proxy entirely.
  *
- * The tick cadence defaults to production's 5 minutes; intervals over 10
- * minutes are rejected, because the repetition window is 10 minutes and a
- * coarser replay would never read parts of it. `--end` must be at least 30
+ * The replay runs every production tick, so `--start`, `--emit-from` and
+ * `--end` must fall on a 5-minute boundary. `--end` must be at least 30
  * minutes before now: an unsettled window can read short and would then be
  * cached as if complete.
  *
@@ -70,6 +69,7 @@ import {
   createReplayAxiomClient,
   createReplaySignalState,
   INGESTION_MARGIN_MS,
+  onTickGrid,
   parseKiloReadResult,
   ReplayTransportError,
   replayWindowSettled,
@@ -77,13 +77,14 @@ import {
   type ReplayTransport,
 } from '../src/signals/replay-client';
 import { SIGNAL_DATASET } from '../src/signals/telemetry';
+import { SIGNAL_RUN_INTERVAL_MINUTES } from '../src/signals/tick';
 
 const execFileAsync = promisify(execFile);
 const MINUTE_MS = 60 * 1000;
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const USAGE = `Usage:
-  tsx services/o11y/scripts/replay-signals.ts --start ISO --end ISO --output PATH --cache-dir DIR [--emit-from ISO] [--interval-minutes N] [--pace-ms N] [--kilo-read PATH]
+  tsx services/o11y/scripts/replay-signals.ts --start ISO --end ISO --output PATH --cache-dir DIR [--emit-from ISO] [--pace-ms N] [--kilo-read PATH]
   tsx services/o11y/scripts/replay-signals.ts --check-data --start ISO --end ISO [--datasets a,b] [--cache-dir DIR] [--pace-ms N] [--kilo-read PATH]`;
 
 function usageError(message: string): never {
@@ -157,7 +158,6 @@ async function main(): Promise<number> {
       start: { type: 'string' },
       end: { type: 'string' },
       'emit-from': { type: 'string' },
-      'interval-minutes': { type: 'string', default: '5' },
       'pace-ms': { type: 'string', default: '1050' },
       output: { type: 'string' },
       'cache-dir': { type: 'string' },
@@ -172,12 +172,6 @@ async function main(): Promise<number> {
   if (!replayWindowSettled(endMs, Date.now())) {
     usageError(
       `--end must be at least ${INGESTION_MARGIN_MS / MINUTE_MS} minutes before now: an unsettled window can read short and would be cached as complete`
-    );
-  }
-  const intervalMinutes = Number(values['interval-minutes']);
-  if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 10) {
-    usageError(
-      '--interval-minutes must be an integer from 1 to 10 (production ticks every 5; the repetition window is 10, so a coarser replay never reads parts of it)'
     );
   }
   const paceMs = Number(values['pace-ms']);
@@ -222,7 +216,10 @@ async function main(): Promise<number> {
   if (emitFromMs < startMs || emitFromMs > endMs) {
     usageError('--emit-from must lie inside [--start, --end]');
   }
-  const stepMs = intervalMinutes * MINUTE_MS;
+  if (!onTickGrid(startMs, emitFromMs, endMs)) {
+    usageError('--start, --emit-from and --end must fall on a 5-minute boundary');
+  }
+  const stepMs = SIGNAL_RUN_INTERVAL_MINUTES * MINUTE_MS;
   const leadIn = checkBaselineLeadIn({ startMs, emitFromMs, stepMs });
   if (!leadIn.ok) usageError(leadIn.reason);
   await mkdir(dirname(outputPath), { recursive: true });
@@ -239,7 +236,6 @@ async function main(): Promise<number> {
     start: new Date(startMs).toISOString(),
     end: new Date(endMs).toISOString(),
     emitFrom: new Date(emitFromMs).toISOString(),
-    intervalMinutes,
     ticks: 0,
     warmupTicks: 0,
     incompleteTicks: 0,

@@ -75,6 +75,7 @@ import {
   deliverableRefusalSightings,
   evaluateSignals,
   isBaselineComplete,
+  SIGNAL_RUN_INTERVAL_MINUTES,
 } from './tick';
 
 /** The internal read proxy's per-request row cap (`INTERNAL_READ_PROXY_MAX_RESULT_ROWS`). */
@@ -99,6 +100,8 @@ const DATETIME_LITERAL = /\b(?:to)?datetime\s*\(\s*([^)]*?)\)/gi;
 /** Pipeline stages that introduce a second source the injected cutoff filter cannot bound. */
 const SECOND_SOURCE = /(?:^|\|)\s*(?:union|join|lookup)\b/i;
 const DATASET_HEAD = /^\s*(\[(?:'[^']*'|"[^"]*")\]|[A-Za-z_][\w-]*)/;
+const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g;
+const COMMENT = /\/\/|\/\*/;
 
 /**
  * Reject any hindsight in `apl` / `[startMs, endMs)` relative to `cutoffMs`
@@ -127,6 +130,10 @@ export function guardReplayQuery(
   }
   if (startMs >= endMs) {
     throw new ReplayCutoffError('replay query window is empty or reversed');
+  }
+  // The proxy strips comments, so one could hide an operator from the checks below.
+  if (COMMENT.test(apl.replace(STRING_LITERAL, "''"))) {
+    throw new ReplayCutoffError('replay query text contains a comment');
   }
   if (NOW_OR_AGO.test(apl)) {
     throw new ReplayCutoffError('replay query text uses now() or ago()');
@@ -224,9 +231,11 @@ export const ACTOR_IP_SOURCE = "actorId = tostring(['request.ip'])";
 /**
  * Its replay replacement: a one-way surrogate computed inside Axiom, before the proxy can
  * redact the IP to `[ip]`. Distinct actors stay distinct (a hash collision would merge two
- * actors, never invent one); the production query text is unchanged.
+ * actors, never invent one), and a request without an IP keeps an empty actor, which the
+ * detectors skip; the production query text is unchanged.
  */
-export const ACTOR_SURROGATE = "actorId = hash_sha256(tostring(['request.ip']))";
+export const ACTOR_SURROGATE =
+  "actorId = iff(isempty(tostring(['request.ip'])), '', hash_sha256(tostring(['request.ip'])))";
 
 /** Redaction placeholders the internal read proxy substitutes into string cells. */
 export const REDACTION_PLACEHOLDERS: Readonly<Record<string, true>> = {
@@ -683,6 +692,15 @@ export function createReplaySignalState(initial?: SignalStateSnapshot): ReplaySi
  * refuses an unsettled `--end`.
  */
 export const INGESTION_MARGIN_MS = 30 * 60 * 1000;
+
+/**
+ * True when every bound is a production tick. A replay ticks exactly where production does,
+ * because detection depends on the overlapping windows of consecutive ticks, and bounds on the
+ * grid leave no unmeasured tail and always measure at least one tick.
+ */
+export function onTickGrid(...boundsMs: readonly number[]): boolean {
+  return boundsMs.every(boundMs => boundMs % (SIGNAL_RUN_INTERVAL_MINUTES * 60 * 1000) === 0);
+}
 
 export function replayWindowSettled(endMs: number, nowMs: number): boolean {
   return endMs <= nowMs - INGESTION_MARGIN_MS;

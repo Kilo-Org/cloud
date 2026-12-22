@@ -280,11 +280,12 @@ export function loginRotationObjectId(env: Env, config: UtsConfig): DurableObjec
 
 export function getLoginRotationStub(
   env: Env,
-  config: UtsConfig
+  config: UtsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsLoginRotationDO> {
   return loginRotationNamespace(env, config).getByName(
     loginRotationObjectName(config.environment),
-    { locationHint: UTS_OBJECT_LOCATION_HINT }
+    { locationHint: UTS_OBJECT_LOCATION_HINT, ...options }
   );
 }
 
@@ -352,10 +353,12 @@ export function auditShardOfObjectId(
 export function getAuditRelayStub(
   env: Env,
   config: UtsConfig,
-  shard: number
+  shard: number,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsAuditRelayDO> {
   const namespace = auditRelayNamespace(env, config);
   return namespace.getByName(auditRelayObjectName(config.environment, shard), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
+    ...options,
   });
 }

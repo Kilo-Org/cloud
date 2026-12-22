@@ -20,6 +20,7 @@ import {
   loadPendingWorkflowDraft,
   savePendingWorkflowDraft,
 } from '@/src/shared/agent-workflows-storage';
+import { setAccountScope } from '@/src/shared/account-scope';
 
 interface TestStorage {
   values: Map<string, unknown>;
@@ -169,6 +170,37 @@ describe(applyApprovalDecision, () => {
     const outcome = await applyApprovalDecision(storage, 'memory', draft, false);
     expect(outcome).toStrictEqual({ status: 'rejected' });
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+  });
+
+  it('aborts workflow approval without writing when the account scope changes mid-apply', async () => {
+    const storage = createStorage();
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<unknown>();
+    const originalGetItem = storage.getItem.bind(storage);
+    let gateNextRead = true;
+    storage.getItem = (key: string) => {
+      if (gateNextRead && key === 'local:kiloAgentWorkflows:account-a') {
+        gateNextRead = false;
+        readStarted.resolve();
+        return readGate.promise;
+      }
+      return originalGetItem(key);
+    };
+
+    setAccountScope('account-a');
+    try {
+      const decision = applyApprovalDecision(storage, 'workflow', workflowDraft(), true);
+      await readStarted.promise;
+      setAccountScope('account-b');
+      readGate.resolve([]);
+
+      await expect(decision).resolves.toStrictEqual({ status: 'aborted' });
+      expect([...storage.values.keys()].filter(key => key.endsWith(':account-b'))).toStrictEqual(
+        []
+      );
+    } finally {
+      setAccountScope(null);
+    }
   });
 
   it('reject returns rejected when clearDraft fails', async () => {

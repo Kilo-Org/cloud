@@ -35,6 +35,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   clearExtensionStorage,
+  readAccountScopedLocalStorage,
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
@@ -589,9 +590,7 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
   }
 };
 
-const resolveConversationStorage = async (
-  sidePanel: Page
-): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
+const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
   const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
   let owner: unknown = ownerRaw;
   if (typeof ownerRaw === 'string') {
@@ -601,8 +600,13 @@ const resolveConversationStorage = async (
       owner = undefined;
     }
   }
-  const subject =
-    isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+  return isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+};
+
+const resolveConversationStorage = async (
+  sidePanel: Page
+): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
+  const subject = await readAccountSubject(sidePanel);
   if (subject !== undefined) {
     const scopedKey = `kiloAgentConversations:${subject}`;
     const scoped = await readExtensionLocalStorage(sidePanel, scopedKey);
@@ -1048,7 +1052,13 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
   await clearExtensionStorage(sidePanel, {
     keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
-    prefixes: ['kiloAgentConversationItem', 'kiloAgentConversations'],
+    prefixes: [
+      'kiloWorkflowSettings',
+      'kiloAgentWorkflows',
+      'kiloPendingWorkflowSave',
+      'kiloAgentConversationItem',
+      'kiloAgentConversations',
+    ],
   });
 };
 
@@ -1073,7 +1083,9 @@ const seedWorkflowSettings = async (
     autoApproveWorkflowRuns: boolean;
   }
 ): Promise<void> => {
-  await setExtensionStorage(sidePanel, { kiloWorkflowSettings: settings });
+  const subject = await readAccountSubject(sidePanel);
+  const key = subject === undefined ? 'kiloWorkflowSettings' : `kiloWorkflowSettings:${subject}`;
+  await setExtensionStorage(sidePanel, { [key]: settings });
 };
 
 const dismissConsent = async (page: Page): Promise<void> => {
@@ -2411,7 +2423,7 @@ const runAttempt = async (input: {
     const finalBenchEvents = finalSnapshot.events;
     const workflows = isTaskScenario(scenario)
       ? []
-      : validateWorkflows(await readExtensionLocalStorage(sidePanel, 'kiloAgentWorkflows'));
+      : validateWorkflows(await readAccountScopedLocalStorage(sidePanel, 'kiloAgentWorkflows'));
 
     checkGatewayBlocker();
 

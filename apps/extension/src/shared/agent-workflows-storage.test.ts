@@ -1,5 +1,5 @@
 /* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/no-conditional-in-test -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures. */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -36,6 +36,7 @@ import {
   updateAgentWorkflow,
 } from './agent-workflows-storage';
 import type { AgentWorkflowsStorageArea } from './agent-workflows-storage';
+import { accountStoreKey, setAccountScope } from './account-scope';
 
 const createStorage = (): AgentWorkflowsStorageArea & {
   values: Map<string, unknown>;
@@ -994,5 +995,227 @@ describe('workflow metadata index and cache', () => {
     });
     const second = await loadWorkflowSettings(storage);
     expect(second.autoApproveWorkflowRuns).toBe(true);
+  });
+});
+
+describe('account-scoped workflow storage', () => {
+  afterEach(() => {
+    setAccountScope(null);
+  });
+
+  const settingsA: AgentWorkflowSettings = {
+    allowWorkflowsInSafeMode: true,
+    autoApproveWorkflowChanges: true,
+    autoApproveWorkflowRuns: true,
+  };
+
+  it('isolates workflows, settings, and drafts per account and scopes all five keys', async () => {
+    setAccountScope('account-a');
+    const storage = createBatchedStorage();
+    await saveWorkflowSettings(storage, settingsA);
+    const workflowA = await baseCreate(storage, { name: 'Workflow A' });
+    const draft: PendingAgentWorkflowDraft = {
+      createdAt: 1,
+      description: 'Draft A',
+      name: 'Draft A',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+    };
+    await savePendingWorkflowDraft(storage, draft);
+
+    expect(storage.values.has(accountStoreKey(WORKFLOW_SETTINGS_STORAGE_KEY, 'account-a'))).toBe(
+      true
+    );
+    expect(storage.values.has(accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-a'))).toBe(
+      true
+    );
+    expect(
+      storage.values.has(accountStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, 'account-a'))
+    ).toBe(true);
+    expect(
+      storage.values.has(accountStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'account-a'))
+    ).toBe(true);
+    expect(
+      storage.values.has(accountStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY, 'account-a'))
+    ).toBe(true);
+    expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+    expect(storage.values.has(WORKFLOW_SETTINGS_STORAGE_KEY)).toBe(false);
+    expect(storage.values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY)).toBe(false);
+
+    setAccountScope('account-b');
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);
+    await expect(loadAgentWorkflowById(storage, workflowA.id)).resolves.toBeUndefined();
+    await expect(loadPendingWorkflowDraft(storage)).resolves.toBeUndefined();
+    await expect(loadWorkflowSettings(storage)).resolves.toStrictEqual(DEFAULT_WORKFLOW_SETTINGS);
+
+    const workflowB = await baseCreate(storage, { name: 'Workflow B' });
+    await savePendingWorkflowDraft(storage, { ...draft, name: 'Draft B' });
+    await saveWorkflowSettings(storage, {
+      allowWorkflowsInSafeMode: false,
+      autoApproveWorkflowChanges: false,
+      autoApproveWorkflowRuns: false,
+    });
+
+    setAccountScope('account-a');
+    await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([
+      { id: workflowA.id, name: 'Workflow A' },
+    ]);
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toMatchObject([
+      { id: workflowA.id, name: 'Workflow A' },
+    ]);
+    await expect(loadPendingWorkflowDraft(storage)).resolves.toMatchObject({ name: 'Draft A' });
+    await expect(loadWorkflowSettings(storage)).resolves.toStrictEqual(settingsA);
+
+    setAccountScope('account-b');
+    await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([
+      { id: workflowB.id, name: 'Workflow B' },
+    ]);
+    await expect(loadPendingWorkflowDraft(storage)).resolves.toMatchObject({ name: 'Draft B' });
+    await expect(loadWorkflowSettings(storage)).resolves.toMatchObject({
+      autoApproveWorkflowChanges: false,
+    });
+  });
+
+  it('rebinds watchers to the active account keys and evicts superseded entries on sign-out', async () => {
+    const values = new Map<string, unknown>();
+    const watchedKeys: string[] = [];
+    const unwatch = vi.fn();
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => values.get(key),
+      removeItem: key => {
+        values.delete(key);
+      },
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+      watch: key => {
+        watchedKeys.push(key);
+        return unwatch;
+      },
+    };
+
+    setAccountScope('account-a');
+    await loadAgentWorkflows(storage);
+    expect(watchedKeys).toStrictEqual([
+      accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-a'),
+      accountStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, 'account-a'),
+    ]);
+
+    watchedKeys.length = 0;
+    setAccountScope('account-b');
+    await loadAgentWorkflows(storage);
+    expect(unwatch).toHaveBeenCalled();
+    expect(watchedKeys).toStrictEqual([
+      accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-b'),
+      accountStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, 'account-b'),
+    ]);
+
+    watchedKeys.length = 0;
+    unwatch.mockClear();
+    setAccountScope(null);
+    invalidateAgentWorkflowsCache();
+    expect(unwatch).toHaveBeenCalled();
+    await loadAgentWorkflows(storage);
+    expect(watchedKeys).toStrictEqual([
+      AGENT_WORKFLOWS_STORAGE_KEY,
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+    ]);
+  });
+
+  it('discards in-flight reads and does not commit cache entries after an account switch', async () => {
+    setAccountScope('account-a');
+    const storedA: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-a',
+      updatedAt: 1,
+    };
+    const { promise: readA, resolve: resolveRead } = Promise.withResolvers<unknown>();
+    const getItem = vi.fn((key: string) => {
+      if (key === accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-a')) {
+        return readA;
+      }
+      return undefined;
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => getItem(key),
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+
+    const pending = loadAgentWorkflows(storage);
+    setAccountScope('account-b');
+    resolveRead([storedA]);
+
+    await expect(pending).resolves.toStrictEqual([]);
+    setAccountScope('account-a');
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([storedA]);
+    expect(
+      getItem.mock.calls.filter(
+        ([key]) => key === accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-a')
+      )
+    ).toHaveLength(2);
+  });
+
+  it('rejects add and update calls superseded by an account switch without writing', async () => {
+    setAccountScope('account-a');
+    const { promise: readA, resolve: resolveRead } = Promise.withResolvers<unknown>();
+    let firstRead = true;
+    const storage = createStorage();
+    const originalGetItem = storage.getItem;
+    storage.getItem = key => {
+      if (firstRead && key === accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-a')) {
+        firstRead = false;
+        return readA;
+      }
+      return originalGetItem(key);
+    };
+
+    const adding = baseCreate(storage);
+    await Promise.resolve();
+    setAccountScope('account-b');
+    resolveRead([]);
+    await expect(adding).rejects.toThrow('scope');
+    expect(storage.values.has(accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-b'))).toBe(
+      false
+    );
+    expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+
+    setAccountScope('account-a');
+    const existing: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-a',
+      updatedAt: 1,
+    };
+    const updateStorage = createBatchedStorage();
+    await saveAgentWorkflows(updateStorage, [existing]);
+    const indexKey = accountStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, 'account-a');
+    const gate = Promise.withResolvers<void>();
+    const removeStarted = Promise.withResolvers<void>();
+    const originalRemoveItem = updateStorage.removeItem;
+    updateStorage.removeItem = async key => {
+      if (key === indexKey) {
+        removeStarted.resolve();
+        await gate.promise;
+      }
+      originalRemoveItem(key);
+    };
+
+    const updating = updateAgentWorkflow(updateStorage, existing.id, { name: 'Changed' });
+    await removeStarted.promise;
+    setAccountScope('account-b');
+    gate.resolve();
+
+    await expect(updating).rejects.toThrow('scope');
+    expect(
+      updateStorage.values.get(accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-a'))
+    ).toStrictEqual([existing]);
+    expect(
+      updateStorage.values.has(accountStoreKey(AGENT_WORKFLOWS_STORAGE_KEY, 'account-b'))
+    ).toBe(false);
   });
 });

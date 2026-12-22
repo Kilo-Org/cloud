@@ -19,6 +19,7 @@ import {
   updateAgentWorkflow,
 } from '@/src/shared/agent-workflows-storage';
 import type { AgentWorkflowsStorageArea } from '@/src/shared/agent-workflows-storage';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 
 export type ApprovalFailureCode = 'store_full';
 
@@ -279,13 +280,19 @@ export const applyApprovalDecision = async (
   draft: ApprovalDraft,
   approved: boolean
 ): Promise<ApprovalOutcome> => {
+  const scopeGeneration = accountScopeGeneration();
+  const scopeChanged = (): boolean => accountScopeGeneration() !== scopeGeneration;
+
   if (!approved) {
+    if (scopeChanged()) {
+      return { status: 'aborted' };
+    }
     try {
       await clearDraft(storage, kind);
     } catch {
       // Draft could not be cleared — still report rejected so the caller does not throw.
     }
-    return { status: 'rejected' };
+    return scopeChanged() ? { status: 'aborted' } : { status: 'rejected' };
   }
 
   if (kind === 'memory') {
@@ -303,11 +310,23 @@ export const applyApprovalDecision = async (
         ? { note: memoryDraft.note.trim() }
         : {}),
     };
+    if (scopeChanged()) {
+      return { status: 'aborted' };
+    }
     try {
       const saved = await addAgentMemory(storage, input);
+      if (scopeChanged()) {
+        return { status: 'aborted' };
+      }
       await clearPendingAgentMemoryDraft(storage);
+      if (scopeChanged()) {
+        return { status: 'aborted' };
+      }
       return { autoApproved: false, savedId: saved.id, status: 'approved' };
     } catch (error) {
+      if (scopeChanged()) {
+        return { status: 'aborted' };
+      }
       if (isStoreFullError(error)) {
         return { code: 'store_full', reason: 'Memory store is full.', status: 'failed' };
       }
@@ -323,6 +342,9 @@ export const applyApprovalDecision = async (
   }
   const workflowDraft = draft;
   const approvedScriptHash = await hashWorkflowScript(workflowDraft.script);
+  if (scopeChanged()) {
+    return { status: 'aborted' };
+  }
   const input: AgentWorkflowInput = {
     approvedScriptHash,
     description: workflowDraft.description,
@@ -346,14 +368,29 @@ export const applyApprovalDecision = async (
   try {
     if (workflowDraft.workflowId !== undefined) {
       const updated = await updateAgentWorkflow(storage, workflowDraft.workflowId, input);
+      if (scopeChanged()) {
+        return { status: 'aborted' };
+      }
       await clearPendingWorkflowDraft(storage);
+      if (scopeChanged()) {
+        return { status: 'aborted' };
+      }
       return { autoApproved: false, savedId: updated.id, status: 'approved' };
     }
 
     const saved = await addAgentWorkflow(storage, input);
+    if (scopeChanged()) {
+      return { status: 'aborted' };
+    }
     await clearPendingWorkflowDraft(storage);
+    if (scopeChanged()) {
+      return { status: 'aborted' };
+    }
     return { autoApproved: false, savedId: saved.id, status: 'approved' };
   } catch (error) {
+    if (scopeChanged()) {
+      return { status: 'aborted' };
+    }
     if (isStoreFullError(error)) {
       return { code: 'store_full', reason: 'Workflow store is full.', status: 'failed' };
     }

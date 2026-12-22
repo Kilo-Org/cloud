@@ -472,7 +472,12 @@ export const seedExtensionStorageAndReload = async (
       'kiloAgentConversation',
       'kiloAgentConversations',
       'kiloAgentDrafts',
+      'kiloAgentWorkflows',
+      'kiloAgentWorkflowsIndex',
+      'kiloAgentWorkflowsIndexRevision',
+      'kiloPendingWorkflowSave',
       'kiloRemoteMcpServers',
+      'kiloWorkflowSettings',
     ]);
     const mirrored: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(storageItems)) {
@@ -536,7 +541,12 @@ export const setExtensionStorage = async (
           'kiloAgentConversation',
           'kiloAgentConversations',
           'kiloAgentDrafts',
+          'kiloAgentWorkflows',
+          'kiloAgentWorkflowsIndex',
+          'kiloAgentWorkflowsIndexRevision',
+          'kiloPendingWorkflowSave',
           'kiloRemoteMcpServers',
+          'kiloWorkflowSettings',
         ]);
         const mirrored: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(storageItems)) {
@@ -769,6 +779,32 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
       }),
     key
   );
+
+export const readAccountScopedLocalStorage = async (page: Page, key: string): Promise<unknown> => {
+  const ownerRaw = await readExtensionLocalStorage(page, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
+  const subject =
+    typeof owner === 'object' &&
+    owner !== null &&
+    'subject' in owner &&
+    typeof owner.subject === 'string'
+      ? owner.subject
+      : undefined;
+  if (subject !== undefined) {
+    const scoped = await readExtensionLocalStorage(page, `${key}:${subject}`);
+    if (scoped !== undefined && scoped !== null) {
+      return scoped;
+    }
+  }
+  return readExtensionLocalStorage(page, key);
+};
 
 export const waitForStoredConversationText = async (page: Page, text: string): Promise<void> => {
   await expect

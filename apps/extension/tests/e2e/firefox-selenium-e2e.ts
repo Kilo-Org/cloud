@@ -685,6 +685,17 @@ const readFirefoxSyncStorage = async (driver: WebDriver, key: string): Promise<u
   return isRecord(result) ? result['value'] : undefined;
 };
 
+const FIREFOX_ACCOUNT_SCOPED_STORAGE_KEYS = new Set([
+  'kiloAgentWorkflows',
+  'kiloAgentWorkflowsIndex',
+  'kiloAgentWorkflowsIndexRevision',
+  'kiloPendingWorkflowSave',
+  'kiloWorkflowSettings',
+]);
+
+const firefoxStorageKey = (key: string): string =>
+  FIREFOX_ACCOUNT_SCOPED_STORAGE_KEYS.has(key) ? `${key}:user-1` : key;
+
 const seedFirefoxStorage = async (
   driver: WebDriver,
   key: string,
@@ -714,7 +725,7 @@ const seedFirefoxStorage = async (
           done(error instanceof Error ? error.message : String(error));
         });
     },
-    key,
+    firefoxStorageKey(key),
     value
   );
 
@@ -725,6 +736,7 @@ const readFirefoxStorage = async (
   driver: WebDriver,
   keys: readonly string[]
 ): Promise<Record<string, unknown>> => {
+  const resolvedKeys = keys.map(firefoxStorageKey);
   const result = await driver.executeAsyncScript(
     (storageKeys: string[], done: (value: unknown) => void) => {
       const browserApi = (
@@ -749,13 +761,13 @@ const readFirefoxStorage = async (
           done({ __error: error instanceof Error ? error.message : String(error) });
         });
     },
-    [...keys]
+    resolvedKeys
   );
 
   assert.ok(isRecord(result));
   assert.equal(result['__error'], undefined);
 
-  return result;
+  return Object.fromEntries(keys.map((key, index) => [key, result[resolvedKeys[index]!]]));
 };
 
 const seedFirefoxConversation = async (

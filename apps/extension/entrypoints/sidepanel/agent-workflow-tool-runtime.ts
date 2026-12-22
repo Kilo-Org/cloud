@@ -11,6 +11,7 @@ import {
   matchesWorkflowScope,
 } from '@/src/shared/agent-workflows';
 import {
+  AgentWorkflowWriteSupersededError,
   deleteAgentWorkflow,
   loadAgentWorkflowById,
   loadAgentWorkflowMetadata,
@@ -541,7 +542,18 @@ const executeDeleteWorkflow = async (
     return { error: formatArgsError('delete_workflow', parsed.error), ok: false };
   }
 
-  const workflow = await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId);
+  const workflow = await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId).catch(
+    (error: unknown) => {
+      if (error instanceof AgentWorkflowWriteSupersededError) {
+        return error;
+      }
+      throw error;
+    }
+  );
+
+  if (workflow instanceof AgentWorkflowWriteSupersededError) {
+    return { error: workflow.message, ok: false };
+  }
 
   if (workflow === undefined) {
     return {

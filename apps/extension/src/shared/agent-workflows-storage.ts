@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- Cache, storage, and index invariants stay together in one module. */
+/* eslint-disable max-lines, max-classes-per-file -- Cache, storage, index, and write-outcome invariants stay together in one module. */
 import type { z } from 'zod';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
@@ -44,7 +44,7 @@ type ResolvedAgentWorkflowsStorageKey =
   | `${AgentWorkflowsStorageKey}:${string}`;
 
 const resolveStorageKey = (key: AgentWorkflowsStorageKey): ResolvedAgentWorkflowsStorageKey =>
-  scopedStoreKey(key) as ResolvedAgentWorkflowsStorageKey;
+  scopedStoreKey(key);
 
 export interface AgentWorkflowsStorageArea {
   getItem(key: ResolvedAgentWorkflowsStorageKey): MaybePromise<unknown>;
@@ -58,6 +58,13 @@ export class AgentWorkflowStoreFullError extends Error {
   constructor(message = 'Agent workflow store is full.') {
     super(message);
     this.name = 'AgentWorkflowStoreFullError';
+  }
+}
+
+export class AgentWorkflowWriteSupersededError extends Error {
+  constructor(message = 'Workflow change was not saved because the account changed.') {
+    super(message);
+    this.name = 'AgentWorkflowWriteSupersededError';
   }
 }
 
@@ -197,6 +204,12 @@ const invalidateEntry = (entry: WorkflowCacheEntry): void => {
   clearEntryData(entry);
 };
 
+const detachEntryWatchers = (entry: WorkflowCacheEntry): void => {
+  entry.unwatch?.();
+  entry.unwatch = undefined;
+  entry.watchable = false;
+};
+
 const evictOldestEntry = (): void => {
   const oldest = cacheEntries.keys().next();
   if (oldest.done === true) {
@@ -248,9 +261,7 @@ const syncEntryAccountScope = (
   if (entry.accountGeneration === accountGeneration) {
     return;
   }
-  entry.unwatch?.();
-  entry.unwatch = undefined;
-  entry.watchable = false;
+  detachEntryWatchers(entry);
   entry.accountGeneration = accountGeneration;
   clearEntryData(entry);
   subscribeToChanges(storageArea, entry);
@@ -296,16 +307,23 @@ const isEntryCurrent = (
 ): boolean => cacheEntries.get(storageArea) === entry && entry.generation === generation;
 
 export const invalidateAgentWorkflowsCache = (storageArea?: AgentWorkflowsStorageArea): void => {
+  const invalidate = (entry: WorkflowCacheEntry): void => {
+    detachEntryWatchers(entry);
+    // Force the next access to subscribe for the then-current account keys.
+    entry.accountGeneration = -1;
+    invalidateEntry(entry);
+  };
+
   if (storageArea !== undefined) {
     const entry = cacheEntries.get(storageArea);
     if (entry !== undefined) {
-      invalidateEntry(entry);
+      invalidate(entry);
     }
     return;
   }
 
   for (const entry of cacheEntries.values()) {
-    invalidateEntry(entry);
+    invalidate(entry);
   }
 };
 
@@ -543,6 +561,7 @@ const isCanonicalPersisted = async (
  * partial write can never leave an old index matching the stored revision.
  * If the index cannot be removed, a fresh revision marker invalidates it.
  */
+// eslint-disable-next-line max-params -- the storage area, index and revision keys, revision, and scope check are separate inputs.
 const detachStaleIndex = async (
   storageArea: AgentWorkflowsStorageArea,
   indexKey: ResolvedAgentWorkflowsStorageKey,
@@ -594,6 +613,7 @@ const cacheWrittenWorkflows = (
   entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
 };
 
+// eslint-disable-next-line max-params -- the storage area, workflows, previous list, and captured scope generation stay explicit.
 const writeWorkflowStore = async (
   storageArea: AgentWorkflowsStorageArea,
   workflows: AgentWorkflow[],
@@ -607,7 +627,7 @@ const writeWorkflowStore = async (
 
   await enqueueWrite(storageArea, async () => {
     if (!isCurrentScope()) {
-      return;
+      throw new AgentWorkflowWriteSupersededError();
     }
     const entry = getCacheEntry(storageArea);
     invalidateEntry(entry);
@@ -631,10 +651,10 @@ const writeWorkflowStore = async (
     };
 
     if (!(await detachStaleIndex(storageArea, indexKey, revisionKey, revision, isCurrentScope))) {
-      return;
+      throw new AgentWorkflowWriteSupersededError();
     }
     if (!isCurrentScope()) {
-      return;
+      throw new AgentWorkflowWriteSupersededError();
     }
 
     if (storageArea.setItems !== undefined) {
@@ -646,7 +666,7 @@ const writeWorkflowStore = async (
         ]);
       } catch (error) {
         if (!isCurrentScope()) {
-          return;
+          throw new AgentWorkflowWriteSupersededError();
         }
         if (await canonicalPersistedByThisWrite()) {
           // A partial batch persisted canonical storage; the derived index failure is non-fatal.
@@ -660,7 +680,7 @@ const writeWorkflowStore = async (
           return;
         }
         if (!isCurrentScope()) {
-          return;
+          throw new AgentWorkflowWriteSupersededError();
         }
 
         // The derived index may be what exceeded quota.
@@ -672,15 +692,19 @@ const writeWorkflowStore = async (
           ]);
         } catch {
           if (!isCurrentScope()) {
-            return;
+            throw new AgentWorkflowWriteSupersededError();
           }
-          if (!(await canonicalPersistedByThisWrite())) {
+          const canonicalPersisted = await canonicalPersistedByThisWrite();
+          if (!isCurrentScope()) {
+            throw new AgentWorkflowWriteSupersededError();
+          }
+          if (!canonicalPersisted) {
             invalidateCachedEntry(storageArea);
             throw error;
           }
         }
         if (!isCurrentScope()) {
-          return;
+          throw new AgentWorkflowWriteSupersededError();
         }
         cacheWrittenWorkflows(storageArea, {
           entry,
@@ -693,7 +717,7 @@ const writeWorkflowStore = async (
       }
 
       if (!isCurrentScope()) {
-        return;
+        throw new AgentWorkflowWriteSupersededError();
       }
       cacheWrittenWorkflows(storageArea, {
         entry,
@@ -713,13 +737,13 @@ const writeWorkflowStore = async (
       await storageArea.setItem(workflowsKey, workflows);
     } catch (error) {
       if (!isCurrentScope()) {
-        return;
+        throw new AgentWorkflowWriteSupersededError();
       }
       invalidateCachedEntry(storageArea);
       throw error;
     }
     if (!isCurrentScope()) {
-      return;
+      throw new AgentWorkflowWriteSupersededError();
     }
 
     cacheWrittenWorkflows(storageArea, { entry, generation, metadata, scopeGeneration, workflows });
@@ -873,13 +897,13 @@ export const loadPendingWorkflowDraft = async (
 };
 
 export const clearPendingWorkflowDraft = async (
-  storageArea: AgentWorkflowsStorageArea
+  storageArea: AgentWorkflowsStorageArea,
+  scopeGeneration = accountScopeGeneration()
 ): Promise<void> => {
-  const scopeGeneration = accountScopeGeneration();
-  const pendingKey = resolveStorageKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
   if (accountScopeGeneration() !== scopeGeneration) {
     return;
   }
+  const pendingKey = resolveStorageKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
   await storageArea.removeItem(pendingKey);
 };
 

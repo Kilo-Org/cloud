@@ -62,7 +62,9 @@ export const accountScope = (): string | null => currentAccount;
 export const accountScopeGeneration = (): number => scopeGeneration;
 
 /** The key this document writes for one store: its own account's key once admitted. */
-export const scopedStoreKey = (key: AccountScopedStoreKey): `local:${string}` =>
+export const scopedStoreKey = <Key extends AccountScopedStoreKey>(
+  key: Key
+): Key | `${Key}:${string}` =>
   currentAccount === null ? key : accountStoreKey(key, currentAccount);
 
 /** One exact account's key, for cleanup and migration. */

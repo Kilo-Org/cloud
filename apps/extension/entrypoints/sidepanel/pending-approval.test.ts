@@ -16,9 +16,13 @@ import {
   settlePendingApproval,
 } from './pending-approval';
 import {
+  AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+  AGENT_WORKFLOWS_STORAGE_KEY,
+  PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   loadPendingWorkflowDraft,
   savePendingWorkflowDraft,
 } from '@/src/shared/agent-workflows-storage';
+import { setAccountScope } from '@/src/shared/account-scope';
 
 interface TestStorage {
   values: Map<string, unknown>;
@@ -96,6 +100,29 @@ const gateRemoveItemForKey = (
 
   storage.removeItem = async (key: string) => {
     if (key === gatedKey) {
+      await gate;
+    }
+    await removeItem(key);
+  };
+};
+
+// Gate removal of one key and report when the gated removal starts.
+const gateRemoveItemForKeyAndSignal = ({
+  gate,
+  gatedKey,
+  started,
+  storage,
+}: {
+  gate: Promise<void>;
+  gatedKey: string;
+  started: PromiseWithResolvers<void>;
+  storage: TestStorage;
+}): void => {
+  const removeItem = storage.removeItem.bind(storage);
+
+  storage.removeItem = async (key: string) => {
+    if (key === gatedKey) {
+      started.resolve();
       await gate;
     }
     await removeItem(key);
@@ -312,6 +339,36 @@ describe(applyApprovalDecision, () => {
       reason: 'Workflow not found.',
       status: 'failed',
     });
+  });
+
+  it('approve returns failed and keeps the next account draft when the account changes during the workflow write', async () => {
+    const storage = createStorage();
+    const gate = Promise.withResolvers<void>();
+    const removalStarted = Promise.withResolvers<void>();
+    gateRemoveItemForKeyAndSignal({
+      gate: gate.promise,
+      gatedKey: `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`,
+      started: removalStarted,
+      storage,
+    });
+    const nextAccountDraft = workflowDraft({ name: 'Next account draft' });
+    storage.values.set(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-b`, nextAccountDraft);
+    setAccountScope('account-a');
+    try {
+      const pending = applyApprovalDecision(storage, 'workflow', workflowDraft(), true);
+      await removalStarted.promise;
+      setAccountScope('account-b');
+      gate.resolve();
+
+      await expect(pending).resolves.toMatchObject({ status: 'failed' });
+      expect(storage.values.get(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-b`)).toStrictEqual(
+        nextAccountDraft
+      );
+      expect(storage.values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)).toBe(false);
+      expect(storage.values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`)).toBe(false);
+    } finally {
+      setAccountScope(null);
+    }
   });
 
   it('approve update clears pathPrefix when draft has empty-string sentinel', async () => {

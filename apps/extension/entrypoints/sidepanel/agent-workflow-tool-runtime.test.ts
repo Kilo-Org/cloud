@@ -24,6 +24,7 @@ import {
   resolveWorkflowStartUrl,
 } from './agent-workflow-tool-runtime';
 import { MAX_WORKFLOW_DESCRIPTION_LENGTH } from '@/src/shared/agent-workflows';
+import { setAccountScope } from '@/src/shared/account-scope';
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-workflow-runner', () => ({
@@ -1107,6 +1108,59 @@ describe('delete_workflow', () => {
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
     expect(setItem).toHaveBeenCalledWith('local:kiloAgentWorkflows', []);
+  });
+
+  it('returns an error when the account changes before the delete commits', async () => {
+    const gate = Promise.withResolvers<void>();
+    const removalStarted = Promise.withResolvers<void>();
+    const setItem = vi.fn().mockResolvedValue(undefined);
+    const ctx = createBaseCtx({
+      storage: {
+        getItem: vi.fn((key: string) =>
+          Promise.resolve(
+            key === `${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`
+              ? [
+                  {
+                    createdAt: 100,
+                    description: 'desc',
+                    id: 'wf-1',
+                    name: 'My WF',
+                    scopeOrigin: 'https://example.com',
+                    script: 'return 1;',
+                    updatedAt: 200,
+                  },
+                ]
+              : undefined
+          )
+        ),
+        removeItem: vi.fn(async (key: string) => {
+          if (key === `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`) {
+            removalStarted.resolve();
+            await gate.promise;
+          }
+        }),
+        setItem,
+      },
+    });
+
+    setAccountScope('account-a');
+    try {
+      const pending = executeWorkflowToolCall(
+        createToolCall('delete_workflow', { workflowId: 'wf-1' }),
+        ctx
+      );
+      await removalStarted.promise;
+      setAccountScope('account-b');
+      gate.resolve();
+
+      await expect(pending).resolves.toStrictEqual({
+        error: 'Workflow change was not saved because the account changed.',
+        ok: false,
+      });
+      expect(setItem).not.toHaveBeenCalled();
+    } finally {
+      setAccountScope(null);
+    }
   });
 
   it('returns the actionable error for a missing workflow and deletes nothing', async () => {

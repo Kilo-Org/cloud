@@ -235,9 +235,9 @@ describe('legacy store quarantine', () => {
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
       kiloAgentWorkflows: [{ id: 'old' }],
-      kiloWorkflowSettings: { autoApproveWorkflowRuns: true },
       kiloLocalAgentSettings: { enabled: true },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      kiloWorkflowSettings: { autoApproveWorkflowRuns: true },
     });
 
     await quarantineAccountStorage(storage, 'user-1');

@@ -465,9 +465,21 @@ export const seedExtensionStorageAndReload = async (
   items: Record<string, unknown>
 ): Promise<void> => {
   await page.evaluate(async storageItems => {
-    const subject =
-      (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-      'user-1';
+    const local = (
+      globalThis as typeof globalThis & {
+        chrome?: {
+          storage?: {
+            local?: {
+              get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
+              set: (items: Record<string, unknown>) => Promise<void>;
+            };
+          };
+        };
+      }
+    ).chrome?.storage?.local;
+    if (local === undefined) {
+      throw new Error('Extension runtime storage is unavailable.');
+    }
     const scoped = new Set([
       'kiloAgentConversation',
       'kiloAgentConversations',
@@ -479,27 +491,44 @@ export const seedExtensionStorageAndReload = async (
       'kiloRemoteMcpServers',
       'kiloWorkflowSettings',
     ]);
+    const needsSubject = Object.keys(storageItems).some(
+      key => scoped.has(key) || key.startsWith('kiloAgentConversationItem::')
+    );
+    let subject = (globalThis as typeof globalThis & { __kiloE2eSubject?: string })
+      .__kiloE2eSubject;
+    if (needsSubject && subject === undefined) {
+      const ownerRaw = await new Promise<unknown>(resolve => {
+        local.get(['kiloAccountOwner'], itemsInStorage => {
+          resolve(itemsInStorage['kiloAccountOwner']);
+        });
+      });
+      let owner: unknown = ownerRaw;
+      if (typeof ownerRaw === 'string') {
+        try {
+          owner = JSON.parse(ownerRaw);
+        } catch {
+          owner = undefined;
+        }
+      }
+      if (typeof owner === 'object' && owner !== null && 'subject' in owner) {
+        const ownerSubject = owner.subject;
+        if (typeof ownerSubject === 'string' && ownerSubject.length > 0) {
+          subject = ownerSubject;
+        }
+      }
+    }
+    const resolvedSubject = subject ?? 'user-1';
     const mirrored: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(storageItems)) {
       if (scoped.has(key)) {
-        mirrored[`${key}:${subject}`] = value;
+        mirrored[`${key}:${resolvedSubject}`] = value;
       } else if (key.startsWith('kiloAgentConversationItem::')) {
         mirrored[
-          `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
+          `kiloAgentConversationItem:${encodeURIComponent(resolvedSubject)}${key.slice('kiloAgentConversationItem'.length)}`
         ] = value;
       } else {
         mirrored[key] = value;
       }
-    }
-    const local = (
-      globalThis as typeof globalThis & {
-        chrome?: {
-          storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
-        };
-      }
-    ).chrome?.storage?.local;
-    if (local === undefined) {
-      throw new Error('Extension runtime storage is unavailable.');
     }
     await local.set(mirrored);
     globalThis.location.reload();
@@ -512,13 +541,14 @@ export const setExtensionStorage = async (
 ): Promise<void> => {
   await page.evaluate(
     storageItems =>
-      new Promise<void>((resolve, reject) => {
+      (async (): Promise<void> => {
         const chromeApi = (
           globalThis as typeof globalThis & {
             chrome?: {
               runtime?: { lastError?: { message?: string } };
               storage?: {
                 local?: {
+                  get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
                   set: (items: Record<string, unknown>, callback: () => void) => void;
                 };
               };
@@ -530,13 +560,23 @@ export const setExtensionStorage = async (
         const storage = chromeApi?.storage?.local;
 
         if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension runtime storage is unavailable.'));
-          return;
+          throw new Error('Extension runtime storage is unavailable.');
         }
 
-        const subject =
-          (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-          'user-1';
+        const getItems = (keys: string[]): Promise<Record<string, unknown>> =>
+          new Promise<Record<string, unknown>>((resolve, reject) => {
+            storage.get(keys, itemsInStorage => {
+              const message = runtime.lastError?.message;
+
+              if (message !== undefined && message !== '') {
+                reject(new Error(message));
+                return;
+              }
+
+              resolve(itemsInStorage);
+            });
+          });
+
         const scoped = new Set([
           'kiloAgentConversation',
           'kiloAgentConversations',
@@ -548,30 +588,56 @@ export const setExtensionStorage = async (
           'kiloRemoteMcpServers',
           'kiloWorkflowSettings',
         ]);
+        const needsSubject = Object.keys(storageItems).some(
+          key => scoped.has(key) || key.startsWith('kiloAgentConversationItem::')
+        );
+        let subject = (globalThis as typeof globalThis & { __kiloE2eSubject?: string })
+          .__kiloE2eSubject;
+        if (needsSubject && subject === undefined) {
+          const ownerItems = await getItems(['kiloAccountOwner']);
+          const ownerRaw = ownerItems['kiloAccountOwner'];
+          let owner: unknown = ownerRaw;
+          if (typeof ownerRaw === 'string') {
+            try {
+              owner = JSON.parse(ownerRaw);
+            } catch {
+              owner = undefined;
+            }
+          }
+          if (typeof owner === 'object' && owner !== null && 'subject' in owner) {
+            const ownerSubject = owner.subject;
+            if (typeof ownerSubject === 'string' && ownerSubject.length > 0) {
+              subject = ownerSubject;
+            }
+          }
+        }
+        const resolvedSubject = subject ?? 'user-1';
         const mirrored: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(storageItems)) {
           if (scoped.has(key)) {
-            mirrored[`${key}:${subject}`] = value;
+            mirrored[`${key}:${resolvedSubject}`] = value;
           } else if (key.startsWith('kiloAgentConversationItem::')) {
             mirrored[
-              `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
+              `kiloAgentConversationItem:${encodeURIComponent(resolvedSubject)}${key.slice('kiloAgentConversationItem'.length)}`
             ] = value;
           } else {
             mirrored[key] = value;
           }
         }
 
-        storage.set(mirrored, () => {
-          const message = runtime.lastError?.message;
+        await new Promise<void>((resolve, reject) => {
+          storage.set(mirrored, () => {
+            const message = runtime.lastError?.message;
 
-          if (message !== undefined && message !== '') {
-            reject(new Error(message));
-            return;
-          }
+            if (message !== undefined && message !== '') {
+              reject(new Error(message));
+              return;
+            }
 
-          resolve();
+            resolve();
+          });
         });
-      }),
+      })(),
     items
   );
 };
@@ -744,7 +810,7 @@ export const readExtensionSyncStorage = (page: Page, key: string): Promise<unkno
 export const readExtensionLocalStorage = (page: Page, key: string): Promise<unknown> =>
   page.evaluate(
     storageKey =>
-      new Promise<unknown>((resolve, reject) => {
+      (async (): Promise<unknown> => {
         const chromeApi = (
           globalThis as typeof globalThis & {
             chrome?: {
@@ -762,13 +828,23 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
         const storage = chromeApi?.storage?.local;
 
         if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension local storage is unavailable.'));
-          return;
+          throw new Error('Extension local storage is unavailable.');
         }
 
-        const subject =
-          (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-          'user-1';
+        const getItems = (keys: string[]): Promise<Record<string, unknown>> =>
+          new Promise<Record<string, unknown>>((resolve, reject) => {
+            storage.get(keys, itemsInStorage => {
+              const message = runtime.lastError?.message;
+
+              if (message !== undefined && message !== '') {
+                reject(new Error(message));
+                return;
+              }
+
+              resolve(itemsInStorage);
+            });
+          });
+
         const scoped = new Set([
           'kiloAgentConversation',
           'kiloAgentConversations',
@@ -780,19 +856,34 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
           'kiloRemoteMcpServers',
           'kiloWorkflowSettings',
         ]);
-        const resolvedKey = scoped.has(storageKey) ? `${storageKey}:${subject}` : storageKey;
-
-        storage.get([resolvedKey], items => {
-          const message = runtime.lastError?.message;
-
-          if (message !== undefined && message !== '') {
-            reject(new Error(message));
-            return;
+        let resolvedKey = storageKey;
+        if (scoped.has(storageKey)) {
+          let subject = (globalThis as typeof globalThis & { __kiloE2eSubject?: string })
+            .__kiloE2eSubject;
+          if (subject === undefined) {
+            const ownerItems = await getItems(['kiloAccountOwner']);
+            const ownerRaw = ownerItems['kiloAccountOwner'];
+            let owner: unknown = ownerRaw;
+            if (typeof ownerRaw === 'string') {
+              try {
+                owner = JSON.parse(ownerRaw);
+              } catch {
+                owner = undefined;
+              }
+            }
+            if (typeof owner === 'object' && owner !== null && 'subject' in owner) {
+              const ownerSubject = owner.subject;
+              if (typeof ownerSubject === 'string' && ownerSubject.length > 0) {
+                subject = ownerSubject;
+              }
+            }
           }
+          resolvedKey = `${storageKey}:${subject ?? 'user-1'}`;
+        }
 
-          resolve(items[resolvedKey]);
-        });
-      }),
+        const items = await getItems([resolvedKey]);
+        return items[resolvedKey];
+      })(),
     key
   );
 

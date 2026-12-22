@@ -19,6 +19,7 @@ import {
   updateAgentWorkflow,
 } from '@/src/shared/agent-workflows-storage';
 import type { AgentWorkflowsStorageArea } from '@/src/shared/agent-workflows-storage';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 
 export type ApprovalFailureCode = 'store_full';
 
@@ -256,7 +257,14 @@ export const applyApprovalDecision = async (
     return { reason: 'Approval draft does not match its kind.', status: 'failed' };
   }
   const workflowDraft = draft;
+  const scopeGeneration = accountScopeGeneration();
   const approvedScriptHash = await hashWorkflowScript(workflowDraft.script);
+  if (accountScopeGeneration() !== scopeGeneration) {
+    return {
+      reason: 'Workflow change was not saved because the account changed.',
+      status: 'failed',
+    };
+  }
   const input: AgentWorkflowInput = {
     approvedScriptHash,
     description: workflowDraft.description,
@@ -280,12 +288,24 @@ export const applyApprovalDecision = async (
   try {
     if (workflowDraft.workflowId !== undefined) {
       const updated = await updateAgentWorkflow(storage, workflowDraft.workflowId, input);
-      await clearPendingWorkflowDraft(storage);
+      if (accountScopeGeneration() !== scopeGeneration) {
+        return {
+          reason: 'Workflow change was not saved because the account changed.',
+          status: 'failed',
+        };
+      }
+      await clearPendingWorkflowDraft(storage, scopeGeneration);
       return { autoApproved: false, savedId: updated.id, status: 'approved' };
     }
 
     const saved = await addAgentWorkflow(storage, input);
-    await clearPendingWorkflowDraft(storage);
+    if (accountScopeGeneration() !== scopeGeneration) {
+      return {
+        reason: 'Workflow change was not saved because the account changed.',
+        status: 'failed',
+      };
+    }
+    await clearPendingWorkflowDraft(storage, scopeGeneration);
     return { autoApproved: false, savedId: saved.id, status: 'approved' };
   } catch (error) {
     if (isStoreFullError(error)) {

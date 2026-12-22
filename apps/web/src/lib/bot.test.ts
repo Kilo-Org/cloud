@@ -225,6 +225,10 @@ jest.mock('@/lib/bot/state', () => ({
 
 jest.mock('@/lib/bot-grants', () => ({ retireBotActorLink: jest.fn(async () => undefined) }));
 
+jest.mock('@/lib/bot/inference-authorization', () => ({
+  evictBotInferenceTokens: jest.fn(),
+}));
+
 jest.mock('@/lib/bot/helpers', () => ({
   isSlackMissingScopeError: jest.fn(() => false),
   postSlackReinstallInstruction: jest.fn(),
@@ -241,6 +245,7 @@ jest.mock('@sentry/nextjs', () => ({
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
 import { retireBotActorLink } from '@/lib/bot-grants';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-authorization';
 import { createGitHubAdapter } from '@chat-adapter/github';
 import { createLinearAdapter } from '@chat-adapter/linear';
 import { createSlackAdapter } from '@chat-adapter/slack';
@@ -270,6 +275,7 @@ const mockedStartBotAccessOrganizationRoleLookup = jest.mocked(
 );
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedRetireBotActorLink = jest.mocked(retireBotActorLink);
+const mockedEvictBotInferenceTokens = jest.mocked(evictBotInferenceTokens);
 const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
 const mockState = getMockState();
 
@@ -522,6 +528,12 @@ describe('bot mention authorization', () => {
       providerAccountId: 'U123',
       subject: 'kilo-user-1',
     });
+    expect(mockedEvictBotInferenceTokens).toHaveBeenCalledWith({
+      platform: 'slack',
+      integrationId: slackIntegrationId,
+      providerAccountId: 'U123',
+      subject: 'kilo-user-1',
+    });
     expect(mockedIsBotUserAccountAvailable).not.toHaveBeenCalled();
     expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
     expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
@@ -544,6 +556,12 @@ describe('bot mention authorization', () => {
     await getMentionHandler()(makeThread(), makeMessage());
 
     expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedEvictBotInferenceTokens).toHaveBeenCalledWith({
+      platform: 'slack',
+      integrationId: slackIntegrationId,
+      providerAccountId: 'U123',
+      subject: 'kilo-user-1',
+    });
     expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
     expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
       expect.objectContaining({ identity, platformIntegration: integration })

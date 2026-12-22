@@ -38,6 +38,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { webStsDeployment } from '@/lib/internal-api-auth';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 
 export type BotPlatform = 'slack' | 'github' | 'discord';
 
@@ -357,7 +358,7 @@ export async function enrollBotGrant(
     return denied ? 'denied' : 'unavailable';
   }
   const grantId = answer.value;
-  return db.transaction(async tx => {
+  const enrolled = await db.transaction(async (tx): Promise<'linked' | 'denied'> => {
     if (!(await enrollmentEligible(tx, input, setup.environment, credential.binding, true))) {
       await tx
         .insert(platform_bot_grants)
@@ -392,6 +393,16 @@ export async function enrollBotGrant(
     });
     return 'linked';
   });
+  if (enrolled === 'linked') {
+    evictBotInferenceTokens({
+      platform: input.platform,
+      integrationId: input.integrationId,
+      providerAccountId: input.providerAccountId,
+      subject: input.subject,
+      organizationId: input.organizationId,
+    });
+  }
+  return enrolled;
 }
 
 export async function revokeBotGrant(input: {
@@ -415,6 +426,11 @@ export async function revokeBotGrant(input: {
         eq(platform_bot_grants.grant_id, input.grantId)
       )
     );
+  evictBotInferenceTokens({
+    integrationId: input.integrationId,
+    providerAccountId: input.providerAccountId,
+    subject: input.subject,
+  });
 }
 export async function validateBotGrant(
   input: Installation & { grantId: string }
@@ -454,6 +470,7 @@ export async function retireInstallationBotGrants(
         isNull(platform_bot_grants.revoked_at)
       )
     );
+  for (const id of ids) evictBotInferenceTokens({ integrationId: id });
 }
 
 export async function flushPendingBotGrantRevocations(): Promise<void> {

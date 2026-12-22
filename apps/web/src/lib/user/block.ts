@@ -19,6 +19,7 @@ import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
 
@@ -92,11 +93,13 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
       })) ?? false;
     if (blocked) {
       for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+      evictBotInferenceTokens({ subject: params.kiloUserId });
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
     }
     return blocked;
   }
   const blockedIds = await blockUsers({ where, ...params, tx: params.dbOrTx });
+  if (blockedIds.length > 0) evictBotInferenceTokens({ subject: params.kiloUserId });
   if (blockedIds.length > 0 && !params.dbOrTx) {
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
   }
@@ -181,6 +184,9 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
   if (!params.tx) {
     for (const sessionId of revokedDeviceSessionIds) {
       invalidateDeviceSession(sessionId);
+    }
+    for (const blockedId of blockedIds) {
+      evictBotInferenceTokens({ subject: blockedId });
     }
   }
   return blockedIds;

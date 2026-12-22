@@ -323,29 +323,37 @@ it('returns a non-matching 403 untouched so the caller still reads its body', as
 
 type PrivateKey = Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
 
-async function signSlackInferenceToken(
+type SignedBinding = Pick<typeof binding, 'platform' | 'integrationId' | 'subject'> & {
+  organizationId: string | null;
+};
+
+function inferenceScope(platform: string) {
+  return platform === 'github'
+    ? 'kilo-gateway:github-bot.inference'
+    : 'kilo-gateway:slack.inference';
+}
+
+async function signInferenceToken(
   privateKey: PrivateKey,
-  options: { expiresIn?: number; jti?: string; organizationId?: string | null } = {}
+  options: SignedBinding & { expiresIn?: number; jti?: string } = binding
 ) {
   const second = Math.floor(now / 1000);
-  const organizationId =
-    options.organizationId === undefined ? binding.organizationId : options.organizationId;
   return new SignJWT({
     iss: issuer,
     aud: 'kilo-gateway',
-    sub: binding.subject,
-    org: organizationId ?? undefined,
+    sub: options.subject,
+    org: options.organizationId ?? undefined,
     env: 'development',
     client_id: 'kilo-web',
     req: 'web',
     act: { sub: 'web' },
     sid: grant,
-    target: `installation:${installation}`,
+    target: `installation:${options.integrationId}`,
     workflow_grant: true,
     iat: second,
     exp: second + (options.expiresIn ?? 300),
     jti: options.jti ?? crypto.randomUUID(),
-    scope: 'kilo-gateway:slack.inference',
+    scope: inferenceScope(options.platform),
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
     .sign(privateKey);
@@ -360,7 +368,7 @@ it('reuses one exchanged token across calls for the same binding', async () => {
     const req = new Request(input, init);
     if (req.url === `${issuer}/token`) {
       exchanges += 1;
-      const token = await signSlackInferenceToken(privateKey, { organizationId });
+      const token = await signInferenceToken(privateKey, { ...binding, organizationId });
       return Response.json({
         access_token: token,
         issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
@@ -395,7 +403,7 @@ it('reuses one exchanged token across calls for the same binding', async () => {
 it('coalesces concurrent exchanges and does not cache rejected exchanges', async () => {
   const { privateKey } = await generateKeyPair('EdDSA');
   let exchanges = 0;
-  let release!: () => void;
+  let release = () => {};
   const gate = new Promise<void>(resolve => {
     release = resolve;
   });
@@ -404,7 +412,7 @@ it('coalesces concurrent exchanges and does not cache rejected exchanges', async
     if (req.url !== `${issuer}/token`) throw new Error('unexpected HTTP request');
     exchanges += 1;
     await gate;
-    const token = await signSlackInferenceToken(privateKey);
+    const token = await signInferenceToken(privateKey);
     return Response.json({
       access_token: token,
       issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
@@ -442,7 +450,7 @@ it('evicts cached tokens on gateway refusal and on explicit eviction', async () 
     const req = new Request(input, init);
     if (req.url === `${issuer}/token`) {
       exchanges += 1;
-      const token = await signSlackInferenceToken(privateKey);
+      const token = await signInferenceToken(privateKey);
       return Response.json({
         access_token: token,
         issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
@@ -476,4 +484,215 @@ it('evicts cached tokens on gateway refusal and on explicit eviction', async () 
   await botInferenceAuthorization(binding);
   expect(exchanges).toBe(4);
   expect(jest.mocked(lookupBotGrant)).toHaveBeenCalledTimes(4);
+});
+
+it('keys cached tokens by the full binding', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let current: typeof binding = binding;
+  let exchanges = 0;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url !== `${issuer}/token`) throw new Error('unexpected HTTP request');
+    exchanges += 1;
+    const token = await signInferenceToken(privateKey, current);
+    return Response.json({
+      access_token: token,
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: inferenceScope(current.platform),
+    });
+  });
+  await botInferenceAuthorization(binding);
+  expect(exchanges).toBe(1);
+  const variants: (typeof binding)[] = [
+    { ...binding, platform: 'github', adapter: 'github' },
+    { ...binding, integrationId: '00000000-0000-4000-8000-000000000005' },
+    { ...binding, providerAccountId: 'actor-2' },
+    { ...binding, subject: 'other-kilo-user' },
+    { ...binding, organizationId: '00000000-0000-4000-8000-000000000006' },
+  ];
+  let expected = 1;
+  for (const variant of variants) {
+    current = variant;
+    await botInferenceAuthorization(variant);
+    expected += 1;
+    expect(exchanges).toBe(expected);
+    await botInferenceAuthorization(variant);
+    expect(exchanges).toBe(expected);
+  }
+  current = binding;
+  await botInferenceAuthorization(binding);
+  expect(exchanges).toBe(expected);
+});
+
+it('evicts only the bindings matched by the filter', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let current: typeof binding = binding;
+  let exchanges = 0;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url !== `${issuer}/token`) throw new Error('unexpected HTTP request');
+    exchanges += 1;
+    const token = await signInferenceToken(privateKey, current);
+    return Response.json({
+      access_token: token,
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: inferenceScope(current.platform),
+    });
+  });
+  const other = { ...binding, providerAccountId: 'actor-2' };
+  await botInferenceAuthorization(binding);
+  current = other;
+  await botInferenceAuthorization(other);
+  expect(exchanges).toBe(2);
+  evictBotInferenceTokens({ providerAccountId: other.providerAccountId });
+  current = other;
+  await botInferenceAuthorization(other);
+  expect(exchanges).toBe(3);
+  current = binding;
+  await botInferenceAuthorization(binding);
+  expect(exchanges).toBe(3);
+});
+
+it('does not cache an exchange evicted while it is in flight', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let exchanges = 0;
+  let releaseExchange = () => {};
+  const gate = new Promise<void>(resolve => {
+    releaseExchange = resolve;
+  });
+  let exchangeStarted = () => {};
+  const started = new Promise<void>(resolve => {
+    exchangeStarted = resolve;
+  });
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url !== `${issuer}/token`) throw new Error('unexpected HTTP request');
+    exchanges += 1;
+    if (exchanges === 1) {
+      exchangeStarted();
+      await gate;
+    }
+    const token = await signInferenceToken(privateKey);
+    return Response.json({
+      access_token: token,
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: 'kilo-gateway:slack.inference',
+    });
+  });
+  const pending = botInferenceAuthorization(binding);
+  await started;
+  evictBotInferenceTokens({ subject: binding.subject });
+  releaseExchange();
+  await expect(pending).resolves.not.toBeNull();
+  await botInferenceAuthorization(binding);
+  expect(exchanges).toBe(2);
+});
+
+it('evicts a token rejected with 401 and maps it to reconnect', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let exchanges = 0;
+  let rejected = false;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url === `${issuer}/token`) {
+      exchanges += 1;
+      const token = await signInferenceToken(privateKey);
+      return Response.json({
+        access_token: token,
+        issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: 'kilo-gateway:slack.inference',
+      });
+    }
+    expect(req.url).toBe(completions);
+    if (!rejected) {
+      rejected = true;
+      return Response.json({ error: 'invalid_token' }, { status: 401 });
+    }
+    return Response.json({ ok: true });
+  });
+  const first = await botInferenceAuthorization(binding);
+  if (!first) throw new Error('Expected the inference switch to be armed');
+  await expect(
+    first.fetch(`${first.baseURL}/chat/completions`, { method: 'POST', body: '{}' })
+  ).rejects.toBeInstanceOf(BotInferenceReconnectRequired);
+  const second = await botInferenceAuthorization(binding);
+  if (!second) throw new Error('Expected the inference switch to be armed');
+  expect(exchanges).toBe(2);
+  const response = await second.fetch(`${second.baseURL}/chat/completions`, {
+    method: 'POST',
+    body: '{}',
+  });
+  expect(response.status).toBe(200);
+});
+
+it('keeps a newer token in flight when a delayed refusal rejects an older token', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let exchanges = 0;
+  let completionCalls = 0;
+  let releaseRefusal = () => {};
+  const refusalGate = new Promise<void>(resolve => {
+    releaseRefusal = resolve;
+  });
+  let refusalStarted = () => {};
+  const refusalStartedGate = new Promise<void>(resolve => {
+    refusalStarted = resolve;
+  });
+  let releaseSecondExchange = () => {};
+  const secondExchangeGate = new Promise<void>(resolve => {
+    releaseSecondExchange = resolve;
+  });
+  let secondExchangeStarted = () => {};
+  const secondExchangeStartedGate = new Promise<void>(resolve => {
+    secondExchangeStarted = resolve;
+  });
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url === `${issuer}/token`) {
+      exchanges += 1;
+      if (exchanges === 2) {
+        secondExchangeStarted();
+        await secondExchangeGate;
+      }
+      const token = await signInferenceToken(privateKey);
+      return Response.json({
+        access_token: token,
+        issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: 'kilo-gateway:slack.inference',
+      });
+    }
+    expect(req.url).toBe(completions);
+    completionCalls += 1;
+    if (completionCalls === 1) {
+      refusalStarted();
+      await refusalGate;
+      return Response.json({ success: false, error: 'access_denied' }, { status: 403 });
+    }
+    return Response.json({ ok: true });
+  });
+  const first = await botInferenceAuthorization(binding);
+  if (!first) throw new Error('Expected the inference switch to be armed');
+  const pendingRefusal = first.fetch(`${first.baseURL}/chat/completions`, {
+    method: 'POST',
+    body: '{}',
+  });
+  await refusalStartedGate;
+  evictBotInferenceTokens({ subject: binding.subject });
+  const pendingSecond = botInferenceAuthorization(binding);
+  await secondExchangeStartedGate;
+  releaseRefusal();
+  await expect(pendingRefusal).rejects.toBeInstanceOf(BotInferenceReconnectRequired);
+  releaseSecondExchange();
+  await expect(pendingSecond).resolves.not.toBeNull();
+  await botInferenceAuthorization(binding);
+  expect(exchanges).toBe(2);
 });

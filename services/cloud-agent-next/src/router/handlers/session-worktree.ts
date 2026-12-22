@@ -39,6 +39,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import { formatDefaultSessionTitle } from '../../shared/default-session-title.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
@@ -952,7 +953,7 @@ async function createOwnershipRow(
       organizationId: source.ownership.organizationId ?? undefined,
       createdOnPlatform: source.ownership.createdOnPlatform,
       profileId: source.ownership.profileId ?? undefined,
-      title: options.title ?? `New session - ${new Date().toISOString()}`,
+      title: options.title ?? formatDefaultSessionTitle(),
       gitUrl: source.ownership.gitUrl ?? canonicalRepositoryUrl(source.repository),
       ...(cloneFromKiloSessionId ? { cloneFromKiloSessionId } : {}),
     });

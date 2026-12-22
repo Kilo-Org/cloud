@@ -1,4 +1,5 @@
 import { startOfDay, subDays } from 'date-fns';
+import { expandPlatformFilter } from '@kilocode/app-shared/platforms';
 import type { TRPCQueryKey } from '@trpc/tanstack-react-query';
 import { WORKSPACE_LIST_SEARCH_MAX_LENGTH } from '@/lib/cloud-agent/workspace-folders';
 
@@ -14,16 +15,7 @@ export function createdOnPlatformForFilter(
   platformFilter: readonly string[]
 ): string[] | undefined {
   if (platformFilter.length === 0) return undefined;
-  return platformFilter.flatMap(platform => {
-    switch (platform) {
-      case 'cloud-agent':
-        return ['cloud-agent', 'cloud-agent-web'];
-      case 'extension':
-        return ['vscode', 'agent-manager'];
-      default:
-        return [platform];
-    }
-  });
+  return expandPlatformFilter(platformFilter);
 }
 
 type SidebarFilters = {

@@ -21,8 +21,7 @@ import {
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
 } from '@kilocode/cloud-agent-profile';
-
-const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+import { COMMAND_NAME_PATTERN } from '@kilocode/app-shared/agent-profile';
 
 type Props = {
   profileId: string;

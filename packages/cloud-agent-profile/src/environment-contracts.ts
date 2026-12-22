@@ -1,3 +1,4 @@
+import { MAX_PROFILE_VARS } from '@kilocode/app-shared/agent-profile';
 import { SETUP_SCRIPT_LIMITS } from './setup-script';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
@@ -51,7 +52,7 @@ export const ENVIRONMENT_LIMITS = {
   MAX_KEY_LENGTH: 128,
   MAX_PLAINTEXT_VALUE_LENGTH: 256,
   MAX_SECRET_VALUE_LENGTH: 8192,
-  MAX_VARS: 50,
+  MAX_VARS: MAX_PROFILE_VARS,
   MAX_COMMANDS: 1,
   MAX_COMMAND_LENGTH: SETUP_SCRIPT_LIMITS.MAX_LENGTH,
   MAX_REPOSITORIES: 100,

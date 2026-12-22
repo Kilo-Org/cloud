@@ -1601,6 +1601,7 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
   if (!ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(policy.workload)) return false;
   if (
     identity.kind !== 'github-oidc' ||
+    identity.requireRefProtected !== true ||
     identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
     identity.environment !== 'production' ||
     !sameList(policy.environments, ['production'])

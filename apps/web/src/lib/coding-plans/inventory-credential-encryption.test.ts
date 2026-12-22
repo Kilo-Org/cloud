@@ -16,6 +16,7 @@ import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-f
 import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import {
   TEST_BYOK_DATA_KEY,
+  isFakeByokKmsRequest,
   testByokEnvelope,
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
@@ -51,6 +52,34 @@ const MINIMAX_PLAN_ID = 'minimax-token-plan-plus';
 const COST_MICRODOLLARS = 20_000_000;
 
 const kms = useFakeByokKms();
+
+/** Gates the first KMS request until the second starts, so sequential awaits fail. */
+function gateConcurrentKms() {
+  const kmsFetch = global.fetch;
+  const started: string[] = [];
+  let releaseOverlap!: () => void;
+  const overlap = new Promise<void>(resolve => {
+    releaseOverlap = resolve;
+  });
+  const deadline = new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(new Error('KMS requests did not overlap')), 1_000);
+    void overlap.then(() => clearTimeout(timer));
+  });
+  global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (isFakeByokKmsRequest(input)) {
+      started.push(new URL(String(input)).pathname);
+      if (started.length === 2) releaseOverlap();
+      await Promise.race([overlap, deadline]);
+    }
+    return kmsFetch(input, init);
+  }) as typeof fetch;
+  return {
+    started,
+    restore: () => {
+      global.fetch = kmsFetch;
+    },
+  };
+}
 
 afterEach(async () => {
   await db.delete(coding_plan_terms);
@@ -92,6 +121,44 @@ function expectSealedForRow(row: Awaited<ReturnType<typeof selectInventory>>, pl
 
 async function insertSubscribableUser() {
   return insertTestUser({ total_microdollars_acquired: COST_MICRODOLLARS, microdollars_used: 0 });
+}
+
+async function insertAssignedSubscription(
+  previousColumns: Pick<typeof coding_plan_key_inventory.$inferInsert, 'encrypted_api_key_envelope'>
+) {
+  const user = await insertTestUser();
+  const previous = await insertInventoryRow({
+    ...previousColumns,
+    status: 'assigned',
+    assigned_to_user_id: user.id,
+  });
+  const [byok] = await db
+    .insert(byok_api_keys)
+    .values({
+      kilo_user_id: user.id,
+      provider_id: BYTEPLUS_PROVIDER_ID,
+      encrypted_api_key_envelope: testByokEnvelope('previous-secret'),
+      management_source: 'coding_plan',
+      created_by: user.id,
+    })
+    .returning();
+  const [subscription] = await db
+    .insert(coding_plan_subscriptions)
+    .values({
+      user_id: user.id,
+      plan_id: BYTEPLUS_PLAN_ID,
+      provider_id: BYTEPLUS_PROVIDER_ID,
+      key_inventory_id: previous.id,
+      installed_byok_key_id: byok.id,
+      status: 'active',
+      cost_microdollars: COST_MICRODOLLARS,
+      billing_period_days: 30,
+      current_period_start: '2026-06-20T12:00:00.000Z',
+      current_period_end: '2026-07-20T12:00:00.000Z',
+      credit_renewal_at: '2026-07-20T12:00:00.000Z',
+    })
+    .returning();
+  return { user, previous, subscription };
 }
 
 async function installedByokPlaintext(userId: string) {
@@ -550,47 +617,6 @@ describe('claiming an inventory credential', () => {
     expect((await selectInventory(refused.id)).status).toBe('available');
   });
 
-  async function insertAssignedSubscription(
-    previousColumns: Pick<
-      typeof coding_plan_key_inventory.$inferInsert,
-      'encrypted_api_key_envelope'
-    >
-  ) {
-    const user = await insertTestUser();
-    const previous = await insertInventoryRow({
-      ...previousColumns,
-      status: 'assigned',
-      assigned_to_user_id: user.id,
-    });
-    const [byok] = await db
-      .insert(byok_api_keys)
-      .values({
-        kilo_user_id: user.id,
-        provider_id: BYTEPLUS_PROVIDER_ID,
-        encrypted_api_key_envelope: testByokEnvelope('previous-secret'),
-        management_source: 'coding_plan',
-        created_by: user.id,
-      })
-      .returning();
-    const [subscription] = await db
-      .insert(coding_plan_subscriptions)
-      .values({
-        user_id: user.id,
-        plan_id: BYTEPLUS_PLAN_ID,
-        provider_id: BYTEPLUS_PROVIDER_ID,
-        key_inventory_id: previous.id,
-        installed_byok_key_id: byok.id,
-        status: 'active',
-        cost_microdollars: COST_MICRODOLLARS,
-        billing_period_days: 30,
-        current_period_start: '2026-06-20T12:00:00.000Z',
-        current_period_end: '2026-07-20T12:00:00.000Z',
-        credit_renewal_at: '2026-07-20T12:00:00.000Z',
-      })
-      .returning();
-    return { user, previous, subscription };
-  }
-
   it('reassign installs the credential from the envelope and clears the previous row', async () => {
     const { user, previous, subscription } = await insertAssignedSubscription(
       sealedInventoryColumns('previous-secret')
@@ -611,6 +637,22 @@ describe('claiming an inventory credential', () => {
     expect(previousAfter.status).toBe('revocation_pending');
     expectClearedCredential(previousAfter);
     expect((await selectInventory(pooled.id)).status).toBe('assigned');
+  });
+
+  it('reassign prepares the pooled credential and creates a data key concurrently', async () => {
+    const { subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    await insertInventoryRow({ ...sealedInventoryColumns('pooled-secret') });
+    const gate = gateConcurrentKms();
+    try {
+      await reassignSubscriptionCredential(subscription.id, ADMIN_USER_ID);
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toHaveLength(2);
+    expect(gate.started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
   });
 
   it('reassign does not claim a row whose envelope is null', async () => {
@@ -647,6 +689,26 @@ describe('replacing an inventory credential', () => {
         body: { ...inventoryContext(row.id), actor_user_id: ADMIN_USER_ID },
       },
     ]);
+  });
+
+  it('replaceInventoryCredential creates inventory and installed-key data keys concurrently', async () => {
+    const { previous, subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    const gate = gateConcurrentKms();
+    try {
+      await replaceInventoryCredential(previous.id, 'replacement-secret', ADMIN_USER_ID, {
+        validateCredential: async () => ({ valid: true, upstreamUsageId: 'seat-replacement' }),
+      });
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toEqual(['/data-key', '/data-key']);
+    expect(kms.requests.filter(request => request.path === '/data-key')).toHaveLength(2);
+    expect(kms.requests.map(request => request.body.key_id)).toEqual(
+      expect.arrayContaining([previous.id, subscription.installed_byok_key_id])
+    );
   });
 
   it.each([

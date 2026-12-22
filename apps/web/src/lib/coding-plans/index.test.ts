@@ -495,27 +495,31 @@ describe('coding plans', () => {
     expect(
       decryptApiKey(managedKey.encrypted_api_key_envelope!.encrypted_data, TEST_BYOK_DATA_KEY)
     ).toBe('kms-key');
-    // The claimed inventory row is opened through KMS, then the installed key is sealed.
-    expect(kms.requests).toEqual([
-      {
-        path: '/data-key',
-        body: {
-          key_id: managedKey.id,
-          actor_user_id: user.id,
-          owner_type: 'user',
-          owner_id: user.id,
-          provider_id: BYTEPLUS_PROVIDER_ID,
+    // The installed key is sealed and the claimed inventory row is opened through KMS;
+    // both requests run concurrently, so assert on the set rather than their order.
+    expect(kms.requests).toHaveLength(2);
+    expect(kms.requests).toEqual(
+      expect.arrayContaining([
+        {
+          path: '/data-key',
+          body: {
+            key_id: managedKey.id,
+            actor_user_id: user.id,
+            owner_type: 'user',
+            owner_id: user.id,
+            provider_id: BYTEPLUS_PROVIDER_ID,
+          },
         },
-      },
-      {
-        path: '/decrypt',
-        body: expect.objectContaining({
-          key_id: inventoryRow.id,
-          owner_type: 'organization',
-          provider_id: 'coding-plan-inventory',
-        }),
-      },
-    ]);
+        {
+          path: '/decrypt',
+          body: expect.objectContaining({
+            key_id: inventoryRow.id,
+            owner_type: 'organization',
+            provider_id: 'coding-plan-inventory',
+          }),
+        },
+      ])
+    );
   });
 
   it('makes both KMS requests before locking the user row on the uncontended purchase path', async () => {
@@ -548,7 +552,38 @@ describe('coding plans', () => {
     }
 
     expect(probeErrors).toEqual([]);
-    expect(checkedRequests).toEqual(['/data-key', '/decrypt']);
+    expect([...checkedRequests].sort()).toEqual(['/data-key', '/decrypt']);
+  });
+
+  it('starts data-key creation and inventory decrypt concurrently before the transaction', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('overlap-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    const kmsFetch = global.fetch;
+    const started: string[] = [];
+    let releaseOverlap!: () => void;
+    const overlap = new Promise<void>(resolve => {
+      releaseOverlap = resolve;
+    });
+    const overlapDeadline = new Promise<never>((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('KMS requests did not overlap')), 1_000);
+      void overlap.then(() => clearTimeout(timer));
+    });
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (isFakeByokKmsRequest(input)) {
+        started.push(new URL(String(input)).pathname);
+        if (started.length === 2) releaseOverlap();
+        await Promise.race([overlap, overlapDeadline]);
+      }
+      return kmsFetch(input, init);
+    }) as unknown as typeof fetch;
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'overlap-subscribe');
+    } finally {
+      global.fetch = kmsFetch;
+    }
+
+    expect(started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
+    expect(started).toHaveLength(2);
   });
 
   it('fails the purchase before charging or claiming credentials when KMS is unavailable', async () => {

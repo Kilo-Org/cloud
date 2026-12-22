@@ -8,11 +8,11 @@ import { grantConsent } from '../../src/third-party/consent-store';
  * Deterministic, isolated concurrency stub for the consent-grant TOCTOU races.
  *
  * It models PostgreSQL READ COMMITTED row locking locally (no network or database): an
- * uncommitted UPDATE holds an exclusive row lock and stays invisible to grantConsent until the
+ * uncommitted UPDATE holds FOR NO KEY UPDATE and stays invisible to grantConsent until the
  * barrier releases it. On sign-out/client block, a statement that takes FOR SHARE waits for the
- * writer and then re-evaluates the live predicate (EvalPlanQual); a statement without the lock
- * reads the stale row and proceeds. On account block, lockAccount waits on the row and the
- * re-check decides whether grantConsent may continue.
+ * writer and then re-evaluates the live predicate (EvalPlanQual); a statement without a
+ * conflicting lock reads the stale row and proceeds. On account block, lockAccount waits on the
+ * row in the mode it requests and the re-check decides whether grantConsent may continue.
  */
 
 const dialect = new PgDialect();
@@ -29,7 +29,23 @@ const input = {
   scopes: ['kilo-mcp:catalog.read'],
 };
 
-type LockMode = 'share' | 'exclusive';
+type LockMode = 'key share' | 'share' | 'no key update' | 'update';
+const LOCK_MODES: readonly LockMode[] = ['key share', 'share', 'no key update', 'update'];
+/** PostgreSQL row-lock conflict matrix for the four row-level lock strengths. */
+const ROW_LOCK_CONFLICTS: Record<LockMode, readonly LockMode[]> = {
+  'key share': ['update'],
+  share: ['no key update', 'update'],
+  'no key update': ['share', 'no key update', 'update'],
+  update: ['key share', 'share', 'no key update', 'update'],
+};
+
+function asLockMode(mode: string): LockMode {
+  if (!LOCK_MODES.includes(mode as LockMode)) {
+    throw new Error(`unexpected row lock mode in consent race stub: ${mode}`);
+  }
+  return mode as LockMode;
+}
+
 type Waiter = { token: number; mode: LockMode; resolve: () => void };
 type LockEntry = { holders: Map<number, LockMode>; waiters: Waiter[] };
 type Target = 'session' | 'client' | 'account';
@@ -62,7 +78,7 @@ class FaultStub {
   private canAcquire(entry: LockEntry, token: number, mode: LockMode) {
     for (const [holder, holderMode] of entry.holders) {
       if (holder === token) continue;
-      if (mode === 'exclusive' || holderMode === 'exclusive') return false;
+      if (ROW_LOCK_CONFLICTS[mode].includes(holderMode)) return false;
     }
     return true;
   }
@@ -108,7 +124,8 @@ class FaultStub {
 
   async startWriter(target: Target, apply: (state: RowState) => void) {
     const token = this.token();
-    await this.acquire(target, 'exclusive', token);
+    // A non-key UPDATE (e.g. accounts.status / browser_sessions.status) takes FOR NO KEY UPDATE.
+    await this.acquire(target, 'no key update', token);
     let committed = false;
     return {
       commit: () => {
@@ -213,8 +230,11 @@ class FaultStub {
                 },
               ];
             }
-            if (lockMode !== undefined) {
-              await this.acquire('account', 'exclusive', token, true);
+            if (keys.includes('status')) {
+              // Without a requested row lock the row still reads as active, exposing the race.
+              if (lockMode !== undefined) {
+                await this.acquire('account', asLockMode(lockMode), token, true);
+              }
               return [{ id: ACCOUNT_ID, status: this.state.accountStatus }];
             }
             return [];
@@ -267,9 +287,12 @@ async function runRace(options: { target: Target; existingConsent: boolean }) {
   const writer = await stub.startWriter(options.target, state => {
     if (options.target === 'session') state.sessionStatus = 'revoked';
     if (options.target === 'client') state.clientStatus = 'blocked';
-    if (options.target === 'account') state.accountStatus = 'blocked';
-    if (options.existingConsent) {
-      state.consents.set('existing-consent', { status: 'revoked' });
+    if (options.target === 'account') {
+      state.accountStatus = 'blocked';
+      // Account block runs revokeEverything, which revokes consent rows atomically.
+      if (options.existingConsent) {
+        state.consents.set('existing-consent', { status: 'revoked' });
+      }
     }
   });
   const grant = stub.createGrantTx();
@@ -331,7 +354,13 @@ describe('consent grant concurrent revocation races', () => {
         existingConsent: scenario.existingConsent,
       });
       expect(result).toEqual({ outcome: scenario.outcome });
-      expect(stub.activeConsents()).toHaveLength(0);
+      // Session sign-out and client blocking leave unrelated consent rows active; the grant must
+      // still refuse them and never reuse the active existing consent.
+      const untouchedExistingConsent = scenario.existingConsent && scenario.target !== 'account';
+      expect(stub.activeConsents()).toHaveLength(untouchedExistingConsent ? 1 : 0);
+      if (untouchedExistingConsent) {
+        expect(stub.activeConsents()[0]?.[0]).toBe('existing-consent');
+      }
     });
   }
 });

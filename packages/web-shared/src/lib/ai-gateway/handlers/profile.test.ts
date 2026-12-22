@@ -575,8 +575,8 @@ describe('handleGatewayProfileRequest', () => {
     const joinQueries = capture.joins.map(join => renderSql(join.condition));
     expect(joinQueries).toHaveLength(9);
     expect(joinQueries[0]).toEqual({
-      sql: '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1)',
-      params: [USER_ID],
+      sql: '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1 and not exists (select 1 from "organization_service_accounts" as "membership_service_account" where ("membership_service_account"."organization_id" = "organization_memberships"."organization_id" and "membership_service_account"."kilo_user_id" = "organization_memberships"."kilo_user_id" and ("membership_service_account"."status" <> $2 or "membership_service_account"."deleted_at" is not null))))',
+      params: [USER_ID, 'active'],
     });
     expect(joinQueries[1]).toEqual({
       sql: '"kilocode_users"."id" = $1',
@@ -607,8 +607,8 @@ describe('handleGatewayProfileRequest', () => {
       params: [],
     });
     expect(joinQueries[8]).toEqual({
-      sql: '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4)) and "parent_organizations"."id" is not null)',
-      params: [USER_ID, 'owner', 'admin', 'billing_manager'],
+      sql: '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4) and not exists (select 1 from "organization_service_accounts" as "membership_service_account" where ("membership_service_account"."organization_id" = "parent_organization_memberships"."organization_id" and "membership_service_account"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id" and ("membership_service_account"."status" <> $5 or "membership_service_account"."deleted_at" is not null)))) and "parent_organizations"."id" is not null)',
+      params: [USER_ID, 'owner', 'admin', 'billing_manager', 'active'],
     });
     expect(renderSql(capture.where)).toEqual({
       sql: '("organizations"."id" = $1 and "organizations"."deleted_at" is null)',

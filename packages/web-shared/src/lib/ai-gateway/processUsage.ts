@@ -653,7 +653,8 @@ export async function saveUsageRelatedDataLocally(
   observationContext: UsageRecordObservationContext = {
     entrypoint: 'unknown',
     writer_caller: 'unknown',
-  }
+  },
+  onCommit?: () => void
 ): Promise<UsageRecordWriteOutcome | null> {
   return observeUsageRecordCompletion(
     coreUsageFields,
@@ -666,26 +667,43 @@ export async function saveUsageRelatedDataLocally(
         metadataFields,
         bouncer_usage_event,
         prior_microdollar_usage,
-        { throwOnDependencyUnavailable: true }
+        { throwOnDependencyUnavailable: true, onCommit }
       );
       if (!inserted) return null;
       if (posthog_distinct_id && !inserted.wasRedelivery) {
-        let paymentMethodPromise: Promise<boolean> | undefined;
-        const userHasPaymentMethod = () => {
-          paymentMethodPromise ??= hasPaymentMethod(coreUsageFields.kilo_user_id);
-          return paymentMethodPromise;
-        };
-        if (inserted.isFirstUsage)
-          await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id, userHasPaymentMethod);
-        await sendFirstMicrodollarUsageEventIfNeeded(
-          inserted.newMicrodollarsUsed === null
+        const shouldSendFirstUsage = inserted.isFirstUsage;
+        const microdollarUsageEventBalance =
+          inserted.newMicrodollarsUsed === null ||
+          Math.abs(inserted.newMicrodollarsUsed - coreUsageFields.cost) >= 1
             ? null
-            : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
-          coreUsageFields,
-          posthog_distinct_id,
-          inserted.isFirstUsage,
-          userHasPaymentMethod
-        );
+            : { newMicrodollarsUsed: inserted.newMicrodollarsUsed };
+        const shouldSendFirstMicrodollarUsage = microdollarUsageEventBalance !== null;
+        if (shouldSendFirstUsage || shouldSendFirstMicrodollarUsage) {
+          let paymentMethodPromise: Promise<boolean> | undefined;
+          const userHasPaymentMethod = () => {
+            paymentMethodPromise ??= hasPaymentMethod(coreUsageFields.kilo_user_id);
+            return paymentMethodPromise;
+          };
+          const sendEvents = async () => {
+            if (shouldSendFirstUsage)
+              await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id, userHasPaymentMethod);
+            if (microdollarUsageEventBalance !== null) {
+              await sendFirstMicrodollarUsageEventIfNeeded(
+                microdollarUsageEventBalance,
+                coreUsageFields,
+                posthog_distinct_id,
+                inserted.isFirstUsage,
+                userHasPaymentMethod
+              );
+            }
+          };
+          try {
+            after(sendEvents);
+          } catch {
+            // Outside a request scope `after()` is unavailable, so emit inline.
+            await sendEvents();
+          }
+        }
       }
       return inserted;
     },
@@ -1079,7 +1097,7 @@ export async function insertUsageRecord(
   metadataFields: UsageMetaData,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
   priorMicrodollarUsage: number | null = null,
-  options: { throwOnDependencyUnavailable?: boolean } = {}
+  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1093,12 +1111,20 @@ export async function insertUsageRecord(
           try {
             // This can fail if new deduplicated values are inserted simultaneously.
             // Every retry opens a fresh transaction for the usage and balance write.
-            return await insertUsageTransaction(
+            const result = await insertUsageTransaction(
               coreUsageFields,
               metadataFields,
               bouncerUsageEvent,
               priorMicrodollarUsage
             );
+            // The committed write no longer needs the writer admission slot; a hook
+            // failure must never turn a committed billing row into an error.
+            try {
+              options.onCommit?.();
+            } catch {
+              // Admission release is best-effort and idempotent.
+            }
+            return result;
           } catch (error) {
             // A collision on this record's own id can never be resolved by
             // retrying — `id` is fixed for the delivery — so stop immediately and

@@ -20,6 +20,12 @@ import type { findUserById as findUserByIdType } from '@kilocode/web-shared/lib/
 jest.mock('@kilocode/web-shared/lib/admin-utils-serverside', () => ({
   hasPaymentMethod: jest.fn(async () => true),
 }));
+jest.mock('next/server', () => ({
+  after: jest.fn(() => {
+    throw new Error('after() unavailable outside a request scope');
+  }),
+}));
+const afterMock = jest.requireMock<{ after: jest.Mock }>('next/server').after;
 jest.mock('@kilocode/web-shared/lib/posthog', () => {
   const capture = jest.fn();
   return {
@@ -132,6 +138,63 @@ describe('first-usage analytics for a redelivered usage write', () => {
     expect(capturedEventCount('first_usage')).toBe(1);
     expect(capturedEventCount('first_microdollar_usage')).toBe(1);
     expect(hasPaymentMethod).toHaveBeenCalledTimes(1);
+  });
+
+  test('defers first-usage PostHog lookups and captures to after()', async () => {
+    posthogCapture.mockClear();
+    hasPaymentMethod.mockClear();
+    const user = await insertTestUser({
+      id: 'test-first-usage-deferred-user',
+      microdollars_used: 0,
+      google_user_email: 'first-usage-deferred@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 600 };
+    const deferred: Array<() => unknown> = [];
+    afterMock.mockImplementationOnce(task => {
+      deferred.push(task as () => unknown);
+    });
+
+    const outcome = await saveUsageRelatedDataLocally(usage, metadata, 0, user.google_user_email!);
+
+    expect(outcome).toMatchObject({ usageId: usage.id, wasRedelivery: false });
+    expect(deferred).toHaveLength(1);
+    expect(hasPaymentMethod).not.toHaveBeenCalled();
+    expect(capturedEventCount('first_usage')).toBe(0);
+    expect(capturedEventCount('first_microdollar_usage')).toBe(0);
+
+    await deferred[0]();
+
+    expect(hasPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capturedEventCount('first_usage')).toBe(1);
+    expect(capturedEventCount('first_microdollar_usage')).toBe(1);
+  });
+
+  test('invokes onCommit after the transaction commits and isolates hook failures', async () => {
+    const user = await insertTestUser({
+      id: 'test-first-usage-on-commit-user',
+      microdollars_used: 0,
+      google_user_email: 'first-usage-on-commit@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 600 };
+    let calls = 0;
+
+    const outcome = await saveUsageRelatedDataLocally(
+      usage,
+      metadata,
+      0,
+      null,
+      null,
+      { entrypoint: 'writer_endpoint', writer_caller: 'queue' },
+      () => {
+        calls++;
+        throw new Error('synthetic commit hook failure');
+      }
+    );
+
+    expect(calls).toBe(1);
+    expect(outcome).toMatchObject({ usageId: usage.id, wasRedelivery: false });
   });
 });
 

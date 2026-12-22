@@ -138,7 +138,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       {
         entrypoint: 'writer_endpoint',
         writer_caller: source === 'queue' || source === 'region_handoff' ? source : 'unknown',
-      }
+      },
+      admission?.release
     );
   } catch (error) {
     if (isDependencyUnavailableError(error)) {
@@ -162,7 +163,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     throw error;
   } finally {
     clearInterval(poolSampler);
-    // Keep the slot through actual completion, including awaited post-commit work.
+    // `onCommit` already released a committed write; this covers errors, null
+    // outcomes, redeliveries, and mocks that never invoke the hook.
     admission?.release();
   }
   timer.mark('write');

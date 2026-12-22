@@ -246,6 +246,23 @@ it.each([
   expect(schemaFailures).toHaveLength(0);
 });
 
+it('releases the writer admission slot when the commit hook fires before persistence returns', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof saveUsageRelatedDataLocally>>>();
+  persist.mockImplementationOnce((...args) => {
+    const onCommit = args[6];
+    expect(typeof onCommit).toBe('function');
+    onCommit?.();
+    return pending.promise;
+  });
+
+  const first = POST(request('queue'));
+  while (persist.mock.calls.length === 0) await new Promise(resolve => setImmediate(resolve));
+  // The slot is free before the committed write's promise settles, so another writer is admitted.
+  expect((await POST(request('queue'))).status).toBe(200);
+  pending.resolve(recorded);
+  expect((await first).status).toBe(200);
+});
+
 it('keeps auth and validation ahead of admission even when the pool is overloaded', async () => {
   writerPool.waitingCount = 1;
   const acquire = jest.spyOn(queueWriterAdmission, 'acquire');
@@ -300,7 +317,8 @@ it.each([
       {
         entrypoint: 'writer_endpoint',
         writer_caller: source === 'region_handoff' ? source : 'unknown',
-      }
+      },
+      undefined
     );
   } finally {
     await held.drain();

@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { z, ZodError } from 'zod';
-import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -611,33 +611,10 @@ async function reconcileBriefingChargeChunk(
   const active = prepared.filter(item => item.accounting.generations.length > 0);
   const chargesByKey = new Map<string, BriefingChargeUsage>();
   if (active.length > 0) {
-    const contexts = new Map<
-      string,
-      { userId: string; organizationId: string | null; generationIds: Set<string> }
-    >();
-    for (const { row, accounting } of active) {
-      const contextKey = JSON.stringify([row.kilo_user_id, row.organization_id]);
-      const context = contexts.get(contextKey) ?? {
-        userId: row.kilo_user_id,
-        organizationId: row.organization_id,
-        generationIds: new Set<string>(),
-      };
-      for (const generation of accounting.generations) context.generationIds.add(generation.id);
-      contexts.set(contextKey, context);
-    }
-    const conditions = Array.from(contexts.values(), context =>
-      and(
-        eq(microdollar_usage.kilo_user_id, context.userId),
-        context.organizationId === null
-          ? isNull(microdollar_usage.organization_id)
-          : eq(microdollar_usage.organization_id, context.organizationId),
-        inArray(microdollar_usage_metadata.session_id, Array.from(context.generationIds))
-      )
-    );
-    const userIds = Array.from(new Set(Array.from(contexts.values(), c => c.userId)));
     const generationIds = Array.from(
-      new Set(Array.from(contexts.values(), c => Array.from(c.generationIds)).flat())
+      new Set(active.flatMap(({ accounting }) => accounting.generations.map(g => g.id)))
     );
+    // User/org scoping is enforced by the chargeKey lookup below, keeping session_id as the sole SQL predicate so PostgreSQL always drives from idx_microdollar_usage_metadata_session_id instead of scanning a user's full microdollar_usage history.
     const charges = await tx
       .select({
         userId: microdollar_usage.kilo_user_id,
@@ -652,11 +629,7 @@ async function reconcileBriefingChargeChunk(
         eq(microdollar_usage_metadata.id, microdollar_usage.id)
       )
       .where(
-        and(
-          sql`${microdollar_usage.kilo_user_id} = ANY(${sql.param(userIds)}::text[])`,
-          sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
-          or(...conditions)
-        )
+        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`
       )
       .groupBy(
         microdollar_usage.kilo_user_id,

@@ -50,12 +50,15 @@ afterEach(() => jest.restoreAllMocks());
 
 it('discovers only charge ids and reconciles one grouped batch across personal and organization scopes', async () => {
   const user = await insertTestUser();
+  const otherUser = await insertTestUser();
   const organization = await createTestOrganization('Briefing organization', user.id, 0);
   const otherOrganization = await createTestOrganization('Other organization', user.id, 0);
   const generationId = `agent-briefing:${crypto.randomUUID()}`;
   const personalUsageId = crypto.randomUUID();
   const organizationUsageId = crypto.randomUUID();
   const otherOrganizationUsageId = crypto.randomUUID();
+  const otherUserPersonalUsageId = crypto.randomUUID();
+  const otherUserOrganizationUsageId = crypto.randomUUID();
   const now = new Date();
   const due = new Date(now.getTime() - 60_000).toISOString();
   const deadline = new Date(now.getTime() + 3_600_000).toISOString();
@@ -90,11 +93,32 @@ it('discovers only charge ids and reconciles one grouped batch across personal a
       cache_write_tokens: 0,
       cache_hit_tokens: 0,
     },
+    {
+      id: otherUserPersonalUsageId,
+      kilo_user_id: otherUser.id,
+      cost: 777,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+    },
+    {
+      id: otherUserOrganizationUsageId,
+      kilo_user_id: otherUser.id,
+      organization_id: organization.id,
+      cost: 777,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+    },
   ]);
   await db.insert(microdollar_usage_metadata).values([
     { id: personalUsageId, session_id: generationId },
     { id: organizationUsageId, session_id: generationId },
     { id: otherOrganizationUsageId, session_id: generationId },
+    { id: otherUserPersonalUsageId, session_id: generationId },
+    { id: otherUserOrganizationUsageId, session_id: generationId },
   ]);
 
   const chargeSummary = (usageId: string) => ({

@@ -300,6 +300,7 @@ type LockedState = Partial<InitialState> & {
   selectedSsoOrganization?: string | null;
   selectedSsoActivation?: string | null;
   authTime?: string | null;
+  provenAuthTime?: string | null;
   amr?: string[] | null;
   grantId?: string | null;
 };
@@ -330,6 +331,7 @@ function lockedRows(row: LockedState = {}) {
       row.selectedSsoOrganization ?? null,
       row.selectedSsoActivation ?? null,
       row.authTime ?? '2026-01-01T00:00:00.000Z',
+      row.provenAuthTime ?? null,
       row.amr ?? ['pwd'],
       row.grantId ?? null,
       state.jkt,

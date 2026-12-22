@@ -268,6 +268,18 @@ describe('getOpenAiChatGptByokModelIds', () => {
     expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro');
   });
 
+  it('returns an empty set without reading eligibility when no candidate can use ChatGPT', async () => {
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, [
+        'anthropic/claude-sonnet-5',
+        'openai/gpt-oss-20b',
+        'moonshotai/kimi-k2.6',
+      ])
+    ).resolves.toEqual(new Set());
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(isOpenAiModelServed).not.toHaveBeenCalled();
+  });
+
   it('returns null without a usable connection so the list stays untouched', async () => {
     jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(null);
     await expect(

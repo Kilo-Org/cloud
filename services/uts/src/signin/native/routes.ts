@@ -978,9 +978,9 @@ async function settleIdentity(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     // Proof of mailbox possession comes first: no account state is read or enrolled for an
-    // unproved address. A retryable resolution failure after a valid code returns 503 and the
-    // app asks for a new code; the proof is never checked before this statement consumes it.
-    // The app holds no browser binder, and its sign-in returns no path.
+    // unproved address. Once this statement consumes a valid code, no later failure may invite a
+    // retry with that same code: the app asks for a new email instead. The app holds no browser
+    // binder, and its sign-in returns no path.
     const verified = await deps.methods.store(store =>
       store.verifyEmailCode({
         environment: deps.config.environment,
@@ -1030,41 +1030,50 @@ async function settleIdentity(
       return refusal('invalid_grant', 'the sign-in was refused');
     }
     if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
-    const expectedAccount = await resolvedAccount(
-      deps,
-      'email',
-      email,
-      email,
-      true,
-      undefined,
-      new Date().toISOString()
-    );
-    if (typeof expectedAccount === 'object') {
-      // The code is already consumed: a retryable account-read failure cannot be retried with
-      // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.
-      return expectedAccount.terminal
-        ? expectedAccount.refusal
-        : refusal(
-            'invalid_code',
-            'that code was accepted but the account could not be loaded; request a new email'
-          );
+    try {
+      const expectedAccount = await resolvedAccount(
+        deps,
+        'email',
+        email,
+        email,
+        true,
+        undefined,
+        new Date().toISOString()
+      );
+      if (typeof expectedAccount === 'object') {
+        // The code is already consumed: a retryable account-read failure cannot be retried with
+        // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.
+        return expectedAccount.terminal
+          ? expectedAccount.refusal
+          : refusal(
+              'invalid_code',
+              'that code was accepted but the account could not be loaded; request a new email'
+            );
+      }
+      if (expectedAccount === undefined) {
+        return refusal('link_required', 'no account holds this address');
+      }
+      const settled = await deps.methods.store(store =>
+        store.finishResolvedEmail({
+          environment: deps.config.environment,
+          sessionTokenHash,
+          network,
+          proof: verified,
+          method: 'email_code',
+          expectedAccount,
+        })
+      );
+      if (settled instanceof Response) return settled;
+      if (settled.outcome !== 'signed_in') return signInRefusal(settled.outcome);
+      return settledSessionOf(settled.signedIn);
+    } catch (error) {
+      // The OTP is spent: a retryable downstream failure must not ask the client to replay it.
+      classifyFailure(error, 'native_sign_in');
+      return refusal(
+        'invalid_code',
+        'that code was accepted but the sign-in could not be completed; request a new email'
+      );
     }
-    if (expectedAccount === undefined) {
-      return refusal('link_required', 'no account holds this address');
-    }
-    const settled = await deps.methods.store(store =>
-      store.finishResolvedEmail({
-        environment: deps.config.environment,
-        sessionTokenHash,
-        network,
-        proof: verified,
-        method: 'email_code',
-        expectedAccount,
-      })
-    );
-    if (settled instanceof Response) return settled;
-    if (settled.outcome !== 'signed_in') return signInRefusal(settled.outcome);
-    return settledSessionOf(settled.signedIn);
   }
   if (method !== 'passkey') return refusal('invalid_request', 'unknown sign-in method');
   const response = AuthenticationResponseSchema.safeParse(body.response);

@@ -562,6 +562,107 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
     expect(granted).not.toHaveProperty('vulnerability_alerts');
   });
 
+  it('(g) scopes kgh3 user-source tokens to the narrowed repository permission ceiling', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+      taskScope: { scopeId: 'task-scope', taskRef: 'refs/heads/kilo/task' },
+    });
+    if (!issued.success) throw new Error('Expected kgh3 capability');
+    expect(issued.capability).toMatch(/^kgh3\./);
+
+    const redeemed = await service.redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      requestMethod: 'GET',
+      requestUrl: 'https://api.github.com/repos/acme/repo/contents/file',
+    });
+    expect(redeemed).toEqual({
+      success: true,
+      authorization: 'Bearer synthetic-scoped-session-token',
+      installationId: '123',
+      source: 'user',
+      appType: 'standard',
+    });
+    const scopedCalls = fetchMock.mock.calls.filter(([input]) =>
+      new URL(String(input)).pathname.endsWith('/token/scoped')
+    );
+    expect(scopedCalls).toHaveLength(1);
+    expect(JSON.parse(String(scopedCalls[0]?.[1]?.body))).toEqual({
+      access_token: 'synthetic-unscoped-user-token',
+      target: 'acme',
+      repository_ids: [101],
+      permissions: {
+        actions: 'read',
+        checks: 'read',
+        contents: 'write',
+        issues: 'write',
+        metadata: 'read',
+        packages: 'read',
+        pull_requests: 'write',
+        statuses: 'read',
+        workflows: 'write',
+      },
+    });
+  });
+
+  it('(h) mints kgh3 multi-repository installation tokens with narrowed repository-only permissions', async () => {
+    const baseFetch = fetchMock.getMockImplementation();
+    if (!baseFetch) throw new Error('Expected fetch mock implementation');
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      if (new URL(input).pathname === '/repos/acme/sibling') {
+        return Response.json({
+          id: 202,
+          node_id: 'R_sibling',
+          name: 'sibling',
+          owner: { login: 'acme' },
+        });
+      }
+      return baseFetch(input, init);
+    });
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      taskScope: { scopeId: 'task-scope', taskRef: 'refs/heads/kilo/task' },
+    });
+    if (!issued.success) throw new Error('Expected kgh3 capability');
+    appAuthMock.mockClear();
+
+    const redeemed = await service.redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      requestMethod: 'GET',
+      requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
+    });
+    expect(redeemed).toEqual({
+      success: true,
+      authorization: 'Bearer synthetic-repo-only-token',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+    });
+    expect(appAuthMock).toHaveBeenCalledWith({
+      type: 'installation',
+      repositoryIds: [101, 202],
+      permissions: {
+        actions: 'read',
+        checks: 'read',
+        contents: 'write',
+        issues: 'write',
+        metadata: 'read',
+        packages: 'read',
+        pull_requests: 'write',
+        statuses: 'read',
+        workflows: 'write',
+      },
+    });
+  });
+
   it('(f) closes nested org/team GraphQL disclosure, missing body, search bypasses, and past expires_at caching', async () => {
     const service = createService();
     const issued = await service.issueGitHubSessionCapability({

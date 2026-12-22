@@ -4,7 +4,7 @@ import { signKiloToken } from '@kilocode/worker-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
-import type * as GitHubTokenServiceModule from './github-token-service.js';
+import { GitHubRepositoryPermissionsUnavailableError } from './github-token-service.js';
 import type * as InstallationLookupServiceModule from './installation-lookup-service.js';
 import type * as GitHubEgressModule from './github-egress.js';
 
@@ -54,7 +54,7 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 vi.mock('./github-token-service.js', async importOriginal => ({
-  ...(await importOriginal<typeof GitHubTokenServiceModule>()),
+  ...(await importOriginal<typeof import('./github-token-service.js')>()),
   GitHubTokenService: class GitHubTokenService {
     getToken = serviceMocks.getToken;
     getTokenForRepo = serviceMocks.getTokenForRepo;
@@ -2877,6 +2877,45 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledOnce();
     }
   );
+
+  it('maps unavailable kgh3 multi-repository installation permissions to repository_permissions_unavailable', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      taskScope,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) => {
+        const url = new URL(input);
+        if (url.pathname === '/repos/acme/repo') return Response.json(repository);
+        if (url.pathname === '/repos/acme/sibling') {
+          return Response.json({
+            id: 202,
+            node_id: 'R_sibling',
+            name: 'sibling',
+            owner: { login: 'acme' },
+          });
+        }
+        throw new Error('Unexpected synthetic GitHub request');
+      })
+    );
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
+      })
+    ).resolves.toEqual({ success: false, reason: 'repository_permissions_unavailable' });
+  });
 
   it('returns a sanitized failure when installation token generation fails during redemption', async () => {
     const service = createService();

@@ -4,6 +4,7 @@ import type { GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import { authorizeGitHubTaskRequest, type GitHubTaskRequest } from './github-task-policy.js';
 import { authorizeGitHubTaskCredential } from './github-task-authorization.js';
 import type { GetCloudAgentAuthForRepoSuccess } from './index.js';
+import { GitHubRepositoryPermissionsUnavailableError } from './github-token-service.js';
 
 const grant: GitHubTaskGrant = {
   revision: 1,
@@ -16,7 +17,38 @@ const grant: GitHubTaskGrant = {
     name: 'current',
   },
 };
-const auth: GetCloudAgentAuthForRepoSuccess = {
+const installationPermissions = {
+  actions: 'write',
+  checks: 'write',
+  contents: 'write',
+  deployments: 'write',
+  discussions: 'write',
+  issues: 'write',
+  members: 'read',
+  metadata: 'write',
+  packages: 'write',
+  pages: 'read',
+  pull_requests: 'write',
+  repository_hooks: 'write',
+  security_events: 'read',
+  statuses: 'write',
+  vulnerability_alerts: 'write',
+  workflows: 'write',
+};
+const narrowedPermissions = {
+  actions: 'read',
+  checks: 'read',
+  contents: 'write',
+  issues: 'write',
+  metadata: 'read',
+  packages: 'read',
+  pull_requests: 'write',
+  statuses: 'read',
+  workflows: 'write',
+};
+const auth: GetCloudAgentAuthForRepoSuccess & {
+  installationPermissions?: Record<string, unknown> | null;
+} = {
   success: true,
   source: 'user',
   githubToken: 'ambient-personal-token',
@@ -25,13 +57,18 @@ const auth: GetCloudAgentAuthForRepoSuccess = {
   appType: 'standard',
   ownedByOrganizationId: null,
   gitAuthor: { name: 'Person', email: 'person@example.test' },
+  installationPermissions,
 };
 const env = {
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   GITHUB_APP_CLIENT_ID: 'synthetic-client',
   STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
 };
-const tokens = { getToken: vi.fn(), getTokenForRepositoryIds: vi.fn() };
+const tokens = {
+  getToken: vi.fn(),
+  getRepositoryOnlyTokenForRepositoryIds: vi.fn(),
+  resolveSessionRepositoryPermissions: vi.fn(),
+};
 const fetchMock = vi.fn();
 const repo = (id: number, owner: string, name: string, privacy = true) => ({
   id,
@@ -61,7 +98,11 @@ async function credential(request: GitHubTaskRequest, identity = auth) {
 beforeEach(() => {
   vi.clearAllMocks();
   tokens.getToken.mockResolvedValue('trusted-org-installation-token');
-  tokens.getTokenForRepositoryIds.mockResolvedValue('scoped-installation-token');
+  tokens.getRepositoryOnlyTokenForRepositoryIds.mockResolvedValue('scoped-installation-token');
+  tokens.resolveSessionRepositoryPermissions.mockResolvedValue({
+    contents: 'write',
+    pull_requests: 'write',
+  });
   fetchMock.mockReset().mockImplementation(async (input: string, init: RequestInit) => {
     const path = new URL(input).pathname;
     const headers = new Headers(init.headers);
@@ -127,6 +168,7 @@ describe('connected identity isolation for organization worktrees', () => {
       access_token: 'ambient-personal-token',
       target: 'acme',
       repository_ids: [101, 202],
+      permissions: narrowedPermissions,
     });
   });
   it('keeps write credentials restricted to the current repository and allows the default branch', async () => {
@@ -141,6 +183,7 @@ describe('connected identity isolation for organization worktrees', () => {
       access_token: 'ambient-personal-token',
       target: 'acme',
       repository_ids: [101],
+      permissions: narrowedPermissions,
     });
   });
   it('never redeems write credentials for another repository, including public ones', async () => {
@@ -175,6 +218,7 @@ describe('connected identity isolation for organization worktrees', () => {
       access_token: 'ambient-personal-token',
       target: 'acme',
       repository_ids: [101],
+      permissions: narrowedPermissions,
     });
   });
   it.each(['user', 'installation'] as const)(
@@ -205,10 +249,11 @@ describe('connected identity isolation for organization worktrees', () => {
             access_token: 'current-repository-token',
             target: 'acme',
             repository_ids: [101],
+            permissions: narrowedPermissions,
           });
         }
       }
-      expect(tokens.getTokenForRepositoryIds).not.toHaveBeenCalled();
+      expect(tokens.getRepositoryOnlyTokenForRepositoryIds).not.toHaveBeenCalled();
     }
   );
 
@@ -225,6 +270,53 @@ describe('connected identity isolation for organization worktrees', () => {
       )
     ).toBe('scoped-installation-token');
     expect(tokens.getToken).toHaveBeenCalledWith('123', 'standard');
-    expect(tokens.getTokenForRepositoryIds).toHaveBeenCalledWith('123', [101, 202], 'standard');
+    expect(tokens.getRepositoryOnlyTokenForRepositoryIds).toHaveBeenCalledWith(
+      '123',
+      [101, 202],
+      'standard',
+      installationPermissions
+    );
   });
+
+  it.each([
+    { label: 'missing', permissions: undefined },
+    { label: 'null', permissions: null },
+    { label: 'empty', permissions: {} },
+    { label: 'un-narrowable', permissions: { contents: 'admin' } },
+  ])(
+    'resolves scoped permissions when installation permissions are $label and fails closed without them',
+    async ({ permissions }) => {
+      const identity = { ...auth, installationPermissions: permissions };
+      const resolved = { contents: 'write' as const, pull_requests: 'write' as const };
+      tokens.resolveSessionRepositoryPermissions.mockResolvedValueOnce(resolved);
+      expect(
+        await credential(
+          { method: 'GET', url: 'https://api.github.com/repos/acme/current' },
+          identity
+        )
+      ).toBe('owner-scoped-user-token');
+      expect(tokens.resolveSessionRepositoryPermissions).toHaveBeenCalledWith(
+        '123',
+        'standard',
+        permissions ?? null
+      );
+      expect(JSON.parse(fetchMock.mock.calls.at(-1)?.[1].body)).toEqual({
+        access_token: 'ambient-personal-token',
+        target: 'acme',
+        repository_ids: [101],
+        permissions: resolved,
+      });
+
+      fetchMock.mockClear();
+      tokens.resolveSessionRepositoryPermissions.mockRejectedValueOnce(
+        new GitHubRepositoryPermissionsUnavailableError()
+      );
+      await expect(
+        credential({ method: 'GET', url: 'https://api.github.com/repos/acme/current' }, identity)
+      ).rejects.toBeInstanceOf(GitHubRepositoryPermissionsUnavailableError);
+      expect(
+        fetchMock.mock.calls.some(([url]) => new URL(url).pathname.endsWith('/token/scoped'))
+      ).toBe(false);
+    }
+  );
 });

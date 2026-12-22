@@ -240,6 +240,12 @@ export type GetCloudAgentAuthForRepoResult =
   | { success: false; reason: 'repository_permissions_unavailable' }
   | { success: false; reason: GitHubUserAuthorizationFailure };
 
+type InternalCloudAgentAuth =
+  | GetCloudAgentAuthForRepoResult
+  | (GetCloudAgentAuthForRepoSuccess & {
+      installationPermissions?: Record<string, unknown> | null;
+    });
+
 export type PinnedGitHubUserAuthorization =
   | (GetCloudAgentAuthForRepoSuccess & {
       credentialSource: 'github_app' | 'provided_token';
@@ -1185,8 +1191,9 @@ export class GitTokenRPCEntrypoint
   }
 
   async #resolveCloudAgentAuthForRepo(
-    params: GetCloudAgentAuthForRepoParams & { taskScope?: GitHubTaskScope }
-  ): Promise<GetCloudAgentAuthForRepoResult> {
+    params: GetCloudAgentAuthForRepoParams & { taskScope?: GitHubTaskScope },
+    options?: { includeInstallationPermissions?: boolean }
+  ): Promise<InternalCloudAgentAuth> {
     const installation = await this.#findManagedInstallationWithLoginRepair(params);
     if (!installation.success) {
       switch (installation.reason) {
@@ -1214,7 +1221,7 @@ export class GitTokenRPCEntrypoint
     const installationAuthor = this.#getInstallationAuthor(installation.githubAppType);
     const installationAuth = async (
       fallbackReason?: ManagedGitHubFallbackReason
-    ): Promise<GetCloudAgentAuthForRepoResult> => {
+    ): Promise<InternalCloudAgentAuth> => {
       try {
         return {
           success: true,
@@ -1231,6 +1238,9 @@ export class GitTokenRPCEntrypoint
           ownedByOrganizationId: installation.ownedByOrganizationId,
           gitAuthor: installationAuthor,
           ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+          ...(options?.includeInstallationPermissions
+            ? { installationPermissions: installation.permissions }
+            : {}),
         };
       } catch (error) {
         if (error instanceof GitHubRepositoryPermissionsUnavailableError) {
@@ -1279,6 +1289,9 @@ export class GitTokenRPCEntrypoint
       commitCoAuthor: installationAuthor,
       ...(params.taskScope === undefined && selection.gitSigning
         ? { gitSigning: selection.gitSigning }
+        : {}),
+      ...(options?.includeInstallationPermissions
+        ? { installationPermissions: installation.permissions }
         : {}),
     };
   }
@@ -1763,7 +1776,7 @@ export class GitTokenRPCEntrypoint
               : {}),
             githubRepo: `${claims.owner}/${claims.repo}`,
           };
-          let auth: GetCloudAgentAuthForRepoResult | null;
+          let auth: InternalCloudAgentAuth | null;
           if (claims.source === 'user') {
             const selected = await this.#redeemPinnedUserAuthorization(authParams);
             if (selected?.success && selected.credentialSource === 'provided_token')
@@ -1771,7 +1784,9 @@ export class GitTokenRPCEntrypoint
             auth = selected;
           } else {
             try {
-              auth = await this.#resolveCloudAgentAuthForRepo(authParams);
+              auth = await this.#resolveCloudAgentAuthForRepo(authParams, {
+                includeInstallationPermissions: true,
+              });
             } catch {
               return { success: false, reason: 'source_unavailable' };
             }
@@ -1812,7 +1827,11 @@ export class GitTokenRPCEntrypoint
             return {
               success: false,
               reason:
-                error instanceof GitHubTaskResourceError ? error.reason : 'source_unavailable',
+                error instanceof GitHubRepositoryPermissionsUnavailableError
+                  ? 'repository_permissions_unavailable'
+                  : error instanceof GitHubTaskResourceError
+                    ? error.reason
+                    : 'source_unavailable',
             };
           }
           return {

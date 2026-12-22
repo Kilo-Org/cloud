@@ -1,16 +1,25 @@
 import type { GitHubTaskDecision, GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import type { GetCloudAgentAuthForRepoSuccess } from './index.js';
-import type { GitHubTokenService } from './github-token-service.js';
+import {
+  narrowSessionRepositoryPermissions,
+  type GitHubTokenService,
+} from './github-token-service.js';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { GitHubTaskResources } from './github-task-resources.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 type ResourceEnv = ConstructorParameters<typeof GitHubTaskResources>[1];
+type TaskCredentialAuth = GetCloudAgentAuthForRepoSuccess & {
+  installationPermissions?: Record<string, unknown> | null;
+};
 
 export async function authorizeGitHubTaskCredential(
   env: ResourceEnv,
-  tokens: Pick<GitHubTokenService, 'getToken' | 'getTokenForRepositoryIds'>,
-  auth: GetCloudAgentAuthForRepoSuccess,
+  tokens: Pick<
+    GitHubTokenService,
+    'getToken' | 'getRepositoryOnlyTokenForRepositoryIds' | 'resolveSessionRepositoryPermissions'
+  >,
+  auth: TaskCredentialAuth,
   grant: GitHubTaskGrant,
   decision: Extract<GitHubTaskDecision, { allowed: true }>,
   requestUrl: string,
@@ -41,7 +50,21 @@ export async function authorizeGitHubTaskCredential(
   ) {
     return null;
   }
-  if (auth.source === 'user') return resources.scopeUserToken(scope);
+  if (auth.source === 'user') {
+    const permissions =
+      narrowSessionRepositoryPermissions(auth.installationPermissions ?? null) ??
+      (await tokens.resolveSessionRepositoryPermissions(
+        auth.installationId,
+        auth.appType,
+        auth.installationPermissions ?? null
+      ));
+    return resources.scopeUserToken({ ...scope, permissions });
+  }
   if (scope.repositoryIds.length === 1) return auth.githubToken;
-  return tokens.getTokenForRepositoryIds(auth.installationId, scope.repositoryIds, auth.appType);
+  return tokens.getRepositoryOnlyTokenForRepositoryIds(
+    auth.installationId,
+    scope.repositoryIds,
+    auth.appType,
+    auth.installationPermissions ?? null
+  );
 }

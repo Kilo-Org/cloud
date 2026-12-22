@@ -7649,6 +7649,10 @@ export const cloud_agent_code_reviews = pgTable(
     // Indexes for ownership lookups
     index('idx_cloud_agent_code_reviews_owned_by_org_id').on(table.owned_by_organization_id),
     index('idx_cloud_agent_code_reviews_owned_by_user_id').on(table.owned_by_user_id),
+    index('idx_cloud_agent_code_reviews_org_completed_at')
+      .on(table.owned_by_organization_id, table.completed_at.desc().nullsLast())
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} = 'completed'`),
     // Partial in-flight owner indexes: review dispatch counts active work and
     // selects reconsiderable candidates per owner while holding an advisory
     // lock, so scan only the owner's pending/queued/running rows instead of

@@ -19,7 +19,11 @@ export const bundle = sqliteTable('bundle', {
   ciphertext: text('ciphertext').notNull(),
 });
 
-/** Revalidations that returned 304, counted per UTC minute (`YYYY-MM-DDTHH:MM`). */
+/**
+ * Legacy per-UTC-minute (`YYYY-MM-DDTHH:MM`) counter for 304 revalidations. No longer written:
+ * 304s are not counted here. The table is retained so the alarm can detect pending pruning
+ * and delete rows older than the retention window.
+ */
 export const deliveryCounter = sqliteTable('delivery_counter', {
   minute: text('minute').primaryKey(),
   count: integer('count').notNull(),

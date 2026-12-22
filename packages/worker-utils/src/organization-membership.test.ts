@@ -64,6 +64,9 @@ describe('service account membership exclusions', () => {
       'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
     );
     expect(rendered).toContain(
+      '"organization_service_accounts"."organization_id" = "organization_memberships"."organization_id"'
+    );
+    expect(rendered).toContain(
       '("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL)'
     );
   });
@@ -75,6 +78,9 @@ describe('service account membership exclusions', () => {
 
     expect(rendered).toContain(
       'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id"'
+    );
+    expect(rendered).toContain(
+      '"organization_service_accounts"."organization_id" = "parent_organization_memberships"."organization_id"'
     );
     expect(rendered).toContain(
       '("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL)'

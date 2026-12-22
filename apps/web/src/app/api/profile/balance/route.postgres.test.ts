@@ -214,7 +214,7 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
     });
   });
 
-  test('returns zero for a billing manager and for a suspended service account', async () => {
+  test('returns zero for a billing manager and refuses suspended or deleted service accounts', async () => {
     const owner = await createAccount();
     const organization = await createTestOrganization('Non-spending org', owner.id, 5_000_000);
 
@@ -233,9 +233,106 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
       name: 'Suspended bot',
       status: 'suspended',
     });
-    await expect(expectProfileBalance(suspendedBot, organization.id)).resolves.toEqual({
-      balance: 0,
-      isDepleted: true,
+    const suspendedResponse = await balanceRequest(suspendedBot, organization.id);
+    expect(suspendedResponse.status).toBe(403);
+    await expect(suspendedResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (not a member of the organization)',
+    });
+
+    const deletedBot = await createAccount({ is_bot: true });
+    await addUserToOrganization(organization.id, deletedBot.id, 'member');
+    await db.insert(organization_service_accounts).values({
+      organization_id: organization.id,
+      kilo_user_id: deletedBot.id,
+      name: 'Deleted bot',
+      status: 'active',
+      deleted_at: new Date().toISOString(),
+    });
+    const deletedResponse = await balanceRequest(deletedBot, organization.id);
+    expect(deletedResponse.status).toBe(403);
+    await expect(deletedResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (not a member of the organization)',
+    });
+
+    const colleague = await createAccount();
+    await addUserToOrganization(organization.id, colleague.id, 'member');
+    await expect(expectProfileBalance(colleague, organization.id)).resolves.toEqual({
+      balance: 5,
+      isDepleted: false,
+    });
+  });
+
+  test('applies service account status to inherited parent organization access', async () => {
+    const owner = await createAccount();
+    const parent = await createTestOrganization('Parent org', owner.id, 0);
+    const child = await createTestOrganization('Child org', owner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    const activeBot = await createAccount({ is_bot: true });
+    await addUserToOrganization(parent.id, activeBot.id, 'owner');
+    await db.insert(organization_service_accounts).values({
+      organization_id: parent.id,
+      kilo_user_id: activeBot.id,
+      name: 'Active parent bot',
+      status: 'active',
+    });
+    const activeResponse = await balanceRequest(activeBot, child.id);
+    expect(activeResponse.status).toBe(200);
+    await expect(activeResponse.json()).resolves.toEqual({ balance: 0, isDepleted: true });
+
+    const suspendedBot = await createAccount({ is_bot: true });
+    await addUserToOrganization(parent.id, suspendedBot.id, 'owner');
+    await db.insert(organization_service_accounts).values({
+      organization_id: parent.id,
+      kilo_user_id: suspendedBot.id,
+      name: 'Suspended parent bot',
+      status: 'suspended',
+    });
+    const suspendedResponse = await balanceRequest(suspendedBot, child.id);
+    expect(suspendedResponse.status).toBe(403);
+    await expect(suspendedResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (not a member of the organization)',
+    });
+
+    const deletedBot = await createAccount({ is_bot: true });
+    await addUserToOrganization(parent.id, deletedBot.id, 'owner');
+    await db.insert(organization_service_accounts).values({
+      organization_id: parent.id,
+      kilo_user_id: deletedBot.id,
+      name: 'Deleted parent bot',
+      status: 'active',
+      deleted_at: new Date().toISOString(),
+    });
+    const deletedResponse = await balanceRequest(deletedBot, child.id);
+    expect(deletedResponse.status).toBe(403);
+    await expect(deletedResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (not a member of the organization)',
+    });
+  });
+
+  test('keeps membership access when the service account record belongs to another organization', async () => {
+    const owner = await createAccount();
+    const target = await createTestOrganization('Target org', owner.id, 5_000_000);
+    const other = await createTestOrganization('Other org', owner.id, 0);
+    const member = await createAccount({ is_bot: true });
+    await addUserToOrganization(target.id, member.id, 'member');
+    await db.insert(organization_service_accounts).values({
+      organization_id: other.id,
+      kilo_user_id: member.id,
+      name: 'Other organization bot',
+      status: 'suspended',
+    });
+
+    await expect(expectProfileBalance(member, target.id)).resolves.toEqual({
+      balance: 5,
+      isDepleted: false,
     });
   });
 

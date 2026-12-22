@@ -1433,7 +1433,10 @@ Production uses the private R2 bucket `session-sync`, the Hyperdrive configurati
 Every runtime secret read uses that STS bundle; there is no source selector and no fallback to
 legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
-column grants on only the account, device-session, and membership columns that exchange reads.
+column grants on only the account, device-session, membership, and service-account status columns
+that exchange reads. Migration 0551 grants `session_sync_reader` SELECT on those
+`public.organization_service_accounts` columns (`kilo_user_id`, `organization_id`, `status`,
+`deleted_at`) if the role already exists.
 It also reads `public.organization_local_session_sync_policy`, which exposes only
 `organization_id` and the effective `policy`, never `organizations.settings`. Migration 0474
 creates the view and grants `session_sync_reader` SELECT if the role already exists.

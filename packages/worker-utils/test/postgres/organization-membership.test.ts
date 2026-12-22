@@ -266,4 +266,28 @@ describe('findEffectiveOrganizationMemberRole', () => {
 
     await expectEffectiveRole({ kiloUserId: deletedUserId, organizationId: deletedChildId }, null);
   });
+
+  it('applies a service account record only to its own organization', async () => {
+    const kiloUserId = await insertUser();
+    const memberOrganizationId = await insertOrganization();
+    const serviceAccountOrganizationId = await insertOrganization();
+    await insertMembership(memberOrganizationId, kiloUserId, 'member');
+    await insertServiceAccount(serviceAccountOrganizationId, kiloUserId, { status: 'suspended' });
+
+    await expectEffectiveRole({ kiloUserId, organizationId: memberOrganizationId }, 'member');
+    await expect(
+      hasOrganizationAccess(client.db, { kiloUserId, organizationId: memberOrganizationId })
+    ).resolves.toBe(true);
+  });
+
+  it('applies an inherited service account record only to its own parent organization', async () => {
+    const kiloUserId = await insertUser();
+    const parentOrganizationId = await insertOrganization();
+    const childOrganizationId = await insertOrganization(parentOrganizationId);
+    const unrelatedOrganizationId = await insertOrganization();
+    await insertMembership(parentOrganizationId, kiloUserId, 'owner');
+    await insertServiceAccount(unrelatedOrganizationId, kiloUserId, { deleted: true });
+
+    await expectEffectiveRole({ kiloUserId, organizationId: childOrganizationId }, 'owner');
+  });
 });

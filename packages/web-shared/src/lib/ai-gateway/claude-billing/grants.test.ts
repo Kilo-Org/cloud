@@ -857,6 +857,10 @@ describe('Claude billing grants', () => {
     });
 
     // Erasing the payer's own connector turns it gone even with an active grant writer.
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: null })
+      .where(eq(kilocode_users.id, grantCreator.id));
     await grantConnector(grantCreator.id);
     await db
       .update(kilocode_users)

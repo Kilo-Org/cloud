@@ -4,6 +4,7 @@ import {
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import type { notifyOrganizationBalanceAlert } from './balance-alert';
+import type * as ContainerUsageMeterSecrets from './secrets';
 
 type AlertEnv = Parameters<typeof notifyOrganizationBalanceAlert>[0];
 type MintTokens = NonNullable<WebInternalAuthEnv['STS']>['mintTokens'];
@@ -60,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.doUnmock('./secrets');
 });
 
 async function notify(f: Fixture, organizationId = 'org-1') {
@@ -164,9 +166,21 @@ describe('balance alert outside production', () => {
       f.env.STS_ISSUER = LOCAL_STS_ISSUER;
       const mint = vi.spyOn(f.env.STS!, 'mintTokens');
       const fetchMock = stubFetch();
+      // A valid proof lets an unguarded loopback sender reach the mint; the guard must refuse
+      // before the broker proof or any sender credential resolution runs.
+      const brokerProof = vi.fn(() => ({
+        key: 'synthetic-sts-worker-test-broker-key',
+        caller: 'container-usage-meter',
+        environment: 'production' as const,
+      }));
+      vi.doMock('./secrets', async importOriginal => ({
+        ...(await importOriginal<typeof ContainerUsageMeterSecrets>()),
+        containerUsageMeterBrokerProof: brokerProof,
+      }));
 
       await notify(f);
 
+      expect(brokerProof).not.toHaveBeenCalled();
       expect(mint).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(f.store).not.toHaveBeenCalled();

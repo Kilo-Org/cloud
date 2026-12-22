@@ -15,7 +15,6 @@ const { DurableObjectMock } = vi.hoisted(() => ({
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: DurableObjectMock }));
 
-import { customerBillingFailureSchema } from '@kilocode/session-ingest-contracts';
 import {
   createContainerUsageClient,
   type BudgetVerdict,
@@ -31,7 +30,10 @@ import { MeteredBillingLifecycle } from '../metered-billing-lifecycle.js';
 import { ContainersBillingScheduler } from './containers-billing.js';
 import { CONTROL_SUPERVISOR_PATH } from '../sandbox-control/container-paths.js';
 import { SandboxContainers, type ContainerInstanceSize } from './SandboxContainers.js';
-import type { NativeBillingStopRequest } from '../shared/control-plane-protocol.js';
+import {
+  nativeBillingStopRequestSchema,
+  type NativeBillingStopRequest,
+} from '../shared/control-plane-protocol.js';
 
 const RECORD_KEY = 'containers:record:v1';
 const BILLING_CONTEXT_KEY = 'container-usage:billing-context:v1';
@@ -1004,8 +1006,8 @@ describe('ContainersBilling physical lifecycle', () => {
 
     expect(billingStopRequests).toHaveLength(1);
     expect(billingStopRequests[0].billingFailure.payer).toEqual({ type: 'user', id: 'user-1' });
-    expect(customerBillingFailureSchema.parse(billingStopRequests[0].billingFailure)).toEqual(
-      billingStopRequests[0].billingFailure
+    expect(nativeBillingStopRequestSchema.parse(billingStopRequests[0])).toEqual(
+      billingStopRequests[0]
     );
   });
 

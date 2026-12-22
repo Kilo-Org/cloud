@@ -30,6 +30,7 @@ async function serve(
     onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
     isPrivilegedPort?: (port: number | undefined) => boolean;
     useDefaultPortCheck?: boolean;
+    requirePrivilegedSourcePort?: boolean;
   } = {}
 ) {
   const launch = vi.fn(async (_grant: AwsStackProxyGrant) => Response.json({ argv: ['wrapper'] }));
@@ -53,6 +54,7 @@ async function serve(
     isPrivilegedPort: options.useDefaultPortCheck
       ? undefined
       : (options.isPrivilegedPort ?? (() => true)),
+    requirePrivilegedSourcePort: options.requirePrivilegedSourcePort,
     lookup,
     certificateAuthority: () => '-----BEGIN CERTIFICATE-----\n',
     launch,
@@ -427,12 +429,15 @@ describe('stack proxy VM endpoints', () => {
     expect(isPrivilegedSourcePort(undefined)).toBe(false);
   });
 
-  it('rejects unprivileged /launch and /stopped without invoking handlers or consuming limits', async () => {
+  it('rejects unprivileged /launch and /stopped when the rollout flag is enabled without consuming limits', async () => {
     const events: UnprivilegedVmEndpointEvent[] = [];
     let privileged = false;
+    let current = 0;
     const f = await serve(true, {
+      now: () => current,
       isPrivilegedPort: () => privileged,
       onUnprivilegedPort: event => events.push(event),
+      requirePrivilegedSourcePort: true,
     });
     try {
       for (let i = 0; i < 25; i++) {
@@ -443,26 +448,52 @@ describe('stack proxy VM endpoints', () => {
       }
       expect(f.launch).not.toHaveBeenCalled();
       expect(f.stopped).not.toHaveBeenCalled();
-      expect(events.map(e => e.path)).toEqual([
-        ...Array(25).fill('/launch'),
-        ...Array(10).fill('/stopped'),
-      ]);
+      expect(events.map(e => e.path)).toEqual(['/launch', '/stopped']);
       expect(events.every(e => e.grant.instanceId === grant.instanceId)).toBe(true);
+      current = 10_000;
+      expect((await f.call('/launch')).status).toBe(403);
+      expect(events.filter(e => e.path === '/launch')).toHaveLength(2);
       expect((await f.call('/ca.pem')).status).toBe(200);
       expect((await f.call('/launch', 'POST')).status).toBe(405);
 
       privileged = true;
-      expect((await f.call('/launch')).status).toBe(200);
-      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      for (let i = 0; i < 20; i++) {
+        expect((await f.call('/launch')).status).toBe(200);
+      }
+      for (let i = 0; i < 5; i++) {
+        expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      }
     } finally {
       f.server.close();
     }
   });
 
-  it('rejects real ephemeral source ports on /launch and /stopped by default', async () => {
+  it('serves /launch and /stopped from ephemeral source ports while the rollout flag is off', async () => {
     const events: UnprivilegedVmEndpointEvent[] = [];
     const f = await serve(true, {
       useDefaultPortCheck: true,
+      onUnprivilegedPort: event => events.push(event),
+    });
+    try {
+      expect((await f.call('/ca.pem')).status).toBe(200);
+      expect((await f.call('/launch')).status).toBe(200);
+      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect(f.launch).toHaveBeenCalledWith(grant, expect.anything());
+      expect(f.stopped).toHaveBeenCalledWith(grant, expect.anything());
+      expect(events.map(e => e.path)).toEqual(['/launch', '/stopped']);
+      expect(
+        events.every(e => e.grant.instanceId === grant.instanceId && (e.remotePort ?? 0) >= 1024)
+      ).toBe(true);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('rejects real ephemeral source ports when the rollout flag is enabled', async () => {
+    const events: UnprivilegedVmEndpointEvent[] = [];
+    const f = await serve(true, {
+      useDefaultPortCheck: true,
+      requirePrivilegedSourcePort: true,
       onUnprivilegedPort: event => events.push(event),
     });
     try {
@@ -475,6 +506,37 @@ describe('stack proxy VM endpoints', () => {
         events.every(e => e.grant.instanceId === grant.instanceId && (e.remotePort ?? 0) >= 1024)
       ).toBe(true);
       expect((await f.call('/ca.pem')).status).toBe(200);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('bounds unprivileged telemetry samples per source and endpoint while the rollout flag is off', async () => {
+    const events: UnprivilegedVmEndpointEvent[] = [];
+    let current = 0;
+    const f = await serve(true, {
+      now: () => current,
+      isPrivilegedPort: () => false,
+      onUnprivilegedPort: event => events.push(event),
+    });
+    try {
+      for (let i = 0; i < 20; i++) {
+        expect((await f.call('/launch')).status).toBe(200);
+      }
+      for (let i = 0; i < 5; i++) {
+        expect((await f.call('/launch')).status).toBe(429);
+      }
+      for (let i = 0; i < 5; i++) {
+        expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      }
+      for (let i = 0; i < 5; i++) {
+        expect((await f.call('/stopped', 'POST')).status).toBe(429);
+      }
+      expect(events.filter(e => e.path === '/launch')).toHaveLength(1);
+      expect(events.filter(e => e.path === '/stopped')).toHaveLength(1);
+      current = 10_000;
+      expect((await f.call('/launch')).status).toBe(200);
+      expect(events.filter(e => e.path === '/launch')).toHaveLength(2);
     } finally {
       f.server.close();
     }

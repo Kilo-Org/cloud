@@ -31,6 +31,9 @@ const LAUNCH_RATE_CAPACITY = 20;
 const LAUNCH_RATE_REFILL_MS = 1_000;
 const STOPPED_RATE_CAPACITY = 5;
 const STOPPED_RATE_REFILL_MS = 10_000;
+/** Bounds diagnostic samples for requests from port >= 1024 per source and endpoint. */
+const UNPRIVILEGED_TELEMETRY_CAPACITY = 1;
+const UNPRIVILEGED_TELEMETRY_REFILL_MS = 10_000;
 /** Bounds remembered rate-limit sources per endpoint so the maps cannot grow without bound. */
 const MAX_RATE_SOURCES = 1024;
 
@@ -197,9 +200,16 @@ export function createVmEndpointServer(input: {
   onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
   /** Source-port privilege check; injectable for tests that cannot bind privileged ports. */
   isPrivilegedPort?: (port: number | undefined) => boolean;
+  /**
+   * Rolls out rejection of port >= 1024 requests. While false, those requests are still served
+   * and only sampled by onUnprivilegedPort so host images that predate the reserved-port client
+   * keep working. Enable once no live or resumable host image sends them.
+   */
+  requirePrivilegedSourcePort?: boolean;
 }) {
   const now = input.now ?? (() => performance.now());
   const isPrivilegedPort = input.isPrivilegedPort ?? isPrivilegedSourcePort;
+  const requirePrivilegedSourcePort = input.requirePrivilegedSourcePort === true;
   const onUnprivilegedPort =
     input.onUnprivilegedPort ??
     (({ path, grant }) => {
@@ -222,11 +232,39 @@ export function createVmEndpointServer(input: {
   const caRate = createRateLimiter(CA_RATE_CAPACITY, CA_RATE_REFILL_MS, now);
   const launchRate = createRateLimiter(LAUNCH_RATE_CAPACITY, LAUNCH_RATE_REFILL_MS, now);
   const stoppedRate = createRateLimiter(STOPPED_RATE_CAPACITY, STOPPED_RATE_REFILL_MS, now);
+  const unprivilegedLaunchTelemetry = createRateLimiter(
+    UNPRIVILEGED_TELEMETRY_CAPACITY,
+    UNPRIVILEGED_TELEMETRY_REFILL_MS,
+    now
+  );
+  const unprivilegedStoppedTelemetry = createRateLimiter(
+    UNPRIVILEGED_TELEMETRY_CAPACITY,
+    UNPRIVILEGED_TELEMETRY_REFILL_MS,
+    now
+  );
 
   /** One per-source key for both IPv4 and IPv4-mapped IPv6 forms of the same address. */
   function sourceKey(request: IncomingMessage): string {
     const remote = request.socket.remoteAddress;
     return sourceAddress(remote) ?? remote ?? 'unknown';
+  }
+
+  /**
+   * Samples requests from port >= 1024 and, once the rollout gate is enabled, refuses them. The
+   * launch/stopped rate limits stay available to privileged requests.
+   */
+  function handleUnprivilegedPort(
+    path: '/launch' | '/stopped',
+    grant: AwsStackProxyGrant,
+    remotePort: number | undefined,
+    source: string,
+    telemetry: ReturnType<typeof createRateLimiter>
+  ): Response | null {
+    if (isPrivilegedPort(remotePort)) return null;
+    if (telemetry.take(source) === null) {
+      onUnprivilegedPort({ path, grant, remotePort });
+    }
+    return requirePrivilegedSourcePort ? new Response(null, { status: 403 }) : null;
   }
 
   async function route(request: IncomingMessage, signal: AbortSignal): Promise<Response> {
@@ -250,11 +288,15 @@ export function createVmEndpointServer(input: {
     const grant = input.lookup(request.socket.remoteAddress);
     if (!grant) return new Response(null, { status: 403 });
     if (path === '/launch' && request.method === 'GET') {
-      if (!isPrivilegedPort(request.socket.remotePort)) {
-        onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        return new Response(null, { status: 403 });
-      }
       const source = sourceKey(request);
+      const denied = handleUnprivilegedPort(
+        '/launch',
+        grant,
+        request.socket.remotePort,
+        source,
+        unprivilegedLaunchTelemetry
+      );
+      if (denied) return denied;
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
       try {
@@ -268,11 +310,15 @@ export function createVmEndpointServer(input: {
     const bodyless =
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
     if (path === '/stopped' && request.method === 'POST' && bodyless) {
-      if (!isPrivilegedPort(request.socket.remotePort)) {
-        onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        return new Response(null, { status: 403 });
-      }
       const source = sourceKey(request);
+      const denied = handleUnprivilegedPort(
+        '/stopped',
+        grant,
+        request.socket.remotePort,
+        source,
+        unprivilegedStoppedTelemetry
+      );
+      if (denied) return denied;
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
       try {

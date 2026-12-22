@@ -2870,6 +2870,31 @@ describe('bundle delivered key index (B2-M01)', () => {
     );
   }
 
+  const deliveredJson = (secrets: string[], sources: string[]) =>
+    JSON.stringify({
+      type: 'ai.kilo.sts.bundle.delivered',
+      data: { attributes: { secrets, sources } },
+    });
+
+  function measureReads<T>(state: DurableObjectState, fn: () => T): { value: T; rowsRead: number } {
+    const seen: Array<() => number> = [];
+    const origExec = state.storage.sql.exec.bind(state.storage.sql);
+    const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+      query: string,
+      ...bindings: unknown[]
+    ) => {
+      const cursor = origExec(query, ...bindings);
+      seen.push(() => cursor.rowsRead);
+      return cursor;
+    }) as typeof state.storage.sql.exec);
+    try {
+      const value = fn();
+      return { value, rowsRead: seen.reduce((sum, rowsRead) => sum + rowsRead(), 0) };
+    } finally {
+      execSpy.mockRestore();
+    }
+  }
+
   it('binds a 95-name delivery as a scalar json_each object and indexes it identically live and on backfill', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     const names = (prefix: string, count: number) =>
@@ -3120,6 +3145,167 @@ describe('bundle delivered key index (B2-M01)', () => {
     for (const rowsRead of results.countCursors) {
       expect(rowsRead).toBeLessThan(50);
     }
+  });
+
+  it('adds the created_at index and bounds delivery-tail and lastEventAt reads over retained history', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const cutoff = Date.now();
+    const old = cutoff - 100_000;
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 1200)
+         INSERT INTO audit_event (event, created_at)
+         SELECT ?, ? FROM n`,
+        deliveredJson(['HISTORY_KEY:1'], ['own']),
+        old
+      );
+      for (const [createdAt, source] of [
+        [cutoff + 10, 'own'],
+        [cutoff + 20, 'shared'],
+        [cutoff + 30, 'own'],
+      ] as const) {
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          deliveredJson(['TAIL_KEY:1'], [source]),
+          createdAt
+        );
+      }
+      state.storage.sql.exec(
+        'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, 1203)'
+      );
+    });
+    const results = await runInDurableObject(stub, (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      expect(log.backfillDeliveredKeys(state.storage.kv, 2_000, 10_000).done).toBe(true);
+      const indexNames = state.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'audit_event_created_at'"
+        )
+        .toArray();
+      const indexed = measureReads(state, () =>
+        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff)
+      );
+      const fallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff));
+      const lastEvent = measureReads(state, () => log.lastEventAt());
+      const emptyIndexed = measureReads(state, () =>
+        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff + 100)
+      );
+      const emptyFallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff + 100));
+      const emptyLastEvent = measureReads(state, () => log.lastEventAt());
+      // An older sequence with the newest timestamp must still win the covering-index seek.
+      state.storage.sql.exec('UPDATE audit_event SET created_at = ? WHERE seq = 1', cutoff + 40);
+      const outOfOrderLastEvent = measureReads(state, () => log.lastEventAt());
+      return {
+        indexNames,
+        indexed,
+        fallback,
+        lastEvent,
+        emptyIndexed,
+        emptyFallback,
+        emptyLastEvent,
+        outOfOrderLastEvent,
+      };
+    });
+    expect(results.indexNames).toEqual([{ name: 'audit_event_created_at' }]);
+    const expectedTail = {
+      deliveriesNamingKey: 3,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 1203,
+      scannedFromSeq: 1201,
+      scannedMaxSeq: 1203,
+    };
+    expect(results.indexed.value).toEqual(expectedTail);
+    expect(results.fallback.value).toEqual(expectedTail);
+    expect(results.indexed.rowsRead).toBeLessThan(60);
+    expect(results.fallback.rowsRead).toBeLessThan(60);
+    expect(results.lastEvent.value).toBe(cutoff + 30);
+    expect(results.lastEvent.rowsRead).toBeLessThanOrEqual(4);
+    const expectedEmpty = {
+      deliveriesNamingKey: 0,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 1203,
+      scannedFromSeq: 1204,
+      scannedMaxSeq: 1203,
+    };
+    expect(results.emptyIndexed.value).toEqual(expectedEmpty);
+    expect(results.emptyFallback.value).toEqual(expectedEmpty);
+    expect(results.emptyIndexed.rowsRead).toBeLessThan(40);
+    expect(results.emptyFallback.rowsRead).toBeLessThan(40);
+    expect(results.emptyLastEvent.value).toBe(cutoff + 30);
+    expect(results.emptyLastEvent.rowsRead).toBeLessThanOrEqual(4);
+    expect(results.outOfOrderLastEvent.value).toBe(cutoff + 40);
+    expect(results.outOfOrderLastEvent.rowsRead).toBeLessThanOrEqual(4);
+  });
+
+  it('keeps clock-regression holes and unrelayed-only tails bounded to the active window', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const cutoff = Date.now();
+    const old = cutoff - 100_000;
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 800)
+         INSERT INTO audit_event (event, created_at)
+         SELECT ?, ? FROM n`,
+        deliveredJson(['HISTORY_KEY:1'], ['own']),
+        old
+      );
+      for (const [createdAt, secret] of [
+        [cutoff + 10, 'TAIL_KEY:1'],
+        [cutoff - 10, 'TAIL_KEY:1'],
+        [cutoff + 20, 'TAIL_KEY:1'],
+      ] as const) {
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          deliveredJson([secret], ['own']),
+          createdAt
+        );
+      }
+      state.storage.sql.exec(
+        'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, 803)'
+      );
+    });
+    const results = await runInDurableObject(stub, (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      expect(log.backfillDeliveredKeys(state.storage.kv, 1_000, 10_000).done).toBe(true);
+      const holeIndexed = measureReads(state, () =>
+        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff)
+      );
+      const holeFallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff));
+      state.storage.sql.exec('UPDATE audit_watermark SET relayed_seq = 798 WHERE id = 1');
+      const unrelayedIndexed = measureReads(state, () =>
+        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff + 100)
+      );
+      const unrelayedFallback = measureReads(state, () =>
+        log.deliveryTail('TAIL_KEY', cutoff + 100)
+      );
+      return { holeIndexed, holeFallback, unrelayedIndexed, unrelayedFallback };
+    });
+    const expectedHole = {
+      deliveriesNamingKey: 2,
+      unrelayedCount: 0,
+      scannedAll: false,
+      producerHighSeq: 803,
+      scannedFromSeq: 801,
+      scannedMaxSeq: 803,
+    };
+    expect(results.holeIndexed.value).toEqual(expectedHole);
+    expect(results.holeFallback.value).toEqual(expectedHole);
+    expect(results.holeIndexed.rowsRead).toBeLessThan(60);
+    expect(results.holeFallback.rowsRead).toBeLessThan(60);
+    const expectedUnrelayed = {
+      deliveriesNamingKey: 3,
+      unrelayedCount: 5,
+      scannedAll: true,
+      producerHighSeq: 803,
+      scannedFromSeq: 799,
+      scannedMaxSeq: 803,
+    };
+    expect(results.unrelayedIndexed.value).toEqual(expectedUnrelayed);
+    expect(results.unrelayedFallback.value).toEqual(expectedUnrelayed);
+    expect(results.unrelayedIndexed.rowsRead).toBeLessThan(60);
+    expect(results.unrelayedFallback.rowsRead).toBeLessThan(60);
   });
 
   it('rolls back the audit row, index rows and checkpoint when the index write fails', async () => {

@@ -15,6 +15,7 @@ const databaseBackedSuites = [
   '<rootDir>/src/kiloclaw-commit-switch-qualification-repository.test.ts',
   '<rootDir>/src/webhook-events-partitioning.test.ts',
   '<rootDir>/src/device-session-realtime-outbox.test.ts',
+  '<rootDir>/src/spend-alerts-scope-key-backfill-migration.test.ts',
 ];
 
 /** @type {import('jest').Config} */

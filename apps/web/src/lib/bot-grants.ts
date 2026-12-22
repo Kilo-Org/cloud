@@ -62,6 +62,7 @@ function currentInstallation(input: Installation) {
     eq(platform_integrations.id, input.integrationId),
     eq(platform_integrations.platform, input.platform),
     eq(platform_integrations.integration_status, 'active'),
+    isNull(platform_integrations.suspended_at),
     isNull(platform_integrations.auth_invalid_at),
     organizationMatches(platform_integrations.owned_by_organization_id, input.organizationId),
     input.organizationId === null
@@ -88,6 +89,7 @@ function currentInstallation(input: Installation) {
         ),
     input.platform === 'github'
       ? and(
+          eq(platform_integrations.github_connection_role, 'workflow'),
           isNull(platform_integrations.github_disconnected_at),
           exists(
             db
@@ -101,6 +103,7 @@ function currentInstallation(input: Installation) {
                     platform_integrations.platform_installation_id
                   ),
                   eq(github_app_installations.lifecycle_state, 'active'),
+                  isNull(github_app_installations.suspended_at),
                   isNull(github_app_installations.auth_invalid_at),
                   isNull(github_app_installations.deleted_at)
                 )

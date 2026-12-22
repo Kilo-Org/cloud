@@ -31,6 +31,7 @@ import {
   kilocode_users,
   operation_ledgers,
   organizations,
+  platform_bot_grants,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -2040,6 +2041,46 @@ describe('GitHub installation persistence', () => {
         { ...data('990105'), kiloUserId: otherOwnerId }
       )
     ).resolves.toEqual({ ok: false, reason: 'shared_installation_disabled' });
+  });
+
+  test('retires active bot grants when the workflow role transfers and demotes the former holder', async () => {
+    const first = await connectVerifiedGitHubInstallation(
+      { type: 'user', id: ownerId },
+      data('990107')
+    );
+    if (!first.ok) throw new Error('Expected the first personal owner to connect');
+    const grantId = '1b4e28ba-2fa1-11d2-883f-0016d3cca427';
+    await db.insert(platform_bot_grants).values({
+      grant_id: grantId,
+      environment: 'development',
+      platform: 'github',
+      platform_integration_id: first.integrationId,
+      provider_installation_id: '990107',
+      provider_account_id: 'actor-1',
+      kilo_user_id: ownerId,
+      organization_id: null,
+    });
+    await db
+      .update(platform_integrations)
+      .set({ auth_invalid_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, first.integrationId));
+
+    const second = await connectVerifiedGitHubInstallation(
+      { type: 'user', id: otherOwnerId },
+      { ...data('990107'), kiloUserId: otherOwnerId }
+    );
+    expect(second).toEqual({ ok: true, integrationId: expect.any(String) });
+
+    const [demoted] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, first.integrationId));
+    expect(demoted?.github_connection_role).toBe('agent_only');
+    const [grant] = await db
+      .select({ revoked_at: platform_bot_grants.revoked_at })
+      .from(platform_bot_grants)
+      .where(eq(platform_bot_grants.grant_id, grantId));
+    expect(grant?.revoked_at).not.toBeNull();
   });
 
   test('frees a non-allowlisted organization to connect a different installation after local disconnect', async () => {

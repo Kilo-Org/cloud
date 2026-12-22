@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  github_app_installations,
   kilocode_users,
   organization_memberships,
   organizations,
@@ -361,6 +362,96 @@ it('maps non-ok workflow grant outcomes without opening a transaction', async ()
       providerAccountId: 'actor-owner',
     })
   ).resolves.toBe('unavailable');
+});
+
+it('requires a live workflow GitHub installation and an unsuspended integration', async () => {
+  const githubIntegrationId = randomUUID();
+  const githubInstallationId = randomUUID();
+  const githubInstallationNumericId = '991234567';
+  const githubProviderAccount = 'github-account';
+  const githubGrantId = randomUUID();
+  const canonical = {
+    id: githubInstallationId,
+    github_app_type: 'standard' as const,
+    installation_id: githubInstallationNumericId,
+    lifecycle_state: 'active' as const,
+  };
+  const githubInstallation = {
+    platform: 'github' as const,
+    integrationId: githubIntegrationId,
+    organizationId,
+  };
+  const githubProof = {
+    ...githubInstallation,
+    subject: owner,
+    grantId: githubGrantId,
+  };
+  await db.insert(github_app_installations).values(canonical);
+  await db.insert(platform_integrations).values({
+    id: githubIntegrationId,
+    owned_by_organization_id: organizationId,
+    platform: 'github',
+    integration_type: 'app',
+    platform_installation_id: githubInstallationNumericId,
+    github_installation_id: githubInstallationId,
+    github_connection_role: 'workflow',
+    integration_status: 'active',
+  });
+  await db.insert(platform_bot_grants).values({
+    grant_id: githubGrantId,
+    environment: 'development',
+    platform: 'github',
+    platform_integration_id: githubIntegrationId,
+    provider_installation_id: githubInstallationNumericId,
+    provider_account_id: githubProviderAccount,
+    kilo_user_id: owner,
+    organization_id: organizationId,
+  });
+  try {
+    await expect(validateBotGrant(githubProof)).resolves.toBe(true);
+    await expect(
+      lookupBotGrant({
+        ...githubInstallation,
+        subject: owner,
+        providerAccountId: githubProviderAccount,
+      })
+    ).resolves.toBe(githubGrantId);
+
+    await db
+      .update(platform_integrations)
+      .set({ github_connection_role: 'agent_only' })
+      .where(eq(platform_integrations.id, githubIntegrationId));
+    await expect(validateBotGrant(githubProof)).resolves.toBe(false);
+    await expect(validateBotGrantPayer(githubProof)).resolves.toBeNull();
+
+    await db
+      .update(platform_integrations)
+      .set({
+        github_connection_role: 'workflow',
+        suspended_at: new Date().toISOString(),
+      })
+      .where(eq(platform_integrations.id, githubIntegrationId));
+    await expect(validateBotGrant(githubProof)).resolves.toBe(false);
+
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: null })
+      .where(eq(platform_integrations.id, githubIntegrationId));
+    await db
+      .update(github_app_installations)
+      .set({ suspended_at: new Date().toISOString() })
+      .where(eq(github_app_installations.id, githubInstallationId));
+    await expect(validateBotGrant(githubProof)).resolves.toBe(false);
+    await expect(validateBotGrantPayer(githubProof)).resolves.toBeNull();
+  } finally {
+    await db
+      .delete(platform_bot_grants)
+      .where(eq(platform_bot_grants.platform_integration_id, githubIntegrationId));
+    await db.delete(platform_integrations).where(eq(platform_integrations.id, githubIntegrationId));
+    await db
+      .delete(github_app_installations)
+      .where(eq(github_app_installations.id, githubInstallationId));
+  }
 });
 
 it('rejects a superseded grant and does not revive retired consent after unsuspension', async () => {

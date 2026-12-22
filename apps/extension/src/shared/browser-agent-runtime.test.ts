@@ -716,6 +716,61 @@ describe('agent browser calls', () => {
     expect(withheldFrames).toStrictEqual([FRAME_ORIGIN]);
   });
 
+  it('reports a frame attached after preflight as withheld', async () => {
+    const { cdp, runtime } = await createHarness();
+    const lateOrigin = 'https://late.example.com';
+    const mainOnly = {
+      frameTree: {
+        frame: {
+          id: 'main',
+          securityOrigin: MAIN_ORIGIN,
+          url: `${MAIN_ORIGIN}/dashboard`,
+        },
+      },
+    };
+    const withLateFrame = {
+      frameTree: {
+        childFrames: [
+          {
+            frame: {
+              id: 'late',
+              parentId: 'main',
+              securityOrigin: lateOrigin,
+              url: `${lateOrigin}/widget`,
+            },
+          },
+        ],
+        frame: {
+          id: 'main',
+          securityOrigin: MAIN_ORIGIN,
+          url: `${MAIN_ORIGIN}/dashboard`,
+        },
+      },
+    };
+    let calls = 0;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': () => {
+        calls += 1;
+
+        return calls === 1 ? mainOnly : withLateFrame;
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    const { result, withheldFrames } = expectResult(outcome, 'expected a snapshot result');
+
+    expect(String(result.value)).toContain(`[origin withheld: ${lateOrigin}]`);
+    expect(withheldFrames).toStrictEqual([lateOrigin]);
+  });
+
   it('splices the iframe in once its origin is approved and still drops its withheld console entries', async () => {
     const { cdp, runtime } = await createHarness();
     const authorized = [readGrant, { class: 'read' as const, origin: FRAME_ORIGIN }];

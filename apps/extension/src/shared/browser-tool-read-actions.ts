@@ -600,15 +600,15 @@ const snapshotRootFrameId = async (
   deps: BrowserReadActionDeps,
   target: string,
   readFrames: () => Promise<AgentFrameInventory>
-): Promise<string | undefined> => {
+): Promise<{ readonly frameId?: string; readonly inventory?: AgentFrameInventory }> => {
   try {
     const backendNodeId = await resolveTargetBackendNodeId(deps.session, target);
-    const { frames } = await readFrames();
-    const frame = await frameWithOwnerNode(deps.session, frames, backendNodeId);
+    const inventory = await readFrames();
+    const frame = await frameWithOwnerNode(deps.session, inventory.frames, backendNodeId);
 
-    return frame?.id;
+    return { ...(frame === undefined ? {} : { frameId: frame.id }), inventory };
   } catch {
-    return undefined;
+    return {};
   }
 };
 
@@ -628,15 +628,19 @@ const captureScopedSnapshot = async (
   const target = options.target ?? '';
   const readFrames = frameReaderFor(deps);
   // A granted iframe is read through its own frame document; an untargeted call keeps the whole tab.
-  const rootFrameId =
-    target === '' ? undefined : await snapshotRootFrameId(deps, target, readFrames);
+  const resolved: { readonly frameId?: string; readonly inventory?: AgentFrameInventory } =
+    target === '' ? {} : await snapshotRootFrameId(deps, target, readFrames);
+  const { frameId, inventory } = resolved;
+  // Reuse the single fresh inventory already read to resolve a targeted frame, so the targeted snapshot queries Page.getFrameTree once.
+  const snapshotReadFrames =
+    inventory === undefined ? readFrames : () => Promise.resolve(inventory);
 
   return captureAgentSnapshotView(deps.session, deps.agentScope, {
     ...(options.depth === undefined ? {} : { depth: options.depth }),
     ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
     mergeRefs: mergeRefs || target !== '',
-    ...(rootFrameId === undefined ? {} : { rootFrameId }),
-    readFrames,
+    ...(frameId === undefined ? {} : { rootFrameId: frameId }),
+    readFrames: snapshotReadFrames,
   });
 };
 
@@ -709,30 +713,23 @@ const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 
 interface AgentMaskBoxes {
   readonly boxes: readonly ScreenshotBox[];
+  readonly inventory?: AgentFrameInventory | undefined;
 }
 
-/**
- * Probes the withheld frames and sensitive fields for an agent capture while
- * the screenshot itself is still being captured. The boxes are viewport-relative
- * (`DOM.getBoxModel` quads); the capture translates them into its coordinate
- * space once its geometry is known.
- */
-const readAgentMaskBoxes = async (
-  deps: BrowserReadActionDeps
+const INCOMPLETE_FRAME_INVENTORY_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+
+const probeAgentMaskBoxes = async (
+  deps: BrowserReadActionDeps,
+  inventory: AgentFrameInventory
 ): Promise<AgentMaskBoxes | { readonly error: string }> => {
   if (deps.agentScope === undefined) {
     return { boxes: [] };
   }
 
-  const readFrames = frameReaderFor(deps);
-  const inventory = await readFrames();
-
   if (!inventory.complete) {
     // An unread frame list cannot be masked: blacking out nothing would ship the very pixels scoping exists to hide.
-    return {
-      error:
-        'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-    };
+    return { error: INCOMPLETE_FRAME_INVENTORY_ERROR };
   }
 
   const { frames } = inventory;
@@ -754,6 +751,39 @@ const readAgentMaskBoxes = async (
 
   return { boxes: [...maskedRegions.boxes, ...fields.boxes] };
 };
+
+/**
+ * Probes the withheld frames and sensitive fields for an agent capture while
+ * the screenshot itself is still being captured. The boxes are viewport-relative
+ * (`DOM.getBoxModel` quads); the capture translates them into its coordinate
+ * space once its geometry is known.
+ */
+const readAgentMaskBoxes = async (
+  deps: BrowserReadActionDeps
+): Promise<AgentMaskBoxes | { readonly error: string }> => {
+  if (deps.agentScope === undefined) {
+    return { boxes: [] };
+  }
+
+  const inventory = await frameReaderFor(deps)();
+  const probes = await probeAgentMaskBoxes(deps, inventory);
+
+  return 'error' in probes ? probes : { ...probes, inventory };
+};
+
+const frameInventorySignature = (inventory: AgentFrameInventory): string =>
+  JSON.stringify({
+    childSessions: [...inventory.childSessions].toSorted(([left], [right]) =>
+      left.localeCompare(right)
+    ),
+    complete: inventory.complete,
+    frames: inventory.frames.map(frame => ({
+      id: frame.id,
+      origin: frame.origin,
+      parentId: frame.parentId,
+      url: frame.url,
+    })),
+  });
 
 const maskAgentScreenshot = async (
   deps: BrowserReadActionDeps,
@@ -1142,7 +1172,32 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     throw probeSettled.error;
   }
 
-  const probes = probeSettled === undefined ? { boxes: [] } : probeSettled.probes;
+  const probes: AgentMaskBoxes | { readonly error: string } =
+    probeSettled === undefined ? { boxes: [] } : probeSettled.probes;
+
+  let maskProbes: AgentMaskBoxes | { readonly error: string } = probes;
+
+  if (deps.agentScope !== undefined && probeSettled !== undefined && !('error' in probes)) {
+    // A frame may have attached or navigated cross-origin while the pixels were captured: verify the inventory after capture settles.
+    const postInventory = await frameReaderFor(deps)();
+
+    if (!postInventory.complete) {
+      return fail(INCOMPLETE_FRAME_INVENTORY_ERROR);
+    }
+
+    if (
+      probes.inventory === undefined ||
+      frameInventorySignature(probes.inventory) !== frameInventorySignature(postInventory)
+    ) {
+      const postProbes = await probeAgentMaskBoxes(deps, postInventory);
+
+      if ('error' in postProbes) {
+        return fail(postProbes.error);
+      }
+
+      maskProbes = { boxes: [...probes.boxes, ...postProbes.boxes] };
+    }
+  }
 
   const mediaType = screenshotMediaType(type);
   const masked = await maskAgentScreenshot(deps, {
@@ -1166,7 +1221,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
       ? { imageScale: 1 }
       : {}),
     mediaType,
-    probes,
+    probes: maskProbes,
   });
 
   if ('error' in masked) {

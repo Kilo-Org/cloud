@@ -4286,7 +4286,7 @@ export const createBrowserRuntime = ({
       });
       const session = tabSession;
 
-      // One frame read per call: the grant check, the tool (a screenshot masks from the same tree) and the withheld report share it.
+      // One frame read per check phase: preflight reads its own tree, and the tool and withheld report read fresh ones so frames attached or navigated meanwhile are not missed.
       const readFrames = createAgentFrameReader(session);
 
       /** The tab interceptor this call armed, so an exception before its settle still drops this call's ledger. */
@@ -5220,7 +5220,7 @@ export const createBrowserRuntime = ({
                       return noteTabCreated(openedTabId, openerTabId);
                     },
                   }),
-              readFrames,
+              readFrames: createAgentFrameReader(runSession),
               ...(options?.now === undefined ? {} : { now: options.now }),
               ...(runtimeWebMcpHooks.webMcpDiscover === undefined
                 ? {}
@@ -5720,14 +5720,14 @@ export const createBrowserRuntime = ({
           return lateIntercepted;
         }
 
-        // A read never navigates, so its tree is the one the preflight saw; an act or navigate call may have replaced it, and a stale list would under-report.
-        const withheldReader =
-          preflight?.class === 'read' ? readFrames : createAgentFrameReader(runSession);
-
+        // The tool may have changed the tree (a navigation, a new iframe or a cross-origin frame commit), so the withheld report always reads fresh.
         return {
           kind: 'result',
           result: finalResult,
-          withheldFrames: await withheldOriginsFor(withheldReader, agentContext.authorized),
+          withheldFrames: await withheldOriginsFor(
+            createAgentFrameReader(runSession),
+            agentContext.authorized
+          ),
         };
       } catch (error) {
         // A throw before the tool ran leaves the tab this call opened unused: close it rather than orphan it.

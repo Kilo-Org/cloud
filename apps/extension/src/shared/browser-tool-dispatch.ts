@@ -17,6 +17,7 @@ import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import { createAgentFrameReader } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
 import { maskIsolatedAgentScreenshot } from './browser-agent-isolated-probe';
+import type { IsolatedAgentFrame } from './browser-agent-isolated-probe';
 import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
 import type { BrowserToolSession } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
@@ -210,6 +211,24 @@ export interface RunKiloBrowserToolInput {
   readonly toolName: string;
 }
 
+/** Frames present with the same origin and parent in both inventories: only these may stay unmasked. */
+const framesInBothInventories = (
+  pre: AgentFrameInventory,
+  post: AgentFrameInventory
+): readonly IsolatedAgentFrame[] => {
+  if (!pre.complete || !post.complete) {
+    return [];
+  }
+
+  const postById = new Map(post.frames.map(frame => [frame.id, frame]));
+
+  return pre.frames.filter(frame => {
+    const live = postById.get(frame.id);
+
+    return live !== undefined && live.origin === frame.origin && live.parentId === frame.parentId;
+  });
+};
+
 /**
  * Dispatches one browser tool: looks the handler up in the registry, gates on
  * the session's platform availability, validates the arguments against the
@@ -272,7 +291,7 @@ export const runKiloBrowserTool = async ({
       }
 
       // Agent captures hide every frame and field the scope withholds; frame discovery overlaps the capture.
-      const [result, inventory] = await Promise.all([
+      const [result, preInventory] = await Promise.all([
         session.callTool(toolName, parsedArgs.data, { ...scope, readFrames }),
         readFrames(),
       ]);
@@ -281,10 +300,13 @@ export const runKiloBrowserTool = async ({
         return result;
       }
 
+      // A frame may have attached or navigated cross-origin while the pixels were captured: re-read the inventory after capture settles.
+      const postInventory = await readFrames();
+
       return await maskIsolatedAgentScreenshot({
         capture: result,
-        frames: inventory.complete ? inventory.frames : [],
-        probe: inventory.complete ? session.isolatedProbe : undefined,
+        frames: framesInBothInventories(preInventory, postInventory),
+        probe: preInventory.complete && postInventory.complete ? session.isolatedProbe : undefined,
         readableOrigins: scope.readableOrigins,
       });
     }

@@ -261,9 +261,9 @@ export const readAgentFrameTree = async (
 };
 
 /**
- * One call's frame inventory. A screenshot's grant check, its mask and its
- * withheld-origins report all need the same tree, and the tree can change
- * between them, so the call reads it once and shares the answer.
+ * Coalesces concurrent frame reads into one in-flight read. The pending slot
+ * clears as soon as the read settles, so sequential phases always observe
+ * newly attached or cross-origin-navigated frames instead of a cached tree.
  */
 export const createAgentFrameReader = (
   session: AgentFrameSession
@@ -271,7 +271,11 @@ export const createAgentFrameReader = (
   let pending: Promise<AgentFrameInventory> | undefined = undefined;
 
   return () => {
-    pending ??= readAgentFrames(session);
+    if (pending === undefined) {
+      pending = readAgentFrames(session).finally(() => {
+        pending = undefined;
+      });
+    }
 
     return pending;
   };

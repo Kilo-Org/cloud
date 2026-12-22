@@ -853,6 +853,78 @@ describe('browser_take_screenshot', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('masks and fails closed when a frame inventory changes or breaks during capture', async () => {
+    const mainFrame: BrowserAgentFrame = {
+      id: 'main',
+      origin: 'https://app.example.com',
+      url: 'https://app.example.com/dashboard',
+    };
+    const payFrame: BrowserAgentFrame = {
+      id: 'f1',
+      origin: 'https://pay.example.com',
+      parentId: 'main',
+      url: 'https://pay.example.com/widget',
+    };
+    const iframeBox = {
+      content: [40, 60, 240, 60, 240, 260, 40, 260],
+      height: 200,
+      width: 200,
+    };
+    const layoutMetrics = {
+      cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+      cssVisualViewport: { pageX: 0, pageY: 0 },
+      layoutViewport: { clientHeight: 400, clientWidth: 800 },
+    };
+    let reads = 0;
+    const readFrames = async (): Promise<AgentFrameInventory> => {
+      reads += 1;
+
+      return {
+        childSessions: new Map(),
+        complete: true,
+        frames: reads === 1 ? [mainFrame] : [mainFrame, payFrame],
+      };
+    };
+    const { session } = createSession({
+      boxes: { 99: iframeBox },
+      layoutMetrics,
+    });
+    const recorded: ScreenshotMaskInput[] = [];
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: async input => {
+        recorded.push(input);
+
+        return { dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true };
+      },
+      readFrames,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(reads).toBe(2);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]?.boxes).toStrictEqual([{ height: 200, left: 40, top: 60, width: 200 }]);
+
+    const incompleteResult = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { type: 'png' },
+      createSession({ layoutMetrics }).session,
+      {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+        maskScreenshot: async () => ({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true }),
+        readFrames: async () => {
+          reads += 1;
+
+          return reads % 2 === 1
+            ? { childSessions: new Map(), complete: true, frames: [mainFrame] }
+            : { childSessions: new Map(), complete: false, frames: [] };
+        },
+      }
+    );
+
+    expect(incompleteResult.ok).toBe(false);
+  });
+
   it('measures an element box and layout metrics concurrently', async () => {
     const base = createSession({
       layoutMetrics: {

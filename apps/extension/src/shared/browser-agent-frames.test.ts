@@ -4,6 +4,7 @@ import {
   buildScopedSnapshot,
   captureAgentAriaSnapshot,
   captureAgentSnapshotView,
+  createAgentFrameReader,
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
@@ -194,6 +195,102 @@ describe('frame tree reading', () => {
     const session = createFakeSession({ 'Page.getFrameTree': () => frameTreePayload(FRAMES) });
 
     await expect(readAgentFrameTree(session)).resolves.toStrictEqual(FRAMES);
+  });
+
+  it('reads fresh frames after each settlement while coalescing concurrent reads', async () => {
+    const tree = { current: frameTreePayload([FRAMES[0]]) };
+    const childFrames = new Map<string, { readonly sessionId: string; readonly url: string }>();
+    let frameTreeCalls = 0;
+    const session = createFakeSession(
+      {
+        'Page.getFrameTree': (_params, sessionId) => {
+          frameTreeCalls += 1;
+
+          return sessionId === undefined
+            ? tree.current
+            : {
+                frameTree: {
+                  frame: {
+                    id: 'oop',
+                    parentId: 'main',
+                    securityOrigin: 'https://oop.example.com',
+                    url: 'https://oop.example.com/widget',
+                  },
+                },
+              };
+        },
+      },
+      childFrames
+    );
+    const readFrames = createAgentFrameReader(session);
+
+    await expect(readFrames()).resolves.toMatchObject({ complete: true, frames: [FRAMES[0]] });
+
+    // Same-process iframe and OOPIF attach after the first read.
+    tree.current = frameTreePayload(FRAMES);
+    childFrames.set('oop', { sessionId: 'child-1', url: 'https://oop.example.com/widget' });
+    const attached = await readFrames();
+
+    expect(attached.frames.map(frame => frame.id)).toStrictEqual(['main', 'f1', 'oop']);
+    expect(attached.childSessions.get('oop')).toBe('child-1');
+
+    // The same-process iframe navigates cross-origin after that read.
+    tree.current = frameTreePayload([
+      FRAMES[0],
+      {
+        id: 'f1',
+        origin: 'https://evil.example.com',
+        parentId: 'main',
+        url: 'https://evil.example.com/widget',
+      },
+    ]);
+    childFrames.clear();
+    const navigated = await readFrames();
+
+    expect(navigated.frames.find(frame => frame.id === 'f1')?.origin).toBe(
+      'https://evil.example.com'
+    );
+    expect(navigated.frames.some(frame => frame.id === 'oop')).toBe(false);
+
+    // Two concurrent reads share one command.
+    let gatedCalls = 0;
+    const gate = Promise.withResolvers<void>();
+    const gatedSession = createFakeSession({
+      'Page.getFrameTree': async () => {
+        gatedCalls += 1;
+        await gate.promise;
+
+        return frameTreePayload(FRAMES);
+      },
+    });
+    const gatedReader = createAgentFrameReader(gatedSession);
+    const first = gatedReader();
+    const second = gatedReader();
+    gate.resolve();
+    const [left, right] = await Promise.all([first, second]);
+
+    expect(gatedCalls).toBe(1);
+    expect(left).toBe(right);
+    expect(left.frames).toStrictEqual(FRAMES);
+  });
+
+  it('does not pin a read that failed to report the frame tree', async () => {
+    let fail = true;
+    const session = createFakeSession({
+      'Page.getFrameTree': () => {
+        if (fail) {
+          fail = false;
+
+          throw new Error('tab gone');
+        }
+
+        return frameTreePayload(FRAMES);
+      },
+    });
+    const readFrames = createAgentFrameReader(session);
+
+    await expect(readFrames()).resolves.toMatchObject({ complete: false });
+    await expect(readFrames()).resolves.toMatchObject({ complete: true, frames: FRAMES });
   });
 });
 

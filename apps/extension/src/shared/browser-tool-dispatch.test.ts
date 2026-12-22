@@ -427,6 +427,151 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
     ).resolves.toMatchObject({ ok: false });
   });
 
+  it('keeps only frames readable in both the pre- and post-capture inventories unmasked', async () => {
+    const capture = {
+      ok: true,
+      value: { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', width: 1 },
+    } as const;
+    const mainFrame = {
+      id: '0',
+      origin: 'https://shop.example.com',
+      url: 'https://shop.example.com/',
+    };
+    const payFrame = {
+      id: '12',
+      origin: 'https://pay.example.com',
+      parentId: '0',
+      url: 'https://pay.example.com/',
+    };
+    const movedFrame = {
+      id: '12',
+      origin: 'https://evil.example.com',
+      parentId: '0',
+      url: 'https://evil.example.com/',
+    };
+    const boxRequests: (readonly number[] | undefined)[] = [];
+    const boxesPayload = JSON.stringify({
+      fields: [],
+      owners: [
+        {
+          box: { height: 10, left: -1000, top: -1000, width: 10 },
+          contentBox: { height: 10, left: -1000, top: -1000, width: 10 },
+          frameId: 12,
+          transformed: false,
+        },
+      ],
+    });
+    const probe: IsolatedAgentProbe = async (request, frameIds) => {
+      if (request.kind === 'frame') {
+        return [
+          {
+            frameId: 0,
+            result: JSON.stringify({
+              origin: mainFrame.origin,
+              parentFrameId: null,
+              url: mainFrame.url,
+            }),
+          },
+          {
+            frameId: 12,
+            result: JSON.stringify({
+              origin: payFrame.origin,
+              parentFrameId: 0,
+              url: payFrame.url,
+            }),
+          },
+        ];
+      }
+
+      if (request.kind === 'boxes') {
+        boxRequests.push(frameIds);
+
+        return (frameIds ?? [])
+          .filter(frameId => frameId === 0)
+          .map(frameId => ({ frameId, result: boxesPayload }));
+      }
+
+      return [];
+    };
+    let reads = 0;
+    const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => {
+      reads += 1;
+
+      return {
+        childSessions: new Map(),
+        complete: true,
+        frames: reads === 1 ? [mainFrame, payFrame] : [mainFrame, movedFrame],
+      };
+    });
+    const session = { ...createScriptingFakeSession(capture), isolatedProbe: probe };
+
+    const result = await runKiloBrowserTool({
+      arguments: { scale: 'css' },
+      options: {
+        agentScope: { readableOrigins: [mainFrame.origin, payFrame.origin] },
+        readFrames,
+      },
+      session,
+      toolName: 'browser_take_screenshot',
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(reads).toBe(2);
+    expect(boxRequests).toStrictEqual([[0]]);
+  });
+
+  it('fails closed when the post-capture scripting frame inventory is incomplete', async () => {
+    const capture = {
+      ok: true,
+      value: { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', width: 1 },
+    } as const;
+    const mainFrame = {
+      id: '0',
+      origin: 'https://shop.example.com',
+      url: 'https://shop.example.com/',
+    };
+    const probe: IsolatedAgentProbe = async (request, frameIds) =>
+      request.kind === 'boxes'
+        ? (frameIds ?? []).map(frameId => ({
+            frameId,
+            result: JSON.stringify({ fields: [], owners: [] }),
+          }))
+        : [
+            {
+              frameId: 0,
+              result: JSON.stringify({
+                origin: mainFrame.origin,
+                parentFrameId: null,
+                url: mainFrame.url,
+              }),
+            },
+          ];
+    let reads = 0;
+    const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => {
+      reads += 1;
+
+      return {
+        childSessions: new Map(),
+        complete: reads === 1,
+        frames: reads === 1 ? [mainFrame] : [],
+      };
+    });
+    const session = { ...createScriptingFakeSession(capture), isolatedProbe: probe };
+
+    const result = await runKiloBrowserTool({
+      arguments: { scale: 'css' },
+      options: {
+        agentScope: { readableOrigins: [mainFrame.origin] },
+        readFrames,
+      },
+      session,
+      toolName: 'browser_take_screenshot',
+    });
+
+    expect(result.ok).toBe(false);
+    expect(reads).toBeGreaterThanOrEqual(2);
+  });
+
   it('starts frame discovery before a pending screenshot capture settles', async () => {
     const call = Promise.withResolvers<BrowserToolCallResult>();
     const frameGate = Promise.withResolvers<void>();

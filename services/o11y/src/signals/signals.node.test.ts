@@ -14,7 +14,13 @@ import {
 } from '@kilocode/app-shared/observability';
 
 import { detectZeroSuccess, type SignalFinding } from './detectors';
-import { createClosedEpisode, muteSignalEpisode, transitionSignalEpisode } from './episode-machine';
+import {
+  CONSECUTIVE_BELOW_TO_RESOLVE,
+  createClosedEpisode,
+  FLAP_WINDOW_MS,
+  muteSignalEpisode,
+  transitionSignalEpisode,
+} from './episode-machine';
 import { evaluateInvariant, INVARIANTS } from './invariants';
 import { servedKey, type SignalEventRow } from './noise-filters';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
@@ -76,6 +82,79 @@ describe('episode state machine', () => {
     const closed = transitionSignalEpisode(state, { kind: 'below', atMs: T0 + 6 * MINUTE });
     expect(closed.state.state).toBe('closed');
     expect(closed.notify).toBe(false);
+  });
+
+  it('resolves chronic episodes through consecutive clean windows', () => {
+    const chronic: EpisodeState = {
+      state: 'chronic',
+      openedAtMs: T0,
+      consecutiveBelowCount: 0,
+      cycleTimestampsMs: [T0 - FLAP_WINDOW_MS - HOUR, T0],
+    };
+    expect(EpisodeStateSchema.safeParse(chronic).success).toBe(true);
+
+    let state: EpisodeState = chronic;
+    for (let count = 1; count < CONSECUTIVE_BELOW_TO_RESOLVE; count++) {
+      const progress = transitionSignalEpisode(state, {
+        kind: 'below',
+        atMs: T0 + count * MINUTE,
+      });
+      expect(progress.state).toMatchObject({
+        state: 'chronic',
+        openedAtMs: T0,
+        consecutiveBelowCount: count,
+      });
+      expect(progress.stateChanged).toBe(true);
+      expect(progress.notify).toBe(false);
+      expect(progress.transition).toBe('chronic->chronic');
+      expect(EpisodeStateSchema.safeParse(progress.state).success).toBe(true);
+      state = progress.state;
+    }
+
+    // A relapse clears the partial clean-window progress.
+    const relapse = transitionSignalEpisode(state, { kind: 'above', atMs: T0 + 10 * MINUTE });
+    expect(relapse.state).toMatchObject({
+      state: 'chronic',
+      openedAtMs: T0,
+      consecutiveBelowCount: 0,
+    });
+    expect(relapse.stateChanged).toBe(true);
+    expect(relapse.notify).toBe(false);
+    expect(relapse.transition).toBe('chronic->chronic');
+
+    // Missing telemetry during partial progress preserves the episode bit-for-bit.
+    const partial = transitionSignalEpisode(relapse.state, {
+      kind: 'below',
+      atMs: T0 + 11 * MINUTE,
+    }).state;
+    expect(partial).toMatchObject({ state: 'chronic', consecutiveBelowCount: 1 });
+    const noData = transitionSignalEpisode(partial, { kind: 'no_data', atMs: T0 + 12 * MINUTE });
+    expect(noData.state).toBe(partial);
+    expect(noData.stateChanged).toBe(false);
+    expect(noData.notify).toBe(false);
+
+    state = partial;
+    for (let count = 2; count < CONSECUTIVE_BELOW_TO_RESOLVE; count++) {
+      const progress = transitionSignalEpisode(state, {
+        kind: 'below',
+        atMs: T0 + (10 + count) * MINUTE,
+      });
+      expect(progress.state).toMatchObject({ state: 'chronic', consecutiveBelowCount: count });
+      expect(progress.transition).toBe('chronic->chronic');
+      state = progress.state;
+    }
+
+    const closed = transitionSignalEpisode(state, {
+      kind: 'below',
+      atMs: T0 + (CONSECUTIVE_BELOW_TO_RESOLVE + 10) * MINUTE,
+    });
+    expect(closed.state.state).toBe('closed');
+    expect(closed.state.consecutiveBelowCount).toBe(0);
+    expect(closed.state.cycleTimestampsMs).toEqual([T0]);
+    expect(closed.stateChanged).toBe(true);
+    expect(closed.notify).toBe(false);
+    expect(closed.transition).toBe('chronic->closed');
+    expect(EpisodeStateSchema.safeParse(closed.state).success).toBe(true);
   });
 
   it('no-data preserves state bit-for-bit in every branch', () => {

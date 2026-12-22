@@ -1,6 +1,6 @@
-import type { requests } from './sqlite-schema';
+import type { ProcessStatus, requests } from './sqlite-schema';
 
-export type ProcessStatus = 'captured' | 'inprogress' | 'success' | 'failed';
+export type { ProcessStatus };
 
 export type RequestUpdates = {
   process_status?: ProcessStatus;

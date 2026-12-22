@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import type { SQL } from 'drizzle-orm';
+import { getTableConfig, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
-import { requests } from './sqlite-schema';
+import { PROCESS_STATUSES, requests } from './sqlite-schema';
 
 type Row = Record<string, unknown>;
 
@@ -251,6 +252,91 @@ describe('requests status and created_at covering index', () => {
       const activeRunDetails = activeRunPlan.map(row => row.detail).join('\n');
       expect(activeRunDetails).toContain('USING COVERING INDEX idx_requests_status_created_at_id');
       expect(activeRunDetails).not.toContain('SCAN requests');
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('requests process status schema and constraint parity', () => {
+  it('derives the Drizzle enum and CHECK constraint from one status tuple', () => {
+    const tableConfig = getTableConfig(requests);
+    const statusColumn = tableConfig.columns.find(
+      column => column.name === 'process_status'
+    ) as unknown as { enumValues?: readonly string[] } | undefined;
+    expect(statusColumn).toBeDefined();
+    expect(statusColumn?.enumValues).toEqual([...PROCESS_STATUSES]);
+
+    const statusCheck = tableConfig.checks.find(
+      check => check.name === 'process_status_check'
+    ) as unknown as
+      | {
+          value?: unknown;
+          config?: { sql?: unknown; value?: unknown };
+        }
+      | undefined;
+    expect(statusCheck).toBeDefined();
+    const checkValue = statusCheck?.value ?? statusCheck?.config?.sql ?? statusCheck?.config?.value;
+    expect(checkValue).toBeDefined();
+    const { sql: checkSql } = new SQLiteSyncDialect().sqlToQuery(checkValue as SQL);
+    const expected = `process_status in (${PROCESS_STATUSES.map(status => `'${status}'`).join(', ')})`;
+    expect(checkSql).toBe(expected);
+    expect(checkSql).toBe("process_status in ('captured', 'inprogress', 'success', 'failed')");
+  });
+
+  it('accepts every ProcessStatus and rejects unknown statuses in the migrated SQLite schema', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const filename of [
+        '0000_lumpy_loners.sql',
+        '0001_dear_tombstone.sql',
+        '0002_first_mephisto.sql',
+        '0003_sparkling_kate_bishop.sql',
+        '0004_bumpy_firebird.sql',
+        '0005_open_morph.sql',
+        '0006_noisy_daredevil.sql',
+        '0007_fresh_manta.sql',
+        '0008_existing_chat_target.sql',
+        '0009_callback_capability.sql',
+        '0010_automation_runtime_claim.sql',
+        '0011_skip_if_running.sql',
+        '0012_requests_created_at_index.sql',
+        '0013_requests_status_created_at_id_index.sql',
+        '0014_requests_idempotency_key.sql',
+      ]) {
+        await executeMigration(db, filename);
+      }
+      const insert = db.prepare(
+        `INSERT INTO requests (
+          id, timestamp, method, path, headers, body, process_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const status of PROCESS_STATUSES) {
+        expect(() =>
+          insert.run(
+            `status-${status}`,
+            '2026-01-01T00:00:00.000Z',
+            'POST',
+            '/',
+            '{}',
+            '{}',
+            status,
+            1700000000
+          )
+        ).not.toThrow();
+      }
+      expect(() =>
+        insert.run(
+          'status-invalid',
+          '2026-01-01T00:00:00.000Z',
+          'POST',
+          '/',
+          '{}',
+          '{}',
+          'invalid',
+          1700000000
+        )
+      ).toThrow(/process_status_check|CHECK constraint failed/);
     } finally {
       db.close();
     }

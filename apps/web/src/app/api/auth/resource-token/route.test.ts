@@ -72,6 +72,7 @@ describe('UTS issuer', () => {
         request(JSON.stringify({ scope }), { cookie: 'kilo-web-authority=abc' })
       );
       expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(await response.json()).toEqual({ token: 'uts-token', expiresAt: 'expiry', scope });
       expect(mintFromRequestSession).toHaveBeenCalledWith({
         session: utsBrowserSession,

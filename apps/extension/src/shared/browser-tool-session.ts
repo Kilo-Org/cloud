@@ -125,8 +125,8 @@ const SCRIPTING_NAVIGATION_TIMEOUT_MS = 15_000;
  * reports, and a short grace ends that wait instead of the full timeout.
  */
 const SCRIPTING_NAVIGATION_QUIET_MS = 1000;
-/** URL schemes a navigation refuses: they would run code or carry a whole page inline instead of loading one. */
-const REFUSED_NAVIGATION_SCHEMES: ReadonlySet<string> = new Set(['data', 'javascript']);
+/** URL schemes a navigation allows: only pages loaded over HTTP(S). */
+const ALLOWED_NAVIGATION_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
 
 /** A tab's url before an action, so the wait can tell a navigation from an action that changed nothing. */
 const readTabUrl = async (
@@ -3343,9 +3343,8 @@ export const createBrowserToolSession = ({
       }
     }
 
-    const scheme = destination.protocol.slice(0, -1);
-
-    if (REFUSED_NAVIGATION_SCHEMES.has(scheme)) {
+    if (!ALLOWED_NAVIGATION_PROTOCOLS.has(destination.protocol)) {
+      const scheme = destination.protocol.slice(0, -1);
       return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
     }
 

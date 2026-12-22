@@ -759,15 +759,57 @@ const resizedViewports = new WeakSet<object>();
 const viewportKeyOf = (session: BrowserToolPageActionSession): object =>
   session.viewportState ?? session;
 
+type NavigationUrlValidation =
+  | { readonly ok: true; readonly url: string }
+  | { readonly error: string; readonly ok: false };
+
+const validateNavigationUrl = (url: string, allowFile: boolean): NavigationUrlValidation => {
+  let parsed: URL;
+
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { error: `Refusing to navigate to a relative or malformed URL: ${url}`, ok: false };
+  }
+
+  const scheme = parsed.protocol.slice(0, -1);
+
+  if (
+    parsed.protocol === 'http:' ||
+    parsed.protocol === 'https:' ||
+    (allowFile && parsed.protocol === 'file:')
+  ) {
+    return { ok: true, url };
+  }
+
+  return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
+};
+
 const runNavigate = async (
   session: BrowserToolPageActionSession,
   args: Record<string, unknown>,
-  now: () => number
+  now: () => number,
+  options: BrowserToolPageActionOptions
 ): Promise<EvalTabResult> => {
   const url = getStringArgument(args, 'url');
 
   if (url === undefined || url.trim() === '') {
     return fail('browser_navigate needs a url.');
+  }
+
+  if (
+    options.agentAccess !== undefined &&
+    !grantsOrigin(options.agentAccess.navigateOrigins, url)
+  ) {
+    return fail(`Navigating to ${url} needs a navigate grant for that origin (blocked).`);
+  }
+
+  const allowFile =
+    options.agentAccess !== undefined && grantsOrigin(options.agentAccess.navigateOrigins, url);
+  const validation = validateNavigationUrl(url, allowFile);
+
+  if (!validation.ok) {
+    return fail(validation.error);
   }
 
   const waiter =
@@ -1065,6 +1107,16 @@ const runTabs = async (
       return fail(`Opening a tab at ${url} needs a navigate grant for that origin (blocked).`);
     }
 
+    if (url !== undefined) {
+      const allowFile =
+        options.agentAccess !== undefined && grantsOrigin(options.agentAccess.navigateOrigins, url);
+      const validation = validateNavigationUrl(url, allowFile);
+
+      if (!validation.ok) {
+        return fail(validation.error);
+      }
+    }
+
     // A tool call never takes the user's foreground: the tab opens behind the one they are looking at (D9).
     const tab = await create(url === undefined ? { active: false } : { active: false, url });
 
@@ -1312,7 +1364,7 @@ export const runPageBrowserTool = async (
 
     switch (upstreamName) {
       case 'browser_navigate': {
-        return await runNavigate(session, args, now);
+        return await runNavigate(session, args, now, options);
       }
       case 'browser_navigate_back': {
         return await runNavigateBack(session, now);

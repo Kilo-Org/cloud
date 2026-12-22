@@ -2178,7 +2178,13 @@ describe('browser tool session scripting backend', () => {
     });
   });
 
-  it('refuses a data: navigation without touching the tab', async () => {
+  it.each([
+    ['data:text/html,<p>hi</p>', 'data'],
+    ['javascript:alert(1)', 'javascript'],
+    ['file:///etc/passwd', 'file'],
+    ['chrome-extension://abcdef/page.html', 'chrome-extension'],
+    ['chrome://settings', 'chrome'],
+  ])('refuses a %s navigation without touching the tab', async (url, scheme) => {
     const updates: unknown[] = [];
     const tabsApi: BrowserTabsApi = {
       ...createTabsApi().api,
@@ -2195,10 +2201,8 @@ describe('browser tool session scripting backend', () => {
       tabsApi,
     });
 
-    await expect(
-      session.callTool('browser_navigate', { url: 'data:text/html,<p>hi</p>' })
-    ).resolves.toStrictEqual({
-      error: 'Refusing to navigate to a data: URL.',
+    await expect(session.callTool('browser_navigate', { url })).resolves.toStrictEqual({
+      error: `Refusing to navigate to a ${scheme}: URL.`,
       ok: false,
     });
     expect(updates).toStrictEqual([]);

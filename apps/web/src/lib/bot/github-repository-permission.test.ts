@@ -300,6 +300,46 @@ describe('authorizeGitHubRepository', () => {
     expect(fetchPermission).not.toHaveBeenCalled();
   });
 
+  test('requireActorWriteAccess checks permissions for personally owned integrations', async () => {
+    const fetchPermission = createFetchPermission('read');
+
+    const result = await authorizeGitHubRepository({
+      platformIntegration: createIntegration({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user_1',
+      }),
+      repository: 'acme/personal',
+      actorLogin: 'octocat',
+      requireActorWriteAccess: true,
+      fetchPermission,
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(fetchPermission).toHaveBeenCalledWith(
+      '98765',
+      'acme',
+      'personal',
+      'octocat',
+      'standard',
+      'pi_github_1'
+    );
+  });
+
+  test('requireActorWriteAccess rejects a missing login despite a matching thread repository', async () => {
+    const fetchPermission = createFetchPermission('none');
+
+    const result = await authorizeGitHubRepository({
+      platformIntegration: createIntegration(),
+      repository: 'acme/thread-repo',
+      threadRepository: 'ACME/Thread-Repo',
+      requireActorWriteAccess: true,
+      fetchPermission,
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(fetchPermission).not.toHaveBeenCalled();
+  });
+
   describe('chat integration repositories', () => {
     test.each(['slack', 'linear'] as const)(
       'allows an organization-owned %s integration without a linked GitHub identity',
@@ -475,20 +515,85 @@ describe('getGitHubRepositoryPermission cache', () => {
     expect(fetchPermission).toHaveBeenCalledTimes(3);
   });
 
-  test('does not cache a failed lookup', async () => {
-    const fetchPermission = createFetchPermission(null);
+  test('caches a definitive non-answer and refreshes it after the TTL', async () => {
+    jest.useFakeTimers({ now: new Date('2026-10-20T00:00:00Z') });
+    try {
+      const fetchPermission = createFetchPermission(null);
+      const input = {
+        installationId: '5003',
+        appType: 'standard' as const,
+        owner: 'acme',
+        repo: 'cached-null',
+        username: 'octocat',
+      };
+
+      await getGitHubRepositoryPermission(input, fetchPermission);
+      await getGitHubRepositoryPermission(input, fetchPermission);
+      expect(fetchPermission).toHaveBeenCalledTimes(1);
+
+      jest.setSystemTime(Date.now() + GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS + 1);
+
+      await getGitHubRepositoryPermission(input, fetchPermission);
+      expect(fetchPermission).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('does not cache a thrown lookup failure', async () => {
+    const fetchPermission = jest.fn(async (): Promise<'write' | null> => {
+      throw new Error('temporary failure');
+    });
     const input = {
-      installationId: '5003',
+      installationId: '5005',
       appType: 'standard' as const,
       owner: 'acme',
-      repo: 'uncached',
+      repo: 'uncached-error',
       username: 'octocat',
     };
 
-    await getGitHubRepositoryPermission(input, fetchPermission);
-    await getGitHubRepositoryPermission(input, fetchPermission);
+    await expect(getGitHubRepositoryPermission(input, fetchPermission)).rejects.toThrow(
+      'temporary failure'
+    );
+    await expect(getGitHubRepositoryPermission(input, fetchPermission)).rejects.toThrow(
+      'temporary failure'
+    );
 
     expect(fetchPermission).toHaveBeenCalledTimes(2);
+  });
+
+  test('honors a rate-limit reset deadline before calling GitHub again', async () => {
+    jest.useFakeTimers({ now: new Date('2026-10-20T00:00:00Z') });
+    try {
+      const resetAt = new Date('2026-10-20T00:05:00Z');
+      const fetchPermission = jest.fn(async (): Promise<'write' | null> => {
+        throw new GitHubRateLimitError(resetAt);
+      });
+      const input = {
+        installationId: '5006',
+        appType: 'standard' as const,
+        owner: 'acme',
+        repo: 'rate-limited',
+        username: 'octocat',
+      };
+
+      await expect(getGitHubRepositoryPermission(input, fetchPermission)).rejects.toMatchObject({
+        resetAt,
+      });
+      await expect(
+        getGitHubRepositoryPermission({ ...input, username: 'hubber' }, fetchPermission)
+      ).rejects.toMatchObject({ resetAt });
+      expect(fetchPermission).toHaveBeenCalledTimes(1);
+
+      jest.setSystemTime(resetAt.getTime() + 1);
+
+      await expect(getGitHubRepositoryPermission(input, fetchPermission)).rejects.toMatchObject({
+        resetAt,
+      });
+      expect(fetchPermission).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('evicts the oldest entry when the cache reaches its bound', async () => {

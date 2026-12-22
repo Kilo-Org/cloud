@@ -271,12 +271,13 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
         getGitHubRepositoryReference(thread, message)
       );
     },
-    async authorizeBotActions({ thread, message, platformIntegration }) {
+    async authorizeBotActions({ thread, message, platformIntegration, requireActorWriteAccess }) {
       return await authorizeGitHubRepository({
         platformIntegration,
         repository: getGitHubRepositoryReference(thread, message).fullName,
         threadRepository: getGitHubRepositoryFullNameFromThread(thread.id),
         actorLogin: message.author.userName,
+        requireActorWriteAccess,
       });
     },
     async promptLinkAccount({ thread, identity, platformIntegration }) {

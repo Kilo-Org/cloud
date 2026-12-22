@@ -49,6 +49,7 @@ import {
   organizations,
   user_feedback,
   cloud_agent_feedback,
+  app_reported_messages,
   code_indexing_manifest,
   code_indexing_search,
   cloud_agent_webhook_triggers,
@@ -546,6 +547,7 @@ describe('User', () => {
     await db.delete(microdollar_usage);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
+    await db.delete(app_reported_messages);
     await db.delete(user_admin_notes);
     await db.delete(magic_link_tokens);
     await db.delete(bot_request_cloud_agent_sessions);
@@ -9453,6 +9455,39 @@ describe('User', () => {
       expect(feedback[0].kilo_user_id).toBe(otherUser.id);
       expect(feedback[0].feedback_text).toBe('Other user synthetic feedback');
       expect(feedback[0].context_json).toEqual({ detail: 'other user synthetic context' });
+    });
+
+    it('should delete app_reported_messages owned by the deleted user and preserve other users', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      await db.insert(app_reported_messages).values([
+        {
+          kilo_user_id: user.id,
+          report_type: 'unparsed',
+          signature: {},
+          message: { text: 'Synthetic reported message canary do-not-leak' },
+        },
+        {
+          kilo_user_id: otherUser.id,
+          report_type: 'unparsed',
+          signature: {},
+          message: { text: 'Other user synthetic reported message' },
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const remaining = await db
+        .select()
+        .from(app_reported_messages)
+        .where(inArray(app_reported_messages.kilo_user_id, [user.id, otherUser.id]));
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].kilo_user_id).toBe(otherUser.id);
+      expect(remaining[0].message).toEqual({ text: 'Other user synthetic reported message' });
+
+      await db
+        .delete(app_reported_messages)
+        .where(eq(app_reported_messages.kilo_user_id, otherUser.id));
     });
 
     it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {

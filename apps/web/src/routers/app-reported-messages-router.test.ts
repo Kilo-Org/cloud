@@ -1,4 +1,4 @@
-import { app_reported_messages } from '@kilocode/db/schema';
+import { app_reported_messages, cliSessions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateMessageSignature } from '@/lib/app-reported-messages/messageSignature';
 import { createCallerForUser } from '@/routers/test-utils';
@@ -39,10 +39,46 @@ describe('app-reported-messages-router', () => {
     expect(row).toBeDefined();
     expect(row.report_type).toBe('unparsed');
     expect(row.message).toEqual(message);
+    expect(row.kilo_user_id).toBe(user.id);
 
     await db
       .delete(app_reported_messages)
       .where(eq(app_reported_messages.report_id, result.report_id));
+  });
+
+  it('stores the authenticated caller as owner regardless of cli_session_id', async () => {
+    const otherUser = await insertTestUser();
+    const [session] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: otherUser.id,
+        title: 'Other user session',
+      })
+      .returning({ session_id: cliSessions.session_id });
+    const caller = await createCallerForUser(user.id);
+
+    const result = await caller.appReportedMessages.createReport({
+      report_type: 'unparsed',
+      message: { text: 'Synthetic reported message ownership canary' },
+      cli_session_id: session.session_id,
+      mode: null,
+      model: null,
+    });
+
+    const [row] = await db
+      .select({
+        kilo_user_id: app_reported_messages.kilo_user_id,
+        cli_session_id: app_reported_messages.cli_session_id,
+      })
+      .from(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+
+    expect(row).toEqual({ kilo_user_id: user.id, cli_session_id: session.session_id });
+
+    await db
+      .delete(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+    await db.delete(cliSessions).where(eq(cliSessions.session_id, session.session_id));
   });
 
   it('persists signature computed from message (including nested JSON strings)', async () => {

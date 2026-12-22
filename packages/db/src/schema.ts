@@ -9696,8 +9696,16 @@ export const app_reported_messages = pgTable(
     }),
     mode: text(),
     model: text(),
+    kilo_user_id: text().references(() => kilocode_users.id, {
+      onDelete: 'set null',
+      onUpdate: 'cascade',
+    }),
   },
-  table => [index('idx_app_reported_messages_cli_session_id').on(table.cli_session_id)]
+  table => [
+    index('idx_app_reported_messages_cli_session_id').on(table.cli_session_id),
+    index('idx_app_reported_messages_kilo_user_id').on(table.kilo_user_id),
+    index('idx_app_reported_messages_created_at').on(table.created_at),
+  ]
 );
 
 export type AppReportedMessage = typeof app_reported_messages.$inferSelect;

@@ -125,6 +125,20 @@ describe('signed key-set snapshot', () => {
     expect(payload.jwks.keys).toEqual(await authoritative(revoked));
   });
 
+  it('serves HEAD for the signed snapshot with GET headers and no body', async () => {
+    const get = await snapshot();
+    const head = await handleRequest(
+      new Request(`${config.issuer}${JWKS_SNAPSHOT_PATH}`, { method: 'HEAD' }),
+      { ...env, JWKS_SNAPSHOT_KEY_VERSION: KEY_VERSION },
+      createExecutionContext()
+    );
+    expect(get.status).toBe(200);
+    expect(head.status).toBe(get.status);
+    expect(head.headers.get('content-type')).toBe(get.headers.get('content-type'));
+    expect(head.headers.get('cache-control')).toBe(get.headers.get('cache-control'));
+    expect(await head.text()).toBe('');
+  });
+
   it('fixes issued_at before it reads the key set', async () => {
     let now = 1_800_000_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now++);

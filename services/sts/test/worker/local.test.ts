@@ -1,4 +1,5 @@
 import {
+  JWKS_PATH,
   LOCAL_STS_ISSUER,
   MintResultSchema,
   STS_BUNDLE_HTTP_PATH,
@@ -14,7 +15,7 @@ import {
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { decodeJwt } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Env } from '../../src/env';
+import { MANAGER_JWKS_PATH, type Env } from '../../src/env';
 import local, { SecretsBroker, TokenSignerDO } from '../../src/local';
 import { signUnder } from './mint-support';
 import { env, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
@@ -131,6 +132,42 @@ describe('local STS HTTP route contracts', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ error: 'request_timeout' });
   }, 10_000);
+
+  it.each([MANAGER_JWKS_PATH, JWKS_PATH])(
+    'serves HEAD for %s with GET status and headers and no body',
+    async path => {
+      const get = await call(path, { method: 'GET' });
+      const head = await call(path, { method: 'HEAD' });
+      expect(get.status).toBe(200);
+      expect(head.status).toBe(get.status);
+      expect(head.headers.get('content-type')).toBe(get.headers.get('content-type'));
+      expect(head.headers.get('cache-control')).toBe(get.headers.get('cache-control'));
+      expect(await head.text()).toBe('');
+    }
+  );
+
+  it.each([MANAGER_JWKS_PATH, JWKS_PATH])(
+    'answers 405 with Allow: GET, HEAD for unsupported methods on %s',
+    async path => {
+      const response = await call(path, { method: 'POST' });
+      expect(response.status).toBe(405);
+      expect(response.headers.get('allow')).toBe('GET, HEAD');
+    }
+  );
+
+  it.each([STS_TOKEN_HTTP_PATH, STS_BUNDLE_HTTP_PATH])(
+    'answers 405 with Allow: POST for unsupported methods on %s',
+    async path => {
+      const response = await call(path, { method: 'GET' });
+      expect(response.status).toBe(405);
+      expect(response.headers.get('allow')).toBe('POST');
+    }
+  );
+
+  it('answers 404 for an unknown path', async () => {
+    const response = await call('/not-a-route', { method: 'GET' });
+    expect(response.status).toBe(404);
+  });
 });
 
 describe('local Factory workload', () => {

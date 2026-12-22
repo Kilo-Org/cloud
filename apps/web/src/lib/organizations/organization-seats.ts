@@ -50,6 +50,7 @@ import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-se
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { syncOrganizationSeatCount } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import { takeSubscriptionStateTimestamp } from '@/lib/organizations/subscription-event-timestamp';
 
 const sentryError = sentryLogger('organization_seats', 'error');
 
@@ -229,6 +230,7 @@ async function handleSubscriptionEventInternal(
   isCreation = false,
   eventCreated?: number
 ) {
+  const stateTimestamp = eventCreated ?? takeSubscriptionStateTimestamp(subscription);
   const meta = SubscriptionMetadataSchema.parse(subscription.metadata);
   logExceptInTest(
     `handling subscription event for ${subscription.id} for org ${meta.organizationId}`
@@ -402,8 +404,8 @@ async function handleSubscriptionEventInternal(
     // newer event for the same subscription. A delayed creation event is
     // always placed before any existing record for its subscription.
     let createdAt: string | SQL;
-    if (eventCreated !== undefined) {
-      createdAt = new Date(eventCreated * 1000).toISOString();
+    if (stateTimestamp !== undefined) {
+      createdAt = new Date(stateTimestamp * 1000).toISOString();
     } else {
       createdAt = sql`clock_timestamp()`;
     }
@@ -418,7 +420,7 @@ async function handleSubscriptionEventInternal(
           )
         );
       if (existing?.earliest) {
-        const eventTime = eventCreated !== undefined ? eventCreated * 1000 : Date.now();
+        const eventTime = stateTimestamp !== undefined ? stateTimestamp * 1000 : Date.now();
         const earliest = new Date(existing.earliest).getTime();
         createdAt = new Date(Math.min(eventTime, earliest - 1)).toISOString();
       }

@@ -4,6 +4,7 @@ import {
   handleSubscriptionEvent,
   lockOrganizationInvites,
 } from '@/lib/organizations/organization-seats';
+import { recordSubscriptionStateTimestamp } from '@/lib/organizations/subscription-event-timestamp';
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import type { User, Organization } from '@kilocode/db/schema';
@@ -1406,6 +1407,50 @@ describe('Organization seat count tracking', () => {
 
     const mostRecentPurchase = await getMostRecentSeatPurchase(testOrganization.id);
     expect(mostRecentPurchase?.seat_count).toBe(10);
+  });
+
+  test('records a direct state timestamp attached to a subscription snapshot once', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const recordedTime = baseTime - 3600;
+    const subscription = createMockSubscription({
+      id: 'sub_direct_state_timestamp',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '5',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 5,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+
+    recordSubscriptionStateTimestamp(subscription, recordedTime);
+    await handleSubscriptionEvent(subscription, 'test-direct-state-timestamp-first');
+    await handleSubscriptionEvent(subscription, 'test-direct-state-timestamp-second');
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    const first = purchases.find(
+      purchase => purchase.idempotency_key === 'test-direct-state-timestamp-first'
+    );
+    const second = purchases.find(
+      purchase => purchase.idempotency_key === 'test-direct-state-timestamp-second'
+    );
+    expect(new Date(first!.created_at).getTime()).toBe(recordedTime * 1000);
+    expect(new Date(second!.created_at).getTime()).toBeGreaterThan(recordedTime * 1000);
   });
 
   test('should handle out-of-order subscription events correctly', async () => {

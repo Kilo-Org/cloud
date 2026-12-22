@@ -78,6 +78,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/constants';
 import type { SubscriptionMetadata } from '@/lib/organizations/organization-seats';
 import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import { recordSubscriptionStateTimestamp } from '@/lib/organizations/subscription-event-timestamp';
 import {
   handlePaidSeatCoverageChargeRefundEvent,
   handlePaidSeatCoverageCreditNoteEvent,
@@ -2669,7 +2670,8 @@ export async function handleStopCancellation(
   const stateTimestamp = Math.floor(Date.now() / 1000);
 
   // we can eagerly update our database here & not wait for webhook
-  await handleSubscriptionEvent(sub, idempotencyKey, false, stateTimestamp);
+  recordSubscriptionStateTimestamp(sub, stateTimestamp);
+  await handleSubscriptionEvent(sub, idempotencyKey);
 
   return successResult({
     message: 'Subscription cancellation has been stopped. Your subscription will continue.',
@@ -2729,7 +2731,8 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
   }
 
   // Eagerly update our database here and not wait for webhook
-  await handleSubscriptionEvent(sub, idempotencyKey, false, stateTimestamp);
+  recordSubscriptionStateTimestamp(sub, stateTimestamp);
+  await handleSubscriptionEvent(sub, idempotencyKey);
 }
 
 export type UpdateSeatCountResult = {
@@ -3078,7 +3081,8 @@ export async function handleUpdateSeatCount(
 
   // immediately update our seats purchases - it will usually be updated again by the webhook
   // but this allows us to be immediately consistent
-  await handleSubscriptionEvent(updatedSubscription, idempotencyKey, false, stateTimestamp);
+  recordSubscriptionStateTimestamp(updatedSubscription, stateTimestamp);
+  await handleSubscriptionEvent(updatedSubscription, idempotencyKey);
 
   return {
     success: true,

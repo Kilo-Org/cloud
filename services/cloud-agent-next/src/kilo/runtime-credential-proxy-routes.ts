@@ -153,11 +153,14 @@ const ORGANIZATION_MODEL_CATALOG_PATH =
  */
 function attestationAudience(
   route: RuntimeCredentialProxyRoute,
-  path: string
+  path: string,
+  options?: { botRuntime?: boolean }
 ): RuntimeProxyAttestationAudience {
   if (route === 'backend') return 'kilo-api';
   if (route === 'ingest') return 'session-ingest';
-  if (route === 'provider' && ORGANIZATION_MODEL_CATALOG_PATH.test(path)) return 'kilo-api';
+  if (route === 'provider' && ORGANIZATION_MODEL_CATALOG_PATH.test(path)) {
+    return options?.botRuntime ? 'kilo-gateway' : 'kilo-api';
+  }
   return 'kilo-gateway';
 }
 
@@ -176,10 +179,11 @@ export type RuntimeCredentialProxyPath = {
  */
 export function classifyRuntimeCredentialProxyPath(
   route: RuntimeCredentialProxyRoute,
-  pathname: string
+  pathname: string,
+  options?: { botRuntime?: boolean }
 ): RuntimeCredentialProxyPath | null {
   const path = safePathname(pathname);
-  return path === null ? null : { path, audience: attestationAudience(route, path) };
+  return path === null ? null : { path, audience: attestationAudience(route, path, options) };
 }
 
 function logicalProviderPath(pathname: string, organizationId: string | undefined): string | null {

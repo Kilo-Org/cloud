@@ -62,7 +62,7 @@ describe('public schema Supabase API roles migration', () => {
     expect(Object.keys(currentSnapshot.tables)).toEqual(Object.keys(previousSnapshot.tables));
   });
 
-  it('revokes PUBLIC and Supabase API role privileges across owned public objects', () => {
+  it('revokes PUBLIC and API role privileges and reports non-owned public objects', () => {
     const sql = readMigrationSql();
 
     const roleArray = sql.match(/api_roles\s+constant\s+text\[\]\s*:=\s*ARRAY\[([^\]]+)\]/i);
@@ -92,9 +92,18 @@ describe('public schema Supabase API roles migration', () => {
     expect(sql).toContain(
       "REVOKE ALL ON SEQUENCE %s FROM %I RESTRICT', relation.qualified_name, api_role"
     );
-    expect(sql).toContain('IF routine.prosecdef THEN');
+    const runtimeRoles = sql.match(/runtime_roles\s+constant\s+text\[\]\s*:=\s*ARRAY\[([^\]]+)\]/i);
+    expect(runtimeRoles).not.toBeNull();
+    expect(parseQuotedList(runtimeRoles?.[1] ?? '').sort()).toEqual(
+      ['kilocode_web', 'kilocode_worker'].sort()
+    );
+
     expect(sql).toContain(
       "REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC RESTRICT', routine.qualified_name"
+    );
+    expect(sql).toContain('IF NOT routine.prosecdef THEN');
+    expect(sql).toContain(
+      "GRANT EXECUTE ON ROUTINE %s TO %I', routine.qualified_name, runtime_role"
     );
     expect(sql).toContain(
       "REVOKE ALL ON ROUTINE %s FROM %I RESTRICT', routine.qualified_name, api_role"
@@ -109,9 +118,24 @@ describe('public schema Supabase API roles migration', () => {
     expect(sql).toContain(
       'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM %I RESTRICT'
     );
+    expect(sql).toContain(
+      'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC RESTRICT'
+    );
+
+    expect(sql).toContain(
+      'c.relowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)'
+    );
+    expect(sql).toContain(
+      'p.proowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)'
+    );
+    expect(sql).toContain('pg_catalog.aclexplode(');
+    expect(sql).toContain('pg_catalog.acldefault(\'f\'::"char", p.proowner)');
+    expect(sql).toContain('RAISE WARNING');
+    expect(sql).not.toContain('microdollar_usage_with_metadata');
 
     const withoutComments = sql.replace(/--.*$/gm, '');
-    expect(withoutComments).not.toMatch(/\b(GRANT|CREATE|DROP)\b/i);
+    expect(withoutComments).not.toMatch(/\b(CREATE|DROP)\b/i);
+    expect(withoutComments).not.toMatch(/\bGRANT\s+(?!EXECUTE\s+ON\s+ROUTINE\s+%s\s+TO\s+%I\b)/i);
     expect(withoutComments).not.toMatch(/ENABLE\s+ROW\s+LEVEL\s+SECURITY/i);
     expect(withoutComments).not.toMatch(
       /\bALTER\s+(TABLE|VIEW|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE|SEQUENCE|ROUTINE|FUNCTION)\b/i

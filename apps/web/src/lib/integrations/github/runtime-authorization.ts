@@ -10,12 +10,16 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
+  isGitHubAllowlistSharedAdmission,
+  organizationWorkflowGitHubConnectionSql,
+} from '@kilocode/db';
+import {
+  getGitHubReviewFamilyOrganizationIdsForInstallation,
   hasGitHubReviewRepositoryAssignmentForOrganization,
   isOrganizationInGitHubReviewFamily,
 } from '@/lib/integrations/github/review-repository-assignments';
-import { canOrganizationCreateSharedGitHubConnection } from '@/lib/integrations/github/multiple-installations';
+import { getSharedGitHubInstallationOrganizationIds } from '@/lib/integrations/github/multiple-installations';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
 
@@ -77,6 +81,7 @@ type RuntimeAssociation = GitHubInstallationHolderState & {
   integration: GitHubInstallationHolderState['integration'] & {
     github_installation_id: string | null;
     github_connection_role: 'workflow' | 'agent_only' | null;
+    metadata?: unknown;
   };
   installation: {
     lifecycle_state: 'unknown' | 'active' | 'suspended' | 'deleted';
@@ -198,18 +203,37 @@ export function isGitHubRuntimeAssociationAuthorized(
 }
 
 /**
+ * Shared-admission status of an agent-only association before family lookup.
+ * Personal associations do not depend on sharing and stay admitted. An
+ * organization association is admitted when it carries the stored allowlist
+ * admission or the allowlist currently names it; otherwise its admission
+ * depends on the installation's live workflow-holder family.
+ */
+function sharedAdmissionStatus(
+  association: RuntimeAssociation,
+  allowlistedOrganizationIds: () => ReadonlySet<string>
+): 'admitted' | 'needs_family' | 'denied' {
+  const organizationId = association.integration.owned_by_organization_id;
+  if (organizationId === null) return 'admitted';
+  if (isGitHubAllowlistSharedAdmission(association.integration.metadata)) return 'admitted';
+  if (allowlistedOrganizationIds().has(organizationId)) return 'admitted';
+  return association.integration.github_installation_id === null ? 'denied' : 'needs_family';
+}
+
+/**
  * A family-admitted or allowlisted agent-only association is only usable while
- * its owner still qualifies on its own: either the sharing allowlist names it,
- * or the installation's live workflow holder still belongs to the same family.
+ * its owner still qualifies on its own: either it was admitted through the
+ * sharing allowlist, or the installation's live workflow holder still belongs
+ * to the same family.
  */
 async function isSharedGitHubAssociationAdmitted(
   association: RuntimeAssociation
 ): Promise<boolean> {
+  const status = sharedAdmissionStatus(association, getSharedGitHubInstallationOrganizationIds);
+  if (status !== 'needs_family') return status === 'admitted';
   const organizationId = association.integration.owned_by_organization_id;
-  if (organizationId === null) return false;
-  if (canOrganizationCreateSharedGitHubConnection(organizationId)) return true;
   const githubInstallationId = association.integration.github_installation_id;
-  if (githubInstallationId === null) return false;
+  if (organizationId === null || githubInstallationId === null) return false;
   return isOrganizationInGitHubReviewFamily(githubInstallationId, organizationId);
 }
 
@@ -224,6 +248,7 @@ const runtimeAssociationSelection = {
     github_disconnected_at: platform_integrations.github_disconnected_at,
     github_installation_id: platform_integrations.github_installation_id,
     github_connection_role: platform_integrations.github_connection_role,
+    metadata: platform_integrations.metadata,
   },
   installation: {
     lifecycle_state: github_app_installations.lifecycle_state,
@@ -334,20 +359,33 @@ export async function filterAuthorizedGitHubInstallationIntegrationIds(
     integrationIds: ids,
   });
   const authorized = new Set<string>();
+  let allowlistedOrganizationIds: ReadonlySet<string> | undefined;
+  const readAllowlistedOrganizationIds = () =>
+    (allowlistedOrganizationIds ??= getSharedGitHubInstallationOrganizationIds());
+  const reviewFamilyByInstallation = new Map<string, Promise<Set<string>>>();
   for (const association of associations) {
     const reason = getGitHubRuntimeAssociationRejectionReason(association, {
       purpose: 'agent',
       resolvedOrganizationWorkflowConnection: false,
       delegatedCodeReview: false,
     });
-    if (
-      reason === null &&
-      association.integration.github_connection_role === 'agent_only' &&
-      !(await isSharedGitHubAssociationAdmitted(association))
-    ) {
-      continue;
+    if (reason !== null) continue;
+    if (association.integration.github_connection_role === 'agent_only') {
+      const admission = sharedAdmissionStatus(association, readAllowlistedOrganizationIds);
+      if (admission === 'denied') continue;
+      if (admission === 'needs_family') {
+        const organizationId = association.integration.owned_by_organization_id;
+        const githubInstallationId = association.integration.github_installation_id;
+        if (organizationId === null || githubInstallationId === null) continue;
+        let family = reviewFamilyByInstallation.get(githubInstallationId);
+        if (!family) {
+          family = getGitHubReviewFamilyOrganizationIdsForInstallation(githubInstallationId);
+          reviewFamilyByInstallation.set(githubInstallationId, family);
+        }
+        if (!(await family).has(organizationId)) continue;
+      }
     }
-    if (reason === null) authorized.add(association.integration.id);
+    authorized.add(association.integration.id);
   }
   return ids.filter(id => authorized.has(id));
 }

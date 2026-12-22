@@ -11,6 +11,7 @@ import { eq } from 'drizzle-orm';
 import { assertGitHubAutomationCanBeEnabled } from './sharing-compatibility';
 import {
   findGitHubRepositoryIdForReview,
+  getGitHubReviewFamilyOrganizationIdsForInstallation,
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
   isOrganizationInGitHubReviewFamily,
@@ -468,6 +469,46 @@ describe('GitHub review repository assignments', () => {
     ).resolves.toBeUndefined();
     expect(counts.execute).toBe(1);
     expect(counts.select).toBe(2);
+  });
+
+  test('resolves the holder family with bounded organization lookups', async () => {
+    const root = await seedOrganization('Family lookup root');
+    const holder = await seedOrganization('Family lookup holder', root.id);
+    const sibling = await seedOrganization('Family lookup sibling', root.id);
+    const grandchild = await seedOrganization('Family lookup grandchild', holder.id);
+    const outsider = await seedOrganization('Family lookup outsider');
+    const installation = await seedInstallation();
+    await seedLink({ organizationId: holder.id, installation, role: 'workflow' });
+    await markOrganizationDeleted(sibling.id);
+
+    const { client, counts } = createCountingClient();
+    const family = await getGitHubReviewFamilyOrganizationIdsForInstallation(
+      installation.canonicalId,
+      client
+    );
+    expect(family).toEqual(new Set([root.id, holder.id]));
+    expect(family.has(grandchild.id)).toBe(false);
+    expect(family.has(outsider.id)).toBe(false);
+    expect(family.has(sibling.id)).toBe(false);
+    // Holder lookup, holder row, live root, and live children: a fixed number
+    // of indexed reads independent of the organization table size.
+    expect(counts.select).toBe(4);
+
+    const orphanParent = await seedOrganization('Family lookup deleted parent');
+    const orphan = await seedOrganization('Family lookup orphan', orphanParent.id);
+    const orphanInstallation = await seedInstallation();
+    await seedLink({
+      organizationId: orphan.id,
+      installation: orphanInstallation,
+      role: 'workflow',
+    });
+    await markOrganizationDeleted(orphanParent.id);
+    await expect(
+      getGitHubReviewFamilyOrganizationIdsForInstallation(orphanInstallation.canonicalId)
+    ).resolves.toEqual(new Set([orphan.id]));
+    await expect(
+      getGitHubReviewFamilyOrganizationIdsForInstallation(installation.canonicalId, client)
+    ).resolves.toEqual(new Set([root.id, holder.id]));
   });
 
   test('matches review repository full_name case-insensitively in cached and workflow lists', async () => {

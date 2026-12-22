@@ -9,6 +9,8 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
+import { connectVerifiedGitHubInstallation } from '@/lib/integrations/db/github-installations';
+import { backfillGitHubSharedAdmissionMarkers } from '@/lib/integrations/db/github-shared-admission-backfill';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   filterAuthorizedGitHubInstallationIntegrationIds,
@@ -107,6 +109,64 @@ describe('GitHub installation runtime authorization', () => {
     ).resolves.toEqual([memberLink.id, workflowLink.id]);
   });
 
+  it('keeps an allowlisted agent-only association admitted after the owner leaves the allowlist', async () => {
+    const owner = await insertTestUser();
+    const root = await createTestOrganization('Runtime allowlist root', owner.id, 0);
+    const holder = await createTestOrganization('Runtime allowlist holder', owner.id, 0);
+    const member = await createTestOrganization('Runtime allowlist member', owner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(inArray(organizations.id, [holder.id, member.id]));
+    const installationId = '880325';
+    const install = (kiloUserId: string) => ({
+      platformInstallationId: installationId,
+      platformAccountId: '98765',
+      platformAccountLogin: 'acme',
+      permissions: { contents: 'write', pull_requests: 'write' },
+      scopes: ['push'],
+      repositoryAccess: 'selected',
+      repositories: [{ id: 91, name: 'repo', full_name: 'acme/repo', private: true }],
+      installedAt: '2026-09-04T00:00:00.000Z',
+      githubAppType: 'standard' as const,
+      kiloUserId,
+      githubUserId: '1234',
+      accountType: 'Organization' as const,
+    });
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = member.id;
+    await expect(
+      connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, install(owner.id))
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation({ type: 'org', id: member.id }, install(owner.id))
+    ).resolves.toMatchObject({ ok: true });
+    const [memberLink] = await db
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, member.id));
+    if (!memberLink) throw new Error('Expected the member association');
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(eq(organizations.id, holder.id));
+
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    for (const purpose of ['agent', 'management'] as const) {
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          installationId,
+          'standard',
+          memberLink.id,
+          purpose
+        )
+      ).resolves.toBeUndefined();
+    }
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds(installationId, 'standard', [memberLink.id])
+    ).resolves.toEqual([memberLink.id]);
+  });
+
   it('rejects agent-only access once the workflow holder leaves the family except for allowlisted owners', async () => {
     const owner = await insertTestUser();
     const root = await createTestOrganization('Runtime departed root', owner.id, 0);
@@ -180,6 +240,71 @@ describe('GitHub installation runtime authorization', () => {
         'code_review',
         91
       )
+    ).resolves.toBeUndefined();
+  });
+
+  it('stamps an existing active allowlisted association when its owner reconnects', async () => {
+    const owner = await insertTestUser();
+    const holder = await createTestOrganization('Runtime reconnect holder', owner.id, 0);
+    const member = await createTestOrganization('Runtime reconnect member', owner.id, 0);
+    const { memberLink } = await seedSharedAssociation({
+      installationId: '880326',
+      holderOrganizationId: holder.id,
+      memberOrganizationId: member.id,
+    });
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = member.id;
+
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: member.id },
+        {
+          platformInstallationId: '880326',
+          platformAccountId: '98765',
+          platformAccountLogin: 'acme',
+          permissions: { contents: 'write', pull_requests: 'write' },
+          scopes: ['push'],
+          repositoryAccess: 'selected',
+          repositories: [{ id: 91, name: 'repo', full_name: 'acme/repo', private: true }],
+          installedAt: '2026-09-04T00:00:00.000Z',
+          githubAppType: 'standard',
+          kiloUserId: owner.id,
+          githubUserId: '1234',
+          accountType: 'Organization',
+        }
+      )
+    ).resolves.toMatchObject({ ok: true });
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, memberLink.id));
+    expect(stored?.metadata).toMatchObject({ github_shared_admission: 'allowlist' });
+
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('880326', 'standard', memberLink.id, 'agent')
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps an existing allowlisted association admitted after backfilling its marker', async () => {
+    const owner = await insertTestUser();
+    const holder = await createTestOrganization('Runtime backfill holder', owner.id, 0);
+    const member = await createTestOrganization('Runtime backfill member', owner.id, 0);
+    const { memberLink } = await seedSharedAssociation({
+      installationId: '880327',
+      holderOrganizationId: holder.id,
+      memberOrganizationId: member.id,
+    });
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('880327', 'standard', memberLink.id, 'agent')
+    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+
+    await expect(backfillGitHubSharedAdmissionMarkers([member.id])).resolves.toEqual({
+      updated: 1,
+    });
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('880327', 'standard', memberLink.id, 'agent')
     ).resolves.toBeUndefined();
   });
 });

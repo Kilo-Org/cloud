@@ -2,6 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { parseSharedGitHubInstallationOrganizationIds as parseSharedOrganizationIds } from '@kilocode/db';
 
 export function parseMultipleGitHubInstallationOrganizationIds(value: string): Set<string> {
   return parseGitHubOrganizationIds(value, 'GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS');
@@ -13,14 +14,18 @@ export function canOrganizationUseMultipleGitHubInstallations(organizationId: st
   ).has(organizationId);
 }
 
-export function canOrganizationCreateSharedGitHubConnection(organizationId: string): boolean {
+export function getSharedGitHubInstallationOrganizationIds(): Set<string> {
   return parseSharedGitHubInstallationOrganizationIds(
     getEnvVariable('GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS')
-  ).has(organizationId);
+  );
+}
+
+export function canOrganizationCreateSharedGitHubConnection(organizationId: string): boolean {
+  return getSharedGitHubInstallationOrganizationIds().has(organizationId);
 }
 
 export function parseSharedGitHubInstallationOrganizationIds(value: string): Set<string> {
-  return parseGitHubOrganizationIds(value, 'GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS');
+  return parseSharedOrganizationIds(value);
 }
 
 function parseGitHubOrganizationIds(value: string, variableName: string): Set<string> {

@@ -14,6 +14,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() }
 
 const mockHasGitHubReviewRepositoryAssignmentForOrganization = jest.fn();
 const mockIsOrganizationInGitHubReviewFamily = jest.fn();
+const mockGetGitHubReviewFamilyOrganizationIdsForInstallation = jest.fn();
 
 jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
   hasGitHubReviewRepositoryAssignmentForOrganization: (
@@ -26,12 +27,15 @@ jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
       organizationId,
       repositoryId
     ),
+  getGitHubReviewFamilyOrganizationIdsForInstallation: (githubInstallationId: string) =>
+    mockGetGitHubReviewFamilyOrganizationIdsForInstallation(githubInstallationId),
   isOrganizationInGitHubReviewFamily: (githubInstallationId: string, organizationId: string) =>
     mockIsOrganizationInGitHubReviewFamily(githubInstallationId, organizationId),
 }));
 
 beforeEach(() => {
   mockIsOrganizationInGitHubReviewFamily.mockReset();
+  mockGetGitHubReviewFamilyOrganizationIdsForInstallation.mockReset();
   process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
 });
 
@@ -499,7 +503,9 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
       .mockClear()
       .mockReturnValueOnce(outerQuery as never)
       .mockReturnValueOnce(subQuery as never);
-    mockIsOrganizationInGitHubReviewFamily.mockResolvedValue(true);
+    mockGetGitHubReviewFamilyOrganizationIdsForInstallation.mockResolvedValue(
+      new Set(['organization-1'])
+    );
 
     await expect(
       filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
@@ -566,9 +572,8 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
       .mockClear()
       .mockReturnValueOnce(outerQuery as never)
       .mockReturnValueOnce(subQuery as never);
-    mockIsOrganizationInGitHubReviewFamily.mockImplementation(
-      async (_installationId: string, organizationId: string) =>
-        organizationId === familyOrganizationId
+    mockGetGitHubReviewFamilyOrganizationIdsForInstallation.mockResolvedValue(
+      new Set([familyOrganizationId])
     );
 
     await expect(
@@ -578,15 +583,60 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
         'family',
       ])
     ).resolves.toEqual(['allowlisted', 'family']);
-    expect(mockIsOrganizationInGitHubReviewFamily).toHaveBeenCalledTimes(2);
-    expect(mockIsOrganizationInGitHubReviewFamily).toHaveBeenCalledWith(
-      association.integration.github_installation_id,
-      staleOrganizationId
+    expect(mockGetGitHubReviewFamilyOrganizationIdsForInstallation).toHaveBeenCalledTimes(1);
+    expect(mockGetGitHubReviewFamilyOrganizationIdsForInstallation).toHaveBeenCalledWith(
+      association.integration.github_installation_id
     );
-    expect(mockIsOrganizationInGitHubReviewFamily).toHaveBeenCalledWith(
-      association.integration.github_installation_id,
-      familyOrganizationId
-    );
+    expect(mockIsOrganizationInGitHubReviewFamily).not.toHaveBeenCalled();
+  });
+
+  it('admits personal and allowlist-marked agent-only associations without a family query', async () => {
+    const markerOrganizationId = testOrganizationId(14);
+    const personal = {
+      ...association,
+      integration: {
+        ...association.integration,
+        id: 'personal',
+        github_connection_role: 'agent_only' as const,
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+    };
+    const marked = {
+      ...association,
+      integration: {
+        ...association.integration,
+        id: 'marked',
+        owned_by_user_id: null,
+        owned_by_organization_id: markerOrganizationId,
+        github_connection_role: 'agent_only' as const,
+        metadata: { github_shared_admission: 'allowlist' },
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      userRecordId: null,
+    };
+    const outerWhere = jest.fn().mockResolvedValue([personal, marked]);
+    const outerQuery = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: outerWhere,
+    };
+    const subQuery = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnValue({}),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValueOnce(outerQuery as never)
+      .mockReturnValueOnce(subQuery as never);
+
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
+        'personal',
+        'marked',
+      ])
+    ).resolves.toEqual(['personal', 'marked']);
+    expect(mockGetGitHubReviewFamilyOrganizationIdsForInstallation).not.toHaveBeenCalled();
   });
 });
 
@@ -874,6 +924,75 @@ describe('runtime rejection diagnostics', () => {
       );
     }
   );
+
+  it.each(['agent', 'management'] as const)(
+    'admits a personal agent-only association for %s',
+    async purpose => {
+      const personalAgentOnly = {
+        ...association,
+        integration: {
+          ...association.integration,
+          github_connection_role: 'agent_only' as const,
+        },
+        installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      };
+      const query = {
+        from: jest.fn().mockReturnThis(),
+        leftJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockResolvedValue([personalAgentOnly]),
+      };
+      jest
+        .mocked(db.select)
+        .mockClear()
+        .mockReturnValue(query as never);
+
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          'installation-1',
+          'lite',
+          'integration-1',
+          purpose
+        )
+      ).resolves.toBeUndefined();
+      expect(mockIsOrganizationInGitHubReviewFamily).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits an allowlist-marked agent-only organization after the allowlist is cleared', async () => {
+    const markedAssociation = {
+      ...association,
+      integration: {
+        ...association.integration,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-marked',
+        github_connection_role: 'agent_only' as const,
+        metadata: { github_shared_admission: 'allowlist' },
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      userRecordId: null,
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([markedAssociation]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'management'
+      )
+    ).resolves.toBeUndefined();
+    expect(mockIsOrganizationInGitHubReviewFamily).not.toHaveBeenCalled();
+  });
 
   it('admits a stale agent-only association for an allowlisted organization', async () => {
     const organizationId = testOrganizationId(41);

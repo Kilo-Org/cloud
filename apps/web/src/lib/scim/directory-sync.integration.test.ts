@@ -9,6 +9,7 @@ import {
   organization_membership_removals,
   organization_memberships,
   organizations,
+  platform_integrations,
   transactional_email_log,
   user_auth_provider,
   uts_web_authority_intents,
@@ -3915,6 +3916,39 @@ describe('deleteDirectoryOrganization', () => {
     });
     trackOrganization(directoryChild.id);
 
+    const installationId = `9${Date.now()}`;
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: installationId,
+        lifecycle_state: 'active',
+      })
+      .returning({ id: github_app_installations.id });
+    if (!installation) throw new Error('Expected an installation');
+    await db.insert(platform_integrations).values([
+      {
+        owned_by_organization_id: adoptedRoot.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: installationId,
+        github_app_type: 'standard',
+        github_installation_id: installation.id,
+        github_connection_role: 'workflow',
+        integration_status: 'active',
+      },
+      {
+        owned_by_organization_id: manualChild.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: installationId,
+        github_app_type: 'standard',
+        github_installation_id: installation.id,
+        github_connection_role: 'agent_only',
+        integration_status: 'active',
+      },
+    ]);
+
     const member = await insertTestUser({
       google_user_email: `disconnect-member-${suffix}@${adoptedDomain}`,
     });
@@ -3960,6 +3994,13 @@ describe('deleteDirectoryOrganization', () => {
       adoptedAt: null,
     });
     expect(byId.get(directoryChild.id)?.deletedAt).not.toBeNull();
+
+    const [manualChildLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, manualChild.id));
+    expect(manualChildLink).toBeDefined();
+    expect(manualChildLink?.disconnectedAt).toBeNull();
 
     const memberships = await db
       .select({ organizationId: organization_memberships.organization_id })

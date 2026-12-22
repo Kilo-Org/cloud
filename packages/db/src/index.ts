@@ -67,6 +67,13 @@ export {
 } from './security-agent-command-repository';
 export {
   activeCanonicalGitHubInstallation,
+  GITHUB_SHARED_ADMISSION_ALLOWLIST,
+  GITHUB_SHARED_ADMISSION_METADATA_KEY,
+  githubSharedAllowlistAdmissionMetadataSql,
+  githubSharedAllowlistAdmissionSql,
+  isGitHubAllowlistSharedAdmission,
+  organizationInGitHubReviewFamilySql,
+  parseSharedGitHubInstallationOrganizationIds,
   organizationWorkflowGitHubConnectionEligibility,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,

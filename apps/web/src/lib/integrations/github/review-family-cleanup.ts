@@ -4,6 +4,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, platform_integrations } from '@kilocode/db/schema';
 import { and, eq, exists, isNotNull, isNull, or } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import {
+  githubSharedAllowlistAdmissionMetadataSql,
+  isGitHubAllowlistSharedAdmission,
+} from '@kilocode/db';
 import { disconnectGitHubInstallation } from '@/lib/integrations/db/github-installations';
 import { canOrganizationCreateSharedGitHubConnection } from '@/lib/integrations/github/multiple-installations';
 
@@ -100,6 +104,7 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
     .select({
       id: platform_integrations.id,
       ownedByOrganizationId: platform_integrations.owned_by_organization_id,
+      metadata: platform_integrations.metadata,
     })
     .from(platform_integrations)
     .where(
@@ -114,7 +119,14 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
     );
   for (const link of links) {
     if (link.ownedByOrganizationId === null) continue;
+    if (isGitHubAllowlistSharedAdmission(link.metadata)) continue;
     if (canOrganizationCreateSharedGitHubConnection(link.ownedByOrganizationId)) {
+      // Keep the allowlist admission with the link so a later allowlist change
+      // does not revoke it.
+      await db
+        .update(platform_integrations)
+        .set({ metadata: githubSharedAllowlistAdmissionMetadataSql() })
+        .where(eq(platform_integrations.id, link.id));
       continue;
     }
     await disconnectGitHubInstallation({ type: 'org', id: link.ownedByOrganizationId }, link.id);

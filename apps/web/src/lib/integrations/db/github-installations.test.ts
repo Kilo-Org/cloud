@@ -1219,19 +1219,26 @@ describe('GitHub installation persistence', () => {
       .set({ parent_organization_id: parent.id })
       .where(inArray(organizations.id, [holder.id, sibling.id, approvedSibling.id]));
 
-    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data());
-    await connectVerifiedGitHubInstallation(
-      { type: 'org', id: sibling.id },
-      { ...data(), kiloUserId: otherOwnerId }
-    );
-    await connectVerifiedGitHubInstallation(
-      { type: 'org', id: approvedSibling.id },
-      { ...data(), kiloUserId: ownerId }
-    );
+    await expect(
+      connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data())
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: sibling.id },
+        { ...data(), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: approvedSibling.id },
+        { ...data(), kiloUserId: ownerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
     await db
       .update(organizations)
       .set({ parent_organization_id: null })
       .where(eq(organizations.id, holder.id));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
 
     await disconnectLeavingFamilyReviewLinks({
       organizationId: holder.id,
@@ -1252,16 +1259,21 @@ describe('GitHub installation persistence', () => {
           approvedSibling.id,
         ])
       );
-    expect(
-      links.find(link => link.ownerId === sibling.id && link.role === 'agent_only')?.disconnectedAt
-    ).not.toBeNull();
-    expect(
-      links.find(link => link.ownerId === approvedSibling.id && link.role === 'agent_only')
-        ?.disconnectedAt
-    ).toBeNull();
-    expect(
-      links.find(link => link.ownerId === holder.id && link.role === 'workflow')?.disconnectedAt
-    ).toBeNull();
+    const siblingLink = links.find(
+      link => link.ownerId === sibling.id && link.role === 'agent_only'
+    );
+    expect(siblingLink).toBeDefined();
+    expect(siblingLink?.disconnectedAt).toEqual(expect.any(String));
+    const approvedSiblingLink = links.find(
+      link => link.ownerId === approvedSibling.id && link.role === 'agent_only'
+    );
+    expect(approvedSiblingLink).toBeDefined();
+    expect(approvedSiblingLink?.disconnectedAt).toBeNull();
+    const holderWorkflowLink = links.find(
+      link => link.ownerId === holder.id && link.role === 'workflow'
+    );
+    expect(holderWorkflowLink).toBeDefined();
+    expect(holderWorkflowLink?.disconnectedAt).toBeNull();
   });
 
   test('resolves leaving-family review links in a single query', async () => {

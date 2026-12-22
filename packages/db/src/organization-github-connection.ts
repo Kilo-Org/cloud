@@ -1,7 +1,96 @@
 import { and, eq, inArray, isNull, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import * as z from 'zod';
 
 import { github_app_installations, platform_integrations } from './schema';
+
+/**
+ * Stored admission marker for an organization-only GitHub association that was
+ * admitted through the shared-installation allowlist. The allowlist is read at
+ * admission time; an already admitted connection keeps this marker so a later
+ * allowlist change does not revoke it.
+ */
+export const GITHUB_SHARED_ADMISSION_METADATA_KEY = 'github_shared_admission';
+export const GITHUB_SHARED_ADMISSION_ALLOWLIST = 'allowlist';
+
+/**
+ * Parses the comma-separated organization allowlist that admits new shared
+ * GitHub installations. Malformed values fail closed instead of granting a
+ * broader match.
+ */
+export function parseSharedGitHubInstallationOrganizationIds(value: string): Set<string> {
+  const organizationIds = value
+    .split(',')
+    .map(organizationId => organizationId.trim())
+    .filter(Boolean);
+
+  const result = z.array(z.uuid()).safeParse(organizationIds);
+  if (!result.success) {
+    throw new Error(
+      'GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS must be a comma-separated list of UUIDs'
+    );
+  }
+
+  return new Set(result.data);
+}
+
+export function isGitHubAllowlistSharedAdmission(metadata: unknown): boolean {
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return false;
+  return (
+    (metadata as Record<string, unknown>)[GITHUB_SHARED_ADMISSION_METADATA_KEY] ===
+    GITHUB_SHARED_ADMISSION_ALLOWLIST
+  );
+}
+
+/** SQL form of {@link isGitHubAllowlistSharedAdmission} for `platform_integrations`. */
+export function githubSharedAllowlistAdmissionSql(): SQL {
+  return sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ->> 'github_shared_admission' = 'allowlist'`;
+}
+
+/** Stores the allowlist admission marker on `platform_integrations.metadata`. */
+export function githubSharedAllowlistAdmissionMetadataSql(): SQL {
+  return sql`coalesce(nullif(${platform_integrations.metadata}, 'null'::jsonb), '{}'::jsonb) || ${JSON.stringify(
+    {
+      [GITHUB_SHARED_ADMISSION_METADATA_KEY]: GITHUB_SHARED_ADMISSION_ALLOWLIST,
+    }
+  )}::jsonb`;
+}
+
+/**
+ * Whether `organizationId` is the workflow holder or a member of its live
+ * review family: the holder itself, its live root, or a live child of that
+ * root. Mirrors `getGitHubReviewOrganizationFamily`.
+ */
+export function organizationInGitHubReviewFamilySql(
+  holderOrganizationId: SQL,
+  organizationId: SQL
+): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM organizations holder
+    WHERE holder.id = ${holderOrganizationId}
+      AND holder.deleted_at IS NULL
+      AND (
+        ${organizationId} = holder.id
+        OR EXISTS (
+          SELECT 1
+          FROM organizations root
+          WHERE root.id = COALESCE(holder.parent_organization_id, holder.id)
+            AND root.deleted_at IS NULL
+            AND (
+              ${organizationId} = root.id
+              OR EXISTS (
+                SELECT 1
+                FROM organizations child
+                WHERE child.id = ${organizationId}
+                  AND child.parent_organization_id = root.id
+                  AND child.deleted_at IS NULL
+              )
+            )
+        )
+      )
+  )`;
+}
 
 /**
  * The canonical installation record of a GitHub App association: the

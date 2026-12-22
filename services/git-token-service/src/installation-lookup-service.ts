@@ -1,8 +1,11 @@
 import * as z from 'zod';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  githubSharedAllowlistAdmissionSql,
+  organizationInGitHubReviewFamilySql,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
+  parseSharedGitHubInstallationOrganizationIds,
 } from '@kilocode/db';
 import {
   platform_integrations,
@@ -11,7 +14,7 @@ import {
   organizations,
   github_app_installations,
 } from '@kilocode/db/schema';
-import { eq, and, desc, exists, isNull, isNotNull, notExists, or, sql } from 'drizzle-orm';
+import { eq, and, desc, exists, inArray, isNull, isNotNull, notExists, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability';
 
 export type FindInstallationParams = {
@@ -121,7 +124,8 @@ function buildAuthorizedInstallationsQuery(
   db: WorkerDb,
   params: FindInstallationParams,
   repoOwner: string | undefined,
-  authorizationMode: 'generic' | 'managed'
+  authorizationMode: 'generic' | 'managed',
+  sharedInstallationOrganizationIds: readonly string[] = []
 ) {
   const accountLoginFilter =
     repoOwner === undefined
@@ -171,6 +175,40 @@ function buildAuthorizedInstallationsQuery(
       )
     : undefined;
 
+  const agentOnlySharingAdmitted =
+    authorizationMode === 'managed' &&
+    params.accessPurpose === 'agent' &&
+    params.expectedIntegrationId !== undefined
+      ? and(
+          eq(platform_integrations.github_connection_role, 'agent_only'),
+          or(
+            isNotNull(platform_integrations.owned_by_user_id),
+            githubSharedAllowlistAdmissionSql(),
+            sharedInstallationOrganizationIds.length > 0
+              ? inArray(platform_integrations.owned_by_organization_id, [
+                  ...sharedInstallationOrganizationIds,
+                ])
+              : undefined,
+            sql`EXISTS (
+              SELECT 1
+              FROM platform_integrations shared_workflow_holder
+              WHERE shared_workflow_holder.github_installation_id = ${platform_integrations.github_installation_id}
+                AND shared_workflow_holder.platform = 'github'
+                AND shared_workflow_holder.github_connection_role = 'workflow'
+                AND shared_workflow_holder.owned_by_organization_id IS NOT NULL
+                AND shared_workflow_holder.integration_status = 'active'
+                AND shared_workflow_holder.suspended_at IS NULL
+                AND shared_workflow_holder.auth_invalid_at IS NULL
+                AND shared_workflow_holder.github_disconnected_at IS NULL
+                AND ${organizationInGitHubReviewFamilySql(
+                  sql`shared_workflow_holder.owned_by_organization_id`,
+                  sql`${platform_integrations.owned_by_organization_id}`
+                )}
+            )`
+          )
+        )
+      : undefined;
+
   return db
     .select({
       id: platform_integrations.id,
@@ -219,11 +257,7 @@ function buildAuthorizedInstallationsQuery(
             isNotNull(platform_integrations.owned_by_organization_id),
             organizationWorkflowGitHubConnectionSql()
           ),
-          authorizationMode === 'managed' &&
-            params.accessPurpose === 'agent' &&
-            params.expectedIntegrationId !== undefined
-            ? eq(platform_integrations.github_connection_role, 'agent_only')
-            : undefined
+          agentOnlySharingAdmitted
         ),
         eq(platform_integrations.integration_type, 'app'),
         eq(platform_integrations.integration_status, 'active'),
@@ -289,35 +323,66 @@ function buildAuthorizedInstallationsQuery(
     );
 }
 
-export function buildInstallationLookupQuery(db: WorkerDb, params: FindInstallationParams) {
+export function buildInstallationLookupQuery(
+  db: WorkerDb,
+  params: FindInstallationParams,
+  sharedInstallationOrganizationIds: readonly string[] = []
+) {
   const [repoOwner = ''] = params.githubRepo.split('/');
-  return buildAuthorizedInstallationsQuery(db, params, repoOwner, 'generic').limit(
-    params.expectedIntegrationId === undefined ? 2 : 1
-  );
+  return buildAuthorizedInstallationsQuery(
+    db,
+    params,
+    repoOwner,
+    'generic',
+    sharedInstallationOrganizationIds
+  ).limit(params.expectedIntegrationId === undefined ? 2 : 1);
 }
 
 export function buildInstallationRefreshCandidatesQuery(
   db: WorkerDb,
   params: FindInstallationParams,
-  authorizationMode: 'generic' | 'managed' = 'generic'
+  authorizationMode: 'generic' | 'managed' = 'generic',
+  sharedInstallationOrganizationIds: readonly string[] = []
 ) {
-  return buildAuthorizedInstallationsQuery(db, params, undefined, authorizationMode).limit(
-    MAX_INSTALLATION_LOGIN_REFRESH_CANDIDATES
-  );
+  return buildAuthorizedInstallationsQuery(
+    db,
+    params,
+    undefined,
+    authorizationMode,
+    sharedInstallationOrganizationIds
+  ).limit(MAX_INSTALLATION_LOGIN_REFRESH_CANDIDATES);
 }
 
-export function buildManagedInstallationLookupQuery(db: WorkerDb, params: FindInstallationParams) {
+export function buildManagedInstallationLookupQuery(
+  db: WorkerDb,
+  params: FindInstallationParams,
+  sharedInstallationOrganizationIds: readonly string[] = []
+) {
   const [repoOwner = ''] = params.githubRepo.split('/');
-  return buildAuthorizedInstallationsQuery(db, params, repoOwner, 'managed').limit(
-    params.expectedIntegrationId === undefined ? 2 : 1
-  );
+  return buildAuthorizedInstallationsQuery(
+    db,
+    params,
+    repoOwner,
+    'managed',
+    sharedInstallationOrganizationIds
+  ).limit(params.expectedIntegrationId === undefined ? 2 : 1);
 }
 
 export class InstallationLookupService {
+  private readonly sharedInstallationOrganizationIds: readonly string[];
+
   constructor(
-    private env: { HYPERDRIVE?: { connectionString: string } },
+    private env: {
+      HYPERDRIVE?: { connectionString: string };
+      GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS?: string;
+    },
     private database?: WorkerDb
-  ) {}
+  ) {
+    const allowlistedOrganizationIds = env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;
+    this.sharedInstallationOrganizationIds = allowlistedOrganizationIds
+      ? [...parseSharedGitHubInstallationOrganizationIds(allowlistedOrganizationIds)]
+      : [];
+  }
 
   isConfigured(): boolean {
     return Boolean(this.env.HYPERDRIVE);
@@ -363,7 +428,11 @@ export class InstallationLookupService {
       return validationFailure;
     }
 
-    const rows = await buildInstallationLookupQuery(this.getDb(), params);
+    const rows = await buildInstallationLookupQuery(
+      this.getDb(),
+      params,
+      this.sharedInstallationOrganizationIds
+    );
 
     if (params.expectedIntegrationId !== undefined) {
       const selected = ExactManagedInstallationLookupResultSchema.safeParse(rows[0]);
@@ -431,7 +500,8 @@ export class InstallationLookupService {
       this.getDb(),
       { ...params, githubRepo: '' },
       undefined,
-      'generic'
+      'generic',
+      this.sharedInstallationOrganizationIds
     ).limit(1);
     const selected = ExactManagedInstallationLookupResultSchema.extend({
       repositories: z.array(z.object({ id: z.number() })).nullable(),
@@ -475,7 +545,8 @@ export class InstallationLookupService {
     const rows = await buildInstallationRefreshCandidatesQuery(
       this.getDb(),
       params,
-      authorizationMode
+      authorizationMode,
+      this.sharedInstallationOrganizationIds
     );
     return {
       success: true,
@@ -763,7 +834,11 @@ export class InstallationLookupService {
       return { success: false, reason: 'invalid_repo_format' };
     }
 
-    const rows = await buildManagedInstallationLookupQuery(this.getDb(), params);
+    const rows = await buildManagedInstallationLookupQuery(
+      this.getDb(),
+      params,
+      this.sharedInstallationOrganizationIds
+    );
     if (params.expectedIntegrationId !== undefined) {
       const selected = ExactManagedInstallationLookupResultSchema.safeParse(rows[0]);
       if (!selected.success || !this.matchesExpectedIntegration(selected.data, params)) {
@@ -831,10 +906,14 @@ export class InstallationLookupService {
     const validationFailure = this.validateParams(params);
     if (validationFailure) return validationFailure;
 
-    const rows = await buildManagedInstallationLookupQuery(this.getDb(), {
-      ...params,
-      accessPurpose: 'workflow',
-    });
+    const rows = await buildManagedInstallationLookupQuery(
+      this.getDb(),
+      {
+        ...params,
+        accessPurpose: 'workflow',
+      },
+      this.sharedInstallationOrganizationIds
+    );
     const selected = ExactManagedInstallationLookupResultSchema.safeParse(rows[0]);
     if (!selected.success || !this.matchesExpectedAssociation(selected.data, params)) {
       return { success: false, reason: 'integration_mismatch' };

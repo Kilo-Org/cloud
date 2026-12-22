@@ -6,7 +6,8 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { organizationInGitHubReviewFamilySql } from '@kilocode/db';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -165,31 +166,7 @@ export async function findGitHubReviewRepositoryAssignment(
  * to its own family, and to its live root's family when its parent is live.
  */
 function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId: SQL): SQL {
-  return sql`EXISTS (
-    SELECT 1
-    FROM organizations holder
-    WHERE holder.id = ${holderOrganizationId}
-      AND holder.deleted_at IS NULL
-      AND (
-        ${organizationId} = holder.id
-        OR EXISTS (
-          SELECT 1
-          FROM organizations root
-          WHERE root.id = COALESCE(holder.parent_organization_id, holder.id)
-            AND root.deleted_at IS NULL
-            AND (
-              ${organizationId} = root.id
-              OR EXISTS (
-                SELECT 1
-                FROM organizations child
-                WHERE child.id = ${organizationId}
-                  AND child.parent_organization_id = root.id
-                  AND child.deleted_at IS NULL
-              )
-            )
-        )
-      )
-  )`;
+  return organizationInGitHubReviewFamilySql(holderOrganizationId, organizationId);
 }
 
 function reviewAssignmentWorkflowFamilySql(): SQL {
@@ -429,6 +406,63 @@ export async function isOrganizationInGitHubReviewFamily(
     )
     .limit(1);
   return holder !== undefined;
+}
+
+/**
+ * Every live organization inside the family of the installation's workflow
+ * holder. The holder is resolved through the installation lookup index first,
+ * then its root and live children by primary key and
+ * `parent_organization_id`, so no query scans the organizations table. Callers
+ * with several associations on one installation use this instead of checking
+ * each organization separately.
+ */
+export async function getGitHubReviewFamilyOrganizationIdsForInstallation(
+  githubInstallationId: string,
+  client: AssignmentDb = db
+): Promise<Set<string>> {
+  const [workflowHolder] = await client
+    .select({ organizationId: platform_integrations.owned_by_organization_id })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.github_installation_id, githubInstallationId),
+        eq(platform_integrations.platform, PLATFORM.GITHUB),
+        eq(platform_integrations.github_connection_role, 'workflow'),
+        isNotNull(platform_integrations.owned_by_organization_id),
+        platformIntegrationHealthSql()
+      )
+    )
+    .limit(1);
+  const holderOrganizationId = workflowHolder?.organizationId;
+  if (!holderOrganizationId) return new Set();
+
+  const [holder] = await client
+    .select({ id: organizations.id, parentOrganizationId: organizations.parent_organization_id })
+    .from(organizations)
+    .where(and(eq(organizations.id, holderOrganizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!holder) return new Set();
+
+  const rootOrganizationId = holder.parentOrganizationId ?? holder.id;
+  if (rootOrganizationId !== holder.id) {
+    const [root] = await client
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(and(eq(organizations.id, rootOrganizationId), isNull(organizations.deleted_at)))
+      .limit(1);
+    if (!root) return new Set([holder.id]);
+  }
+
+  const children = await client
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(
+      and(
+        eq(organizations.parent_organization_id, rootOrganizationId),
+        isNull(organizations.deleted_at)
+      )
+    );
+  return new Set([rootOrganizationId, ...children.map(child => child.id)]);
 }
 
 export async function assignGitHubReviewRepository(input: {

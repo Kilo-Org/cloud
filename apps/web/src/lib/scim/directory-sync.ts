@@ -2325,6 +2325,7 @@ async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
   const retiringOrganizationIds: string[] = [];
+  const deletedOrganizationIds: string[] = [];
   const result = await withWebAuthorityWriter(async tx => {
     const ownerRows = await tx
       .select({ id: organizations.id })
@@ -2390,6 +2391,14 @@ async function retireDirectoryOrganization(
     }
     const stranded = children.filter(child => child.directoryGroupId === null);
     retiringOrganizationIds.push(...retiring.map(organization => organization.id));
+    // Only soft-deleted organizations leave their family. Adopted roots and
+    // children keep their parent and stay live, so releasing their directory
+    // binding must not disconnect the family's GitHub links.
+    deletedOrganizationIds.push(
+      ...retiring
+        .filter(organization => organization.adoptedAt === null)
+        .map(organization => organization.id)
+    );
 
     const retiringDomainRows = await tx
       .select({ domain: organization_sso_domains.domain })
@@ -2450,6 +2459,8 @@ async function retireDirectoryOrganization(
   if (result?.deleted) {
     for (const organizationId of retiringOrganizationIds) {
       invalidateOrganizationEntitlementCache(organizationId);
+    }
+    for (const organizationId of deletedOrganizationIds) {
       await disconnectLeavingFamilyReviewLinks({
         organizationId,
         previousRootOrganizationId: result.id,

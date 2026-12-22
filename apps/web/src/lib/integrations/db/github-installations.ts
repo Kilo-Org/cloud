@@ -8,6 +8,11 @@ import type {
   PlatformRepository,
 } from '@/lib/integrations/core/types';
 import {
+  GITHUB_SHARED_ADMISSION_ALLOWLIST,
+  GITHUB_SHARED_ADMISSION_METADATA_KEY,
+  githubSharedAllowlistAdmissionMetadataSql,
+} from '@kilocode/db';
+import {
   github_app_installations,
   github_installation_webhook_receipts,
   kilocode_users,
@@ -507,12 +512,15 @@ export async function connectVerifiedGitHubInstallation(
 
     const requiresSharingAdmission =
       role === 'agent_only' && (!existing || existing.github_disconnected_at !== null);
+    const approved =
+      role === 'agent_only' &&
+      owner.type === 'org' &&
+      canOrganizationCreateSharedGitHubConnection(owner.id);
+    let sharedAdmission: 'allowlist' | 'family' | null = null;
     if (requiresSharingAdmission) {
       // A sibling or child organization of the workflow holder shares the
       // installation without the environment allowlist: the family is the
       // delegation boundary the repository assignments are written inside.
-      const approved =
-        owner.type === 'org' && canOrganizationCreateSharedGitHubConnection(owner.id);
       const familyAllowed =
         !approved &&
         owner.type === 'org' &&
@@ -520,6 +528,7 @@ export async function connectVerifiedGitHubInstallation(
       if (owner.type !== 'org' || (!approved && !familyAllowed)) {
         return { ok: false, reason: 'shared_installation_disabled' };
       }
+      sharedAdmission = approved ? 'allowlist' : 'family';
       if (
         otherOwnerHolders.some(
           association =>
@@ -529,7 +538,22 @@ export async function connectVerifiedGitHubInstallation(
       ) {
         return { ok: false, reason: 'installation_unavailable' };
       }
+    } else if (role === 'agent_only' && existing && approved) {
+      // An active allowlisted association predating the stored marker is
+      // stamped when its owner reconnects so a later allowlist change keeps it
+      // admitted.
+      sharedAdmission = 'allowlist';
     }
+    // An allowlisted connection carries its admission so removing the owner
+    // from the environment list later does not revoke the active connection.
+    // Reconnecting through family membership has to clear that marker: the
+    // connection was newly admitted by the family, not by the allowlist.
+    const sharedAdmissionMetadataPatch =
+      sharedAdmission === 'allowlist'
+        ? githubSharedAllowlistAdmissionMetadataSql()
+        : sharedAdmission === 'family'
+          ? sql`coalesce(nullif(${platform_integrations.metadata}, 'null'::jsonb), '{}'::jsonb) - ${GITHUB_SHARED_ADMISSION_METADATA_KEY}::text`
+          : undefined;
 
     const values = {
       github_installation_id: canonical.id,
@@ -555,7 +579,11 @@ export async function connectVerifiedGitHubInstallation(
     if (existing) {
       await tx
         .update(platform_integrations)
-        .set({ ...values, github_disconnected_at: null })
+        .set({
+          ...values,
+          github_disconnected_at: null,
+          ...(sharedAdmissionMetadataPatch ? { metadata: sharedAdmissionMetadataPatch } : {}),
+        })
         .where(eq(platform_integrations.id, existing.id));
       return { ok: true, integrationId: existing.id, roleTransfers };
     }
@@ -589,6 +617,7 @@ export async function connectVerifiedGitHubInstallation(
             platform_installation_id: data.platformInstallationId,
             github_app_type: data.githubAppType,
             github_disconnected_at: null,
+            ...(sharedAdmissionMetadataPatch ? { metadata: sharedAdmissionMetadataPatch } : {}),
           })
           .where(eq(platform_integrations.id, pending.id))
           .returning({ id: platform_integrations.id })
@@ -596,6 +625,13 @@ export async function connectVerifiedGitHubInstallation(
           .insert(platform_integrations)
           .values({
             ...values,
+            ...(sharedAdmission === 'allowlist'
+              ? {
+                  metadata: {
+                    [GITHUB_SHARED_ADMISSION_METADATA_KEY]: GITHUB_SHARED_ADMISSION_ALLOWLIST,
+                  },
+                }
+              : {}),
             owned_by_user_id: owner.type === 'user' ? owner.id : null,
             owned_by_organization_id: owner.type === 'org' ? owner.id : null,
             platform: PLATFORM.GITHUB,

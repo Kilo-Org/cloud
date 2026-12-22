@@ -149,6 +149,16 @@ describe('buildInstallationLookupQuery', () => {
       buildManagedInstallationLookupQuery(db, { ...agent, accessPurpose: 'workflow' }).toSQL()
         .params
     ).not.toContain('agent_only');
+    const { sql } = buildManagedInstallationLookupQuery(db, agent).toSQL();
+    expect(sql).toContain('github_shared_admission');
+    expect(sql).toContain('shared_workflow_holder');
+    expect(sql).toContain('parent_organization_id');
+    const allowlistedOrganizationId = '123e4567-e89b-12d3-a456-426614174000';
+    const withAllowlist = buildManagedInstallationLookupQuery(db, agent, [
+      allowlistedOrganizationId,
+    ]).toSQL();
+    expect(withAllowlist.params).toContain(allowlistedOrganizationId);
+    expect(withAllowlist.sql).toContain('"platform_integrations"."owned_by_organization_id" in');
   });
 
   it('uses a supplied integration ID as an exact personal authorization fence', () => {

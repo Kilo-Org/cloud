@@ -12,39 +12,48 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import type { PaidExecutionKey } from './scheduler';
-import { THROTTLE_DIAGNOSTIC, parseKiloRunEvents, type ToolEvidence } from './kilo-events';
+import { THROTTLE_DIAGNOSTIC, ToolEvidenceSchema, parseKiloRunEvents } from './kilo-events';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
 
-export type CliRunResult = {
-  text: string;
-  costUsd: number | null;
-  inputTokens: number | null;
-  cachedInputTokens: number | null;
-  outputTokens: number | null;
-  reasoningTokens: number | null;
-  latencyMs: number;
-  exitCode: number;
-  stderrTail: string;
-  eventCount: number;
-  lastEventTypes: string[];
-  tools: ToolEvidence;
-  timedOut: boolean;
-  unavailableModelId?: string;
+export const BenchmarkCaseStopSchema = z.object({
+  reason: z.enum(BENCHMARK_CASE_STOP_REASONS),
+  status: z.number().int(),
+});
+
+export type BenchmarkCaseStop = z.infer<typeof BenchmarkCaseStopSchema>;
+
+export const CliRunResultSchema = z.object({
+  text: z.string(),
+  costUsd: z.number().nullable(),
+  inputTokens: z.number().int().nonnegative().nullable(),
+  cachedInputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  reasoningTokens: z.number().int().nonnegative().nullable(),
+  latencyMs: z.number(),
+  exitCode: z.number(),
+  stderrTail: z.string(),
+  eventCount: z.number(),
+  lastEventTypes: z.array(z.string()),
+  tools: ToolEvidenceSchema,
+  timedOut: z.boolean(),
+  unavailableModelId: z.string().min(1).optional(),
   /**
    * True when the run was made through a transport that is known to have attempted an
    * inference request (a direct gateway probe, or a CLI container whose local proxy
    * forwarded an inference route). A failure that reached inference cannot be a catalog
    * load failure, whatever untrusted provider text appears in stderrTail.
    */
-  inferenceAttempted?: boolean;
+  inferenceAttempted: z.boolean().optional(),
   /**
    * Why the case was stopped by the Worker (pause, no payer, superseded), independent of any
    * provider output, cost or stderr text. Only the Worker-origin response marker produces it;
    * an admitted upstream response can never set it. Absent means the case ended normally.
    */
-  stop?: BenchmarkCaseStop;
-};
+  stop: BenchmarkCaseStopSchema.optional(),
+});
+
+export type CliRunResult = z.infer<typeof CliRunResultSchema>;
 
 export {
   BENCHMARK_CASE_STOP_HEADER,
@@ -52,8 +61,6 @@ export {
   isBenchmarkCaseStopReason,
   type BenchmarkCaseStopReason,
 };
-
-export type BenchmarkCaseStop = { reason: BenchmarkCaseStopReason; status: number };
 
 /**
  * The trusted stop a response carries, or null.

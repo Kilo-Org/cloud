@@ -5,6 +5,7 @@ import type { RankedCandidate, RoutingTable } from '@kilocode/auto-routing-contr
 import {
   adoptReusableCaseResult,
   exactPairKey,
+  getPendingDeciderOutput,
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
   isPlatformPoolPair,
@@ -1248,6 +1249,154 @@ describe('chunked profile finalization entry filters', () => {
       roundTrips = 0;
       await releaseProfileClaimsForEntries(db, 'run-1', []);
       expect(roundTrips).toBe(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('pending decider output loading', () => {
+  const key = {
+    run_id: 'run-1',
+    model: 'concrete/model',
+    variant: '',
+    case_id: 'case-1',
+    rep: 0,
+  };
+
+  function storePendingPayload(sqlite: DatabaseSync, payload: unknown) {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, status, started_at, min_accuracy, switch_cost_factor,
+           max_concurrency, engine_identity, repetitions)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        key.run_id,
+        'efficient',
+        'decider',
+        'running',
+        '2026-01-01T00:00:00.000Z',
+        0.7,
+        3,
+        4,
+        'engine-1',
+        1
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(key.run_id, key.model, key.variant, key.case_id, key.rep, JSON.stringify(payload), 1);
+  }
+
+  it('defaults legacy rows without token counts or tools to null', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    try {
+      storePendingPayload(sqlite, {
+        result: {
+          text: 'legacy output',
+          costUsd: null,
+          latencyMs: 10,
+          exitCode: 0,
+          stderrTail: '',
+          eventCount: 0,
+          lastEventTypes: [],
+          timedOut: false,
+        },
+        retried: false,
+      });
+      const loaded = await getPendingDeciderOutput(sqliteD1(sqlite), key);
+      expect(loaded).toMatchObject({
+        result: {
+          text: 'legacy output',
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          tools: null,
+        },
+        retried: false,
+        promptRevision: 1,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('preserves unknown stored fields while validating shared result contracts', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    try {
+      storePendingPayload(sqlite, {
+        result: {
+          text: 'newer output',
+          costUsd: 0.1,
+          inputTokens: 10,
+          cachedInputTokens: 2,
+          outputTokens: 3,
+          reasoningTokens: 1,
+          latencyMs: 10,
+          exitCode: 0,
+          stderrTail: '',
+          eventCount: 1,
+          lastEventTypes: ['text'],
+          tools: {
+            calls: 1,
+            names: ['read'],
+            steps: 1,
+            finalFinishReason: 'stop',
+            futureToolField: 'kept',
+          },
+          timedOut: false,
+          stop: { reason: 'paused', status: 200, futureStopField: 'kept' },
+          futureResultField: 'kept',
+        },
+        retried: true,
+        futurePendingField: 'kept',
+      });
+      const loaded = await getPendingDeciderOutput(sqliteD1(sqlite), key);
+      expect(loaded).toMatchObject({
+        result: {
+          futureResultField: 'kept',
+          tools: { futureToolField: 'kept' },
+          stop: { reason: 'paused', status: 200, futureStopField: 'kept' },
+        },
+        futurePendingField: 'kept',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('rejects a stop reason outside the shared benchmark stop contract', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    try {
+      storePendingPayload(sqlite, {
+        result: {
+          text: '',
+          costUsd: null,
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          latencyMs: 10,
+          exitCode: 0,
+          stderrTail: '',
+          eventCount: 0,
+          lastEventTypes: [],
+          tools: { calls: 0, names: [], steps: 0, finalFinishReason: null },
+          timedOut: false,
+          stop: { reason: 'unknown_stop', status: 200 },
+        },
+        retried: false,
+      });
+      await expect(getPendingDeciderOutput(sqliteD1(sqlite), key)).rejects.toThrow();
     } finally {
       sqlite.close();
     }

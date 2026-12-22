@@ -41,6 +41,8 @@ import {
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
+import { BenchmarkCaseStopSchema, CliRunResultSchema } from './cli-runner';
+import { ToolEvidenceSchema } from './kilo-events';
 import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
 import { readyProfileSql } from './profile-readiness';
 import {
@@ -2364,41 +2366,23 @@ type PendingDeciderOutputKey = {
   rep: number;
 };
 
-const PendingDeciderOutputSchema = z.object({
-  result: z.object({
-    text: z.string(),
-    costUsd: z.number().nullable(),
-    inputTokens: z.number().int().nonnegative().nullable().default(null),
-    cachedInputTokens: z.number().int().nonnegative().nullable().default(null),
-    outputTokens: z.number().int().nonnegative().nullable().default(null),
-    reasoningTokens: z.number().int().nonnegative().nullable().default(null),
-    latencyMs: z.number(),
-    exitCode: z.number(),
-    stderrTail: z.string(),
-    eventCount: z.number(),
-    lastEventTypes: z.array(z.string()),
-    // Absent from outputs saved before tool evidence was recorded.
-    tools: z
-      .object({
-        calls: z.number().int().nonnegative(),
-        names: z.array(z.string()),
-        steps: z.number().int().nonnegative(),
-        finalFinishReason: z.string().nullable(),
-      })
-      .nullable()
-      .default(null),
-    timedOut: z.boolean(),
-    unavailableModelId: z.string().min(1).optional(),
-    // Preserved so a recovered output that already reached inference cannot be classified
-    // as a CLI catalog load failure from its untrusted stderr tail.
-    inferenceAttempted: z.boolean().optional(),
-    // The Worker-origin stop that ended this case, carried through the durable output so a
-    // late or recovered delivery classifies exactly like the live one. Absent means normal.
-    stop: z.object({ reason: z.string().min(1), status: z.number().int() }).optional(),
-  }),
-  retried: z.boolean(),
-  attemptStartedAt: z.number().int().nonnegative().optional(),
-});
+const PendingDeciderResultSchema = CliRunResultSchema.extend({
+  // Legacy payloads may omit token counts and tool evidence; keep reading them as null.
+  inputTokens: z.number().int().nonnegative().nullable().default(null),
+  cachedInputTokens: z.number().int().nonnegative().nullable().default(null),
+  outputTokens: z.number().int().nonnegative().nullable().default(null),
+  reasoningTokens: z.number().int().nonnegative().nullable().default(null),
+  tools: ToolEvidenceSchema.loose().nullable().default(null),
+  stop: BenchmarkCaseStopSchema.loose().optional(),
+}).loose();
+
+const PendingDeciderOutputSchema = z
+  .object({
+    result: PendingDeciderResultSchema,
+    retried: z.boolean(),
+    attemptStartedAt: z.number().int().nonnegative().optional(),
+  })
+  .loose();
 
 export type PendingDeciderOutput = z.infer<typeof PendingDeciderOutputSchema>;
 

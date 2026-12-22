@@ -40,7 +40,7 @@ import {
   selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
-import { signedResponseAlgOfDocument } from '../third-party/metadata';
+import { servesIdTokenAlg, signedResponseAlgOfDocument } from '../third-party/metadata';
 import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -635,6 +635,7 @@ export async function exchangeCode(
         id: consent.id,
         refreshToken: allowsRefreshGrant,
         document: client.document,
+        idTokenAlg: sql<unknown>`${client.document} -> 'id_token_signed_response_alg'`,
       })
       .from(consent)
       .innerJoin(client, eq(client.clientId, consent.clientId))
@@ -650,6 +651,10 @@ export async function exchangeCode(
       // re-reads the blocked status, so no family survives under a blocked client.
       .for('share', { of: [consent, client] });
     if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
+    // The document can change after `/authorize` admitted the scope.
+    if (oidc !== null && !servesIdTokenAlg(activeConsent.idTokenAlg)) {
+      return { outcome: 'invalid_scope', feedEntries: [] };
+    }
     if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
       return { outcome: 'grant_limit', feedEntries: [] };
     }

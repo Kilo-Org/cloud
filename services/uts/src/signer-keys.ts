@@ -485,7 +485,9 @@ export async function readSignerObjects(
         );
         if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
         return await withCallScope({ deadlineAt }, () =>
-          plainRpcResult(getSignerStub(env, config, signer, { retry }).publicKeys(auth))
+          plainRpcResult(
+            getSignerStub(env, config, signer, { retry }).publicKeys(auth, { oidcAlgs: true })
+          )
         );
       })
     ),
@@ -623,7 +625,8 @@ export async function signerKeysRead(
   };
 }
 
-function withoutOidcKeys(entry: SignerKeysEntry): SignerKeysEntry {
+/** `entry` without its `ES384` OIDC keys, which a reader of an earlier release cannot parse. */
+export function withoutOidcKeys(entry: SignerKeysEntry): SignerKeysEntry {
   return entry.status === 'ok'
     ? { ...entry, keys: entry.keys.filter(key => key.kty !== 'EC') }
     : entry;
@@ -643,7 +646,9 @@ export async function readKeySetShard(
   const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const result = await withCallScope({ deadlineAt }, () =>
-    plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).signerKeys())
+    plainRpcResult(
+      getKeySetShardStub(env, config, shard, { retry }).signerKeys({ oidcAlgs: true })
+    )
   );
   if (result.status === 'misconfigured') {
     console.error(

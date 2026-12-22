@@ -9,6 +9,7 @@ import {
   readStoredSignerKeys,
   signerKeysAnswer,
   storedSignerEntries,
+  withoutOidcKeys,
   withStoredOidcKeys,
   type HeldSignerKeys,
   type SignerKeysCache,
@@ -139,9 +140,10 @@ export class UtsKeySetDO extends DurableObject<Env> {
 
   /**
    * Every signer's and both feed objects' keys: the shard's copy while under 5 seconds old, else
-   * a new read.
+   * a new read. The signers' `ES384` OIDC keys go only to a caller that sets `oidcAlgs`: an isolate
+   * of an earlier release asks without it during a deploy, and its schema refuses them.
    */
-  async signerKeys(): Promise<KeySetShardResult> {
+  async signerKeys(options?: { oidcAlgs?: boolean }): Promise<KeySetShardResult> {
     const phase = this.#phase;
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     if (!phase.logged) {
@@ -156,7 +158,8 @@ export class UtsKeySetDO extends DurableObject<Env> {
     // Off the response path; `#storeHeld` sets its dedup mark before its first await, so
     // concurrent calls still write the same held keys at most once.
     this.ctx.waitUntil(this.#storeHeld(phase.cache).catch(() => undefined));
-    return { status: 'ok', answer };
+    if (options?.oidcAlgs === true) return { status: 'ok', answer };
+    return { status: 'ok', answer: { ...answer, signers: answer.signers.map(withoutOidcKeys) } };
   }
 
   /**

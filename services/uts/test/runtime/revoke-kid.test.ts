@@ -251,7 +251,9 @@ describe('the emergency key removal route', () => {
     const { recorded, published, deps: route } = deps();
     const stub = () => getSignerStub(env, config, SIGNER);
     const publishedKids = async () => {
-      const keys = await stub().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+      const keys = await stub().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), {
+        oidcAlgs: true,
+      });
       if (keys.status !== 'ok') throw new Error(`signer answered ${keys.status}`);
       return keys.keys.map(key => key.kid);
     };

@@ -228,7 +228,9 @@ describe('AdminSigningKeysPage', () => {
       submitForm(container);
 
       expect(mockRevoke).not.toHaveBeenCalled();
-      expect(container.textContent).toContain('Enter the full UTS token signing-key id.');
+      expect(container.textContent).toContain(
+        'Enter the full id of a UTS token or OIDC signing key.'
+      );
     });
   });
 

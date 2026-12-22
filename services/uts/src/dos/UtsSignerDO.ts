@@ -298,7 +298,12 @@ export class UtsSignerDO extends DurableObject<Env> {
     return { status: 'unavailable' };
   }
 
-  async publicKeys(auth?: string): Promise<PublicKeysResult> {
+  /**
+   * The published token keys, and the `ES384` OIDC keys only when `oidcAlgs` asks for them: a
+   * key-set shard of an earlier release asks without it during a deploy, and would store keys that
+   * its schema refuses.
+   */
+  async publicKeys(auth?: string, options?: { oidcAlgs?: boolean }): Promise<PublicKeysResult> {
     const denied = await this.#authorize('publicKeys', auth);
     if (denied !== null) return denied;
     // Key-set reads also repair a missing alarm, at most once per minute: a confirmed future
@@ -313,7 +318,10 @@ export class UtsSignerDO extends DurableObject<Env> {
     return {
       status: 'ok',
       signer: phase.state.signer,
-      keys: [...publishedKeys(phase.state), ...publishedKeys(phase.oidc.state)],
+      keys: [
+        ...publishedKeys(phase.state),
+        ...(options?.oidcAlgs === true ? publishedKeys(phase.oidc.state) : []),
+      ],
     };
   }
 

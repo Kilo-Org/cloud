@@ -45,7 +45,11 @@ import {
 } from '../subjects/selected-sso';
 import { checkOrgConsentSso, grantConsent, withdrawConsent } from './consent-store';
 import { CACHE_MIN, CACHE_MAX } from './limits';
-import { type ClientMetadata, postLogoutRedirectUrisOfDocument } from './metadata';
+import {
+  type ClientMetadata,
+  postLogoutRedirectUrisOfDocument,
+  servesIdTokenAlg,
+} from './metadata';
 
 /** A cached third-party client that may authorize. */
 export type ThirdPartyClientRecord = {
@@ -54,6 +58,8 @@ export type ThirdPartyClientRecord = {
   redirectUris: string[];
   /** Where `/logout` may return; absent when the document names none (`redirectUris` then count). */
   postLogoutRedirectUris?: string[];
+  /** The document asks for ID Tokens in an algorithm UTS does not serve: it gets no OIDC scope. */
+  idTokenAlgUnserved?: boolean;
   authorizationCode: boolean;
   deviceGrant: boolean;
 };
@@ -310,6 +316,7 @@ const clientFields = {
   name: thirdPartyClients.clientName,
   redirectUris: thirdPartyClients.redirectUris,
   postLogoutRedirectUris: sql<unknown>`${thirdPartyClients.document} -> 'post_logout_redirect_uris'`,
+  idTokenAlg: sql<unknown>`${thirdPartyClients.document} -> 'id_token_signed_response_alg'`,
   etag: thirdPartyClients.etag,
   fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
@@ -383,6 +390,8 @@ function cachedClient(
     name: string;
     /** The document's `post_logout_redirect_uris` as stored. */
     postLogoutRedirectUris: unknown;
+    /** The document's `id_token_signed_response_alg` as stored. */
+    idTokenAlg: unknown;
     fresh: boolean;
     authorizationCode: boolean;
     deviceGrant: boolean;
@@ -397,6 +406,7 @@ function cachedClient(
       name: row.name,
       redirectUris: row.redirectUris,
       ...(postLogoutRedirectUris === undefined ? {} : { postLogoutRedirectUris }),
+      ...(servesIdTokenAlg(row.idTokenAlg) ? {} : { idTokenAlgUnserved: true }),
       authorizationCode: row.authorizationCode,
       deviceGrant: row.deviceGrant,
     },
@@ -527,6 +537,7 @@ function identityStoreThirdPartyWithRunner(
             name: metadata.client_name,
             redirectUris: metadata.redirect_uris,
             postLogoutRedirectUris: metadata.post_logout_redirect_uris,
+            idTokenAlg: metadata.id_token_signed_response_alg,
             authorizationCode:
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,

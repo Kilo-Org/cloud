@@ -657,6 +657,7 @@ async function authorize(
   let redirectUri: string;
   let client: AuthorizingClient;
   let webKeys: ClientKeys | undefined;
+  let idTokenAlgUnserved = false;
   /** A refusal once the redirect URI is trusted: it goes back there (OAuth 2.1 section 4.1.2.1). */
   let unserved: { error: OAuthErrorCode; description: string } | null = null;
   if (identity.kind === 'first_party') {
@@ -778,6 +779,7 @@ async function authorize(
       name: record.name,
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
+    idTokenAlgUnserved = record.idTokenAlgUnserved === true;
   } else if (webClient?.kind === 'confidential_web') {
     const resolution = resolveWebRedirect(webClient, deps.config.environment, redirectParam);
     if (resolution.status === 'required') {
@@ -909,6 +911,12 @@ async function authorize(
   const oidcRequested = scopes.some(isOidcScope);
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
+  }
+  if (oidcRequested && idTokenAlgUnserved) {
+    return refuse(
+      'invalid_scope',
+      'OpenID Connect scopes need an id_token_signed_response_alg of ML-DSA-87 or ES384'
+    );
   }
   if (client.kind === 'confidential_web' && needsPerSessionMint(scopes, deps.scopes)) {
     return refuse('invalid_scope', 'a staff or step-up scope is minted only per browser session');

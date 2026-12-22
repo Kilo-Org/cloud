@@ -46,7 +46,9 @@ async function storedAlarm(): Promise<number | null> {
 
 /** The published keys over RPC, as a key-set shard reads them. */
 async function published() {
-  const result = await signer().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+  const result = await signer().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), {
+    oidcAlgs: true,
+  });
   if (result.status !== 'ok') throw new Error(`answered ${result.status}`);
   return result;
 }
@@ -122,6 +124,17 @@ describe('signer keys', () => {
       expect(UtsPublicJwkSchema.parse(key)).toEqual(key);
       expect(signerOfPublicJwk(key)).toBe(SIGNER);
       expect(Object.keys(key)).not.toContain('d');
+    }
+  });
+
+  it('publishes the token keys alone to a caller that does not ask for the OIDC keys', async () => {
+    const { keys } = await published();
+    const tokenKeys = keys.filter(key => key.kty !== 'EC');
+    expect(tokenKeys).toHaveLength(2);
+    for (const options of [undefined, {}, { oidcAlgs: false }]) {
+      expect(
+        await signer().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), options)
+      ).toEqual({ status: 'ok', signer: SIGNER, keys: tokenKeys });
     }
   });
 
@@ -205,7 +218,9 @@ describe('signer keys', () => {
     const id = env.UTS_SIGNER_DO.idFromString(signer().id.toString());
     await restartSigner(SIGNER);
     expect(
-      await env.UTS_SIGNER_DO.get(id).publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER))
+      await env.UTS_SIGNER_DO.get(id).publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), {
+        oidcAlgs: true,
+      })
     ).toEqual(before);
   });
 

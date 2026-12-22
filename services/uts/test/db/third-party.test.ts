@@ -1223,6 +1223,46 @@ it('counts bearer-only grants only while their access credentials can still affe
   });
 });
 
+it('refuses an OIDC scope at the exchange while the document names an unserved ID Token algorithm, without spending the code', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+  await thirdParty.saveClient({
+    clientId,
+    metadata: {
+      client_id: clientId,
+      client_name: 'Example OAuth client',
+      redirect_uris: ['https://client.example.com/callback'],
+      id_token_signed_response_alg: 'RS256',
+    },
+    etag: null,
+    cacheSeconds: 600,
+    expectedFetchedAt: null,
+  });
+  const issue = async (granted?: { audiences: string[]; scopes: string[] }) => {
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: granted?.scopes ?? [SCOPE],
+    });
+    if (consent.outcome !== 'granted') throw new Error('expected a granted consent');
+    return await consentCode(accountId, clientId, consent.consentId, granted);
+  };
+  // The client keeps its plain OAuth grants.
+  expect(await grants.exchangeCode(await issue())).toMatchObject({ outcome: 'issued' });
+
+  const oidc = await issue({ audiences: ['uts'], scopes: ['uts:openid'] });
+  expect(await grants.exchangeCode(oidc)).toEqual({ outcome: 'invalid_scope', feedEntries: [] });
+  await owner.query(
+    `UPDATE uts.third_party_clients
+     SET document = document - 'id_token_signed_response_alg' WHERE client_id = $1`,
+    [clientId]
+  );
+  expect(await grants.exchangeCode(oidc)).toMatchObject({ outcome: 'issued' });
+});
+
 it('reads the ID Token algorithm from the client document, and narrows openid email to openid on refresh', async () => {
   const accountId = await insertAccount(owner);
   const sessionTokenHash = await browserSession(accountId);

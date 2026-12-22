@@ -1132,6 +1132,31 @@ describe('OIDC authorization code flow', () => {
     expect(withRequestUri.status).toBe(400);
     expect(await errorOf(withRequestUri)).toBe('request_uri_not_supported');
   });
+
+  it('refuses only the OIDC scopes of a client whose document names an unserved ID Token algorithm', async () => {
+    const clients: ThirdPartyClients = async (clientId, address) => {
+      const resolved = await cimdClients(clientId, address);
+      return resolved.kind === 'client'
+        ? { kind: 'client', client: { ...resolved.client, idTokenAlgUnserved: true } }
+        : resolved;
+    };
+    const seen: PendingAuthorization[] = [];
+    const authorize = async (scope: string) =>
+      await call(
+        new Request(await authorizeUrl({ scope })),
+        oauthDeps(fakeGrants().access, { clients, handoff: interacting(seen) })
+      );
+
+    expect((await authorize(KILO_GATEWAY_INFERENCE_SCOPE)).status).toBe(200);
+    expect(seen).toHaveLength(1);
+
+    for (const scope of ['openid', `openid email ${KILO_GATEWAY_INFERENCE_SCOPE}`]) {
+      const refused = await authorize(scope);
+      expect(refused.status).toBe(400);
+      expect(await errorOf(refused)).toBe('invalid_scope');
+    }
+    expect(seen).toHaveLength(1);
+  });
 });
 
 describe('RFC 9470 acr_values at /authorize', () => {

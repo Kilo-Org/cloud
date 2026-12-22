@@ -84,6 +84,25 @@ describe('SignerKeys entrypoint reads', () => {
     );
   });
 
+  it('answers an isolate of the previous release, which asks a shard without options, with token keys only', async () => {
+    const keyTypes = async (options?: { oidcAlgs?: boolean }) => {
+      const read = await runInDurableObject(
+        getKeySetShardStub(env, config, 0),
+        async (instance: UtsKeySetDO) => await instance.signerKeys(options)
+      );
+      if (read.status !== 'ok') throw new Error(`answered ${read.status}`);
+      return new Set(
+        read.answer.signers.flatMap(entry =>
+          entry.status === 'ok' ? entry.keys.map(key => key.kty) : []
+        )
+      );
+    };
+    // The full read comes first, so the later answers come from a copy that holds the OIDC keys.
+    expect(await keyTypes({ oidcAlgs: true })).toEqual(new Set(['AKP', 'EC']));
+    expect(await keyTypes()).toEqual(new Set(['AKP']));
+    expect(await keyTypes({ oidcAlgs: false })).toEqual(new Set(['AKP']));
+  });
+
   it('disposes an RPC result that fails validation', async () => {
     const dispose = vi.fn();
     const binding = { signerKeys: async () => ({ [Symbol.dispose]: dispose }) };

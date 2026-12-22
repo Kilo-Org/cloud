@@ -334,15 +334,16 @@ export const ClientMetadataSchema = z
     redirect_uris: RegisteredRedirectUrisSchema.default([]),
     /**
      * OIDC RP-Initiated Logout 1.0 section 3.1: where `/logout` may return. A document without it
-     * returns to its `redirect_uris`.
+     * returns to its `redirect_uris`. Kept as sent, so an unusable value never locks out a client
+     * that needs no logout return; `postLogoutRedirectUrisOfDocument` then registers none.
      */
-    post_logout_redirect_uris: RegisteredRedirectUrisSchema.optional(),
+    post_logout_redirect_uris: z.unknown().optional(),
     /**
      * OIDC Dynamic Client Registration 1.0 section 2: the algorithm of the client's ID and Logout
-     * Tokens. UTS signs with `ML-DSA-87` unless the document asks for `ES384`; any other algorithm
-     * is refused, since the client would refuse every token UTS signs.
+     * Tokens. UTS signs with `ML-DSA-87` unless the document asks for `ES384`. Kept as sent, so any
+     * other algorithm refuses only the requests that ask for an ID Token (`servesIdTokenAlg`).
      */
-    id_token_signed_response_alg: z.enum(['ML-DSA-87', 'ES384']).optional(),
+    id_token_signed_response_alg: z.unknown().optional(),
     token_endpoint_auth_method: z.string().optional(),
     token_endpoint_auth_methods_supported: z
       .array(z.string())
@@ -450,11 +451,21 @@ export function backchannelLogoutUriOfDocument(document: unknown): string | null
   return typeof uri === 'string' && backchannelLogoutUrlProblem(uri) === null ? uri : null;
 }
 
+const ServedIdTokenAlgSchema = z.enum(['ML-DSA-87', 'ES384']).nullish();
+
+/**
+ * Whether UTS signs ID Tokens with a document's `id_token_signed_response_alg`, or the document
+ * names none. A client that names another algorithm would refuse every ID Token UTS signs.
+ */
+export function servesIdTokenAlg(value: unknown): boolean {
+  return ServedIdTokenAlgSchema.safeParse(value).success;
+}
+
 const Es384ClientSchema = z.looseObject({ id_token_signed_response_alg: z.literal('ES384') });
 
 /**
  * `ES384` when a stored client metadata document asks for it, else undefined: the default algorithm.
- * A document stored before UTS checked the member can name another one, which keeps the default.
+ * A document that names an algorithm UTS does not serve also gives undefined; it gets no ID Token.
  */
 export function signedResponseAlgOfDocument(document: unknown): 'ES384' | undefined {
   return Es384ClientSchema.safeParse(document).data?.id_token_signed_response_alg;

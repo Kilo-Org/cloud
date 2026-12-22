@@ -160,6 +160,33 @@ describe('client metadata revalidation', () => {
     expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject(expected);
   });
 
+  it('stores a document with unusable OIDC members, and reads back no logout return and no ID Token algorithm', async () => {
+    const plain = await thirdParty.readClient(await stored());
+    if (plain?.status !== 'active') throw new Error('expected an active row');
+    expect(plain.record).not.toHaveProperty('idTokenAlgUnserved');
+
+    const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+    const saved = await thirdParty.saveClient({
+      clientId,
+      metadata: {
+        client_id: clientId,
+        client_name: 'Example OAuth client',
+        redirect_uris: [REDIRECT],
+        post_logout_redirect_uris: ['https://client.example.com'],
+        id_token_signed_response_alg: 'RS256',
+      },
+      etag: '"v1"',
+      cacheSeconds: 600,
+      expectedFetchedAt: null,
+    });
+    const expected = {
+      status: 'active',
+      record: { redirectUris: [REDIRECT], postLogoutRedirectUris: [], idTokenAlgUnserved: true },
+    };
+    expect(saved).toMatchObject(expected);
+    expect(await thirdParty.readClient(clientId)).toMatchObject(expected);
+  });
+
   it('refuses a client blocked while the 304 was in flight instead of serving the stale copy', async () => {
     const clientId = await stored();
     await owner.query(

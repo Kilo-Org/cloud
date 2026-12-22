@@ -883,9 +883,11 @@ export async function settleStoredProjectTokens(
         try {
           storedCredential = await getStoredProjectCredential(integration.id, projectId);
         } catch (error) {
-          retainedReasons.set(projectId, 'stored_credential_unreadable');
+          const failure = describeSettlementFailure(error);
+          retainedReasons.set(projectId, failure.reason);
+          if (failure.retryable) retryProjectIds.add(projectId);
           invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
-          logExceptInTest('[settleStoredProjectTokens] Stored project credential unreadable', {
+          logExceptInTest('[settleStoredProjectTokens] Stored project credential unavailable', {
             integrationId: integration.id,
             projectId,
             error: error instanceof Error ? error.message : String(error),

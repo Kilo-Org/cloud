@@ -99,6 +99,8 @@ import {
 import {
   CODE_REVIEW_PLATFORMS,
   CODE_REVIEW_PLATFORM_CAPABILITIES,
+  GATE_THRESHOLDS,
+  REVIEW_STYLES,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
   type CodeReviewStoredConfig,
@@ -160,7 +162,7 @@ function rejectDuplicateRepositoryModelOverrides(
 
 const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
-  reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']),
+  reviewStyle: z.enum(REVIEW_STYLES),
   focusAreas: z.array(z.string()),
   customInstructions: z.string().optional(),
   modelSlug: z.string(),
@@ -181,7 +183,7 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   skipBotPullRequests: z.boolean().optional(),
   // Default off. Offered only on a platform whose adapter can prove ownership.
   autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   // Org-level council config (specialists + governance), shared by every council-enabled repo.
   // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
@@ -207,7 +209,7 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
 // partial update can't smuggle in values the full save would reject.
 const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
-  reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']).optional(),
+  reviewStyle: z.enum(REVIEW_STYLES).optional(),
   focusAreas: z.array(z.string()).optional(),
   customInstructions: z.string().optional(),
   modelSlug: z.string().optional(),
@@ -236,7 +238,7 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   skipBotPullRequests: z.boolean().optional(),
   // Default off. Omission preserves the stored value (field-merge).
   autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
   // Compute allocation this platform's reviews run on. `null` clears to the
@@ -1240,9 +1242,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         const repositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
           ? (merged.repositorySelectionMode ?? 'all')
           : 'selected';
-        const gateThreshold: 'off' | 'all' | 'warning' | 'critical' = capabilities.gateRow
-          ? (merged.gateThreshold ?? 'off')
-          : 'off';
+        const gateThreshold = capabilities.gateRow ? (merged.gateThreshold ?? 'off') : 'off';
         const disableReviewMd = capabilities.reviewMd ? (merged.disableReviewMd ?? true) : true;
         const skipBotPullRequests = capabilities.skipBotPullRequests
           ? (merged.skipBotPullRequests ?? true)

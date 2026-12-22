@@ -34,6 +34,7 @@ jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
 // pulls in the real gitlab-service. Using global `jest` keeps the mocks hoisted.
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import { GATE_THRESHOLDS, REVIEW_STYLES } from '@kilocode/app-shared/code-review';
 import { createCallerForUser } from '@/routers/test-utils';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -757,6 +758,33 @@ describe('organization review agent router: patchReviewConfig', () => {
     expect(logs).toHaveLength(1);
     expect(logs[0]?.message).toMatch(/^Patched Review Agent configuration for github/);
     expect(logs[0]?.message).toContain('roast');
+  });
+
+  it('accepts every canonical review style and gate threshold', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    for (const reviewStyle of REVIEW_STYLES) {
+      await caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        reviewStyle,
+      });
+      expect(
+        (await getAgentConfig(organization.id, 'code_review', 'github'))?.config
+      ).toMatchObject({ review_style: reviewStyle });
+    }
+
+    for (const gateThreshold of GATE_THRESHOLDS) {
+      await caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        gateThreshold,
+      });
+      expect(
+        (await getAgentConfig(organization.id, 'code_review', 'github'))?.config
+      ).toMatchObject({ gate_threshold: gateThreshold });
+    }
   });
 
   // P0-B-13b: real mobile→server contract guard. The mobile

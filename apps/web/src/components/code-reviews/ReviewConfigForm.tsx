@@ -32,6 +32,7 @@ import {
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES as REVIEW_STYLE_VALUES,
   supportsAutoResolveFixedThreads,
+  type GateThreshold,
   type PersonalReviewPlatform,
   type ReviewFocusArea,
   type ReviewStyle,
@@ -94,8 +95,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
-type Platform = PersonalReviewPlatform;
-
 /** GitHub and GitLab repository IDs are numeric; Bitbucket UUIDs never reach this form. */
 type NumericBranchExclusionEntry = {
   repositoryId: number;
@@ -105,7 +104,7 @@ type NumericBranchExclusionEntry = {
 
 export type ReviewConfigFormProps = {
   organizationId?: string;
-  platform?: Platform;
+  platform?: PersonalReviewPlatform;
   /** Same gate as the manual council UI: local dev, or an entitled org behind the rollout flag. */
   councilUiEnabled?: boolean;
   /** Local dev, or behind the `code-review-md-conversion` flag: gates the conversion button/dialog. */
@@ -326,9 +325,7 @@ export function ReviewConfigForm({
   );
 
   const [isEnabled, setIsEnabled] = useState(false);
-  const [reviewStyle, setReviewStyle] = useState<'strict' | 'balanced' | 'lenient' | 'roast'>(
-    'balanced'
-  );
+  const [reviewStyle, setReviewStyle] = useState<ReviewStyle>('balanced');
   const [focusAreas, setFocusAreas] = useState<string[]>([]);
   const [customInstructions, setCustomInstructions] = useState('');
   // Custom Instructions is deprecated in favour of REVIEW.md. The field is only
@@ -338,7 +335,7 @@ export function ReviewConfigForm({
   const [conversionDialogOpen, setConversionDialogOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState(PRIMARY_DEFAULT_MODEL);
   const [thinkingEffort, setThinkingEffort] = useState<string | null>(null);
-  const [gateThreshold, setGateThreshold] = useState<'off' | 'all' | 'warning' | 'critical'>('off');
+  const [gateThreshold, setGateThreshold] = useState<GateThreshold>('off');
   const [repositorySelectionMode, setRepositorySelectionMode] = useState<'all' | 'selected'>('all');
   const [selectedRepositoryIds, setSelectedRepositoryIds] = useState<number[]>([]);
   const [repositoryModelOverrides, setRepositoryModelOverrides] = useState<
@@ -2021,7 +2018,7 @@ export function ReviewConfigForm({
               <Label>PR Gate Threshold</Label>
               <Select
                 value={gateThreshold}
-                onValueChange={v => setGateThreshold(v as 'off' | 'all' | 'warning' | 'critical')}
+                onValueChange={v => setGateThreshold(v as GateThreshold)}
                 disabled={!canManage}
               >
                 <SelectTrigger className="min-h-11 w-full sm:min-h-9">
@@ -2044,9 +2041,7 @@ export function ReviewConfigForm({
               <Label>Review Style</Label>
               <RadioGroup
                 value={reviewStyle}
-                onValueChange={value =>
-                  setReviewStyle(value as 'strict' | 'balanced' | 'lenient' | 'roast')
-                }
+                onValueChange={value => setReviewStyle(value as ReviewStyle)}
                 disabled={!canManage}
               >
                 {REVIEW_STYLES.map(style => (

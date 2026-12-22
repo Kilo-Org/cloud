@@ -658,6 +658,13 @@ class PinnedDriverAdapters(unittest.TestCase):
         self.assertEqual(grade["error"]["kind"], "TimeoutError")
         self.assertIn("Test timed out", grade["error"]["message"])
 
+    def test_action_timeout_defaults_and_rejects_invalid_values(self):
+        self.assertEqual(self.study.action_timeout({}), 60)
+        self.assertEqual(self.study.action_timeout({"action_timeout_seconds": 120}), 120)
+        for value in (0, -1, True, False, "60", float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                self.study.action_timeout({"action_timeout_seconds": value})
+
     def test_summary_matches_pinned_known_usage_and_retains_unknown_breach_caps(self):
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary)

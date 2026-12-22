@@ -1147,7 +1147,7 @@ def driver_resource_summary(study, out, ledger_out, run, cfg, result, *, wall_ex
         caps.add("provider_money_or_token_bound_breach")
     return {
         "configured": {key: cfg[key] for key in ("step_limit", "max_input_tokens", "max_output_tokens", "run_token_limit", "wall_seconds", "run_cost_limit_usd")},
-        "action_timeout_seconds": cfg.get("action_timeout_seconds", 60),
+        "action_timeout_seconds": study.action_timeout(cfg),
         "http_request_timeout_seconds": study.http_request_timeout(cfg),
         "caps_fired": sorted(caps),
         "request_ids": [row["id"] for row in rows],

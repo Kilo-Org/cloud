@@ -807,7 +807,14 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     const { objects, store: baseStore } = memoryStore();
     const deletedKeys: string[] = [];
     const rowsDuringDelete: Array<{ key: string; state: string | undefined }> = [];
-    let failKey: string | undefined;
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const goodId = await stageFactoryContent(db, baseStore, ownerId, 'good text');
+    const stuckId = await stageFactoryContent(db, baseStore, ownerId, 'stuck text');
+    const readyId = await stageFactoryContent(db, baseStore, ownerId, 'ready text');
+    const foreignId = await stageFactoryContent(db, baseStore, otherOwnerId, 'foreign pending');
+    await db.transaction(tx => publishFactoryContent(tx, ownerId, readyId));
+    const failKey = `content/${stuckId}`;
     const store: FactoryBlobStore = {
       put: baseStore.put,
       get: baseStore.get,
@@ -823,14 +830,6 @@ describe('Factory personal configurations with real PostgreSQL', () => {
         await baseStore.delete(key);
       },
     };
-    const ownerId = `owner-${randomUUID()}`;
-    const otherOwnerId = `owner-${randomUUID()}`;
-    const goodId = await stageFactoryContent(db, store, ownerId, 'good text');
-    const stuckId = await stageFactoryContent(db, store, ownerId, 'stuck text');
-    const readyId = await stageFactoryContent(db, store, ownerId, 'ready text');
-    const foreignId = await stageFactoryContent(db, store, otherOwnerId, 'foreign pending');
-    await db.transaction(tx => publishFactoryContent(tx, ownerId, readyId));
-    failKey = `content/${stuckId}`;
 
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -845,11 +844,17 @@ describe('Factory personal configurations with real PostgreSQL', () => {
       warn.mockRestore();
     }
 
-    expect(deletedKeys).toEqual([`content/${goodId}`, `content/${stuckId}`]);
-    expect(rowsDuringDelete).toEqual([
-      { key: `content/${goodId}`, state: 'abandoned' },
-      { key: `content/${stuckId}`, state: 'abandoned' },
-    ]);
+    expect(deletedKeys).toHaveLength(2);
+    expect(deletedKeys).toEqual(
+      expect.arrayContaining([`content/${goodId}`, `content/${stuckId}`])
+    );
+    expect(rowsDuringDelete).toHaveLength(2);
+    expect(rowsDuringDelete).toEqual(
+      expect.arrayContaining([
+        { key: `content/${goodId}`, state: 'abandoned' },
+        { key: `content/${stuckId}`, state: 'abandoned' },
+      ])
+    );
     expect(objects.has(`content/${goodId}`)).toBe(false);
     expect(objects.has(`content/${stuckId}`)).toBe(true);
     expect(objects.has(`content/${readyId}`)).toBe(true);

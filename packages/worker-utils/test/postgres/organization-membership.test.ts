@@ -1,12 +1,7 @@
 import { inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
-import {
-  kilocode_users,
-  organization_memberships,
-  organization_service_accounts,
-  organizations,
-} from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import {
   findEffectiveOrganizationMemberRole,

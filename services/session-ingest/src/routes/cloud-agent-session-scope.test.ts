@@ -780,7 +780,7 @@ describe('Cloud Agent session scope v2 routes', () => {
       FROM "organization_memberships" AS "active_member_membership"
       INNER JOIN "organizations" AS "active_member_organization"
         ON ("active_member_organization"."id" = "active_member_membership"."organization_id" and "active_member_organization"."deleted_at" is null)
-      WHERE ("active_member_membership"."organization_id" = "cli_sessions_v2"."organization_id" and "active_member_membership"."kilo_user_id" = $3)
+      WHERE ("active_member_membership"."organization_id" = "cli_sessions_v2"."organization_id" and "active_member_membership"."kilo_user_id" = $3 and not exists (select 1 from "organization_service_accounts" as "membership_service_account" where ("membership_service_account"."organization_id" = "active_member_membership"."organization_id" and "membership_service_account"."kilo_user_id" = "active_member_membership"."kilo_user_id" and ("membership_service_account"."status" <> $4 or "membership_service_account"."deleted_at" is not null))))
     )
     OR EXISTS (
       SELECT 1
@@ -788,15 +788,15 @@ describe('Cloud Agent session scope v2 routes', () => {
       INNER JOIN "organizations" AS "active_parent_organization"
         ON ("active_parent_organization"."id" = "active_target_organization"."parent_organization_id" and "active_parent_organization"."deleted_at" is null)
       INNER JOIN "organization_memberships" AS "active_parent_membership"
-        ON ("active_parent_membership"."organization_id" = "active_target_organization"."parent_organization_id" and "active_parent_membership"."kilo_user_id" = $4 and "active_parent_membership"."role" in ($5, $6, $7))
+        ON ("active_parent_membership"."organization_id" = "active_target_organization"."parent_organization_id" and "active_parent_membership"."kilo_user_id" = $5 and "active_parent_membership"."role" in ($6, $7, $8) and not exists (select 1 from "organization_service_accounts" as "membership_service_account" where ("membership_service_account"."organization_id" = "active_parent_membership"."organization_id" and "membership_service_account"."kilo_user_id" = "active_parent_membership"."kilo_user_id" and ("membership_service_account"."status" <> $9 or "membership_service_account"."deleted_at" is not null))))
       WHERE ("active_target_organization"."id" = "cli_sessions_v2"."organization_id" and "active_target_organization"."deleted_at" is null)
     )
   )`;
 
   function expectedTitleWhereSql(organizationId: string | null): string {
     return organizationId === null
-      ? `("cli_sessions_v2"."session_id" = $1 and "cli_sessions_v2"."kilo_user_id" = $2 and ${expectedOrganizationAccessSql} and (("cli_sessions_v2"."kilo_user_id" = $8 and "cli_sessions_v2"."organization_id" is null and "cli_sessions_v2"."cloud_agent_worktree_id" = $9) and "cli_sessions_v2"."cloud_agent_session_scope_id" = $10))`
-      : `("cli_sessions_v2"."session_id" = $1 and "cli_sessions_v2"."kilo_user_id" = $2 and ${expectedOrganizationAccessSql} and (("cli_sessions_v2"."kilo_user_id" = $8 and "cli_sessions_v2"."organization_id" = $9 and "cli_sessions_v2"."cloud_agent_worktree_id" = $10) and "cli_sessions_v2"."cloud_agent_session_scope_id" = $11))`;
+      ? `("cli_sessions_v2"."session_id" = $1 and "cli_sessions_v2"."kilo_user_id" = $2 and ${expectedOrganizationAccessSql} and (("cli_sessions_v2"."kilo_user_id" = $10 and "cli_sessions_v2"."organization_id" is null and "cli_sessions_v2"."cloud_agent_worktree_id" = $11) and "cli_sessions_v2"."cloud_agent_session_scope_id" = $12))`
+      : `("cli_sessions_v2"."session_id" = $1 and "cli_sessions_v2"."kilo_user_id" = $2 and ${expectedOrganizationAccessSql} and (("cli_sessions_v2"."kilo_user_id" = $10 and "cli_sessions_v2"."organization_id" = $11 and "cli_sessions_v2"."cloud_agent_worktree_id" = $12) and "cli_sessions_v2"."cloud_agent_session_scope_id" = $13))`;
   }
 
   beforeEach(() => {
@@ -1583,10 +1583,12 @@ describe('Cloud Agent session scope v2 routes', () => {
       childSessionId,
       'usr_test',
       'usr_test',
+      'active',
       'usr_test',
       'owner',
       'admin',
       'billing_manager',
+      'active',
       'usr_test',
       v2OrganizationId,
       v2WorktreeId,
@@ -1624,10 +1626,12 @@ describe('Cloud Agent session scope v2 routes', () => {
       childSessionId,
       'usr_test',
       'usr_test',
+      'active',
       'usr_test',
       'owner',
       'admin',
       'billing_manager',
+      'active',
       'usr_test',
       v2WorktreeId,
       'workspace_root',

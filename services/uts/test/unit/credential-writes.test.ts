@@ -239,8 +239,9 @@ function execute(query: unknown) {
   if (sql.includes('revocations')) {
     state.calls.push('insert-revocation');
     const row: Row = {
-      kind: params[0],
-      id: params[1],
+      // The OIDC policy revoke spells its `grant` kind in the statement.
+      kind: params.length === 1 ? 'grant' : params[0],
+      id: params.at(-1),
       revoked_before: null,
       revoked_at: 1_700_000_000_000,
       expires_at: 1_700_000_001_000,
@@ -703,6 +704,7 @@ describe('createOidcPolicy', () => {
       'insert-pass',
       'execute-other',
       'select-other',
+      'select-other',
       'insert-oidc-policy',
       'insert-notice',
     ]);
@@ -814,7 +816,10 @@ describe('revokeOidcPolicy', () => {
       orgAuthority()
     );
 
-    expect(result).toBe('revoked');
+    expect(result).toMatchObject({
+      outcome: 'revoked',
+      feedEntries: [{ kind: 'grant', id: CREATED_ID, revokedAt: 1_700_000_000_000 }],
+    });
     expect(state.calls).toEqual([
       'lock-org',
       'lock-account:key share',
@@ -824,6 +829,22 @@ describe('revokeOidcPolicy', () => {
       'insert-revocation',
     ]);
     expect(audit.events.map(event => event.type)).toEqual(['ai.kilo.uts.oidc_policy.revoked']);
+  });
+
+  it('answers not_found without auditing when the organization holds no such policy', async () => {
+    state.holderRows = [ssoHolder()];
+    state.revokeRows = [];
+
+    const result = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+
+    expect(result).toEqual({ outcome: 'not_found', feedEntries: [] });
+    expect(state.calls).not.toContain('insert-revocation');
+    expect(audit.events).toEqual([]);
   });
 
   it('refuses a non-BFF caller before the original connection, SSO, and revocation', async () => {
@@ -837,7 +858,7 @@ describe('revokeOidcPolicy', () => {
       orgAuthority()
     );
 
-    expect(result).toBe('not_org_admin');
+    expect(result).toEqual({ outcome: 'not_org_admin', feedEntries: [] });
     expect(state.roundTrips).toBe(4);
     expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
     expect(audit.events).toEqual([]);
@@ -854,7 +875,7 @@ describe('revokeOidcPolicy', () => {
       orgAuthority()
     );
 
-    expect(result).toBe('invalid_session');
+    expect(result).toEqual({ outcome: 'invalid_session', feedEntries: [] });
     expect(state.roundTrips).toBe(4);
     expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
     expect(audit.events).toEqual([]);
@@ -870,7 +891,7 @@ describe('revokeOidcPolicy', () => {
       orgAuthority()
     );
 
-    expect(result).toBe('org_sso_required');
+    expect(result).toEqual({ outcome: 'org_sso_required', feedEntries: [] });
     expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
     expect(audit.events).toEqual([]);
   });
@@ -886,7 +907,7 @@ describe('revokeOidcPolicy', () => {
 
     const result = await revokeOidcPolicy(db, revokeOidcPolicyInput, orgAuthority());
 
-    expect(result).toBe('org_sso_required');
+    expect(result).toEqual({ outcome: 'org_sso_required', feedEntries: [] });
     expect(state.calls).not.toContain('update-oidc-policy-revoke');
     expect(state.calls).not.toContain('insert-revocation');
     expect(audit.events).toEqual([]);

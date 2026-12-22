@@ -35,19 +35,64 @@ import { lockAccount } from './authority-locks';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
 import { beginCredentialOperation, settleSyncResult } from './sync-operation';
-import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
+import {
+  auditCreatedOidcPolicies,
+  botKeyStopsAt,
+  flagBotKeys,
+  revokePatsDeferred,
+} from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
 const operation = 'membership_sync';
 const effectKind = UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED;
 const reason = 'member_removed';
 
+/** `notices.details` holds at most 2,048 bytes; the audit rows name every policy. */
+const NOTICE_POLICY_IDS_MAX = 20;
+
+/**
+ * One notice to each account of `notify` UTS holds, other than the member, for the credentials of
+ * the member that need an admin's review. Writes nothing when there are none.
+ */
+async function notifyAdmins(
+  tx: UtsDb,
+  input: {
+    subject: string;
+    orgId: string;
+    notify: readonly string[];
+    flaggedKeys: number;
+    oidcPolicyIds: readonly string[];
+  }
+): Promise<number> {
+  const { subject, orgId, notify, flaggedKeys, oidcPolicyIds } = input;
+  if (flaggedKeys === 0 && oidcPolicyIds.length === 0) return 0;
+  const keys =
+    flaggedKeys === 0
+      ? sql``
+      : sql` || jsonb_build_object('flaggedKeys', ${flaggedKeys}::integer, 'stopsAt', ${botKeyStopsAt})`;
+  const policies =
+    oidcPolicyIds.length === 0
+      ? sql``
+      : sql` || ${JSON.stringify({
+          oidcPolicies: oidcPolicyIds.length,
+          oidcPolicyIds: oidcPolicyIds.slice(0, NOTICE_POLICY_IDS_MAX),
+        })}::jsonb`;
+  const { rowCount } = await tx.execute(sql`
+    INSERT INTO ${notices} (account_id, kind, details)
+    SELECT recipient.id, 'bot_key_flagged', jsonb_build_object('org', ${orgId}::text)${keys}${policies}
+    FROM ${accounts} AS recipient
+    WHERE recipient.id = ANY(${sql.param(notify)}::text[]) AND recipient.id <> ${subject}
+  `);
+  return rowCount ?? 0;
+}
+
 /**
  * Applies Web's membership change for one organization (`/internal/authority/membership-removed`).
  * A removal revokes or ends every credential of the subject bound to that organization: PATs,
  * first-party and third-party grants, workflow grants, sandbox grants and runtime delegations.
- * A removal and a demotion both flag the bot keys the subject created in it, and the owners and
- * admins Web named in `notify` get one notice. Credentials of other organizations and personal
+ * A removal and a demotion both flag the bot keys the subject created in it and audit the active
+ * OIDC trust policies it created there, which stay active; the owners and admins Web named in
+ * `notify` get one notice of both. Credentials of other organizations and personal
  * ones stay. UTS keeps no membership state, so nothing is version-compared: a late removal can
  * end a credential created after a re-add, and the member consents again.
  */
@@ -86,7 +131,17 @@ export async function syncMembershipRemoval(
   });
   if (replay !== null) return replay;
   const [account] = await lockAccount(tx, subject, 'update');
+  const offboardReason = change === 'removed' ? reason : 'member_demoted';
+  const oidcPolicyIds = await auditCreatedOidcPolicies(
+    tx,
+    subject,
+    environment,
+    offboardReason,
+    orgId
+  );
   if (!account) {
+    // The account's deletion can arrive before its removal; its policies outlive both.
+    await notifyAdmins(tx, { subject, orgId, notify, flaggedKeys: 0, oidcPolicyIds });
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
@@ -474,25 +529,14 @@ export async function syncMembershipRemoval(
     workflowFeedIds.push(...demotedIds);
   }
 
-  counts.flaggedKeys = await flagBotKeys(
-    tx,
+  counts.flaggedKeys = await flagBotKeys(tx, subject, environment, offboardReason, { orgId });
+  const notified = await notifyAdmins(tx, {
     subject,
-    environment,
-    change === 'removed' ? reason : 'member_demoted',
-    { orgId }
-  );
-  let notified = 0;
-  if (counts.flaggedKeys !== 0) {
-    const details = sql`jsonb_build_object('org', ${orgId}::text,
-      'flaggedKeys', ${counts.flaggedKeys}::integer, 'stopsAt', ${botKeyStopsAt})`;
-    const { rowCount } = await tx.execute(sql`
-      INSERT INTO ${notices} (account_id, kind, details)
-      SELECT recipient.id, 'bot_key_flagged', ${details}
-      FROM ${accounts} AS recipient
-      WHERE recipient.id = ANY(${sql.param(notify)}::text[]) AND recipient.id <> ${subject}
-    `);
-    notified = rowCount ?? 0;
-  }
+    orgId,
+    notify,
+    flaggedKeys: counts.flaggedKeys,
+    oidcPolicyIds,
+  });
 
   // Deferred revocation-feed writes: explicit entries first, then the statements whose triggers
   // publish entries for sandbox, worktree and bot-runtime retirements.
@@ -589,6 +633,7 @@ export async function syncMembershipRemoval(
       sourceVersion: version,
       org: orgId,
       ...counts,
+      activeOidcPolicies: oidcPolicyIds.length,
       notified,
     },
   });

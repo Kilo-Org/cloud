@@ -36,6 +36,7 @@ import {
   thirdPartyGrantFamilies,
   workflowGrants,
 } from '../db/schema';
+import { oidcTrustPolicies } from '../db/tables';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -281,6 +282,56 @@ export async function flagBotKeys(
     }))
   );
   return flagged.length;
+}
+
+/**
+ * Audits each active OIDC trust policy the subject created, in one organization or in all, when the
+ * subject leaves, loses its admin role, or is blocked or deleted. The policies belong to the
+ * organization's service accounts and stay active, so a departure never breaks CI; the rows name
+ * the external issuer each one still trusts. Returns the policy ids, oldest first.
+ */
+export async function auditCreatedOidcPolicies(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  reason: string,
+  orgId?: string
+): Promise<string[]> {
+  const p = oidcTrustPolicies;
+  const policies = await tx
+    .select({ id: p.id, org: p.orgId, name: p.name, issuer: p.issuer, botUserId: p.botUserId })
+    .from(p)
+    .where(
+      and(
+        eq(p.createdBy, subject),
+        eq(p.status, 'active'),
+        orgId === undefined ? undefined : eq(p.orgId, orgId)
+      )
+    )
+    .orderBy(p.createdAt, p.id);
+  if (policies.length === 0) return [];
+  await writeAuditEvents(
+    tx,
+    policies.map(({ id, org, name, issuer, botUserId }) => ({
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.oidc_policy.creator_offboarded',
+      classUid: 6003,
+      activityId: 3,
+      outcome: 'success',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: { policyId: id, org, name, issuer, botUserId, createdBy: subject, reason },
+    }))
+  );
+  return policies.map(policy => policy.id);
+}
+
+/** `uts_import` replays Web's mirror and cannot read the policies. */
+async function canReadOidcPolicies(tx: UtsDb): Promise<boolean> {
+  const { rows } = await tx.execute<{ allowed: boolean }>(
+    sql`SELECT has_table_privilege(current_user, 'uts.oidc_trust_policies', 'SELECT') AS allowed`
+  );
+  return rows[0]?.allowed === true;
 }
 
 export async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
@@ -757,6 +808,10 @@ async function applyUnheld(
           { environment: input.environment, botKeyReason: reason },
           feedMode
         );
+        if ((block || deleting) && (await canReadOidcPolicies(tx))) {
+          const policies = await auditCreatedOidcPolicies(tx, subject, input.environment, reason);
+          if (policies.length !== 0) counts.activeOidcPolicies = policies.length;
+        }
         if (block)
           await tx
             .update(a)

@@ -1,12 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, or, sql, type SQL } from 'drizzle-orm';
 import {
+  UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_GITLAB_ISSUER,
   UTS_GOOGLE_ISSUER,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
+  WORKLOAD_OIDC_CLIENT_ID,
   isServiceAccountUserId,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -25,7 +27,8 @@ import {
 import type { DpopProof } from '../oauth/dpop';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
-import { grantFeedExpiry } from '../revocation/entries';
+import { type FeedEntry, StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
+import { base64url, sha256 } from '../token/credentials';
 import { isValidOidcSubjectPattern } from './match';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
 
@@ -66,13 +69,16 @@ export interface CreateOidcTrustPolicyInput {
 const MULTI_TENANT_ISSUER_RULES: Record<
   string,
   {
+    /** A named group is an immutable ID that must equal the pinned extra claim of the same name. */
     subjectPattern: RegExp;
     requiredNumericClaims?: readonly string[];
     requiredNonEmptyClaims?: readonly string[];
   }
 > = {
   'https://token.actions.githubusercontent.com': {
-    subjectPattern: /^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:/,
+    // `repo:owner/name:` or GitHub's immutable `repo:owner@ownerId/name@repoId:`.
+    subjectPattern:
+      /^repo:[A-Za-z0-9_.-]+(?:@(?<repository_owner_id>\d+))?\/[A-Za-z0-9_.-]+(?:@(?<repository_id>\d+))?:/,
     requiredNumericClaims: ['repository_id', 'repository_owner_id'],
   },
   [UTS_GITLAB_ISSUER]: {
@@ -97,7 +103,8 @@ export function validateMultiTenantSubjectPinning(
   const normalized = issuer.replace(/\/+$/, '');
   const rule = MULTI_TENANT_ISSUER_RULES[normalized];
   if (!rule) return true;
-  if (!rule.subjectPattern.test(subjectPattern)) return false;
+  const subject = rule.subjectPattern.exec(subjectPattern);
+  if (!subject) return false;
   if (
     rule.requiredNumericClaims &&
     !rule.requiredNumericClaims.every(claim => {
@@ -107,6 +114,9 @@ export function validateMultiTenantSubjectPinning(
     })
   ) {
     return false;
+  }
+  for (const [claim, id] of Object.entries<string | undefined>(subject.groups ?? {})) {
+    if (id !== undefined && extraClaims[claim] !== id) return false;
   }
   if (
     rule.requiredNonEmptyClaims &&
@@ -340,6 +350,11 @@ export class OidcTrustPolicyInputError extends Error {
   override name = 'OidcTrustPolicyInputError';
 }
 
+/** The organization created `UTS_CREDENTIAL_CREATES_PER_HOUR` policies in the last hour. */
+export class OidcTrustPolicyRateLimitError extends Error {
+  override name = 'OidcTrustPolicyRateLimitError';
+}
+
 /** Validates and normalizes a policy input without touching the identity store. */
 export function prepareOidcTrustPolicyInput(
   input: CreateOidcTrustPolicyInput
@@ -384,12 +399,15 @@ export function prepareOidcTrustPolicyInput(
 /**
  * Inserts a prepared policy in the caller's transaction, bound to the fresh Tier B gate pass
  * issued for this create. The caller writes the matching audit event and notice before commit.
+ * One organization lock orders the creates, so both the per-service-account cap and the hourly cap
+ * hold under concurrency. The hourly count includes revoked rows: each revoke adds a global feed
+ * entry, so a create-and-revoke loop must not reset it.
  */
 export async function createOidcTrustPolicy(
   tx: UtsDb,
   input: PreparedOidcTrustPolicyInput & { gatePassId: string }
 ): Promise<StoredOidcTrustPolicy> {
-  await tx.execute(sql`SELECT ${advisoryHashLockSql('oidcPolicy', sql`${input.botUserId}`)}`);
+  await tx.execute(sql`SELECT ${advisoryHashLockSql('oidcPolicy', sql`${input.orgId}`)}`);
   const existing = await tx
     .select({ id: oidcTrustPolicies.id })
     .from(oidcTrustPolicies)
@@ -400,6 +418,19 @@ export async function createOidcTrustPolicy(
     throw new OidcTrustPolicyInputError(
       'Maximum of 10 active OIDC trust policies per service account reached'
     );
+  }
+  const recent = await tx
+    .select({ id: oidcTrustPolicies.id })
+    .from(oidcTrustPolicies)
+    .where(
+      and(
+        eq(oidcTrustPolicies.orgId, input.orgId),
+        gt(oidcTrustPolicies.createdAt, sql`now() - interval '1 hour'`)
+      )
+    )
+    .limit(UTS_CREDENTIAL_CREATES_PER_HOUR);
+  if (recent.length >= UTS_CREDENTIAL_CREATES_PER_HOUR) {
+    throw new OidcTrustPolicyRateLimitError('OIDC trust policy hourly create limit reached');
   }
   const { rows } = await tx.execute(sql`
     INSERT INTO uts.oidc_trust_policies (
@@ -447,7 +478,8 @@ const WORKLOAD_DENIED_AUDIT_INTERVAL_MS = 60_000;
 const WORKLOAD_DENIED_AUDIT_CACHE_MAX = 4096;
 const workloadDeniedAuditCache = new Map<string, number>();
 
-function claimWorkloadDeniedAudit(policyId: string, refusal: string): boolean {
+/** Whether this isolate may write a denied row now: one per policy and refusal per minute. */
+export function claimWorkloadDeniedAudit(policyId: string, refusal: string): boolean {
   const now = Date.now();
   const key = `${policyId}:${refusal}`;
   const last = workloadDeniedAuditCache.get(key);
@@ -460,6 +492,82 @@ function claimWorkloadDeniedAudit(policyId: string, refusal: string): boolean {
     if (oldest !== undefined) workloadDeniedAuditCache.delete(oldest);
   }
   return true;
+}
+
+export type WorkloadGrantType = 'token_exchange' | 'jwt_bearer' | 'client_credentials';
+
+/** What a mint's audit row says of the external token, its trust policy and the request. */
+export interface WorkloadMintAudit {
+  environment: string;
+  grantType: WorkloadGrantType;
+  policy: Pick<StoredOidcTrustPolicy, 'id' | 'orgId' | 'botUserId' | 'issuer'>;
+  /** The verified external `sub` and `jti`; the row holds only their SHA-256. */
+  subject: string;
+  externalTokenId: string | undefined;
+  scope: string;
+}
+
+const hashReference = async (value: string) => `sha256:${base64url(await sha256(value))}`;
+
+async function workloadMintAttributes(audit: WorkloadMintAudit) {
+  return {
+    grantType: audit.grantType,
+    clientId: WORKLOAD_OIDC_CLIENT_ID,
+    clientKind: 'workload_oidc',
+    policyId: audit.policy.id,
+    org: audit.policy.orgId,
+    botUserId: audit.policy.botUserId,
+    issuer: audit.policy.issuer,
+    externalSubjectRef: await hashReference(audit.subject),
+    ...(audit.externalTokenId === undefined
+      ? {}
+      : { externalTokenRef: await hashReference(audit.externalTokenId) }),
+    scopes: [audit.scope],
+  };
+}
+
+/** Records a workload token the signer returned. Never call it before the signature exists. */
+export async function recordWorkloadTokenIssued(
+  store: IdentityStore,
+  audit: WorkloadMintAudit & { tokenId: string; audience: string; lifetimeSeconds: number }
+): Promise<void> {
+  const attributes = await workloadMintAttributes(audit);
+  await store.drizzle(db =>
+    writeAuditEvent(db, {
+      environment: audit.environment,
+      type: 'ai.kilo.uts.token.issued',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'success',
+      accountId: audit.policy.botUserId,
+      attributes: {
+        ...attributes,
+        tokenRefs: [audit.tokenId],
+        audiences: [audit.audience],
+        tokenLifetimeSeconds: [String(audit.lifetimeSeconds)],
+      },
+    })
+  );
+}
+
+/** Records the refusal of an external token whose signature verified. */
+export async function recordWorkloadTokenDenied(
+  store: IdentityStore,
+  audit: WorkloadMintAudit & { reason: string }
+): Promise<void> {
+  const attributes = await workloadMintAttributes(audit);
+  await store.drizzle(db =>
+    writeAuditEvent(db, {
+      environment: audit.environment,
+      type: 'ai.kilo.uts.token.denied',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'denied',
+      outcomeDetail: audit.reason,
+      accountId: audit.policy.botUserId,
+      attributes: { ...attributes, reason: audit.reason },
+    })
+  );
 }
 
 export function clearOidcPolicyTouchCache(): void {
@@ -476,10 +584,11 @@ function recordOidcPolicyTouch(policyId: string, at: number): void {
   }
 }
 
+/** Revokes an active policy and returns the feed entries it wrote, or null when none was active. */
 export async function revokeOidcTrustPolicy(
   tx: UtsDb,
   input: { orgId: string; policyId: string; revokedBy: string }
-): Promise<boolean> {
+): Promise<FeedEntry[] | null> {
   const { orgId, policyId, revokedBy } = input;
   const rows = await tx
     .update(oidcTrustPolicies)
@@ -496,14 +605,30 @@ export async function revokeOidcTrustPolicy(
       )
     )
     .returning({ id: oidcTrustPolicies.id });
-  if (rows.length === 0) return false;
+  if (rows.length === 0) return null;
   // Publish a `grant` revocation entry keyed by `policyId` (used as `sid` on MCP tokens)
   // so `requiresSession: true` verifiers stop revoked-policy tokens on the feed.
-  await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+  const { rows: entries } = await tx.execute(sql`
+    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     VALUES ('grant', ${policyId}, ${grantFeedExpiry})
-    ON CONFLICT (kind, subject_id) DO NOTHING`);
+    ON CONFLICT (kind, subject_id) DO NOTHING
+    RETURNING kind, subject_id AS id, NULL AS revoked_before,
+      floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
+      floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at`);
   oidcPolicyTouchCache.delete(policyId);
-  return true;
+  return StatementFeedEntriesSchema.parse(entries);
+}
+
+/** Whether `policyId` names a policy of the organization, whatever its status. */
+export async function oidcTrustPolicyExists(
+  tx: UtsDb,
+  input: { orgId: string; policyId: string }
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: oidcTrustPolicies.id })
+    .from(oidcTrustPolicies)
+    .where(and(eq(oidcTrustPolicies.id, input.policyId), eq(oidcTrustPolicies.orgId, input.orgId)));
+  return rows.length > 0;
 }
 
 function isOidcPolicyTouchDue(

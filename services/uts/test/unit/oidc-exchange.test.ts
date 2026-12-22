@@ -1,13 +1,16 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
   type StoredOidcTrustPolicy,
   clearOidcPolicyTouchCache,
   listOidcPoliciesForOrg,
+  prepareOidcTrustPolicyInput,
   revokeOidcTrustPolicy,
   touchOidcPolicyAndConsumeReplay,
   touchOidcPolicyLastUsed,
+  validateMultiTenantSubjectPinning,
 } from '../../src/oidc-exchange/store';
 import {
   isValidOidcSubjectPattern,
@@ -16,7 +19,7 @@ import {
 } from '../../src/oidc-exchange/match';
 import {
   clearOidcJwksCache,
-  fetchIssuerJwks,
+  fetchIssuerJwksWithStatus,
   isAllowedOidcHttpsUrl,
   isAllowedOidcJwksUrl,
   type JwkKey,
@@ -81,6 +84,68 @@ describe('OIDC subject glob and extra claims matching', () => {
   });
 });
 
+describe('GitHub Actions subject pinning', () => {
+  const issuer = 'https://token.actions.githubusercontent.com';
+  const claims = { repository_owner_id: '1234', repository_id: '5678' };
+
+  it.each([
+    'repo:acme/app:ref:refs/heads/main',
+    'repo:acme/app:*',
+    'repo:acme@1234/app@5678:ref:refs/heads/main',
+    'repo:acme@1234/app@5678:*',
+    'repo:acme@1234/app:ref:refs/heads/main',
+    'repo:acme/app@5678:ref:refs/heads/main',
+  ])('accepts %s', subject => {
+    expect(validateMultiTenantSubjectPinning(issuer, subject, claims)).toBe(true);
+  });
+
+  it.each([
+    ['another owner id', 'repo:acme@9999/app@5678:*'],
+    ['another repository id', 'repo:acme@1234/app@9999:*'],
+    ['swapped ids', 'repo:acme@5678/app@1234:*'],
+    ['an owner id prefix', 'repo:acme@123/app@5678:*'],
+    ['a wildcard repository', 'repo:acme/*:ref:refs/heads/main'],
+    ['a wildcard owner id', 'repo:acme@*/app@5678:*'],
+    ['a wildcard repository id', 'repo:acme@1234/app@*:*'],
+    ['a wildcard after an id', 'repo:acme@1234*/app@5678:*'],
+    ['an empty id', 'repo:acme@/app@5678:*'],
+    ['a non-numeric id', 'repo:acme@acme/app@5678:*'],
+    ['no context separator', 'repo:acme@1234/app@5678*'],
+  ])('refuses %s', (_name, subject) => {
+    expect(validateMultiTenantSubjectPinning(issuer, subject, claims)).toBe(false);
+  });
+
+  it('still requires both pinned claims next to an immutable subject', () => {
+    const subject = 'repo:acme@1234/app@5678:*';
+    expect(validateMultiTenantSubjectPinning(issuer, subject, {})).toBe(false);
+    expect(validateMultiTenantSubjectPinning(issuer, subject, { repository_id: '5678' })).toBe(
+      false
+    );
+  });
+
+  it('prepares an immutable subject and refuses mismatched ids', () => {
+    const input = {
+      orgId: '11111111-1111-4111-8111-111111111111',
+      botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+      name: 'ci',
+      issuer,
+      subjectPattern: 'repo:acme@1234/app@5678:ref:refs/heads/main',
+      extraClaims: claims,
+      createdBy: 'u1',
+    };
+    expect(prepareOidcTrustPolicyInput(input)).toMatchObject({
+      issuer,
+      subjectPattern: input.subjectPattern,
+    });
+    expect(() =>
+      prepareOidcTrustPolicyInput({
+        ...input,
+        extraClaims: { ...claims, repository_owner_id: '9999' },
+      })
+    ).toThrow(/tenant-pinned subject pattern/);
+  });
+});
+
 describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
   afterEach(() => clearOidcJwksCache());
 
@@ -102,9 +167,9 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
       calls += 1;
       const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
       if (s.endsWith('/.well-known/openid-configuration')) {
-        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
         });
       }
       return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k1' }] }), {
@@ -113,24 +178,67 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
       });
     }) as typeof fetch;
 
-    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
-    expect(first.keys).toHaveLength(1);
+    const fetchAt = (now: number) =>
+      fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => now });
+    const first = await fetchAt(1_000);
+    expect(first.jwks.keys).toHaveLength(1);
     expect(calls).toBe(2);
 
-    const second = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 2_000 });
-    expect(second.keys).toHaveLength(1);
+    const second = await fetchAt(2_000);
+    expect(second.jwks.keys).toHaveLength(1);
+    expect(second.issuer).toBe('https://idp.example.com');
     expect(calls).toBe(2);
+  });
+
+  const discoveryFetcher = (issuer: unknown) => {
+    const urls: string[] = [];
+    const fetcher = (async (url: string) => {
+      urls.push(url);
+      return url.includes('/.well-known/')
+        ? Response.json({ issuer, jwks_uri: 'https://idp.example.com/jwks' })
+        : Response.json({ keys: [{ kty: 'RSA', kid: 'k1' }] });
+    }) as typeof fetch;
+    return { fetcher, urls };
+  };
+
+  it.each([
+    ['a missing issuer', undefined, /missing issuer/],
+    ['a non-string issuer', 42, /missing issuer/],
+    ['another host', 'https://evil.example.com', /does not match/],
+    ['another path', 'https://idp.example.com/other', /does not match/],
+    ['another path case', 'https://idp.example.com/TENANT', /does not match/],
+    ['another scheme', 'http://idp.example.com/tenant', /does not match/],
+  ])('refuses a discovery document with %s before fetching keys', async (_name, issuer, error) => {
+    for (const metadata of ['openid-configuration', 'ssf-configuration'] as const) {
+      const { fetcher, urls } = discoveryFetcher(issuer);
+      await expect(
+        fetchIssuerJwksWithStatus('https://idp.example.com/tenant', { fetcher, metadata })
+      ).rejects.toThrow(error);
+      expect(urls).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    'https://idp.example.com/tenant',
+    'https://idp.example.com/tenant/',
+    'https://IDP.example.com/tenant',
+    'https://idp.example.com:443/tenant',
+  ])('accepts and preserves the declared issuer %s', async issuer => {
+    const { fetcher } = discoveryFetcher(issuer);
+    const result = await fetchIssuerJwksWithStatus('https://idp.example.com/tenant', { fetcher });
+    expect(result.issuer).toBe(issuer);
   });
 
   it('rejects a discovery document pointing jwks_uri to an internal/IP host', async () => {
     const fetcher = (async () =>
-      new Response(JSON.stringify({ jwks_uri: 'https://169.254.169.254/jwks' }), {
-        status: 200,
+      Response.json({
+        issuer: 'https://evil.example.com',
+        jwks_uri: 'https://169.254.169.254/jwks',
       })) as typeof fetch;
 
-    await expect(fetchIssuerJwks('https://evil.example.com', { fetcher })).rejects.toThrow(
-      /public HTTPS URL/
-    );
+    await expect(
+      fetchIssuerJwksWithStatus('https://evil.example.com', { fetcher })
+    ).rejects.toThrow(/public HTTPS URL/);
   });
 
   it('refuses HTTP 3xx redirects on discovery or JWKS fetch', async () => {
@@ -140,10 +248,76 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
         headers: { location: 'https://169.254.169.254/latest/meta-data' },
       })) as typeof fetch;
 
-    await expect(fetchIssuerJwks('https://redirect.example.com', { fetcher })).rejects.toThrow(
-      /refused redirect HTTP 302/
-    );
+    await expect(
+      fetchIssuerJwksWithStatus('https://redirect.example.com', { fetcher })
+    ).rejects.toThrow(/refused redirect HTTP 302/);
   });
+});
+
+describe('External OIDC JWT algorithms and issuer spelling', () => {
+  const issuer = 'https://idp.example.com';
+  const audience = 'https://uts.kiloapps.io';
+
+  async function signedWith(alg: string, iss = issuer) {
+    const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
+    const key = { ...(await exportJWK(publicKey)), kid: 'k1', use: 'sig', alg } as JwkKey;
+    const token = await new SignJWT({})
+      .setProtectedHeader({ alg, kid: 'k1' })
+      .setIssuer(iss)
+      .setSubject('svc-1')
+      .setAudience(audience)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(privateKey);
+    return { token, jwks: { keys: [key] } };
+  }
+
+  function legacyEvents(log: { mock: { calls: unknown[][] } }): unknown[] {
+    return log.mock.calls
+      .map(([line]) => JSON.parse(String(line)) as { event?: string })
+      .filter(entry => entry.event === 'uts.oidc.legacy_alg_used');
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(['RS256', 'ES256', 'EdDSA'])('logs a verified %s token as legacy', async alg => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { token, jwks } = await signedWith(alg);
+    expect((await verifyExternalOidcJwtDetailed(token, jwks, { issuer, audience })).ok).toBe(true);
+    expect(legacyEvents(log)).toEqual([
+      { event: 'uts.oidc.legacy_alg_used', direction: 'inbound', alg, issuer },
+    ]);
+  });
+
+  it.each(['ML-DSA-87', 'ES384', 'RS384'])('accepts a %s token without the event', async alg => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { token, jwks } = await signedWith(alg);
+    const outcome = await verifyExternalOidcJwtDetailed(token, jwks, { issuer, audience });
+    expect(outcome).toMatchObject({ ok: true, jwt: { header: { alg } } });
+    expect(legacyEvents(log)).toEqual([]);
+  });
+
+  it('logs nothing for a token that does not verify', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { token } = await signedWith('ES256');
+    const { jwks } = await signedWith('ES256');
+    expect((await verifyExternalOidcJwtDetailed(token, jwks, { issuer, audience })).ok).toBe(false);
+    expect(legacyEvents(log)).toEqual([]);
+  });
+
+  it.each(['https://IDP.example.com', 'https://idp.example.com:443'])(
+    'accepts iss %s only when the discovery document declares that spelling',
+    async declaredIssuer => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { token, jwks } = await signedWith('ES384', declaredIssuer);
+      expect(decodeUnverifiedOidcIssuer(token)).toBe(issuer);
+      const verify = (expected: { declaredIssuer?: string }) =>
+        verifyExternalOidcJwtDetailed(token, jwks, { issuer, audience, ...expected });
+      expect((await verify({ declaredIssuer })).ok).toBe(true);
+      expect((await verify({ declaredIssuer: issuer })).ok).toBe(false);
+      expect((await verify({})).ok).toBe(false);
+    }
+  );
 });
 
 describe('External OIDC JWT verification (ES256)', () => {
@@ -495,7 +669,7 @@ describe('External OIDC JWT verification (ES256)', () => {
       if (url.endsWith('/.well-known/openid-configuration')) {
         jwksStarted.resolve();
         await jwksGate.promise;
-        return new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 });
+        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
       }
       return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
     }) as typeof fetch;
@@ -504,6 +678,7 @@ describe('External OIDC JWT verification (ES256)', () => {
     const pendingExchange = exchangeWorkloadOidcToken({
       store: fakeStore,
       utsIssuer: 'https://uts.kiloapps.io',
+      environment: 'production',
       request: {
         subjectToken: validJwt,
         subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
@@ -513,7 +688,7 @@ describe('External OIDC JWT verification (ES256)', () => {
         activeCalls.push(`${org}:${bot}`);
         return 'active';
       },
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       fetchImpl: fetcher,
     });
 
@@ -533,6 +708,7 @@ describe('External OIDC JWT verification (ES256)', () => {
     const expiredRes = await exchangeWorkloadOidcToken({
       store: fakeStore,
       utsIssuer: 'https://uts.kiloapps.io',
+      environment: 'production',
       request: {
         subjectToken: expiredJwt,
         subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
@@ -541,7 +717,7 @@ describe('External OIDC JWT verification (ES256)', () => {
       isServiceAccountActive: async () => {
         throw new Error('upstream down');
       },
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       fetchImpl: fetcher,
     });
     expect(expiredRes).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
@@ -551,13 +727,14 @@ describe('External OIDC JWT verification (ES256)', () => {
     const unavailableRes = await exchangeWorkloadOidcToken({
       store: fakeStore,
       utsIssuer: 'https://uts.kiloapps.io',
+      environment: 'production',
       request: {
         subjectToken: validJwt,
         subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
         serviceAccountId: botUserId,
       },
       isServiceAccountActive: async () => 'unavailable',
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       fetchImpl: fetcher,
     });
     expect(unavailableRes).toMatchObject({
@@ -648,15 +825,16 @@ describe('External OIDC JWT verification (ES256)', () => {
     } as never;
     const fetcher = (async (url: string) =>
       url.endsWith('/.well-known/openid-configuration')
-        ? new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 })
+        ? Response.json({ issuer, jwks_uri: `${issuer}/jwks` })
         : new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 })) as typeof fetch;
     const exchange = (subjectTokenType: string) =>
       exchangeWorkloadOidcToken({
         store: fakeStore,
         utsIssuer,
+        environment: 'production',
         request: { subjectToken: jwtWithoutIat, subjectTokenType, serviceAccountId: botUserId },
         isServiceAccountActive: async () => 'active',
-        signInferenceToken: async () => 'minted-jwt',
+        signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
         fetchImpl: fetcher,
       });
 
@@ -761,7 +939,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       onFetch?.();
       const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
       if (target.endsWith('/.well-known/openid-configuration')) {
-        return new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 });
+        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
       }
       return new Response(JSON.stringify({ keys: keys() }), { status: 200 });
     }) as typeof fetch;
@@ -800,8 +978,10 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         makePolicy({ id: 'pol-a2', issuer, extraClaims: { environment: 'prod' } }),
         makePolicy({ id: 'pol-a3', issuer }),
       ],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
     });
@@ -850,8 +1030,10 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         makePolicy({ id: 'pol-aud-wrong', issuer, audience: audienceB }),
         makePolicy({ id: 'pol-aud-right', issuer, audience: audienceA }),
       ],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
     });
@@ -886,8 +1068,10 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         makePolicy({ id: 'pol-exp-1', issuer, subjectPattern: 'repo:other/*' }),
         makePolicy({ id: 'pol-exp-2', issuer }),
       ],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
     });
@@ -929,8 +1113,10 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         makePolicy({ id: 'pol-rot-1', issuer, subjectPattern: 'repo:other/*' }),
         makePolicy({ id: 'pol-rot-2', issuer }),
       ],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
     });
@@ -966,8 +1152,10 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         makePolicy({ id: 'pol-down-1', issuer }),
         makePolicy({ id: 'pol-down-2', issuer }),
       ],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
     });
@@ -1028,6 +1216,8 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       token,
       serviceAccountId: botUserId,
       policies: [makePolicy({ id: 'pol-single', issuer })],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
       dpopProof: {
         jkt: new Uint8Array(32).fill(1),
@@ -1039,15 +1229,16 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         jti: 'assertion-jti-0000001',
         expiresAt: new Date(Date.now() + 3_600_000),
       }),
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
     });
 
     expect(result).toMatchObject({ ok: true, policyId: 'pol-single' });
     expect(transactionCalls).toBe(1);
-    // Subject lock, post-lock fence/revocation probe, and the batched replay CTE.
-    expect(executeCalls).toBe(3);
+    // Subject lock, post-lock fence/revocation probe, the batched replay CTE, and, outside the
+    // transaction, the `token.issued` audit row.
+    expect(executeCalls).toBe(4);
   });
 
   it('returns authFailure when the batched policy check reports an inactive policy', async () => {
@@ -1086,6 +1277,8 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       token,
       serviceAccountId: botUserId,
       policies: [makePolicy({ id: 'pol-inactive-batch', issuer })],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
       dpopProof: {
         jkt: new Uint8Array(32).fill(1),
@@ -1101,7 +1294,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         };
       },
       authFailure: { status: 401, error: 'invalid_client' },
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
     });
@@ -1225,6 +1418,161 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     }
   });
 
+  /** A mint store that keeps the audit envelopes it is given. */
+  function auditedStore(options: { subjectRevoked?: boolean; auditError?: Error } = {}) {
+    type Envelope = { type: string; data: { attributes: Record<string, unknown> } };
+    const audits: Envelope[] = [];
+    const db = {
+      execute: async (query: { queryChunks: unknown[] }) => {
+        const envelope = query.queryChunks.find(
+          (chunk): chunk is string =>
+            typeof chunk === 'string' && chunk.startsWith('{"specversion"')
+        );
+        if (envelope !== undefined) {
+          if (options.auditError) throw options.auditError;
+          audits.push(JSON.parse(envelope) as Envelope);
+          return { rows: [] };
+        }
+        return {
+          rows: [
+            {
+              active: true,
+              dpop_consumed: true,
+              assertion_consumed: true,
+              subject_revoked: options.subjectRevoked === true,
+            },
+          ],
+        };
+      },
+    };
+    const run = async (work: (tx: unknown) => Promise<unknown>) => work(db);
+    return { store: { drizzle: run, transaction: run } as never, audits };
+  }
+
+  async function auditedMint(
+    audited: ReturnType<typeof auditedStore>,
+    policyOverrides: Partial<StoredOidcTrustPolicy> = {},
+    overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {}
+  ) {
+    const issuer = 'https://oidc-audit.example.com';
+    clearOidcJwksCache();
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now: Math.floor(Date.now() / 1000),
+    });
+    return await mintForTrustPolicies({
+      store: audited.store,
+      utsIssuer,
+      environment: 'production',
+      grantType: 'token_exchange',
+      token,
+      serviceAccountId: botUserId,
+      policies: [makePolicy({ id: 'pol-audit', issuer, ...policyOverrides })],
+      verify: { requireIat: true },
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcherForJwks(issuer, () => [publicJwk]).fetcher,
+      ...overrides,
+    } as Parameters<typeof mintForTrustPolicies>[0]);
+  }
+
+  it('audits token.issued with the signed token id only after the signer answered', async () => {
+    const audited = auditedStore();
+    let auditsAtSigning = -1;
+    let signedJti = '';
+    const result = await auditedMint(
+      audited,
+      {},
+      {
+        signInferenceToken: async claims => {
+          auditsAtSigning = audited.audits.length;
+          signedJti = claims.jti;
+          return { status: 'signed', token: 'minted-jwt' };
+        },
+      }
+    );
+    expect(result.ok).toBe(true);
+    expect(auditsAtSigning).toBe(0);
+    expect(audited.audits).toHaveLength(1);
+    const [{ type, data }] = audited.audits;
+    expect(type).toBe('ai.kilo.uts.token.issued');
+    expect(data.attributes).toMatchObject({
+      grantType: 'token_exchange',
+      policyId: 'pol-audit',
+      org: orgId,
+      botUserId,
+      issuer: 'https://oidc-audit.example.com',
+      externalSubjectRef: expect.stringMatching(/^sha256:[\w-]{43}$/),
+      scopes: ['kilo-gateway:inference'],
+      tokenRefs: [signedJti],
+    });
+    expect(JSON.stringify(data)).not.toContain('repo:acme/app:main');
+  });
+
+  it.each([
+    [{ status: 'unavailable' }, 503, 'temporarily_unavailable'],
+    [{ status: 'misconfigured', reason: 'issuer_mismatch' }, 500, 'server_error'],
+  ] as const)('writes no token.issued row for signer %o', async (signed, status, error) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore();
+    const result = await auditedMint(audited, {}, { signInferenceToken: async () => signed });
+    expect(result).toMatchObject({ ok: false, status, error });
+    expect(audited.audits).toEqual([]);
+    expect(JSON.parse(String(errors.mock.calls[0]?.[0]))).toMatchObject({
+      event: 'uts.oidc.sign_failed',
+      ...signed,
+      policyId: 'pol-audit',
+    });
+  });
+
+  it('delivers no token when its token.issued row cannot be written', async () => {
+    const auditError = new Error('audit store down');
+    await expect(auditedMint(auditedStore({ auditError }))).rejects.toBe(auditError);
+  });
+
+  it.each<[string, Partial<StoredOidcTrustPolicy>, { subjectRevoked?: boolean }]>([
+    ['subject_mismatch', { subjectPattern: 'repo:other/*' }, {}],
+    ['claims_mismatch', { extraClaims: { environment: 'prod' } }, {}],
+    ['scope_not_allowed', { extraClaims: { scope: 'kilo-mcp:catalog.read' } }, {}],
+    ['scope_not_granted', { extraClaims: { scope: 'kilo-gateway:inference' } }, {}],
+    ['service_account_revoked', {}, { subjectRevoked: true }],
+  ])('audits a verified token refused for %s once a minute', async (reason, policy, options) => {
+    const audited = auditedStore(options);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await auditedMint(audited, policy)).toMatchObject({
+        ok: false,
+        error: 'invalid_grant',
+      });
+    }
+    expect(audited.audits).toHaveLength(1);
+    expect(audited.audits[0]).toMatchObject({
+      type: 'ai.kilo.uts.token.denied',
+      data: { attributes: { reason, policyId: 'pol-audit', grantType: 'token_exchange' } },
+    });
+  });
+
+  it('audits no refusal of a token whose signature does not verify', async () => {
+    const audited = auditedStore();
+    const result = await auditedMint(audited, {}, { token: 'not-a-jwt' });
+    expect(result).toMatchObject({ ok: false, error: 'invalid_grant' });
+    expect(audited.audits).toEqual([]);
+  });
+
+  it('keeps the refusal when its audit row cannot be written', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore({ auditError: new Error('audit store down') });
+    expect(await auditedMint(audited, { subjectPattern: 'repo:other/*' })).toMatchObject({
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+    });
+  });
+
   it.each([
     ['undefined', undefined],
     ['null', null],
@@ -1274,12 +1622,14 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       token,
       serviceAccountId: botUserId,
       policies: [makePolicy({ id: 'pol-missing-replay', issuer })],
+      environment: 'production',
+      grantType: 'token_exchange',
       verify: { requireIat: true },
       assertionReplay: async () => resolved as never,
       authFailure: { status: 401, error: 'invalid_client' },
       signInferenceToken: async () => {
         signCalls++;
-        return 'never';
+        return { status: 'signed', token: 'never' };
       },
       isServiceAccountActive: async () => 'active',
       fetchImpl: fetcher,
@@ -1315,13 +1665,14 @@ describe('workload OIDC exchange of an ID-JAG', () => {
         },
       } as never,
       utsIssuer: 'https://uts.kiloapps.io',
+      environment: 'production',
       request: {
         subjectToken: idJag,
         subjectTokenType: 'urn:ietf:params:oauth:token-type:jwt',
         serviceAccountId: 'bot-sa-22222222-2222-4222-8222-222222222222',
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'minted-jwt',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
     });
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
     expect(storeCalls).toBe(0);
@@ -1431,7 +1782,7 @@ describe('workload OIDC grant form (RFC 8693)', () => {
       activeDuringExternal.push(active);
       const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
       if (target.endsWith('/.well-known/openid-configuration')) {
-        return new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 });
+        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
       }
       return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
     }) as typeof fetch;
@@ -1514,7 +1865,7 @@ describe('workload OIDC grant form (RFC 8693)', () => {
     } finally {
       globalThis.fetch = realFetch;
     }
-    expect(storePhases).toBe(2);
+    expect(storePhases).toBe(3);
     expect(activeDuringExternal.length).toBeGreaterThanOrEqual(4);
     expect(Math.max(...activeDuringExternal)).toBe(0);
   });
@@ -1639,7 +1990,7 @@ describe('touchOidcPolicyLastUsed throttling', () => {
         policyId: 'pol-revoked-local',
         revokedBy: 'user-1',
       })
-    ).toBe(true);
+    ).toEqual([]);
     expect(calls.updates).toBe(1);
     expect(getRevocations()).toBe(1);
 

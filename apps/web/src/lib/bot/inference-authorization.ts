@@ -100,41 +100,69 @@ export async function botInferenceAuthorization(input: {
   return {
     baseURL,
     async fetch(input, init) {
+      if (input instanceof Request) {
+        const method = (init?.method ?? input.method).toUpperCase();
+        if (input.url !== `${baseURL}/chat/completions` || method !== 'POST') throw unavailable();
+        (init?.signal ?? input.signal).throwIfAborted();
+      }
+      // A caller-supplied Request is disturbed when wrapped below, so keep an untouched copy for
+      // the retry. URL/init callers can reconstruct the request directly.
+      const retrySeed =
+        input instanceof Request && init?.body === undefined ? input.clone() : undefined;
       const request = new Request(input, init);
       if (request.url !== `${baseURL}/chat/completions` || request.method !== 'POST')
         throw unavailable();
       request.signal.throwIfAborted();
-      const token = await untilAborted(tokenForBinding(), request.signal);
-      request.headers.set('authorization', `Bearer ${token.value}`);
-      const response = await fetch(request, { redirect: 'error', cache: 'no-store' });
-      // A grant retired between the exchange and this request, or during a later step that reuses
-      // the cached credential, is refused here rather than at UTS. Reconnect; never sign legacy.
-      if (response.status === 401) {
-        evictInferenceToken(key, token.value);
-        throw new BotInferenceReconnectRequired();
-      }
-      if (response.status === 403) {
-        // Inspect a copy: the caller (and the SDK) must still read the response we return.
+
+      const send = (target: Request, tokenValue: string) => {
+        target.headers.set('authorization', `Bearer ${tokenValue}`);
+        return fetch(target, { redirect: 'error', cache: 'no-store' });
+      };
+
+      // A refusal can mean the link was retired or relinked behind a warm instance's cache.
+      // Inspect a copy so the caller still reads any response we return.
+      const isRefusal = async (response: Response, signal: AbortSignal): Promise<boolean> => {
+        if (response.status === 401) return true;
+        if (response.status !== 403) return false;
         const refusal = GatewayRefusalSchema.safeParse(
           await readTextWithinBudget(
             response.clone(),
             CONTROL_PLANE_UPSTREAM_BUDGET_MS,
             CONTROL_PLANE_UPSTREAM_BUDGET_MS,
             4_096,
-            request.signal
+            signal
           )
             .then(body => JSON.parse(body) as unknown)
             .catch(() => undefined)
         );
-        if (
+        return (
           refusal.success &&
           (refusal.data.error === 'access_denied' || refusal.data.error === 'invalid_token')
-        ) {
-          evictInferenceToken(key, token.value);
-          throw new BotInferenceReconnectRequired();
-        }
+        );
+      };
+
+      const token = await untilAborted(tokenForBinding(), request.signal);
+      const response = await send(request, token.value);
+      if (!(await isRefusal(response, request.signal))) return response;
+
+      // Drop the rejected credential and re-exchange once so a relink behind another warm
+      // instance is picked up transparently. Only a refusal of the fresh credential, or a grant
+      // lookup that no longer resolves, requires the user to reconnect.
+      evictInferenceToken(key, token.value);
+      let retry: Request;
+      try {
+        retry = retrySeed ? new Request(retrySeed, init) : new Request(input, init);
+      } catch {
+        throw new BotInferenceReconnectRequired();
       }
-      return response;
+      retry.signal.throwIfAborted();
+      const fresh = await untilAborted(tokenForBinding(), retry.signal);
+      const retried = await send(retry, fresh.value);
+      if (await isRefusal(retried, retry.signal)) {
+        evictInferenceToken(key, fresh.value);
+        throw new BotInferenceReconnectRequired();
+      }
+      return retried;
     },
   };
 }

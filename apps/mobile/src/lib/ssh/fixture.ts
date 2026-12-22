@@ -10,7 +10,6 @@ import {
   seedKnownHosts,
   seedSession,
 } from './fixture-seeds';
-import { setSshFixtureFlag } from './fixture-flag';
 import {
   SSH_HOSTS_ROUTE,
   SSH_KNOWN_HOSTS_ROUTE,
@@ -58,16 +57,6 @@ export function handleSshFixturePath(path: string): boolean {
   if (name === undefined) {
     return false;
   }
-  if (name === 'flag-on') {
-    setSshFixtureFlag(true);
-    router.replace('/');
-    return true;
-  }
-  if (name === 'flag-off') {
-    setSshFixtureFlag(false);
-    return true;
-  }
-  setSshFixtureFlag(true);
   void (async () => {
     // A prompt sheet from the previous fixture is a modal over the screen the
     // next link opens, so a run of links would measure one screen repeatedly.

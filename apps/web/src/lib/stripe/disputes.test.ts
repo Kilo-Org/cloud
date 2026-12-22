@@ -18,6 +18,7 @@ import {
   organizations,
   stripe_dispute_actions,
   stripe_dispute_cases,
+  user_admin_notes,
 } from '@kilocode/db/schema';
 import {
   KiloPassCadence,
@@ -208,6 +209,64 @@ describe('acceptStripeDisputeCase', () => {
         }),
       ])
     );
+  });
+
+  it('records that a superadmin target was not blocked', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-pepper',
+    });
+    const [caseRow] = await db
+      .insert(stripe_dispute_cases)
+      .values({
+        stripe_dispute_id: 'dp_accept_superadmin',
+        stripe_event_id: 'evt_accept_superadmin',
+        stripe_charge_id: 'ch_accept_superadmin',
+        stripe_customer_id: user.stripe_customer_id,
+        amount_minor_units: 2900,
+        currency: 'usd',
+        dispute_reason: 'fraudulent',
+        stripe_status: 'needs_response',
+        owner_classification: StripeDisputeOwnerClassification.Personal,
+        kilo_user_id: user.id,
+        status: StripeDisputeCaseStatus.NeedsAction,
+        status_reason: 'Canonical personal owner matched; admin action required',
+      })
+      .returning({ id: stripe_dispute_cases.id });
+    closeDisputeMock.mockResolvedValue({
+      id: 'dp_accept_superadmin',
+      status: 'lost',
+    } as Stripe.Response<Stripe.Dispute>);
+
+    const result = await acceptStripeDisputeCase({ caseId: caseRow.id, actor: admin });
+
+    expect(result).toEqual({ status: 'accepted', failures: [] });
+    const [updatedUser] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(updatedUser.blocked_reason).toBeNull();
+    expect(updatedUser.blocked_at).toBeNull();
+    expect(updatedUser.api_token_pepper).toBe('super-pepper');
+
+    const actions = await db.select().from(stripe_dispute_actions);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          action_type: StripeDisputeActionType.UserBlock,
+          status: StripeDisputeActionStatus.Completed,
+          result_code: 'superadmin_not_blocked',
+        }),
+      ])
+    );
+
+    const notes = await db
+      .select()
+      .from(user_admin_notes)
+      .where(eq(user_admin_notes.kilo_user_id, user.id));
+    expect(notes[0]?.note_content).toContain('account is a superadmin and was not blocked');
   });
 
   it('does not run local enforcement when Stripe close fails', async () => {

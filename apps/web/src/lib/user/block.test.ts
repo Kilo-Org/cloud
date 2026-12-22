@@ -10,8 +10,13 @@ import {
   native_attested_keys,
   passkey_credentials,
   session_step_up_proofs,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  createDeletionInProgressBlockedReason,
+  createSoftDeletedBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -70,6 +75,93 @@ describe('blockUser (integration)', () => {
     expect(after?.blocked_by_kilo_user_id).toBe(actor.id);
     expect(after?.api_token_pepper).toEqual(expect.any(String));
     expect(after?.api_token_pepper).not.toBe('initial-pepper');
+  });
+
+  test('does not block a superadmin and leaves block columns and peppers untouched', async () => {
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-pepper',
+      web_session_pepper: 'super-web-pepper',
+    });
+
+    const didBlock = await blockUser({ kiloUserId: superadmin.id, reason: 'attempt' });
+
+    expect(didBlock).toBe(false);
+    expect(scheduleClose).not.toHaveBeenCalled();
+    const after = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, superadmin.id),
+      columns: {
+        blocked_reason: true,
+        blocked_at: true,
+        blocked_by_kilo_user_id: true,
+        api_token_pepper: true,
+        web_session_pepper: true,
+      },
+    });
+    expect(after).toEqual({
+      blocked_reason: null,
+      blocked_at: null,
+      blocked_by_kilo_user_id: null,
+      api_token_pepper: 'super-pepper',
+      web_session_pepper: 'super-web-pepper',
+    });
+  });
+
+  test.each([
+    ['deletion-in-progress', createDeletionInProgressBlockedReason(new Date())],
+    ['soft-deleted', createSoftDeletedBlockedReason(new Date())],
+    ['leading whitespace', `  ${createDeletionInProgressBlockedReason(new Date())}`],
+    ['reserved prefix with trailing whitespace only', 'soft-deleted at '],
+  ])(
+    'rejects a reserved account-deletion block reason without mutating state (%s)',
+    async (_label, reason) => {
+      const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
+
+      await expect(blockUser({ kiloUserId: user.id, reason })).rejects.toThrow(/reserved/);
+
+      const after = await getUser(user.id);
+      expect(after?.blocked_reason).toBeNull();
+      expect(after?.blocked_at).toBeNull();
+      expect(after?.api_token_pepper).toBe('initial-pepper');
+    }
+  );
+
+  test('does not block a held superadmin and leaves block columns and peppers untouched', async () => {
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'held-super-pepper',
+      web_session_pepper: 'held-super-web-pepper',
+    });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: superadmin.id,
+      source_version: 40,
+      hold_required: true,
+    });
+
+    const didBlock = await blockUser({ kiloUserId: superadmin.id, reason: 'attempt' });
+
+    expect(didBlock).toBe(false);
+    expect(scheduleClose).not.toHaveBeenCalled();
+    const after = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, superadmin.id),
+      columns: {
+        blocked_reason: true,
+        blocked_at: true,
+        blocked_by_kilo_user_id: true,
+        api_token_pepper: true,
+        web_session_pepper: true,
+      },
+    });
+    expect(after).toEqual({
+      blocked_reason: null,
+      blocked_at: null,
+      blocked_by_kilo_user_id: null,
+      api_token_pepper: 'held-super-pepper',
+      web_session_pepper: 'held-super-web-pepper',
+    });
   });
 
   test('defaults blocked_by_kilo_user_id to null when no actor is given', async () => {

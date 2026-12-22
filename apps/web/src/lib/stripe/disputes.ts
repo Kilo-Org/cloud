@@ -444,9 +444,14 @@ async function blockUserForAcceptedDispute(params: {
 
   const reason = `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`;
   let didBlock = false;
+  let skippedSuperadminBlock = false;
   await withWebAuthorityWriter(async tx => {
     const [user] = await tx
-      .select({ blocked_reason: kilocode_users.blocked_reason })
+      .select({
+        blocked_reason: kilocode_users.blocked_reason,
+        blocked_at: kilocode_users.blocked_at,
+        is_super_admin: kilocode_users.is_super_admin,
+      })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, userId))
       .limit(1)
@@ -457,12 +462,16 @@ async function blockUserForAcceptedDispute(params: {
     }
 
     if (!user.blocked_reason) {
-      didBlock = await blockUser({
-        kiloUserId: userId,
-        reason,
-        blockedByKiloUserId: params.actor.id,
-        dbOrTx: tx,
-      });
+      if (user.is_super_admin && !user.blocked_at) {
+        skippedSuperadminBlock = true;
+      } else {
+        didBlock = await blockUser({
+          kiloUserId: userId,
+          reason,
+          blockedByKiloUserId: params.actor.id,
+          dbOrTx: tx,
+        });
+      }
     }
 
     await tx.insert(user_admin_notes).values({
@@ -470,7 +479,9 @@ async function blockUserForAcceptedDispute(params: {
       admin_kilo_user_id: params.actor.id,
       note_content: didBlock
         ? `Account blocked after accepting Stripe dispute ${params.caseRow.stripe_dispute_id}.`
-        : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`,
+        : skippedSuperadminBlock
+          ? `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account is a superadmin and was not blocked.`
+          : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`,
     });
   });
 
@@ -481,7 +492,11 @@ async function blockUserForAcceptedDispute(params: {
 
   return {
     status: StripeDisputeActionStatus.Completed,
-    resultCode: didBlock ? 'blocked' : 'already_blocked',
+    resultCode: didBlock
+      ? 'blocked'
+      : skippedSuperadminBlock
+        ? 'superadmin_not_blocked'
+        : 'already_blocked',
   };
 }
 

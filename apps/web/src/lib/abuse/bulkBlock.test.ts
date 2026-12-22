@@ -2,6 +2,7 @@ import '@/tests/setup/mock-device-session-realtime';
 import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
 import { describe, test, expect } from '@jest/globals';
 import { bulkBlockUsers, unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
+import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
@@ -503,6 +504,28 @@ describe('bulkBlockUsers (integration)', () => {
         where: eq(device_sessions.id, promotedSession.id),
       })
     ).toMatchObject({ revoked_at: null });
+  });
+
+  test('refuses to bulk-block with a reserved account-deletion prefix', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const target = await insertTestUser({ api_token_pepper: 'initial-pepper' });
+
+    const result = await bulkBlockUsers(
+      [target.id],
+      createDeletionInProgressBlockedReason(new Date()),
+      admin.id
+    );
+
+    expect(result).toEqual({
+      success: false,
+      error: 'Block reason prefix is reserved for account deletion',
+      foundIds: [],
+    });
+    const row = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, target.id),
+    });
+    expect(row?.blocked_reason).toBeNull();
+    expect(row?.api_token_pepper).toBe('initial-pepper');
   });
 
   test('refuses to bulk-block with the reserved internal-bot retirement prefix', async () => {

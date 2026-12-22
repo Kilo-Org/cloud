@@ -5,7 +5,9 @@ import {
   type EnkryptGuardrailApiKind,
   type EnkryptGuardrailDecision,
 } from '@kilocode/db/schema-types';
+import { enkryptCreditsToMicrodollars } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import type { EnkryptGuardrailCall } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
+import type { EnkryptCallReservation } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-budget';
 import {
   ENKRYPT_DETECTOR_TYPES,
   enkryptSummaryDetectorId,
@@ -147,6 +149,11 @@ export type EnkryptDetectDependencies = {
   /** The most text one call scans; longer text is rejected without a call. */
   maxScanCharacters: number;
   /**
+   * Reserves a per-request call slot and credit before an outbound call starts. A refused call is
+   * not made and fails closed. Without it, calls are not budgeted.
+   */
+  reserveCall?: () => Promise<EnkryptCallReservation>;
+  /**
    * Whether the rate limit lets a call start now, counting it when it does. A call it refuses is
    * not made, and fails like a failure of Enkrypt. Without it, calls are not rate limited.
    */
@@ -169,6 +176,8 @@ type DetectError =
 type ScanError =
   | DetectError
   | 'rate_limited'
+  | 'budget_exceeded'
+  | 'scan_limit_exceeded'
   | 'invalid_config'
   | 'missing_api_key'
   | 'request_too_large';
@@ -201,6 +210,8 @@ function isEnkryptFailure(error: ScanError): boolean {
     error === 'missing_api_key' ||
     error === 'request_too_large' ||
     error === 'rate_limited' ||
+    error === 'budget_exceeded' ||
+    error === 'scan_limit_exceeded' ||
     error.startsWith('detector_error:')
   ) {
     return false;
@@ -508,7 +519,16 @@ export async function scanRequest(
     const quiet = notStarted === 'timeout' && warnedTimeout(deps.deadline);
     return failedVerdict([], noTextSent(scope), { error: notStarted, latencyMs: 0, quiet });
   }
+  const reservation = deps.reserveCall ? await deps.reserveCall() : null;
+  if (reservation?.kind === 'refused') {
+    return failedVerdict([], noTextSent(scope), {
+      error: reservation.reason,
+      latencyMs: 0,
+    });
+  }
   if (deps.admitCall && !deps.admitCall()) {
+    // A call refused by the rate limiter was never sent, so refund its reservation.
+    if (reservation?.kind === 'reserved') await reservation.release();
     // The rate limiter warns once a minute when it starts refusing calls, so each refused call
     // logs at debug level.
     return failedVerdict([], noTextSent(scope), {
@@ -537,9 +557,17 @@ export async function scanRequest(
   const attempt = await detectOnce(body, signal, { ...deps, apiKey }, requestLog);
   const latencyMs = Math.round(performance.now() - startedAt);
   if (attempt.kind === 'failed' && attempt.error === 'timeout') warnedTimeout(deps.deadline);
+  if (reservation?.kind === 'reserved') {
+    // A call that reported no cost keeps its conservative reservation, so a client abort or timeout
+    // cannot exceed the budget.
+    await reservation.reconcile(
+      attempt.creditsCost === null ? null : enkryptCreditsToMicrodollars(attempt.creditsCost)
+    );
+  }
 
   const usageRecords: EnkryptGuardrailCall[] = [
     {
+      ...(reservation?.kind === 'reserved' ? { id: reservation.reservationId } : {}),
       organizationId: scan.organizationId,
       kiloUserId: scan.kiloUserId,
       sessionId: scan.sessionId,

@@ -190,6 +190,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import { startEnkryptInputGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
 import type * as InputGuardrailModule from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
+import { resetEnkryptCreditLedgers } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-budget';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import {
   apiRequestLogBlobKey,
@@ -10852,6 +10853,7 @@ describe('Enkrypt input guardrail', () => {
     mockedEmitApiMetricsForResponse.mockReturnValue(undefined);
     mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
     mockRedisValues.clear();
+    resetEnkryptCreditLedgers();
     fetchSpy = jest.spyOn(global, 'fetch');
   });
 
@@ -10919,6 +10921,9 @@ describe('Enkrypt input guardrail', () => {
     { balance: 0, route: 'free' },
     { balance: 0, route: 'byok' },
     { balance: 0, route: 'skipBalanceCheck' },
+    { balance: 0.000001, route: 'free' },
+    { balance: 0.000001, route: 'byok' },
+    { balance: 0.000001, route: 'skipBalanceCheck' },
   ])(
     'rejects an input guardrail at organization balance $balance on a $route route',
     async ({ balance, route }) => {
@@ -10977,7 +10982,7 @@ describe('Enkrypt input guardrail', () => {
   it('scans and sends a free-model request when the organization is funded', async () => {
     setOrganization(
       { enkrypt: { input_guardrail: { enabled: true, detectors: blockingDetectors } } },
-      0.000001
+      0.01
     );
     mockedGetProvider.mockResolvedValue(
       providerResult({

@@ -29,6 +29,11 @@ import {
 import { scanUnits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 import { enkryptCallRateLimiter } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
+import {
+  createEnkryptCreditBudget,
+  ENKRYPT_MAX_CALLS_PER_REQUEST,
+  resetEnkryptCreditLedgers,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-budget';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   installServerSecretRead,
@@ -1666,6 +1671,113 @@ describe('startEnkryptInputGuardrail', () => {
       ]);
       expect(mockedRecordUsage).not.toHaveBeenCalled();
     });
+  });
+
+  it('shares the request-wide call cap across blocking and log-only scans and retries refused content', async () => {
+    jest.spyOn(console, 'debug').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const actualScanRequest = jest.requireActual<{ scanRequest: typeof scanRequest }>(
+      '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect'
+    ).scanRequest;
+    mockedScanRequest.mockImplementation(actualScanRequest);
+    const segments = Array.from({ length: ENKRYPT_MAX_CALLS_PER_REQUEST + 5 }, (_, index) =>
+      segment('user', `message number ${index}`)
+    );
+    const request: EnkryptGuardrailRequest = {
+      ...mixedScan,
+      parts: { tools: [], system: [], conversation: segments },
+    };
+    const seenTexts: string[] = [];
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const body = readJsonBody(init?.body) as { text: string };
+      seenTexts.push(body.text);
+      return new Response(JSON.stringify({ summary: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'x-enkrypt-credits-cost': '1' },
+      });
+    });
+    const written = new Set<string>();
+    mockedRedisSet.mockImplementation(async (key: string) => {
+      written.add(key);
+      return 'OK';
+    });
+    mockedRedisMget.mockImplementation((async (keys: string[]) =>
+      keys.map(key => (written.has(key) ? 'allow' : null))) as unknown as typeof redisClient.mget);
+
+    const first = startEnkryptInputGuardrail(Promise.resolve(request), signal);
+    expect(await first.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    await first.report();
+    await runAfterTasks();
+
+    expect(seenTexts).toHaveLength(ENKRYPT_MAX_CALLS_PER_REQUEST);
+    const refusedSegments = segments.filter(each => !seenTexts.includes(renderSegment(each)));
+    expect(refusedSegments).toHaveLength(5);
+    const allowKeysWritten = mockedRedisSet.mock.calls
+      .filter(([, value]) => value === 'allow')
+      .map(([key]) => key);
+    expect(allowKeysWritten).toHaveLength(ENKRYPT_MAX_CALLS_PER_REQUEST);
+    const refusedKeys = unitKeys(
+      { ...request, config: scan.config },
+      'conversation',
+      refusedSegments
+    );
+    expect(refusedKeys.filter(key => allowKeysWritten.includes(key))).toEqual([]);
+
+    seenTexts.length = 0;
+    const second = startEnkryptInputGuardrail(Promise.resolve(request), signal);
+    expect(await second.awaitVerdict()).toEqual({ action: 'allow' });
+    await second.report();
+    await runAfterTasks();
+
+    expect(seenTexts).toHaveLength(ENKRYPT_MAX_CALLS_PER_REQUEST);
+    expect(refusedSegments.some(refused => seenTexts.includes(renderSegment(refused)))).toBe(true);
+  });
+
+  it('releases the initial hold after a full verdict-cache hit', async () => {
+    resetEnkryptCreditLedgers();
+    const payer = { totalMicrodollarsAcquired: 10_000, microdollarsUsed: 9_000 };
+    const budget = createEnkryptCreditBudget(scan.organizationId, payer);
+    const waiting = createEnkryptCreditBudget(scan.organizationId, payer);
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    await expect(waiting.reserveInitial()).resolves.toEqual({
+      ok: false,
+      availableMicrodollars: 0,
+    });
+    mockedRedisMget.mockResolvedValue(['allow']);
+    mockedScanRequest.mockResolvedValue({
+      verdict: { action: 'allow' },
+      report: scanReport,
+      usageRecords: [],
+    });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal, budget);
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'allow' });
+    await runAfterTasks();
+
+    await expect(waiting.reserveInitial()).resolves.toEqual({ ok: true });
+  });
+
+  it('releases the initial hold after an extraction error', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    resetEnkryptCreditLedgers();
+    const payer = { totalMicrodollarsAcquired: 10_000, microdollarsUsed: 9_000 };
+    const budget = createEnkryptCreditBudget(scan.organizationId, payer);
+    const waiting = createEnkryptCreditBudget(scan.organizationId, payer);
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    await expect(waiting.reserveInitial()).resolves.toEqual({
+      ok: false,
+      availableMicrodollars: 0,
+    });
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.reject(new Error('request extraction failed')),
+      signal,
+      budget
+    );
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    await runAfterTasks();
+
+    await expect(waiting.reserveInitial()).resolves.toEqual({ ok: true });
   });
 });
 

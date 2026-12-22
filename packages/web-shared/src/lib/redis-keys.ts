@@ -49,6 +49,10 @@ export const enkryptCallsMinuteRedisKey = (minute: number) =>
 export const enkryptOrganizationCallsMinuteRedisKey = (organizationId: string, minute: number) =>
   redisKey(`enkrypt:organization-calls:v1:${organizationId}:${minute}`);
 
+/** Projected cumulative Enkrypt guardrail usage high-water mark for one organization. */
+export const enkryptCreditReservationRedisKey = (organizationId: string) =>
+  redisKey(`enkrypt:credit-reservation:v1:${organizationId.toLowerCase()}`);
+
 /** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);

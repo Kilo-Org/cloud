@@ -8,8 +8,17 @@ import {
   createDefaultEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { admitEnkryptGuardrail } from './admission';
+import { resetEnkryptCreditLedgers } from './credit-budget';
 
 jest.mock('@kilocode/web-shared/lib/autoTopUpInFlight');
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(async () => {
+    throw new Error('redis unavailable');
+  }),
+  getDeferredRedisClient: jest.fn(async () => {
+    throw new Error('redis unavailable');
+  }),
+}));
 
 const mockedIsAutoTopUpInFlight = jest.mocked(isAutoTopUpInFlight);
 
@@ -55,13 +64,14 @@ function account(settings: OrganizationSettings, balanceMicrodollars: number) {
 describe('admitEnkryptGuardrail', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resetEnkryptCreditLedgers();
     mockedIsAutoTopUpInFlight.mockResolvedValue(false);
   });
 
-  it('admits a funded organization with its input guardrail', async () => {
+  it('admits a funded organization with its input guardrail and reserves its first call', async () => {
     const admission = await admitEnkryptGuardrail(
       organizationCaller,
-      account(inputGuardrail, 1),
+      account(inputGuardrail, 1_000),
       noGroups
     );
 
@@ -71,11 +81,12 @@ describe('admitEnkryptGuardrail', () => {
         organizationId: 'org-1',
         kiloUserId: 'user-1',
         config: expect.objectContaining({ status: 'ready' }),
+        creditBudget: expect.objectContaining({ organizationId: 'org-1' }),
       },
     });
   });
 
-  it.each([0, -1_000_000])(
+  it.each([0, -1_000_000, 1, 999])(
     'rejects an input guardrail at balance %s microdollars',
     async balance => {
       const admission = await admitEnkryptGuardrail(
@@ -181,7 +192,7 @@ describe('admitEnkryptGuardrail', () => {
 
       const admission = await admitEnkryptGuardrail(
         organizationCaller,
-        account(groupInputGuardrail, 1),
+        account(groupInputGuardrail, 1_000),
         memberGroupIds
       );
 
@@ -191,6 +202,7 @@ describe('admitEnkryptGuardrail', () => {
           organizationId: 'org-1',
           kiloUserId: 'user-1',
           config: expect.objectContaining({ status: 'ready' }),
+          creditBudget: expect.objectContaining({ organizationId: 'org-1' }),
         },
       });
       expect(memberGroupIds).toHaveBeenCalledTimes(1);
@@ -244,7 +256,7 @@ describe('admitEnkryptGuardrail', () => {
 
       const admission = await admitEnkryptGuardrail(
         organizationCaller,
-        account(groupInputGuardrail, 1),
+        account(groupInputGuardrail, 1_000),
         memberGroupIds
       );
 
@@ -280,7 +292,7 @@ describe('admitEnkryptGuardrail', () => {
     ])('does not read member groups when $name', async ({ caller, settings }) => {
       const memberGroupIds = memberOf(groupId);
 
-      await admitEnkryptGuardrail(caller, account(settings, 1), memberGroupIds);
+      await admitEnkryptGuardrail(caller, account(settings, 1_000), memberGroupIds);
 
       expect(memberGroupIds).not.toHaveBeenCalled();
     });

@@ -16,6 +16,11 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { enkryptOrganizationCreditsRequiredResponse } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/responses';
 import {
+  createEnkryptCreditBudget,
+  ENKRYPT_MIN_ADMISSION_BALANCE_MICRODOLLARS,
+  type EnkryptCreditBudget,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-budget';
+import {
   enkryptInputGuardrailAppliesTo,
   enkryptInputGuardrailGroupId,
   resolveEnkryptInputGuardrail,
@@ -23,10 +28,14 @@ import {
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptGuardrailRequest } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 
+export { ENKRYPT_MIN_ADMISSION_BALANCE_MICRODOLLARS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-budget';
+
 type EnkryptInputGuardrailScope = Pick<
   EnkryptGuardrailRequest,
   'organizationId' | 'kiloUserId' | 'config'
->;
+> & {
+  creditBudget: EnkryptCreditBudget;
+};
 
 type EnkryptGuardrailAdmission =
   | { kind: 'admitted'; inputGuardrail: EnkryptInputGuardrailScope | null }
@@ -61,10 +70,28 @@ async function isInEnkryptInputGuardrailGroup(
   }
 }
 
+async function rejectAdmission(
+  organizationId: string,
+  principalKiloUserId: string,
+  balanceMicrodollars: number
+): Promise<EnkryptGuardrailAdmission> {
+  const response = (await isAutoTopUpInFlight({
+    userId: principalKiloUserId,
+    organizationId,
+  }))
+    ? topUpInProgressResponse()
+    : enkryptOrganizationCreditsRequiredResponse(
+        organizationId,
+        fromMicrodollars(balanceMicrodollars)
+      );
+  return { kind: 'rejected', response };
+}
+
 /**
- * An organization with an input guardrail must have a positive balance before Enkrypt is
- * called, even when the request itself is free, BYOK, or exempt from paid-usage checks. The check
- * uses the organization balance, not the member's allowance. An input guardrail limited to a group
+ * An organization with an input guardrail must have at least one Enkrypt call's reserved credit
+ * available before Enkrypt is called, even when the request itself is free, BYOK, or exempt from
+ * paid-usage checks. The check accounts for other in-flight reservations and recently incurred
+ * unbilled Enkrypt spend, and reserves an initial call hold. An input guardrail limited to a group
  * that the member is not in does not apply to them.
  */
 export async function admitEnkryptGuardrail(
@@ -86,25 +113,25 @@ export async function admitEnkryptGuardrail(
     (await isInEnkryptInputGuardrailGroup(organizationId, account.settings, memberGroupIds))
       ? resolvedInputConfig
       : null;
+  if (inputConfig === null) {
+    return { kind: 'admitted', inputGuardrail: null };
+  }
   const balanceMicrodollars = organizationBalanceMicrodollars(account.payer);
-  if (inputConfig !== null && balanceMicrodollars <= 0) {
-    const response = (await isAutoTopUpInFlight({
-      userId: principalKiloUserId,
-      organizationId,
-    }))
-      ? topUpInProgressResponse()
-      : enkryptOrganizationCreditsRequiredResponse(
-          organizationId,
-          fromMicrodollars(balanceMicrodollars)
-        );
-    return { kind: 'rejected', response };
+  if (!account.payer || balanceMicrodollars < ENKRYPT_MIN_ADMISSION_BALANCE_MICRODOLLARS) {
+    return rejectAdmission(organizationId, principalKiloUserId, balanceMicrodollars);
+  }
+  const creditBudget = createEnkryptCreditBudget(organizationId, account.payer);
+  const reserved = await creditBudget.reserveInitial();
+  if (!reserved.ok) {
+    return rejectAdmission(organizationId, principalKiloUserId, reserved.availableMicrodollars);
   }
   return {
     kind: 'admitted',
-    inputGuardrail: inputConfig && {
+    inputGuardrail: {
       organizationId,
       kiloUserId: principalKiloUserId,
       config: inputConfig,
+      creditBudget,
     },
   };
 }

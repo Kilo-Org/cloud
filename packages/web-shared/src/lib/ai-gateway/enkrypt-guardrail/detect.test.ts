@@ -736,6 +736,71 @@ describe('scanRequest', () => {
     expect(mockedWarnExceptInTest).not.toHaveBeenCalled();
   });
 
+  it.each(['budget_exceeded', 'scan_limit_exceeded'] as const)(
+    'fails closed without a call when the request budget refuses it: %s',
+    async reason => {
+      const dependencies = deps(async () => detectResponse({ summary: {} }), {
+        reserveCall: async () => ({ kind: 'refused', reason }),
+      });
+
+      const result = await scanRequest(makeScan(), dependencies);
+
+      expect(dependencies.fetch).not.toHaveBeenCalled();
+      expect(result.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+      expect(result.usageRecords).toEqual([]);
+      expect(result.report).toMatchObject({
+        decision: 'error_fail_closed',
+        error: reason,
+        scanned_characters: 0,
+        attempts: 0,
+      });
+    }
+  );
+
+  it('reconciles a completed call reservation to its reported cost, or retains it without one', async () => {
+    const reconcile = jest.fn(async () => {});
+    const release = jest.fn(async () => {});
+    const reserveCall = jest.fn(async () => ({
+      kind: 'reserved' as const,
+      reservationId: '00000000-0000-4000-8000-000000000010',
+      reconcile,
+      release,
+    }));
+
+    await scanRequest(
+      makeScan(),
+      deps(async () => detectResponse({ summary: {} }, { credits: '3' }), { reserveCall })
+    );
+    await scanRequest(
+      makeScan(),
+      deps(async () => detectResponse({ summary: {} }), { reserveCall })
+    );
+
+    expect(reconcile.mock.calls).toEqual([[300], [null]]);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('refunds the reservation when the rate limiter refuses the unsent call', async () => {
+    const reconcile = jest.fn(async () => {});
+    const release = jest.fn(async () => {});
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      reserveCall: async () => ({
+        kind: 'reserved' as const,
+        reservationId: '00000000-0000-4000-8000-000000000010',
+        reconcile,
+        release,
+      }),
+      admitCall: () => false,
+    });
+
+    const result = await scanRequest(makeScan(), dependencies);
+
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(result.report.attempts).toBe(0);
+  });
+
   it('asks the rate limit only for a call it is about to make', async () => {
     const admitCall = jest.fn(() => true);
     const dependencies = deps(async () => detectResponse({ summary: {} }), {

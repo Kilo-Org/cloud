@@ -18,6 +18,18 @@ import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway
  */
 export const ENKRYPT_GUARDRAIL_TIMEOUT_MS = 60_000;
 
+/**
+ * PLACEHOLDER: Enkrypt documents Guardrails credits only as a monthly plan allowance, with no price
+ * per credit, so Kilo's rate is not known yet. Replace this before the guardrail is enabled for any
+ * organization that is not an internal test organization.
+ */
+export const MICRODOLLARS_PER_ENKRYPT_CREDIT = 100;
+
+export function enkryptCreditsToMicrodollars(creditsCost: number | null): number {
+  if (creditsCost === null || !Number.isFinite(creditsCost) || creditsCost <= 0) return 0;
+  return Math.round(creditsCost * MICRODOLLARS_PER_ENKRYPT_CREDIT);
+}
+
 const DetectorIdSchema = z.enum(ENKRYPT_DETECTOR_IDS);
 
 /**

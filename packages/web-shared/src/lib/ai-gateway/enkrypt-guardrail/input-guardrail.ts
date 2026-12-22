@@ -28,6 +28,10 @@ import {
   enkryptCallRateLimiter,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
+import {
+  createEnkryptCallGate,
+  type EnkryptCreditBudget,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-budget';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   getDeferredRedisClient,
@@ -304,12 +308,17 @@ function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
  */
 export function startEnkryptInputGuardrail(
   scan: Promise<EnkryptGuardrailRequest | null> | null,
-  signal: AbortSignal
+  signal: AbortSignal,
+  creditBudget?: EnkryptCreditBudget
 ): EnkryptInputGuardrail {
   if (scan === null) return SKIPPED_INPUT_GUARDRAIL;
 
   const activeRuntime = async (resolved: EnkryptGuardrailRequest): Promise<GuardrailRuntime> => {
     const limits = await getRuntimeEnkryptLimits();
+    const budget =
+      creditBudget ??
+      (resolved as EnkryptGuardrailRequest & { creditBudget?: EnkryptCreditBudget }).creditBudget;
+    const callGate = createEnkryptCallGate(budget);
     const deadline = AbortSignal.timeout(limits.timeout_ms);
     const stop = AbortSignal.any([signal, deadline]);
     const { blocking, logOnly } = splitScan(resolved);
@@ -362,6 +371,7 @@ export function startEnkryptInputGuardrail(
         deadline,
         signal,
         maxScanCharacters: limits.max_scan_characters,
+        reserveCall: () => callGate.reserve(),
         admitCall: () =>
           enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute, resolved.organizationId),
         store,
@@ -451,7 +461,14 @@ export function startEnkryptInputGuardrail(
     return {
       async keepAlive() {
         await Promise.all([blockingResults, logOnlyResults]);
-        await Promise.all([...cacheWrites, ...refreshes, calls.written()]);
+        await budget?.releaseInitial();
+        await Promise.all([
+          ...cacheWrites,
+          ...refreshes,
+          calls.written(),
+          callGate.settled(),
+          budget?.settled(),
+        ]);
       },
       async recordUsage() {
         const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
@@ -503,8 +520,15 @@ export function startEnkryptInputGuardrail(
   };
 
   const runtime = scan
-    .then(resolved => (resolved ? activeRuntime(resolved) : null))
-    .catch((error: unknown) => failedGuardrailRuntime(error));
+    .then(async resolved => {
+      if (resolved) return activeRuntime(resolved);
+      await creditBudget?.releaseInitial();
+      return null;
+    })
+    .catch(async (error: unknown) => {
+      await creditBudget?.releaseInitial();
+      return failedGuardrailRuntime(error);
+    });
 
   // Keep active scans, cache writes, refreshes, and call counts alive without allocating any
   // per-request state when the scan resolves to null.

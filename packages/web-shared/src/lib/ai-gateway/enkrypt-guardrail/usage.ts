@@ -47,14 +47,17 @@ import {
   type EnkryptUsageWriteResponse,
 } from '@kilocode/usage-contracts';
 
-/**
- * PLACEHOLDER: Enkrypt documents Guardrails credits only as a monthly plan allowance, with no price
- * per credit, so Kilo's rate is not known yet. Replace this before the guardrail is enabled for any
- * organization that is not an internal test organization.
- */
-export const MICRODOLLARS_PER_ENKRYPT_CREDIT = 100;
+import {
+  enkryptCreditsToMicrodollars,
+  MICRODOLLARS_PER_ENKRYPT_CREDIT,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
+import { settleEnkryptCreditUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-budget';
+
+export { enkryptCreditsToMicrodollars, MICRODOLLARS_PER_ENKRYPT_CREDIT };
 
 export type EnkryptGuardrailCall = {
+  /** The call's usage id, shared with its credit reservation when one exists. */
+  id?: string;
   organizationId: string;
   kiloUserId: string;
   sessionId: string | null;
@@ -83,16 +86,11 @@ export type EnkryptUsageRecord = EnkryptGuardrailCall & {
   guardrail?: EnkryptGuardrailDirection;
 };
 
-export function enkryptCreditsToMicrodollars(creditsCost: number | null): number {
-  if (creditsCost === null || !Number.isFinite(creditsCost) || creditsCost <= 0) return 0;
-  return Math.round(creditsCost * MICRODOLLARS_PER_ENKRYPT_CREDIT);
-}
-
 function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
   usageWrite: EnkryptUsageWriteInput;
   guardrail: EnkryptGuardrailDirection;
 } {
-  const { guardrail = 'input', detectorsFired = [], requestedModel, ...call } = usageRecord;
+  const { guardrail = 'input', detectorsFired = [], requestedModel, id, ...call } = usageRecord;
   const [firstDetector, ...otherDetectors] = detectorsFired;
   const model = boundedRequestedModel(requestedModel);
   return {
@@ -104,7 +102,7 @@ function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
       // them still accepts the write.
       ...(guardrail === 'output' ? { guardrail } : {}),
       ...(firstDetector ? { detectorsFired: [firstDetector, ...otherDetectors] } : {}),
-      id: createUsageId(),
+      id: id ?? createUsageId(),
       occurredAt: new Date().toISOString(),
     },
   };
@@ -536,7 +534,56 @@ export async function recordEnkryptUsageLocally(
     scheduleOrganizationLowBalanceAlert(usageWrite.organizationId, outcome.organizationUsage);
     scheduleOrganizationUsageAutoTopUp(outcome.organizationUsage);
   }
+  if (usageWrite.creditsCost !== null) {
+    await settleUsageCredit({
+      organizationId: usageWrite.organizationId,
+      usageId: id,
+      chargedMicrodollars,
+      readWatermark: () => organizationUsedMicrodollars(fromDb, usageWrite.organizationId),
+    });
+  }
   return outcome.status;
+}
+
+async function organizationUsedMicrodollars(
+  fromDb: typeof db,
+  organizationId: string
+): Promise<number> {
+  const [row] = await fromDb
+    .select({ microdollarsUsed: organizations.microdollars_used })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+  return row ? Number(row.microdollarsUsed) : 0;
+}
+
+async function settleUsageCredit(settlement: {
+  organizationId: string;
+  usageId: string;
+  chargedMicrodollars: number;
+  readWatermark: () => Promise<number | null>;
+}): Promise<void> {
+  try {
+    const watermarkMicrodollars =
+      settlement.chargedMicrodollars > 0 ? await settlement.readWatermark() : 0;
+    if (
+      settlement.chargedMicrodollars > 0 &&
+      (watermarkMicrodollars === null || watermarkMicrodollars <= 0)
+    ) {
+      return;
+    }
+    await settleEnkryptCreditUsage({
+      organizationId: settlement.organizationId,
+      usageId: settlement.usageId,
+      chargedMicrodollars: settlement.chargedMicrodollars,
+      watermarkMicrodollars: watermarkMicrodollars ?? 0,
+    });
+  } catch (error) {
+    console.error('[enkrypt-guardrail] credit reservation settlement failed', {
+      organization_id: settlement.organizationId,
+      usage_id: settlement.usageId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 type LookupRow<K extends string> = { key: K; id: number };
@@ -880,6 +927,49 @@ export async function recordEnkryptUsageBatchLocally(
   for (const [organizationId, organizationUsage] of outcome.organizationUsages) {
     scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
     scheduleOrganizationUsageAutoTopUp(organizationUsage);
+  }
+  const settleableWrites = usageWrites
+    .map((usageWrite, index) => ({
+      usageWrite,
+      chargedMicrodollars: chargedMicrodollars[index],
+    }))
+    .filter(({ usageWrite }) => usageWrite.creditsCost !== null);
+
+  if (settleableWrites.length > 0) {
+    const watermarks = new Map<string, number>();
+    const chargedOrgIds = [
+      ...new Set(
+        settleableWrites
+          .filter(entry => entry.chargedMicrodollars > 0)
+          .map(entry => entry.usageWrite.organizationId)
+      ),
+    ];
+    if (chargedOrgIds.length > 0) {
+      try {
+        const watermarkRows = await fromDb
+          .select({ id: organizations.id, microdollarsUsed: organizations.microdollars_used })
+          .from(organizations)
+          .where(inArray(organizations.id, chargedOrgIds));
+        for (const row of watermarkRows) {
+          watermarks.set(row.id, Number(row.microdollarsUsed));
+        }
+      } catch (error) {
+        console.error('[enkrypt-guardrail] credit reservation watermark lookup failed', {
+          organization_ids: chargedOrgIds,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    await Promise.all(
+      settleableWrites.map(({ usageWrite, chargedMicrodollars: charged }) =>
+        settleUsageCredit({
+          organizationId: usageWrite.organizationId,
+          usageId: usageWrite.id,
+          chargedMicrodollars: charged,
+          readWatermark: async () => watermarks.get(usageWrite.organizationId) ?? null,
+        })
+      )
+    );
   }
   return outcome.statuses;
 }

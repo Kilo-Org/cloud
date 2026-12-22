@@ -3,6 +3,10 @@ import { BITBUCKET_CODE_REVIEW_SCOPES, SANDBOX_V1_SCOPES, utsScopeEntry } from '
 import {
   FactoryWorkflowBindingSchema,
   FactoryWorkflowManageRequestSchema,
+  UTS_FACTORY_WORKFLOW_PURPOSE,
+  UTS_FACTORY_WORKFLOW_WORKLOAD,
+  UTS_GIT_FORGE_PURPOSE,
+  UTS_GIT_FORGE_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
   WorkflowGrantRequestSchema,
   WorkflowTokenRequestSchema,
@@ -369,5 +373,13 @@ describe('isCanonicalGitForgeGrantScopeSet', () => {
     expect(isCanonicalGitForgeGrantScopeSet([GITHUB, GITHUB], null)).toBe(false);
     expect(isCanonicalGitForgeGrantScopeSet([], null)).toBe(false);
     expect(isCanonicalGitForgeGrantScopeSet(['cloud-agent-next:sessions.read'], null)).toBe(false);
+  });
+});
+
+describe('derived workflow purpose and workload constants', () => {
+  it('resolves every exported constant through the shared purpose mapping', () => {
+    expect(UTS_WORKFLOW_PURPOSES[UTS_FACTORY_WORKFLOW_PURPOSE]).toBe(UTS_FACTORY_WORKFLOW_WORKLOAD);
+    expect(UTS_WORKFLOW_PURPOSES[UTS_GIT_FORGE_PURPOSE]).toBe(UTS_GIT_FORGE_WORKLOAD);
+    expect(UTS_FACTORY_WORKFLOW_PURPOSE).not.toBe(UTS_GIT_FORGE_PURPOSE);
   });
 });

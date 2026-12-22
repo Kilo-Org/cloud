@@ -1598,6 +1598,36 @@ describe('active-sessions-router', () => {
       });
     });
 
+    it('maps a legacy database enrichment failure to retryable SERVICE_UNAVAILABLE when scoped is empty', async () => {
+      const token = await instancesToken({ scope: 'session-ingest:active-sessions.read' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token, sessionDeadline: nowSeconds() + 600 },
+      });
+      const legacySession = {
+        id: `ses_db_fail_${randomUUID().slice(0, 8)}`,
+        title: 'VS Code CLI',
+        status: 'busy',
+        connectionId: randomUUID(),
+      };
+      jest.spyOn(global, 'fetch').mockImplementation(async url => {
+        const href = String(url);
+        if (href.includes('/api/sessions/active/scoped')) {
+          return Response.json({ sessions: [] });
+        }
+        return Response.json({ sessions: [legacySession] });
+      });
+      const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
+        throw new Error('connection terminated unexpectedly');
+      });
+      const caller = await utsCaller();
+
+      await expect(caller.activeSessions.list()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('mints the instance roster from the UTS browser session', async () => {
       const minted = await instancesToken({ scope: 'session-ingest:instances.read' });
       mockMintAccountToken.mockResolvedValue({

@@ -2584,4 +2584,61 @@ describe('ChatSidebar phase 4 drag ordering end placement', () => {
     expect(folderId).toBeNull();
     expect((position as string) > 'a2').toBe(true);
   });
+
+  it('shows Interrupt only for scoped-fenced sessions and hides it on merged legacy rows', () => {
+    const onInterruptSession = jest.fn();
+    const storedFenced = makeSession(10, { prompt: 'Stored fenced CLI' });
+    const storedLegacy = makeSession(11, { prompt: 'Stored legacy CLI' });
+    const remoteFenced = makeSession(12, { prompt: 'Remote fenced CLI' });
+    const remoteLegacy = makeSession(13, { prompt: 'Remote legacy CLI' });
+
+    act(() => {
+      root.render(
+        React.createElement(
+          ChatSidebar,
+          baseProps({
+            sessions: [storedFenced, storedLegacy],
+            onInterruptSession,
+            activeSessions: [
+              {
+                ...activeSession(storedFenced, 'busy'),
+                scopedRosterFence: '11111111-1111-4111-8111-111111111111',
+                scopedRosterWorktreeId: null,
+              },
+              activeSession(storedLegacy, 'busy'),
+              {
+                ...activeSession(remoteFenced, 'busy'),
+                scopedRosterFence: '22222222-2222-4222-8222-222222222222',
+                scopedRosterWorktreeId: null,
+              },
+              activeSession(remoteLegacy, 'busy'),
+            ],
+          })
+        )
+      );
+    });
+
+    const interruptButtons = [...dom.container.querySelectorAll('button')].filter(
+      button => button.textContent?.trim() === 'Interrupt'
+    );
+    expect(interruptButtons).toHaveLength(1);
+    expect(interruptButtons[0]?.parentElement?.textContent).toContain('Remote fenced CLI');
+    expect(interruptButtons[0]?.parentElement?.textContent).not.toContain('Remote legacy CLI');
+
+    act(() => {
+      interruptButtons[0]?.click();
+    });
+    expect(onInterruptSession).toHaveBeenCalledWith(remoteFenced.sessionId);
+
+    const interruptMenuItems = [...dom.container.querySelectorAll('[role="menuitem"]')].filter(
+      item => item.textContent?.trim() === 'Interrupt session'
+    );
+    expect(interruptMenuItems).toHaveLength(1);
+
+    act(() => {
+      (interruptMenuItems[0] as HTMLElement | undefined)?.click();
+    });
+    expect(onInterruptSession).toHaveBeenCalledWith(storedFenced.sessionId);
+    expect(onInterruptSession).toHaveBeenCalledTimes(2);
+  });
 });

@@ -943,7 +943,19 @@ export const activeSessionsRouter = createTRPCRouter({
             });
             return { sessions: scopedSessions };
           }
-          throw legacyOutcome.error;
+          if (
+            legacyOutcome.error instanceof TRPCError &&
+            legacyOutcome.error.code === 'SERVICE_UNAVAILABLE'
+          ) {
+            throw legacyOutcome.error;
+          }
+          // Scoped UTS polling treats non-SERVICE_UNAVAILABLE errors as a terminal refusal that
+          // stops polling; keep transient legacy merge/DB errors retryable instead.
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Active sessions are temporarily unavailable',
+            cause: legacyOutcome.error,
+          });
         }
         const scopedIds = new Set(scopedSessions.map(s => s.id));
         return {

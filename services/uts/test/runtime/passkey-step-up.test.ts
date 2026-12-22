@@ -7,6 +7,7 @@ import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/pass
 import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential, sha256 } from '../../src/token/credentials';
+import { passkeyAssertion } from '../passkey-support';
 import { ORIGIN, fakeSignIn, pageJson } from './signin-support';
 
 const COOKIE = randomCredential();
@@ -519,6 +520,66 @@ describe('passkey step-up page', () => {
     for (const context of [undefined, 'device', 'staff', 'staff:unknown'] as const) {
       const generic = await stored(context);
       expect(generic.hash).toEqual(Buffer.from(await sha256(generic.challenge)));
+    }
+  });
+
+  it('B3-33: verifies a staff step-up under its purpose-bound hash and forwards purpose to completion', async () => {
+    const run = async (context?: string) => {
+      const assertion = await passkeyAssertion();
+      const challenge = (
+        JSON.parse(
+          Buffer.from(assertion.response.response.clientDataJSON, 'base64url').toString()
+        ) as { challenge: string }
+      ).challenge;
+      const passkeyId = crypto.randomUUID();
+      const { deps, calls } = fakeSignIn({
+        readAssertion: async () => ({
+          outcome: 'ok',
+          passkeyId,
+          accountId: 'account-1',
+          publicKey: assertion.publicKey,
+          signCount: 0n,
+          userHandle: assertion.userHandle,
+          transports: [],
+          backupEligible: false,
+        }),
+        completeStepUp: async () => ({
+          outcome: 'completed',
+          stepUpId: crypto.randomUUID(),
+          expiresAt: new Date('2026-12-22T12:10:00Z'),
+          handleUpdated: false,
+        }),
+      });
+      const response = await handlePasskeyVerify(
+        stepUpCall('/signin/passkey/verify', { ...assertion.body, ceremony: 'step_up' }, context),
+        deps
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ outcome: 'step_up_completed' });
+      expect(calls.map(call => call.method)).toEqual(['readAssertion', 'completeStepUp']);
+      const readInput = calls[0]?.input[0] as { challengeHash: Uint8Array };
+      const completeInput = calls[1]?.input[0] as { purpose: string };
+      return {
+        challenge,
+        readHash: Buffer.from(readInput.challengeHash),
+        purpose: completeInput.purpose,
+      };
+    };
+    for (const purpose of [
+      'staff:sts:secret-crud.manage',
+      'staff:internal-read-proxy:staff.manage',
+      'staff:uts:keys.revoke-kid',
+    ] as const) {
+      const completed = await run(purpose);
+      expect(completed.readHash).toEqual(
+        Buffer.from(await sha256(`${purpose}:${completed.challenge}`))
+      );
+      expect(completed.purpose).toBe(purpose);
+    }
+    for (const context of [undefined, 'staff', 'device', 'staff:unknown'] as const) {
+      const completed = await run(context);
+      expect(completed.readHash).toEqual(Buffer.from(await sha256(completed.challenge)));
+      expect(completed.purpose).toBe('generic');
     }
   });
 

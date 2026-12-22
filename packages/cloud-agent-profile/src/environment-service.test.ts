@@ -13,6 +13,7 @@ import {
   createEnvironment,
   createEnvironmentWithLockedOwner,
   getEnvironment,
+  getEnvironments,
   loadEnvironmentBuildInput,
   loadEnvironmentForSession,
   loadEnvironmentForSandbox,
@@ -60,6 +61,8 @@ type RecordedStatement =
       table: unknown;
       selection: unknown;
       forStrength: string | undefined;
+      where: unknown;
+      orderBy: unknown[];
     }
   | { kind: 'insert'; table: unknown; rows: unknown }
   | { kind: 'update'; table: unknown; values: Record<string, unknown> }
@@ -81,6 +84,8 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
   class SelectQuery {
     private table: unknown = undefined;
     private forStrength: string | undefined = undefined;
+    private whereClause: unknown = undefined;
+    private orderByClauses: unknown[] = [];
     private result: Promise<unknown[]> | undefined;
     constructor(private selection: unknown) {}
 
@@ -91,10 +96,12 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
     leftJoin() {
       return this;
     }
-    where() {
+    where(clause: unknown) {
+      this.whereClause = clause;
       return this;
     }
-    orderBy() {
+    orderBy(...clauses: unknown[]) {
+      this.orderByClauses = clauses;
       return this;
     }
     limit() {
@@ -120,6 +127,8 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
           table: this.table,
           selection: this.selection,
           forStrength: this.forStrength,
+          where: this.whereClause,
+          orderBy: this.orderByClauses,
         });
         if (this.forStrength) events.push(`lock:${this.forStrength}`);
         return config.select ? await config.select(info) : [];
@@ -640,6 +649,136 @@ describe('environment service statement work', () => {
     const rendered = new PgDialect().sqlToQuery(selection.value as SQL).sql;
     expect(rendered.toLowerCase()).toContain('case when');
     expect(rendered).toContain('is_secret');
+  });
+
+  test('getEnvironments batches environments and vars, deduplicates ids, and preserves masks and ordering', async () => {
+    const OTHER_ENV_ID = '33333333-3333-4333-8333-333333333333';
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environments) {
+          return [
+            environmentRow({ owned_by_user_id: 'user-1' }),
+            environmentRow({
+              id: OTHER_ENV_ID,
+              owned_by_user_id: 'user-1',
+              name: 'Other',
+              is_draft: true,
+            }),
+          ];
+        }
+        if (table === cloud_agent_environment_vars) {
+          return [
+            {
+              environmentId: ENV_ID,
+              key: 'A_PLAIN',
+              value: 'plain-value',
+              isSecret: false,
+              delivery: 'env',
+              allowedHosts: null,
+              locations: null,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+            {
+              environmentId: ENV_ID,
+              key: 'B_SECRET',
+              value: null,
+              isSecret: true,
+              delivery: 'env',
+              allowedHosts: null,
+              locations: null,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+            {
+              environmentId: OTHER_ENV_ID,
+              key: 'Z_PLAIN',
+              value: 'other-value',
+              isSecret: false,
+              delivery: 'env',
+              allowedHosts: null,
+              locations: null,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ];
+        }
+        return [];
+      },
+    });
+
+    const responses = await getEnvironments(fake.db, [ENV_ID, ENV_ID, OTHER_ENV_ID], USER_OWNER);
+
+    expect([...responses.keys()]).toEqual([ENV_ID, OTHER_ENV_ID]);
+    expect(responses.get(ENV_ID)?.plainVars).toEqual([
+      {
+        key: 'A_PLAIN',
+        value: 'plain-value',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    expect(responses.get(ENV_ID)?.secretKeys).toEqual(['B_SECRET']);
+    expect(responses.get(OTHER_ENV_ID)?.plainVars).toEqual([
+      {
+        key: 'Z_PLAIN',
+        value: 'other-value',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+
+    const selectStatements = fake.state.statements.filter(statement => statement.kind === 'select');
+    expect(selectStatements).toHaveLength(2);
+    const dialect = new PgDialect();
+    const environmentQuery = selectStatements.find(
+      statement => statement.table === cloud_agent_environments
+    );
+    if (!environmentQuery || environmentQuery.kind !== 'select') {
+      throw new Error('Expected environment select');
+    }
+    const environmentWhere = dialect.sqlToQuery(environmentQuery.where as SQL);
+    expect(environmentWhere.params.filter(value => value === ENV_ID)).toHaveLength(1);
+    expect(environmentWhere.sql).toContain('owned_by_user_id');
+    const varQuery = selectStatements.find(
+      statement => statement.table === cloud_agent_environment_vars
+    );
+    if (!varQuery || varQuery.kind !== 'select') {
+      throw new Error('Expected variable select');
+    }
+    const varSelection = varQuery.selection as { value?: unknown };
+    const renderedMask = dialect.sqlToQuery(varSelection.value as SQL).sql;
+    expect(renderedMask.toLowerCase()).toContain('case when');
+    expect(renderedMask).toContain('is_secret');
+    const renderedOrder = varQuery.orderBy
+      .map(clause => dialect.sqlToQuery(clause as SQL).sql)
+      .join(',');
+    expect(renderedOrder).toContain('environment_id');
+    expect(renderedOrder).toContain('key');
+  });
+
+  test('getEnvironments skips variable reads when no environment matches', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === cloud_agent_environments ? [] : [{ key: 'UNEXPECTED' }]),
+    });
+
+    const responses = await getEnvironments(fake.db, [ENV_ID], USER_OWNER);
+
+    expect(responses.size).toBe(0);
+    expect(fake.state.statements).toHaveLength(1);
+    expect(fake.state.statements[0]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+  });
+
+  test('getEnvironments short-circuits empty input without queries', async () => {
+    const fake = createFakeDatabase();
+
+    const responses = await getEnvironments(fake.db, [], USER_OWNER);
+
+    expect(responses.size).toBe(0);
+    expect(fake.state.statements).toEqual([]);
   });
 
   test('updateEnvironment batches network secret writes and merges column updates', async () => {

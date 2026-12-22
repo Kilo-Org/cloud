@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_SLUG_PATTERN,
+  buildProfileConfigIndicatorState,
   isRedundantAgentSlug,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
@@ -145,5 +146,92 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+});
+
+const noManual = { hasManualEnvVars: false, hasManualSetupCommands: false };
+
+describe('buildProfileConfigIndicatorState', () => {
+  it('orders repo, selected, and manual layers semantically', () => {
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: 'Backend',
+        repoBoundProfileName: 'Repo profile',
+        hasSelectedProfileId: true,
+        hasManualEnvVars: true,
+        hasManualSetupCommands: true,
+      })
+    ).toEqual({
+      kind: 'profiles-active',
+      layers: [
+        { kind: 'repo-profile', profileName: 'Repo profile' },
+        { kind: 'selected-profile', profileName: 'Backend' },
+        { kind: 'manual-overrides', hasManualEnvVars: true, hasManualSetupCommands: true },
+      ],
+      needsAttention: false,
+    });
+  });
+
+  it('counts unique profile names for the active kind', () => {
+    const state = buildProfileConfigIndicatorState({
+      selectedProfileName: 'Same',
+      repoBoundProfileName: 'Same',
+      hasSelectedProfileId: true,
+      ...noManual,
+    });
+    expect(state?.kind).toBe('profile-active');
+
+    const manual = buildProfileConfigIndicatorState({
+      selectedProfileName: 'Backend',
+      repoBoundProfileName: null,
+      hasSelectedProfileId: true,
+      hasManualEnvVars: true,
+      hasManualSetupCommands: false,
+    });
+    expect(manual?.kind).toBe('custom-config-active');
+    expect(manual?.layers[1]).toEqual({
+      kind: 'manual-overrides',
+      hasManualEnvVars: true,
+      hasManualSetupCommands: false,
+    });
+  });
+
+  it('prefers attention states and suppresses loading profile-only states', () => {
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: null,
+        repoBoundProfileName: null,
+        hasSelectedProfileId: true,
+        ...noManual,
+      })
+    ).toEqual({
+      kind: 'config-needs-attention',
+      layers: [{ kind: 'profile-selection-attention' }],
+      needsAttention: true,
+    });
+
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: null,
+        repoBoundProfileName: null,
+        hasSelectedProfileId: false,
+        ...noManual,
+        hasRepoBindingError: true,
+      })
+    ).toEqual({
+      kind: 'config-needs-attention',
+      layers: [{ kind: 'repo-profile-attention' }],
+      needsAttention: true,
+    });
+
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: null,
+        repoBoundProfileName: null,
+        hasSelectedProfileId: true,
+        ...noManual,
+        isProfilesLoading: true,
+      })
+    ).toBeNull();
   });
 });

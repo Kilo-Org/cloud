@@ -119,6 +119,8 @@ fix. State both effects in the change's verification.
 
 ## Security Baseline
 
+- **Infisical is the sole source of truth for all secrets.** Store every production and shared secret in Infisical Cloud EU and deliver it through STS or an Infisical Secret Sync. Never provision secrets directly with `wrangler secret put`, `vercel env add`, or manual dashboard edits.
+- **This repository is the sole source of truth for all non-secret environment variables.** Declare non-secret configuration in repository config files (such as `wrangler.jsonc`, `ENVIRONMENT.md`, and IaC/manifests) rather than setting them ad hoc in dashboards or CLIs.
 - Never log tokens, credentials, API keys, authentication headers, cookies, or webhook secrets. Use `redactSensitiveHeaders` when headers must be retained or logged. Do not enable `sendDefaultPii` or `attachRpcInput` in Sentry.
 
 ## External OAuth Documentation

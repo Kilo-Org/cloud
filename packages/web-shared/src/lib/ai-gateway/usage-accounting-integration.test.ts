@@ -199,6 +199,7 @@ const context: MicrodollarUsageContext = {
 };
 let sent: UsageRecordRequest[];
 let info: jest.MockedFunction<typeof console.info>;
+let debug: jest.MockedFunction<typeof console.debug>;
 let completionLogs: string[];
 let attemptLogs: string[];
 let warn: jest.MockedFunction<typeof console.warn>;
@@ -268,6 +269,8 @@ beforeEach(() => {
   sent = [];
   autoTopUpUser = null;
   info = jest.fn();
+  debug = jest.fn();
+  jest.spyOn(console, 'debug').mockImplementation((...args) => debug(...args));
   completionLogs = [];
   attemptLogs = [];
   jest.spyOn(console, 'info').mockImplementation((...args) => {
@@ -1014,7 +1017,7 @@ describe('gateway accounting integration', () => {
       expect(writer).not.toHaveBeenCalled();
       expect(db.transaction).not.toHaveBeenCalled();
       expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
-      expect(info).toHaveBeenCalledWith('usage accounting queued', {
+      expect(debug).toHaveBeenCalledWith('usage accounting queued', {
         execution_region: process.env.VERCEL_REGION,
         usageId: record?.usageId,
       });
@@ -1322,7 +1325,7 @@ describe('queued usage accounting', () => {
       expect(writer).not.toHaveBeenCalled();
       expect(db.transaction).not.toHaveBeenCalled();
       expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
-      expect(info).toHaveBeenCalledWith('usage accounting queued', {
+      expect(debug).toHaveBeenCalledWith('usage accounting queued', {
         execution_region: expectedRegion,
         usageId: record?.usageId,
       });

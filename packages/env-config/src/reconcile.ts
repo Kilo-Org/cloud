@@ -218,8 +218,17 @@ export function syncTrackedFiles(options: {
       if (item.json) jsonKeys.add(key);
     }
 
-    const entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
-    const rawVars = readWranglerRawVars(buffer.current, target.definition.wranglerEnv);
+    let entries: ReturnType<typeof readWranglerVarEntries>;
+    let rawVars: ReturnType<typeof readWranglerRawVars>;
+    try {
+      entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
+      rawVars = readWranglerRawVars(buffer.current, target.definition.wranglerEnv);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to parse ${target.definition.wranglerPath}: ${detail}`, {
+        cause: error,
+      });
+    }
     const current = new Map<string, string>();
     const forceUpdateKeys = new Set<string>();
     for (const [key, entry] of entries.entries()) {

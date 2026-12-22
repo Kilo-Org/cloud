@@ -200,7 +200,9 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       try {
         const response = await PUT(upload(organizationId));
 
-        expect(response.status).toBe(500);
+        expect(response.status).toBe(403);
+        expect(consoleError).not.toHaveBeenCalled();
+        expect(captureException).not.toHaveBeenCalled();
         expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
         expect(mockedGetIndexStorage).not.toHaveBeenCalled();
       } finally {
@@ -221,7 +223,9 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     try {
       const response = await PUT(upload('6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6c'));
 
-      expect(response.status).toBe(500);
+      expect(response.status).toBe(403);
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
       expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
       expect(mockedGetIndexStorage).not.toHaveBeenCalled();
     } finally {

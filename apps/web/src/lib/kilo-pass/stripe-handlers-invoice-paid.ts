@@ -16,7 +16,7 @@ import { webAuthorityHoldEnabled } from '@kilocode/web-shared/lib/uts-bff/web-au
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
-import { blockUser } from '@/lib/user/block';
+import { blockUser, unblockedUserCondition } from '@/lib/user/block';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   requiresWebAuthorityHold,
@@ -733,10 +733,23 @@ export async function handleKiloPassInvoicePaid(params: {
       }
 
       if (gateResult.blocked) {
-        if ((await requiresWebAuthorityHold(kiloUserId, tx)) && !webAuthorityHoldEnabled()) {
-          throw new WebAuthorityHoldUnavailable(
-            'Hold-enrolled account block requires active copy transport'
-          );
+        if (!webAuthorityHoldEnabled() && (await requiresWebAuthorityHold(kiloUserId, tx))) {
+          const [pendingBlock] = await tx
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(
+              and(
+                eq(kilocode_users.id, kiloUserId),
+                unblockedUserCondition,
+                eq(kilocode_users.is_super_admin, false)
+              )
+            )
+            .limit(1);
+          if (pendingBlock) {
+            throw new WebAuthorityHoldUnavailable(
+              'Hold-enrolled account block requires active copy transport'
+            );
+          }
         }
         await appendKiloPassAuditLog(tx, {
           action: KiloPassAuditLogAction.DuplicateCardSubscriptionCanceled,

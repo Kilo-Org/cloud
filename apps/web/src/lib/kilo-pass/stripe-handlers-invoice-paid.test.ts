@@ -1562,6 +1562,135 @@ describe('handleKiloPassInvoicePaid', () => {
     }
   );
 
+  test.each<[string, Parameters<typeof insertTestUser>[0]]>([
+    [
+      'an already-blocked account',
+      {
+        blocked_reason: 'kilo_pass_duplicate_card',
+        blocked_at: '2026-06-05T12:00:00.000Z',
+        api_token_pepper: 'prior-pepper',
+      },
+    ],
+    ['a superadmin account', { is_admin: true, is_super_admin: true }],
+  ])(
+    'duplicate-card replay completes when hold execution is unavailable for %s',
+    async (_caseName, userFields) => {
+      const { handleKiloPassInvoicePaid } =
+        await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+      const user = await insertTestUser(userFields);
+      const subscriptionId = `sub_hold_replay_${randomUUID()}`;
+      const invoiceId = `in_hold_replay_${randomUUID()}`;
+      const eventId = `evt_hold_replay_${randomUUID()}`;
+      const metadata = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+      });
+      await db.insert(kilo_pass_subscriptions).values({
+        kilo_user_id: user.id,
+        payment_provider: KiloPassPaymentProvider.Stripe,
+        provider_subscription_id: subscriptionId,
+        stripe_subscription_id: subscriptionId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.DuplicateCardSubscriptionCanceled,
+        result: KiloPassAuditLogResult.SkippedIdempotent,
+        kilo_user_id: user.id,
+        stripe_event_id: `evt_prior_block_${randomUUID()}`,
+        stripe_invoice_id: invoiceId,
+        stripe_subscription_id: subscriptionId,
+        payload_json: { outcome: 'duplicate_card_blocked' },
+      });
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'user',
+        subject: user.id,
+        source_version: 40,
+        hold_required: true,
+      });
+      const priceId = await getKiloPassPriceId({
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+      });
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'off',
+        UTS_WEB_AUTHORITY_HOLD: 'off',
+      });
+      const cancel = jest.fn(async (...args: unknown[]) => {
+        void args;
+        return { id: subscriptionId };
+      });
+      const refund = jest.fn(async (...args: unknown[]) => {
+        void args;
+        return { id: `re_hold_replay_${randomUUID()}` };
+      });
+      try {
+        await handleKiloPassInvoicePaid({
+          eventId,
+          invoice: makeStripeInvoice({
+            id: invoiceId,
+            amount_paid_cents: 1900,
+            created_seconds: 1_780_272_000,
+            paid_seconds: 1_780_272_000,
+            priceId,
+            subscriptionIdOrExpanded: subscriptionId,
+            metadata,
+            invoicePaymentId: `inpay_hold_replay_${randomUUID()}`,
+            invoicePayment: {
+              type: 'charge',
+              charge: makeFingerprintCharge(
+                'ch_hold_replay',
+                'card',
+                `fp_hold_replay_${randomUUID()}`
+              ),
+            },
+            billingReason: 'subscription_create',
+          }),
+          stripe: {
+            subscriptions: {
+              retrieve: jest.fn(async () =>
+                makeStripeSubscription({
+                  id: subscriptionId,
+                  start_date_seconds: 1_780_272_000,
+                  metadata,
+                })
+              ),
+              cancel,
+            },
+            refunds: { create: refund },
+          } as unknown as Stripe,
+        });
+
+        expect(cancel).toHaveBeenCalledWith(
+          subscriptionId,
+          { invoice_now: false, prorate: false },
+          expect.objectContaining({
+            idempotencyKey: `kilo-pass-duplicate-card-cancel:${invoiceId}`,
+          })
+        );
+        expect(refund).toHaveBeenCalledWith(
+          expect.objectContaining({ charge: 'ch_hold_replay', reason: 'duplicate' }),
+          expect.objectContaining({
+            idempotencyKey: `kilo-pass-duplicate-card-refund:${invoiceId}`,
+          })
+        );
+        const subscription = await db.query.kilo_pass_subscriptions.findFirst({
+          where: eq(kilo_pass_subscriptions.stripe_subscription_id, subscriptionId),
+        });
+        expect(subscription?.status).toBe('canceled');
+        const userRow = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(userRow?.api_token_pepper).toBe(user.api_token_pepper);
+      } finally {
+        flags.restore();
+      }
+    }
+  );
+
   test('duplicate-card replay retries refund when cancellation audit exists without refund audit', async () => {
     const { handleKiloPassInvoicePaid } =
       await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');

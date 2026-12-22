@@ -2000,6 +2000,186 @@ export const createBrowserRuntime = ({
   // Tabs this runtime opened for an agent session. They start blank, and a blank url is unreadable without the
   // `tabs` permission, so the inspectability precheck cannot judge them; the debugger attach does.
   const sessionOwnedTabs = new Set<number>();
+  /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
+  interface TabProgress {
+    readonly pendingUrl?: string;
+    readonly status?: string;
+    readonly url?: string;
+  }
+  type TabUpdateListener = (tabId: number, changeInfo: TabProgress, tab?: TabProgress) => void;
+  /** Session handles that ended: no call can report for one again, so a lingering guard must not open a record for it. */
+  const closedSessions = new Set<string>();
+  /**
+   * Each live agent tab's persistent `Browser.downloadWillBegin` watch, so an announcement that lands after a call
+   * settled still reaches the hold. Stopped when the tab or its session ends.
+   */
+  const tabDownloadWatches = new Map<
+    number,
+    { readonly session: string; readonly stop: () => void }
+  >();
+  /** The latest download-capable step each tab ran, inherited by tabs it opens. */
+  const tabDownloadSteps = new Map<number, DownloadStep>();
+  /**
+   * The hold registration of each live agent tab: its session, its last known page, the step that ran there, and
+   * the generation that lets a late lookup enrich only the registration it read for. Disposal, a session close, or
+   * a new call's registration retires it.
+   */
+  let nextTabDownloadRegistration = 0;
+  const tabDownloadRegistrations = new Map<
+    number,
+    {
+      readonly generation: number;
+      readonly page: string;
+      readonly session: string;
+      readonly step: DownloadStep | undefined;
+    }
+  >();
+  /** Tears down each tab's page enrichment listener; kept apart so every teardown forgets it too. */
+  const tabDownloadPageStops = new Map<number, () => void>();
+
+  const stopDownloadPageWatch = (tabId: number): void => {
+    tabDownloadPageStops.get(tabId)?.();
+    tabDownloadPageStops.delete(tabId);
+  };
+
+  const forgetDownloadTab = (tabId: number): void => {
+    stopDownloadPageWatch(tabId);
+    tabDownloadRegistrations.delete(tabId);
+  };
+
+  const forgetSessionDownloadTabs = (session: string): void => {
+    for (const [tabId, registration] of tabDownloadRegistrations) {
+      if (registration.session === session) {
+        forgetDownloadTab(tabId);
+      }
+    }
+  };
+
+  /**
+   * Follows one tab's page until its registration or the tab ends, re-reading on `tabs.onUpdated` so a popup created
+   * blank is enriched when its document commits instead of staying empty or `about:blank`. `undefined` and
+   * `about:blank` are never final pages: a tab Chrome created for a navigation reports those until it commits.
+   */
+  const watchDownloadTabPage = (session: string, tabId: number, generation: number): void => {
+    stopDownloadPageWatch(tabId);
+
+    let stopped = false;
+    // Every lookup and update takes a sequence: only the latest one may write the page, so an older lookup that
+    // Resolves after a newer URL was applied cannot restore the stale page.
+    let latestSequence = 0;
+    const apply = (url: string | undefined, sequence: number): void => {
+      if (
+        stopped ||
+        sequence !== latestSequence ||
+        url === undefined ||
+        url === '' ||
+        url === 'about:blank'
+      ) {
+        return;
+      }
+
+      const current = tabDownloadRegistrations.get(tabId);
+
+      if (
+        current === undefined ||
+        current.generation !== generation ||
+        current.session !== session ||
+        current.page === url ||
+        closedSessions.has(session) ||
+        downloadHold === undefined
+      ) {
+        return;
+      }
+
+      tabDownloadRegistrations.set(tabId, { ...current, page: url });
+      downloadHold.tab({ page: url, session, step: current.step, tabId });
+    };
+    const read = (): void => {
+      if (stopped) {
+        return;
+      }
+
+      try {
+        const info = tabsApi.get?.(tabId);
+
+        if (info === undefined) {
+          return;
+        }
+
+        const sequence = ++latestSequence;
+
+        if ('then' in info) {
+          void (async (): Promise<void> => {
+            try {
+              const tab = await info;
+
+              apply(tab?.url, sequence);
+            } catch {
+              // The page url is an enrichment; the tab stays registered without it.
+            }
+          })();
+        } else {
+          apply(info.url, sequence);
+        }
+      } catch {
+        // The page url is an enrichment; the tab stays registered without it.
+      }
+    };
+    const updated = tabsApi.onUpdated;
+    const listener: TabUpdateListener = (changedTabId, changeInfo, tab) => {
+      if (stopped || changedTabId !== tabId) {
+        return;
+      }
+
+      const url = [changeInfo.url, tab?.url].find(
+        candidate => candidate !== undefined && candidate !== '' && candidate !== 'about:blank'
+      );
+
+      if (url !== undefined) {
+        apply(url, ++latestSequence);
+        return;
+      }
+
+      if (changeInfo.status === 'complete' || changeInfo.url !== undefined) {
+        read();
+      }
+    };
+
+    updated?.addListener(listener);
+    tabDownloadPageStops.set(tabId, () => {
+      stopped = true;
+      updated?.removeListener(listener);
+    });
+    read();
+  };
+
+  /**
+   * Writes one tab's hold registration and starts its page follow-up. A fresh generation retires any older page read
+   * for the tab; the caller has already decided the tab is live and its session is not closed.
+   */
+  const setDownloadTab = (input: {
+    readonly page: string;
+    readonly session: string;
+    readonly step: DownloadStep | undefined;
+    readonly tabId: number;
+  }): void => {
+    const { page, session, step, tabId } = input;
+
+    if (downloadHold === undefined || closedSessions.has(session)) {
+      return;
+    }
+
+    const generation = ++nextTabDownloadRegistration;
+    const registeredPage = page === 'about:blank' ? '' : page;
+
+    stopDownloadPageWatch(tabId);
+    tabDownloadRegistrations.set(tabId, { generation, page: registeredPage, session, step });
+    downloadHold.tab({ page: registeredPage, session, step, tabId });
+    watchDownloadTabPage(session, tabId, generation);
+  };
+
+  /** Announcement objects already forwarded to the hold, so a start-of-call drain never announces one twice. */
+  const forwardedAnnouncements = new WeakSet<BrowserToolDownload>();
   // One tail promise per tab: calls run in the order they were admitted.
   const chains = new Map<number, Promise<void>>();
   // The abort hook of the call currently running in the tab, keyed by tab.
@@ -2078,8 +2258,6 @@ export const createBrowserRuntime = ({
    * once, by the next call of its own session.
    */
   const unguardedDownloads = new Map<string, DownloadReport[]>();
-  /** Session handles that ended: no call can report for one again, so a lingering guard must not open a record for it. */
-  const closedSessions = new Set<string>();
   /** Names one guard attempt; a record is counted by the attempt that opened it and by no other. */
   let attempts = 0;
   /**
@@ -2237,7 +2415,7 @@ export const createBrowserRuntime = ({
     [binding.session, binding.toolName, binding.argumentHash, String(binding.tabId)].join('|');
 
   /** Remembers the tab a refused `browser_tabs new` step opened, for the one repeat its token buys. */
-  const rememberStepTab = (step: DownloadStep, openedTabId: number): void => {
+  const rememberStepTab = (step: DownloadStep): void => {
     if (step.toolName !== 'browser_tabs') {
       return;
     }
@@ -2250,7 +2428,8 @@ export const createBrowserRuntime = ({
       }
     }
 
-    stepTabs.set(stepTabKey(step), { since: at, tabId: openedTabId });
+    // The step's own tab is the one it opened, and the token issued for this step binds the same id.
+    stepTabs.set(stepTabKey(step), { since: at, tabId: step.tabId });
 
     // Bounded: only a token that is about to be redeemed can still read one, and an expired entry is memory.
     while (stepTabs.size > STEP_TAB_LIMIT) {
@@ -2477,6 +2656,21 @@ export const createBrowserRuntime = ({
       clearSessionRecords(session);
       abortSessionCalls(session);
     }
+
+    for (const [tabId, watch] of tabDownloadWatches) {
+      if (watch.session === session) {
+        watch.stop();
+        tabDownloadWatches.delete(tabId);
+      }
+    }
+
+    for (const [tabId, step] of tabDownloadSteps) {
+      if (step.session === session) {
+        tabDownloadSteps.delete(tabId);
+      }
+    }
+
+    forgetSessionDownloadTabs(session);
 
     // The hold's approval dies with the session, and its reports have nobody to read them.
     downloadHold?.closeSession(session);
@@ -3099,6 +3293,152 @@ export const createBrowserRuntime = ({
     return created;
   };
 
+  /** Forwards one announcement to the hold at most once, whoever saw it first. */
+  const announceToHold = (download: BrowserToolDownload, tabId: number): void => {
+    if (downloadHold === undefined || forwardedAnnouncements.has(download)) {
+      return;
+    }
+
+    forwardedAnnouncements.add(download);
+    downloadHold.announce({ ...download, tabId });
+  };
+
+  /** Keeps one live agent tab's announcement watch attached across calls, until the tab or its session ends. */
+  const ensureTabDownloadWatch = (session: string, tabId: number): void => {
+    if (
+      downloadHold === undefined ||
+      downloadsApi?.() === undefined ||
+      closedSessions.has(session) ||
+      tabDownloadRegistrations.get(tabId)?.session !== session
+    ) {
+      return;
+    }
+
+    const existing = tabDownloadWatches.get(tabId);
+
+    if (existing !== undefined) {
+      if (existing.session === session) {
+        return;
+      }
+
+      existing.stop();
+      tabDownloadWatches.delete(tabId);
+    }
+
+    const tabSession = sessionFor(tabId);
+    const stop = tabSession.watchDownloads(download => {
+      if (
+        closedSessions.has(session) ||
+        downloadsApi?.() === undefined ||
+        tabDownloadRegistrations.get(tabId)?.session !== session
+      ) {
+        return;
+      }
+
+      announceToHold(download, tabId);
+    });
+
+    tabDownloadWatches.set(tabId, { session, stop });
+    // Chrome only raises `debugger.onEvent` for an attached tab: attach so an announcement can actually reach the hold.
+    void (async (): Promise<void> => {
+      try {
+        await tabSession.attach();
+      } catch {
+        const current = tabDownloadWatches.get(tabId);
+
+        if (current?.stop === stop) {
+          current.stop();
+          tabDownloadWatches.delete(tabId);
+        }
+
+        return;
+      }
+
+      const current = tabDownloadWatches.get(tabId);
+      const stillLive =
+        current?.stop === stop &&
+        !closedSessions.has(session) &&
+        tabDownloadRegistrations.get(tabId)?.session === session;
+
+      if (stillLive) {
+        return;
+      }
+
+      if (current?.stop === stop) {
+        current.stop();
+        tabDownloadWatches.delete(tabId);
+      } else if (current !== undefined) {
+        // A newer watch on the tab owns the shared attachment; leave it alone.
+        return;
+      }
+
+      // The watch ended while the attach was in flight: release the attachment unless another call still owns it.
+      if (
+        sessions.get(tabId) === tabSession &&
+        !activeCallSessions.has(tabId) &&
+        !inFlight.has(tabId)
+      ) {
+        await tabSession.releaseAttachment();
+      }
+    })();
+  };
+
+  /**
+   * Registers a tab a session's page opened, inheriting the opener's step rebound to the new tab. Both the session's
+   * `tabs.onCreated` listener and the active call's listener may report the same tab; a repeat for the same session
+   * keeps the existing page and generation so a pending page lookup still lands, and only fills in a missing step.
+   */
+  const registerOpenedDownloadTab = (input: {
+    readonly fallbackStep?: DownloadStep | undefined;
+    readonly openerTabId: number | undefined;
+    readonly session: string;
+    readonly tabId: number;
+  }): void => {
+    const { fallbackStep, openerTabId, session, tabId } = input;
+
+    if (downloadHold === undefined || closedSessions.has(session)) {
+      return;
+    }
+
+    sessionOwnedTabs.add(tabId);
+    const inherited = openerTabId === undefined ? undefined : tabDownloadSteps.get(openerTabId);
+    let base: DownloadStep | undefined = undefined;
+
+    if (inherited?.session === session) {
+      base = inherited;
+    } else if (fallbackStep?.session === session) {
+      base = fallbackStep;
+    }
+
+    // A `browser_tabs new` step's tab is the one it opened, so an inherited copy keeps that id: its approved repeat
+    // Remembers the opener and redeems the token against the same tab. Other steps move to the tab they now run on.
+    const step =
+      base === undefined
+        ? undefined
+        : { ...base, tabId: base.toolName === 'browser_tabs' ? base.tabId : tabId };
+
+    if (step === undefined) {
+      tabDownloadSteps.delete(tabId);
+    } else {
+      tabDownloadSteps.set(tabId, step);
+    }
+
+    const existing = tabDownloadRegistrations.get(tabId);
+
+    if (existing !== undefined && existing.session === session) {
+      if (existing.step === undefined && step !== undefined) {
+        tabDownloadRegistrations.set(tabId, { ...existing, step });
+        downloadHold.tab({ page: existing.page, session, step, tabId });
+      }
+
+      ensureTabDownloadWatch(session, tabId);
+      return;
+    }
+
+    setDownloadTab({ page: '', session, step, tabId });
+    ensureTabDownloadWatch(session, tabId);
+  };
+
   /** Queues a download the persistent interceptor failed between calls, only for a session still live. */
   const noteLateIntercepted = (ownerSession: string | undefined, stop: InterceptedStop): void => {
     if (ownerSession === undefined || closedSessions.has(ownerSession)) {
@@ -3521,6 +3861,11 @@ export const createBrowserRuntime = ({
     if (!interceptStateHydrated) {
       disarmedTabsBeforeHydration.add(tabId);
     }
+    // Invalidates a pending page lookup before the first await, so it cannot restore a disposed tab in the hold.
+    forgetDownloadTab(tabId);
+    tabDownloadWatches.get(tabId)?.stop();
+    tabDownloadWatches.delete(tabId);
+    tabDownloadSteps.delete(tabId);
     chains.delete(tabId);
     // A step that opened this tab can never be repeated on it: forgetting the entry keeps a stale approval from
     // Resolving to a dead tab id.
@@ -3574,14 +3919,6 @@ export const createBrowserRuntime = ({
       resolve();
     }
   };
-
-  /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
-  interface TabProgress {
-    readonly pendingUrl?: string;
-    readonly status?: string;
-    readonly url?: string;
-  }
-  type TabUpdateListener = (tabId: number, changeInfo: TabProgress, tab?: TabProgress) => void;
 
   /** One tab's commit state; undefined when the tab is gone. */
   const tabProgressOf = async (tabId: number): Promise<TabProgress | undefined> => {
@@ -3911,8 +4248,7 @@ export const createBrowserRuntime = ({
       readonly scope?: 'exact' | 'page';
       /** The file was announced where nothing could hold it: the text names the permission that would. */
       readonly unguarded?: boolean;
-    },
-    runTabId: number
+    }
   ): BrowserToolRunOutcome => {
     const { step } = file;
     const { keptFiles, origin } = context;
@@ -3952,7 +4288,7 @@ export const createBrowserRuntime = ({
     // The tab this step opened, for the one repeat its token buys: sending `browser_tabs new` again would open
     // A second tab and download the file twice instead of receiving the one the human approved.
     if (step !== undefined) {
-      rememberStepTab(step, runTabId);
+      rememberStepTab(step);
     }
 
     return needsPermissionOutcome([{ class: 'sensitive', origin, reason }], {
@@ -3987,8 +4323,8 @@ export const createBrowserRuntime = ({
     const step = started?.step;
 
     // A `browser_tabs new` step opened its tab before the file landed: the approved repeat navigates that tab.
-    if (step !== undefined && started !== undefined) {
-      rememberStepTab(step, started.tabId);
+    if (step !== undefined) {
+      rememberStepTab(step);
     }
 
     const origin = step?.origin ?? '';
@@ -4385,7 +4721,7 @@ export const createBrowserRuntime = ({
             // A download has: the hold claims it, and reports a file none of them claimed as possibly saved.
             // Without the permission the hold's event does not exist, so nothing would ever claim it.
             for (const download of stale) {
-              downloadHold.announce({ ...download, tabId });
+              announceToHold(download, tabId);
             }
           } else if (downloadsApi?.() === undefined) {
             // Nothing can hold the item and no permission could cancel it, so this announcement is the last thing
@@ -4843,7 +5179,7 @@ export const createBrowserRuntime = ({
 
           for (const download of takeStartedDownloads(runSession)) {
             if (downloadHold !== undefined && downloadsPermission !== undefined) {
-              downloadHold.announce({ ...download, tabId: runTabId });
+              announceToHold(download, runTabId);
             } else if (downloadsPermission === undefined) {
               noteUnguardedDownload(sessionKey, { ...download, tabId: runTabId });
             }
@@ -4879,7 +5215,7 @@ export const createBrowserRuntime = ({
         // The session's other tabs belong to the user or to another call, so a download there is not this call's.
         const callTabs = new Set<number>([runTabId]);
         const noteOwnedTab = (openedTabId: number, openerTabId: number | undefined): void => {
-          if (openerTabId === runTabId) {
+          if (openerTabId !== undefined && callTabs.has(openerTabId)) {
             callTabs.add(openedTabId);
           }
         };
@@ -4887,19 +5223,23 @@ export const createBrowserRuntime = ({
           readonly id?: number;
           readonly openerTabId?: number;
         }): void => {
-          if (opened.id !== undefined) {
-            noteOwnedTab(opened.id, opened.openerTabId);
+          if (opened.id === undefined || opened.openerTabId === undefined) {
+            return;
+          }
 
-            if (downloadHold !== undefined && holdGuards && sessionKey !== '') {
-              // A tab this call opened is this call's: a download it starts is announced on this tab,
-              // And the hold has to know the tab to attribute it.
-              downloadHold.tab({
-                page: '',
-                session: sessionKey,
-                step: downloadStep,
-                tabId: opened.id,
-              });
-            }
+          const owned = callTabs.has(opened.openerTabId);
+
+          noteOwnedTab(opened.id, opened.openerTabId);
+
+          if (owned && downloadHold !== undefined && holdGuards && sessionKey !== '') {
+            // A tab this call opened is this call's: a download it starts is announced on this tab,
+            // And the hold has to know the tab to attribute it.
+            registerOpenedDownloadTab({
+              fallbackStep: downloadStep,
+              openerTabId: opened.openerTabId,
+              session: sessionKey,
+              tabId: opened.id,
+            });
           }
         };
 
@@ -4943,7 +5283,8 @@ export const createBrowserRuntime = ({
         if (downloadHold !== undefined && downloadStep !== undefined) {
           // The tab's page and step go with the call, before the tool runs: a download it starts is
           // Attributed to this tab by its announcement, and the refusal names the step the model repeats.
-          downloadHold.tab({
+          tabDownloadSteps.set(runTabId, downloadStep);
+          setDownloadTab({
             page: holdPage ?? '',
             session: sessionKey,
             step: downloadStep,
@@ -5086,6 +5427,18 @@ export const createBrowserRuntime = ({
         // Announcement on this call's tab. It is what makes a signed call wait for its item instead of answering,
         // And what attributes a `no-referrer` item: the hold's own map is filled by the start-of-call drain, which
         // Is empty for the call that actually starts the file, so the announcement has to reach it as it arrives.
+        if (
+          !taken &&
+          !sessionClosed() &&
+          agentContext !== undefined &&
+          downloadHold !== undefined &&
+          downloadsApi?.() !== undefined
+        ) {
+          // Keep a persistent watch for delayed announcements even after the call settles: the sign watch below
+          // Only lives for this call and its settle, and a file can be announced after both have ended.
+          ensureTabDownloadWatch(sessionKey, runTabId);
+        }
+
         const stopSignWatch =
           holdGuards && agentContext !== undefined
             ? runSession.watchDownloads(download => {
@@ -5096,19 +5449,19 @@ export const createBrowserRuntime = ({
                     'the downloaded file',
                   url: download.url,
                 };
-                downloadHold?.announce({ ...download, tabId: runTabId });
+                announceToHold(download, runTabId);
               })
             : undefined;
 
-        if (downloadGuard !== undefined) {
-          // The guard reports the tabs this call opened, so its listener lives exactly as long as the guard does.
+        if (downloadGuard !== undefined || holdGuards) {
+          // The guard and the hold report the tabs this call opened, so the listener lives exactly as long as either.
           tabsApi.onCreated?.addListener(noteBrowserOpenedTab);
+        }
 
+        if (downloadGuard !== undefined && !downloadApproved) {
           // Denying is what cancels a download before it exists: an approved call must not do that, or its own file
           // Would never start. Its guard cancels the other files through chrome.downloads instead.
-          if (!downloadApproved) {
-            await setDownloadBehavior(runSession, 'deny');
-          }
+          await setDownloadBehavior(runSession, 'deny');
         }
 
         const callStartedAt = Date.now();
@@ -5255,6 +5608,9 @@ export const createBrowserRuntime = ({
           if (downloadGuard !== undefined) {
             // A download the guard saw: the browser named it before the guard stopped and deleted its file.
             settlement = await downloadGuard.settle();
+          }
+
+          if (downloadGuard !== undefined || holdGuards) {
             tabsApi.onCreated?.removeListener?.(noteBrowserOpenedTab);
           }
 
@@ -5372,15 +5728,11 @@ export const createBrowserRuntime = ({
           const [firstUnguarded] = unguarded;
 
           if (firstUnguarded !== undefined) {
-            return downloadRefusal(
-              firstUnguarded,
-              {
-                keptFiles: unguarded.map(file => file.filename),
-                origin: preflight?.ok ? preflight.origin : '',
-                unguarded: true,
-              },
-              runTabId
-            );
+            return downloadRefusal(firstUnguarded, {
+              keptFiles: unguarded.map(file => file.filename),
+              origin: preflight?.ok ? preflight.origin : '',
+              unguarded: true,
+            });
           }
         }
 
@@ -5444,8 +5796,7 @@ export const createBrowserRuntime = ({
               {
                 keptFiles: [],
                 origin: preflight?.ok ? preflight.origin : '',
-              },
-              runTabId
+              }
             );
           }
 
@@ -5459,16 +5810,12 @@ export const createBrowserRuntime = ({
             const own = ownDownloadOf(ownLate, stepDocuments);
 
             if (own !== undefined) {
-              return downloadRefusal(
-                own.file,
-                {
-                  ...(ownLate.length === 1 ? {} : { alsoStopped: otherFilesOf(ownLate, own.file) }),
-                  keptFiles,
-                  origin: preflight?.ok ? preflight.origin : '',
-                  scope: own.scope,
-                },
-                runTabId
-              );
+              return downloadRefusal(own.file, {
+                ...(ownLate.length === 1 ? {} : { alsoStopped: otherFilesOf(ownLate, own.file) }),
+                keptFiles,
+                origin: preflight?.ok ? preflight.origin : '',
+                scope: own.scope,
+              });
             }
           }
         } else if (agentContext !== undefined && stoppedFiles + settlement.kept.length === 0) {
@@ -5511,7 +5858,7 @@ export const createBrowserRuntime = ({
           // A second tab and download the file twice instead of receiving the one the human approved. The step ran
           // On the tab it opened, whether the transport opened it or this runtime did.
           if (downloadStep !== undefined) {
-            rememberStepTab(downloadStep, runTabId);
+            rememberStepTab(downloadStep);
           }
 
           // The click already ran and the download was cancelled. `afterAction` tells the CLI not to replay it.
@@ -5891,6 +6238,11 @@ export const createBrowserRuntime = ({
     // The tab joins this session, and a tab the session opens may start blank: the attach judges it, not the precheck.
     sessionOwnedTabs.add(tabId);
 
+    // Register before any await: the tab can start a download as soon as it exists, and the hold must know it first.
+    if (downloadHold !== undefined && !closedSessions.has(openerSession)) {
+      registerOpenedDownloadTab({ openerTabId, session: openerSession, tabId });
+    }
+
     const groupId = groups
       .listSessions()
       .find(session => session.sessionHandle === openerSession)?.groupId;
@@ -5940,6 +6292,20 @@ export const createBrowserRuntime = ({
     }
 
     sessionOwnedTabs.add(created.id);
+
+    if (downloadHold !== undefined) {
+      // Register before the next await: the tab exists now, and a download it starts must not look foreign.
+      setDownloadTab({
+        page: created.url ?? '',
+        session: sessionHandle,
+        step: undefined,
+        tabId: created.id,
+      });
+
+      if (downloadsApi?.() !== undefined) {
+        ensureTabDownloadWatch(sessionHandle, created.id);
+      }
+    }
 
     // Sharing the tab is what titles and colours the group; the tab is not activated by it.
     const shared = await groups.shareActiveTab({ sessionHandle, tabId: created.id });

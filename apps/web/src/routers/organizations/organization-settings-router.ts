@@ -232,6 +232,13 @@ function organizationAutoTargetIds(settings: OrganizationSettings | undefined): 
   return [...Object.values(auto.routes), auto.fallback_model];
 }
 
+// Preserves the serial loop's first-invalid-target contract: callers unwrap settled results
+// in input order so an earlier validation error or rejection wins over later ones.
+function settledValidation<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+
 async function assertActiveOrganizationAutoTargetsAllowed(
   organization: Pick<NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>, 'id' | 'plan'>,
   settings: OrganizationSettings,
@@ -249,7 +256,7 @@ async function assertActiveOrganizationAutoTargetsAllowed(
     settings,
   };
   const routeEntries = Object.entries(settings.org_auto_model.routes);
-  const validations = await Promise.all([
+  const validations = await Promise.allSettled([
     ...routeEntries.map(([, targetModelId]) =>
       validateOrganizationAutoTarget(validationOrganization, targetModelId, {
         read: { tx },
@@ -263,7 +270,7 @@ async function assertActiveOrganizationAutoTargetsAllowed(
   ]);
 
   routeEntries.forEach(([slug], index) => {
-    const validation = validations[index];
+    const validation = settledValidation(validations[index]);
     if (validation.kind === 'error') {
       throw new TRPCError({
         code: 'BAD_REQUEST',
@@ -272,7 +279,7 @@ async function assertActiveOrganizationAutoTargetsAllowed(
     }
   });
 
-  const fallbackValidation = validations[validations.length - 1];
+  const fallbackValidation = settledValidation(validations[validations.length - 1]);
   if (fallbackValidation.kind === 'error') {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -1207,7 +1214,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
 
             const requestedFallback = fallback_model ?? orgAutoModel.fallback_model;
-            const validations = await Promise.all([
+            const validations = await Promise.allSettled([
               ...routeEntries.map(([, targetModelId]) =>
                 validateOrganizationAutoTarget(organization, targetModelId, {
                   read: { tx },
@@ -1221,7 +1228,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             ]);
 
             routeEntries.forEach(([slug], index) => {
-              const routeValidation = validations[index];
+              const routeValidation = settledValidation(validations[index]);
               if (routeValidation.kind === 'error') {
                 throw new TRPCError({
                   code: 'BAD_REQUEST',
@@ -1231,7 +1238,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
               routes[slug] = routeValidation.modelId;
             });
 
-            const validation = validations[validations.length - 1];
+            const validation = settledValidation(validations[validations.length - 1]);
             if (validation.kind === 'error') {
               throw new TRPCError({ code: 'BAD_REQUEST', message: validation.message });
             }

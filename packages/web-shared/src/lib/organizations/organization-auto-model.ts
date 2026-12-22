@@ -218,7 +218,7 @@ export async function preloadOrganizationAutoTargetValidationContext(params: {
         })
       : preloadResult(getProviderSlugsForModels(candidateIds)),
     candidateIds.length === 0 || !includeAutoTargetLookups
-      ? Promise.resolve<Preloaded<string[]>>({ ok: true, value: [] })
+      ? Promise.resolve<Preloaded<string[]>>({ ok: false })
       : preloadResult(
           modelsServedByOrganizationInferenceProviderUserByok(params.organizationId, candidateIds)
         ),

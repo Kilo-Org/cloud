@@ -115,6 +115,7 @@ beforeEach(() => {
       async modelIds => new Map(modelIds.map(modelId => [modelId, new Set(['moonshotai'])]))
     );
   jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['moonshotai']));
+  jest.mocked(modelsServedByOrganizationInferenceProviderUserByok).mockResolvedValue([]);
   mockedPolicyContext.mockResolvedValue(policyContext());
   mockedGetDirectByokModel.mockImplementation(async modelId =>
     modelId.startsWith('synthetic/')
@@ -429,6 +430,26 @@ describe('preloaded organization auto target validation context', () => {
     expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
   });
 
+  test('provider-only preload does not cache false inference-provider BYOK availability', async () => {
+    jest
+      .mocked(modelsServedByOrganizationInferenceProviderUserByok)
+      .mockResolvedValueOnce(['moonshotai/kimi-k2.6']);
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: 'org-1',
+      targetModelIds: ['moonshotai/kimi-k2.6'],
+      includeAutoTargetLookups: false,
+    });
+
+    await expect(
+      validateOrganizationAutoTarget(
+        organization({ provider_allow_list: ['anthropic'] }),
+        'moonshotai/kimi-k2.6',
+        { context }
+      )
+    ).resolves.toEqual({ kind: 'ok', modelId: 'moonshotai/kimi-k2.6' });
+    expect(modelsServedByOrganizationInferenceProviderUserByok).toHaveBeenCalledTimes(1);
+  });
+
   test('re-verifies preloaded BYOK keys against the transaction connection', async () => {
     mockedGetEnabledByokProviders.mockResolvedValueOnce([key(false)]).mockResolvedValueOnce([]);
     const tx = {} as never;
@@ -447,6 +468,10 @@ describe('preloaded organization auto target validation context', () => {
         "Organization Auto route target 'synthetic/foo' is unavailable because this organization does not have an enabled BYOK credential for synthetic.",
     });
     expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(2);
+    expect(mockedGetEnabledByokProviders).toHaveBeenNthCalledWith(2, tx, {
+      type: 'organization',
+      id: 'org-1',
+    });
   });
 
   test('re-verifies preloaded custom routers against the transaction connection', async () => {
@@ -468,6 +493,7 @@ describe('preloaded organization auto target validation context', () => {
         "Organization Auto route target 'kilo-auto/custom/org/old' is not a custom router of this organization.",
     });
     expect(listCustomRouters).toHaveBeenCalledTimes(2);
+    expect(listCustomRouters).toHaveBeenNthCalledWith(2, [{ type: 'org', id: 'org-1' }], tx);
   });
 
   test('does not refetch the catalog for an unknown target when the preloaded catalog succeeded', async () => {

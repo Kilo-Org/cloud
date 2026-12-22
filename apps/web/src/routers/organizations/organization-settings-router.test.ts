@@ -100,6 +100,24 @@ import {
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
+import * as organizationAutoModelLib from '@kilocode/web-shared/lib/organizations/organization-auto-model';
+import type * as OrganizationAutoModelModule from '@kilocode/web-shared/lib/organizations/organization-auto-model';
+
+// SWC makes ESM exports non-configurable, so `jest.spyOn` on the named
+// exports fails; wrap them on the mocked modules instead.
+jest.mock('@kilocode/web-shared/lib/organizations/organization-auto-model', () => {
+  const actual = jest.requireActual<typeof OrganizationAutoModelModule>(
+    '@kilocode/web-shared/lib/organizations/organization-auto-model'
+  );
+  return {
+    ...actual,
+    validateOrganizationAutoTarget: jest.fn(actual.validateOrganizationAutoTarget),
+  };
+});
+
+const actualOrganizationAutoModelLib = jest.requireActual<typeof OrganizationAutoModelModule>(
+  '@kilocode/web-shared/lib/organizations/organization-auto-model'
+);
 
 async function storeCatalogSnapshot() {
   await db.insert(modelsByProvider).values({
@@ -1809,6 +1827,49 @@ describe('organizations settings trpc router', () => {
       ).rejects.toThrow('active Organization Auto route "first" is invalid');
     });
 
+    it('reports the first invalid Organization Auto route when a later validation rejects', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Rejected Later Auto Policy Org',
+        owner.id,
+        0,
+        {
+          default_model: 'kilo-auto/org',
+          org_auto_model: {
+            routes: { first: 'missing/first', second: 'missing/second' },
+            fallback_model: 'missing/fallback',
+          },
+        },
+        false
+      );
+      const actualValidate = actualOrganizationAutoModelLib.validateOrganizationAutoTarget;
+      const mockedValidate = jest.mocked(organizationAutoModelLib.validateOrganizationAutoTarget);
+      mockedValidate.mockImplementation(async (organization, targetModelId, options) => {
+        if (targetModelId === 'missing/first') {
+          return { kind: 'error', message: 'first route is invalid' };
+        }
+        if (targetModelId === 'missing/second' || targetModelId === 'missing/fallback') {
+          throw new Error(`later lookup failed for ${targetModelId}`);
+        }
+        return actualValidate(organization, targetModelId, options);
+      });
+
+      try {
+        await expect(
+          caller.organizations.settings.updateAllowLists({
+            organizationId: autoOrg.id,
+            provider_allow_list: ['openai'],
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message:
+            'Cannot update model policy because active Organization Auto route "first" is invalid: first route is invalid',
+        });
+      } finally {
+        mockedValidate.mockImplementation(actualValidate);
+      }
+    });
+
     it('validates stored routes before enabling Organization Auto', async () => {
       const caller = await createCallerForUser(owner.id);
       const autoOrg = await createTestOrganization(
@@ -1832,6 +1893,50 @@ describe('organizations settings trpc router', () => {
           fallback_model: 'kilo-auto/balanced',
         })
       ).rejects.toThrow('Cannot enable Organization Auto because route "code" is invalid');
+    });
+
+    it('reports the first invalid Organization Auto route when a later validation rejects while enabling', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Rejected Later Enable Auto Org',
+        owner.id,
+        0,
+        {
+          default_model: 'gpt-4',
+          org_auto_model: {
+            routes: { first: 'missing/first', second: 'missing/second' },
+            fallback_model: 'missing/fallback',
+          },
+        },
+        false
+      );
+      const actualValidate = actualOrganizationAutoModelLib.validateOrganizationAutoTarget;
+      const mockedValidate = jest.mocked(organizationAutoModelLib.validateOrganizationAutoTarget);
+      mockedValidate.mockImplementation(async (organization, targetModelId, options) => {
+        if (targetModelId === 'missing/first') {
+          return { kind: 'error', message: 'first route is invalid' };
+        }
+        if (targetModelId === 'missing/second' || targetModelId === 'missing/fallback') {
+          throw new Error(`later lookup failed for ${targetModelId}`);
+        }
+        return actualValidate(organization, targetModelId, options);
+      });
+
+      try {
+        await expect(
+          caller.organizations.settings.configureOrganizationDefaultBehavior({
+            organizationId: autoOrg.id,
+            behavior: 'auto',
+            fallback_model: 'missing/fallback',
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message:
+            'Cannot enable Organization Auto because route "first" is invalid: first route is invalid',
+        });
+      } finally {
+        mockedValidate.mockImplementation(actualValidate);
+      }
     });
 
     it('preserves non-auto specific default semantics when configuring a specific model', async () => {

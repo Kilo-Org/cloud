@@ -37,6 +37,7 @@ import {
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
+import { createSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -3797,6 +3798,42 @@ describe('user router - account deletion', () => {
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 
     expect(mockPerformGdprRemoval).not.toHaveBeenCalled();
+  });
+
+  it('rejects codes issued for unrelated purposes while tolerating in-flight sign_in_code during expand', async () => {
+    const caller = await createCallerForUser(deletionUser.id);
+    const linkCode = await createSignInCode(deletionUser.google_user_email, {
+      purpose: 'account_link',
+    });
+    const passkeyCode = await createSignInCode(deletionUser.google_user_email, {
+      purpose: 'passkey_management',
+    });
+
+    await expect(
+      caller.user.requestAccountDeletion({
+        challengeId: linkCode.challengeId,
+        code: linkCode.code,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      caller.user.requestAccountDeletion({
+        challengeId: passkeyCode.challengeId,
+        code: passkeyCode.code,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect(mockPerformGdprRemoval).not.toHaveBeenCalled();
+
+    // Rolling-release expand compatibility: an in-flight sign_in_code from the
+    // prior release still settles without stranding behind the 1-hour cooldown.
+    const inFlight = await createSignInCode(deletionUser.google_user_email);
+    await expect(
+      caller.user.requestAccountDeletion({
+        challengeId: inFlight.challengeId,
+        code: inFlight.code,
+      })
+    ).resolves.toEqual({ status: 'deleted' });
+    expect(mockPerformGdprRemoval).toHaveBeenCalledTimes(1);
   });
 });
 

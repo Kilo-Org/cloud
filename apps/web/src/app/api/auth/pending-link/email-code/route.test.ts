@@ -139,6 +139,7 @@ describe('POST /api/auth/pending-link/email-code', () => {
     const response = await POST(codeRequest());
 
     expect(response.status).toBe(200);
+    expect(mockCreateCode).toHaveBeenCalledWith('user@example.com', { purpose: 'account_link' });
     expect(mockSetChallenge).toHaveBeenCalledWith('secret-1', 'challenge-1');
     expect(mockRelease).not.toHaveBeenCalled();
   });

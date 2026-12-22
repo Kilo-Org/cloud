@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   ACCOUNT_REVALIDATION_CACHE_TTL_MS,
   ORG_REVALIDATION_CACHE_TTL_MS,
+  REVALIDATION_INFLIGHT_TTL_MS,
   authenticateV1,
   clearAccountRevalidationCache,
   clearOrgRevalidationCache,
@@ -629,6 +630,78 @@ it.each(['UTS', 'PAT'] as const)(
 );
 
 it.each(['UTS', 'PAT'] as const)(
+  'does not let an older %s account lookup overwrite a newer blocked result',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+    try {
+      const older = auth.revalidate();
+      const newer = expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, {
+          waitUntil: vi.fn(),
+        })
+      ).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      await newer;
+      release();
+      expect(await older).toBe(true);
+      expect(await auth.revalidate()).toBe(false);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not coalesce an expired in-flight %s account lookup',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: false });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+      clock.mockReturnValue(start + REVALIDATION_INFLIGHT_TTL_MS);
+      const second = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      release();
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+    } finally {
+      release();
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'reuses the held %s revocation feed for non-fresh preview revalidation',
   async kind => {
     const input = await credentialFor(kind);
@@ -871,6 +944,57 @@ it.each(['UTS', 'PAT'] as const)(
       })
     ).toBe(true);
     expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup survive a denial in another context',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    mocks.access.mockResolvedValueOnce('not_member');
+    mocks.access.mockResolvedValueOnce('not_member');
+    mocks.access.mockResolvedValueOnce('admitted');
+    try {
+      const older = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+      const otherCtx = { waitUntil: vi.fn() };
+      await expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, otherCtx, {
+          fresh: false,
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+
+      release();
+      expect(await older).toBe(true);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 4);
+    } finally {
+      release();
+    }
   }
 );
 

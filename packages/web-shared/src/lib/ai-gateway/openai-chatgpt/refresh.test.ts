@@ -497,7 +497,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('performs the token request outside the commit transaction', async () => {
+  it('performs the token request outside the commit transaction while it is in flight', async () => {
     storedRow = encryptedRow(buildConnection());
     const events: string[] = [];
     mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
@@ -517,12 +517,25 @@ describe('resolveOpenAiChatGptAccessToken', () => {
         events.push('transaction:end');
       }
     });
+    const fetchStarted = Promise.withResolvers<void>();
+    const fetchResponse = Promise.withResolvers<Response>();
     fetchMock.mockImplementation(async () => {
-      events.push('fetch');
-      return jsonResponse({ access_token: 'new-access-token', expires_in: 3600 });
+      events.push('fetch:start');
+      fetchStarted.resolve();
+      const response = await fetchResponse.promise;
+      events.push('fetch:end');
+      return response;
     });
 
-    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+    const refresh = resolveOpenAiChatGptAccessToken(USER_OWNER);
+    await fetchStarted.promise;
+    // The token request is parked mid-flight: no transaction may start until it answers.
+    expect(events).toEqual(['fetch:start']);
+    expect(mockDb.transaction).not.toHaveBeenCalled();
+
+    fetchResponse.resolve(jsonResponse({ access_token: 'new-access-token', expires_in: 3600 }));
+
+    await expect(refresh).resolves.toEqual({
       kind: 'access_token',
       accessToken: 'new-access-token',
       credentialKeyId: expect.any(String),
@@ -530,7 +543,13 @@ describe('resolveOpenAiChatGptAccessToken', () => {
 
     // The external OAuth exchange runs before any transaction starts; the short
     // commit transaction only locks the row and writes the rotated tokens.
-    expect(events).toEqual(['fetch', 'transaction:start', 'transaction:write', 'transaction:end']);
+    expect(events).toEqual([
+      'fetch:start',
+      'fetch:end',
+      'transaction:start',
+      'transaction:write',
+      'transaction:end',
+    ]);
   });
 
   it('does not overwrite a credential replaced while the token request is in flight', async () => {
@@ -591,6 +610,86 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(markUpdateSetCalls).toHaveLength(0);
   });
 
+  it('supersedes a terminal failure of the same credential committed while a successful rotation is in flight', async () => {
+    storedRow = encryptedRow(buildConnection());
+    const sourceKeyId = storedRow.encrypted_connection_envelope?.key_id;
+    if (!sourceKeyId) throw new Error('expected a stored credential key id');
+    fetchMock.mockImplementation(async () => {
+      // A sibling using the same credential got a terminal error and committed
+      // first, replacing the row with an errored envelope before this response.
+      const errored = encryptedRow(
+        buildConnection({
+          access_token: '',
+          refresh_token: undefined,
+          expires_at: 0,
+          status: 'error',
+          error_message: OPENAI_CHATGPT_RECONNECT_MESSAGE,
+        })
+      );
+      const siblingEnvelope = errored.encrypted_connection_envelope;
+      if (!siblingEnvelope) throw new Error('expected a sibling envelope');
+      storedRow = {
+        ...errored,
+        encrypted_connection_envelope: {
+          ...siblingEnvelope,
+          terminal_failure_for_key_id: sourceKeyId,
+        },
+      };
+      return jsonResponse({
+        access_token: 'winner-access-token',
+        refresh_token: 'winner-refresh-token',
+        expires_in: 3600,
+      });
+    });
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'winner-access-token',
+      credentialKeyId: expect.any(String),
+    });
+
+    expect(txUpdateSetCalls).toHaveLength(1);
+    expect(decodeStored(txUpdateSetCalls[0])).toMatchObject({
+      status: 'connected',
+      access_token: 'winner-access-token',
+      refresh_token: 'winner-refresh-token',
+    });
+    const envelope = txUpdateSetCalls[0]
+      .encrypted_connection_envelope as OpenAiChatGptConnectionEnvelope;
+    expect(envelope).not.toHaveProperty('terminal_failure_for_key_id');
+  });
+
+  it('does not overwrite a terminal failure of a different credential committed while a rotation is in flight', async () => {
+    storedRow = encryptedRow(buildConnection());
+    fetchMock.mockImplementation(async () => {
+      const errored = encryptedRow(
+        buildConnection({
+          access_token: '',
+          refresh_token: undefined,
+          expires_at: 0,
+          status: 'error',
+          error_message: OPENAI_CHATGPT_RECONNECT_MESSAGE,
+        })
+      );
+      const siblingEnvelope = errored.encrypted_connection_envelope;
+      if (!siblingEnvelope) throw new Error('expected a sibling envelope');
+      storedRow = {
+        ...errored,
+        encrypted_connection_envelope: {
+          ...siblingEnvelope,
+          terminal_failure_for_key_id: 'another-credential-key-id',
+        },
+      };
+      return jsonResponse({ access_token: 'stale-rotated-token', expires_in: 3600 });
+    });
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'no_connection',
+    });
+
+    expect(txUpdateSetCalls).toHaveLength(0);
+  });
+
   it('does not re-enable a row disabled while the token request is in flight', async () => {
     storedRow = encryptedRow(buildConnection());
     const current = storedRow;
@@ -605,7 +704,40 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(txUpdateSetCalls).toHaveLength(0);
+    // The rotated credential is still persisted, without turning the row back on.
+    expect(txUpdateSetCalls).toHaveLength(1);
+    expect(txUpdateSetCalls[0].is_enabled).toBe(false);
+    expect(decodeStored(txUpdateSetCalls[0]).access_token).toBe('rotated-access-token');
+  });
+
+  it('clears a credential whose terminal failure commits while the row is disabled', async () => {
+    storedRow = encryptedRow(buildConnection());
+    const current = storedRow;
+    if (!current) throw new Error('expected a stored row');
+    fetchMock.mockImplementation(async () => {
+      storedRow = { ...current, is_enabled: false };
+      return jsonResponse({ error: 'invalid_grant' }, 400);
+    });
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'no_connection',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(txUpdateSetCalls).toHaveLength(1);
+    expect(txUpdateSetCalls[0]).not.toHaveProperty('is_enabled');
+    const persisted = decodeStored(txUpdateSetCalls[0]);
+    expect(persisted).toMatchObject({
+      status: 'error',
+      access_token: '',
+      error_message: OPENAI_CHATGPT_RECONNECT_MESSAGE,
+    });
+    expect(persisted.refresh_token).toBeUndefined();
+    const envelope = txUpdateSetCalls[0]
+      .encrypted_connection_envelope as OpenAiChatGptConnectionEnvelope;
+    expect(envelope.terminal_failure_for_key_id).toBe(
+      current.encrypted_connection_envelope?.key_id
+    );
   });
 
   it('refreshes an expired token, rotates the pair and persists it', async () => {
@@ -1151,9 +1283,12 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       ]);
     });
 
-    it('creates one data key for the refresh actor before the row lock, whatever the attempts', async () => {
+    it('creates one data key for the refresh actor before the token request and row lock, whatever the attempts', async () => {
       storedRow = encryptedRow(buildConnection());
       const events: string[] = [];
+      const dataKeysSeenAtFetch: number[] = [];
+      const dataKeyRequestCount = () =>
+        kms.requests.filter(request => request.path === '/data-key').length;
       mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
         events.push(`lock:acquire after ${kms.requests.map(request => request.path).join(',')}`);
         return callback({
@@ -1167,10 +1302,14 @@ describe('resolveOpenAiChatGptAccessToken', () => {
         });
       });
       fetchMock
-        .mockResolvedValueOnce(jsonResponse({ error: 'refresh_token_conflict' }, 409))
-        .mockResolvedValueOnce(
-          jsonResponse({ access_token: 'new-access-token', expires_in: 3600 })
-        );
+        .mockImplementationOnce(async () => {
+          dataKeysSeenAtFetch.push(dataKeyRequestCount());
+          return jsonResponse({ error: 'refresh_token_conflict' }, 409);
+        })
+        .mockImplementationOnce(async () => {
+          dataKeysSeenAtFetch.push(dataKeyRequestCount());
+          return jsonResponse({ access_token: 'new-access-token', expires_in: 3600 });
+        });
       const delays = captureRetryDelays();
 
       try {
@@ -1187,6 +1326,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
         provider_id: 'openai-chatgpt-oauth:personal',
         actor_user_id: 'system:openai-chatgpt-refresh',
       });
+      expect(dataKeysSeenAtFetch).toEqual([1, 1]);
       expect(events[0]).toContain('/data-key');
       expect(
         (txUpdateSetCalls[0].encrypted_connection_envelope as OpenAiChatGptConnectionEnvelope)

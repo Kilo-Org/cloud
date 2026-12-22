@@ -40,9 +40,12 @@ import {
  * transaction too, then opens a short `SELECT ... FOR UPDATE` transaction only
  * to commit the rotated pair or a terminal failure. That commit compares the
  * credential key id read before the request, so a concurrent reconnect,
- * sibling rotation, disable, or delete is never overwritten; neither a retry,
- * its backoff sleep, a stalled token endpoint, nor a KMS round trip keeps the
- * lock or a pool connection open.
+ * sibling rotation, or delete is never overwritten; a concurrent disable still
+ * stores the rotated credential without turning the row back on. A terminal
+ * failure records the credential it rejected, so it never discards a sibling
+ * rotation of that same credential that commits after it. Neither a retry, its
+ * backoff sleep, a stalled token endpoint, nor a KMS round trip keeps the lock
+ * or a pool connection open.
  *
  * Nothing here ever logs, returns or embeds a token, a refresh token or the
  * client secret in an exception message. A failed refresh logs only the failure
@@ -402,13 +405,18 @@ async function readPrimaryConnection(
   };
 }
 
-type RotatedCommitResult = { kind: 'committed'; cacheGeneration: number } | { kind: 'stale' };
+type RotatedCommitResult =
+  | { kind: 'committed'; cacheGeneration: number; isEnabled: boolean }
+  | { kind: 'stale' };
 
 /**
  * Persists a rotated token pair in a short transaction. The row lock makes the
- * credential key id check and the write atomic: any reconnect, sibling rotation,
- * disable, or delete since the read before the request makes the commit stale
- * instead of overwriting the newer row.
+ * credential key id check and the write atomic: a reconnect, sibling rotation,
+ * or delete since the read before the request makes the commit stale instead of
+ * overwriting the newer row. A terminal failure of the same source credential
+ * that committed first is superseded, because this successful response proves
+ * the token rotated rather than died. A row disabled while the request was in
+ * flight still stores the rotated credential, preserving its disabled flag.
  */
 async function commitRotatedConnection(
   owner: OpenAiChatGptOwner,
@@ -418,16 +426,20 @@ async function commitRotatedConnection(
 ): Promise<RotatedCommitResult> {
   return await db.transaction(async (tx): Promise<RotatedCommitResult> => {
     const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
-    if (
-      !row ||
-      !row.is_enabled ||
-      row.encrypted_connection_envelope?.key_id !== sourceCredentialKeyId
-    ) {
+    if (!row) return { kind: 'stale' };
+    const envelope = row.encrypted_connection_envelope;
+    const holdsSourceCredential = envelope?.key_id === sourceCredentialKeyId;
+    const supersedesTerminalFailure =
+      envelope?.terminal_failure_for_key_id === sourceCredentialKeyId;
+    if (!holdsSourceCredential && !supersedesTerminalFailure) {
       return { kind: 'stale' };
     }
-    await writeOpenAiChatGptConnection(tx, owner, connection, sealingKey);
+    await writeOpenAiChatGptConnection(tx, owner, connection, sealingKey, {
+      isEnabled: row.is_enabled,
+    });
     return {
       kind: 'committed',
+      isEnabled: row.is_enabled,
       // The connection write above invalidated the owner's cache; guard the
       // cache write with the generation that invalidation produced.
       cacheGeneration: openAiChatGptAccessTokenCacheGeneration(),
@@ -435,24 +447,25 @@ async function commitRotatedConnection(
   });
 }
 
+type TerminalFailureCommitResult = { kind: 'committed'; isEnabled: boolean } | { kind: 'stale' };
+
 /**
  * Records a terminal failure in a short transaction only while the locked row
  * still holds the rejected credential key id. A reconnect that saved a new row
- * while the request was in flight is never erased by the stale failure.
+ * while the request was in flight is never erased by the stale failure. The
+ * envelope records the credential it rejected so a sibling rotation of that
+ * same credential can supersede it. A row disabled while the request was in
+ * flight still clears the dead credential, leaving its disabled flag alone.
  */
 async function commitTerminalFailure(
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
   sourceCredentialKeyId: string,
   sealingKey: OpenAiChatGptSealingKey
-): Promise<{ kind: 'committed' } | { kind: 'stale' }> {
-  return await db.transaction(async (tx): Promise<{ kind: 'committed' } | { kind: 'stale' }> => {
+): Promise<TerminalFailureCommitResult> {
+  return await db.transaction(async (tx): Promise<TerminalFailureCommitResult> => {
     const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
-    if (
-      !row ||
-      !row.is_enabled ||
-      row.encrypted_connection_envelope?.key_id !== sourceCredentialKeyId
-    ) {
+    if (!row || row.encrypted_connection_envelope?.key_id !== sourceCredentialKeyId) {
       return { kind: 'stale' };
     }
     await markOpenAiChatGptConnectionErrored(
@@ -460,9 +473,10 @@ async function commitTerminalFailure(
       owner,
       connection,
       OPENAI_CHATGPT_RECONNECT_MESSAGE,
-      sealingKey
+      sealingKey,
+      { terminalFailureForKeyId: sourceCredentialKeyId }
     );
-    return { kind: 'committed' };
+    return { kind: 'committed', isEnabled: row.is_enabled };
   });
 }
 
@@ -530,7 +544,9 @@ async function attemptRefresh(
     // Without a refresh token there is nothing to rotate; the connection can
     // only be recovered by signing in again.
     const committed = await commitTerminalFailure(owner, connection, credentialKeyId, sealingKey);
-    if (committed.kind === 'committed') return { kind: 'terminal' };
+    if (committed.kind === 'committed') {
+      return committed.isEnabled ? { kind: 'terminal' } : { kind: 'no_connection' };
+    }
     return await resolveAfterConcurrentChange(owner);
   }
 
@@ -567,6 +583,7 @@ async function attemptRefresh(
 
       const committed = await commitRotatedConnection(owner, updated, credentialKeyId, sealingKey);
       if (committed.kind === 'committed') {
+        if (!committed.isEnabled) return { kind: 'no_connection' };
         return {
           kind: 'access_token',
           accessToken,
@@ -592,7 +609,9 @@ async function attemptRefresh(
 
   if (TERMINAL_REFRESH_ERROR_CODES[errorCode] === true) {
     const committed = await commitTerminalFailure(owner, connection, credentialKeyId, sealingKey);
-    if (committed.kind === 'committed') return { kind: 'terminal' };
+    if (committed.kind === 'committed') {
+      return committed.isEnabled ? { kind: 'terminal' } : { kind: 'no_connection' };
+    }
     return await resolveAfterConcurrentChange(owner);
   }
 

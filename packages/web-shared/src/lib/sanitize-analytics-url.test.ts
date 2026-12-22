@@ -3,6 +3,7 @@ import {
   sanitizeAnalyticsPathname,
   sanitizeAnalyticsText,
   sanitizeAnalyticsUrl,
+  sanitizeAnalyticsUrlText,
   sanitizeAnalyticsUrlValue,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 
@@ -334,6 +335,56 @@ describe('sanitizeAnalyticsUrl', () => {
       expect(sanitized).not.toContain('invite-secret');
       expect(sanitized).toContain('token');
     }
+  });
+
+  it('redacts sensitive URL parameters embedded in analytics text', () => {
+    expect(
+      sanitizeAnalyticsUrlText(
+        'href="https://app.kilo.ai/credits?token=secret&tab=usage" and /credits?email=user%40example.com#top'
+      )
+    ).toBe('href="https://app.kilo.ai/credits?tab=usage" and /credits#top');
+    expect(
+      sanitizeAnalyticsUrlText('see //app.kilo.ai/auth/verify-magic-link?token=secret&foo=bar')
+    ).toBe('see //app.kilo.ai/auth/verify-magic-link');
+    expect(
+      sanitizeAnalyticsUrlText(
+        'go /users/sign_in?callbackPath=%2Fauth%2Fverify-magic-link%3Ftoken%3Dsecret%23top'
+      )
+    ).not.toContain('secret');
+    expect(
+      sanitizeAnalyticsUrlText('open /admin/secrets#confirm_code=secret123&request_id=req_1')
+    ).toBe('open /admin/secrets#request_id=req_1');
+    expect(sanitizeAnalyticsUrlText('open https://app.kilo.ai/s/share-secret?email=x#top')).toBe(
+      'open https://app.kilo.ai/s/:share_token#top'
+    );
+    expect(
+      sanitizeAnalyticsUrlText('a:attr__href="https://app.kilo.ai/credits?token=secret\\"')
+    ).toBe('a:attr__href="https://app.kilo.ai/credits\\"');
+  });
+
+  it('preserves slash-bearing selectors, class names, prose, and unredacted URLs in analytics text', () => {
+    for (const value of [
+      'button.bg-black/50.text-[#fff]:attr__class="bg-black/50 w-1/2"',
+      'Yes/No?',
+      '{org}/{repo}',
+      '日本語/英語',
+      'visit https://app.kilo.ai and //app.kilo.ai and /credits?tab=usage',
+      'a:attr__href="https://app.kilo.ai/credits?tab=usage\\"',
+    ]) {
+      expect(sanitizeAnalyticsUrlText(value)).toBe(value);
+    }
+  });
+
+  it('drops queries from normalized and encoded sensitive paths embedded in analytics text', () => {
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/auth/%76erify-magic-link?foo=bar')
+    ).toBe('open https://app.kilo.ai/auth/%76erify-magic-link');
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/auth/../auth/verify-magic-link?foo=bar')
+    ).toBe('open https://app.kilo.ai/auth/verify-magic-link');
+    expect(sanitizeAnalyticsUrlText('open /auth/%76erify-magic-link?foo=bar')).toBe(
+      'open /auth/%76erify-magic-link'
+    );
   });
 
   it('redacts the device-auth user code from the legacy poll path', () => {

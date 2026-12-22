@@ -230,6 +230,129 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attr__href).toBe('https://app.kilo.ai/cloud/sessions');
   });
 
+  it('redacts sensitive URL params and unenumerated attributes in element text and attributes', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $current_url: 'https://app.kilo.ai/credits?tab=usage&token=secret',
+        $el_text: 'Sign in: https://app.kilo.ai/users/sign_in?email=user%40example.com&tab=usage',
+        $elements_chain:
+          'a:attr__href="https://app.kilo.ai/auth/verify-magic-link?token=secret&foo=bar" attr__data-url="https://app.kilo.ai/admin/secrets#confirm_code=secret123&request_id=req_1"',
+        attr__title: 'open https://app.kilo.ai/credits?state=secret&tab=usage',
+        $elements: [
+          {
+            tag_name: 'a',
+            href: 'https://app.kilo.ai/credits?email=user%40example.com&tab=usage',
+            text: 'open https://app.kilo.ai/admin/secrets#confirm_code=secret123&request_id=req_1',
+            attr__formaction: 'https://app.kilo.ai/auth/verify-magic-link?token=secret',
+            attr__title: 'see /s/share-secret?email=user%40example.com',
+            attr__class: 'inline-flex items-center gap-2',
+            attributes: {
+              'attr__data-url': 'https://app.kilo.ai/credits?token=secret&tab=usage',
+              attr__title: 'see /admin/secrets#confirm_code=secret123&request_id=req_1',
+              attr__class: 'inline-flex items-center gap-2',
+            },
+          },
+        ],
+      },
+      $set: {
+        'attr__data-url': 'https://app.kilo.ai/credits?token=secret&tab=usage',
+      },
+      $set_once: {
+        attr__title: 'see /admin/secrets#confirm_code=secret123&request_id=req_1',
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('token=secret');
+    expect(serialized).not.toContain('state=secret');
+    expect(serialized).not.toContain('secret123');
+    expect(serialized).not.toContain('share-secret');
+    expect(serialized).not.toContain('email');
+    expect(serialized).not.toContain('confirm_code');
+    expect(event.properties.$current_url).toBe('https://app.kilo.ai/credits?tab=usage');
+    expect(event.properties.$el_text).toBe('Sign in: https://app.kilo.ai/users/sign_in?tab=usage');
+    expect(event.properties.$elements_chain).toBe(
+      'a:attr__href="https://app.kilo.ai/auth/verify-magic-link" attr__data-url="https://app.kilo.ai/admin/secrets#request_id=req_1"'
+    );
+    expect(event.properties.attr__title).toBe('open https://app.kilo.ai/credits?tab=usage');
+    expect(event.properties.$elements[0]).toEqual({
+      tag_name: 'a',
+      href: 'https://app.kilo.ai/credits?tab=usage',
+      text: 'open https://app.kilo.ai/admin/secrets#request_id=req_1',
+      attr__formaction: 'https://app.kilo.ai/auth/verify-magic-link',
+      attr__title: 'see /s/:share_token',
+      attr__class: 'inline-flex items-center gap-2',
+      attributes: {
+        'attr__data-url': 'https://app.kilo.ai/credits?tab=usage',
+        attr__title: 'see /admin/secrets#request_id=req_1',
+        attr__class: 'inline-flex items-center gap-2',
+      },
+    });
+    expect(event.$set?.['attr__data-url']).toBe('https://app.kilo.ai/credits?tab=usage');
+    expect(event.$set_once?.['attr__title']).toBe('see /admin/secrets#request_id=req_1');
+  });
+
+  it('preserves slash-bearing classes and prose while sanitizing embedded URLs in set properties', () => {
+    const classValue = 'bg-black/50 w-1/2 text-[#fff]';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $elements_chain:
+          'button.bg-black/50.text-[#fff]:attr__class="bg-black/50 w-1/2" attr__title="Verify https://app.kilo.ai/auth/%76erify-magic-link?foo=bar"',
+        $el_text:
+          'Yes/No? {org}/{repo} 日本語/英語 https://app.kilo.ai/auth/../auth/verify-magic-link?foo=bar',
+        $elements: [
+          {
+            tag_name: 'button',
+            attr__class: classValue,
+            text: 'Yes/No? https://app.kilo.ai/auth/%76erify-magic-link?foo=bar',
+            attributes: {
+              attr__class: classValue,
+              attr__title: 'Yes/No? {org}/{repo}',
+            },
+          },
+        ],
+      },
+      $set: {
+        $elements_chain: 'a:attr__href="https://app.kilo.ai/credits?token=secret&tab=usage"',
+        $el_text: 'Open https://app.kilo.ai/credits?email=user%40example.com&tab=usage',
+      },
+      $set_once: {
+        $elements_chain: 'a:attr__href="https://app.kilo.ai/credits?state=secret&tab=usage"',
+        $el_text: 'Open https://app.kilo.ai/credits?token=secret&tab=usage',
+      },
+    });
+
+    expect(event.properties.$elements_chain).toBe(
+      'button.bg-black/50.text-[#fff]:attr__class="bg-black/50 w-1/2" attr__title="Verify https://app.kilo.ai/auth/%76erify-magic-link"'
+    );
+    expect(event.properties.$el_text).toBe(
+      'Yes/No? {org}/{repo} 日本語/英語 https://app.kilo.ai/auth/verify-magic-link'
+    );
+    expect(event.properties.$elements).toEqual([
+      {
+        tag_name: 'button',
+        attr__class: classValue,
+        text: 'Yes/No? https://app.kilo.ai/auth/%76erify-magic-link',
+        attributes: {
+          attr__class: classValue,
+          attr__title: 'Yes/No? {org}/{repo}',
+        },
+      },
+    ]);
+    expect(event.$set).toEqual({
+      $elements_chain: 'a:attr__href="https://app.kilo.ai/credits?tab=usage"',
+      $el_text: 'Open https://app.kilo.ai/credits?tab=usage',
+    });
+    expect(event.$set_once).toEqual({
+      $elements_chain: 'a:attr__href="https://app.kilo.ai/credits?tab=usage"',
+      $el_text: 'Open https://app.kilo.ai/credits?tab=usage',
+    });
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

@@ -86,6 +86,64 @@ export function sanitizeAnalyticsText(value: string): string {
   return redactCapabilityPaths(value);
 }
 
+const URL_IN_TEXT = /(^|[\s"'`=(\[<,;:])((?:[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>\\]+|\/[^\s"'<>\\]+)/gi;
+const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]+$/;
+
+function sanitizeUrlTextCandidateCore(candidate: string): string {
+  const isProtocolRelative = candidate.startsWith('//');
+  const isRootRelative = candidate.startsWith('/') && !isProtocolRelative;
+
+  try {
+    const url = new URL(
+      candidate,
+      typeof window === 'undefined' ? 'https://example.test' : window.origin
+    );
+    const sanitizedPathname = redactCapabilityPaths(url.pathname);
+    const rawSearch = url.searchParams.toString();
+    const sanitizedSearch = isSensitivePath(sanitizedPathname)
+      ? ''
+      : sanitizeSearchParams(rawSearch);
+    const rawFragment = url.hash.slice(1);
+    const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
+
+    if (
+      sanitizedPathname === url.pathname &&
+      sanitizedSearch === rawSearch &&
+      sanitizedFragment === rawFragment
+    ) {
+      return candidate;
+    }
+
+    const prefix = isRootRelative
+      ? ''
+      : isProtocolRelative
+        ? `//${url.host}`
+        : HTTP_URL.test(candidate)
+          ? url.origin
+          : `${url.protocol}//${url.host}`;
+
+    return `${prefix}${sanitizedPathname}${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
+      sanitizedFragment ? `#${sanitizedFragment}` : ''
+    }`;
+  } catch {
+    return redactCapabilityPaths(candidate);
+  }
+}
+
+function sanitizeUrlTextCandidate(candidate: string): string {
+  const trailing = candidate.match(TRAILING_URL_PUNCTUATION)?.[0] ?? '';
+  const core = trailing ? candidate.slice(0, -trailing.length) : candidate;
+  const sanitizedCore = sanitizeUrlTextCandidateCore(core);
+  return sanitizedCore === core ? candidate : `${sanitizedCore}${trailing}`;
+}
+
+export function sanitizeAnalyticsUrlText(value: string): string {
+  return redactCapabilityPaths(value).replace(
+    URL_IN_TEXT,
+    (_match, prefix: string, candidate: string) => `${prefix}${sanitizeUrlTextCandidate(candidate)}`
+  );
+}
+
 /**
  * A fragment carrying key-value pairs (the UTS confirmation returns its one-time code as
  * `#confirm_code=...`) gets the same sensitive-key policy as a query string. A plain

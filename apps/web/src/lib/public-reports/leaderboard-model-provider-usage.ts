@@ -108,6 +108,11 @@ async function aggregateUsage(
     );
   }
 
+  // `sumCost` is accumulated in microdollars (1e-6 USD) from
+  // `usage_daily.cost_microdollars`. `costPerRequest` converts to dollars and
+  // excludes errored requests from the denominator; `costPerMillionTokens` needs
+  // no explicit conversion because microdollars per dollar and tokens per
+  // million cancel, yielding dollars per million tokens.
   return aggregatedUsage
     .map(usage => ({
       model: usage.model,

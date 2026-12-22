@@ -46,6 +46,7 @@ import {
   reportAttestedKeyCollision,
   persistAttestedKey,
   KeyCollisionError,
+  type PlayIntegrityBudgetTier,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import {
@@ -815,15 +816,17 @@ async function runNativeTokenExchange(
   const admissionPayload = parsedAdmission.payload;
   const android = admissionPayload.platform === 'android';
 
-  // iOS keeps its pre-provider App Attest verification, including the
-  // unknown-key recovery hint. Android proves its primary identity first so
-  // invalid credentials never charge a Play Integrity decode; the proof of
-  // identity also unlocks the full authenticated decode budget.
-  const verifyAdmission = () =>
+  // Admission verification, including the unknown-key recovery hint, runs
+  // ahead of provider calls, OTP reservations and session writes, so a refusal
+  // or retryable fault leaves single-use provider credentials and sign-in code
+  // attempts unspent. A resolved Android passkey ticket has already proven an
+  // identity, so its admission uses the authenticated budget tier; every
+  // other caller uses the default unauthenticated tier.
+  const verifyAdmission = (budgetTier?: PlayIntegrityBudgetTier) =>
     verifyParsedNativeAdmissionOrRefuse(admissionPayload, {
       telemetry,
       recovery: true,
-      ...(android ? { budgetTier: 'authenticated' as const } : {}),
+      ...(budgetTier ? { budgetTier } : {}),
     });
   const startSigningSecret = () => {
     const secret = readNextAuthSecret();
@@ -833,7 +836,7 @@ async function runNativeTokenExchange(
     return secret;
   };
 
-  // ── Steps 2-3: Identity proof and admission verification ─────────────────
+  // ── Steps 2-3: Admission verification and identity proof ─────────────────
   switch (data.provider) {
     case 'passkey': {
       if (!android) {
@@ -841,41 +844,28 @@ async function runNativeTokenExchange(
         if (!admission.ok) return admission.response;
         return passkeySignIn(request, data, admission.verification, attempt, startSigningSecret());
       }
-      const resolved = await resolvePasskeyTicket(data, attempt);
-      if (!resolved.ok) return resolved.response;
-      const admission = await verifyAdmission();
+      // A ticket that cannot sign anyone in is refused before the Play
+      // Integrity decode is charged. Only its usability is checked here: the
+      // user and SSO authority are read again after admission so the
+      // eligibility gates see the live row, not this earlier snapshot.
+      const preview = await readSignInTicketWithUserAndSsoAuthority(data.ticket);
+      if (!preview) {
+        return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+      }
+      attempt.userId = preview.ticket.kilo_user_id;
+      attempt.email = preview.user?.google_user_email ?? null;
+      if (!preview.user) {
+        return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+      }
+      const admission = await verifyAdmission('authenticated');
       if (!admission.ok) return admission.response;
-      return passkeySignIn(
-        request,
-        data,
-        admission.verification,
-        attempt,
-        startSigningSecret(),
-        resolved.value
-      );
+      return passkeySignIn(request, data, admission.verification, attempt, startSigningSecret());
     }
     case 'email': {
-      if (!android) {
-        const admission = await verifyAdmission();
-        if (!admission.ok) return admission.response;
-        const reserved = await reserveEmailCode(data, attempt);
-        if (!reserved.ok) return reserved.response;
-        return emailCodeSignIn(
-          request,
-          data,
-          admission.verification,
-          attempt,
-          startSigningSecret(),
-          reserved.value
-        );
-      }
+      const admission = await verifyAdmission();
+      if (!admission.ok) return admission.response;
       const reserved = await reserveEmailCode(data, attempt);
       if (!reserved.ok) return reserved.response;
-      const admission = await verifyAdmission();
-      if (!admission.ok) {
-        await releaseEmailReservation(data);
-        return admission.response;
-      }
       return emailCodeSignIn(
         request,
         data,
@@ -887,29 +877,16 @@ async function runNativeTokenExchange(
     }
     case 'apple':
     case 'google': {
-      if (!android) {
-        const admission = await verifyAdmission();
-        if (!admission.ok) return admission.response;
-        return providerSignIn(request, data, admission.verification, attempt, startSigningSecret());
-      }
-      const identity = await verifyProviderIdentity(data, attempt);
-      if (!identity.ok) return identity.response;
       const admission = await verifyAdmission();
       if (!admission.ok) return admission.response;
-      return providerSignIn(
-        request,
-        data,
-        admission.verification,
-        attempt,
-        startSigningSecret(),
-        identity.value
-      );
+      return providerSignIn(request, data, admission.verification, attempt, startSigningSecret());
     }
   }
 }
 
-type PasskeyTicketResolution = NonNullable<
-  Awaited<ReturnType<typeof readSignInTicketWithUserAndSsoAuthority>>
+type PasskeyTicketResolution = Omit<
+  NonNullable<Awaited<ReturnType<typeof readSignInTicketWithUserAndSsoAuthority>>>,
+  'ticket' | 'user'
 > & { user: User };
 
 async function resolvePasskeyTicket(
@@ -927,7 +904,7 @@ async function resolvePasskeyTicket(
   if (!user) {
     return { ok: false, response: NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 }) };
   }
-  return { ok: true, value: { ticket, user, ssoAuthority } };
+  return { ok: true, value: { user, ssoAuthority } };
 }
 
 /**
@@ -941,16 +918,13 @@ async function passkeySignIn(
   data: Extract<NativeTokenRequest, { provider: 'passkey' }>,
   admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
-  signingSecret: Promise<string>,
-  preResolved?: PasskeyTicketResolution
+  signingSecret: Promise<string>
 ): Promise<Response> {
-  const resolution = preResolved
-    ? ({ ok: true, value: preResolved } as const)
-    : await resolvePasskeyTicket(data, attempt);
+  const resolution = await resolvePasskeyTicket(data, attempt);
   if (!resolution.ok) {
     return resolution.response;
   }
-  const { ticket, user, ssoAuthority } = resolution.value;
+  const { user, ssoAuthority } = resolution.value;
   if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
@@ -1060,16 +1034,6 @@ async function reserveEmailCode(
     };
   }
   return { ok: true, value: { existingUser, lookup } };
-}
-
-async function releaseEmailReservation(
-  data: Extract<NativeTokenRequest, { provider: 'email' }>
-): Promise<void> {
-  try {
-    await releaseSignInCode(data.email, data.code, data.challengeId);
-  } catch {
-    captureMessage('native_token_reservation_release_failed');
-  }
 }
 
 /**
@@ -1183,16 +1147,16 @@ async function emailCodeSignIn(
   }
 }
 
+type VerifiedProviderIdentity = {
+  args: CreateOrUpdateUserArgs;
+  autoLinkToExistingUser: boolean;
+};
+
 /** The settlement arguments of a verified Apple or Google identity. */
 async function verifyProviderIdentity(
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
   attempt: AuthAuditAttempt
-): Promise<
-  StepResult<{
-    args: CreateOrUpdateUserArgs;
-    autoLinkToExistingUser: boolean;
-  }>
-> {
+): Promise<StepResult<VerifiedProviderIdentity>> {
   if (data.provider === 'apple') {
     const { idToken, nonce } = data;
     const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
@@ -1261,22 +1225,14 @@ async function verifyProviderIdentity(
   };
 }
 
-type VerifiedProviderIdentity = {
-  args: CreateOrUpdateUserArgs;
-  autoLinkToExistingUser: boolean;
-};
-
 async function providerSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
   admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
-  signingSecret: Promise<string>,
-  preverified?: VerifiedProviderIdentity
+  signingSecret: Promise<string>
 ): Promise<Response> {
-  const identity: StepResult<VerifiedProviderIdentity> = preverified
-    ? { ok: true, value: preverified }
-    : await verifyProviderIdentity(data, attempt);
+  const identity = await verifyProviderIdentity(data, attempt);
   if (!identity.ok) {
     return identity.response;
   }

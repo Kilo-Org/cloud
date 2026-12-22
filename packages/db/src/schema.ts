@@ -13965,15 +13965,24 @@ export type NativeAttestedKey = typeof native_attested_keys.$inferSelect;
  * Durable per-Pacific-day budget for web Play Integrity decodes. One row per
  * budget day (`America/Los_Angeles`), incremented atomically before Google
  * decodes a token and never refunded, so every isolate shares one count
- * against Google's daily decode quota.
+ * against Google's daily decode quota. `decodes` is the project-wide total;
+ * `unauthenticated_decodes` is the subset charged by callers that have not
+ * proven an identity or signed-in session yet.
  */
 export const play_integrity_decode_budget = pgTable(
   'play_integrity_decode_budget',
   {
     budget_day: date('budget_day', { mode: 'string' }).primaryKey().notNull(),
     decodes: integer('decodes').notNull(),
+    unauthenticated_decodes: integer('unauthenticated_decodes').default(0).notNull(),
   },
-  table => [check('play_integrity_decode_budget_decodes_positive', sql`${table.decodes} >= 1`)]
+  table => [
+    check('play_integrity_decode_budget_decodes_positive', sql`${table.decodes} >= 1`),
+    check(
+      'play_integrity_decode_budget_unauthenticated_decodes_nonnegative',
+      sql`${table.unauthenticated_decodes} >= 0`
+    ),
+  ]
 );
 
 export type PlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferSelect;

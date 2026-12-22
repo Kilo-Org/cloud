@@ -1668,12 +1668,12 @@ describe('play integrity decode budget', () => {
       .mockReturnValue({ returning: jest.fn().mockResolvedValue([{ decodes: 1 }]) });
     const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
     jest.mocked(db.insert).mockReturnValue({ values } as any);
-    return onConflictDoUpdate;
+    return { values, onConflictDoUpdate };
   }
 
-  test('unauthenticated decodes default to the isolated sub-cap in SQL', async () => {
+  test('unauthenticated decodes charge their own counter under both caps', async () => {
     mockChallengeConsumed();
-    const onConflictDoUpdate = captureBudgetInsert();
+    const { values, onConflictDoUpdate } = captureBudgetInsert();
     mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
 
     await verifyAdmissionAsync(androidAdmission);
@@ -1681,23 +1681,47 @@ describe('play integrity decode budget', () => {
     expect(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP).toBeLessThan(
       PLAY_INTEGRITY_DECODE_BUDGET_CAP
     );
-    const options = onConflictDoUpdate.mock.calls[0]?.[0] as { setWhere: SQL };
-    const { params } = new PgDialect().sqlToQuery(options.setWhere);
-    expect(params).toContain(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP);
-    expect(params).not.toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({ decodes: 1, unauthenticated_decodes: 1 })
+    );
+    const options = onConflictDoUpdate.mock.calls[0]?.[0] as {
+      set: Record<string, SQL>;
+      setWhere: SQL;
+    };
+    expect(Object.keys(options.set).sort()).toEqual(['decodes', 'unauthenticated_decodes']);
+    const rendered = new PgDialect().sqlToQuery(options.setWhere);
+    expect(rendered.sql).toContain('decodes');
+    expect(rendered.sql).toContain('unauthenticated_decodes');
+    expect(rendered.params).toHaveLength(2);
+    expect(rendered.params).toEqual(
+      expect.arrayContaining([
+        PLAY_INTEGRITY_DECODE_BUDGET_CAP,
+        PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP,
+      ])
+    );
   });
 
-  test('authenticated decodes use the full project cap in SQL', async () => {
+  test('authenticated decodes charge only the project-wide counter', async () => {
     mockChallengeConsumed();
-    const onConflictDoUpdate = captureBudgetInsert();
+    const { values, onConflictDoUpdate } = captureBudgetInsert();
     mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
 
     await verifyAdmissionAsync(androidAdmission, { budgetTier: 'authenticated' });
 
-    const options = onConflictDoUpdate.mock.calls[0]?.[0] as { setWhere: SQL };
-    const { params } = new PgDialect().sqlToQuery(options.setWhere);
-    expect(params).toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
-    expect(params).not.toContain(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP);
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({ decodes: 1, unauthenticated_decodes: 0 })
+    );
+    const options = onConflictDoUpdate.mock.calls[0]?.[0] as {
+      set: Record<string, SQL>;
+      setWhere: SQL;
+    };
+    expect(Object.keys(options.set)).toEqual(['decodes']);
+    const rendered = new PgDialect().sqlToQuery(options.setWhere);
+    expect(rendered.sql).toContain('decodes');
+    expect(rendered.sql).not.toContain('unauthenticated_decodes');
+    expect(rendered.params).toHaveLength(1);
+    expect(rendered.params).toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+    expect(rendered.params).not.toContain(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP);
   });
 
   test('the gate maps a spent budget to 503 with Retry-After, never ADMISSION_REQUIRED', async () => {

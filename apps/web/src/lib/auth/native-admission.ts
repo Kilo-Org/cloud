@@ -439,9 +439,9 @@ export type VerifyAdmissionOptions = {
   /**
    * Who is asking for the Play Integrity decode: a caller whose identity was
    * already verified uses the full project budget, while unauthenticated
-   * traffic (OTP issuance) is held to the smaller sub-cap. Defaults to
-   * `unauthenticated` so a new caller cannot accidentally spend the reserved
-   * authenticated budget.
+   * traffic (for example OTP issuance or a sign-in code exchange) is held to
+   * the smaller sub-cap. Defaults to `unauthenticated` so a new caller cannot
+   * accidentally spend the reserved authenticated budget.
    */
   budgetTier?: PlayIntegrityBudgetTier;
 };
@@ -869,24 +869,19 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
 /**
  * The project-wide daily cap on web Play Integrity decodes, one budget day
  * being the Pacific day Google resets its quota on. A decode is charged
- * before Google is called and never refunded, whatever the verdict: the cap
- * bounds how much unauthenticated traffic can spend of Google's quota.
+ * before Google is called and never refunded, whatever the verdict. Every
+ * charge, from either tier, counts against this cap.
  */
 export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
 
 /**
- * The sub-cap for callers that have not proven an identity or signed in
- * session yet (currently OTP issuance). Keeping unauthenticated traffic below
- * the project cap guarantees it can never exhaust the daily budget reserved
- * for authenticated and identity-verified Android flows.
+ * The sub-cap on the separate unauthenticated decode counter for callers that
+ * have not proven an identity or signed-in session yet (for example OTP
+ * issuance or a sign-in code exchange). Authenticated decodes never charge
+ * this counter, and an unauthenticated decode is also subject to the
+ * project-wide cap above.
  */
 export const PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP = 500;
-
-function playIntegrityDecodeBudgetCap(tier: PlayIntegrityBudgetTier): number {
-  return tier === 'authenticated'
-    ? PLAY_INTEGRITY_DECODE_BUDGET_CAP
-    : PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP;
-}
 
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
@@ -916,17 +911,32 @@ async function secondsUntilPacificMidnight(): Promise<number> {
 
 /**
  * Atomically charge one decode against today's Pacific-day budget. True when
- * the charge landed; false once the day's cap is spent, charged by no one.
+ * the charge landed; false once the project-wide cap, or for an
+ * unauthenticated caller the unauthenticated sub-cap, is spent. Both limits
+ * are evaluated against separate counters in the same conditional update, so
+ * authenticated traffic never consumes the unauthenticated allowance.
  */
-async function reservePlayIntegrityDecode(cap: number): Promise<boolean> {
+async function reservePlayIntegrityDecode(tier: PlayIntegrityBudgetTier): Promise<boolean> {
   const budget = play_integrity_decode_budget;
+  const unauthenticated = tier === 'unauthenticated';
   const rows = await db
     .insert(budget)
-    .values({ budget_day: PACIFIC_BUDGET_DAY, decodes: 1 })
+    .values({
+      budget_day: PACIFIC_BUDGET_DAY,
+      decodes: 1,
+      unauthenticated_decodes: unauthenticated ? 1 : 0,
+    })
     .onConflictDoUpdate({
       target: budget.budget_day,
-      set: { decodes: sql`${budget.decodes} + 1` },
-      setWhere: sql`${budget.decodes} < ${cap}`,
+      set: unauthenticated
+        ? {
+            decodes: sql`${budget.decodes} + 1`,
+            unauthenticated_decodes: sql`${budget.unauthenticated_decodes} + 1`,
+          }
+        : { decodes: sql`${budget.decodes} + 1` },
+      setWhere: unauthenticated
+        ? sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP} AND ${budget.unauthenticated_decodes} < ${PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP}`
+        : sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP}`,
     })
     .returning({ decodes: budget.decodes });
   return rows.length !== 0;
@@ -955,7 +965,7 @@ async function verifyAndroidAdmission(
   // Charge the decode budget before Google decodes anything. An exhausted
   // budget is a retryable 503 (typed, with the Pacific-midnight Retry-After),
   // never a refusal of this device, and the charge is kept on any verdict.
-  if (!(await reservePlayIntegrityDecode(playIntegrityDecodeBudgetCap(budgetTier)))) {
+  if (!(await reservePlayIntegrityDecode(budgetTier))) {
     countAdmissionCondition('play_integrity_decode_budget_spent');
     throw new PlayIntegrityDecodeBudgetExhaustedError(await secondsUntilPacificMidnight());
   }

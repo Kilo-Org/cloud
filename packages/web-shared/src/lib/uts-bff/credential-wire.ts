@@ -38,7 +38,7 @@ export const CreateCredentialSchema = z.strictObject({
   bot_user_id: ServiceAccountUserIdSchema.optional(),
 });
 
-export const CredentialSecretSchema = z.strictObject({ token: CreatedPatSchema.shape.token });
+export const CredentialSecretSchema = z.object({ token: CreatedPatSchema.shape.token });
 
 export const CredentialRowSchema = CreatedPatSchema.pick({
   id: true,
@@ -55,9 +55,9 @@ export const CredentialRowSchema = CreatedPatSchema.pick({
   bot_user_id: z.string().nullable().optional(),
 });
 
-export const CredentialListSchema = z.strictObject({ keys: z.array(CredentialRowSchema) });
+export const CredentialListSchema = z.object({ keys: z.array(CredentialRowSchema) });
 export type CredentialRow = z.infer<typeof CredentialRowSchema>;
 
-export const CredentialErrorSchema = z.strictObject({
+export const CredentialErrorSchema = z.object({
   error: z.enum(['uts_session_stale', 'insufficient_user_authentication', 'org_sso_required']),
 });

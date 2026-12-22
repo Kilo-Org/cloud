@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ConnectOptions, ParsedKey } from './src/ReactNativeSsh.types';
+import { type ConnectOptions, type ParsedKey } from './src/ReactNativeSsh.types';
 import { connect, connectVia, parsePrivateKey, SshError } from './src/ssh';
 
 const native = vi.hoisted(() => ({
@@ -37,7 +37,7 @@ async function caught(promise: Promise<unknown>): Promise<unknown> {
   throw new Error('expected the call to reject');
 }
 
-function catchSshError(run: () => void): SshError {
+function catchSshError(run: () => unknown): SshError {
   try {
     run();
   } catch (error) {

@@ -91,12 +91,12 @@ function kindCount(
   return rules.filter(rule => rule.kind === kind).length;
 }
 
-const GetInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+export const GetInputSchema = z.object({
+  organizationId: z.uuid().toLowerCase().optional(),
 });
 
-const SaveInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+export const SaveInputSchema = z.object({
+  organizationId: z.uuid().toLowerCase().optional(),
   enabled: z.boolean(),
   rules: SpendAlertRulesInputSchema,
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { MICRODOLLARS_PER_USD, MIN_THRESHOLD_USD } from '@/lib/spend-alerts/settings';
-import { SpendAlertRuleInputSchema } from './spend-alert-router';
+import { GetInputSchema, SaveInputSchema, SpendAlertRuleInputSchema } from './spend-alert-router';
 
 function thresholdRule(threshold: number | null | undefined) {
   return {
@@ -9,6 +9,18 @@ function thresholdRule(threshold: number | null | undefined) {
     threshold,
     windowHours: 24 as const,
     multiplierBasisPoints: null,
+    emailEnabled: true,
+    pushEnabled: false,
+  };
+}
+
+function anomalyRule() {
+  return {
+    kind: 'anomaly' as const,
+    enabled: true,
+    threshold: null,
+    windowHours: 24 as const,
+    multiplierBasisPoints: 200,
     emailEnabled: true,
     pushEnabled: false,
   };
@@ -33,5 +45,23 @@ describe('spendAlertRouter threshold lower bound', () => {
   it('still bounds the threshold above', () => {
     expect(SpendAlertRuleInputSchema.safeParse(thresholdRule(1_000_000)).success).toBe(true);
     expect(SpendAlertRuleInputSchema.safeParse(thresholdRule(1_000_001)).success).toBe(false);
+  });
+});
+
+describe('spendAlertRouter organizationId normalization', () => {
+  it('lowercases mixed-case organization UUIDs in get and save inputs', () => {
+    const lowercase = '123e4567-e89b-12d3-a456-426614174000';
+    const uppercase = lowercase.toUpperCase();
+
+    expect(GetInputSchema.parse({ organizationId: uppercase })).toEqual({
+      organizationId: lowercase,
+    });
+    expect(
+      SaveInputSchema.parse({
+        organizationId: uppercase,
+        enabled: true,
+        rules: [thresholdRule(10), anomalyRule()],
+      }).organizationId
+    ).toBe(lowercase);
   });
 });

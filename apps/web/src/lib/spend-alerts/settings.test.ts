@@ -65,6 +65,15 @@ describe('spend alert scope keys', () => {
     });
   });
 
+  it('canonicalizes valid organization UUIDs in scope keys', () => {
+    const lowercase = '123e4567-e89b-12d3-a456-426614174000';
+    const uppercase = lowercase.toUpperCase();
+
+    expect(organizationScopeKey(uppercase)).toBe(`org:${lowercase}`);
+    expect(organizationScopeKey(lowercase)).toBe(`org:${lowercase}`);
+    expect(organizationScopeKey('org-1')).toBe('org:org-1');
+  });
+
   it('rejects a key that names neither scope', () => {
     expect(parseSpendAlertScopeKey('team:1')).toBeNull();
     expect(parseSpendAlertScopeKey('user:')).toBeNull();
@@ -434,6 +443,34 @@ describe('saveSpendAlertSettings', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, user.id));
     expect(preference?.enabled).toBe(false);
+  });
+
+  it('upserts a single settings row for mixed-case organization UUIDs', async () => {
+    const owner = await insertTestUser();
+    const organization = await createOrganization('Spend alert mixed case', owner.id);
+    const rules = [
+      ruleConfig({ kind: 'threshold', thresholdMicrodollars: 2_000_000, windowHours: 24 }),
+    ];
+    try {
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: organization.id.toUpperCase() },
+        { enabled: true, rules }
+      );
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: organization.id },
+        { enabled: true, rules }
+      );
+
+      const rows = await db
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, organization.id));
+      expect(rows).toEqual([{ scopeKey: `org:${organization.id}` }]);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
   });
 
   it('is idempotent when replayed', async () => {

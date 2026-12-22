@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import {
+  SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+} from '../shared/sandbox-idle-timeout.js';
+import {
   MAX_WORKTREE_CHANGES_FILES,
   worktreeChangesFileSchema,
   worktreeChangesRevisionSchema,
@@ -68,7 +72,11 @@ export const createSandboxSchema = z
     repositories: z.array(repositorySchema).max(100).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
-    idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
+    idleTimeoutSeconds: z
+      .int()
+      .min(SANDBOX_IDLE_TIMEOUT_MIN_SECONDS)
+      .max(SANDBOX_IDLE_TIMEOUT_MAX_SECONDS)
+      .optional(),
     label: z.string().min(1).max(200).optional(),
   })
   .describe('Create a blank, repository-, environment- or profile-backed sandbox');

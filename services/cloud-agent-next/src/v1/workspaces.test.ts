@@ -10,6 +10,7 @@ import type { V1WorkspaceSummary } from './workspace-peer.js';
 import {
   deleteSandbox,
   requireSandbox,
+  sandboxInfo,
   workspaceSpecFor,
   requireRunning,
   startOutcome,
@@ -245,6 +246,46 @@ function pinnedSpec(overrides: PinnedSpecOverrides = {}): WorkspaceSpecRecord['s
     idleTimeoutMs: null,
   };
 }
+
+describe('the sandbox projection', () => {
+  it('reads the canonical idle timeout column and pinned environment over stale spec copies', () => {
+    const base = handle('running');
+    const workspace = base.runtime!.workspace!;
+    const drifted = {
+      ...workspace,
+      idleTimeoutMs: 1_800_000,
+      spec: {
+        ...workspace.spec,
+        idleTimeoutMs: 60_000,
+        environment,
+        environmentId: '00000000-0000-4000-8000-000000000009',
+      },
+    } as WorkspaceSpecRecord;
+    expect(sandboxInfo(base.row, { ...base.runtime!, workspace: drifted })).toMatchObject({
+      environmentId,
+      idleTimeoutSeconds: 1800,
+    });
+  });
+
+  it('falls back to legacy spec copies when the canonical copies are absent', () => {
+    const base = handle('running');
+    const workspace = base.runtime!.workspace!;
+    const legacy = {
+      ...workspace,
+      idleTimeoutMs: null,
+      spec: {
+        ...workspace.spec,
+        idleTimeoutMs: 600_000,
+        environment: null,
+        environmentId: 'legacy-environment',
+      },
+    } as WorkspaceSpecRecord;
+    expect(sandboxInfo(base.row, { ...base.runtime!, workspace: legacy })).toMatchObject({
+      environmentId: 'legacy-environment',
+      idleTimeoutSeconds: 600,
+    });
+  });
+});
 
 function layers(): SandboxLayers {
   return {

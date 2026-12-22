@@ -1,11 +1,9 @@
 import { UTS_AUTHORIZE_PATH, type UtsEnvironment, firstPartyClient } from '@kilocode/uts-contracts';
-import { isRegisteredWebRedirect } from '../oauth/clients';
+import { resolveWebRedirect } from '../oauth/clients';
 import { paramsOf } from '../oauth/params';
 
 /** The base `returnTo` resolves against: a return path that leaves it names another origin. */
 const RETURN_BASE = 'https://issuer.invalid';
-
-const DEVELOPMENT_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
 
 /**
  * The client origin a sign-in page's `form-action` names beside `'self'`.
@@ -18,11 +16,13 @@ const DEVELOPMENT_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
  * for a third-party client. Each of those pages names its own redirect in its policy.
  *
  * `returnTo` comes from a form field, or from the identity store that kept it, so this function
- * checks it the way `/authorize` does. The path must be the authorization endpoint, `client_id`
- * must name the web client exactly once, and `redirect_uri` must appear exactly once and be one of
- * the URIs the client registered for `environment`. The result is that registered URI's origin,
- * and only when the URI is HTTPS, or HTTP on `localhost` or `127.0.0.1` in development. In every
- * other case the result is null, and the page keeps `form-action 'self'`.
+ * checks it the way `/authorize` does through the shared `resolveWebRedirect`: the path must be the
+ * authorization endpoint, `client_id` must name the web client exactly once, and `redirect_uri`
+ * must appear at most once and resolve to a URI the client registered for `environment` (or an
+ * omitted parameter resolves to the sole registered URI). The result is that resolved URI's
+ * origin, and only when the URI is HTTPS, or HTTP in development where loopback acceptance is
+ * owned by `isRegisteredWebRedirect`/`isKiloWebLoopbackRedirect`. In every other case the result
+ * is null, and the page keeps `form-action 'self'`.
  */
 export function clientReturnOrigin(
   returnTo: string | null,
@@ -38,21 +38,15 @@ export function clientReturnOrigin(
   if (url.origin !== RETURN_BASE || url.pathname !== UTS_AUTHORIZE_PATH) return null;
   const params = paramsOf(url.searchParams);
   const clientId = params.one('client_id');
-  const redirectUri = params.one('redirect_uri');
-  if (clientId.status !== 'present' || redirectUri.status !== 'present') return null;
+  if (clientId.status !== 'present') return null;
   const client = firstPartyClient(clientId.value);
-  if (
-    client?.kind !== 'confidential_web' ||
-    !isRegisteredWebRedirect(client, environment, redirectUri.value)
-  ) {
-    return null;
-  }
-  // A registered URI is a constant of the client registry, so it always parses.
-  const redirect = new URL(redirectUri.value);
+  if (client?.kind !== 'confidential_web') return null;
+  const resolution = resolveWebRedirect(client, environment, params.one('redirect_uri'));
+  if (resolution.status !== 'resolved') return null;
+  // A resolved URI is a constant of the client registry or a validated development loopback, so
+  // it always parses.
+  const redirect = new URL(resolution.redirectUri);
   if (redirect.protocol === 'https:') return redirect.origin;
-  const developmentLoopback =
-    environment === 'development' &&
-    redirect.protocol === 'http:' &&
-    DEVELOPMENT_LOOPBACK_HOSTS.has(redirect.hostname);
-  return developmentLoopback ? redirect.origin : null;
+  if (environment === 'development' && redirect.protocol === 'http:') return redirect.origin;
+  return null;
 }

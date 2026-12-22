@@ -4093,4 +4093,99 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
     expect(deviceRes.status).toBe(400);
     expect(await deviceRes.json()).toMatchObject({ error: 'unauthorized_client' });
   });
+
+  it('renders RFC 9396 authorization_details on the third-party device approval page and binds them into the page proof', async () => {
+    const deviceClient = {
+      ...metadataDocument,
+      client_name: 'Terminal MCP',
+      grant_types: [UTS_GRANT_TYPES.deviceCode],
+      redirect_uris: [],
+    };
+    const renderWithDetails = async (
+      authorizationDetails: Array<{
+        type: 'kilo_mcp_tool';
+        server: string;
+        actions: string[];
+        repo?: string;
+        max_usd?: number;
+      }>
+    ) => {
+      const signIn = fakeSignIn({
+        readDeviceCode: async () => ({
+          outcome: 'pending_third_party',
+          accountId: session.accountId,
+          deviceCodeId: '11111111-1111-4111-8111-111111111111',
+          accountEmail: 'device-user@example.test',
+          clientId: CLIENT_ID,
+          scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE],
+          authorizationDetails,
+          createdAt: new Date(1_700_000_000_000),
+          expiresAt: new Date(1_700_000_600_000),
+          userAgent: 'TestCLI/1.0',
+          country: null,
+          city: null,
+          recent: true,
+          sso: false,
+          hasPasskey: true,
+          hasFreshStepUp: false,
+          sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
+        }),
+      });
+      const store = fakeStore({
+        readClient: async () => null,
+        saveClient: async ({ metadata }) => ({
+          ...activeClient(true),
+          record: {
+            ...activeClient(true).record,
+            name: metadata.client_name,
+            deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+          },
+        }),
+        consentOrganizations: async () => [],
+      });
+      const deps = {
+        ...deviceDeps(signIn.deps),
+        thirdParty: {
+          clients: thirdPartyClients(
+            resolverDeps(store.access, async () => Response.json(deviceClient))
+          ),
+          store: store.access,
+        },
+      };
+      const response = await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deps
+      );
+      expect(response.status).toBe(200);
+      return response.text();
+    };
+
+    const htmlA = await renderWithDetails([
+      {
+        type: 'kilo_mcp_tool',
+        server: 'github',
+        actions: ['read'],
+        repo: 'Kilo-Org/cloud',
+        max_usd: 5,
+      },
+    ]);
+    expect(htmlA).toContain('How the app says it will use this access');
+    expect(htmlA).toContain('id="device-authorization-details"');
+    expect(htmlA).toContain('github');
+    expect(htmlA).toContain('Kilo-Org/cloud');
+
+    const htmlB = await renderWithDetails([
+      {
+        type: 'kilo_mcp_tool',
+        server: 'linear',
+        actions: ['write'],
+      },
+    ]);
+    const bindingOf = (html: string) => {
+      const match = /data-page-binding="([^"]+)"/.exec(html);
+      expect(match).not.toBeNull();
+      return match![1];
+    };
+    expect(bindingOf(htmlA)).not.toBe(bindingOf(htmlB));
+  });
 });

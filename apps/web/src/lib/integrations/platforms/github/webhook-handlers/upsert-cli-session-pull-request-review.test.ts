@@ -11,8 +11,8 @@ import { upsertCliSessionPullRequestReviewFromWebhook } from './upsert-cli-sessi
 import {
   isPullRequestEligibleForCache,
   resolveSameRepoPullRequest,
-  type WebhookInstallationOwner,
 } from './upsert-cli-session-pull-requests';
+import type { WebhookInstallationOwner } from './tenant-predicates';
 
 const REPO = 'acme/pr-review-test';
 const NORMALIZED_GIT_URL = `https://github.com/${REPO}`;

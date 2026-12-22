@@ -27,7 +27,6 @@ import {
   isTextPart,
   type EventMessageUpdated,
   type EventMessagePartUpdated,
-  type EventMessagePartRemoved,
   type EventSessionStatus,
   type EventSessionCreated,
   type EventSessionUpdated,
@@ -71,8 +70,16 @@ type KilocodePayload = {
   properties: unknown;
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 function isKilocodePayload(data: unknown): data is KilocodePayload {
-  return typeof data === 'object' && data !== null && 'type' in data && 'properties' in data;
+  return isRecord(data) && typeof data.type === 'string' && 'properties' in data;
 }
 
 /**
@@ -88,7 +95,8 @@ type PendingPartEntry = {
  */
 function isAssistantMessageComplete(message: ProcessedMessage): boolean {
   if (!isAssistantMessage(message.info)) return false;
-  return message.info.time.completed !== undefined;
+  const time: unknown = message.info.time;
+  return isRecord(time) && time.completed !== undefined;
 }
 
 /**
@@ -246,8 +254,11 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Handle message.updated events - create or update message info.
    * Completed messages stay buffered so late metadata-only updates do not drop parts.
    */
-  function handleMessageUpdated(data: EventMessageUpdated['properties']): void {
-    const { info } = data;
+  function handleMessageUpdated(data: unknown): void {
+    if (!isRecord(data) || !isRecord(data.info)) return;
+    const infoRecord = data.info;
+    if (!isNonEmptyString(infoRecord.id) || !isNonEmptyString(infoRecord.sessionID)) return;
+    const info = infoRecord as unknown as EventMessageUpdated['properties']['info'];
     const sessionId = info.sessionID;
     const messageId = info.id;
     const key = messageKey(sessionId, messageId);
@@ -270,9 +281,20 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Handle message.part.updated events - update or queue parts.
    * Completed messages stay buffered so late part updates can still merge.
    */
-  function handleMessagePartUpdated(data: EventMessagePartUpdated['properties']): void {
+  function handleMessagePartUpdated(data: unknown): void {
+    if (!isRecord(data) || !isRecord(data.part)) return;
+    const rawPart = data.part;
+    if (
+      !isNonEmptyString(rawPart.id) ||
+      !isNonEmptyString(rawPart.sessionID) ||
+      !isNonEmptyString(rawPart.messageID)
+    ) {
+      return;
+    }
     // Strip large content from file parts immediately to reduce memory
-    const part = stripPartContentIfFile(data.part);
+    const part = stripPartContentIfFile(
+      rawPart as unknown as EventMessagePartUpdated['properties']['part']
+    );
     const sessionId = part.sessionID;
     const messageId = part.messageID;
     const key = messageKey(sessionId, messageId);
@@ -298,8 +320,12 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
   /**
    * Handle message.part.removed events.
    */
-  function handleMessagePartRemoved(data: EventMessagePartRemoved['properties']): void {
+  function handleMessagePartRemoved(data: unknown): void {
+    if (!isRecord(data)) return;
     const { sessionID, messageID, partID } = data;
+    if (!isNonEmptyString(sessionID) || !isNonEmptyString(messageID) || !isNonEmptyString(partID)) {
+      return;
+    }
     const key = messageKey(sessionID, messageID);
     const parentSessionId = getParentSessionId(sessionID);
 
@@ -315,8 +341,12 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Child session status events still trigger user message completion
    * but do NOT fire onSessionStatusChanged, onStreamingChanged, or toggle the streaming flag.
    */
-  function handleSessionStatus(data: EventSessionStatus['properties']): void {
-    const { status, sessionID } = data;
+  function handleSessionStatus(data: unknown): void {
+    if (!isRecord(data) || !isRecord(data.status)) return;
+    const sessionID = data.sessionID;
+    const statusRecord = data.status;
+    if (!isNonEmptyString(sessionID) || typeof statusRecord.type !== 'string') return;
+    const status = statusRecord as unknown as EventSessionStatus['properties']['status'];
     const fromChild = isChildSession(sessionID);
 
     if (!fromChild) {
@@ -342,10 +372,14 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
   /**
    * Handle session.created events - track session parent relationships.
    */
-  function handleSessionCreated(data: EventSessionCreated['properties']): void {
-    const { info } = data;
+  function handleSessionCreated(data: unknown): void {
+    if (!isRecord(data) || !isRecord(data.info)) return;
+    const infoRecord = data.info;
+    if (!isNonEmptyString(infoRecord.id)) return;
+    const info = infoRecord as unknown as EventSessionCreated['properties']['info'];
+    const parentID = typeof infoRecord.parentID === 'string' ? infoRecord.parentID : null;
 
-    sessionParents.set(info.id, info.parentID ?? null);
+    sessionParents.set(info.id, parentID);
 
     callbacks.onSessionCreated?.(info);
   }
@@ -353,8 +387,9 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
   /**
    * Handle session.updated events.
    */
-  function handleSessionUpdated(data: EventSessionUpdated['properties']): void {
-    const { info } = data;
+  function handleSessionUpdated(data: unknown): void {
+    if (!isRecord(data) || !isRecord(data.info)) return;
+    const info = data.info as unknown as EventSessionUpdated['properties']['info'];
     callbacks.onSessionUpdated?.(info);
   }
 
@@ -366,18 +401,21 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * When `terminated` is true, the session was already interrupted/disconnected
    * and this is just an aftershock from the CLI dying — skip the error banner.
    */
-  function handleSessionError(data: { sessionID?: string; error?: unknown }): void {
+  function handleSessionError(data: unknown): void {
     if (terminated) return;
 
-    const errorMessage = typeof data.error === 'string' ? data.error : 'Session error occurred';
-    const fromChild = isChildSession(data.sessionID);
+    const sessionID =
+      isRecord(data) && typeof data.sessionID === 'string' ? data.sessionID : undefined;
+    const errorMessage =
+      isRecord(data) && typeof data.error === 'string' ? data.error : 'Session error occurred';
+    const fromChild = isChildSession(sessionID);
 
     if (!fromChild && streaming) {
       streaming = false;
       callbacks.onStreamingChanged?.(false);
     }
 
-    callbacks.onError?.(errorMessage, data.sessionID);
+    callbacks.onError?.(errorMessage, sessionID);
   }
 
   /**
@@ -385,17 +423,15 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Tool-associated questions map callID→requestId for QuestionToolCard.
    * Standalone questions (no tool) are forwarded separately.
    */
-  function handleQuestionAsked(data: {
-    id: string;
-    questions?: Array<QuestionInfo>;
-    tool?: { callID: string };
-  }): void {
-    const requestId = data.id;
-    const callId = data.tool?.callID;
+  function handleQuestionAsked(data: unknown): void {
+    if (!isRecord(data)) return;
+    const requestId = typeof data.id === 'string' ? data.id : undefined;
+    const tool = isRecord(data.tool) ? data.tool : undefined;
+    const callId = tool && typeof tool.callID === 'string' ? tool.callID : undefined;
     if (requestId && callId) {
       callbacks.onQuestionAsked?.(requestId, callId);
-    } else if (requestId && !callId && data.questions) {
-      callbacks.onStandaloneQuestionAsked?.(requestId, data.questions);
+    } else if (requestId && !callId && Array.isArray(data.questions)) {
+      callbacks.onStandaloneQuestionAsked?.(requestId, data.questions as QuestionInfo[]);
     }
   }
 
@@ -405,7 +441,7 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Child session idle events still trigger user message completion
    * but do NOT toggle the streaming flag or fire onStreamingChanged.
    */
-  function handleSessionIdle(_data: { sessionID: string }): void {
+  function handleSessionIdle(_data: unknown): void {
     completeUserMessages();
   }
 
@@ -460,14 +496,19 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
     for (let i = 0; i < message.parts.length; i++) {
       const part = message.parts[i];
       if (!isToolPart(part)) continue;
-      if (part.state.status === 'completed' || part.state.status === 'error') continue;
+      const state = part.state;
+      if (!isRecord(state)) continue;
+      if (state.status === 'completed' || state.status === 'error') continue;
 
-      const start = part.state.status === 'running' ? part.state.time.start : now;
+      const start =
+        state.status === 'running' && isRecord(state.time) && typeof state.time.start === 'number'
+          ? state.time.start
+          : now;
       message.parts[i] = {
         ...part,
         state: {
           status: 'error',
-          input: part.state.input,
+          input: state.input,
           error: 'Connection lost',
           time: { start, end: now },
         },
@@ -483,12 +524,13 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * that never received time.completed from the server.
    * No ErrorBanner — the session is still alive; the user can retry.
    */
-  function handleSessionTurnClose(data: { sessionID?: string; reason?: string }): void {
-    if (data.reason !== 'error') {
+  function handleSessionTurnClose(data: unknown): void {
+    if (!isRecord(data) || data.reason !== 'error') {
       return;
     }
 
-    const fromChild = isChildSession(data.sessionID);
+    const sessionID = typeof data.sessionID === 'string' ? data.sessionID : undefined;
+    const fromChild = isChildSession(sessionID);
     forceCompleteAllMessages(fromChild);
   }
 
@@ -506,9 +548,9 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * These are NOT session.error — they come with { error, fatal } payloads.
    * Sets inline indicator via handleEvent in the consumer; no ErrorBanner.
    */
-  function handleBareError(data: { fatal?: boolean }): void {
+  function handleBareError(data: unknown): void {
     terminated = true;
-    if (data.fatal) {
+    if (isRecord(data) && data.fatal) {
       forceCompleteAllMessages();
     }
     if (streaming) {
@@ -530,12 +572,12 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Handle the wrapper's "complete" event — the execution is fully done
    * (including autocommit). This is the definitive "safe to send another message" signal.
    */
-  function handleExecutionComplete(data: Record<string, unknown>): void {
+  function handleExecutionComplete(data: unknown): void {
     if (streaming) {
       streaming = false;
       callbacks.onStreamingChanged?.(false);
     }
-    if (typeof data.currentBranch === 'string' && data.currentBranch) {
+    if (isRecord(data) && typeof data.currentBranch === 'string' && data.currentBranch) {
       callbacks.onBranchChanged?.(data.currentBranch);
     }
   }
@@ -544,11 +586,11 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Handle autocommit_started events.
    * Only fires callback if the event includes a messageId.
    */
-  function handleAutocommitStarted(data: { message?: string; messageId?: string }): void {
-    if (!data.messageId) return;
+  function handleAutocommitStarted(data: unknown): void {
+    if (!isRecord(data) || !isNonEmptyString(data.messageId)) return;
     const status: AutocommitStatus = {
       status: 'in_progress',
-      message: data.message ?? 'Committing changes...',
+      message: typeof data.message === 'string' ? data.message : 'Committing changes...',
       timestamp: new Date().toISOString(),
     };
     callbacks.onAutocommitUpdated?.(data.messageId, status);
@@ -559,22 +601,21 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
    * Only fires callback if the event includes a messageId.
    * Skipped autocommits are silently dropped (no map entry).
    */
-  function handleAutocommitCompleted(data: {
-    success?: boolean;
-    message?: string;
-    skipped?: boolean;
-    commitHash?: string;
-    commitMessage?: string;
-    messageId?: string;
-  }): void {
-    if (!data.messageId) return;
+  function handleAutocommitCompleted(data: unknown): void {
+    if (!isRecord(data) || !isNonEmptyString(data.messageId)) return;
     if (data.skipped) return;
+    const success = Boolean(data.success);
     const status: AutocommitStatus = {
-      status: data.success ? 'completed' : 'failed',
-      message: data.message ?? (data.success ? 'Changes committed' : 'Commit failed'),
+      status: success ? 'completed' : 'failed',
+      message:
+        typeof data.message === 'string'
+          ? data.message
+          : success
+            ? 'Changes committed'
+            : 'Commit failed',
       timestamp: new Date().toISOString(),
-      commitHash: data.commitHash,
-      commitMessage: data.commitMessage,
+      commitHash: typeof data.commitHash === 'string' ? data.commitHash : undefined,
+      commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage : undefined,
     };
     callbacks.onAutocommitUpdated?.(data.messageId, status);
   }
@@ -601,54 +642,49 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
 
     switch (streamEventType) {
       case 'message.updated':
-        handleMessageUpdated(data as EventMessageUpdated['properties']);
+        handleMessageUpdated(data);
         break;
 
       case 'message.part.updated':
-        handleMessagePartUpdated(data as EventMessagePartUpdated['properties']);
+        handleMessagePartUpdated(data);
         break;
 
       case 'message.part.removed':
-        handleMessagePartRemoved(data as EventMessagePartRemoved['properties']);
+        handleMessagePartRemoved(data);
         break;
 
       case 'session.status':
-        handleSessionStatus(data as EventSessionStatus['properties']);
+        handleSessionStatus(data);
         break;
 
       case 'session.created':
-        handleSessionCreated(data as EventSessionCreated['properties']);
+        handleSessionCreated(data);
         break;
 
       case 'session.updated':
-        handleSessionUpdated(data as EventSessionUpdated['properties']);
+        handleSessionUpdated(data);
         break;
 
       case 'session.error':
-        handleSessionError(data as { sessionID?: string; error?: unknown });
+        handleSessionError(data);
         break;
 
       case 'session.idle':
-        handleSessionIdle(data as { sessionID: string });
+        handleSessionIdle(data);
         break;
 
       case 'session.turn.close':
-        handleSessionTurnClose(data as { sessionID?: string; reason?: string });
+        handleSessionTurnClose(data);
         break;
 
       case 'question.asked':
-        handleQuestionAsked(
-          data as {
-            id: string;
-            questions?: Array<QuestionInfo>;
-            tool?: { callID: string };
-          }
-        );
+        handleQuestionAsked(data);
         break;
 
       case 'question.replied':
       case 'question.rejected': {
-        const requestID = (data as { requestID?: string }).requestID;
+        const requestID =
+          isRecord(data) && typeof data.requestID === 'string' ? data.requestID : undefined;
         if (requestID) {
           callbacks.onQuestionResolved?.(requestID);
         }
@@ -660,7 +696,7 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
         break;
 
       case 'error':
-        handleBareError(data as { fatal?: boolean });
+        handleBareError(data);
         break;
 
       case 'interrupted':
@@ -668,24 +704,15 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
         break;
 
       case 'complete':
-        handleExecutionComplete((data ?? {}) as Record<string, unknown>);
+        handleExecutionComplete(data);
         break;
 
       case 'autocommit_started':
-        handleAutocommitStarted(data as { message?: string; messageId?: string });
+        handleAutocommitStarted(data);
         break;
 
       case 'autocommit_completed':
-        handleAutocommitCompleted(
-          data as {
-            success?: boolean;
-            message?: string;
-            skipped?: boolean;
-            commitHash?: string;
-            commitMessage?: string;
-            messageId?: string;
-          }
-        );
+        handleAutocommitCompleted(data);
         break;
     }
   }

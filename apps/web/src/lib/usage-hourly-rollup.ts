@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 
+import { HOUR_MS, USAGE_HOURLY_START, USAGE_HOURLY_SETTLE_MS } from '@kilocode/db';
 import { usage_hourly, usage_hourly_hours, usage_hourly_late_arrivals } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
-import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { resolveLookupIds } from '@kilocode/db/lookup-ids';
@@ -11,11 +11,6 @@ import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
 export { USAGE_HOURLY_START };
 
-// Allow routine in-flight writes to finish before the :07 run. Later queue
-// deliveries and replays mark the original UTC hour for repair at ingestion.
-const HOUR_SETTLE_MS = 5 * 60 * 1000;
-
-const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;
 
 // A busy hour is ~800k usage rows, so a 5-minute slice reads ~70k and takes
@@ -87,11 +82,11 @@ const MEASURE_NAMES = [
 
 /**
  * The hours that may be built at `now`, newest first, as ISO strings: every
- * hour from `USAGE_HOURLY_START` that has settled for `HOUR_SETTLE_MS`.
+ * hour from `USAGE_HOURLY_START` that has settled for `USAGE_HOURLY_SETTLE_MS`.
  */
 export function eligibleUsageHourlyHours(now: Date): string[] {
   const startMs = Date.parse(USAGE_HOURLY_START);
-  const latestEndMs = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+  const latestEndMs = Math.floor((now.getTime() - USAGE_HOURLY_SETTLE_MS) / HOUR_MS) * HOUR_MS;
   const hours: string[] = [];
   for (let endMs = latestEndMs; endMs - HOUR_MS >= startMs; endMs -= HOUR_MS) {
     hours.push(new Date(endMs - HOUR_MS).toISOString());

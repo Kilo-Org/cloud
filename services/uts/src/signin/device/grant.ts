@@ -143,7 +143,8 @@ export function deviceCodeGrant(
           result.refreshExpiresAt === null
             ? null
             : { token: refreshToken, expiresAt: result.refreshExpiresAt },
-          'device_code'
+          'device_code',
+          firstParty?.proof.jkt
         );
         // The device code is consumed before signing. Answering a retryable 5xx would make the
         // client replay the spent code and revoke its grant, so tell the client to start again.

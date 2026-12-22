@@ -1,5 +1,11 @@
 /* oxlint-disable max-lines -- the one UTS grant store keeps persistence, refresh, renewals, and revocation on the active owner */
-import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
+import {
+  audienceOfScope,
+  resourceOfAudience,
+  resourceOriginOf,
+  UTS_GRANT_TYPES,
+  type UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
 
@@ -18,6 +24,7 @@ import {
   nativeWidgetKeySchema,
   readScopedTokens,
   refreshGrantSchema,
+  requestUtsTicket,
   requestUtsTokens,
   revokeMobileGrant,
   tokenSelection,
@@ -680,21 +687,27 @@ async function renewOwner(input: {
       returned null so every waiter retries its own scope — and clearing the session would sign
       the account out over an optional permission. Only a grant the issuer no longer honours
       (`invalid_grant`) ends it. */
-    if (
-      error instanceof MobileUtsError &&
-      error.code === 'invalid_grant' &&
-      active === owner &&
-      isCurrentAuthEpoch(epoch) &&
-      !isSignOutActive()
-    ) {
-      active = undefined;
-      /* No provider may be mounted (a widget, a push, an approval action): retire the refused
-         grant durably before the refusal is reported, so a later launch reads signed out. */
-      await retireRefusedRenewal(session.refreshToken, session.key).catch(() => undefined);
-      await onGrantRefused?.(epoch);
-    }
+    await retireOnGrantRefusal(owner, error);
     throw error;
   }
+}
+
+/** Ends the owner when the issuer refused its grant (`invalid_grant`) and it is still current. */
+async function retireOnGrantRefusal(owner: Active, error: unknown): Promise<void> {
+  if (
+    !(error instanceof MobileUtsError) ||
+    error.code !== 'invalid_grant' ||
+    active !== owner ||
+    !isCurrentAuthEpoch(owner.epoch) ||
+    isSignOutActive()
+  ) {
+    return;
+  }
+  active = undefined;
+  /* No provider may be mounted (a widget, a push, an approval action): retire the refused
+     grant durably before the refusal is reported, so a later launch reads signed out. */
+  await retireRefusedRenewal(owner.session.refreshToken, owner.session.key).catch(() => undefined);
+  await onGrantRefused?.(owner.epoch);
 }
 
 async function renewAccess(input: {
@@ -749,6 +762,52 @@ async function awaitScopeToken(owner: Active, scope: string, epoch: number): Pro
     owner.renewals.delete(scope);
   }
   return awaitScopeToken(owner, scope, epoch);
+}
+
+/**
+ * A one-time ticket the personal grant mints at UTS `POST /tickets` for one object of
+ * `audience`, proven with the grant's DPoP key like a refresh. `organizationId` names the
+ * organization the object belongs to; the issuer checks the membership at mint and redemption.
+ */
+export async function mobileUtsTicket(input: {
+  purpose: UtsTicketPurpose;
+  audience: string;
+  resourceId: string;
+  organizationId?: string;
+  epoch: number;
+}): Promise<{ ticket: string; expiresAt: number }> {
+  if (active === undefined && !isSignOutActive()) {
+    await ensureMobileGrantRestored();
+  }
+  const owner = active;
+  if (
+    !owner ||
+    owner.epoch !== input.epoch ||
+    !isCurrentAuthEpoch(input.epoch) ||
+    isSignOutActive()
+  ) {
+    throw new MobileUtsError('resource_not_available');
+  }
+  const params = new URLSearchParams({
+    refresh_token: owner.session.refreshToken,
+    purpose: input.purpose,
+    resource: resourceOfAudience(input.audience),
+    resource_id: input.resourceId,
+  });
+  if (input.organizationId !== undefined) {
+    params.set('org', input.organizationId);
+  }
+  const issued = await requestUtsTicket(owner.session.key, params).catch(async (error: unknown) => {
+    await retireOnGrantRefusal(owner, error);
+    throw error;
+  });
+  if (active !== owner || !isCurrentAuthEpoch(input.epoch) || isSignOutActive()) {
+    throw new MobileUtsError('superseded');
+  }
+  if (issued.purpose !== input.purpose || issued.audience !== input.audience) {
+    throw new MobileUtsError('invalid_response');
+  }
+  return { ticket: issued.ticket, expiresAt: Date.now() + issued.expires_in * 1000 };
 }
 
 /** A token for one scope from the personal grant. */

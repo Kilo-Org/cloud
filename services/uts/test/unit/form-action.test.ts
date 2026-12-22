@@ -72,24 +72,40 @@ describe('clientReturnOrigin', () => {
     }
   });
 
-  it('gives null when client_id or redirect_uri is missing or repeated', () => {
-    const callback = CALLBACKS.production;
+  it.each(['production', 'development'] as const)(
+    'gives the sole registered origin for an omitted redirect_uri in %s',
+    environment => {
+      const returnTo = authorizePath([['client_id', 'kilo-web']]);
+      expect(clientReturnOrigin(returnTo, environment)).toBe(
+        new URL(CALLBACKS[environment]).origin
+      );
+    }
+  );
+
+  it('gives null when client_id is missing or repeated', () => {
     for (const params of [
-      [['redirect_uri', callback]],
-      [['client_id', 'kilo-web']],
+      [['redirect_uri', CALLBACKS.production]],
       [
         ['client_id', 'kilo-web'],
         ['client_id', 'kilo-web'],
-        ['redirect_uri', callback],
       ],
       [
         ['client_id', 'kilo-web'],
-        ['redirect_uri', callback],
-        ['redirect_uri', 'https://evil.example/api/auth/uts/callback'],
+        ['client_id', 'kilo-web'],
+        ['redirect_uri', CALLBACKS.production],
       ],
     ] as const) {
       expect(clientReturnOrigin(authorizePath(params), 'production')).toBeNull();
     }
+  });
+
+  it('gives null when redirect_uri is repeated', () => {
+    const returnTo = authorizePath([
+      ['client_id', 'kilo-web'],
+      ['redirect_uri', CALLBACKS.production],
+      ['redirect_uri', 'https://evil.example/api/auth/uts/callback'],
+    ]);
+    expect(clientReturnOrigin(returnTo, 'production')).toBeNull();
   });
 
   it('gives null for every client but the web client', () => {

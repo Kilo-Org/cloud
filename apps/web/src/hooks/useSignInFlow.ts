@@ -561,11 +561,13 @@ export function useSignInFlow({
         const resolution = resolveSignInMethods(checkResult.providers);
         if (resolution.kind === 'automatic-oauth') {
           if (!isCurrent()) return;
-          saveHint({
-            lastEmail: email,
-            lastAuthMethod: resolution.provider,
-            lastLogin: new Date().toISOString(),
-          });
+          if (resolution.provider !== 'fake-login') {
+            saveHint({
+              lastEmail: email,
+              lastAuthMethod: resolution.provider,
+              lastLogin: new Date().toISOString(),
+            });
+          }
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
@@ -760,11 +762,13 @@ export function useSignInFlow({
         // This takes precedence over email lookup to honor user's explicit choice
         if (pendingSignIn) {
           // Save hint with email if available for better returning user experience
-          saveHint({
-            lastEmail: email || undefined,
-            lastAuthMethod: pendingSignIn,
-            lastLogin: new Date().toISOString(),
-          });
+          if (pendingSignIn !== 'fake-login') {
+            saveHint({
+              lastEmail: email || undefined,
+              lastAuthMethod: pendingSignIn,
+              lastLogin: new Date().toISOString(),
+            });
+          }
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
@@ -875,11 +879,13 @@ export function useSignInFlow({
 
       try {
         // Save hint before redirecting so returning user experience works
-        saveHint({
-          lastEmail: email,
-          lastAuthMethod: provider,
-          lastLogin: new Date().toISOString(),
-        });
+        if (provider !== 'fake-login') {
+          saveHint({
+            lastEmail: email,
+            lastAuthMethod: provider,
+            lastLogin: new Date().toISOString(),
+          });
+        }
         setFlowState('redirecting');
         await startProvider(provider);
         return true;

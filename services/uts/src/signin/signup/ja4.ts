@@ -1,8 +1,8 @@
 import {
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
-  UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE,
-  firstPartyClient,
+  kiloWebSignupJa4Callback,
+  signupJa4TransactionOf,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import {
@@ -14,21 +14,13 @@ import {
 } from '../../db/client';
 import { signInSignupJa4 } from '../../db/schema';
 import type { UtsConfig } from '../../env';
-import { paramsOf } from '../../oauth/params';
 import { randomCredential, sha256 } from '../../token/credentials';
 import { bytes, col } from '../identity-settlement';
 
 const signal = signInSignupJa4;
 const now = sql<string>`now()`;
-const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
 
 type SignupJa4Config = Pick<UtsConfig, 'endpoints' | 'environment'>;
-
-function registeredWebCallback(config: SignupJa4Config): string | undefined {
-  if (webClient?.kind !== 'confidential_web') return undefined;
-  const callbacks = webClient.redirectUris[config.environment];
-  return callbacks.length === 1 ? callbacks[0] : undefined;
-}
 
 function transactionHash(issuer: string, callback: string, state: string, challenge: string) {
   return sha256(
@@ -42,7 +34,7 @@ export function signupJa4Hash(
   state: string,
   challenge: string
 ): Promise<Uint8Array> | null {
-  const callback = registeredWebCallback(config);
+  const callback = kiloWebSignupJa4Callback(config.environment);
   return callback === undefined
     ? null
     : transactionHash(config.endpoints.issuer, callback, state, challenge);
@@ -54,29 +46,19 @@ export function signupJa4HashOfReturn(
   returnTo: string
 ): Promise<Uint8Array> | null {
   if (!returnTo.startsWith(`${UTS_AUTHORIZE_PATH}?`) || returnTo.includes('#')) return null;
-  const callback = registeredWebCallback(config);
+  const callback = kiloWebSignupJa4Callback(config.environment);
   if (callback === undefined) return null;
-  const params = paramsOf(new URLSearchParams(returnTo.slice(UTS_AUTHORIZE_PATH.length + 1)));
-  const client = params.one('client_id');
-  const redirect = params.one('redirect_uri');
-  const method = params.one('code_challenge_method');
-  const state = params.one('state');
-  const challenge = params.one('code_challenge');
-  if (
-    client.status !== 'present' ||
-    client.value !== KILO_WEB_CLIENT_ID ||
-    redirect.status !== 'present' ||
-    redirect.value !== callback ||
-    method.status !== 'present' ||
-    method.value !== 'S256' ||
-    state.status !== 'present' ||
-    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(state.value) ||
-    challenge.status !== 'present' ||
-    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(challenge.value)
-  ) {
-    return null;
-  }
-  return transactionHash(config.endpoints.issuer, callback, state.value, challenge.value);
+  const transaction = signupJa4TransactionOf(
+    new URLSearchParams(returnTo.slice(UTS_AUTHORIZE_PATH.length + 1)),
+    callback
+  );
+  if (transaction === null) return null;
+  return transactionHash(
+    config.endpoints.issuer,
+    callback,
+    transaction.state,
+    transaction.codeChallenge
+  );
 }
 
 export function signupJa4CookieName(txHash: Uint8Array): string {

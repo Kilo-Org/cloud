@@ -142,10 +142,19 @@ function audiences(count: number): Array<{ audience: string; scope: string }> {
 describe('access token header', () => {
   it.each([
     ['EdDSA with kid and at+jwt', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 application/at+jwt', { alg: 'EdDSA', typ: 'application/at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 uppercase AT+JWT', { alg: 'EdDSA', typ: 'AT+JWT', kid: 'k1' }, true],
+    [
+      'RFC 9068 mixed-case Application/At+Jwt',
+      { alg: 'EdDSA', typ: 'Application/At+Jwt', kid: 'k1' },
+      true,
+    ],
     ['extra header parameters', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1', cty: 'x' }, true],
     ['alg none', { alg: 'none', typ: 'at+jwt', kid: 'k1' }, false],
     ['alg HS256', { alg: 'HS256', typ: 'at+jwt', kid: 'k1' }, false],
     ['typ JWT', { alg: 'EdDSA', typ: 'JWT', kid: 'k1' }, false],
+    ['typ application/jwt', { alg: 'EdDSA', typ: 'application/jwt', kid: 'k1' }, false],
+    ['typ text/at+jwt', { alg: 'EdDSA', typ: 'text/at+jwt', kid: 'k1' }, false],
     ['missing kid', { alg: 'EdDSA', typ: 'at+jwt' }, false],
     ['empty kid', { alg: 'EdDSA', typ: 'at+jwt', kid: '' }, false],
   ])('%s', (_name, header, accepted) => {
@@ -156,7 +165,15 @@ describe('access token header', () => {
 describe('access token claims', () => {
   it.each([
     ['the service profile', serviceClaims(), true],
-    ['unknown claims', serviceClaims({ cnf: { jkt: 'x' }, extra: 1 }), true],
+    ['unknown claims', serviceClaims({ future_claim: { nested: 'x' }, extra: 1 }), true],
+    ['valid RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'A'.repeat(43) } }), true],
+    [
+      'non-canonical RFC 9449 cnf.jkt (non-zero trailing padding bits)',
+      serviceClaims({ cnf: { jkt: `${'A'.repeat(42)}B` } }),
+      false,
+    ],
+    ['malformed RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'x' } }), false],
+    ['forward-compatible RFC 7800 cnf member', serviceClaims({ cnf: { x5t: 'abc' } }), true],
     [
       'a user token with org, sid, act, amr',
       serviceClaims({

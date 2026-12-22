@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import {
   UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_CLIENT_ATTESTATION_POP_TYP,
@@ -13,15 +14,17 @@ import {
   jwtVerify,
 } from 'jose';
 import { z } from 'zod';
+import type { JtiUse } from '../bff/client-auth';
+import { sha256 } from '../token/credentials';
 
 /**
  * OAuth 2.0 Attestation-Based Client Authentication
  * (draft-ietf-oauth-attestation-based-client-auth-11): a Client Attestation JWT, signed by an
  * attester UTS trusts, binds `client_id` (`sub`) to an instance key (`cnf.jwk`); the PoP JWT,
- * signed by that key, proves possession for this authorization server (`aud`) right now (`iat`).
+ * signed by that key, proves possession for this authorization server (`aud`) right now (`iat`)
+ * and carries a single-use `jti` (returned as `jtiUse` for consumption in `uts.dpop_proofs`).
  * The existing `UTS_ATTESTATION_PARAMS` form-parameter path stays the mobile gate; this module
- * only verifies the header pair. The PoP `jti` is not recorded: a PoP stays usable for its
- * `CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS` window, and only to this issuer and this `client_id`.
+ * verifies the header pair and optional stateless challenge.
  */
 
 /** The JWS algorithms UTS accepts on both JWTs, as the metadata publishes them. */
@@ -29,6 +32,8 @@ export const CLIENT_ATTESTATION_ALGORITHMS = ['EdDSA', 'ES256'];
 /** How old a PoP `iat` may be, and how far ahead a skewed clock may put it. */
 export const CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS = 300;
 const CLOCK_TOLERANCE_SECONDS = 30;
+/** Extra ledger retention margin past `iat + maxTokenAge + skew` to cover Worker/DB clock drift. */
+const CLIENT_ATTESTATION_POP_REPLAY_MARGIN_SECONDS = 60;
 
 const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
 
@@ -135,7 +140,7 @@ const PopClaimsSchema = z.object({
 
 export type ClientAttestationOutcome =
   | { status: 'absent' }
-  | { status: 'valid'; clientId: string; attester: string }
+  | { status: 'valid'; clientId: string; attester: string; jtiUse: JtiUse }
   | { status: 'invalid'; reason: string };
 
 export type ClientAttestationInput = {
@@ -146,8 +151,10 @@ export type ClientAttestationInput = {
   issuer: string;
   /** The public keys of a trusted attester, by its `iss`; null when UTS does not trust it. */
   attesterKey: (iss: string) => JWTVerifyGetKey | null;
-  /** The challenge UTS issued, when it requires one. */
+  /** Exact expected challenge string, when caller pins one directly. */
   challenge?: string | null;
+  /** Verifies a presented PoP `challenge` claim against stateless HMAC challenges (draft-11 §7). */
+  verifyChallenge?: (challenge: string) => Promise<boolean>;
   now?: Date;
 };
 
@@ -240,5 +247,29 @@ export async function verifyClientAttestation(
   if (input.challenge != null && popClaims.data.challenge !== input.challenge) {
     return invalid('client attestation PoP challenge');
   }
-  return { status: 'valid', clientId: input.clientId, attester: claims.data.iss };
+  if (
+    input.challenge == null &&
+    popClaims.data.challenge !== undefined &&
+    (input.verifyChallenge === undefined ||
+      !(await input.verifyChallenge(popClaims.data.challenge)))
+  ) {
+    return invalid('client attestation PoP challenge');
+  }
+  const [jkt, jtiDigest] = await Promise.all([
+    sha256(`client_attestation_pop:${claims.data.iss}\u0000${input.clientId}`),
+    sha256(popClaims.data.jti),
+  ]);
+  const expiresAt = new Date(
+    (Math.ceil(popClaims.data.iat) +
+      CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS +
+      CLOCK_TOLERANCE_SECONDS +
+      CLIENT_ATTESTATION_POP_REPLAY_MARGIN_SECONDS) *
+      1000
+  );
+  return {
+    status: 'valid',
+    clientId: input.clientId,
+    attester: claims.data.iss,
+    jtiUse: { jkt, jti: Buffer.from(jtiDigest).toString('hex'), expiresAt },
+  };
 }

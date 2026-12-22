@@ -475,13 +475,22 @@ export function getFindingLifecycleStatusPresentation(finding: SecurityFinding):
   return { label: finding.status, tone: 'neutral' };
 }
 
+export const SECURITY_DISMISSAL_REASONS = [
+  'fix_started',
+  'no_bandwidth',
+  'tolerable_risk',
+  'inaccurate',
+  'not_used',
+] as const;
+export type SecurityDismissalReason = (typeof SECURITY_DISMISSAL_REASONS)[number];
+
 const DISMISSAL_REASON_LABELS = {
   fix_started: 'a fix has already started',
   no_bandwidth: 'no bandwidth is available',
   tolerable_risk: 'the risk is tolerable',
   inaccurate: 'the finding is inaccurate',
   not_used: 'vulnerable code is not used',
-} as const;
+} as const satisfies Record<SecurityDismissalReason, string>;
 
 /** Own-property lookup so inherited names such as 'constructor' cannot leak. */
 function ownLabel<T extends Record<string, string>>(table: T, key: string): string | undefined {

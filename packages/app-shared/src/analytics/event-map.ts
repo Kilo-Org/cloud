@@ -36,6 +36,61 @@ export const FEEDBACK_SENTIMENTS = ['positive', 'negative'] as const;
 export const CONSENT_OUTCOME_ACTIONS = ['accepted', 'optional_changed', 'revoked'] as const;
 export const NOTIFICATION_PERMISSION_OUTCOMES = ['granted', 'denied'] as const;
 export const NOTIFICATION_TOKEN_ACTIONS = ['registered', 'unregistered'] as const;
+export const PURCHASE_FAILURE_REASONS = [
+  'user_cancelled',
+  'payment_declined',
+  'network',
+  'store_unavailable',
+  'validation',
+  'unknown',
+] as const;
+export const PURCHASE_FAILURE_STEPS = [
+  'initiate',
+  'payment_sheet',
+  'confirmation',
+  'verification',
+] as const;
+export const UX_FAILURE_CODES = [
+  'generic',
+  'load_failed',
+  'save_failed',
+  'delete_failed',
+  'network',
+  'unauthorized',
+  'validation',
+  'not_found',
+  'timeout',
+  'unknown',
+] as const;
+export type UxFailureCode = (typeof UX_FAILURE_CODES)[number];
+export const UX_FAILURE_FLOWS = [
+  'auth',
+  'billing',
+  'byok',
+  'checkout',
+  'custom_routers',
+  'environment_build',
+  'organizations',
+  'session_share',
+  'sessions',
+  'settings',
+  'unknown',
+] as const;
+export type UxFailureFlow = (typeof UX_FAILURE_FLOWS)[number];
+export const UX_FAILURE_STEPS = [
+  'cancel',
+  'connect',
+  'create',
+  'delete',
+  'destroy',
+  'load',
+  'reprovision',
+  'save',
+  'start',
+  'submit',
+  'unknown',
+] as const;
+export type UxFailureStep = (typeof UX_FAILURE_STEPS)[number];
 
 // Browser extension event vocabularies (shared by the extension producer and
 // the analytics catalog so payload drift fails schema validation).
@@ -144,6 +199,7 @@ export const CONSENT_OUTCOME_EVENT = 'consent_outcome';
 export const NOTIFICATION_PERMISSION_RESPONDED_EVENT = 'notification_permission_responded';
 export const NOTIFICATION_TOKEN_UPDATED_EVENT = 'notification_token_updated';
 export const ORGANIZATION_MEMBER_JOINED_EVENT = 'organization_member_joined';
+export const UX_FAILURE_EVENT = 'ux_failure';
 
 // New terminal outcome events (Wave 2 ledger settle path only).
 export const SESSION_CREATE_SETTLED_EVENT = 'session_create_settled';
@@ -230,7 +286,13 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     .strict(),
   [KILO_PASS_PURCHASE_STARTED_EVENT]: z.object({}).strict(),
   [KILO_PASS_PURCHASE_COMPLETED_EVENT]: z.object({}).strict(),
-  [KILO_PASS_PURCHASE_FAILED_EVENT]: z.object({}).strict(),
+  [KILO_PASS_PURCHASE_FAILED_EVENT]: z
+    .object({
+      reason: z.enum(PURCHASE_FAILURE_REASONS).optional(),
+      step: z.enum(PURCHASE_FAILURE_STEPS).optional(),
+      duration_ms: metric.optional(),
+    })
+    .strict(),
   [APP_STARTUP_EVENT]: z
     .object({
       outcome: z.enum(STARTUP_OUTCOMES),
@@ -289,6 +351,14 @@ export const ANALYTICS_EVENT_SCHEMAS = {
   [ORGANIZATION_MEMBER_JOINED_EVENT]: z
     .object({
       role: z.enum(ORGANIZATION_ROLES),
+    })
+    .strict(),
+  [UX_FAILURE_EVENT]: z
+    .object({
+      surface: z.enum(ANALYTICS_SOURCES),
+      code: z.enum(UX_FAILURE_CODES),
+      flow: z.enum(UX_FAILURE_FLOWS).optional(),
+      step: z.enum(UX_FAILURE_STEPS).optional(),
     })
     .strict(),
 

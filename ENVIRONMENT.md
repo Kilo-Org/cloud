@@ -142,7 +142,8 @@ accepts the token, `sts` accepts only the token).
 - `PAGES_MEMBER_SEARCH_ENABLED` - On by default so Pages deployments can search organization members by name; set to exact `false` to turn it off (the exchange advertises no `member_search` in `directory.capabilities` and mints no `member_search_proof`, and `/api/pages-auth/organization-members` answers 404). Relies on the `kilocode-app` Vercel Firewall rules `pages-member-search-searcher` and `pages-member-search-deployment`, each over a 60 second window; without them every search answers 503. Set on the `kilocode-app` project on Vercel; changes take effect on redeploy. [SERVER]
 - `DEBUG_SHOW_DEV_UI` - Enables dev-only UI elements (debug panels, admin buttons); checked in `packages/web-shared/src/lib/constants.ts` and `apps/web/src/app/(app)/profile/page.tsx`. [SERVER]
 - `TRPC_TIMING_LOGGING` - Enables tRPC timing logs in development; checked in `packages/web-shared/src/lib/trpc/init.ts`. [SERVER]
-- `TRPC_TIMING_SAMPLE_RATE` - Sample rate (`0`-`1`) for non-mobile request timing lines; mobile clients are always logged. Defaults to `0.01` when unset or malformed; read in `packages/web-shared/src/lib/observability/request-timing.ts`. [SERVER]
+- `TRPC_TIMING_SAMPLE_RATE` - Sample rate (`0`-`1`) for non-mobile successful request timing lines; mobile clients are always logged. Failures are not sampled by this rate: they default to 100% via `TRPC_TIMING_FAILURE_SAMPLE_RATE`. Defaults to `0.01` when unset or malformed; read in `packages/web-shared/src/lib/observability/request-timing.ts`. [SERVER]
+- `TRPC_TIMING_FAILURE_SAMPLE_RATE` - Sample rate (`0`-`1`, clamped) for failed request timing lines (`ok: false` or HTTP status `>= 400`). Defaults to `1` (100%) when unset or malformed; ops can set it (e.g. `0` or `0.1`) without a deploy to throttle failure logging during an abusive 401/429 spike. Read in `packages/web-shared/src/lib/observability/request-timing.ts`. [SERVER]
 - `USAGE_RECORD_COMPLETION_SAMPLE_RATE` - Production success sample rate (`0`-`1`) for shared gateway/HTTP writer `usage_record_completion` logs; defaults to `1` (100%) when unset, blank, malformed or out of range. `0` disables recorded/duplicate completion logs; `1` logs every success. Not-recorded/errors and nonproduction completions always log. Set consistently on gateway and HTTP writer apps and redeploy to change it; read in `packages/web-shared/src/lib/ai-gateway/usage-record-diagnostics.ts`. [SERVER]
 - `JEST_MAX_WORKERS` - Limits max worker threads for Jest; read in `apps/web/jest.config.ts`. [SERVER]
 - `JEST_SILENT` - When `false`, shows verbose Jest output; read in `apps/web/jest.config.ts` and `apps/web/.env.test`. [SERVER]
@@ -166,7 +167,7 @@ accepts the token, `sts` accepts only the token).
 - `SENTRY_ORG` - Sentry organization slug for source map uploads; used in `apps/web/next.config.mjs` and `apps/ai-gateway/next.config.mjs`. `[SECRET]`
 - `SENTRY_PROJECT` - Sentry project slug for source map uploads; used in `apps/web/next.config.mjs` and `apps/ai-gateway/next.config.mjs`. `[SECRET]`
 - `SENTRY_AUTH_TOKEN` - Sentry auth token for source map uploads; used in `apps/web/next.config.mjs`, `apps/ai-gateway/next.config.mjs`, and Cloud Agent deployment CI. Cloud Agent uploads target `kilo-code/kilo-cloud-agent`; the token must never enter sandbox environments or image build arguments. `[SECRET]`
-- `NEXT_PUBLIC_SENTRY_DSN` - Sentry DSN for server and Edge runtime error reporting; used in `apps/web/sentry.edge.config.ts` and `packages/web-shared/src/lib/observability/sentry-server.ts`. `[PUBLIC]`
+- `NEXT_PUBLIC_SENTRY_DSN` - Sentry DSN for server, Edge runtime and browser error reporting; used in `apps/web/sentry.edge.config.ts`, `packages/web-shared/src/lib/observability/sentry-server.ts` and `apps/web/src/instrumentation-client.ts` (browser, exceptions only, skipped in development). `[PUBLIC]`
 
 ### Marketing Tags
 
@@ -390,7 +391,7 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `FACTORY_DATABASE_URL` - Optional pooled TLS connection to the dedicated `factory` PostgreSQL database as `factory_app`. Production Web STS only, no shared DB fallback. See the [Factory operator runbook](docs/factory-operations.md). `[SECRET]`
 - `FACTORY_MIGRATION_DATABASE_URL` - Direct owner connection to the dedicated `factory` database for migrations only. Operator shell only, never deployed. `[SECRET]`
 - `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for Factory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token.
-- `FACTORY_ENABLED` - Off by default. `true` allows browser access only for active platform admins with **Factory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
+- `FACTORY_ENABLED` - Off by default. `true` allows browser and owner-scoped personal API access to Factory only for active platform admins with **Factory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
 - `DATA_EXPORT_DATABASE_CA` - Optional CA certificate content (PEM) for the data export database, for when it does not share the primary's CA. Falls back to `DATABASE_CA`; remote connections require TLS either way. [SERVER]
 
 ### Redis & Queue
@@ -1086,6 +1087,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `O11Y_ENVIRONMENT` | `worker:o11y-local` | — | `local` | Cloudflare Worker Wrangler non-secret variable `O11Y_ENVIRONMENT`. |
 | `O11Y_SERVICE_URL_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-ai-gateway). |
 | `O11Y_SERVICE_URL_APP` | `vercel:kilocode-app` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-app). |
+| `O11Y_SIGNALS_ENABLED` | `worker:o11y`, `worker:o11y-local` | — | `false` | Cloudflare Worker Wrangler non-secret variable `O11Y_SIGNALS_ENABLED`. |
 | `OIDC_AUDIENCE_BASE` | `worker:gmail-push` | — | `https://kiloclaw-gmail.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `OIDC_AUDIENCE_BASE`. |
 | `OPENAI_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Production OpenAI OAuth client identifier. |
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
@@ -1166,6 +1168,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SESSION_INGEST_WS_URL` | `eas:shared` | — | `wss://ingest.kilosessions.ai` | Session ingest WebSocket URL for the mobile app. |
 | `SESSION_SHARE_TOKEN_MIN_IAT` | `worker:session-ingest` | — | `0` | Cloudflare Worker Wrangler non-secret variable `SESSION_SHARE_TOKEN_MIN_IAT`. |
 | `SESSION_SYNC_LOCAL_SECRET_BINDINGS` | `worker:session-sync-local` | — | `true` | Cloudflare Worker Wrangler non-secret variable `SESSION_SYNC_LOCAL_SECRET_BINDINGS`. |
+| `SIGNALS_DISPATCH_MODE` | `worker:o11y`, `worker:o11y-local` | — | `shadow` | Cloudflare Worker Wrangler non-secret variable `SIGNALS_DISPATCH_MODE`. |
 | `SIGNIN_ANACONDA_CLIENT_ID` | `worker:uts` | — | `e71c4d81-129a-483b-aacc-706bfa923035` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANACONDA_CLIENT_ID`. |
 | `SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE` | `worker:uts` | — | `https://auth.claude.com` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE`. |
 | `SIGNIN_ANTHROPIC_ASSERTION_ISSUER` | `worker:uts` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_ISSUER`. |

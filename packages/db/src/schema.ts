@@ -92,6 +92,9 @@ import {
   FeedbackSource,
   CliSessionSharedState,
   WorkspaceFolderColor,
+  WorkspaceFolderKind,
+  SmartFolderPreset,
+  WorkspaceSortMode,
   TodoItemSessionOrigin,
   SecurityAuditLogAction,
   SecurityAuditLogActorType,
@@ -262,18 +265,20 @@ import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
  * @param enumObj - The enum object containing the allowed values
  * @returns Complete check constraint ready to use in table definition
  */
+function enumValueSql(value: string) {
+  return sql.raw(`'${value}'`);
+}
+
+function enumValuesSql(enumObj: Record<string, string>) {
+  return sql.join(Object.values(enumObj).map(enumValueSql), sql.raw(', '));
+}
+
 export function enumCheck<T extends Record<string, string>>(
   name: string,
   column: DrizzleAnyPgColumn,
   enumObj: T
 ) {
-  return check(
-    name,
-    sql`${column} IN (${sql.join(
-      Object.values(enumObj).map(v => sql.raw(`'${v}'`)),
-      sql.raw(', ')
-    )})`
-  );
+  return check(name, sql`${column} IN (${enumValuesSql(enumObj)})`);
 }
 
 export const StripeServiceFeeFlow = {
@@ -354,6 +359,9 @@ export const SCHEMA_CHECK_ENUMS = {
   KiloPassOrgIssuanceKind,
   CliSessionSharedState,
   WorkspaceFolderColor,
+  WorkspaceFolderKind,
+  SmartFolderPreset,
+  WorkspaceSortMode,
   TodoItemSessionOrigin,
   SecurityAuditLogAction,
   SecurityAuditLogActorType,
@@ -8086,9 +8094,9 @@ export const cloud_agent_workspace_folders = pgTable(
     name: text().notNull(),
     color: text().$type<WorkspaceFolderColor>().notNull().default(WorkspaceFolderColor.Default),
     position: integer().notNull(),
-    kind: text().$type<'manual' | 'smart'>().notNull().default('manual'),
-    smart_preset: text().$type<'needs_you' | 'in_review' | 'done'>(),
-    sort_mode: text().$type<'manual' | 'created' | 'activity'>().notNull().default('manual'),
+    kind: text().$type<WorkspaceFolderKind>().notNull().default(WorkspaceFolderKind.Manual),
+    smart_preset: text().$type<SmartFolderPreset>(),
+    sort_mode: text().$type<WorkspaceSortMode>().notNull().default(WorkspaceSortMode.Manual),
     manual_worktree_order: text()
       .array()
       .notNull()
@@ -8112,15 +8120,12 @@ export const cloud_agent_workspace_folders = pgTable(
       sql`char_length(btrim(${table.name})) BETWEEN 1 AND 200 AND ${table.name} = btrim(${table.name})`
     ),
     check('cloud_agent_workspace_folders_position_check', sql`${table.position} >= 0`),
-    check('cloud_agent_workspace_folders_kind_check', sql`${table.kind} IN ('manual', 'smart')`),
+    enumCheck('cloud_agent_workspace_folders_kind_check', table.kind, WorkspaceFolderKind),
     check(
       'cloud_agent_workspace_folders_smart_preset_check',
-      sql`(${table.kind} = 'manual' AND ${table.smart_preset} IS NULL) OR (${table.kind} = 'smart' AND ${table.smart_preset} IS NOT NULL AND ${table.smart_preset} IN ('needs_you', 'in_review', 'done'))`
+      sql`(${table.kind} = ${enumValueSql(WorkspaceFolderKind.Manual)} AND ${table.smart_preset} IS NULL) OR (${table.kind} = ${enumValueSql(WorkspaceFolderKind.Smart)} AND ${table.smart_preset} IS NOT NULL AND ${table.smart_preset} IN (${enumValuesSql(SmartFolderPreset)}))`
     ),
-    check(
-      'cloud_agent_workspace_folders_sort_mode_check',
-      sql`${table.sort_mode} IN ('manual', 'created', 'activity')`
-    ),
+    enumCheck('cloud_agent_workspace_folders_sort_mode_check', table.sort_mode, WorkspaceSortMode),
     uniqueIndex('UQ_cloud_agent_workspace_folders_smart_preset')
       .on(table.kilo_user_id, sql`coalesce(${table.organization_id}::text, '')`, table.smart_preset)
       .where(sql`${table.kind} = 'smart'`)
@@ -8545,7 +8550,10 @@ export const session_closed_turns = pgTable(
     index('IDX_session_closed_turns_org_closed_at').on(table.organization_id, table.closed_at),
     check(
       'session_closed_turns_reason_check',
-      sql`${table.reason} IN ('completed', 'error', 'interrupted', 'superseded')`
+      sql`${table.reason} IN (${sql.join(
+        SESSION_CLOSED_TURN_REASONS.map(reason => sql.raw(`'${reason}'`)),
+        sql.raw(', ')
+      )})`
     ),
   ]
 );
@@ -11295,7 +11303,7 @@ export const cloud_agent_user_settings = pgTable(
     kilo_user_id: text()
       .primaryKey()
       .references(() => kilocode_users.id, { onDelete: 'cascade' }),
-    workspace_order: text().$type<'manual' | 'created' | 'activity'>().notNull().default('manual'),
+    workspace_order: text().$type<WorkspaceSortMode>().notNull().default(WorkspaceSortMode.Manual),
     builtin_agents: jsonb().$type<CloudAgentBuiltinAgentOverrides>().notNull().default({}),
     model_context_limits: jsonb().$type<CloudAgentModelContextLimits>().notNull().default({}),
     web_search_enabled: boolean().notNull().default(true),
@@ -11309,9 +11317,10 @@ export const cloud_agent_user_settings = pgTable(
       .$onUpdateFn(() => sql`now()`),
   },
   table => [
-    check(
+    enumCheck(
       'cloud_agent_user_settings_workspace_order_check',
-      sql`${table.workspace_order} IN ('manual', 'created', 'activity')`
+      table.workspace_order,
+      WorkspaceSortMode
     ),
   ]
 );

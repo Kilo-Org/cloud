@@ -1,5 +1,7 @@
 import { type StsBrokerEnv } from './secrets';
 import {
+  BENCHMARK_CLASSIFIER_WINNER_PATH,
+  BENCHMARK_ROUTING_TABLE_PATH,
   BenchmarkRoutingTableResponseSchema,
   ClassifierWinnerResponseSchema,
   CustomRouterBenchmarkContextSchema,
@@ -18,14 +20,13 @@ import {
   type CustomRoutingTable,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import type { BundleBinding } from '@kilocode/secrets-client';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
 } from '@kilocode/sts-contracts';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { internalAuthorization } from './internal-authorization';
 
 /**
@@ -97,8 +98,8 @@ export async function fetchRoutingTableFromOrigin(
 ): Promise<RoutingTable | null> {
   const path =
     router === DEFAULT_AUTO_ROUTER
-      ? '/admin/routing-table'
-      : `/admin/routing-table?router=${router}`;
+      ? BENCHMARK_ROUTING_TABLE_PATH
+      : `${BENCHMARK_ROUTING_TABLE_PATH}?router=${router}`;
   const body = await fetchBenchmarkJson(env, path, undefined, ctx);
   const parsed = BenchmarkRoutingTableResponseSchema.safeParse(body);
   if (!parsed.success) {
@@ -113,7 +114,7 @@ export async function fetchClassifierWinnerFromOrigin(
   env: BenchmarkEnv,
   ctx?: SecretsExecutionContext
 ): Promise<ClassifierWinner | null> {
-  const body = await fetchBenchmarkJson(env, '/admin/classifier-winner', undefined, ctx);
+  const body = await fetchBenchmarkJson(env, BENCHMARK_CLASSIFIER_WINNER_PATH, undefined, ctx);
   const parsed = ClassifierWinnerResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new Error(

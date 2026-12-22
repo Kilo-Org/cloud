@@ -568,8 +568,10 @@ export function useCloudAgentTerminal({
             cols: dims?.cols,
             rows: dims?.rows,
           });
-          if (disposed) {
+          // The browser create always asks for a ticket; a PTY without one cannot be opened.
+          if (disposed || result.wsUrl === undefined) {
             closeTerminal({ cloudAgentSessionId: capturedSessionId, ptyId: result.ptyId });
+            if (!disposed) updateStatus('error', 'Terminal connection failed');
             return;
           }
 

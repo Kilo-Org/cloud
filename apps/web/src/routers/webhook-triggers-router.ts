@@ -64,10 +64,10 @@ import {
   triggerIdSchema,
   triggerIdCreateSchema,
   webhookTriggerModeSchema,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
   type WebhookTriggerEditRestriction,
 } from '@/lib/webhook-trigger-validation';
+import { meetsCreatorWebhookSecretStrength } from '@kilocode/app-shared/utils';
 import {
   validateCronExpression,
   enforcesMinimumInterval,
@@ -155,7 +155,7 @@ export const WebhookTriggerCreateInput = z
           path: ['webhookAuth'],
         });
       }
-      if (data.webhookAuth && data.webhookAuth.secret.length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH) {
+      if (data.webhookAuth && !meetsCreatorWebhookSecretStrength(data.webhookAuth.secret)) {
         ctx.addIssue({
           code: 'custom',
           message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
@@ -501,7 +501,7 @@ function assertCanDeleteExecutionUserTrigger(
 }
 
 function assertCreatorWebhookSecretStrength(secret: string): void {
-  if (secret.trim().length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH) {
+  if (!meetsCreatorWebhookSecretStrength(secret)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE });
   }
 }

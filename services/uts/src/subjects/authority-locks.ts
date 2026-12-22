@@ -1,23 +1,20 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { advisoryLockSql, advisoryTryLockSharedSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import { accounts, sessionIngestRuntimeParents } from '../db/schema';
 
 export function lockSubject(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
+  return tx.execute(sql`SELECT ${advisoryLockSql('subject', sql`${subject}::text`, 'exclusive')}`);
 }
 
 /** Serialize credential issuance against subject-wide revocation without blocking other readers. */
 export function lockSubjectShared(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
+  return tx.execute(sql`select ${advisoryLockSql('subject', sql`${subject}::text`, 'shared')}`);
 }
 
 export async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
-    SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked
+    SELECT ${advisoryTryLockSharedSql('subject', sql`${subject}::text`)} AS locked
   `);
   return rows[0]?.locked === true;
 }
@@ -36,9 +33,7 @@ export async function tryLockSubjectsShared(
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
     SELECT coalesce(bool_and(locked), true) AS locked
     FROM (
-      SELECT pg_try_advisory_xact_lock_shared(
-        hashtextextended('uts.subject:' || subject::text, 0)
-      ) AS locked
+      SELECT ${advisoryTryLockSharedSql('subject', sql`subject::text`)} AS locked
       FROM unnest(array[${values}]::text[]) AS subject
     ) AS locks
   `);
@@ -51,13 +46,12 @@ export async function tryLockSubjectsShared(
  */
 export function lockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
   return tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))`
+    sql`select ${advisoryLockSql('organization', sql`${orgId}::uuid::text`, 'shared')}`
   );
 }
 
 export function lockSsoDomain(tx: UtsDb, domain: string, mode: 'shared' | 'exclusive') {
-  const lock = mode === 'shared' ? sql`pg_advisory_xact_lock_shared` : sql`pg_advisory_xact_lock`;
-  return tx.execute(sql`select ${lock}(hashtextextended('uts.sso_domain:' || ${domain}::text, 0))`);
+  return tx.execute(sql`select ${advisoryLockSql('ssoDomain', sql`${domain}::text`, mode)}`);
 }
 
 type RowLockMode = 'key share' | 'share' | 'no key update' | 'update';

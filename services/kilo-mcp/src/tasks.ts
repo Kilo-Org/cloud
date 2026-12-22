@@ -10,17 +10,16 @@ import type { TraceContext } from './trace';
 import { isCloudAgentAuthorityBound } from './auth';
 
 /**
- * MCP Tasks (`io.modelcontextprotocol/tasks`, SEP-1686) backed directly by
- * Cloud Agent child sessions (`cloudAgentNext` / `organizations.cloudAgentNext`).
+ * Dual-era MCP Tasks (`io.modelcontextprotocol/tasks`) backed directly by
+ * Cloud Agent child sessions (`cloudAgentNext` / `organizations.cloudAgentNext`):
  *
- * Advertised only on parent-scoped Cloud Agent connections (`auth.cloudAgentAuthority`)
- * so every task maps 1:1 onto a real persistent child session using the exact
- * upstream tRPC output schemas:
- * - `listChildSessions`: `{ sessions: [{ cloudAgentSessionId, initialMessageId? }], nextCursor? }`
- * - `getSession`: `{ sessionId, title?, initialMessageId?, execution: { status: 'pending' | 'running', ... } | null }`
- * - `getMessageResult`: authoritative terminal status (`queued | running | completed | failed | interrupted`),
- *   `assistant` outcome, and `failure` details keyed by `initialMessageId`
- * - `interruptSession`: `{ success, message, processesFound }`
+ * - Legacy (`2025-11-25`, SEP-1686): `tasks/list`, `tasks/get`, `tasks/cancel`,
+ *   `tasks/result` with `ttl` / `pollInterval` and `io.modelcontextprotocol/related-task`.
+ * - Modern (`2026-07-28`, SEP-2663): `tasks/get` (inlining `DetailedTask`
+ *   `result` / `error` / `inputRequests`), `tasks/update` (answering pending
+ *   child questions via `answerQuestion` / `rejectQuestion`), `tasks/cancel`
+ *   (empty acknowledgement), `CreateTaskResult` (`resultType: "task"`), and
+ *   `ttlMs` / `pollIntervalMs` with required ISO-8601 `createdAt` / `lastUpdatedAt`.
  */
 
 export const TASKS_EXTENSION_ID = 'io.modelcontextprotocol/tasks';
@@ -28,14 +27,60 @@ export const RELATED_TASK_META_KEY = 'io.modelcontextprotocol/related-task';
 
 export type McpTaskStatus = 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
 
+/** Legacy SEP-1686 (`2025-11-25`) Task shape. */
 export type McpTask = {
   taskId: string;
   status: McpTaskStatus;
   statusMessage?: string;
-  createdAt?: string;
-  lastUpdatedAt?: string;
+  createdAt: string;
+  lastUpdatedAt: string;
   ttl: number | null;
   pollInterval?: number;
+};
+
+/** Modern SEP-2663 (`2026-07-28`) base Task metadata. */
+export type ModernTaskBase = {
+  taskId: string;
+  status: McpTaskStatus;
+  statusMessage?: string;
+  createdAt: string;
+  lastUpdatedAt: string;
+  ttlMs: number | null;
+  pollIntervalMs?: number;
+};
+
+export type ModernInputRequests = Record<
+  string,
+  {
+    method: 'elicitation/create';
+    params: {
+      mode: 'form';
+      message: string;
+      requestedSchema: {
+        type: 'object';
+        properties: Record<string, unknown>;
+        required: string[];
+      };
+    };
+  }
+>;
+
+/** Modern SEP-2663 (`2026-07-28`) DetailedTask union returned by `tasks/get`. */
+export type ModernDetailedTask =
+  | (ModernTaskBase & { status: 'working' })
+  | (ModernTaskBase & { status: 'input_required'; inputRequests: ModernInputRequests })
+  | (ModernTaskBase & {
+      status: 'completed';
+      result: { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+    })
+  | (ModernTaskBase & {
+      status: 'failed';
+      error: { code: number; message: string; data?: Record<string, unknown> };
+    })
+  | (ModernTaskBase & { status: 'cancelled' });
+
+export type ModernCreateTaskResult = ModernTaskBase & {
+  resultType: 'task';
 };
 
 export const tasksListParamsSchema = z
@@ -51,11 +96,25 @@ export const taskIdParamsSchema = z
   })
   .passthrough();
 
+export const taskUpdateParamsSchema = z
+  .object({
+    taskId: z.string().trim().min(1).max(256),
+    inputResponses: z.record(
+      z.string(),
+      z
+        .object({
+          action: z.enum(['accept', 'decline', 'cancel']).optional(),
+          content: z.record(z.string(), z.unknown()).optional(),
+        })
+        .passthrough()
+    ),
+  })
+  .passthrough();
+
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const RESULT_WAIT_POLL_MS = 1_000;
 const RESULT_WAIT_MAX_MS = 25_000;
 
-/** Matches `listChildSessionsOutput` in `services/cloud-agent-next/src/router/handlers/list-child-sessions.ts`. */
 const ListChildSessionsOutputSchema = z.looseObject({
   sessions: z.array(
     z.looseObject({
@@ -67,11 +126,6 @@ const ListChildSessionsOutputSchema = z.looseObject({
   nextCursor: z.string().optional(),
 });
 
-/**
- * Matches `baseGetSessionNextOutputSchema` in `apps/web/src/routers/cloud-agent-next-schemas.ts`.
- * Note: `getSession` builds `execution` only from active `currentMessage` (`pending` | `running`)
- * or `null` when idle; terminal outcomes live on `getMessageResult`.
- */
 const GetSessionOutputSchema = z.looseObject({
   sessionId: z.string().min(1),
   title: z.string().nullable().optional(),
@@ -88,7 +142,6 @@ const GetSessionOutputSchema = z.looseObject({
     .optional(),
 });
 
-/** Matches `GetMessageResultOutput` in `services/cloud-agent-next/src/router/schemas.ts`. */
 const GetMessageResultOutputSchema = z.looseObject({
   cloudAgentSessionId: z.string().min(1),
   messageId: z.string().min(1),
@@ -113,7 +166,6 @@ const GetMessageResultOutputSchema = z.looseObject({
     .optional(),
 });
 
-/** Matches `interruptSession` output `{ success, message, processesFound }`. */
 const InterruptSessionOutputSchema = z.looseObject({
   success: z.boolean().optional(),
   message: z.string().optional(),
@@ -121,6 +173,31 @@ const InterruptSessionOutputSchema = z.looseObject({
 
 const GetSessionMessagesPageOutputSchema = z.looseObject({
   messages: z.array(z.record(z.string(), z.unknown())).optional(),
+});
+
+const PendingQuestionItemSchema = z.looseObject({
+  question: z.string().optional(),
+  header: z.string().optional(),
+  multiple: z.boolean().optional(),
+  custom: z.boolean().optional(),
+  options: z
+    .array(
+      z.looseObject({
+        label: z.string(),
+        description: z.string().optional(),
+      })
+    )
+    .optional(),
+});
+
+const PendingInteractionEntrySchema = z.looseObject({
+  id: z.string().min(1).optional(),
+  questionId: z.string().min(1).optional(),
+  interactionId: z.string().min(1).optional(),
+  requestId: z.string().min(1).optional(),
+  kind: z.string().optional(),
+  type: z.string().optional(),
+  questions: z.array(PendingQuestionItemSchema).optional(),
 });
 
 const MESSAGE_ID_REGEX = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
@@ -131,6 +208,16 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Whether `clientCapabilities` declares the SEP-2663 `io.modelcontextprotocol/tasks` extension. */
+export function clientSupportsTasksExtension(
+  clientCapabilities: Record<string, unknown> | undefined
+): boolean {
+  if (!clientCapabilities) return false;
+  const extensions = asRecord(clientCapabilities['extensions']);
+  if (!extensions) return false;
+  return asRecord(extensions[TASKS_EXTENSION_ID]) !== undefined;
+}
+
 function extractMessageIdFromPage(
   messages: ReadonlyArray<Record<string, unknown>>
 ): string | undefined {
@@ -139,9 +226,6 @@ function extractMessageIdFromPage(
     if (!entry) continue;
     const info = asRecord(entry['info']);
     const message = asRecord(entry['message']);
-    // Support both v1 `{ info: { id, role } }` and native Kilo v2
-    // `{ message: { id, type } }` page entries. SessionDO.getMessageResult
-    // only indexes submitted user prompts, never assistant reply IDs.
     const role = entry['role'] ?? info?.['role'] ?? message?.['type'] ?? message?.['role'];
     if (role !== 'user') continue;
     for (const candidate of [
@@ -165,16 +249,9 @@ type HistoryFallbackOutcome = {
   statusMessage?: string;
 };
 
-/**
- * Derive a terminal status from the latest persisted history entry when
- * `getMessageResult` is unavailable, so failed or interrupted sibling runs are
- * not masked as `'completed'`.
- */
 function deriveHistoryOutcome(
   messages: ReadonlyArray<Record<string, unknown>>
 ): HistoryFallbackOutcome {
-  // Check only the latest persisted entry so an older failed attempt does not
-  // override a newer successful retry.
   const entry = messages[messages.length - 1];
   if (!entry) return { status: 'completed' };
   const info = asRecord(entry['info']);
@@ -222,7 +299,7 @@ export function isTerminalTaskStatus(status: McpTaskStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
 
-/** Map a Cloud Agent `getMessageResult` / `execution` status onto SEP-1686 `TaskStatus`. */
+/** Map a Cloud Agent `getMessageResult` / `execution` status onto MCP `TaskStatus`. */
 export function mapExecutionStatus(raw: unknown): McpTaskStatus {
   const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   switch (normalized) {
@@ -249,6 +326,8 @@ function isNotFoundError(error: unknown): boolean {
   );
 }
 
+const STABLE_UNKNOWN_TIMESTAMP = '1970-01-01T00:00:00.000Z';
+
 function epochMsToIso(value: number | null | undefined): string | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
   return new Date(value).toISOString();
@@ -263,14 +342,15 @@ function messageResultToTask(
   const failureSummary = msg.failure ? `${msg.failure.stage}: ${msg.failure.code}` : undefined;
   const statusMessage =
     failureSummary ?? (typeof title === 'string' && title.length > 0 ? title : undefined);
-  const createdAt = epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt);
+  const createdAt =
+    epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt) ?? STABLE_UNKNOWN_TIMESTAMP;
   const lastUpdatedAt = epochMsToIso(msg.terminalAt ?? msg.acceptedAt ?? msg.queuedAt) ?? createdAt;
   return {
     taskId,
     status,
     ...(statusMessage !== undefined ? { statusMessage } : {}),
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    ...(lastUpdatedAt !== undefined ? { lastUpdatedAt } : {}),
+    createdAt,
+    lastUpdatedAt,
     ttl: null,
     ...(!isTerminalTaskStatus(status) ? { pollInterval: DEFAULT_POLL_INTERVAL_MS } : {}),
   };
@@ -281,26 +361,45 @@ function sessionFallbackToTask(
   historyOutcome?: HistoryFallbackOutcome
 ): McpTask {
   const exec = session.execution ?? null;
-  // When execution is null and there is no initialMessageId:
-  // - If the session already has persisted messages, use the outcome derived
-  //   from history (completed / failed / cancelled).
-  // - If the session has zero messages (clone-only / pre-dispatch), stay 'working'.
   const status: McpTaskStatus =
     exec === null ? (historyOutcome?.status ?? 'working') : mapExecutionStatus(exec.status);
   const statusMessage =
     historyOutcome?.statusMessage ??
     (typeof exec?.error === 'string' && exec.error.length > 0 ? exec.error : undefined) ??
     (typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined);
-  const createdAt = epochMsToIso(exec?.startedAt);
+  const createdAt = epochMsToIso(exec?.startedAt) ?? STABLE_UNKNOWN_TIMESTAMP;
   const lastUpdatedAt = epochMsToIso(exec?.lastHeartbeat) ?? createdAt;
   return {
     taskId: session.sessionId,
     status,
     ...(statusMessage !== undefined ? { statusMessage } : {}),
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    ...(lastUpdatedAt !== undefined ? { lastUpdatedAt } : {}),
+    createdAt,
+    lastUpdatedAt,
     ttl: null,
     ...(!isTerminalTaskStatus(status) ? { pollInterval: DEFAULT_POLL_INTERVAL_MS } : {}),
+  };
+}
+
+/** Build a SEP-2663 `CreateTaskResult` from a `spawn_session` tool output payload, or `null` if no session ID is present. */
+export function buildCreateTaskResultFromSpawnText(text: string): ModernCreateTaskResult | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const record = asRecord(parsed);
+  const taskId = record?.['cloudAgentSessionId'];
+  if (typeof taskId !== 'string' || taskId.trim().length === 0) return null;
+  const nowIso = new Date().toISOString();
+  return {
+    resultType: 'task',
+    taskId,
+    status: 'working',
+    createdAt: nowIso,
+    lastUpdatedAt: nowIso,
+    ttlMs: null,
+    pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
   };
 }
 
@@ -330,7 +429,10 @@ async function fetchChildProcedure(
     | 'getSession'
     | 'getMessageResult'
     | 'getSessionMessagesPage'
-    | 'interruptSession',
+    | 'interruptSession'
+    | 'getPendingInteractions'
+    | 'answerQuestion'
+    | 'rejectQuestion',
   args: Record<string, unknown>
 ): Promise<unknown> {
   const authority = assertValidCloudAgentAuthority(options.auth);
@@ -394,11 +496,6 @@ async function resolveTaskSnapshot(
     messageId = session.initialMessageId;
   }
 
-  // Hosted sibling chats (e.g. create_child_chat + send_message) may queue and
-  // finish turns without setting metadata.initialMessageId. When execution is
-  // idle (null), inspect the first page of persisted messages to either recover
-  // a msg_* ID for getMessageResult or distinguish a finished run from an
-  // unstarted pre-dispatch session.
   let historyOutcome: HistoryFallbackOutcome | undefined;
   let recoveredFromPage = false;
   if (messageId === undefined && session && (session.execution ?? null) === null) {
@@ -471,6 +568,137 @@ async function resolveTaskSnapshot(
   };
 }
 
+type ParsedPendingInteraction = {
+  id: string;
+  questions: Array<z.infer<typeof PendingQuestionItemSchema>>;
+};
+
+function parsePendingInteractions(raw: unknown): ParsedPendingInteraction[] {
+  const container = asRecord(raw);
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(container?.['interactions'])
+      ? (container['interactions'] as unknown[])
+      : Array.isArray(container?.['questions'])
+        ? (container['questions'] as unknown[])
+        : [];
+  const result: ParsedPendingInteraction[] = [];
+  for (const item of list) {
+    const parsed = PendingInteractionEntrySchema.safeParse(item);
+    if (!parsed.success) continue;
+    const id =
+      parsed.data.questionId ??
+      parsed.data.requestId ??
+      parsed.data.interactionId ??
+      parsed.data.id;
+    if (!id) continue;
+    const questions = parsed.data.questions ?? [];
+    if (questions.length === 0) continue;
+    result.push({ id, questions });
+  }
+  return result;
+}
+
+async function fetchPendingQuestionInteractions(
+  options: TaskExecOptions,
+  taskId: string,
+  allowNotFoundAsEmpty: boolean
+): Promise<ParsedPendingInteraction[]> {
+  try {
+    const raw = await fetchChildProcedure(options, 'getPendingInteractions', {
+      cloudAgentSessionId: taskId,
+    });
+    return parsePendingInteractions(raw);
+  } catch (error) {
+    if (allowNotFoundAsEmpty && isNotFoundError(error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+function interactionsToInputRequests(
+  interactions: ReadonlyArray<ParsedPendingInteraction>
+): ModernInputRequests {
+  const requests: ModernInputRequests = {};
+  for (const interaction of interactions) {
+    const properties: Record<string, unknown> = {};
+    const required: string[] = [];
+    const promptLines: string[] = [];
+    interaction.questions.forEach((q, idx) => {
+      const key = `q_${idx}`;
+      const label = q.question ?? q.header ?? `Question ${idx + 1}`;
+      promptLines.push(`${idx + 1}. ${label}`);
+      const optionLabels =
+        q.options && q.options.length > 0 ? q.options.map(opt => opt.label) : undefined;
+      // Per QuestionInfo contract, `custom` defaults to true unless explicitly false.
+      const allowCustom = q.custom !== false;
+      const title = q.header ?? `Question ${idx + 1}`;
+      if (q.multiple === true && optionLabels !== undefined) {
+        // MCP Elicitation (SEP-1330) permits arrays ONLY as multi-select enums
+        // (`items: { type: 'string', enum: [...] }`); free-text answers use a
+        // separate optional string field when `custom` is permitted.
+        properties[key] = {
+          type: 'array',
+          title,
+          description: label,
+          items: { type: 'string', enum: optionLabels },
+          ...(!allowCustom ? { minItems: 1 } : {}),
+        };
+        if (allowCustom) {
+          properties[`${key}_custom`] = {
+            type: 'string',
+            title: `${title} (Custom)`,
+            description: 'Optional custom answer in addition to or instead of the listed options.',
+          };
+        } else {
+          required.push(key);
+        }
+      } else {
+        const restrictToOptions = !allowCustom && optionLabels !== undefined;
+        const description =
+          !restrictToOptions && optionLabels !== undefined
+            ? `${label} (Suggested options: ${optionLabels.join(', ')})`
+            : label;
+        properties[key] = {
+          type: 'string',
+          title,
+          description,
+          ...(restrictToOptions ? { enum: optionLabels } : {}),
+        };
+        required.push(key);
+      }
+    });
+    requests[interaction.id] = {
+      method: 'elicitation/create',
+      params: {
+        mode: 'form',
+        message: promptLines.join('\n'),
+        requestedSchema: {
+          type: 'object',
+          properties,
+          required,
+        },
+      },
+    };
+  }
+  return requests;
+}
+
+function formatTerminalTaskText(snapshot: ResolvedTaskSnapshot, taskId: string): string {
+  const msg = snapshot.messageResult;
+  return snapshot.task.status === 'completed' && typeof msg?.assistant?.text === 'string'
+    ? msg.assistant.text
+    : JSON.stringify({
+        sessionId: taskId,
+        status: snapshot.task.status,
+        ...(msg?.assistant ? { assistant: msg.assistant } : {}),
+        ...(msg?.failure ? { failure: msg.failure } : {}),
+        ...(snapshot.session?.title ? { title: snapshot.session.title } : {}),
+      });
+}
+
+/** Legacy SEP-1686 `tasks/list`. */
 export async function listMcpTasks(
   options: TaskExecOptions,
   cursor?: string
@@ -505,10 +733,127 @@ export async function listMcpTasks(
   };
 }
 
+/** Legacy SEP-1686 `tasks/get`. */
 export async function getMcpTask(options: TaskExecOptions, taskId: string): Promise<McpTask> {
   return (await resolveTaskSnapshot(options, taskId)).task;
 }
 
+/** Modern SEP-2663 (`2026-07-28`) `tasks/get` returning a `DetailedTask` with inlined payload. */
+export async function getMcpTaskModern(
+  options: TaskExecOptions,
+  taskId: string
+): Promise<ModernDetailedTask> {
+  const snapshot = await resolveTaskSnapshot(options, taskId);
+  const base: Omit<ModernTaskBase, 'status'> = {
+    taskId: snapshot.task.taskId,
+    ...(snapshot.task.statusMessage !== undefined
+      ? { statusMessage: snapshot.task.statusMessage }
+      : {}),
+    createdAt: snapshot.task.createdAt,
+    lastUpdatedAt: snapshot.task.lastUpdatedAt,
+    ttlMs: null,
+    ...(!isTerminalTaskStatus(snapshot.task.status)
+      ? { pollIntervalMs: DEFAULT_POLL_INTERVAL_MS }
+      : {}),
+  };
+
+  if (snapshot.task.status === 'completed') {
+    return {
+      ...base,
+      status: 'completed',
+      result: {
+        content: [{ type: 'text', text: formatTerminalTaskText(snapshot, taskId) }],
+      },
+    };
+  }
+  // Per SEP-2663, `status: "failed"` is reserved strictly for JSON-RPC protocol
+  // errors; tool-level execution failures complete with a `CallToolResult`
+  // carrying `isError: true` so clients surface the outcome to the model.
+  if (snapshot.task.status === 'failed') {
+    return {
+      ...base,
+      status: 'completed',
+      result: {
+        content: [{ type: 'text', text: formatTerminalTaskText(snapshot, taskId) }],
+        isError: true,
+      },
+    };
+  }
+  if (snapshot.task.status === 'cancelled') {
+    return { ...base, status: 'cancelled' };
+  }
+
+  // Non-terminal: check whether the child session is waiting on pending questions.
+  const pending = await fetchPendingQuestionInteractions(options, taskId, true);
+  if (pending.length > 0) {
+    return {
+      ...base,
+      status: 'input_required',
+      statusMessage:
+        snapshot.task.statusMessage ?? 'Child session is waiting for question answers.',
+      inputRequests: interactionsToInputRequests(pending),
+    };
+  }
+
+  return { ...base, status: 'working' };
+}
+
+/**
+ * Modern SEP-2663 (`2026-07-28`) `tasks/update`: fulfill pending child questions
+ * via `answerQuestion` / `rejectQuestion` and return an empty acknowledgement.
+ * Unknown or already-answered request keys are ignored per SEP-2663.
+ */
+export async function updateMcpTaskModern(
+  options: TaskExecOptions,
+  taskId: string,
+  inputResponses: Record<
+    string,
+    { action?: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
+  >
+): Promise<Record<string, never>> {
+  // Confirm task exists (throws -32602 if unknown).
+  await resolveTaskSnapshot(options, taskId);
+  // Never swallow upstream failures here: silently returning `{}` would drop the
+  // caller's answers and leave the child stuck in `input_required`.
+  const pending = await fetchPendingQuestionInteractions(options, taskId, false);
+  const pendingById = new Map(pending.map(item => [item.id, item]));
+
+  for (const [key, response] of Object.entries(inputResponses)) {
+    const interaction = pendingById.get(key);
+    if (!interaction) continue;
+    const action = response.action ?? 'accept';
+    if (action === 'decline' || action === 'cancel') {
+      await fetchChildProcedure(options, 'rejectQuestion', {
+        sessionId: taskId,
+        questionId: interaction.id,
+      });
+      continue;
+    }
+    const content = response.content ?? {};
+    const answers: string[][] = interaction.questions.map((_q, idx) => {
+      const val = content[`q_${idx}`];
+      const customVal = content[`q_${idx}_custom`];
+      const selected = Array.isArray(val)
+        ? val.map(v => String(v)).filter(v => v.length > 0)
+        : typeof val === 'string' && val.trim().length > 0
+          ? [val.trim()]
+          : [];
+      if (typeof customVal === 'string' && customVal.trim().length > 0) {
+        selected.push(customVal.trim());
+      }
+      return selected;
+    });
+    await fetchChildProcedure(options, 'answerQuestion', {
+      sessionId: taskId,
+      questionId: interaction.id,
+      answers,
+    });
+  }
+
+  return {};
+}
+
+/** Legacy SEP-1686 `tasks/cancel`. */
 export async function cancelMcpTask(options: TaskExecOptions, taskId: string): Promise<McpTask> {
   const current = await getMcpTask(options, taskId);
   if (isTerminalTaskStatus(current.status)) {
@@ -535,6 +880,26 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
   };
 }
 
+/** Modern SEP-2663 (`2026-07-28`) cooperative `tasks/cancel` returning an empty acknowledgement. */
+export async function cancelMcpTaskModern(
+  options: TaskExecOptions,
+  taskId: string
+): Promise<Record<string, never>> {
+  const current = await getMcpTask(options, taskId);
+  if (!isTerminalTaskStatus(current.status)) {
+    const raw = await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
+    const parsed = InterruptSessionOutputSchema.safeParse(raw);
+    if (!parsed.success || parsed.data.success !== true) {
+      throw new JsonRpcFailure(
+        -32000,
+        (parsed.success ? parsed.data.message : undefined) ??
+          `Could not interrupt child session "${taskId}".`
+      );
+    }
+  }
+  return {};
+}
+
 function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -554,9 +919,8 @@ function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * SEP-1686 `tasks/result`: polls `getMessageResult` (via `initialMessageId`) until
- * the child reaches a terminal status (`completed`, `failed`, or `cancelled`) within
- * the Worker request wait budget, returning the assistant text or structured failure.
+ * Legacy SEP-1686 `tasks/result`: polls `getMessageResult` until terminal within
+ * the Worker wait budget.
  */
 export async function getMcpTaskResult(
   options: TaskExecOptions,
@@ -575,19 +939,8 @@ export async function getMcpTaskResult(
     const snapshot = await resolveTaskSnapshot(options, taskId, knownMessageId);
     knownMessageId = snapshot.messageResult?.messageId ?? snapshot.session?.initialMessageId;
     if (isTerminalTaskStatus(snapshot.task.status)) {
-      const msg = snapshot.messageResult;
-      const text =
-        snapshot.task.status === 'completed' && typeof msg?.assistant?.text === 'string'
-          ? msg.assistant.text
-          : JSON.stringify({
-              sessionId: taskId,
-              status: snapshot.task.status,
-              ...(msg?.assistant ? { assistant: msg.assistant } : {}),
-              ...(msg?.failure ? { failure: msg.failure } : {}),
-              ...(snapshot.session?.title ? { title: snapshot.session.title } : {}),
-            });
       return {
-        content: [{ type: 'text', text }],
+        content: [{ type: 'text', text: formatTerminalTaskText(snapshot, taskId) }],
         ...(snapshot.task.status === 'failed' ? { isError: true } : {}),
         _meta: { [RELATED_TASK_META_KEY]: { taskId } },
       };

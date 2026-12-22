@@ -141,6 +141,7 @@ describe('JA4 after identity proof', () => {
     for (const other of [
       returnPath({ state: binder }),
       returnPath({ code_challenge: binder }),
+      returnPath({ code_challenge_method: 'plain' }),
       returnPath({ client_id: 'kilo-mobile' }),
       returnPath({ redirect_uri: 'http://localhost:3001/api/auth/uts/callback' }),
       `${stored}&state=${binder}`,

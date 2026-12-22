@@ -147,7 +147,6 @@ const providerRows: ProviderRow[] = [
   {
     providerSlug: 'enable',
     providerDisplayName: 'Enable provider',
-    providerIconUrl: null,
     modelCount: 1,
     trains: false,
     retainsPrompts: false,
@@ -155,7 +154,6 @@ const providerRows: ProviderRow[] = [
   {
     providerSlug: 'enabled',
     providerDisplayName: 'Enabled provider',
-    providerIconUrl: null,
     modelCount: 1,
     trains: false,
     retainsPrompts: false,
@@ -163,7 +161,6 @@ const providerRows: ProviderRow[] = [
   {
     providerSlug: 'unavailable',
     providerDisplayName: 'Unavailable provider',
-    providerIconUrl: null,
     modelCount: 1,
     trains: false,
     retainsPrompts: false,
@@ -172,7 +169,6 @@ const providerRows: ProviderRow[] = [
   {
     providerSlug: 'enabled-unavailable',
     providerDisplayName: 'Enabled unavailable provider',
-    providerIconUrl: null,
     modelCount: 1,
     trains: false,
     retainsPrompts: false,

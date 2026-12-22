@@ -1,4 +1,7 @@
-import type { PrivilegedActionClass } from '@kilocode/web-shared/lib/admin/privileged-access';
+import type {
+  PrivilegedActionClass,
+  StepUpProofPurpose,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 
 /**
  * Two step-up policies.
@@ -17,7 +20,7 @@ export const STEP_UP_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 export const STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS = 10 * 60 * 1000;
 export const STEP_UP_RETENTION_AFTER_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
-export type StepUpProofPurpose = 'session' | 'operation';
+export type { StepUpProofPurpose };
 
 export type StepUpPolicy = {
   purpose: StepUpProofPurpose;

@@ -1274,8 +1274,9 @@ describe('OIDC /userinfo', () => {
     expect(document.scopes_supported).toEqual(
       expect.arrayContaining([UTS_PATS_MANAGE_SCOPE, 'uts:bot-keys.manage', ...OIDC_WIRE_SCOPES])
     );
-    expect(document.scopes_supported.filter(scope => scope === 'openid')).toHaveLength(1);
-    expect(document.scopes_supported.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
+    const scopes = document.scopes_supported ?? [];
+    expect(scopes.filter(scope => scope === 'openid')).toHaveLength(1);
+    expect(scopes.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
   });
 
   it('refuses a first-party token, a malformed header, and a token whose grant family ended', async () => {

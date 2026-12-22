@@ -232,11 +232,27 @@ export type McpInvokeTenant =
   | { kind: 'personal' | 'resource' }
   | { kind: 'org_selector'; selectors: readonly OrganizationSelector[] };
 
+/**
+ * The two global model reads a `kilo-mcp:catalog.read` consent covers. They take no input.
+ */
+export const MCP_DELEGATED_READ_PATHS = {
+  'models.preferred': true,
+  'models.providerNames': true,
+} as const;
+
+export function isMcpDelegatedReadPath(path: string): boolean {
+  return Object.hasOwn(MCP_DELEGATED_READ_PATHS, path);
+}
+
+export const MCP_ORG_PENDING_INTERACTIONS_PATH =
+  'organizations.cloudAgentNext.getPendingInteractions';
+
+export const ORG_PENDING_INTERACTIONS_PROCEDURE = MCP_ORG_PENDING_INTERACTIONS_PATH;
+
 // These targets are global or authorize access using the review's stored owner.
 const RESOURCE_TARGETS: Record<string, true> = {
   'models.list': true,
-  'models.preferred': true,
-  'models.providerNames': true,
+  ...MCP_DELEGATED_READ_PATHS,
   'publicReports.getLeaderboardModelProviderUsage': true,
   'publicReports.getLeaderboardModelUsage': true,
   'publicReports.getLeaderboardProviderRace': true,

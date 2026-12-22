@@ -423,6 +423,29 @@ describe('auto routing benchmark admin client', () => {
     );
   });
 
+  it('builds the routing table path from the shared contract constant', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ table: null, publishedAt: null }),
+    });
+    jest.resetModules();
+    jest.doMock('@kilocode/auto-routing-contracts', () => ({
+      ...jest.requireActual<object>('@kilocode/auto-routing-contracts'),
+      BENCHMARK_ROUTING_TABLE_PATH: '/admin/shared-routing-table',
+    }));
+    const clientWithSharedPath = await import('./auto-routing-benchmark-admin-client');
+    jest.dontMock('@kilocode/auto-routing-contracts');
+
+    await expect(clientWithSharedPath.getBenchmarkRoutingTable('frontier')).resolves.toEqual({
+      status: 200,
+      body: { table: null, publishedAt: null },
+    });
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(
+      'https://benchmark-worker.example.com/admin/shared-routing-table?router=frontier'
+    );
+  });
+
   it('passes frontier on every selectable endpoint', async () => {
     mockFetch.mockResolvedValue({
       status: 404,

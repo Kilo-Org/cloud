@@ -1056,35 +1056,49 @@
       "idx": 150,
       "version": "7",
       "when": 1797636000000,
-      "tag": "0150_third_party_family_issuer_session",
+      "tag": "0150_device_codes_resources_and_rar",
       "breakpoints": true
     },
     {
       "idx": 151,
       "version": "7",
       "when": 1797636400000,
-      "tag": "0151_third_party_family_issuer_session_access",
+      "tag": "0151_device_codes_resources_and_rar_access",
       "breakpoints": true
     },
     {
       "idx": 152,
       "version": "7",
       "when": 1797636800000,
-      "tag": "0152_third_party_family_issuer_session_idx",
+      "tag": "0152_third_party_family_issuer_session",
       "breakpoints": true
     },
     {
       "idx": 153,
       "version": "7",
       "when": 1797637200000,
-      "tag": "0153_backchannel_logout_outbox",
+      "tag": "0153_third_party_family_issuer_session_access",
       "breakpoints": true
     },
     {
       "idx": 154,
       "version": "7",
       "when": 1797637600000,
-      "tag": "0154_backchannel_logout_outbox_access",
+      "tag": "0154_third_party_family_issuer_session_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1797638000000,
+      "tag": "0155_backchannel_logout_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1797638400000,
+      "tag": "0156_backchannel_logout_outbox_access",
       "breakpoints": true
     }
   ]

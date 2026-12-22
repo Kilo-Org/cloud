@@ -209,14 +209,6 @@ export async function assertOpenAiOrganizationConnectAuthorized(
         (ORGANIZATION_PARENT_ACCESS_ROLES as readonly string[]).includes(row.role))
   );
   if (effectiveMembershipRole(effectiveRows, requiredRoles) === null) return false;
-  if (parentId) {
-    const admittedDirectly = membershipRows.some(
-      row =>
-        row.organizationId === organizationId &&
-        (requiredRoles === undefined || (requiredRoles as readonly string[]).includes(row.role))
-    );
-    if (!admittedDirectly && (!parentRow || parentRow.deletedAt !== null)) return false;
-  }
   return true;
 }
 

@@ -3,6 +3,7 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
   UTS_GRANT_TYPES,
@@ -2983,6 +2984,91 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       [[unconsentedId, consentedId]]
     );
     expect(remaining.rows.map(r => r.client_id)).toEqual([consentedId]);
+  });
+
+  it('persists device_codes resources + authorization_details, returns details on readDeviceCode, and allows scope-only narrowing', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+
+    const deviceCodeHash = randomBytes(32);
+    const userCodeHash = randomBytes(32);
+    const resources = ['urn:kilo:service:kilo-gateway', 'urn:kilo:service:kilo-mcp'];
+    const authorizationDetails = [
+      {
+        type: 'kilo_mcp_tool' as const,
+        server: 'github',
+        actions: ['read'],
+        repo: 'Kilo-Org/cloud',
+      },
+    ];
+    const scopes = [KILO_GATEWAY_INFERENCE_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE];
+
+    const created = await signIn.createDeviceCode({
+      deviceCodeHash,
+      userCodeHash,
+      clientId,
+      scopes,
+      resources,
+      authorizationDetails,
+      orgId: null,
+      network: { clientIp: null, userAgent: 'TestCLI/1.0', asn: null, city: null, country: null },
+    });
+    expect(created).toMatchObject({ outcome: 'created' });
+
+    const pending = await signIn.readDeviceCode({
+      userCodeHash,
+      sessionTokenHash,
+      clientIp: null,
+      rpId: RP_ID,
+    });
+    if (pending.outcome !== 'pending_third_party')
+      throw new Error(`expected pending_third_party, got ${pending.outcome}`);
+    expect(pending.authorizationDetails).toEqual(authorizationDetails);
+
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        sessionTokenHash,
+        source: 'typed',
+        clientIp: null,
+        approve: true,
+        deviceCodeId: pending.deviceCodeId,
+        thirdParty: {
+          orgId: null,
+          consent: scopes,
+          scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+        },
+      })
+    ).toBe('approved');
+
+    // Requesting an unapproved resource audience fails with invalid_target.
+    expect(
+      await signIn.exchangeDeviceCode({
+        environment,
+        clientId,
+        deviceCodeHash,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: ['kilo-cloud-agent'],
+      })
+    ).toMatchObject({ outcome: 'invalid_target' });
+
+    // Scope-only narrowing (without repeating resource) succeeds and preserves authorization_details.
+    const issued = await signIn.exchangeDeviceCode({
+      environment,
+      clientId,
+      deviceCodeHash,
+      refreshTokenHash: sha256(token()),
+      scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE],
+      resources: null,
+    });
+    expect(issued).toMatchObject({
+      outcome: 'issued',
+      scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE],
+      authorizationDetails,
+    });
   });
 
   it('endSessionWithBackchannelLogouts scopes by issuer_browser_session_id even under remembered-consent reuse, revokes OIDC families atomically, and preserves feed entries on retry', async () => {

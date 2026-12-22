@@ -206,6 +206,12 @@ export const STS_WEB_UTS_SIGN_IN_CREATE = stsScope('web', 'uts-sign-in.create');
 export const STS_WEB_UTS_SIGN_IN_LINK = stsScope('web', 'uts-sign-in.link');
 export const STS_WEB_UTS_SSO_RESOLVE = stsScope('web', 'uts-sso.resolve');
 export const STS_WEB_UTS_ORGS_LIST = stsScope('web', 'uts-orgs.list');
+
+/** The web app dispatches a user data export; the user assertion is verified separately. */
+export const STS_USER_DATA_EXPORT_DISPATCH = stsScope('user-data-export', 'internal.dispatch');
+
+/** The web app requests a download URL for a user data export. */
+export const STS_USER_DATA_EXPORT_DOWNLOAD = stsScope('user-data-export', 'internal.download');
 export const STS_UTS_FEED_REVOCATION_READ = stsScope('uts-feed', 'revocation.read');
 /** FeedReader.widgetRevocations; workload grants are separate from registration. */
 export const STS_UTS_FEED_WIDGET_READ = stsScope('uts-feed', 'widget-revocations.read');

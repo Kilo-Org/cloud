@@ -7,6 +7,7 @@ import {
   UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
+import { advisoryLockSql, advisoryTryLockSharedSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import { accounts, type browserSessions, dpopProofs, revocations } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
@@ -224,9 +225,7 @@ async function sessionStateWithAssertion(
   const subjectLock = lockSubject
     ? sql`,
     subject_lock AS (
-      SELECT pg_try_advisory_xact_lock_shared(
-        hashtextextended('uts.subject:' || s.account_id::text, 0)
-      ) AS locked
+      SELECT ${advisoryTryLockSharedSql('subject', sql`s.account_id::text`)} AS locked
       FROM state AS s
       WHERE s.session_live
         AND s.account_active
@@ -376,9 +375,7 @@ export async function lockWebSessionSubject(
   handleHash: Uint8Array
 ): Promise<string | null> {
   const { rows } = await tx.execute<{ account_id: string }>(sql`
-    SELECT bs.account_id, pg_advisory_xact_lock(
-      hashtextextended('uts.subject:' || bs.account_id::text, 0)
-    ) AS locked
+    SELECT bs.account_id, ${advisoryLockSql('subject', sql`bs.account_id::text`, 'exclusive')} AS locked
     FROM uts.browser_sessions AS bs
     WHERE bs.handle_hash = ${byteaParameter(handleHash)}
   `);

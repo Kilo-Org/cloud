@@ -294,6 +294,7 @@ export class TokenSignerDO extends DurableObject<Env> {
           req: input.workload,
           env: this.#config.environment,
           scope,
+          ...(input.request.dpopJkt !== undefined ? { cnf: { jkt: input.request.dpopJkt } } : {}),
         })
           .setProtectedHeader({
             alg: 'alg' in key ? key.alg : ACCESS_TOKEN_ALGORITHM,

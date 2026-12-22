@@ -6,6 +6,7 @@
  * section ids and the selection live here rather than in the component.
  */
 
+import { IMPORT_CATEGORIES, type ImportCategory } from '@kilocode/app-shared/agent-profile';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
@@ -16,9 +17,6 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
  * of drifting behind a restated shape; the type-only import adds no runtime.
  */
 export type ImportPreviewInput = RouterOutputs['agentProfiles']['previewConfigImport'];
-
-/** The categories the server diffs, in the order the sheet lists them. */
-type ImportCategory = 'agents' | 'commands' | 'skills' | 'instructions';
 
 /** One category's diff, as `previewConfigImport` reports it. */
 type CategoryDiff<C extends ImportCategory> = ImportPreviewInput[C];
@@ -82,32 +80,46 @@ function toView<C extends ImportCategory>({
  * then says whether anything is left to import at all.
  */
 export function importCategoryViews(preview: ImportPreviewInput): ImportCategoryView[] {
-  return [
-    toView({
-      category: 'agents',
-      titleKey: 'common.agents',
-      diff: preview.agents,
-      label: item => item.slug,
-    }),
-    toView({
-      category: 'commands',
-      titleKey: 'profiles.slashCommands.title',
-      diff: preview.commands,
-      label: item => item.name,
-    }),
-    toView({
-      category: 'skills',
-      titleKey: 'profiles.skillsTitle',
-      diff: preview.skills,
-      label: item => item.name,
-    }),
-    toView({
-      category: 'instructions',
-      titleKey: 'profiles.instructionsTitle',
-      diff: preview.instructions,
-      label: item => item.name,
-    }),
-  ].filter(section => section.items.length > 0);
+  return IMPORT_CATEGORIES.map(category => {
+    switch (category) {
+      case 'agents': {
+        return toView({
+          category,
+          titleKey: 'common.agents',
+          diff: preview.agents,
+          label: item => item.slug,
+        });
+      }
+      case 'commands': {
+        return toView({
+          category,
+          titleKey: 'profiles.slashCommands.title',
+          diff: preview.commands,
+          label: item => item.name,
+        });
+      }
+      case 'skills': {
+        return toView({
+          category,
+          titleKey: 'profiles.skillsTitle',
+          diff: preview.skills,
+          label: item => item.name,
+        });
+      }
+      case 'instructions': {
+        return toView({
+          category,
+          titleKey: 'profiles.instructionsTitle',
+          diff: preview.instructions,
+          label: item => item.name,
+        });
+      }
+      default: {
+        const exhaustive: never = category;
+        throw new Error(`Unexpected import category: ${String(exhaustive)}`);
+      }
+    }
+  }).filter(section => section.items.length > 0);
 }
 
 /** Whether the archive holds anything this profile does not already have. */
@@ -117,7 +129,9 @@ export function hasImportableItems(views: readonly ImportCategoryView[]): boolea
 
 /** Every section with something to import starts selected, the way the web does. */
 export function defaultImportSelection(views: readonly ImportCategoryView[]) {
-  const selection = { agents: false, commands: false, skills: false, instructions: false };
+  const selection = Object.fromEntries(
+    IMPORT_CATEGORIES.map(category => [category, false])
+  ) as ImportSelection;
   for (const section of views) {
     selection[section.category] = true;
   }
@@ -159,12 +173,9 @@ export function importSelectionRequest(
     views
       .filter(section => section.category === category && selection[category])
       .flatMap(section => section.items.map(item => item.id));
-  return {
-    agents: idsFor('agents'),
-    commands: idsFor('commands'),
-    skills: idsFor('skills'),
-    instructions: idsFor('instructions'),
-  };
+  return Object.fromEntries(
+    IMPORT_CATEGORIES.map(category => [category, idsFor(category)])
+  ) as Record<ImportCategory, string[]>;
 }
 
 /** The server's archive and config issues, in the order it reported them. */

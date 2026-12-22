@@ -14,6 +14,7 @@ import {
   buildSessionLiveActivityContentState,
   isFinishedSessionCardStatus,
   type PushData,
+  SESSION_LIVE_ACTIVITY_NAME,
   sessionCardStaleAtSeconds,
   sessionLiveActivityRelevance,
   type SessionLiveActivityContentState,
@@ -29,8 +30,7 @@ import type { LiveActivityPriority } from './apns-live-activity';
 import type { ExpoPushMessage } from './expo-push';
 import type { GlanceableApnsContentState } from './glanceable-delivery';
 
-/** Matches the session card factory name in the widget extension. */
-export const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
+export { SESSION_LIVE_ACTIVITY_NAME };
 
 /** A finished session card stays on the Lock Screen this long (spec "Ending" rule 1). */
 export const SESSION_CARD_FINISHED_DISMISS_MS = 15 * 60_000;

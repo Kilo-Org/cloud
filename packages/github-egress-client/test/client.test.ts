@@ -1,18 +1,22 @@
-import type {
-  ServiceTokenRequest,
-  ServiceTokens,
-  ServiceTokensExecutionContext,
+import {
+  STS_GITHUB_EGRESS_GIT_AUDIENCE,
+  STS_GITHUB_EGRESS_REST_AUDIENCE,
+  type ServiceTokenRequest,
+  type ServiceTokens,
+  type ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import { describe, expect, it, vi } from 'vitest';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_CLIENT_FAILED_EVENT,
   GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_GIT_AUDIENCE,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REASONS,
   GITHUB_EGRESS_REFUSAL_HEADER,
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
+  GITHUB_EGRESS_REST_AUDIENCE,
   githubEgressAudience,
   isGitHubEgressReason,
   type GitHubEgressLogLine,
@@ -182,6 +186,11 @@ describe('request rewrite', () => {
 });
 
 describe('audience mapping', () => {
+  it('derives the egress audiences from the canonical STS service names', () => {
+    expect(GITHUB_EGRESS_REST_AUDIENCE).toBe(STS_GITHUB_EGRESS_REST_AUDIENCE);
+    expect(GITHUB_EGRESS_GIT_AUDIENCE).toBe(STS_GITHUB_EGRESS_GIT_AUDIENCE);
+  });
+
   it('maps api.github.com to the REST audience and github.com to the git audience', () => {
     expect(githubEgressAudience('api.github.com')).toBe('github-egress-rest');
     expect(githubEgressAudience('github.com')).toBe('github-egress-git');

@@ -5,9 +5,16 @@ import { sql } from 'drizzle-orm';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { factoryBlobStore } from './blob';
+import { readFactoryContent } from './content';
 import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { readFactoryInstructions } from './instructions';
-import { instructionVersions } from './schema';
+import {
+  attemptInstructions,
+  contentVersions,
+  factoryJournal,
+  idempotencyRecords,
+  instructionVersions,
+} from './schema';
 
 export function factoryEnabled() {
   return (
@@ -58,8 +65,16 @@ export async function getFactoryAccess(
   if (!factoryEnabled()) return 'denied';
   try {
     if (!(await canCurrentUserAccessFactory(userId))) return 'denied';
-    // Check runtime connectivity and read privileges without fetching any instruction data.
-    await withFactoryDatabase(db => db.execute(sql`select 1 from ${instructionVersions} limit 0`));
+    // Check runtime connectivity and read privileges without fetching any user data.
+    await withFactoryDatabase(db =>
+      db.execute(sql`
+        select 1 from ${attemptInstructions} where false
+        union all select 1 from ${instructionVersions} where false
+        union all select 1 from ${contentVersions} where false
+        union all select 1 from ${factoryJournal} where false
+        union all select 1 from ${idempotencyRecords} where false
+      `)
+    );
     await factoryBlobStore();
     return 'allowed';
   } catch {
@@ -68,8 +83,14 @@ export async function getFactoryAccess(
   }
 }
 
-export function downloadFactoryInstruction(versionId: string) {
+export function downloadFactoryInstruction(ownerId: string, versionId: string) {
   return withFactoryDatabase(async db =>
-    readFactoryInstructions(db, await factoryBlobStore(), versionId)
+    readFactoryInstructions(db, await factoryBlobStore(), ownerId, versionId)
+  );
+}
+
+export function downloadFactoryContent(ownerId: string, versionId: string) {
+  return withFactoryDatabase(async db =>
+    readFactoryContent(db, await factoryBlobStore(), ownerId, versionId)
   );
 }

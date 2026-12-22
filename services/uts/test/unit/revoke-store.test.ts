@@ -591,6 +591,7 @@ describe('revokeEverything', () => {
     expect(browserIndex).toBeLessThan(sandboxIndex);
     expect(sandboxIndex).toBeLessThan(subjectIndex);
     expect(subjectIndex).toBeLessThan(accountsIndex);
+    expect(queries[subjectIndex]?.params).toContain(70);
   });
 
   it('writes deferred grant, third_party_family and pat entries in one batched insert', async () => {

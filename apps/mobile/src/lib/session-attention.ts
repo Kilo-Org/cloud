@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- one cohesive ack store: identity, persistence, hydration, reconcile, and the test seams read together */
 import { parseTimestamp } from '@kilocode/app-shared/utils';
+import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 
@@ -39,11 +40,11 @@ import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
  * but it can never suppress a genuine raise.
  *
  * No backend or tRPC imports: this is a mobile-local module so the web client
- * can keep its own copy. The one shared import is the pure timestamp reader,
- * because Hermes cannot parse the PostgreSQL text a stored row carries.
+ * can keep its own copy. Its only shared imports are the pure timestamp reader,
+ * because Hermes cannot parse the PostgreSQL text a stored row carries, and the
+ * needs-input notification contract, so every surface classifies a status the
+ * same way.
  */
-
-const ATTENTION_STATUSES = new Set(['question', 'permission']);
 
 /** Attention acks expire 7 days after the ack. */
 export const SESSION_ATTENTION_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -62,7 +63,7 @@ const persistedEntrySchema = z.object({
 const persistedEntriesSchema = z.array(persistedEntrySchema);
 
 export function sessionNeedsInput(status: string | null | undefined): boolean {
-  return status != null && ATTENTION_STATUSES.has(status);
+  return isNeedsInputAttentionKind(status);
 }
 
 /**

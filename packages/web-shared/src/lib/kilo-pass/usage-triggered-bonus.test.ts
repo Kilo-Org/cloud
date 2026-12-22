@@ -7,6 +7,7 @@ import {
   kilo_pass_issuances,
   kilo_pass_subscriptions,
   kilocode_users,
+  stripe_dispute_cases,
 } from '@kilocode/db/schema';
 import * as dbSchema from '@kilocode/db/schema';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -19,6 +20,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
   KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
@@ -33,6 +35,10 @@ import {
 import { KILO_PASS_MONTHLY_WELCOME_PROMO_SECOND_MONTH_CUTOFF } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getMonthlyWelcomePromoAccountContext } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
+import {
+  StripeDisputeCaseStatus,
+  StripeDisputeOwnerClassification,
+} from '@kilocode/db/schema-types';
 import { and, eq } from 'drizzle-orm';
 
 beforeEach(async () => {
@@ -146,6 +152,20 @@ async function seedBaseIssuance(params: {
   });
 
   return { subscriptionId, issuanceId };
+}
+
+async function seedStripeDisputeCase(params: {
+  kiloUserId: string;
+  disputeId: string;
+  stripeStatus: string | null;
+}) {
+  await db.insert(stripe_dispute_cases).values({
+    stripe_dispute_id: params.disputeId,
+    owner_classification: StripeDisputeOwnerClassification.Personal,
+    kilo_user_id: params.kiloUserId,
+    status: StripeDisputeCaseStatus.NeedsAction,
+    stripe_status: params.stripeStatus,
+  });
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -1371,6 +1391,244 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
     });
     expect(bonusTx?.is_free).toBe(true);
     expect(bonusTx?.amount_microdollars).toBe(24_500_000);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userRow?.kilo_pass_threshold).toBeNull();
+  });
+
+  test.each(['refund', 'fraud'] as const)(
+    'monthly: Stripe %s adverse payment event blocks bonus and clears threshold',
+    async adverseEvent => {
+      const user = await insertTestUser({
+        microdollars_used: 20_000_000,
+        kilo_pass_threshold: 19_000_000,
+      });
+      const invoiceId = `inv_test_stripe_${adverseEvent}`;
+      const { issuanceId } = await seedBaseIssuance({
+        kiloUserId: user.id,
+        cadence: KiloPassCadence.Monthly,
+        tier: KiloPassTier.Tier19,
+        issueMonth: '2026-01-01',
+        stripeInvoiceId: invoiceId,
+        currentStreakMonths: 2,
+        nextYearlyIssueAt: null,
+        startedAtIso: '2026-05-01T00:00:00.000Z',
+      });
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.StripeWebhookReceived,
+        result: KiloPassAuditLogResult.Success,
+        kilo_user_id: user.id,
+        stripe_invoice_id: invoiceId,
+        payload_json: {
+          scope: 'personal_kilo_pass_adverse_payment',
+          adverseEvent,
+          type: adverseEvent === 'refund' ? 'charge.refunded' : 'charge.updated',
+        },
+      });
+
+      await maybeIssueKiloPassBonusFromUsageThreshold({
+        kiloUserId: user.id,
+        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+        db,
+      });
+
+      const bonusItems = await db
+        .select({ id: kilo_pass_issuance_items.id })
+        .from(kilo_pass_issuance_items)
+        .where(
+          and(
+            eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+            eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+          )
+        );
+      expect(bonusItems).toHaveLength(0);
+
+      const userRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(userRow?.kilo_pass_threshold).toBeNull();
+    }
+  );
+
+  test.each([null, 'needs_response', 'under_review', 'lost', 'prevented'])(
+    'monthly: Stripe dispute with status %s blocks bonus and clears threshold',
+    async stripeStatus => {
+      const user = await insertTestUser({
+        microdollars_used: 20_000_000,
+        kilo_pass_threshold: 19_000_000,
+      });
+      const { issuanceId } = await seedBaseIssuance({
+        kiloUserId: user.id,
+        cadence: KiloPassCadence.Monthly,
+        tier: KiloPassTier.Tier19,
+        issueMonth: '2026-01-01',
+        stripeInvoiceId: `inv_test_dispute_${stripeStatus ?? 'null'}`,
+        currentStreakMonths: 2,
+        nextYearlyIssueAt: null,
+        startedAtIso: '2026-05-01T00:00:00.000Z',
+      });
+      await seedStripeDisputeCase({
+        kiloUserId: user.id,
+        disputeId: `dp_test_${stripeStatus ?? 'null'}`,
+        stripeStatus,
+      });
+
+      await maybeIssueKiloPassBonusFromUsageThreshold({
+        kiloUserId: user.id,
+        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+        db,
+      });
+
+      const bonusItems = await db
+        .select({ id: kilo_pass_issuance_items.id })
+        .from(kilo_pass_issuance_items)
+        .where(
+          and(
+            eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+            eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+          )
+        );
+      expect(bonusItems).toHaveLength(0);
+
+      const userRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(userRow?.kilo_pass_threshold).toBeNull();
+    }
+  );
+
+  test.each(['won', 'warning_closed'] as const)(
+    'monthly: Stripe dispute with status %s does not block bonus',
+    async stripeStatus => {
+      const user = await insertTestUser({
+        microdollars_used: 20_000_000,
+        kilo_pass_threshold: 19_000_000,
+      });
+      const invoiceId = `inv_test_won_dispute_${stripeStatus}`;
+      const { issuanceId } = await seedBaseIssuance({
+        kiloUserId: user.id,
+        cadence: KiloPassCadence.Monthly,
+        tier: KiloPassTier.Tier19,
+        issueMonth: '2026-01-01',
+        stripeInvoiceId: invoiceId,
+        currentStreakMonths: 2,
+        nextYearlyIssueAt: null,
+        startedAtIso: '2026-05-01T00:00:00.000Z',
+      });
+      const disputeId = `dp_test_${stripeStatus}`;
+      await seedStripeDisputeCase({
+        kiloUserId: user.id,
+        disputeId,
+        stripeStatus,
+      });
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.StripeWebhookReceived,
+        result: KiloPassAuditLogResult.Success,
+        kilo_user_id: user.id,
+        stripe_invoice_id: invoiceId,
+        payload_json: {
+          scope: 'personal_kilo_pass_adverse_payment',
+          type: 'charge.dispute.created',
+          adverseEvent: 'chargeback',
+          stripeDisputeId: disputeId,
+        },
+      });
+
+      await maybeIssueKiloPassBonusFromUsageThreshold({
+        kiloUserId: user.id,
+        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+        db,
+      });
+
+      const bonusItem = await db.query.kilo_pass_issuance_items.findFirst({
+        where: and(
+          eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+          eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+        ),
+      });
+      expect(bonusItem).toBeTruthy();
+
+      const userRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(userRow?.kilo_pass_threshold).toBeNull();
+    }
+  );
+
+  test('yearly: cron issuance checks the yearly funding Stripe invoice for adverse events', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 55_000_000,
+      kilo_pass_threshold: 49_000_000,
+    });
+    const fundingInvoiceId = 'inv_test_yearly_funding';
+    const { subscriptionId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Yearly,
+      tier: KiloPassTier.Tier49,
+      issueMonth: '2026-01-01',
+      stripeInvoiceId: fundingInvoiceId,
+      currentStreakMonths: 0,
+      nextYearlyIssueAt: new Date('2026-03-01T00:00:00.000Z').toISOString(),
+    });
+
+    const cronIssuanceRows = await db
+      .insert(kilo_pass_issuances)
+      .values({
+        kilo_pass_subscription_id: subscriptionId,
+        issue_month: '2026-02-01',
+        source: KiloPassIssuanceSource.Cron,
+        stripe_invoice_id: null,
+      })
+      .returning({ id: kilo_pass_issuances.id });
+    const cronIssuanceId = cronIssuanceRows[0]?.id;
+    if (!cronIssuanceId) throw new Error('Failed to insert yearly cron issuance');
+
+    const baseCreditTxId = crypto.randomUUID();
+    await db.insert(credit_transactions).values({
+      id: baseCreditTxId,
+      kilo_user_id: user.id,
+      is_free: false,
+      amount_microdollars: getMonthlyPriceUsd(KiloPassTier.Tier49) * 1_000_000,
+      description: 'seed yearly cron base credits',
+      original_baseline_microdollars_used: 0,
+    });
+    await db.insert(kilo_pass_issuance_items).values({
+      kilo_pass_issuance_id: cronIssuanceId,
+      kind: KiloPassIssuanceItemKind.Base,
+      credit_transaction_id: baseCreditTxId,
+      amount_usd: getMonthlyPriceUsd(KiloPassTier.Tier49),
+      bonus_percent_applied: null,
+    });
+    await db.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.StripeWebhookReceived,
+      result: KiloPassAuditLogResult.Success,
+      kilo_user_id: user.id,
+      stripe_invoice_id: fundingInvoiceId,
+      payload_json: {
+        scope: 'personal_kilo_pass_adverse_payment',
+        type: 'charge.refunded',
+        adverseEvent: 'refund',
+      },
+    });
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
+      db,
+    });
+
+    const bonusItems = await db
+      .select({ id: kilo_pass_issuance_items.id })
+      .from(kilo_pass_issuance_items)
+      .where(
+        and(
+          eq(kilo_pass_issuance_items.kilo_pass_issuance_id, cronIssuanceId),
+          eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+        )
+      );
+    expect(bonusItems).toHaveLength(0);
 
     const userRow = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, user.id),

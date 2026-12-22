@@ -1,3 +1,5 @@
+import { STS_USER_DATA_EXPORT_DISPATCH } from '@kilocode/sts-contracts/service-names';
+
 export const KILO_API_AUDIENCE = 'kilo-api';
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 export const KILO_CHAT_AUDIENCE = 'kilo-chat';
@@ -26,6 +28,23 @@ export const GITLAB_CREDENTIAL_BROKER_AUDIENCE = 'git-token-service:gitlab-crede
 export const GITHUB_USER_ACCESS_TOKEN_AUDIENCE = 'git-token-service:github-user-access-token';
 export const GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE =
   'git-token-service:github-user-authorizations:disconnect';
-export const USER_DATA_EXPORT_AUDIENCE = 'user-data-export';
+export const USER_DATA_EXPORT_AUDIENCE = STS_USER_DATA_EXPORT_DISPATCH.audience;
 export const USER_DATA_EXPORT_ASSERTION_TTL_SECONDS = 5 * 60;
+/** The legacy assertion's clock limit: `iat` at most 30 s ahead. */
+export const USER_DATA_EXPORT_MAX_FUTURE_IAT_SECONDS = 30;
+
+/**
+ * Whether a callback assertion stays inside the export protocol's bounds: `iat` at most 30 s
+ * ahead of the verifier, and at most 5 minutes from `iat` to `exp`. One predicate serves the
+ * legacy verifier, UTS gate path, dispatch-target verifier, and web token minting.
+ */
+export function withinExportAssertionBounds(
+  claims: { iat: number; exp: number },
+  nowSeconds: number = Math.floor(Date.now() / 1000)
+): boolean {
+  return (
+    claims.iat <= nowSeconds + USER_DATA_EXPORT_MAX_FUTURE_IAT_SECONDS &&
+    claims.exp - claims.iat <= USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
+  );
+}
 export const SESSION_INGEST_USER_DELETION_AUDIENCE = 'session-ingest:user-deletion';

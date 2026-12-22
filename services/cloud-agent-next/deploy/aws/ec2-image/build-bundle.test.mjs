@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -141,6 +141,35 @@ test('refuses to bundle an empty trust store or private key material', async () 
       buildBundle(output, undefined, { releaseKeys }),
       /Ed25519 or ML-DSA-87 public key/
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('refuses unsupported SPKI public key algorithms in the release trust store', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
+  try {
+    const releaseKeys = join(root, 'test-keys.json');
+    const output = join(root, 'bundle.tar.gz');
+    const ed25519Pem = generateKeyPairSync('ed25519').publicKey.export({
+      type: 'spki',
+      format: 'pem',
+    });
+    const unsupported = [
+      generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey,
+      generateKeyPairSync('ed448').publicKey,
+    ];
+    for (const key of unsupported) {
+      const pem = key.export({ type: 'spki', format: 'pem' });
+      for (const keys of [{ unsupported: pem }, { test: ed25519Pem, unsupported: pem }]) {
+        writeFileSync(releaseKeys, JSON.stringify(keys));
+        await assert.rejects(
+          buildBundle(output, undefined, { releaseKeys }),
+          /Ed25519 or ML-DSA-87 public key/
+        );
+        assert.equal(existsSync(output), false);
+      }
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

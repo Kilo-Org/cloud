@@ -1,7 +1,9 @@
+import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
+  accountSession,
   lockAccountSession,
   readBotKeys,
   validateOrgSession,
@@ -35,7 +37,9 @@ const OTHER_CONNECTION_AUTHORITY: OrgAuthority = {
 const dialect = new PgDialect();
 
 function compiled(query: unknown): { sql: string; params: unknown[] } {
-  const result = dialect.sqlToQuery(query as Parameters<typeof dialect.sqlToQuery>[0]);
+  const selectable = query as { getSQL?: () => unknown } | null | undefined;
+  const target = typeof selectable?.getSQL === 'function' ? selectable.getSQL() : query;
+  const result = dialect.sqlToQuery(target as Parameters<typeof dialect.sqlToQuery>[0]);
   return { sql: result.sql.replace(/\s+/g, ' '), params: [...result.params] };
 }
 
@@ -47,6 +51,7 @@ const state = {
   executes: 0,
   executed: [] as { sql: string; params: unknown[] }[],
   selected: [] as Record<string, unknown>[],
+  unions: [] as Record<string, unknown>[],
 };
 
 function selectBuilder(fields: Record<string, unknown> | undefined) {
@@ -67,7 +72,8 @@ function selectBuilder(fields: Record<string, unknown> | undefined) {
     limit() {
       return builder;
     },
-    unionAll() {
+    unionAll(other?: { _fields?: Record<string, unknown> }) {
+      if (other?._fields) state.unions.push(other._fields);
       return builder;
     },
     for(mode: string) {
@@ -119,6 +125,20 @@ beforeEach(() => {
   state.executes = 0;
   state.executed = [];
   state.selected = [];
+  state.unions = [];
+});
+
+describe('accountSession', () => {
+  it('projects the canonical web client id for browser sessions', () => {
+    accountSession(db, INPUT);
+
+    const browserFields = state.unions[0];
+    expect(browserFields).toBeDefined();
+    const clientId = browserFields?.clientId as { fieldAlias?: string };
+    expect(clientId.fieldAlias).toBe('client_id');
+    const { params } = compiled(clientId);
+    expect(params).toEqual([KILO_WEB_CLIENT_ID]);
+  });
 });
 
 describe('validateOrgSession', () => {
@@ -414,6 +434,126 @@ describe('OIDC policy session validation', () => {
       message: 'OIDC issuer must be a public HTTPS URL',
     });
     expect(fake.calls.transactions).toBe(1);
+  });
+
+  it('createOidcPolicy maps the active-policy quota refusal to invalid_request and rolls back the consumed gate pass', async () => {
+    const gatePassId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const calls = {
+      transactions: 0,
+      commits: 0,
+      rollbacks: 0,
+      gatePassInserts: 0,
+      policyInserts: 0,
+    };
+    const HOLDER_ROWS = [{ ...HOLDER, recent: true, step: false }];
+
+    function queryBuilder(rows: () => Row[]) {
+      const builder = {
+        from() {
+          return builder;
+        },
+        innerJoin() {
+          return builder;
+        },
+        where() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        unionAll() {
+          return builder;
+        },
+        for() {
+          return builder;
+        },
+        then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
+          return Promise.resolve(rows()).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    }
+
+    const fakeDb = {
+      select(fields?: Record<string, unknown>) {
+        const keys = Object.keys(fields ?? {});
+        if (keys.includes('clientId')) return queryBuilder(() => HOLDER_ROWS);
+        if (keys.includes('recent')) return queryBuilder(() => [{ recent: true, step: false }]);
+        if (keys.length === 1 && keys[0] === 'id') {
+          return queryBuilder(() =>
+            Array.from({ length: 10 }, (_, index) => ({ id: `policy_${index}` }))
+          );
+        }
+        return queryBuilder(() => []);
+      },
+      execute(query: unknown) {
+        const { sql: text } = compiled(query);
+        if (text.includes('gate_passes')) {
+          calls.gatePassInserts++;
+          return Promise.resolve({ rows: [{ id: gatePassId }] });
+        }
+        if (text.includes('oidc_trust_policies')) {
+          calls.policyInserts++;
+          return Promise.resolve({ rows: [] });
+        }
+        return Promise.resolve({
+          rows: [{ connection: null, organization: null, keys: [], locked: true, fenced: false }],
+        });
+      },
+    } as unknown as UtsDb;
+
+    const store = {
+      drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        return Promise.resolve(work(fakeDb));
+      },
+      transaction<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        calls.transactions++;
+        return Promise.resolve()
+          .then(() => work(fakeDb))
+          .then(
+            result => {
+              calls.commits++;
+              return result;
+            },
+            error => {
+              calls.rollbacks++;
+              throw error;
+            }
+          );
+      },
+    } as unknown as IdentityStore;
+
+    const ports = {
+      orgs: async () => ({
+        outcome: 'ok' as const,
+        organizations: [
+          { id: ORG, name: 'Org', role: 'owner' as const, ssoEnforcement: 'off' as const },
+        ],
+      }),
+      sso: async () => ({ outcome: 'retry' as const }),
+    };
+    const account = identityStoreAccount(store, ports);
+
+    const result = await account.createOidcPolicy({
+      ...SESSION,
+      environment: 'development',
+      botUserId: BOT,
+      name: 'ci',
+      issuer: 'https://idp.example.com',
+      subjectPattern: 'repo:acme/app',
+    });
+
+    expect(result).toEqual({
+      outcome: 'invalid_request',
+      message: 'Maximum of 10 active OIDC trust policies per service account reached',
+    });
+    expect(calls).toEqual({
+      transactions: 1,
+      commits: 0,
+      rollbacks: 1,
+      gatePassInserts: 1,
+      policyInserts: 0,
+    });
   });
 
   it('createOidcPolicy rethrows unexpected transaction failures instead of reporting invalid_request', async () => {

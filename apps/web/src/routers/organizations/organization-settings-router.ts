@@ -22,7 +22,7 @@ import {
   modelAllowListChanges,
   modelSelectionFromSettings,
 } from '@kilocode/app-shared/organizations/model-access';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';

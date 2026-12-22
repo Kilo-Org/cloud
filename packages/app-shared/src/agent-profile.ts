@@ -34,6 +34,54 @@ export function isReservedAgentSlug(slug: string): boolean {
   return RESERVED_AGENT_SLUG_SET.has(slug);
 }
 
+/** Accepted Cloud Agent mode slugs, including the legacy aliases. */
+export const CLOUD_AGENT_MODES = [
+  'code',
+  'plan',
+  'debug',
+  'orchestrator',
+  'ask',
+  'build',
+  'architect',
+  'custom',
+] as const;
+
+export type CloudAgentMode = (typeof CLOUD_AGENT_MODES)[number];
+
+/** Cloud Agent session modes stored or dispatched internally, including `custom`. */
+export const INTERNAL_CLOUD_AGENT_MODES = [
+  'code',
+  'plan',
+  'debug',
+  'orchestrator',
+  'ask',
+  'custom',
+] as const;
+
+export type InternalCloudAgentMode = (typeof INTERNAL_CLOUD_AGENT_MODES)[number];
+
+/** Built-in agent mode slugs shown in the web and mobile pickers, in picker order. */
+export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
+
+export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
+
+/** Legacy client mode aliases mapped to their canonical picker slug. */
+export const LEGACY_AGENT_MODE_ALIASES = {
+  build: 'code',
+  architect: 'plan',
+} as const satisfies Partial<Record<CloudAgentMode, BuiltinAgentMode>>;
+
+/**
+ * Map a legacy mode alias to its canonical built-in slug. Every other value
+ * passes through unchanged; empty and nullish values stay empty.
+ */
+export function normalizeLegacyAgentMode(mode: string | null | undefined): string {
+  if (mode === null || mode === undefined) return '';
+  return Object.prototype.hasOwnProperty.call(LEGACY_AGENT_MODE_ALIASES, mode)
+    ? LEGACY_AGENT_MODE_ALIASES[mode as keyof typeof LEGACY_AGENT_MODE_ALIASES]
+    : mode;
+}
+
 /**
  * Lowercase words of an agent name or slug, joined by single spaces.
  *
@@ -70,6 +118,19 @@ export const AGENT_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 export const MAX_AGENT_SLUG_LENGTH = 50;
 export const MAX_AGENT_NAME_LENGTH = 100;
 export const MAX_AGENT_DESCRIPTION_LENGTH = 2000;
+
+/** Cloud Agent instruction limits shared by profile storage, import, and clients. */
+export const MAX_INSTRUCTION_COUNT = 50;
+export const MAX_INSTRUCTION_NAME_LENGTH = 100;
+export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
+
+/** Instruction names the Cloud-Agent-owned rules file reserves. */
+export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
+
+/** Profile config import categories, in display order. */
+export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;
+
+export type ImportCategory = (typeof IMPORT_CATEGORIES)[number];
 
 /** Tools the editors expose as disableable per agent. */
 export const PERMISSION_TOOLS = [

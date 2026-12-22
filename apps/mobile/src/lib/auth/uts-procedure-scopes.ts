@@ -184,7 +184,9 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.cancelQueuedMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.closeTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.createPreview': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.createTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.getAttachmentDownloadUrl': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.getAttachmentUploadUrl': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -194,13 +196,16 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.releasePendingUploads': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.removeWorkspaceSnapshot': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.resizeTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.build': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.cancelBuild': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.cancelQueuedMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.closeTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.createPreview': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.createTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.getAttachmentUploadUrl':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.initiateFromPreparedSession':
@@ -213,6 +218,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.cloudAgentNext.releasePendingUploads': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.removeWorkspaceSnapshot':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.resizeTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   // kilo-api:code-reviews.read
   'codeReviews.analytics.getDashboard': KILO_API_UTS_SCOPES.codeReviewsRead,

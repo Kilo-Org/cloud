@@ -14,6 +14,7 @@ import {
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { attestationChallengeIsValid } from '../attest/challenge';
 import { type ClientAttesters, verifyClientAttestation } from '../attest/client-attestation';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
@@ -485,7 +486,8 @@ export async function clientAttestationRefusal(
   request: Request,
   params: Params,
   issuer: string,
-  readAttesters: (() => ClientAttesters) | undefined
+  readAttesters: (() => ClientAttesters) | undefined,
+  options?: { grants?: GrantsAccess; dpopNonce?: DpopNonceRead; endpoint?: string }
 ): Promise<Response | null> {
   if (!carriesClientAttestation(request)) return null;
   const attesters = readAttesters?.();
@@ -496,13 +498,29 @@ export async function clientAttestationRefusal(
   if (clientId.status !== 'present') {
     return attestationRefused('client attestation requires client_id');
   }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const nonceState = options?.dpopNonce === undefined ? null : await options.dpopNonce();
   const outcome = await verifyClientAttestation({
     headers: request.headers,
     clientId: clientId.value,
     issuer,
     attesterKey: attesters.keyOf,
+    ...(nonceState?.status === 'on'
+      ? {
+          verifyChallenge: challenge =>
+            attestationChallengeIsValid(nonceState.key, challenge, nowSeconds),
+        }
+      : {}),
   });
-  return outcome.status === 'valid' ? null : attestationRefused('client attestation failed');
+  if (outcome.status !== 'valid') return attestationRefused('client attestation failed');
+  if (options?.grants === undefined) return temporarilyUnavailable();
+  try {
+    const fresh = await options.grants(grants => grants.consumeJti(outcome.jtiUse));
+    if (!fresh) return attestationRefused('client attestation PoP jti was used before');
+  } catch (error) {
+    return failureResponse(error, options.endpoint ?? 'token');
+  }
+  return null;
 }
 
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
@@ -566,7 +584,8 @@ export async function signMinted(
     deadlineSeconds: number;
     ended: () => Response;
     cloudSession?: string;
-  }
+  },
+  dpopJkt?: Uint8Array
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -604,7 +623,8 @@ export async function signMinted(
     grantId,
     minted,
     issuedAtSeconds,
-    browserSession?.deadlineSeconds
+    browserSession?.deadlineSeconds,
+    dpopJkt
   );
   if (browserSession?.cloudSession !== undefined) {
     claims[0].cloud_session = browserSession.cloudSession;
@@ -669,7 +689,8 @@ export async function completeMint(
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
-  flow: CompletionFlow['flow']
+  flow: CompletionFlow['flow'],
+  dpopJkt?: Uint8Array
 ): Promise<Response> {
   // Signing is a Signer DO RPC: never hold the identity-store connection across it.
   deps.releaseStore?.();
@@ -693,7 +714,7 @@ export async function completeMint(
             ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
           ],
         };
-  let signed = await signMinted(deps, client, grantId, current);
+  let signed = await signMinted(deps, client, grantId, current, undefined, dpopJkt);
   let idToken: string | undefined;
   if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
     const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
@@ -906,7 +927,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     result.refreshExpiresAt === null
       ? null
       : { token: refreshToken, expiresAt: result.refreshExpiresAt },
-    'authorization_code'
+    'authorization_code',
+    binding.kind === 'first_party' ? binding.proof.jkt : undefined
   );
   return spentCredentialFailure(
     minted,
@@ -963,7 +985,18 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       return result.outcome === 'temporarily_unavailable'
         ? temporarilyUnavailable()
         : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
-    return await completeMint(deps, client, grantId, result, null, 'refresh_token');
+    // Home-widget child grants (`parent_grant_id IS NOT NULL`) use the Bearer-only
+    // `HomeWidgetGrantResponseSchema` on initial exchange; exempt only those child grants so
+    // regular first-party grants narrowed to `kilo-api:home-widget.use` stay DPoP-bound.
+    return await completeMint(
+      deps,
+      client,
+      grantId,
+      result,
+      null,
+      'refresh_token',
+      result.isChildGrant === true ? undefined : proof.jkt
+    );
   }
 
   const refused = refuseThirdPartyProof(request);
@@ -1058,7 +1091,8 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             request,
             form.params,
             deps.config.endpoints.issuer,
-            deps.clientAttesters
+            deps.clientAttesters,
+            { grants: deps.grants, dpopNonce: deps.dpopNonce }
           )))
         : null;
     if (web !== null) {

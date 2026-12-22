@@ -565,6 +565,7 @@ let createCaller: (ctx: {
   createTerminal: (input: {
     organizationId: string;
     cloudAgentSessionId: string;
+    mintTicket?: boolean;
   }) => Promise<unknown>;
   createPreview: (
     input:
@@ -2909,6 +2910,47 @@ describe('organizationCloudAgentNextRouter.createTerminal ticket failure', () =>
       cloudAgentSessionId,
     });
     expect(mockCloseTerminal).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { mintTicket: true }])(
+    'returns the browser ticket and its socket path when the input is %o',
+    async extra => {
+      await expect(
+        createCaller({ user }).createTerminal({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId,
+          ...extra,
+        })
+      ).resolves.toMatchObject({
+        ptyId: 'pty_org_new',
+        ticket: 'uts_ticket_fixture',
+        wsUrl: `/terminal?cloudAgentSessionId=${cloudAgentSessionId}&ptyId=pty_org_new&ticket=uts_ticket_fixture`,
+      });
+      expect(mockMintTerminalTicket).toHaveBeenCalledTimes(1);
+      expect(mockMintTerminalTicket).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: ORGANIZATION_ID, ptyId: 'pty_org_new' })
+      );
+    }
+  );
+
+  it('creates the PTY without a ticket for a caller that mints its own at UTS', async () => {
+    const result = await createCaller({ user }).createTerminal({
+      organizationId: ORGANIZATION_ID,
+      cloudAgentSessionId,
+      mintTicket: false,
+    });
+
+    expect(result).toStrictEqual({
+      pty: expect.objectContaining({ id: 'pty_org_new' }),
+      ptyId: 'pty_org_new',
+    });
+    expect(mockMintTerminalTicket).not.toHaveBeenCalled();
+    expect(mockCloseTerminal).not.toHaveBeenCalled();
+    expect(mockCreateTerminal).toHaveBeenCalledWith({
+      cloudAgentSessionId,
+      cols: undefined,
+      rows: undefined,
+    });
   });
 });
 

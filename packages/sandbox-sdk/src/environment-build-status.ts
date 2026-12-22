@@ -18,6 +18,31 @@ export const ENVIRONMENT_BUILD_PUBLIC_STATES = [
   'canceled',
   'obsolete',
 ] as const;
+export type EnvironmentBuildPublicState = (typeof ENVIRONMENT_BUILD_PUBLIC_STATES)[number];
+
+export const ENVIRONMENT_BUILD_OUTCOMES = ['succeeded', 'failed', 'canceled', 'obsolete'] as const;
+export type EnvironmentBuildOutcome = (typeof ENVIRONMENT_BUILD_OUTCOMES)[number];
+
+export const ENVIRONMENT_BUILD_ACTIVE_STATES = [
+  'queued',
+  'preparing',
+  'capturing',
+  'publishing',
+  'stopping',
+] as const;
+export type EnvironmentBuildActiveState = (typeof ENVIRONMENT_BUILD_ACTIVE_STATES)[number];
+
+export const ENVIRONMENT_BUILD_TERMINAL_STATES = ENVIRONMENT_BUILD_OUTCOMES;
+
+export function isEnvironmentBuildActive(state: EnvironmentBuildPublicState): boolean {
+  return (ENVIRONMENT_BUILD_ACTIVE_STATES as readonly string[]).includes(state);
+}
+
+export function isEnvironmentBuildTerminal(
+  state: EnvironmentBuildPublicState
+): state is EnvironmentBuildOutcome {
+  return (ENVIRONMENT_BUILD_TERMINAL_STATES as readonly string[]).includes(state);
+}
 
 export const environmentBuildSummarySchema = z
   .object({
@@ -26,7 +51,7 @@ export const environmentBuildSummarySchema = z
     trigger: z.enum(['manual', 'session']),
     state: z.enum(ENVIRONMENT_BUILD_PUBLIC_STATES),
     /** The terminal state a stopping build enters once cleanup is confirmed. */
-    outcome: z.enum(['succeeded', 'failed', 'canceled', 'obsolete']).nullable(),
+    outcome: z.enum(ENVIRONMENT_BUILD_OUTCOMES).nullable(),
     step: z.enum(['clone', 'setup', 'cleanup', 'archive']).nullable(),
     failureReason: z.string().nullable(),
     failureDetail: z.string().nullable(),

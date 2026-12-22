@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { triggerNameProblem } from '@kilocode/app-shared/utils';
+
 import { i18n } from '@/i18n';
 import { CATALOG_LOADERS } from '@/i18n/catalogs';
-
-import { triggerNameProblem } from './trigger-id';
 import {
   buildCreateInput,
   buildUpdateInput,

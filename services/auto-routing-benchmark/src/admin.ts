@@ -2,6 +2,8 @@ import * as z from 'zod';
 import {
   AUTO_ROUTERS,
   BENCHMARK_ALIAS_PROMOTION_PATH,
+  BENCHMARK_CLASSIFIER_WINNER_PATH,
+  BENCHMARK_ROUTING_TABLE_PATH,
   AliasPromotionRequestSchema,
   AliasPromotionAcquireResponseSchema,
   AliasPromotionReleaseResponseSchema,
@@ -833,13 +835,13 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     c => requeueRegistry(c, c.req.valid('json'), true)
   );
 
-  app.get('/admin/routing-table', async c =>
+  app.get(BENCHMARK_ROUTING_TABLE_PATH, async c =>
     c.body(await loadRoutingTableResponse(c.env, requestRouter(c)), 200, {
       'Content-Type': 'application/json',
     })
   );
 
-  app.get('/admin/classifier-winner', async c => {
+  app.get(BENCHMARK_CLASSIFIER_WINNER_PATH, async c => {
     const winner = await getClassifierWinner(c.env.BENCH_DB, computeEngineIdentity('classifier'));
     return c.json({ winner });
   });

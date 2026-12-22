@@ -3,7 +3,7 @@ import {
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   InternalReadProxyServiceErrorSchema,
 } from './internal-read-proxy';
-import internalReadProxyCliContract from './internal-read-proxy-cli.json';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 
 export const INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS = [
   'cloudflare-logpush',

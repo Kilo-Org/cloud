@@ -1,5 +1,5 @@
 import { formatOption, integerOption, parseQueryArgs } from './args.mjs';
-import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
 const MAX_WINDOW_DAYS = internalReadProxyCliContract.bounds.axiom.maxWindowDays;

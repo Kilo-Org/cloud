@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { COMMANDS } from '../kilo-read.mjs';
-import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const ORIGIN = 'https://example.test';
 const { bounds, cursors, paths } = internalReadProxyCliContract;

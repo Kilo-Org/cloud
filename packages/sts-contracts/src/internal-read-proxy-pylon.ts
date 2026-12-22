@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
-import internalReadProxyCliContract from './internal-read-proxy-cli.json';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 
 /** Opaque Pylon pagination cursor, echoed back verbatim to the next page request. */
 export const PylonCursorSchema = z

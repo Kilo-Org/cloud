@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
-import internalReadProxyCliContract from './internal-read-proxy-cli.json';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 
 /**
  * Read-only PostHog feature-flag contracts for `services/internal-read-proxy`. The Worker pins the

@@ -1,5 +1,5 @@
 import { formatOption, integerOption, parseQueryArgs } from './args.mjs';
-import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const USAGE = 'kilo-read ae "SELECT ..." [--max-rows N] [--timeout-ms N] [--json|--csv|--table]';
 

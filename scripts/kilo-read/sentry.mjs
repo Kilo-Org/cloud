@@ -1,5 +1,5 @@
 import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
-import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const ISSUE_COLUMNS = ['id', 'shortId', 'title', 'level', 'status', 'count', 'lastSeen'];
 const EVENT_COLUMNS = [

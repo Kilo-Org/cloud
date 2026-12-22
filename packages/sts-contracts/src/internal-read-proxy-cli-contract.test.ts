@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import internalReadProxyCliContract from './internal-read-proxy-cli.json';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 import {
   INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
@@ -49,11 +49,20 @@ const BUCKET = Object.keys(
 )[0] as keyof typeof INTERNAL_READ_PROXY_R2_BUCKETS;
 
 describe('internal-read-proxy CLI shared contract', () => {
-  it('exports the same route paths as the shared JSON contract', () => {
+  it('exports the same route paths as the shared contract', () => {
     expect(INTERNAL_READ_PROXY_PATHS).toEqual(internalReadProxyCliContract.paths);
   });
 
-  it('derives DB and shared constants from the shared JSON contract', () => {
+  it('preserves literal route and numeric contract types', () => {
+    const mintPath: '/v1/internal/tokens/mint' = INTERNAL_READ_PROXY_PATHS.tokensMint;
+    const maxResultRows: 1000 = INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
+    const maxTimeoutMs: 30000 = INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS;
+    expect(mintPath).toBe(internalReadProxyCliContract.paths.tokensMint);
+    expect(maxResultRows).toBe(bounds.maxResultRows);
+    expect(maxTimeoutMs).toBe(bounds.db.maxTimeoutMs);
+  });
+
+  it('derives DB and shared constants from the shared contract', () => {
     expect(INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS).toBe(bounds.db.minTimeoutMs);
     expect(INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS).toBe(bounds.db.defaultTimeoutMs);
     expect(INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS).toBe(bounds.db.maxTimeoutMs);

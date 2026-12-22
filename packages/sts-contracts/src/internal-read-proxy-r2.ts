@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
-import internalReadProxyCliContract from './internal-read-proxy-cli.json';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 import { InternalReadProxyR2BucketSchema } from './internal-read-proxy-r2-buckets';
 
 export * from './internal-read-proxy-r2-buckets';

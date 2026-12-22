@@ -31,7 +31,7 @@ import { POSTHOG_COMMANDS } from './kilo-read/posthog.mjs';
 import { R2_COMMANDS } from './kilo-read/r2.mjs';
 import { PYLON_COMMANDS } from './kilo-read/pylon.mjs';
 import { SENTRY_COMMANDS } from './kilo-read/sentry.mjs';
-import internalReadProxyCliContract from '../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
+import internalReadProxyCliContract from '../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);

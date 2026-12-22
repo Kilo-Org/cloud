@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { AuditEvent } from './audit';
 import { RetryAfterSchema } from './bundle';
-import internalReadProxyCliContract from './internal-read-proxy-cli.json';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyR2AllowedGrantsSchema,

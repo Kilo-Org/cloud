@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
-import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const OPERATIONS = {
   ls: { path: internalReadProxyCliContract.paths.r2List, flags: ['prefix', 'cursor', 'limit'] },

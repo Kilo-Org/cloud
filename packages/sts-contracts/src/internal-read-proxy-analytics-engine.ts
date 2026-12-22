@@ -3,7 +3,7 @@ import {
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   InternalReadProxyServiceErrorSchema,
 } from './internal-read-proxy';
-import internalReadProxyCliContract from './internal-read-proxy-cli.json';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 
 /** The internal-auth counter dataset written by workers and relayed to Axiom by o11y. */
 export const INTERNAL_AUTH_ANALYTICS_DATASET = 'kilo_internal_auth';

@@ -345,6 +345,136 @@ async function revalidateOrg(
   return decision === 'admitted';
 }
 
+export const REVALIDATION_INFLIGHT_TTL_MS = 20_000;
+const REVALIDATION_INFLIGHT_MAX_ENTRIES = 512;
+const REVALIDATION_INFLIGHT_SWEEP_INTERVAL_MS = 1_000;
+const REVALIDATION_LOOKUP_MAX_KEYS = 256;
+
+type ContextInflightEntry<T> = {
+  key: string;
+  promise: Promise<T>;
+  createdAt: number;
+};
+
+/**
+ * Coalesces in-flight lookups within one request execution context, since Cloudflare
+ * Workers reject awaiting another request's I/O promise. Requests without a context
+ * do not coalesce rather than risk sharing across execution contexts.
+ *
+ * The entry map is bounded and swept by age because workerd can cancel a request and
+ * drop its promise continuation, skipping the cleanup in `finally`. Context identity is
+ * held in a WeakMap so abandoned contexts are not retained.
+ */
+class ContextInflightLookups<T> {
+  private readonly contextIds = new WeakMap<object, number>();
+  private nextContextId = 1;
+  private readonly entries = new Map<string, ContextInflightEntry<T>>();
+  private nextSweepAt = 0;
+
+  get(ctx: object | undefined, key: string): Promise<T> | undefined {
+    if (ctx === undefined) return undefined;
+    const now = Date.now();
+    this.sweep(now);
+    const entryKey = this.entryKey(ctx, key);
+    const entry = this.entries.get(entryKey);
+    if (entry === undefined) return undefined;
+    if (now - entry.createdAt >= REVALIDATION_INFLIGHT_TTL_MS) {
+      this.entries.delete(entryKey);
+      return undefined;
+    }
+    return entry.promise;
+  }
+
+  set(ctx: object | undefined, key: string, promise: Promise<T>): void {
+    if (ctx === undefined) return;
+    const now = Date.now();
+    this.sweep(now);
+    const entryKey = this.entryKey(ctx, key);
+    if (!this.entries.has(entryKey)) {
+      while (this.entries.size >= REVALIDATION_INFLIGHT_MAX_ENTRIES) {
+        const oldest = this.entries.keys().next().value;
+        if (oldest === undefined) break;
+        this.entries.delete(oldest);
+      }
+    }
+    this.entries.set(entryKey, { key, promise, createdAt: now });
+    promise
+      .finally(() => {
+        if (this.entries.get(entryKey)?.promise !== promise) return;
+        this.entries.delete(entryKey);
+      })
+      .catch(() => {});
+  }
+
+  deleteEverywhere(key: string): void {
+    for (const [entryKey, entry] of this.entries) {
+      if (entry.key === key) this.entries.delete(entryKey);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  private entryKey(ctx: object, key: string): string {
+    let contextId = this.contextIds.get(ctx);
+    if (contextId === undefined) {
+      contextId = this.nextContextId;
+      this.nextContextId += 1;
+      this.contextIds.set(ctx, contextId);
+    }
+    return `${contextId}\0${key}`;
+  }
+
+  private sweep(now: number): void {
+    if (now < this.nextSweepAt) return;
+    this.nextSweepAt = now + REVALIDATION_INFLIGHT_SWEEP_INTERVAL_MS;
+    for (const [entryKey, entry] of this.entries) {
+      if (now - entry.createdAt >= REVALIDATION_INFLIGHT_TTL_MS) this.entries.delete(entryKey);
+    }
+  }
+}
+
+type LookupGeneration = { epoch: number; generation: number };
+
+/**
+ * Per-key lookup generations so a slower, older lookup cannot overwrite a newer cached
+ * decision or repopulate a cache that was invalidated while it was in flight. The map is
+ * bounded; overflowing it resets the map and advances the epoch to invalidate every token.
+ */
+class KeyedLookupGenerations {
+  private readonly generations = new Map<string, number>();
+  private nextGeneration = 0;
+  private epoch = 0;
+
+  begin(key: string): LookupGeneration {
+    return this.record(key);
+  }
+
+  invalidate(key: string): void {
+    this.record(key);
+  }
+
+  clear(): void {
+    this.epoch += 1;
+    this.generations.clear();
+  }
+
+  isCurrent(key: string, token: LookupGeneration): boolean {
+    return token.epoch === this.epoch && this.generations.get(key) === token.generation;
+  }
+
+  private record(key: string): LookupGeneration {
+    if (!this.generations.has(key) && this.generations.size >= REVALIDATION_LOOKUP_MAX_KEYS) {
+      this.epoch += 1;
+      this.generations.clear();
+    }
+    this.nextGeneration += 1;
+    this.generations.set(key, this.nextGeneration);
+    return { epoch: this.epoch, generation: this.nextGeneration };
+  }
+}
+
 type AccountRevalidation = 'ok' | 'blocked' | 'missing';
 
 type CachedAccountRevalidation = {
@@ -353,11 +483,13 @@ type CachedAccountRevalidation = {
 };
 
 const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
-const accountRevalidationInflight = new Map<string, Promise<AccountRevalidation>>();
+const accountRevalidationInflight = new ContextInflightLookups<AccountRevalidation>();
+const accountRevalidationGenerations = new KeyedLookupGenerations();
 
 export function clearAccountRevalidationCache(): void {
   accountRevalidationCache.clear();
   accountRevalidationInflight.clear();
+  accountRevalidationGenerations.clear();
 }
 
 function accountRevalidationKey(env: Env, userId: string): string {
@@ -390,12 +522,17 @@ function writeCachedAccountRevalidation(key: string, result: AccountRevalidation
   });
 }
 
-async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
+async function revalidateAccount(
+  env: Env,
+  userId: string,
+  ctx?: HonoExecutionContext
+): Promise<AccountRevalidation> {
   const key = accountRevalidationKey(env, userId);
   const cached = readCachedAccountRevalidation(key);
   if (cached !== undefined) return cached;
-  const inflight = accountRevalidationInflight.get(key);
+  const inflight = accountRevalidationInflight.get(ctx, key);
   if (inflight !== undefined) return inflight;
+  const generation = accountRevalidationGenerations.begin(key);
   const lookup = (async (): Promise<AccountRevalidation> => {
     let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
     try {
@@ -405,24 +542,22 @@ async function revalidateAccount(env: Env, userId: string): Promise<AccountReval
     }
     const result: AccountRevalidation =
       !account || account.pepper === null ? 'missing' : account.blocked ? 'blocked' : 'ok';
-    writeCachedAccountRevalidation(key, result);
+    if (accountRevalidationGenerations.isCurrent(key, generation)) {
+      writeCachedAccountRevalidation(key, result);
+    }
     return result;
   })();
-  accountRevalidationInflight.set(key, lookup);
-  lookup
-    .finally(() => {
-      if (accountRevalidationInflight.get(key) === lookup) accountRevalidationInflight.delete(key);
-    })
-    .catch(() => {});
+  accountRevalidationInflight.set(ctx, key, lookup);
   return lookup;
 }
 
 async function accountAllowsRevalidation(
   env: Env,
   userId: string,
-  routeId: V1RouteId
+  routeId: V1RouteId,
+  ctx?: HonoExecutionContext
 ): Promise<boolean> {
-  const account = await revalidateAccount(env, userId);
+  const account = await revalidateAccount(env, userId, ctx);
   return account === 'ok' || (account === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId));
 }
 
@@ -496,7 +631,7 @@ export async function authenticateV1(
           return false;
         }
         if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
-        return accountAllowsRevalidation(env, userId, routeId);
+        return accountAllowsRevalidation(env, userId, routeId, ctx);
       },
     };
   }
@@ -549,7 +684,7 @@ export async function authenticateV1(
           binding.workspaceId === factory.workspaceId &&
           binding.workflowId === factory.workflowId &&
           Math.floor(Date.now() / 1000) < claims.exp &&
-          (await accountAllowsRevalidation(env, userId, routeId))
+          (await accountAllowsRevalidation(env, userId, routeId, ctx))
         );
       }
       if (
@@ -562,7 +697,7 @@ export async function authenticateV1(
       ) {
         return false;
       }
-      return accountAllowsRevalidation(env, userId, routeId);
+      return accountAllowsRevalidation(env, userId, routeId, ctx);
     },
   };
   if (factory !== undefined) {
@@ -596,12 +731,11 @@ export async function authenticateV1(
 type CachedOrgRevalidation = { expiresAt: number };
 
 const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
-const orgRevalidationInflight = new Map<string, Promise<UtsAuthOrgDecision>>();
-/** Bumped whenever an admitted cache entry would be stale, so in-flight writes cannot repopulate it. */
-let orgRevalidationEpoch = 0;
+const orgRevalidationInflight = new ContextInflightLookups<UtsAuthOrgDecision>();
+const orgRevalidationGenerations = new KeyedLookupGenerations();
 
 export function clearOrgRevalidationCache(): void {
-  orgRevalidationEpoch += 1;
+  orgRevalidationGenerations.clear();
   orgRevalidationCache.clear();
   orgRevalidationInflight.clear();
 }
@@ -646,34 +780,30 @@ async function authorizePreviewOrganization(
   input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
   options: { fresh: boolean; expiresAtMs: number | undefined }
 ): Promise<UtsAuthOrgDecision> {
-  const epoch = orgRevalidationEpoch;
   const key = orgRevalidationKey(gateEnv, input.userId, input.orgId, input.proof);
   if (!options.fresh) {
     if (readCachedOrgRevalidation(key, options.expiresAtMs ?? Infinity)) return 'admitted';
-    const inflight = orgRevalidationInflight.get(key);
+    const inflight = orgRevalidationInflight.get(gateEnv.ctx, key);
     if (inflight !== undefined) return inflight;
   }
+  const generation = orgRevalidationGenerations.begin(key);
   const lookup = (async (): Promise<UtsAuthOrgDecision> => {
     const decision = await authorizeOrganization(gateEnv, input);
     if (decision !== 'admitted') {
       orgRevalidationCache.delete(key);
-      if (options.fresh) {
-        // A fresh denial invalidates any older lookup that is still in flight for this key.
-        orgRevalidationEpoch += 1;
-        orgRevalidationInflight.delete(key);
-      }
+      // Any denial invalidates older in-flight lookups for this key across contexts so they
+      // cannot repopulate admission after the denial.
+      orgRevalidationGenerations.invalidate(key);
+      orgRevalidationInflight.deleteEverywhere(key);
       return decision;
     }
-    if (orgRevalidationEpoch === epoch) writeCachedOrgRevalidation(key, options.expiresAtMs);
+    if (orgRevalidationGenerations.isCurrent(key, generation)) {
+      writeCachedOrgRevalidation(key, options.expiresAtMs);
+    }
     return decision;
   })();
   if (options.fresh) return lookup;
-  orgRevalidationInflight.set(key, lookup);
-  lookup
-    .finally(() => {
-      if (orgRevalidationInflight.get(key) === lookup) orgRevalidationInflight.delete(key);
-    })
-    .catch(() => {});
+  orgRevalidationInflight.set(gateEnv.ctx, key, lookup);
   return lookup;
 }
 
@@ -716,7 +846,7 @@ export async function revalidatePreviewCredential(
     throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
-  const account = await revalidateAccount(env, principal.userId);
+  const account = await revalidateAccount(env, principal.userId, ctx);
   if (account === 'missing') return false;
   if (account === 'blocked') {
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');

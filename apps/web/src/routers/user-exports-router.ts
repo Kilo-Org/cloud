@@ -38,15 +38,12 @@ import {
   assertSignedOrganizationTarget,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  organizationSsoAdmissionForOrganization,
+  organizationSsoProofForContext,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { admitsSsoPolicy, type SsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
@@ -158,6 +155,10 @@ async function exportableOrganizations(
     | 'userBearerFamily'
     | 'utsInteractiveSso'
     | 'browserSso'
+    | 'botId'
+    | 'cloudAgentAuthority'
+    | 'internalApiUse'
+    | 'credential'
   >
 ): Promise<{ id: string; name: string }[]> {
   // A personal MCP grant consented to no organization at all, so it has no exportable
@@ -208,35 +209,36 @@ async function exportableOrganizations(
 async function filterOrganizationsBySsoPolicy(
   ctx: Pick<
     TRPCContext,
-    'signedOrganizationId' | 'userBearerFamily' | 'utsInteractiveSso' | 'browserSso'
+    | 'user'
+    | 'signedOrganizationId'
+    | 'userBearerFamily'
+    | 'utsInteractiveSso'
+    | 'browserSso'
+    | 'botId'
+    | 'cloudAgentAuthority'
+    | 'internalApiUse'
+    | 'credential'
   >,
   organizations: { id: string; name: string }[]
 ): Promise<{ id: string; name: string }[]> {
   if (organizations.length === 0) return organizations;
 
-  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
-  // proves SSO through its own provenance; a browser session through its browser
-  // provenance; credentials with neither carry no SSO proof and are not filtered here.
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  } else if (ctx.browserSso !== undefined) {
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  } else {
-    return organizations;
+  // The same admission rule as assertOrganizationSso / assertOrganizationsSso: every
+  // organization answers its live SSO policy with the credential's verified proof, or with
+  // no proof when the credential carries none; grant-based credentials stay unfiltered.
+  const contextualProof = organizationSsoProofForContext(ctx);
+  const proofByCanonicalId = new Map<string, SsoProof>();
+  for (const organization of organizations) {
+    const organizationId = organization.id.toLowerCase();
+    if (proofByCanonicalId.has(organizationId)) continue;
+    const admission = organizationSsoAdmissionForOrganization(ctx, organizationId, contextualProof);
+    if (admission.kind === 'proof') proofByCanonicalId.set(organizationId, admission.proof);
   }
+  if (proofByCanonicalId.size === 0) return organizations;
 
-  const canonicalIds = organizations.map(organization => organization.id.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+    policies = await resolveEffectiveOrganizationSsoPolicies([...proofByCanonicalId.keys()]);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -245,7 +247,10 @@ async function filterOrganizationsBySsoPolicy(
   }
 
   return organizations.filter(organization => {
-    const policy = policies.get(organization.id.toLowerCase());
+    const organizationId = organization.id.toLowerCase();
+    const proof = proofByCanonicalId.get(organizationId);
+    if (proof === undefined) return true;
+    const policy = policies.get(organizationId);
     return policy !== undefined && admitsSsoPolicy(policy, proof);
   });
 }
@@ -268,7 +273,6 @@ async function requireExportableOrganization(
   organizationId: string
 ): Promise<void> {
   assertSignedOrganizationTarget(ctx, organizationId);
-  await assertOrganizationSso(ctx, organizationId);
   const { rows } = await db.execute<{ allowed: number }>(sql`
     SELECT 1 AS allowed
     WHERE ${organizationExportAccess({
@@ -282,6 +286,10 @@ async function requireExportableOrganization(
       message: 'You do not have permission to export this organization',
     });
   }
+  // Membership and existence come first, so a caller outside the organization learns only
+  // that it is not exportable and never reads its SSO policy or turns a missing or deleted
+  // organization into an SSO refusal.
+  await assertOrganizationSso(ctx, organizationId);
 }
 
 /**

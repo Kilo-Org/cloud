@@ -1,9 +1,9 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration, User } from '@kilocode/db/schema';
-import { admin_action_audit_logs } from '@kilocode/db/schema';
+import { admin_action_audit_logs, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
@@ -554,8 +554,8 @@ beforeAll(async () => {
   githubAppsRouter = mod.githubAppsRouter;
 });
 
-const organizationId = '00000000-0000-4000-8000-000000000001';
-const multiInstallationOrganizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+const organizationId = crypto.randomUUID();
+const multiInstallationOrganizationId = crypto.randomUUID();
 const integrationId = '00000000-0000-4000-8000-000000000002';
 const organizationRoles = [
   'owner',
@@ -696,17 +696,29 @@ describe('githubAppsRouter review repository assignments', () => {
 });
 
 describe('githubAppsRouter organization install capability', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
-    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS =
-      '9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55';
+    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = `${multiInstallationOrganizationId},30f1620a-4aad-4456-bf4d-550f335e6f55`;
     process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .insert(organizations)
+      .values([
+        { id: organizationId, name: 'GitHub Install Organization' },
+        { id: multiInstallationOrganizationId, name: 'GitHub Multi Install Organization' },
+      ])
+      .onConflictDoNothing();
     mockEnsureOrganizationAccess.mockResolvedValue('member');
     mockGetGitHubAppTypeForOrganization.mockResolvedValue('standard');
     mockCreateInstallState.mockResolvedValue('install-token');
     mockListIntegrations.mockResolvedValue([]);
     mockGetPrimaryGitHubIntegrationForOrganization.mockResolvedValue(null);
     mockUninstallApp.mockResolvedValue({ success: true, message: 'GitHub App uninstalled' });
+  });
+
+  afterEach(async () => {
+    await db
+      .delete(organizations)
+      .where(inArray(organizations.id, [organizationId, multiInstallationOrganizationId]));
   });
 
   it('returns the integration display contract', async () => {

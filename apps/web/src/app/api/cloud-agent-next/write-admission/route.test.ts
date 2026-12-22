@@ -5,10 +5,10 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { POST } from './route';
 
-const admits = jest.mocked(admitsInteractiveOrganizationCredential);
+const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
@@ -32,9 +32,8 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
     utsInteractiveSso: mockInteractiveSso,
   })),
 }));
-jest.mock('@kilocode/worker-utils/organization-sso', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
-  admitsInteractiveOrganizationCredential: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
 }));
 jest.mock('@/lib/trpc/uts-signed-organization', () => ({ utsSignedOrganizationId: jest.fn() }));
 jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
@@ -68,8 +67,8 @@ function post(organizationId: string | null = ORG, requiresBalance = true, model
 beforeEach(() => {
   jest.clearAllMocks();
   mockInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'org_target' };
-  admits.mockReset();
-  admits.mockResolvedValue(true);
+  mockAssertOrganizationSso.mockReset();
+  mockAssertOrganizationSso.mockResolvedValue(undefined);
   jest.mocked(utsSignedOrganizationId).mockReset();
   jest
     .mocked(queryAccessibleCloudAgentSession)
@@ -122,37 +121,48 @@ test('does not permit a signed organization to authorize another organization', 
 
 test('refuses a session signed through another organization than the one it pays', async () => {
   mockInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'org_other' };
-  admits.mockResolvedValueOnce(false);
+  mockAssertOrganizationSso.mockRejectedValueOnce(
+    new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+  );
 
   expect((await post()).status).toBe(403);
-  expect(admits).toHaveBeenCalledWith(expect.anything(), {
-    organizationId: ORG,
-    amr: ['sso'],
-    ssoOrganizationId: 'org_other',
-  });
+  expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+    expect.objectContaining({
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_other' },
+    }),
+    ORG
+  );
   expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
 });
 
 test('refuses a personal token without SSO on an SSO-required organization session', async () => {
   mockInteractiveSso = { amr: ['oauth'] };
-  admits.mockResolvedValueOnce(false);
+  mockAssertOrganizationSso.mockRejectedValueOnce(
+    new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+  );
 
   expect((await post()).status).toBe(403);
-  expect(admits).toHaveBeenCalledWith(expect.anything(), {
-    organizationId: ORG,
-    amr: ['oauth'],
-  });
+  expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+    expect.objectContaining({
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['oauth'] },
+    }),
+    ORG
+  );
 });
 
 test('admits a session signed through the organization it pays', async () => {
   mockInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'org_target' };
 
   expect((await post()).status).toBe(204);
-  expect(admits).toHaveBeenCalledWith(expect.anything(), {
-    organizationId: ORG,
-    amr: ['sso'],
-    ssoOrganizationId: 'org_target',
-  });
+  expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+    expect.objectContaining({
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_target' },
+    }),
+    ORG
+  );
 });
 
 test('does not consult an SSO policy for a personal session', async () => {
@@ -161,11 +171,16 @@ test('does not consult an SSO policy for a personal session', async () => {
     .mockResolvedValue({ kiloSessionId: ORG, organizationId: null });
 
   expect((await post(null)).status).toBe(204);
-  expect(admits).not.toHaveBeenCalled();
+  expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
 });
 
 test('keeps a policy read failure retryable', async () => {
-  admits.mockRejectedValueOnce(new Error('database unavailable'));
+  mockAssertOrganizationSso.mockRejectedValueOnce(
+    new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    })
+  );
 
   expect((await post()).status).toBe(503);
   expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();

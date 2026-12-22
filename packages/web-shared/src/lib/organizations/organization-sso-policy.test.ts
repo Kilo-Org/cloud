@@ -198,6 +198,47 @@ describe('organization SSO policy', () => {
     });
   });
 
+  test('resolves policy for an organization id in either UUID case', async () => {
+    const required = await createOrganization({ name: 'Uppercase SSO Organization' }, [
+      'uppercase-id.example',
+    ]);
+    const open = await createOrganization({ name: 'Uppercase Open Organization' });
+
+    await expect(resolveEffectiveOrganizationSsoPolicy(required.id.toUpperCase())).resolves.toEqual(
+      {
+        status: 'required',
+        organizationId: required.id,
+        source: 'self',
+        sourceOrganizationId: required.id,
+        domains: ['uppercase-id.example'],
+      }
+    );
+    await expect(resolveEffectiveOrganizationSsoPolicy(open.id.toUpperCase())).resolves.toEqual({
+      status: 'not_required',
+      organizationId: open.id,
+    });
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', utsInteractiveSso: { amr: ['sso'] } },
+        required.id.toUpperCase()
+      )
+    ).resolves.toBeUndefined();
+    await expect(assertOrganizationSso({}, open.id.toUpperCase())).resolves.toBeUndefined();
+
+    const policies = await resolveEffectiveOrganizationSsoPolicies([
+      open.id.toUpperCase(),
+      required.id.toUpperCase(),
+    ]);
+    expect(policies.get(open.id.toUpperCase())).toEqual({
+      status: 'not_required',
+      organizationId: open.id,
+    });
+    expect(policies.get(required.id.toUpperCase())).toMatchObject({
+      status: 'required',
+      organizationId: required.id,
+    });
+  });
+
   test("reads the claiming organization's WorkOS binding", async () => {
     const organization = await createOrganization(
       { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },

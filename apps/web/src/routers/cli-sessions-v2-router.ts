@@ -107,6 +107,7 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { isLiveOrganization } from '@kilocode/web-shared/lib/admin/support-access-resolver';
 import {
   assertOrganizationSso,
   personalUtsBearerSsoContext,
@@ -674,7 +675,10 @@ async function assertWorktreeSignedScopeAndSso(
   organizationId: string | null
 ) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId !== null) await assertOrganizationSso(ctx, organizationId);
+  if (organizationId === null) return;
+  // A missing or soft-deleted organization has no live policy to enforce and
+  // resolves as absent in the worktree queries themselves.
+  if (await isLiveOrganization(organizationId)) await assertOrganizationSso(ctx, organizationId);
 }
 
 /** Verify the user owns the session and still has access to its organization. */

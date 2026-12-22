@@ -41,6 +41,7 @@ export async function createSessionCallerForUser(
     browserSessionFamily?: 'uts';
     interactiveUtsBrowser?: true;
     utsBrowserSession?: RequestSessionMintSession;
+    browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
     headers?: Record<string, string>;
   }
 ) {
@@ -61,6 +62,7 @@ export async function createSessionCallerForUser(
     }),
     ...(opts?.utsBrowserSession !== undefined && { utsBrowserSession: opts.utsBrowserSession }),
     ...(opts?.interactiveUtsBrowser === true && { interactiveUtsBrowser: true as const }),
+    ...(opts?.browserSso !== undefined && { browserSso: opts.browserSso }),
     headersList: new Headers(opts?.headers),
   });
 }

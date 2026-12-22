@@ -7,8 +7,11 @@ import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  assertOrganizationSso,
+  resolveEffectiveOrganizationSsoPolicy,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -131,6 +134,37 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
     ...(auth.browserSessionSsoOrganization === undefined
       ? {}
       : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
+  };
+}
+
+type AuthenticatedRequest = Extract<GetAuthResponse, { authFailedResponse: null }>;
+
+/** The organization SSO admission context carried by the authenticated request. */
+function organizationSsoContext(auth: AuthenticatedRequest): InteractiveOrganizationSsoContext {
+  return {
+    ...(auth.userBearerFamily !== undefined && { userBearerFamily: auth.userBearerFamily }),
+    ...(auth.utsInteractiveSso !== undefined && { utsInteractiveSso: auth.utsInteractiveSso }),
+    ...(auth.signedOrganizationId !== undefined && {
+      signedOrganizationId: auth.signedOrganizationId,
+    }),
+    ...(auth.webSessionId !== undefined &&
+      auth.userBearerFamily !== 'uts' && {
+        browserSso: {
+          ...(auth.ssoSourceOrganizationId !== undefined && {
+            ssoOrganizationId: auth.ssoSourceOrganizationId,
+          }),
+          ...(auth.browserSessionSsoOrganization !== undefined && {
+            workosOrganizationId: auth.browserSessionSsoOrganization,
+          }),
+        },
+      }),
+    user: { is_bot: auth.user.is_bot },
+    ...(auth.botId !== undefined && { botId: auth.botId }),
+    ...(auth.cloudAgentAuthority !== undefined && {
+      cloudAgentAuthority: auth.cloudAgentAuthority,
+    }),
+    ...(auth.internalApiUse === true && { internalApiUse: true }),
+    ...(auth.credential !== undefined && { credential: auth.credential }),
   };
 }
 
@@ -274,42 +308,38 @@ export async function getAuthorizedOrgContext(
     };
   }
 
-  // A verified interactive UTS user bearer answers to the path organization's live SSO policy. A
-  // personal bearer carries no organization, so this route, which resolves the target from its
-  // path rather than from the credential, applies it once membership admits the caller; a workload
-  // or delegated bearer carries no marker and keeps its grant-based admission. A failed policy
-  // read is retryable, never open.
+  // A credential answers to the path organization's live SSO policy through the same admission
+  // rule as the tRPC organization procedures: interactive browser and UTS credentials present
+  // their verified evidence, workload and service credentials keep grant-based admission, and a
+  // legacy or personal credential without evidence answers the policy with no proof. A failed
+  // policy read is retryable, never open.
   const ssoRefusal = async (): Promise<DataOrNextError<AuthorizedOrgData> | null> => {
-    if (auth.userBearerFamily !== 'uts' || auth.utsInteractiveSso === undefined) return null;
-    let admitted: boolean;
     try {
-      admitted = await admitsInteractiveOrganizationCredential(db, {
-        organizationId,
-        amr: auth.utsInteractiveSso.amr,
-        ...(auth.signedOrganizationId !== undefined && {
-          tokenOrganizationId: auth.signedOrganizationId,
-        }),
-        ...(auth.utsInteractiveSso.ssoOrganizationId !== undefined && {
-          ssoOrganizationId: auth.utsInteractiveSso.ssoOrganizationId,
-        }),
-      });
-    } catch {
-      return {
-        success: false,
-        nextResponse: NextResponse.json(
-          { error: 'sso_policy_unavailable' },
-          { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
-        ),
-      };
+      await assertOrganizationSso(organizationSsoContext(auth), organizationId);
+      return null;
+    } catch (error) {
+      if (error instanceof TRPCError) {
+        if (error.code === 'SERVICE_UNAVAILABLE') {
+          return {
+            success: false,
+            nextResponse: NextResponse.json(
+              { error: 'sso_policy_unavailable' },
+              { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
+            ),
+          };
+        }
+        if (error.code === 'FORBIDDEN') {
+          return {
+            success: false,
+            nextResponse: NextResponse.json(
+              { error: 'sso_required' },
+              { status: 403, headers: { 'cache-control': 'no-store' } }
+            ),
+          };
+        }
+      }
+      throw error;
     }
-    if (admitted) return null;
-    return {
-      success: false,
-      nextResponse: NextResponse.json(
-        { error: 'sso_required' },
-        { status: 403, headers: { 'cache-control': 'no-store' } }
-      ),
-    };
   };
 
   // A qualifying membership authorizes on its own, staff included, and never

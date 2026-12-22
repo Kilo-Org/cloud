@@ -1422,7 +1422,8 @@ describe('organizationCloudAgentNextRouter.getSandboxStatus', () => {
             }
           )
         ).not.toContain('private-membership');
-        expect(select).toHaveBeenCalledTimes(1);
+        // The membership read and the organization SSO policy read both started.
+        expect(select).toHaveBeenCalledTimes(2);
         expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
         expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
         expect(mockGetSandboxStatus).not.toHaveBeenCalled();

@@ -1550,7 +1550,17 @@ describe('resolveOrgUsers', () => {
 
     await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
 
-    await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({ users: [] });
+    // A live child still linked to its soft-deleted parent fails closed on the
+    // organization SSO policy for an ordinary caller.
+    await expect(callerFor().resolveOrgUsers(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+
+    // A grant-based credential still proves the deleted parent no longer links
+    // the former member to the child.
+    await expect(
+      createCaller({ user, internalApiUse: true }).resolveOrgUsers(input)
+    ).resolves.toEqual({ users: [] });
   });
 
   test.each(['admin', 'member'] as const)(

@@ -364,8 +364,10 @@ export async function resolveEffectiveOrganizationSsoPolicy(
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<EffectiveOrganizationSsoPolicy> {
-  const input = await loadOrganizationSsoInput([organizationId], fromDb);
-  return decideOrganizationSsoPolicy(input, organizationId);
+  // Kilo organization ids are case-insensitive UUIDs; rows are keyed by their canonical form.
+  const canonicalOrganizationId = organizationId.toLowerCase();
+  const input = await loadOrganizationSsoInput([canonicalOrganizationId], fromDb);
+  return decideOrganizationSsoPolicy(input, canonicalOrganizationId);
 }
 
 export async function resolveEffectiveOrganizationSsoPolicies(
@@ -377,12 +379,17 @@ export async function resolveEffectiveOrganizationSsoPolicies(
     return new Map();
   }
 
-  const input = await loadOrganizationSsoInput(uniqueOrganizationIds, fromDb);
+  const canonicalIds = [...new Set(uniqueOrganizationIds.map(id => id.toLowerCase()))];
+  const input = await loadOrganizationSsoInput(canonicalIds, fromDb);
+  const policiesByCanonicalId = new Map(
+    canonicalIds.map(canonicalId => [canonicalId, decideOrganizationSsoPolicy(input, canonicalId)])
+  );
   return new Map(
-    uniqueOrganizationIds.map(organizationId => [
-      organizationId,
-      decideOrganizationSsoPolicy(input, organizationId),
-    ])
+    uniqueOrganizationIds.map(organizationId => {
+      const policy = policiesByCanonicalId.get(organizationId.toLowerCase());
+      if (policy === undefined) throw new Error('Missing organization SSO policy');
+      return [organizationId, policy] as const;
+    })
   );
 }
 

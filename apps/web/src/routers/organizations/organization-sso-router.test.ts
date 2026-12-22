@@ -543,8 +543,10 @@ describe('organization SSO router', () => {
     });
 
     test('releases the SSO domain together with the WorkOS configuration', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Deleted SSO Organization', 'deleted-sso.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        browserSso: { ssoOrganizationId: target.id },
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_deleted',
         externalId: target.id,
@@ -608,8 +610,10 @@ describe('organization SSO router', () => {
     });
 
     test('lets another organization claim the released domain', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const released = await createSsoOrganization('Released Domain Organization', 'released.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        browserSso: { ssoOrganizationId: released.id },
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_released',
         externalId: released.id,
@@ -633,11 +637,13 @@ describe('organization SSO router', () => {
     });
 
     test('leaves the SSO state unchanged when the WorkOS deletion fails', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization(
         'WorkOS Failure Organization',
         'workos-failure.test'
       );
+      const caller = await createSessionCallerForUser(admin.id, {
+        browserSso: { ssoOrganizationId: target.id },
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_failure',
         externalId: target.id,
@@ -655,8 +661,10 @@ describe('organization SSO router', () => {
     });
 
     test('records the WorkOS deletion when a later step fails, and names it in the failure row', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Partial Delete Organization', 'partial.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        browserSso: { ssoOrganizationId: target.id },
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_partial',
         externalId: target.id,
@@ -805,8 +813,10 @@ describe('organization SSO router', () => {
     });
 
     test('releases a leftover SSO domain when the WorkOS configuration is already gone', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Leftover Domain Organization', 'leftover.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        browserSso: { ssoOrganizationId: target.id },
+      });
 
       await caller.organizations.sso.deleteConfig({ organizationId: target.id });
 

@@ -50,6 +50,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
   'uts-feed': { profile: 'local' },
   'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
+  'ai-attribution': { profile: 'dev', feed: true },
   'auto-routing': { caller: 'auto-routing', feed: true },
   'auto-routing-benchmark': { caller: 'auto-routing-benchmark' },
   'code-review-infra': {
@@ -74,6 +75,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
   },
+  'gmail-push': { caller: 'cloudflare-gmail-push', useDevVars: true },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
@@ -86,7 +88,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     vars: { KILO_MCP_AUTHORIZATION_SERVER: 'uts' },
   },
+  kiloclaw: { caller: 'kiloclaw', useDevVars: true },
   'kiloclaw-billing': { caller: 'kiloclaw-billing' },
+  'kiloclaw-inbound-email': { caller: 'kiloclaw-inbound-email', useDevVars: true },
   'security-auto-analysis': { caller: 'security-auto-analysis', profile: 'dev' },
   'model-eval-ingest': { profile: 'dev' },
   'security-sync': { caller: 'cloudflare-security-sync', profile: 'dev' },
@@ -210,6 +214,7 @@ export function renderLocalWorker(
     else delete vars[key];
   }
   if (service === 'kilo-mcp') vars.WEB_BASE_URL = web;
+  if (service === 'kiloclaw') vars.BACKEND_API_URL = web;
   if (service === 'security-sync') vars.BACKEND_API_URL = web;
   if (service === 'notifications') vars.KILO_WEB_API_BASE_URL = web;
   if (service === 'container-usage-meter') vars.KILOCODE_BACKEND_BASE_URL = web;

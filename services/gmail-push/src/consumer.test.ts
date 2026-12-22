@@ -707,6 +707,12 @@ describe('handleQueue', () => {
       new URL(call[0].url).pathname.includes('gmail-history-id')
     );
     expect(historyIdCall).toBeDefined();
+    // Prove reportHistoryId itself is among the waitUntil promises (still pending until resolveHistory).
+    const beforeResolve = await Promise.race([
+      Promise.all(scheduled).then(() => 'settled'),
+      Promise.resolve('pending'),
+    ]);
+    expect(beforeResolve).toBe('pending');
 
     resolveHistory(new Response('ok', { status: 200 }));
     await Promise.all(scheduled);

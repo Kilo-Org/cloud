@@ -54,6 +54,7 @@ function createTestApp() {
   // Internal API route
   app.use('/internal/*', internalApiMiddleware);
   app.get('/internal/status', c => {
+    downstreamExecutions += 1;
     return c.json({ ok: true });
   });
 

@@ -3,5 +3,5 @@
 # @override
 WORKER_ENV=development
 
-# Optional caller HMAC key when local STS enforces broker caller proofs.
-# STS_BROKER_CALLER_HMAC_KEY=
+# Required broker caller HMAC key for minting STS tokens over the local STS binding.
+STS_BROKER_CALLER_HMAC_KEY=

@@ -91,10 +91,11 @@ export const KILO_ORG_CLOUD_REPOSITORY = {
 
 /**
  * The production GitHub policies that may accept a ref other than `GITHUB_PRODUCTION_REF`, each
- * pinned to the whole policy: its workload, repository and ids, GitHub environment, one ref, one
- * workflow file at that ref, events, exactly its secrets, and either its one pinned
- * `github-app-token` grant or no token, dynamic or environment grant. A policy that differs in any
- * field is refused like any other production policy off `main`. Today it holds one entry:
+ * pinned to the whole policy: its workload, repository and ids, GitHub environment,
+ * `requireRefProtected`, one ref, one workflow file at that ref, events, exactly its secrets, and
+ * either its one pinned `github-app-token` grant or no token, dynamic or environment grant. A
+ * policy that differs in any field is refused like any other production policy off `main`. Today
+ * it holds one entry:
  *
  * - `ci-kilocode-app-key-v2` (manager ruling M76, the pattern of M62's v2 publish rule): the
  *   `progress-commit` job of kilocode's `kilo-v2.yml` on `v2`, which opens the progress-map pull
@@ -108,6 +109,7 @@ export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
     repositoryId: '946087422',
     repositoryOwnerId: '201822503',
     environment: 'automation',
+    requireRefProtected: true,
     refs: ['refs/heads/v2'],
     jobWorkflowRefs: ['Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2'],
     events: ['push'],
@@ -471,6 +473,8 @@ type PinnedPolicy = {
   events: readonly string[];
   /** Absent: `identity.callerWorkflowRefs` is not pinned. */
   callerWorkflowRefs?: readonly string[];
+  /** Absent: `identity.requireRefProtected` is not pinned. */
+  requireRefProtected?: true;
   environments: readonly string[];
   secrets: readonly string[];
   /** Absent: the policy must list no dynamic grant. */
@@ -513,6 +517,8 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
       identity.repositoryId === pin.repositoryId &&
       identity.repositoryOwnerId === pin.repositoryOwnerId &&
       identity.environment === pin.environment &&
+      (pin.requireRefProtected === undefined ||
+        identity.requireRefProtected === pin.requireRefProtected) &&
       sameList(identity.refs, pin.refs) &&
       sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
       sameList(identity.events, pin.events) &&

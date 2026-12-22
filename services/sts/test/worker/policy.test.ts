@@ -1475,6 +1475,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: automation
+  requireRefProtected: true
   refs: [refs/heads/v2]
   jobWorkflowRefs: [${V2_WORKFLOW}]
   events: [push]
@@ -1503,6 +1504,7 @@ ${GRANT}
         ['another owner id', "repositoryOwnerId: '201822503'", "repositoryOwnerId: '1'"],
         ['another repository', 'repository: Kilo-Org/kilocode', 'repository: Kilo-Org/bouncer'],
         ['another environment', 'environment: automation', 'environment: release'],
+        ['removed requireRefProtected', '  requireRefProtected: true\n', ''],
         ['another ref', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v3]'],
         ['main as well', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v2, refs/heads/main]'],
         [

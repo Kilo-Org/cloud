@@ -1,6 +1,7 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   getCodeReviewActionRequiredCopy as getSharedCodeReviewActionRequiredCopy,
+  isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredCopy as SharedCodeReviewActionRequiredCopy,
   type CodeReviewActionRequiredReason,
   type CodeReviewActionRequiredState,
@@ -9,6 +10,7 @@ import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 export {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredReason,
   type CodeReviewActionRequiredState,
 };
@@ -55,14 +57,6 @@ const WEB_COPY_BY_REASON: Record<
     gitlabDescription: 'Code Reviewer disabled: three repository clone timeouts today',
   },
 };
-
-const ACTION_REQUIRED_REASON_SET = new Set<string>(CODE_REVIEW_ACTION_REQUIRED_REASONS);
-
-export function isCodeReviewActionRequiredReason(
-  reason: string | null | undefined
-): reason is CodeReviewActionRequiredReason {
-  return reason !== null && reason !== undefined && ACTION_REQUIRED_REASON_SET.has(reason);
-}
 
 export function getCodeReviewActionRequiredCopy(
   reason: CodeReviewActionRequiredReason

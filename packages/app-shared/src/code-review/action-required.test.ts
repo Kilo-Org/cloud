@@ -19,6 +19,7 @@ import {
   buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
   classifyCodeReviewActionRequiredFailure,
   getCodeReviewActionRequiredCopy,
+  isCodeReviewActionRequiredReason,
   isGitLabMaintainerRoleRefusalMessage,
   isGitLabProjectAccessTokenGroupPlanRefusalMessage,
   isGitLabProjectAccessTokenPermissionRefusal,
@@ -26,6 +27,19 @@ import {
   isSelectedModelActionRequiredMessage,
   isSelectedModelUnavailableMessage,
 } from './action-required';
+
+describe('isCodeReviewActionRequiredReason', () => {
+  it.each(CODE_REVIEW_ACTION_REQUIRED_REASONS)('accepts canonical reason %s', reason => {
+    expect(isCodeReviewActionRequiredReason(reason)).toBe(true);
+  });
+
+  it.each([null, undefined, '', 'constructor', 'toString', '__proto__', 'future_reason'])(
+    'rejects non-canonical reason %s',
+    reason => {
+      expect(isCodeReviewActionRequiredReason(reason)).toBe(false);
+    }
+  );
+});
 
 describe('getCodeReviewActionRequiredCopy', () => {
   it.each(['github_ip_allow_list', 'repeated_repository_clone_timeout'] as const)(

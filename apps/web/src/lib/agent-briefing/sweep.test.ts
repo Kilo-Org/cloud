@@ -462,7 +462,23 @@ it('collects personal and organization snapshot evidence with indexable scope pr
   expect(text).not.toMatch(/IS NOT DISTINCT FROM/i);
   expect(text).toMatch(/sessions\.organization_id = req\.organization_id/);
   expect(text).toMatch(/sessions\.organization_id IS NULL/);
+  expect(text).not.toMatch(/req\.organization_id IS (?:NOT )?NULL/);
+  expect(text.match(/\bunnest\(/g)).toHaveLength(2);
   expect(text.match(/\bUNION ALL\b/g)).toHaveLength(1);
+  const personalOnly = await collectBriefingSnapshots([
+    { userId: user.id, organizationId: null, nightStartAt, cutoffAt },
+  ]);
+  expect(
+    personalOnly.get(briefingSnapshotKey(user.id, null))?.sessions.map(session => session.sessionId)
+  ).toEqual(['ses_scope_personal']);
+  const organizationOnly = await collectBriefingSnapshots([
+    { userId: user.id, organizationId: organization.id, nightStartAt, cutoffAt },
+  ]);
+  expect(
+    organizationOnly
+      .get(briefingSnapshotKey(user.id, organization.id))
+      ?.sessions.map(session => session.sessionId)
+  ).toEqual(['ses_scope_organization']);
 });
 
 it('expires due running and pending jobs with two set-based updates', async () => {

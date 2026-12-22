@@ -174,8 +174,9 @@ type SnapshotExecutor = Pick<typeof db, 'execute'>;
 
 /**
  * Collects evidence for many (user, context) windows in one query with per-window ordering and limits.
- * Personal and organization scopes use separate lateral branches so each branch has an equality
- * predicate on `organization_id` that PostgreSQL can use as a composite index key.
+ * Personal and organization requests are unnested into separate branches so each branch only runs
+ * its own scope and has an equality predicate on `organization_id` that PostgreSQL can use as a
+ * composite index key.
  */
 export async function collectBriefingSnapshots(
   requests: readonly BriefingSnapshotRequest[],
@@ -183,6 +184,13 @@ export async function collectBriefingSnapshots(
 ): Promise<Map<string, BriefingFacts>> {
   const snapshots = new Map<string, BriefingFacts>();
   if (!requests.length) return snapshots;
+  const organizationRequests: Array<{ request: BriefingSnapshotRequest; requestIndex: number }> =
+    [];
+  const personalRequests: Array<{ request: BriefingSnapshotRequest; requestIndex: number }> = [];
+  for (const [requestIndex, request] of requests.entries()) {
+    if (request.organizationId === null) personalRequests.push({ request, requestIndex });
+    else organizationRequests.push({ request, requestIndex });
+  }
   const result = await executor.execute<
     SnapshotSession & {
       request_index: number;
@@ -201,68 +209,81 @@ export async function collectBriefingSnapshots(
       session.pr_link_verified_at,
       session.organization_id
     FROM unnest(
-      ${sql.param(requests.map(request => request.userId))}::text[],
-      ${sql.param(requests.map(request => request.organizationId))}::uuid[],
-      ${sql.param(requests.map(request => request.nightStartAt))}::timestamptz[],
-      ${sql.param(requests.map(request => request.cutoffAt))}::timestamptz[],
-      ${sql.param(requests.map((_, index) => index))}::int[]
+      ${sql.param(organizationRequests.map(({ request }) => request.userId))}::text[],
+      ${sql.param(organizationRequests.map(({ request }) => request.organizationId))}::uuid[],
+      ${sql.param(organizationRequests.map(({ request }) => request.nightStartAt))}::timestamptz[],
+      ${sql.param(organizationRequests.map(({ request }) => request.cutoffAt))}::timestamptz[],
+      ${sql.param(organizationRequests.map(({ requestIndex }) => requestIndex))}::int[]
     ) AS req(user_id, organization_id, night_start_at, cutoff_at, request_index)
     CROSS JOIN LATERAL (
-      (
-        SELECT
-          sessions.session_id,
-          sessions.title,
-          sessions.status,
-          sessions.last_activity_at,
-          sessions.briefing_excerpt,
-          sessions.live_summary,
-          sessions.pr_url,
-          sessions.pr_link_verified_at,
-          sessions.organization_id
-        FROM ${cli_sessions_v2} AS sessions
-        WHERE req.organization_id IS NOT NULL
-          AND sessions.kilo_user_id = req.user_id
-          AND sessions.organization_id = req.organization_id
-          AND sessions.last_activity_at IS NOT NULL
-          AND sessions.last_activity_at >= req.night_start_at
-          AND sessions.last_activity_at <= req.cutoff_at
-        ORDER BY
-          sessions.organization_id ASC,
-          sessions.last_activity_at DESC NULLS LAST,
-          sessions.session_id ASC
-        LIMIT ${BRIEFING_MAX_SESSIONS + 1}
-      )
-      UNION ALL
-      (
-        SELECT
-          sessions.session_id,
-          sessions.title,
-          sessions.status,
-          sessions.last_activity_at,
-          sessions.briefing_excerpt,
-          sessions.live_summary,
-          sessions.pr_url,
-          sessions.pr_link_verified_at,
-          sessions.organization_id
-        FROM ${cli_sessions_v2} AS sessions
-        WHERE req.organization_id IS NULL
-          AND sessions.kilo_user_id = req.user_id
-          AND sessions.organization_id IS NULL
-          AND sessions.last_activity_at IS NOT NULL
-          AND sessions.last_activity_at >= req.night_start_at
-          AND sessions.last_activity_at <= req.cutoff_at
-        ORDER BY
-          sessions.organization_id ASC,
-          sessions.last_activity_at DESC NULLS LAST,
-          sessions.session_id ASC
-        LIMIT ${BRIEFING_MAX_SESSIONS + 1}
-      )
+      SELECT
+        sessions.session_id,
+        sessions.title,
+        sessions.status,
+        sessions.last_activity_at,
+        sessions.briefing_excerpt,
+        sessions.live_summary,
+        sessions.pr_url,
+        sessions.pr_link_verified_at,
+        sessions.organization_id
+      FROM ${cli_sessions_v2} AS sessions
+      WHERE sessions.kilo_user_id = req.user_id
+        AND sessions.organization_id = req.organization_id
+        AND sessions.last_activity_at IS NOT NULL
+        AND sessions.last_activity_at >= req.night_start_at
+        AND sessions.last_activity_at <= req.cutoff_at
+      ORDER BY
+        sessions.organization_id ASC,
+        sessions.last_activity_at DESC NULLS LAST,
+        sessions.session_id ASC
+      LIMIT ${BRIEFING_MAX_SESSIONS + 1}
+    ) AS session
+    UNION ALL
+    SELECT
+      req.request_index,
+      session.session_id,
+      session.title,
+      session.status,
+      session.last_activity_at,
+      session.briefing_excerpt,
+      session.live_summary,
+      session.pr_url,
+      session.pr_link_verified_at,
+      session.organization_id
+    FROM unnest(
+      ${sql.param(personalRequests.map(({ request }) => request.userId))}::text[],
+      ${sql.param(personalRequests.map(({ request }) => request.nightStartAt))}::timestamptz[],
+      ${sql.param(personalRequests.map(({ request }) => request.cutoffAt))}::timestamptz[],
+      ${sql.param(personalRequests.map(({ requestIndex }) => requestIndex))}::int[]
+    ) AS req(user_id, night_start_at, cutoff_at, request_index)
+    CROSS JOIN LATERAL (
+      SELECT
+        sessions.session_id,
+        sessions.title,
+        sessions.status,
+        sessions.last_activity_at,
+        sessions.briefing_excerpt,
+        sessions.live_summary,
+        sessions.pr_url,
+        sessions.pr_link_verified_at,
+        sessions.organization_id
+      FROM ${cli_sessions_v2} AS sessions
+      WHERE sessions.kilo_user_id = req.user_id
+        AND sessions.organization_id IS NULL
+        AND sessions.last_activity_at IS NOT NULL
+        AND sessions.last_activity_at >= req.night_start_at
+        AND sessions.last_activity_at <= req.cutoff_at
+      ORDER BY
+        sessions.organization_id ASC,
+        sessions.last_activity_at DESC NULLS LAST,
+        sessions.session_id ASC
+      LIMIT ${BRIEFING_MAX_SESSIONS + 1}
     ) AS session
     ORDER BY
-      req.request_index ASC,
-      session.organization_id ASC,
-      session.last_activity_at DESC NULLS LAST,
-      session.session_id ASC
+      request_index ASC,
+      organization_id ASC,
+      last_activity_at DESC NULLS LAST,
+      session_id ASC
   `);
   const rowsByRequest = new Map<number, SnapshotSession[]>();
   for (const row of result.rows) {

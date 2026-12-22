@@ -269,6 +269,63 @@ describe('clientAttesters', () => {
   });
 });
 
+describe('attestationChallengeIsValid', () => {
+  async function hmacKey(fill: number): Promise<CryptoKey> {
+    return crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(32).fill(fill),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+  }
+
+  function flipFirstChar(segment: string): string {
+    return `${segment[0] === 'A' ? 'B' : 'A'}${segment.slice(1)}`;
+  }
+
+  it('accepts an untampered challenge in the current and previous 5-minute bucket', async () => {
+    const key = await hmacKey(11);
+    const current = await issueAttestationChallenge(key, NOW_S);
+    const previous = await issueAttestationChallenge(
+      key,
+      NOW_S - ATTESTATION_CHALLENGE_BUCKET_SECONDS
+    );
+    expect(await attestationChallengeIsValid(key, current, NOW_S)).toBe(true);
+    expect(await attestationChallengeIsValid(key, previous, NOW_S)).toBe(true);
+  });
+
+  it('rejects an in-window challenge whose HMAC tag was tampered with', async () => {
+    const key = await hmacKey(11);
+    const [bucket, salt, tag] = (await issueAttestationChallenge(key, NOW_S)).split('.');
+    const tampered = `${bucket}.${salt}.${flipFirstChar(tag!)}`;
+    expect(await attestationChallengeIsValid(key, tampered, NOW_S)).toBe(false);
+  });
+
+  it('rejects an in-window challenge whose salt was changed without recomputing the tag', async () => {
+    const key = await hmacKey(11);
+    const [bucket, salt, tag] = (await issueAttestationChallenge(key, NOW_S)).split('.');
+    const tampered = `${bucket}.${flipFirstChar(salt!)}.${tag}`;
+    expect(await attestationChallengeIsValid(key, tampered, NOW_S)).toBe(false);
+  });
+
+  it('rejects an in-window challenge whose bucket was swapped for another valid bucket', async () => {
+    const key = await hmacKey(11);
+    const [bucket, salt, tag] = (await issueAttestationChallenge(key, NOW_S)).split('.');
+    const otherBucket = Number(bucket) - 1;
+    const tampered = `${otherBucket}.${salt}.${tag}`;
+    expect(await attestationChallengeIsValid(key, tampered, NOW_S)).toBe(false);
+  });
+
+  it('rejects a valid challenge verified with a different HMAC-SHA256 key', async () => {
+    const key = await hmacKey(11);
+    const otherKey = await hmacKey(12);
+    const challenge = await issueAttestationChallenge(key, NOW_S);
+    expect(await attestationChallengeIsValid(key, challenge, NOW_S)).toBe(true);
+    expect(await attestationChallengeIsValid(otherKey, challenge, NOW_S)).toBe(false);
+  });
+});
+
 describe('clientAttestationRefusal', () => {
   const params = paramsOf(new URLSearchParams({ client_id: CLIENT_ID }));
 
@@ -344,6 +401,53 @@ describe('clientAttestationRefusal', () => {
       () => attesters
     );
     expect(noLedger?.status).toBe(503);
+  });
+
+  it('rejects a PoP carrying an in-window challenge whose HMAC tag was tampered with', async () => {
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(32).fill(9),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const dpopNonce = async () => ({ status: 'on' as const, key: hmacKey, strict: false });
+    const parts = (await issueAttestationChallenge(hmacKey, now)).split('.');
+    const tag = parts[2]!;
+    const tampered = `${parts[0]}.${parts[1]}.${tag[0] === 'A' ? 'B' : 'A'}${tag.slice(1)}`;
+    const attJwt = await new SignJWT({ cnf: { jwk: instanceJwk } })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt' })
+      .setIssuer(ATTESTER)
+      .setSubject(CLIENT_ID)
+      .setExpirationTime(now + 3600)
+      .sign(attester.privateKey);
+    const popJwt = await new SignJWT({ jti: crypto.randomUUID(), challenge: tampered })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    const grants = (async (
+      work: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => unknown
+    ) => work({ consumeJti: async () => true })) as never;
+    const refused = await clientAttestationRefusal(
+      new Request(`${ISSUER}/token`, {
+        method: 'POST',
+        headers: {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
+        },
+      }),
+      params,
+      ISSUER,
+      () => attesters,
+      { grants, dpopNonce }
+    );
+    expect(refused?.status).toBe(401);
+    expect(refused?.headers.get('WWW-Authenticate')).toBe(
+      'OAuth-Client-Attestation realm="uts", error="invalid_client"'
+    );
+    expect(await refused?.json()).toMatchObject({ error: 'invalid_client' });
   });
 
   it('fails closed with invalid_client when unconfigured or the pair fails', async () => {

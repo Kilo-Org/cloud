@@ -157,13 +157,7 @@ export async function mintBrokerCallerProof(
   const bucket = Math.floor(nowMs / BROKER_CALLER_BUCKET_MS);
   const cryptoKey = await importBrokerKey(parsedKey);
   const tag = bytesToBase64url(
-    await signBrokerCallerMessage(
-      cryptoKey,
-      parsedMethod,
-      parsedEnvironment,
-      parsedCaller,
-      bucket
-    )
+    await signBrokerCallerMessage(cryptoKey, parsedMethod, parsedEnvironment, parsedCaller, bucket)
   );
   return `v2.${tag}`;
 }
@@ -289,14 +283,7 @@ export async function matchBrokerCallerProof(
       slot,
     }))
   );
-  return matchImportedBrokerCallerProof(
-    imported,
-    method,
-    environment,
-    caller,
-    proof.data,
-    nowMs
-  );
+  return matchImportedBrokerCallerProof(imported, method, environment, caller, proof.data, nowMs);
 }
 
 /** Whether one presented caller proof verifies under any of `keys`; see `matchBrokerCallerProof`. */

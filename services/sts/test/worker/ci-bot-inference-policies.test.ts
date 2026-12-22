@@ -86,6 +86,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'smoke-test.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
     // The release tag and asset download live in Kilo-Org/kilocode.
     dynamic: [
       {

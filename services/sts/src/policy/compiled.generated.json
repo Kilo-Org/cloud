@@ -1724,6 +1724,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilo-bench/.github/workflows/smoke-test.yml@refs/heads/main"
       ],

@@ -244,6 +244,30 @@ describe('control-plane wrapper worktree changes', () => {
     ]);
   });
 
+  it('treats an untyped worktree_deleting error as a retryable capture failure', async () => {
+    const { adapter, frames } = harness({
+      captureSnapshot: async () => {
+        throw new Error('worktree_deleting');
+      },
+    });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-untyped',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-untyped',
+        ok: false,
+        error: { code: 'capture_failed', message: 'worktree_deleting', retryable: true },
+      },
+    ]);
+  });
+
   it('reports a retryable error instead of capturing when the refresh fetch fails', async () => {
     let captured = 0;
     const { adapter, frames } = harness({

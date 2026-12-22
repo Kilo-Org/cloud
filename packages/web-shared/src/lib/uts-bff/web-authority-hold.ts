@@ -589,6 +589,13 @@ export async function drainWebAuthorityHold(
     return 'external_reconciliation_required';
   }
   const owns = intentOwner(row.intent_id, row.lease_id);
+  const markRecoveryRequired = async () => {
+    const settled = await db
+      .update(uts_web_authority_intents)
+      .set({ recovery_required: true })
+      .where(owns);
+    return settled.rowCount === 1 ? 'recovery_required' : 'lost_lease';
+  };
   const progress = HoldProgressSchema.safeParse(row.request).data;
   const request = progress?.prepare ?? HoldPlanSchema.safeParse(row.request).data;
   let acknowledged = progress?.acknowledged ?? 0;
@@ -615,6 +622,9 @@ export async function drainWebAuthorityHold(
   if (digest) {
     const reference = { intent_id: row.intent_id, subject: row.subject, batch_digest: digest };
     const status = await transport.command('status', reference);
+    if (status?.outcome === 'refused' && status.error === 'credential_recovery_required') {
+      return await markRecoveryRequired();
+    }
     if (matchesReceipt(status, reference, terminal, expectedCount)) {
       const removed = await db.delete(uts_web_authority_intents).where(owns);
       return removed.rowCount === 1 ? terminal : 'lost_lease';
@@ -665,11 +675,7 @@ export async function drainWebAuthorityHold(
           return removed.rowCount === 1 ? terminal : 'lost_lease';
         }
         if (answer?.outcome === 'refused' && answer.error === 'credential_recovery_required') {
-          const settled = await db
-            .update(uts_web_authority_intents)
-            .set({ recovery_required: true })
-            .where(owns);
-          return settled.rowCount === 1 ? 'recovery_required' : 'lost_lease';
+          return await markRecoveryRequired();
         }
       }
     }

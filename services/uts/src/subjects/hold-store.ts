@@ -208,9 +208,24 @@ export async function authorityHold(
       eq(h.batchDigest, Buffer.from(input.request.batch_digest, 'hex'))
     );
     const [held] = await store.drizzle(db =>
-      db.select({ state: h.state, count: h.appliedCount }).from(h).where(target)
+      db
+        .select({
+          state: h.state,
+          count: h.appliedCount,
+          recoveryRequired: sql<boolean>`EXISTS (
+            SELECT 1 FROM ${auditEvents}
+            WHERE account_id = ${h.subject}
+              AND event_type = 'ai.kilo.uts.authority_hold.committed'
+              AND event #>> '{data,attributes,intentId}' = ${h.intentId}::text
+              AND event #>> '{data,attributes,recoveryRequired}' = 'true'
+          )`,
+        })
+        .from(h)
+        .where(target)
     );
     if (!held) return refuse('intent_unknown');
+    if (held.state === 'committed' && held.recoveryRequired)
+      return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
     return AuthorityHoldStateSchema.parse({
       outcome: held.state,
       intent_id: intentId,

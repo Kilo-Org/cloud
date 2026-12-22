@@ -17,6 +17,7 @@ type HeldRow = {
   status?: string | null;
   lastVersion?: string;
   predecessorVersion?: string;
+  recoveryRequired?: boolean;
 };
 
 function reference(): AuthorityHoldReference {
@@ -85,6 +86,10 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
       if (text.startsWith('insert')) {
         events.push('audit');
         return { rows: [] };
+      }
+      if (text.startsWith('select') && text.includes('recovery_required')) {
+        events.push('recovery-check');
+        return { rows: [{ recovery_required: false }] };
       }
       throw new Error(`unexpected execute: ${text}`);
     },
@@ -166,6 +171,21 @@ describe('authority hold status', () => {
     expect(rendered.sql).toContain('"authority_holds"');
     expect(rendered.sql).not.toContain('pg_advisory_xact_lock');
     expect(rendered.params).toEqual([INTENT.toLowerCase(), SUBJECT, DIGEST]);
+  });
+
+  it('refuses a committed hold that required credential recovery', async () => {
+    const hold = fixture({
+      statusHeld: { state: 'committed', count: 1, recoveryRequired: true },
+    });
+
+    await expect(status(hold.store)).resolves.toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+
+    expect(hold.drizzleCalls).toBe(1);
+    expect(hold.transactionCalls).toBe(0);
+    expect(hold.events).not.toContain('lock');
   });
 
   it('refuses an unknown intent without starting a transaction or taking a lock', async () => {
@@ -256,5 +276,6 @@ describe('authority hold status', () => {
     expect(committed.drizzleCalls).toBe(0);
     expect(committed.transactionCalls).toBe(1);
     expect(committed.events.slice(0, 3)).toEqual(['transaction', 'lock', 'tx-select']);
+    expect(committed.events).toContain('recovery-check');
   });
 });

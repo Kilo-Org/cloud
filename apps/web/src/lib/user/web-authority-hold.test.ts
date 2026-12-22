@@ -393,6 +393,43 @@ describe('durable Web authority hold', () => {
     ]);
   });
 
+  it('keeps recovery custody when a committed hold reports recovery after a lost receipt', async () => {
+    const subject = await setup();
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare') {
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        if (action === 'commit') return null;
+        if (action === 'status') {
+          return { outcome: 'refused', error: 'credential_recovery_required' };
+        }
+        throw new Error(`unexpected command: ${action}`);
+      },
+      async effect() {
+        return true;
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('recovery_required');
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([{ phase: 'committed', recovery_required: true }]);
+  });
+
   it('keeps custody of an ambiguous provider write instead of aborting it', async () => {
     const subject = await setup();
     let sawCustody = false;

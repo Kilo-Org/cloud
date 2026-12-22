@@ -27,6 +27,7 @@ export type VerifiedOidcJwt = {
 export const OIDC_JWT_CLOCK_SKEW_SECONDS = 30;
 /** The asymmetric JWS algorithms an external issuer may sign with; never `none` or an HMAC. */
 export const SUPPORTED_ALGS = [
+  'ML-DSA-87',
   'RS256',
   'RS384',
   'RS512',
@@ -38,6 +39,11 @@ export const SUPPORTED_ALGS = [
   'PS512',
   'EdDSA',
 ];
+/**
+ * The supported algorithms that are not legacy under NSA PP-26-4956 section 6. A token verified
+ * with any other one logs `uts.oidc.legacy_alg_used`.
+ */
+const CNSA_ALGS = new Set(['ML-DSA-87', 'ES384', 'ES512', 'RS384', 'RS512', 'PS384', 'PS512']);
 
 /**
  * UTF-8-safe extraction of the unverified `iss` claim via `jose`'s `decodeJwt`.
@@ -92,7 +98,14 @@ export type VerifyOidcJwtOutcome =
  * JWT's `typ` header, as an ID-JAG's `oauth-id-jag+jwt`.
  */
 export type ExpectedOidcJwt = {
+  /** The trusted issuer in its canonical form. */
   issuer: string;
+  /**
+   * The issuer as its own discovery document spells it, already checked to name the trusted issuer
+   * (`fetchIssuerJwksWithStatus`). An IdP that writes its host in capitals or with `:443` signs the
+   * same spelling into `iss`.
+   */
+  declaredIssuer?: string;
   audience: string;
   nowSeconds?: number;
   requireIat?: boolean;
@@ -115,7 +128,11 @@ export async function verifyExternalOidcJwtDetailed(
   try {
     const { payload, protectedHeader } = await jwtVerify(token, localJwks, {
       algorithms: SUPPORTED_ALGS,
-      issuer: [normalizedExpectedIssuer, `${normalizedExpectedIssuer}/`],
+      issuer: [
+        normalizedExpectedIssuer,
+        `${normalizedExpectedIssuer}/`,
+        ...(expected.declaredIssuer === undefined ? [] : [expected.declaredIssuer]),
+      ],
       audience: expected.audience,
       clockTolerance: OIDC_JWT_CLOCK_SKEW_SECONDS,
       ...(expected.typ !== undefined ? { typ: expected.typ } : {}),
@@ -133,6 +150,17 @@ export async function verifyExternalOidcJwtDetailed(
       (expected.requireIat === true && typeof payload.iat !== 'number')
     ) {
       return { ok: false, refreshable: false };
+    }
+
+    if (!CNSA_ALGS.has(protectedHeader.alg)) {
+      console.log(
+        JSON.stringify({
+          event: 'uts.oidc.legacy_alg_used',
+          direction: 'inbound',
+          alg: protectedHeader.alg,
+          issuer: normalizedExpectedIssuer,
+        })
+      );
     }
 
     return {

@@ -17,6 +17,7 @@ import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } fr
 import { credentialCreatedKey } from '../notices/store';
 import {
   createOidcTrustPolicy,
+  oidcTrustPolicyExists,
   prepareOidcTrustPolicyInput,
   revokeOidcTrustPolicy,
   type StoredOidcTrustPolicy,
@@ -676,15 +677,15 @@ export async function revokeOidcPolicy(
   await lockAccount(tx, accountId, 'key share');
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
-  if (!held) return 'invalid_session';
-  if (!bffOrgAuthority(held)) return 'not_org_admin';
+  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin', feedEntries: [] };
   if (
     !originalConnectionLive(sessionSso, {
       connection: held.selectedSsoConnection,
       organization: held.selectedSsoOrganization,
     })
   )
-    return 'invalid_session';
+    return { outcome: 'invalid_session', feedEntries: [] };
   if (
     authority !== null &&
     !proofMatches(authority, {
@@ -692,10 +693,14 @@ export async function revokeOidcPolicy(
       organization: held.selectedSsoOrganization,
     })
   )
-    return 'org_sso_required';
+    return { outcome: 'org_sso_required', feedEntries: [] };
   await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
-  const revoked = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
-  if (!revoked) return 'not_found';
+  const feedEntries = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
+  if (feedEntries === null) {
+    return (await oidcTrustPolicyExists(tx, { orgId, policyId }))
+      ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) }
+      : { outcome: 'not_found', feedEntries: [] };
+  }
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.oidc_policy.revoked',
@@ -711,5 +716,5 @@ export async function revokeOidcPolicy(
       reason: 'org_admin_revoke',
     },
   });
-  return 'revoked';
+  return { outcome: 'revoked', feedEntries };
 }

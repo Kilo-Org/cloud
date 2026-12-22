@@ -236,7 +236,7 @@ function jwksFetcher() {
   const fetcher = (async (url: string) => {
     calls.count++;
     return url.endsWith('/.well-known/openid-configuration')
-      ? new Response(JSON.stringify({ jwks_uri: `${IDP_ISSUER}/jwks` }), { status: 200 })
+      ? Response.json({ issuer: IDP_ISSUER, jwks_uri: `${IDP_ISSUER}/jwks` })
       : new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
   }) as typeof fetch;
   return { fetcher, calls };
@@ -270,7 +270,7 @@ async function exchange(
     isServiceAccountActive: async () => 'active',
     signInferenceToken: async claims => {
       minted.push(claims);
-      return 'minted-token';
+      return { status: 'signed', token: 'minted-token' };
     },
     fetchImpl: fetcher,
   });
@@ -293,6 +293,7 @@ describe('ID-JAG JWT bearer grant', () => {
     });
     expect(minted).toEqual([
       {
+        jti: expect.any(String),
         sub: BOT,
         org: ORG_ID,
         aud: 'kilo-gateway',
@@ -319,7 +320,7 @@ describe('ID-JAG JWT bearer grant', () => {
         dpop: VALID_DPOP,
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetcher().fetcher,
     });
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
@@ -331,6 +332,7 @@ describe('ID-JAG JWT bearer grant', () => {
     const result = await exchangeWorkloadOidcToken({
       store: fakeStore([policy({ extraClaims: { scope: 'kilo-mcp:catalog.read' } })]).store,
       utsIssuer: UTS_ISSUER,
+      environment: 'production',
       request: {
         subjectToken: token,
         subjectTokenType: UTS_JWT_TOKEN_TYPE_URN,
@@ -339,7 +341,7 @@ describe('ID-JAG JWT bearer grant', () => {
       isServiceAccountActive: async () => 'active',
       signInferenceToken: async () => {
         signCalls++;
-        return 'never';
+        return { status: 'signed', token: 'never' };
       },
       fetchImpl: jwksFetcher().fetcher,
     });
@@ -852,20 +854,20 @@ describe('ID-JAG token response', () => {
     } finally {
       globalThis.fetch = realFetch;
     }
-    expect(storePhases).toBe(2);
+    expect(storePhases).toBe(3);
     expect(activeDuringExternal.length).toBeGreaterThanOrEqual(4);
     expect(Math.max(...activeDuringExternal)).toBe(0);
   });
 });
 
 describe('RFC 8414 discovery of the ID-JAG grant', () => {
-  const metadataWith = (workloadOidc: unknown) =>
+  const metadataWith = (workloadOidc: unknown, webClientReady = false) =>
     authorizationServerMetadata(
       {
         endpoints: { issuer: UTS_ISSUER, jwksUri: `${UTS_ISSUER}/.well-known/jwks.json` },
       } as never,
       { kind: 'ready', deps: { scopes: () => null, workloadOidc } as never },
-      { webClientReady: false, deviceServed: false, parServed: false }
+      { webClientReady, deviceServed: false, parServed: false }
     );
 
   it('mints a kilo-mcp token with policy sid only when both policy and ID-JAG explicitly authorize the MCP scope (SEP-990)', async () => {
@@ -888,7 +890,7 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
       isServiceAccountActive: async () => 'active',
       signInferenceToken: async claims => {
         signedClaims = claims;
-        return 'signed-mcp-idjag-token';
+        return { status: 'signed', token: 'signed-mcp-idjag-token' };
       },
       fetchImpl: jwksFetcher().fetcher,
     });
@@ -922,7 +924,7 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
         dpop: VALID_DPOP,
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetcher().fetcher,
     });
     expect(noOptIn).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
@@ -943,7 +945,7 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
         dpop: VALID_DPOP,
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetcher().fetcher,
     });
     expect(omittedScope).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
@@ -964,7 +966,7 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
         dpop: VALID_DPOP,
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetcher().fetcher,
     });
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
@@ -987,27 +989,32 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
         dpop: VALID_DPOP,
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetcher().fetcher,
     });
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_target' });
   });
 
-  it('lists JWT bearer and client_credentials grants wherever the trust-policy store is wired', () => {
+  // `/token` still serves IdP-federated `client_credentials` to direct callers; a client that reads
+  // its grants from discovery no longer finds it.
+  it('lists the JWT bearer grant but not client_credentials where the trust-policy store is wired', () => {
     expect(metadataWith(async () => undefined).grant_types_supported).toEqual([
       'authorization_code',
       'refresh_token',
       'urn:ietf:params:oauth:grant-type:token-exchange',
       'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      'client_credentials',
     ]);
     expect(metadataWith(undefined).grant_types_supported).not.toContain(
       'urn:ietf:params:oauth:grant-type:jwt-bearer'
     );
-    expect(metadataWith(undefined).grant_types_supported).not.toContain('client_credentials');
     const wired = metadataWith(async () => undefined);
-    expect(wired.token_endpoint_auth_methods_supported).toContain('private_key_jwt');
-    expect(wired.token_endpoint_auth_signing_alg_values_supported).toContain('ES256');
-    expect(wired.token_endpoint_auth_signing_alg_values_supported).toContain('EdDSA');
+    expect(wired.token_endpoint_auth_methods_supported).not.toContain('private_key_jwt');
+    expect(wired).not.toHaveProperty('token_endpoint_auth_signing_alg_values_supported');
+    const withWebClient = metadataWith(async () => undefined, true);
+    expect(withWebClient.token_endpoint_auth_methods_supported).toContain('private_key_jwt');
+    expect(withWebClient.token_endpoint_auth_signing_alg_values_supported).toEqual([
+      'EdDSA',
+      'ES384',
+    ]);
   });
 });

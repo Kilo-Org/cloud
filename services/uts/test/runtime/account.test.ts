@@ -149,8 +149,8 @@ async function call(req: Request, accountDeps: AccountDeps): Promise<Response> {
 
 const created = { id: crypto.randomUUID(), createdAt: new Date(), expiresAt: new Date() };
 
-/** The feed entry a PAT or bot key revoke returns (a 15-minute entry). */
-function credentialEntry(kind: 'pat' | 'bot_key', id: string): FeedEntry {
+/** The feed entry a credential revoke returns (a 15-minute entry). */
+function credentialEntry(kind: 'pat' | 'bot_key' | 'grant', id: string): FeedEntry {
   const now = Date.now();
   return { kind, id, revokedBefore: null, revokedAt: now, expiresAt: now + 15 * 60_000 };
 }
@@ -1404,6 +1404,73 @@ describe('org bot key routes', () => {
     expect(notices).toEqual([
       { kind: 'oidc_policy_created', accountId: ACCOUNT, credentialId: policy.id },
     ]);
+  });
+
+  it('answers 429 once the organization got 20 OIDC policies in the hour', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'rate_limited' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: `bot-sa-${crypto.randomUUID()}`,
+          issuer: 'https://idp.example.com',
+          subject_pattern: 'repo:acme/app',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('3600');
+    expect(await response.json()).toMatchObject({ error: 'too_many_requests' });
+  });
+
+  it('answers 503 until a feed object takes an OIDC policy revoke, and the retry republishes the committed entry', async () => {
+    const policyId = crypto.randomUUID();
+    const entry = credentialEntry('grant', policyId);
+    let revoked = false;
+    const fake = fakeAccount({
+      revokeOidcPolicy: async () => {
+        const outcome = revoked ? 'already_revoked' : 'revoked';
+        revoked = true;
+        return { outcome, feedEntries: [entry] };
+      },
+    });
+    const revoke = async (publish: AccountDeps['publish']) =>
+      await call(
+        request(`/account/orgs/${ORG}/oidc-policies/${policyId}`, {
+          method: 'DELETE',
+          token: await botToken(),
+        }),
+        deps(fake.access, { publish })
+      );
+
+    const down = recordingPublisher('unpublished');
+    const unconfirmed = await revoke(down.publish);
+    expect(unconfirmed.status).toBe(503);
+    expect(unconfirmed.headers.get('Retry-After')).toBe('2');
+    expect(down.batches).toEqual([[entry]]);
+
+    const up = recordingPublisher();
+    expect((await revoke(up.publish)).status).toBe(204);
+    expect(up.batches).toEqual([[entry]]);
+  });
+
+  it('answers 404 for an OIDC policy the organization does not hold, publishing nothing', async () => {
+    const fake = fakeAccount({
+      revokeOidcPolicy: async () => ({ outcome: 'not_found', feedEntries: [] }),
+    });
+    const feed = recordingPublisher();
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies/${crypto.randomUUID()}`, {
+        method: 'DELETE',
+        token: await botToken(),
+      }),
+      deps(fake.access, { publish: feed.publish })
+    );
+    expect(response.status).toBe(404);
+    expect(feed.batches).toEqual([]);
   });
 
   it('always refuses a sandbox capability bot key, even for an allowlisted organization admin', async () => {

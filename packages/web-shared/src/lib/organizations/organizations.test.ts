@@ -11,6 +11,7 @@ import {
   organization_memberships,
   organization_membership_removals,
   organization_seats_purchases,
+  organization_service_accounts,
   organization_user_limits,
   kilocode_users,
   uts_web_authority_intents,
@@ -23,6 +24,8 @@ import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/w
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   getUserOrganizationsWithSeats,
+  getUserOrgMemberships,
+  userHasOrganizations,
   getProfileOrganizations,
   createOrganization,
   addUserToOrganization,
@@ -88,6 +91,8 @@ async function waitForRowLockWaiter(reportBlocked: () => Promise<boolean>): Prom
 
 describe('Organizations', () => {
   afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_service_accounts);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_user_limits);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -258,6 +263,45 @@ describe('Organizations', () => {
       const result = await getUserOrganizationsWithSeats(user1.id);
 
       expect(result).toEqual([]);
+    });
+
+    test('omits memberships of suspended and soft-deleted service accounts', async () => {
+      const owner = await insertTestUser();
+      const serviceAccount = await insertTestUser({ is_bot: true });
+      const organization = await createOrganization('Service account org', owner.id);
+      await addUserToOrganization(organization.id, serviceAccount.id, 'member');
+      const [serviceAccountRow] = await db
+        .insert(organization_service_accounts)
+        .values({
+          organization_id: organization.id,
+          kilo_user_id: serviceAccount.id,
+          name: 'Organization list bot',
+          status: 'active',
+        })
+        .returning({ id: organization_service_accounts.id });
+
+      await expect(getUserOrgMemberships(serviceAccount.id)).resolves.toEqual([
+        { orgId: organization.id, role: 'member' },
+      ]);
+      await expect(userHasOrganizations(serviceAccount.id)).resolves.toBe(true);
+
+      await db
+        .update(organization_service_accounts)
+        .set({ status: 'suspended' })
+        .where(eq(organization_service_accounts.id, serviceAccountRow.id));
+
+      await expect(getUserOrgMemberships(serviceAccount.id)).resolves.toEqual([]);
+      await expect(getUserOrganizationsWithSeats(serviceAccount.id)).resolves.toEqual([]);
+      await expect(userHasOrganizations(serviceAccount.id)).resolves.toBe(false);
+
+      await db
+        .update(organization_service_accounts)
+        .set({ status: 'active', deleted_at: new Date().toISOString() })
+        .where(eq(organization_service_accounts.id, serviceAccountRow.id));
+
+      await expect(getUserOrgMemberships(serviceAccount.id)).resolves.toEqual([]);
+      await expect(getUserOrganizationsWithSeats(serviceAccount.id)).resolves.toEqual([]);
+      await expect(userHasOrganizations(serviceAccount.id)).resolves.toBe(false);
     });
 
     test('returns exactly the documented UserOrganizationWithSeats key set with no extra org fields', async () => {

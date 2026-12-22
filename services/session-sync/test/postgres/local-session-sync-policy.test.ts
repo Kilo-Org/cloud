@@ -51,6 +51,7 @@ beforeAll(async () => {
     `GRANT SELECT (id, api_token_pepper, blocked_at, blocked_reason) ON kilocode_users TO ${READER}`,
     `GRANT SELECT (id, kilo_user_id, organization_id) ON organization_memberships TO ${READER}`,
     `GRANT SELECT (id, deleted_at, parent_organization_id, external_org_id) ON organizations TO ${READER}`,
+    `GRANT SELECT (kilo_user_id, status, deleted_at) ON organization_service_accounts TO ${READER}`,
     `GRANT SELECT (organization_id, domain) ON organization_sso_domains TO ${READER}`,
     `GRANT SELECT ON organization_local_session_sync_policy TO ${READER}`,
   ]) {
@@ -292,6 +293,57 @@ describe('local session sync policy against the account database', () => {
         await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
       }
     }
+  });
+
+  it('grants the service-account membership columns when migration 0557 runs with session_sync_reader present', async () => {
+    const migrationPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../packages/db/src/migrations/0557_session_sync_reader_service_accounts.sql'
+    );
+    const statements = readFileSync(migrationPath, 'utf8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim())
+      .filter(Boolean);
+
+    const existingRole = await admin.db.execute(
+      sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
+    );
+    const createdRole = existingRole.rows.length === 0;
+    if (createdRole) {
+      await admin.db.execute(sql.raw('CREATE ROLE session_sync_reader NOLOGIN'));
+    }
+
+    class Rollback extends Error {}
+    let privileges: Record<string, unknown> | undefined;
+    try {
+      await expect(
+        admin.db.transaction(async tx => {
+          for (const statement of statements) {
+            await tx.execute(sql.raw(statement));
+          }
+          const result = await tx.execute(sql`
+            SELECT
+              has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'kilo_user_id', 'SELECT') AS kilo_user_id_select,
+              has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'status', 'SELECT') AS status_select,
+              has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'deleted_at', 'SELECT') AS deleted_at_select,
+              has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'name', 'SELECT') AS name_select
+          `);
+          privileges = result.rows[0] as Record<string, unknown>;
+          throw new Rollback();
+        })
+      ).rejects.toBeInstanceOf(Rollback);
+    } finally {
+      if (createdRole) {
+        await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
+      }
+    }
+
+    expect(privileges).toEqual({
+      kilo_user_id_select: true,
+      status_select: true,
+      deleted_at_select: true,
+      name_select: false,
+    });
   });
 
   it('stamps the policy into the exchanged grant and enforces writes without touching Postgres', async () => {

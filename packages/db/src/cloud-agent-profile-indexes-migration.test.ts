@@ -260,6 +260,7 @@ describe('cloud agent profile activity and repo binding indexes', () => {
       'IDX_cli_sessions_v2_standalone_organization',
       'IDX_cli_sessions_v2_standalone_user',
       'IDX_cli_sessions_v2_user_cloud_agent_created',
+      'IDX_cli_sessions_v2_user_session_scope_unassigned',
     ]);
     expect(sessionIndexes.get(LEGACY_PROFILE_INDEX)).toEqual({
       columns: [{ name: 'profile_id', order: 'asc', nulls: 'last' }],

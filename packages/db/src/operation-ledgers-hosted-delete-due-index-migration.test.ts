@@ -135,7 +135,16 @@ describe('operation_ledgers hosted_delete_due partial covering index', () => {
       concurrently: true,
       where: { sql: `"operation_ledgers"."domain" = 'code_review'`, params: [] },
     });
-    expect(indexes.size).toBe(7);
+    expect(indexes.get('IDX_operation_ledgers_create_cloud_session_id')).toEqual({
+      columns: ['kilo_user_id', `("operation_ledgers"."canonical_result"->>'cloudAgentSessionId')`],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"operation_ledgers"."domain" = 'session' AND "operation_ledgers"."intent" = 'create_cloud' AND "operation_ledgers"."canonical_result"->>'cloudAgentSessionId' IS NOT NULL`,
+        params: [],
+      },
+    });
+    expect(indexes.size).toBe(8);
   });
 
   it('links the generated snapshot to the previous migration and records the index', () => {

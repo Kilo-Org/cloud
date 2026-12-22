@@ -122,7 +122,7 @@ const usageV2Projection = sql`
     LEFT JOIN organizations org ON org.id = u.organization_id AND org.deleted_at IS NULL
     LEFT JOIN kilocode_users ON kilocode_users.id = u.kilo_user_id
       AND u.kilo_user_id NOT LIKE 'anon:%'
-      AND u.kilo_user_id IS DISTINCT FROM ('org-bot-key:' || org.id::text)
+      AND u.kilo_user_id NOT LIKE 'org-bot-key:%'
       AND (u.organization_id IS NULL OR org.id IS NOT NULL)
       AND ${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)} IS NOT TRUE
     LEFT JOIN usage_model_resolved model ON model.value = ${dimension(sql`u.model`)}

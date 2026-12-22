@@ -104,11 +104,6 @@ export async function prepareUsageOrganizationIndex(
     if (checkpoint.paused) return { status: 'paused' } as const;
     if (checkpoint.complete) return { status: 'complete' } as const;
     const partition = next.partition_name;
-    telemetry?.log('index_start', {
-      partition,
-      action: next.index_oid === null ? 'create' : 'discard_invalid',
-      remaining: missing.length,
-    });
     if (next.index_oid !== null) {
       // A cancelled concurrent build can leave its name behind. Do not drop a live
       // replacement, an active build, or an object with another definition.
@@ -116,12 +111,16 @@ export async function prepareUsageOrganizationIndex(
       if (!current || current.building || current.usable || current.index_oid !== next.index_oid) {
         return { status: 'busy' } as const;
       }
+    }
+    const action = next.index_oid === null ? 'create' : 'discard_invalid';
+    telemetry?.log('index_start', { partition, action, remaining: missing.length });
+    if (action === 'discard_invalid') {
       await db.execute(
         sql`DROP INDEX CONCURRENTLY IF EXISTS "public".${sql.identifier(next.index.name)}`
       );
       return {
         status: 'indexing',
-        action: 'discarded_invalid',
+        action,
         partition,
         remaining: missing.length,
       } as const;
@@ -131,7 +130,7 @@ export async function prepareUsageOrganizationIndex(
     if (!built?.usable) throw new Error(`Unusable organization index on public.${partition}`);
     return {
       status: 'indexing',
-      action: 'created',
+      action,
       partition,
       remaining: missing.length - 1,
     } as const;

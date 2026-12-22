@@ -51,11 +51,14 @@ export async function backfillEstimate(
   // Include the idle part of the minute between scheduled calls, not just SQL execution time.
   const rowsPerSecond = scanned / Math.max(60, (now - telemetry.started) / 1000);
   try {
-    const { rows } = await db.execute<{ 'QUERY PLAN': { Plan: { 'Plan Rows': number } }[] }>(sql`
-      EXPLAIN (FORMAT JSON) SELECT id FROM microdollar_usage
-      WHERE created_at >= ${cursorAt}::timestamptz AND created_at < ${endAt}::timestamptz
-    `);
-    const estimatedRemainingRows = rows[0]['QUERY PLAN'][0].Plan['Plan Rows'];
+    const estimatedRemainingRows = await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '1s'`);
+      const { rows } = await tx.execute<{ 'QUERY PLAN': { Plan: { 'Plan Rows': number } }[] }>(sql`
+        EXPLAIN (FORMAT JSON) SELECT id FROM microdollar_usage
+        WHERE created_at >= ${cursorAt}::timestamptz AND created_at < ${endAt}::timestamptz
+      `);
+      return rows[0]['QUERY PLAN'][0].Plan['Plan Rows'];
+    });
     return {
       rowsPerSecond,
       estimatedRemainingRows,

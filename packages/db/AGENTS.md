@@ -182,6 +182,8 @@ changes. Do not use v2 as a read fallback.
 
 ### Temporary v2 backfill
 
+- Before retiring the UUID column, confirm numeric-only writers have rolled out,
+  the operator reset is complete, and no UUID-only v2 rows remain.
 - Use **Gateway → Monitoring → Usage backfill** (`/admin/gateway?tab=usage-backfill`)
   to enable, pause or resume the cron. First enable creates the checkpoint on
   the primary. It prepares one leaf index per run, then copies from March 1,
@@ -189,6 +191,8 @@ changes. Do not use v2 as a read fallback.
 - Resume only after recovery. Unhealthy or missing replica probes,
   ≥5 s replay lag, ≥32 MiB replay backlog or ≥1.5M inserts since vacuum on any
   v2 leaf pause the job. Replicas supply health signals only.
+- For `index_timeout`, check `pg_stat_progress_create_index` and long-running
+  snapshots or locks in `pg_stat_activity` before resuming.
 - Start at 500 rows every 5 s, ten batches per run. Change `MIN_START_INTERVAL_MS`
   in `apps/web/src/lib/microdollar-usage-backfill.ts` only by reviewed PR after
   checking replica lag, WAL and vacuum progress. Never ramp automatically.

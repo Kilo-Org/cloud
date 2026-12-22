@@ -221,6 +221,8 @@ describe('backfillUsageBatch', () => {
     });
     const anon = await insertTestUser({ id: 'anon:shadow' });
     const bot = await insertTestUser({ id: `org-bot-key:${org.id}` });
+    const otherBot = await insertTestUser({ id: `org-bot-key:${otherOrg.id}` });
+    const malformedBot = await insertTestUser({ id: `${bot.id}:suffix` });
     // Even if the anonymous or bot id exists as a user, never attribute it to that person.
     const cases = [
       [user.id, null, user.user_numeric_id, null],
@@ -232,9 +234,10 @@ describe('backfillUsageBatch', () => {
       [deleting.id, org.id, null, null],
       [anon.id, org.id, null, null],
       [bot.id, org.id, null, org.organization_numeric_id],
-      [`org-bot-key:${otherOrg.id}`, otherOrg.id, null, otherOrg.organization_numeric_id],
-      [`${bot.id}:suffix`, org.id, null, null],
-      [`org-bot-key:${otherOrg.id}`, org.id, null, null],
+      [otherBot.id, otherOrg.id, null, otherOrg.organization_numeric_id],
+      [bot.id, null, null, null],
+      [malformedBot.id, org.id, null, null],
+      [otherBot.id, org.id, null, null],
       [`org-bot-key:${deletedOrg.id}`, deletedOrg.id, null, null],
     ] as const;
     const inputs = cases.map(([kilo_user_id, organization_id]) => ({
@@ -450,7 +453,7 @@ describe('backfillUsageBatch', () => {
       const first = await runUsageBackfill(db);
       expect(first).toMatchObject({
         status: 'indexing',
-        action: 'created',
+        action: 'create',
         partition: 'microdollar_usage_v2_2098_12',
       });
       if (!('remaining' in first) || typeof first.remaining !== 'number') {
@@ -579,6 +582,19 @@ describe('backfillUsageBatch', () => {
     });
   });
 
+  test('skips the optional ETA when planning cannot lock the source', async () => {
+    const telemetry = createBackfillTelemetry();
+    telemetry.context.cursorAt = start;
+    telemetry.context.endAt = end;
+    await db.transaction(async tx => {
+      await tx.execute(sql`LOCK TABLE microdollar_usage IN ACCESS EXCLUSIVE MODE`);
+      expect(await backfillEstimate(db, telemetry, 500)).toMatchObject({
+        estimateUnavailable: true,
+        estimateCode: '55P03',
+      });
+    });
+  });
+
   test('reports the failed phase and last committed cursor without logging bound values', () => {
     const telemetry = createBackfillTelemetry();
     telemetry.context.phase = 'copy';
@@ -629,12 +645,12 @@ describe('backfillUsageBatch', () => {
       });
       expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
         status: 'indexing',
-        action: 'discarded_invalid',
+        action: 'discard_invalid',
         partition,
       });
       expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
         status: 'indexing',
-        action: 'created',
+        action: 'create',
         partition,
       });
     } finally {

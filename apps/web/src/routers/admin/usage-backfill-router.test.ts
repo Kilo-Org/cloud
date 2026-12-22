@@ -68,7 +68,7 @@ describe('admin.usageBackfill', () => {
       expect(preparing.state).toBe('indexing');
       expect(preparing.indexesReady).toBeLessThan(preparing.indexesTotal);
       for (let n = preparing.indexesReady; n < preparing.indexesTotal; n++) {
-        expect(await prepareUsageOrganizationIndex(db)).toMatchObject({ action: 'created' });
+        expect(await prepareUsageOrganizationIndex(db)).toMatchObject({ action: 'create' });
       }
     } finally {
       await db.execute(sql`DROP TABLE microdollar_usage_v2_2097_09`);

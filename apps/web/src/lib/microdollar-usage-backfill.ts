@@ -68,7 +68,8 @@ function copyPage({ cursor_at, cursor_id, end_at }: Cursor) {
     ), ${backfillUsageV2CTEs},
     counts AS (
       SELECT (SELECT count(*)::int FROM page) AS scanned,
-             (SELECT count(*)::int FROM usage_v2_ins) AS inserted
+             (SELECT count(*)::int FROM usage_v2_ins) AS inserted,
+             (SELECT count(*)::int FROM fallback_ids) AS metadata_fallbacks
     ), tail AS (SELECT created_at, id FROM page ORDER BY created_at DESC, id DESC LIMIT 1)
     UPDATE microdollar_usage_v2_backfill b SET
       cursor_at = CASE WHEN counts.scanned < ${BATCH_ROWS} THEN b.end_at ELSE tail.created_at END,
@@ -76,7 +77,7 @@ function copyPage({ cursor_at, cursor_id, end_at }: Cursor) {
       scanned = b.scanned + counts.scanned, inserted = b.inserted + counts.inserted,
       last_started_at = transaction_timestamp()
     FROM counts LEFT JOIN tail ON true WHERE b.singleton
-    RETURNING counts.scanned, counts.inserted, (SELECT count(*)::int FROM fallback_ids) AS metadata_fallbacks,
+    RETURNING counts.scanned, counts.inserted, counts.metadata_fallbacks,
       b.scanned::float8 AS total_scanned, b.inserted::float8 AS total_inserted,
       b.cursor_at::text, b.end_at::text, b.cursor_at = b.end_at AS complete
   `;

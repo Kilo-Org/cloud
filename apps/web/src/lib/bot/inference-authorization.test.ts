@@ -10,6 +10,8 @@ import { lookupBotGrant } from '@/lib/bot-grants';
 import {
   botInferenceAuthorization,
   BotInferenceReconnectRequired,
+  clearBotInferenceTokenCache,
+  evictBotInferenceTokens,
 } from './inference-authorization';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
@@ -40,6 +42,7 @@ beforeEach(() => {
     STS_URL: LOCAL_STS_ISSUER,
   });
   jest.clearAllMocks();
+  clearBotInferenceTokenCache();
   now = 1_800_000_000_000;
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   jest.mocked(lookupBotGrant).mockResolvedValue(grant);
@@ -316,4 +319,161 @@ it('returns a non-matching 403 untouched so the caller still reads its body', as
   expect(response.status).toBe(403);
   expect(response.headers.get('x-fixture')).toBe('kept');
   await expect(response.json()).resolves.toEqual({ success: false, error: 'Access denied (R0)' });
+});
+
+type PrivateKey = Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
+
+async function signSlackInferenceToken(
+  privateKey: PrivateKey,
+  options: { expiresIn?: number; jti?: string; organizationId?: string | null } = {}
+) {
+  const second = Math.floor(now / 1000);
+  const organizationId =
+    options.organizationId === undefined ? binding.organizationId : options.organizationId;
+  return new SignJWT({
+    iss: issuer,
+    aud: 'kilo-gateway',
+    sub: binding.subject,
+    org: organizationId ?? undefined,
+    env: 'development',
+    client_id: 'kilo-web',
+    req: 'web',
+    act: { sub: 'web' },
+    sid: grant,
+    target: `installation:${installation}`,
+    workflow_grant: true,
+    iat: second,
+    exp: second + (options.expiresIn ?? 300),
+    jti: options.jti ?? crypto.randomUUID(),
+    scope: 'kilo-gateway:slack.inference',
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+    .sign(privateKey);
+}
+
+it('reuses one exchanged token across calls for the same binding', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let exchanges = 0;
+  let organizationId: string | null = binding.organizationId;
+  const gatewayJtis: string[] = [];
+  const net = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url === `${issuer}/token`) {
+      exchanges += 1;
+      const token = await signSlackInferenceToken(privateKey, { organizationId });
+      return Response.json({
+        access_token: token,
+        issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: 'kilo-gateway:slack.inference',
+      });
+    }
+    expect(req.url).toBe(completions);
+    const claims = decodeJwt(req.headers.get('authorization')?.slice(7) ?? '');
+    gatewayJtis.push(String(claims.jti));
+    return Response.json({ ok: true });
+  });
+  const first = await botInferenceAuthorization(binding);
+  const second = await botInferenceAuthorization(binding);
+  if (!first || !second) throw new Error('Expected the inference switch to be armed');
+  await first.fetch(completions, { method: 'POST', body: '{}' });
+  await second.fetch(completions, { method: 'POST', body: '{}' });
+  expect(jest.mocked(lookupBotGrant)).toHaveBeenCalledTimes(1);
+  expect(exchanges).toBe(1);
+  expect(net).toHaveBeenCalledTimes(3);
+  expect(gatewayJtis).toHaveLength(2);
+  expect(gatewayJtis[0]).toBe(gatewayJtis[1]);
+
+  const otherOrganizationId = '00000000-0000-4000-8000-000000000004';
+  organizationId = otherOrganizationId;
+  await botInferenceAuthorization({ ...binding, organizationId: otherOrganizationId });
+  expect(jest.mocked(lookupBotGrant)).toHaveBeenCalledTimes(2);
+  expect(exchanges).toBe(2);
+});
+
+it('coalesces concurrent exchanges and does not cache rejected exchanges', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let exchanges = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url !== `${issuer}/token`) throw new Error('unexpected HTTP request');
+    exchanges += 1;
+    await gate;
+    const token = await signSlackInferenceToken(privateKey);
+    return Response.json({
+      access_token: token,
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: 'kilo-gateway:slack.inference',
+    });
+  });
+  const pending = Promise.all([
+    botInferenceAuthorization(binding),
+    botInferenceAuthorization(binding),
+  ]);
+  release();
+  const [first, second] = await pending;
+  expect(first).not.toBeNull();
+  expect(second).not.toBeNull();
+  expect(jest.mocked(lookupBotGrant)).toHaveBeenCalledTimes(1);
+  expect(exchanges).toBe(1);
+
+  const rejectedBinding = { ...binding, providerAccountId: 'actor-rejected' };
+  jest.mocked(lookupBotGrant).mockResolvedValueOnce(null);
+  await expect(botInferenceAuthorization(rejectedBinding)).rejects.toBeInstanceOf(
+    BotInferenceReconnectRequired
+  );
+  await expect(botInferenceAuthorization(rejectedBinding)).resolves.not.toBeNull();
+  expect(jest.mocked(lookupBotGrant)).toHaveBeenCalledTimes(3);
+  expect(exchanges).toBe(2);
+});
+
+it('evicts cached tokens on gateway refusal and on explicit eviction', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  let exchanges = 0;
+  let refused = false;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url === `${issuer}/token`) {
+      exchanges += 1;
+      const token = await signSlackInferenceToken(privateKey);
+      return Response.json({
+        access_token: token,
+        issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: 'kilo-gateway:slack.inference',
+      });
+    }
+    expect(req.url).toBe(completions);
+    if (!refused) {
+      refused = true;
+      return Response.json({ success: false, error: 'access_denied' }, { status: 403 });
+    }
+    return Response.json({ ok: true });
+  });
+  const first = await botInferenceAuthorization(binding);
+  if (!first) throw new Error('Expected the inference switch to be armed');
+  expect(exchanges).toBe(1);
+  await expect(first.fetch(completions, { method: 'POST', body: '{}' })).rejects.toBeInstanceOf(
+    BotInferenceReconnectRequired
+  );
+  const second = await botInferenceAuthorization(binding);
+  if (!second) throw new Error('Expected the inference switch to be armed');
+  expect(exchanges).toBe(2);
+  await second.fetch(completions, { method: 'POST', body: '{}' });
+
+  evictBotInferenceTokens({ subject: binding.subject });
+  await botInferenceAuthorization(binding);
+  expect(exchanges).toBe(3);
+  clearBotInferenceTokenCache();
+  await botInferenceAuthorization(binding);
+  expect(exchanges).toBe(4);
+  expect(jest.mocked(lookupBotGrant)).toHaveBeenCalledTimes(4);
 });

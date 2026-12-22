@@ -11,7 +11,7 @@ import {
   readTextWithinBudget,
   untilAborted,
 } from '@/lib/bounded-service-fetch';
-import { exchangeBotWorkGrant } from './work-grant-authorization';
+import { exchangeBotWorkGrant, type BotWorkGrantToken } from './work-grant-authorization';
 
 const inference = Object.fromEntries(
   (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).flatMap(application => {
@@ -30,6 +30,108 @@ const GatewayRefusalSchema = z.strictObject({
 });
 const gatewayPath = '/api/v1';
 const refreshMarginSeconds = 15;
+const maxCachedTokens = 1024;
+
+type InferenceBinding = {
+  platform: 'slack' | 'github';
+  integrationId: string;
+  providerAccountId: string | undefined;
+  subject: string;
+  organizationId: string | null;
+};
+
+type CachedToken = {
+  token: BotWorkGrantToken;
+  expiresAtMs: number;
+  binding: InferenceBinding;
+};
+
+type InFlightExchange = {
+  promise: Promise<BotWorkGrantToken>;
+  binding: InferenceBinding;
+};
+
+const tokenCache = new Map<string, CachedToken>();
+const inFlightExchanges = new Map<string, InFlightExchange>();
+
+function bindingKey(binding: InferenceBinding): string {
+  return JSON.stringify([
+    binding.platform,
+    binding.integrationId,
+    binding.providerAccountId ?? null,
+    binding.subject,
+    binding.organizationId ?? null,
+  ]);
+}
+
+function readCachedToken(key: string): BotWorkGrantToken | undefined {
+  const entry = tokenCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAtMs) {
+    tokenCache.delete(key);
+    return undefined;
+  }
+  tokenCache.delete(key);
+  tokenCache.set(key, entry);
+  return entry.token;
+}
+
+function cacheToken(key: string, binding: InferenceBinding, token: BotWorkGrantToken): void {
+  const expiresAtMs = (token.expiresAt - refreshMarginSeconds) * 1000;
+  if (expiresAtMs <= Date.now()) return;
+  tokenCache.delete(key);
+  tokenCache.set(key, { token, expiresAtMs, binding });
+  while (tokenCache.size > maxCachedTokens) {
+    const oldest = tokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    tokenCache.delete(oldest);
+  }
+}
+
+function evictKey(key: string): void {
+  tokenCache.delete(key);
+  inFlightExchanges.delete(key);
+}
+
+type InferenceBindingFilter = {
+  platform?: string;
+  integrationId?: string;
+  providerAccountId?: string;
+  subject?: string;
+  organizationId?: string | null;
+};
+
+function matchesBinding(binding: InferenceBinding, filter: InferenceBindingFilter): boolean {
+  if (filter.platform !== undefined && binding.platform !== filter.platform) return false;
+  if (filter.integrationId !== undefined && binding.integrationId !== filter.integrationId) {
+    return false;
+  }
+  if (
+    filter.providerAccountId !== undefined &&
+    binding.providerAccountId !== filter.providerAccountId
+  ) {
+    return false;
+  }
+  if (filter.subject !== undefined && binding.subject !== filter.subject) return false;
+  if (filter.organizationId !== undefined && binding.organizationId !== filter.organizationId) {
+    return false;
+  }
+  return true;
+}
+
+export function evictBotInferenceTokens(filter: InferenceBindingFilter): void {
+  for (const [key, entry] of tokenCache) {
+    if (matchesBinding(entry.binding, filter)) tokenCache.delete(key);
+  }
+  for (const [key, entry] of inFlightExchanges) {
+    if (matchesBinding(entry.binding, filter)) inFlightExchanges.delete(key);
+  }
+}
+
+export function clearBotInferenceTokenCache(): void {
+  tokenCache.clear();
+  inFlightExchanges.clear();
+}
 
 export class BotInferenceReconnectRequired extends Error {
   constructor() {
@@ -56,6 +158,15 @@ export async function botInferenceAuthorization(input: {
     throw unavailable();
   }
 
+  const binding: InferenceBinding = {
+    platform,
+    integrationId,
+    providerAccountId,
+    subject,
+    organizationId,
+  };
+  const key = bindingKey(binding);
+
   const exchange = () =>
     exchangeBotWorkGrant({
       platform,
@@ -69,9 +180,28 @@ export async function botInferenceAuthorization(input: {
       unavailableError: unavailable,
     });
 
-  let held = await exchange();
+  const tokenForBinding = (): Promise<BotWorkGrantToken> => {
+    const cached = readCachedToken(key);
+    if (cached) return Promise.resolve(cached);
+    const inFlight = inFlightExchanges.get(key);
+    if (inFlight) return inFlight.promise;
+    let promise: Promise<BotWorkGrantToken>;
+    promise = exchange()
+      .then(token => {
+        if (inFlightExchanges.get(key)?.promise === promise) {
+          cacheToken(key, binding, token);
+        }
+        return token;
+      })
+      .finally(() => {
+        if (inFlightExchanges.get(key)?.promise === promise) inFlightExchanges.delete(key);
+      });
+    inFlightExchanges.set(key, { promise, binding });
+    return promise;
+  };
+
+  const held = await tokenForBinding();
   const baseURL = `${held.resource}${gatewayPath}`;
-  let renewal: Promise<void> | undefined;
   return {
     baseURL,
     async fetch(input, init) {
@@ -79,17 +209,8 @@ export async function botInferenceAuthorization(input: {
       if (request.url !== `${baseURL}/chat/completions` || request.method !== 'POST')
         throw unavailable();
       request.signal.throwIfAborted();
-      if (held.expiresAt <= Date.now() / 1000 + refreshMarginSeconds) {
-        renewal ??= exchange()
-          .then(token => {
-            held = token;
-          })
-          .finally(() => {
-            renewal = undefined;
-          });
-        await untilAborted(renewal, request.signal);
-      }
-      request.headers.set('authorization', `Bearer ${held.value}`);
+      const token = await untilAborted(tokenForBinding(), request.signal);
+      request.headers.set('authorization', `Bearer ${token.value}`);
       const response = await fetch(request, { redirect: 'error', cache: 'no-store' });
       // A grant retired between the exchange and this request, or during a later step that reuses
       // the cached credential, is refused here rather than at UTS. Reconnect; never sign legacy.
@@ -107,6 +228,7 @@ export async function botInferenceAuthorization(input: {
             .catch(() => undefined)
         );
         if (refusal.success && refusal.data.error === 'access_denied') {
+          evictKey(key);
           throw new BotInferenceReconnectRequired();
         }
       }

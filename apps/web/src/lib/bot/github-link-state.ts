@@ -71,6 +71,21 @@ export async function verifyGitHubBotLinkState(
   });
 }
 
+const gitHubBotConsentSchema = z.strictObject({
+  organizationId: z.uuid().nullable(),
+});
+
+function parseGitHubBotConsent(raw: unknown): z.infer<typeof gitHubBotConsentSchema> | null {
+  if (typeof raw !== 'string') return null;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return gitHubBotConsentSchema.safeParse(decoded).data ?? null;
+}
+
 export async function rememberGitHubBotConsent(
   state: string,
   organizationId: string | null
@@ -78,7 +93,7 @@ export async function rememberGitHubBotConsent(
   const redis = await getRedisClient();
   await redis.set(
     `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`,
-    { organizationId },
+    JSON.stringify({ organizationId }),
     { ex: STATE_TTL_SECONDS }
   );
 }
@@ -88,11 +103,9 @@ export async function consumeGitHubBotConsent(
   organizationId: string | null
 ): Promise<boolean> {
   const redis = await getRedisClient();
-  const consent = await redis.getdel(
+  const raw = await redis.getdel<string>(
     `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`
   );
-  return (
-    z.object({ organizationId: z.uuid().nullable() }).safeParse(consent).data?.organizationId ===
-    organizationId
-  );
+  const consent = parseGitHubBotConsent(raw);
+  return consent !== null && consent.organizationId === organizationId;
 }

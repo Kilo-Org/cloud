@@ -79,7 +79,12 @@ async function restConnection(): Promise<[url: string, token: string]> {
   return [url, token];
 }
 
-/** The Upstash client both getters return. */
+/**
+ * The Upstash client all getters return.
+ * Configured with `automaticDeserialization: false`: reads (`get`, `getdel`, `mget`, `hget`)
+ * return raw strings, so callers storing JSON objects must `JSON.stringify` on write and
+ * `JSON.parse` on read.
+ */
 export type RedisClient = Redis;
 
 /** The client for commands a request waits on. */

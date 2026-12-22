@@ -348,7 +348,11 @@ export function groupEvent(
 export function userEvent(
   id: string,
   event: string,
-  overrides: { state?: 'active' | 'inactive'; email?: string | null } = {}
+  overrides: {
+    state?: 'active' | 'inactive';
+    email?: string | null;
+    directoryId?: string;
+  } = {}
 ): unknown {
   return {
     id,
@@ -383,11 +387,12 @@ export function membershipEvent(id: string, event: string): unknown {
 function directoryUserPayload(overrides: {
   state?: 'active' | 'inactive';
   email?: string | null;
+  directoryId?: string;
 }): unknown {
   return {
     object: 'directory_user',
     id: 'dir_usr_01',
-    directory_id: 'directory_01',
+    directory_id: overrides.directoryId ?? 'directory_01',
     organization_id: null,
     raw_attributes: {},
     custom_attributes: {},

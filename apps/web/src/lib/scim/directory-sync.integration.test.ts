@@ -70,6 +70,16 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   deleteStripeCustomer: jest.fn().mockResolvedValue(undefined),
 }));
 
+// Most cases provision through the real settlement. Replacing the export with a
+// wrapper keeps every other export real while letting a case force a specific
+// settlement result, which is otherwise reached only by a concurrent write or a
+// lagging account copy.
+jest.mock('@/lib/user', () => {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  const actual = jest.requireActual<typeof import('@/lib/user')>('@/lib/user');
+  return { ...actual, createOrUpdateUser: jest.fn() };
+});
+
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
 // stand-in that prepares every request.
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
@@ -140,6 +150,7 @@ import {
   deleteDirectoryOrganization,
   deleteDirectorySubOrganization,
   DirectorySyncConflictError,
+  DirectoryUserProvisioningUnavailableError,
   removeDirectoryMembership,
   revokeAllDirectoryMemberships,
   unbindDirectorySubOrganization,
@@ -199,6 +210,10 @@ beforeEach(() => {
       listConnections: listWorkOsConnections,
     },
   });
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  const actualUserModule = jest.requireActual<typeof import('@/lib/user')>('@/lib/user');
+  jest.mocked(createOrUpdateUser).mockReset();
+  jest.mocked(createOrUpdateUser).mockImplementation(actualUserModule.createOrUpdateUser);
 });
 
 afterEach(async () => {
@@ -1689,6 +1704,63 @@ describe('upsertDirectoryUser', () => {
     expect(second.id).toBe(first);
     expect(second.created).toBe(false);
   });
+
+  test('keeps an address collision reported by provisioning retryable', async () => {
+    await seedOrganizationWithDomain('example.test');
+    const createOrUpdateUserMock = jest.mocked(createOrUpdateUser);
+    createOrUpdateUserMock.mockResolvedValueOnce({
+      success: false,
+      error: 'EMAIL-ALREADY-USED',
+    });
+
+    const failure = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: `race-${suffix}@example.test`,
+      firstName: 'Race',
+      lastName: 'Person',
+    }).catch((error: unknown) => error);
+
+    expect(createOrUpdateUserMock).toHaveBeenCalledTimes(1);
+    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+    expect((failure as DirectorySyncConflictError).code).toBe('user_provisioning_failed');
+  });
+
+  test('reports a permanent provisioning refusal with its terminal code', async () => {
+    await seedOrganizationWithDomain('example.test');
+    const createOrUpdateUserMock = jest.mocked(createOrUpdateUser);
+    createOrUpdateUserMock.mockResolvedValueOnce({ success: false, error: 'BLOCKED' });
+
+    const failure = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: `refused-${suffix}@example.test`,
+      firstName: 'Refused',
+      lastName: 'Person',
+    }).catch((error: unknown) => error);
+
+    expect(createOrUpdateUserMock).toHaveBeenCalledTimes(1);
+    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+    expect((failure as DirectorySyncConflictError).code).toBe('user_provisioning_refused');
+  });
+
+  test.each(['SIGNUP-UNAVAILABLE', 'SIGNUP-RATE-LIMITED'] as const)(
+    'holds provisioning when the provider answers %s',
+    async code => {
+      await seedOrganizationWithDomain('example.test');
+      const createOrUpdateUserMock = jest.mocked(createOrUpdateUser);
+      createOrUpdateUserMock.mockResolvedValueOnce({ success: false, error: code });
+
+      const failure = await upsertDirectoryUser(externalId, {
+        directoryId,
+        email: `unavailable-${suffix}@example.test`,
+        firstName: 'Unavailable',
+        lastName: 'Person',
+      }).catch((error: unknown) => error);
+
+      expect(createOrUpdateUserMock).toHaveBeenCalledTimes(1);
+      expect(failure).not.toBeInstanceOf(DirectorySyncConflictError);
+      expect(failure).toBeInstanceOf(DirectoryUserProvisioningUnavailableError);
+    }
+  );
 
   test('takes over an existing account when the organization captured its domain', async () => {
     const organizationId = await seedOrganization();

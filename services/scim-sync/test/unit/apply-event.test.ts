@@ -276,6 +276,56 @@ describe('applyEvent dsync.user.created', () => {
       { method: 'DELETE', path: '/api/internal/scim/users/dir_usr_01/memberships' },
     ]);
   });
+
+  it('classifies a user_provisioning_refused conflict as terminal', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json(
+            {
+              code: 'user_provisioning_refused',
+              error: 'Could not provision directory user: refused',
+            },
+            { status: 409 }
+          )
+        )
+      )
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, state: 'active' }));
+
+    expect(outcome).toMatchObject({
+      class: 'terminal',
+      status: 409,
+      code: 'user_provisioning_refused',
+    });
+  });
+
+  it('keeps user_provisioning_failed retryable across an older app release', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json(
+            {
+              code: 'user_provisioning_failed',
+              error: 'Could not provision directory user: SIGNUP-UNAVAILABLE',
+            },
+            { status: 409 }
+          )
+        )
+      )
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, state: 'active' }));
+
+    expect(outcome).toMatchObject({
+      class: 'conflict',
+      status: 409,
+      code: 'user_provisioning_failed',
+    });
+  });
 });
 
 describe('directory sync event taxonomy', () => {

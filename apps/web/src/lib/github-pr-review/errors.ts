@@ -1,4 +1,5 @@
 import 'server-only';
+import { PR_CONFLICT_MESSAGE } from '@kilocode/app-shared/pr-review';
 
 export type GitHubPrReviewErrorCode =
   | 'NOT_FOUND'
@@ -94,7 +95,7 @@ export const TEMPORARILY_UNAVAILABLE_MESSAGE =
   'GitHub authorization is temporarily unavailable. Try again.';
 const FALLBACK_FORBIDDEN = 'You do not have permission to perform this action on this PR';
 const FALLBACK_BAD_REQUEST = 'GitHub rejected this request';
-const FALLBACK_CONFLICT = 'GitHub reported a conflict for this PR';
+const FALLBACK_CONFLICT = PR_CONFLICT_MESSAGE;
 const FALLBACK_BAD_GATEWAY = 'GitHub returned an unexpected error';
 // Canonical sentence GitHub returns on comments/writes to archived repos (403).
 // Reviews on the same repos often 422 with `lock prevents review` instead — map both

@@ -10,11 +10,21 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
   CLOUD_AGENT_MIN_BALANCE_DOLLARS,
   CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
   cloudAgentFileLabel,
+  getPromptMimeForExtension,
+  isDeniedAttachmentExtension,
   meetsCloudAgentMinimumBalance,
+  normalizeAttachmentExtension,
 } from './cloud-agent';
 
 describe('cloudAgentFileLabel', () => {
@@ -134,6 +144,33 @@ describe('cloudAgentFileLabel', () => {
     expect(
       cloudAgentFileLabel(`/workspace/user-1/worktrees/${WORKTREE_ID_PREFIX}${uuid}/src/a.ts`)
     ).toBe('src/a.ts');
+  });
+});
+
+describe('Cloud Agent attachment contract', () => {
+  it('publishes the canonical attachment limits, shapes, and deny list', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_MAX_COUNT).toBe(5);
+    expect(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES).toBe(20 * 1024 * 1024);
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX.test('pdf')).toBe(true);
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX.test('PDF')).toBe(false);
+    expect(CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION).toBe('bin');
+    expect(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME).toBe('application/octet-stream');
+    expect(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS).toContain('exe');
+    expect(isDeniedAttachmentExtension('EXE')).toBe(true);
+    expect(isDeniedAttachmentExtension('pdf')).toBe(false);
+  });
+
+  it('derives MIME lookups and normalization from the canonical extension table', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.html).toBe('text/plain');
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.png).toBe('image/png');
+    expect(getPromptMimeForExtension('PDF')).toBe('application/pdf');
+    expect(getPromptMimeForExtension('bin')).toBe('application/octet-stream');
+    expect(normalizeAttachmentExtension('pdf')).toBe('pdf');
+    expect(normalizeAttachmentExtension('PDF')).toBe('bin');
+    expect(normalizeAttachmentExtension('bad.extension')).toBe('bin');
+    for (const denied of CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS) {
+      expect(Object.hasOwn(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME, denied)).toBe(false);
+    }
   });
 });
 

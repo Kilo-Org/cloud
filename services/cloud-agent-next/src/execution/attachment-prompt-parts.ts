@@ -3,7 +3,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
   CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
   getPromptMimeForFilename,
-} from '@kilocode/worker-utils/cloud-agent-attachments';
+} from '@kilocode/app-shared/cloud-agent';
 import { logger } from '../logger.js';
 import type { Attachments } from '../router/schemas.js';
 import {
@@ -35,7 +35,8 @@ type R2AttachmentDownloadConfig = {
  * Aliases for the shared canonical extension → MIME table so the worker
  * prompt assembly and web download presigning cannot drift.
  */
-export const PROMPT_MIME_BY_EXTENSION = CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME;
+export const PROMPT_MIME_BY_EXTENSION: Record<string, string> =
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME;
 
 export const PROMPT_MIME_FALLBACK = CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME;
 

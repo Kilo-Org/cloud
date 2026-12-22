@@ -3,7 +3,6 @@ export const CLOUD_AGENT_METADATA_STALE_TIME = 15 * 60 * 1000;
 export const CLOUD_AGENT_IMAGE_MAX_ORIGINAL_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
 export const CLOUD_AGENT_IMAGE_MAX_DIMENSION_PX = 1536;
 
-export const CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES = 20 * 1024 * 1024; // 20MB
 export const CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS = 900; // 15 min
 
 /** Objects purged per reaper run, so one cron invocation always finishes. */
@@ -17,9 +16,9 @@ export const CLOUD_AGENT_PENDING_UPLOAD_PURGE_BATCH = 500;
 export const CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT = 25;
 
 /**
- * Cloud Agent attachment contract (deny-list, extension/filename shapes,
+ * Cloud Agent attachment contract (deny-list, limits, extension/filename shapes,
  * content-type policy, and extension ↔ MIME maps) is single-sourced in
- * worker-utils and re-exported here for existing web callers.
+ * `@kilocode/app-shared/cloud-agent` and re-exported here for existing web callers.
  */
 export {
   CLOUD_AGENT_IMAGE_ALLOWED_TYPES,
@@ -29,6 +28,7 @@ export {
   CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
   CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
   CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
@@ -47,7 +47,7 @@ export {
   type CloudAgentImageAllowedType,
   type CloudAgentAttachmentAllowedType,
   type CloudAgentAttachmentDeniedExtension,
-} from '@kilocode/worker-utils/cloud-agent-attachments';
+} from '@kilocode/app-shared/cloud-agent';
 
 export type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
 

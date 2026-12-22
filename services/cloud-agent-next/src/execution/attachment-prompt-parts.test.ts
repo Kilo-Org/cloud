@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME } from '@kilocode/app-shared/cloud-agent';
 import {
   PROMPT_MIME_BY_EXTENSION,
   PROMPT_MIME_FALLBACK,
@@ -102,6 +103,10 @@ const CANONICAL_TABLE: ReadonlyArray<readonly [string, string]> = [
 ];
 
 describe('PROMPT_MIME_BY_EXTENSION canonical table', () => {
+  it('is the shared canonical table rather than a copy', () => {
+    expect(PROMPT_MIME_BY_EXTENSION).toBe(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME);
+  });
+
   it('maps every documented extension to its declared MIME exactly once', () => {
     for (const [extension, mime] of CANONICAL_TABLE) {
       expect(PROMPT_MIME_BY_EXTENSION[extension]).toBe(mime);

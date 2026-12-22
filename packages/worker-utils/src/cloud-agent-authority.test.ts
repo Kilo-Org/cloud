@@ -9,6 +9,10 @@ import {
   LEGACY_AGENT_MODE_ALIASES,
   normalizeLegacyAgentMode,
 } from '@kilocode/app-shared/agent-profile';
+import {
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME as SHARED_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES as SHARED_ATTACHMENT_MAX_SIZE_BYTES,
+} from '@kilocode/app-shared/cloud-agent';
 import { SignJWT } from 'jose';
 import type * as ZodModule from 'zod';
 
@@ -56,9 +60,11 @@ import {
 import { verifyKiloToken } from './kilo-token';
 import {
   AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
   CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
   CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   getPromptMimeForExtension,
   getPromptMimeForFilename,
 } from './cloud-agent-attachments';
@@ -1507,6 +1513,16 @@ describe('cloud agent attachment policy', () => {
       ).toBe(false);
     }
   );
+
+  it('re-exports the shared canonical attachment contract without copying it', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME).toBe(SHARED_ATTACHMENT_EXTENSION_TO_MIME);
+    expect(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES).toBe(SHARED_ATTACHMENT_MAX_SIZE_BYTES);
+    for (const extension of CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS) {
+      expect(
+        AttachmentsSchema.safeParse({ path: messageUuid, files: [filename(extension)] }).success
+      ).toBe(false);
+    }
+  });
 
   it('resolves prompt and download MIME from the single canonical extension table', () => {
     expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.html).toBe('text/plain');

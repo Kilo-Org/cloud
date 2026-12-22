@@ -10,16 +10,7 @@ import { security_analysis_queue, security_findings } from '@kilocode/db/schema'
 import { timingSafeEqual } from '@kilocode/encryption';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-
-const ExecutionCallbackPayloadSchema = z.object({
-  sessionId: z.string(),
-  cloudAgentSessionId: z.string(),
-  executionId: z.string(),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-});
+import { SecurityAnalysisCallbackPayloadSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 export async function POST(
   req: NextRequest,
@@ -86,7 +77,7 @@ export async function POST(
     }
 
     const rawPayload: unknown = await req.json().catch(() => null);
-    const parsedPayload = ExecutionCallbackPayloadSchema.safeParse(rawPayload);
+    const parsedPayload = SecurityAnalysisCallbackPayloadSchema.safeParse(rawPayload);
     if (!parsedPayload.success) {
       return NextResponse.json({ error: 'Invalid callback payload' }, { status: 400 });
     }

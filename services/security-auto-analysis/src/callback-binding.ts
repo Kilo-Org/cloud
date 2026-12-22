@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { serviceBindingCallerSchema } from '@kilocode/worker-utils/service-binding-caller';
 import { SecurityCallbackAttemptSchema } from '@kilocode/worker-utils/security-callback-binding';
+import { SecurityAnalysisCallbackPayloadSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { analysisAttemptState, remediationAttemptState } from './callback-attempt.js';
-import { SecurityAnalysisCallbackPayloadSchema } from './callbacks.js';
 import { SecurityRemediationCallbackPayloadSchema } from './remediation.js';
 
 const CloudAgentCallerSchema = serviceBindingCallerSchema(['cloud-agent-next']);

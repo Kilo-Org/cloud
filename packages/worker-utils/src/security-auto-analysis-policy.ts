@@ -39,11 +39,13 @@ export {
   ManualAnalysisStartCommandSchema,
   ManualAnalysisStartRequestSchema,
   ManualAnalysisStartSuccessResponseSchema,
+  SecurityAnalysisCallbackPayloadSchema,
 } from './security-auto-analysis-contracts';
 export type {
   ManualAnalysisStartCommand,
   ManualAnalysisStartRequest,
   ManualAnalysisStartSuccessResponse,
+  SecurityAnalysisCallbackPayload,
 } from './security-auto-analysis-contracts';
 
 export type AutoAnalysisSeverityRank = SecuritySeverityRank;

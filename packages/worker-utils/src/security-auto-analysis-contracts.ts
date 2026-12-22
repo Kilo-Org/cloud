@@ -1,6 +1,21 @@
 import { z } from 'zod';
+import { CloudAgentCallbackFailureSchema } from './cloud-agent-failure';
 
 export const MANUAL_ANALYSIS_START_SCHEMA_VERSION = 1;
+
+export const SecurityAnalysisCallbackPayloadSchema = z.object({
+  sessionId: z.string().min(1),
+  cloudAgentSessionId: z.string().min(1),
+  executionId: z.string().min(1),
+  status: z.enum(['completed', 'failed', 'interrupted']),
+  errorMessage: z.string().optional(),
+  failure: CloudAgentCallbackFailureSchema,
+  kiloSessionId: z.string().optional(),
+  lastSeenBranch: z.string().optional(),
+  lastAssistantMessageText: z.string().optional(),
+});
+
+export type SecurityAnalysisCallbackPayload = z.infer<typeof SecurityAnalysisCallbackPayloadSchema>;
 
 const ManualAnalysisOwnerSchema = z
   .object({

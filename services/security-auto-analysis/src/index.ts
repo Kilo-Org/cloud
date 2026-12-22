@@ -21,13 +21,11 @@ import {
 import { consumeOwnerBatch } from './consumer.js';
 import { dispatchDueOwners } from './dispatcher.js';
 import { type Env, readSecurityAutoAnalysisSecret } from './secrets';
-import {
-  consumeAnalysisCallbackBatch,
-  SecurityAnalysisCallbackPayloadSchema,
-} from './callbacks.js';
+import { consumeAnalysisCallbackBatch } from './callbacks.js';
 import {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
   ManualAnalysisStartRequestSchema,
+  SecurityAnalysisCallbackPayloadSchema,
   type ManualAnalysisStartSuccessResponse,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { consumeManualAnalysisBatch } from './manual-analysis.js';

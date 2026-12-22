@@ -123,6 +123,33 @@ describe('security analysis callback rollback ingress', () => {
     );
   });
 
+  it('forwards structured failure metadata to the Worker', async () => {
+    mockFetch.mockResolvedValue(Response.json({ success: true, accepted: true }, { status: 202 }));
+
+    const payload = {
+      sessionId: 'session-123',
+      cloudAgentSessionId: 'agent-123',
+      executionId: 'exec-123',
+      status: 'failed',
+      errorMessage: 'upstream 503',
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
+        subtype: 'git_clone_timeout',
+        attempts: 2,
+        message: 'Repository clone timed out',
+      },
+    };
+
+    const response = await POST(await callbackRequest({ payload }), {
+      params: Promise.resolve({ findingId }),
+    });
+
+    expect(response.status).toBe(202);
+    const [, init] = mockFetch.mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual(payload);
+  });
+
   it('propagates Worker queue admission failure instead of acknowledging work', async () => {
     mockFetch.mockResolvedValue(Response.json({ error: 'Queue unavailable' }, { status: 503 }));
 

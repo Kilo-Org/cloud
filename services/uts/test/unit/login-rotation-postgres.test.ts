@@ -154,6 +154,7 @@ async function within<T>(promise: Promise<T>, ms = 1500): Promise<T> {
 }
 
 const FAST = { connectTimeoutMs: 500, queryTimeoutMs: 80, closeTimeoutMs: 80 };
+const RELAXED = { ...FAST, queryTimeoutMs: 500 };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -256,7 +257,7 @@ describe('the direct PostgreSQL rotation session bounds', () => {
           LOGIN,
           'current-password',
           'pending-password',
-          FAST
+          RELAXED
         )
       );
       expect(result).toEqual({ status: 'unreachable', detail: `SQLSTATE ${code}` });
@@ -287,8 +288,10 @@ describe('the direct PostgreSQL rotation session bounds', () => {
         )
       );
       expect(result).toEqual({ status: 'altered' });
-      const currentClient = ends.at(-1);
+      expect(ends).toHaveLength(2);
+      const currentClient = ends[1];
       expect(currentClient).toBeDefined();
+      expect(currentClient).not.toBe(ends[0]);
       const stream = (
         currentClient as unknown as {
           connection?: { stream?: { destroyed?: boolean } };
@@ -303,7 +306,11 @@ describe('the direct PostgreSQL rotation session bounds', () => {
   it('releases a single-flight admission guard after a stalled query times out', async () => {
     const stub = await createStub({ query: 'hang' });
     let running = false;
-    const run = async (): Promise<{ status: string } | null> => {
+    const run = async (options: {
+      connectTimeoutMs: number;
+      queryTimeoutMs: number;
+      closeTimeoutMs: number;
+    }): Promise<{ status: string } | null> => {
       if (running) return null;
       running = true;
       try {
@@ -313,7 +320,7 @@ describe('the direct PostgreSQL rotation session bounds', () => {
             LOGIN,
             'current-password',
             'pending-password',
-            FAST
+            options
           )
         );
       } finally {
@@ -321,12 +328,44 @@ describe('the direct PostgreSQL rotation session bounds', () => {
       }
     };
     try {
-      expect(await run()).toEqual({ status: 'unreachable', detail: 'alter failed' });
+      expect(await run(FAST)).toEqual({ status: 'unreachable', detail: 'alter failed' });
       expect(running).toBe(false);
 
       stub.setQueryBehavior('ready');
-      const second = await run();
+      const second = await run(RELAXED);
       expect(second).toEqual({ status: 'altered' });
+    } finally {
+      await stub.close();
+    }
+  });
+
+  it('force-destroys the client stream when client.close rejects', async () => {
+    const stub = await createStub({ query: 'ready' });
+    const ends: pg.Client[] = [];
+    vi.spyOn(pg.Client.prototype, 'end').mockImplementation(function (this: pg.Client) {
+      ends.push(this);
+      return Promise.reject(new Error('injected close failure'));
+    });
+    try {
+      const result = await within(
+        alterLoginPassword(
+          { host: '127.0.0.1', port: stub.port, database: 'postgres' },
+          LOGIN,
+          'current-password',
+          'pending-password',
+          RELAXED
+        )
+      );
+      expect(result).toEqual({ status: 'altered' });
+      expect(ends).toHaveLength(2);
+      const currentClient = ends[1];
+      expect(currentClient).toBeDefined();
+      const stream = (
+        currentClient as unknown as {
+          connection?: { stream?: { destroyed?: boolean } };
+        }
+      ).connection?.stream;
+      expect(stream?.destroyed).toBe(true);
     } finally {
       await stub.close();
     }

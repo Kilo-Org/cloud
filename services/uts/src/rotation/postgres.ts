@@ -93,7 +93,7 @@ async function closeClient(client: pg.Client, timeoutMs: number): Promise<void> 
     await withDeadline(
       'close',
       timeoutMs,
-      () => client.end().catch(() => undefined),
+      () => client.end(),
       () => destroyClientStream(client)
     );
   } catch {

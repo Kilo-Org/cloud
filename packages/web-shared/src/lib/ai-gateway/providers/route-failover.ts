@@ -206,6 +206,7 @@ export async function sendUpstreamWithFailover(
       ...(streamErrorCode && { errorCode: streamErrorCode }),
       failedProviderIds: byokProviderIds(providerContext),
       nextProviderIds: byokProviderIds(next),
+      ...(input.traceContext && { traceId: input.traceContext.traceId }),
     });
     pending.push({
       ...attemptRoute(providerContext),

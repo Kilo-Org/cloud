@@ -24,6 +24,12 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
         queryFn: () => Promise.resolve({ entries: [], nextCursor: null, previousCursor: null }),
       }),
     },
+    getCreditGrantHistory: {
+      queryOptions: (_input: unknown) => ({
+        queryKey: ['creditGrants'],
+        queryFn: () => Promise.resolve({ grants: [], hasMore: false }),
+      }),
+    },
     getPaidCreditPolicy: {
       queryOptions: () => ({
         queryKey: ['policy'],
@@ -78,7 +84,7 @@ describe('CreditsPage prefetch', () => {
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
-  it('seeds balance, history, and paid-credit policy so the loaded screen paints first', async () => {
+  it('seeds balance, history, grant history, and paid-credit policy so the loaded screen paints first', async () => {
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
@@ -92,6 +98,7 @@ describe('CreditsPage prefetch', () => {
       nextCursor: null,
       previousCursor: null,
     });
+    expect(hydratedQueryData(page, ['creditGrants'])).toEqual({ grants: [], hasMore: false });
     expect(hydratedQueryData(page, ['policy'])).toEqual({ creditExpiryPolicy: 'one_year' });
     expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
       true
@@ -172,6 +179,7 @@ describe('CreditsPage prefetch', () => {
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
       expect(hydratedQueryData(page, ['purchaseHistory', 0])).toBeUndefined();
+      expect(hydratedQueryData(page, ['creditGrants'])).toBeUndefined();
       expect(hydratedQueryData(page, ['policy'])).toBeUndefined();
     } finally {
       jest.useRealTimers();

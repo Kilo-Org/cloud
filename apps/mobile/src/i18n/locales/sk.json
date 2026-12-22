@@ -3662,7 +3662,7 @@
         "dataCollection": {
           "allowed": "Povolené",
           "denied": "Zamietnuté",
-          "followSetting": "Podľa nastavenia rozšírenia"
+          "followSetting": "Predvolené pre Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5163,6 +5163,23 @@
       "page": "Strana {{page}} · až 100 riadkov",
       "previous": "Predchádzajúca",
       "next": "Ďalšia"
+    },
+    "filters": {
+      "title": "Filtrovať využitie",
+      "open": "Pridať filter",
+      "dimensionPicker": "Rozmer filtra",
+      "directionPicker": "Smer filtra",
+      "exclude": "Vylúčiť",
+      "searchPlaceholder": "Hľadať hodnoty",
+      "emptyTitle": "Žiadne zodpovedajúce hodnoty",
+      "emptyDescription": "Skúste iné vyhľadávanie alebo rozmer.",
+      "activeFilters": "Aktívne filtre",
+      "removeFilter": "Odstrániť filter {{filter}}",
+      "chipInclude": "Zahrnúť {{dimension}}: {{value}}",
+      "chipExclude": "Vylúčiť {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcia"
+      }
     }
   },
   "integrations": {

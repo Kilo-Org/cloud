@@ -630,6 +630,117 @@ describe('OIDC jti single-use replay guard', () => {
       tombstoneStillLiveAtExpPlus90: true,
     });
   });
+
+  it('accepts and tombstones a fresh jti through the 60-second grace window, including fractional exp', async () => {
+    const results = await runInDurableObject(getDenialStub(env, config), (_instance, state) => {
+      try {
+        const expSeconds = 1_700_000_000.25;
+        const expMs = expSeconds * 1000;
+        const graceCutoffMs = (expSeconds + 60) * 1000;
+
+        const acceptedAtExp = consumeGithubOidcJti(state.storage, 'gh-at-exp', expSeconds, expMs);
+        const replayedAtExp = consumeGithubOidcJti(state.storage, 'gh-at-exp', expSeconds, expMs);
+        const acceptedInsideGrace = consumeGithubOidcJti(
+          state.storage,
+          'gh-inside-grace',
+          expSeconds,
+          graceCutoffMs - 1
+        );
+        const replayedInsideGrace = consumeGithubOidcJti(
+          state.storage,
+          'gh-inside-grace',
+          expSeconds,
+          graceCutoffMs - 1
+        );
+        const rejectedAtCutoff = consumeGithubOidcJti(
+          state.storage,
+          'gh-at-cutoff',
+          expSeconds,
+          graceCutoffMs
+        );
+
+        return {
+          acceptedAtExp,
+          replayedAtExp,
+          acceptedInsideGrace,
+          replayedInsideGrace,
+          rejectedAtCutoff,
+          atExpTombstone: state.storage.kv.get<number>('oidc-jti:gh-at-exp'),
+          insideGraceTombstone: state.storage.kv.get<number>('oidc-jti:gh-inside-grace'),
+          cutoffTombstone: state.storage.kv.get<unknown>('oidc-jti:gh-at-cutoff'),
+        };
+      } finally {
+        for (const [k] of state.storage.kv.list({ prefix: 'oidc-jti' })) {
+          state.storage.kv.delete(k);
+        }
+      }
+    });
+
+    expect(results).toEqual({
+      acceptedAtExp: true,
+      replayedAtExp: false,
+      acceptedInsideGrace: true,
+      replayedInsideGrace: false,
+      rejectedAtCutoff: false,
+      atExpTombstone: (1_700_000_000.25 + 120) * 1000,
+      insideGraceTombstone: (1_700_000_000.25 + 120) * 1000,
+      cutoffTombstone: undefined,
+    });
+  });
+
+  it('falls back to a 600-second base expiry plus clock-skew and tombstone margins when exp is omitted', async () => {
+    const results = await runInDurableObject(getDenialStub(env, config), (_instance, state) => {
+      try {
+        const nowMs = 1_700_000_000_000;
+        const baseExpiresAtMs = (Math.floor(nowMs / 1000) + 600) * 1000;
+        const tombstoneExpiresAtMs = (Math.floor(nowMs / 1000) + 600 + 60 + 60) * 1000;
+
+        const fresh = consumeGithubOidcJti(state.storage, 'gh-no-exp', undefined, nowMs);
+        const initialTombstone = state.storage.kv.get<number>('oidc-jti:gh-no-exp');
+        const replayAtBaseExpiry = consumeGithubOidcJti(
+          state.storage,
+          'gh-no-exp',
+          undefined,
+          baseExpiresAtMs
+        );
+        const replayJustBeforeTombstone = consumeGithubOidcJti(
+          state.storage,
+          'gh-no-exp',
+          undefined,
+          tombstoneExpiresAtMs - 1
+        );
+        const reconsumedAtTombstone = consumeGithubOidcJti(
+          state.storage,
+          'gh-no-exp',
+          undefined,
+          tombstoneExpiresAtMs
+        );
+        const refreshedTombstone = state.storage.kv.get<number>('oidc-jti:gh-no-exp');
+
+        return {
+          fresh,
+          initialTombstone,
+          replayAtBaseExpiry,
+          replayJustBeforeTombstone,
+          reconsumedAtTombstone,
+          refreshedTombstone,
+        };
+      } finally {
+        for (const [k] of state.storage.kv.list({ prefix: 'oidc-jti' })) {
+          state.storage.kv.delete(k);
+        }
+      }
+    });
+
+    expect(results).toEqual({
+      fresh: true,
+      initialTombstone: (1_700_000_000 + 720) * 1000,
+      replayAtBaseExpiry: false,
+      replayJustBeforeTombstone: false,
+      reconsumedAtTombstone: true,
+      refreshedTombstone: (1_700_000_000 + 1_440) * 1000,
+    });
+  });
 });
 
 function pendingDenials(): Promise<Array<{ key: string; count: number }>> {

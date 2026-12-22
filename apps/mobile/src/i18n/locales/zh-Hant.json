@@ -3457,7 +3457,7 @@
         "dataCollection": {
           "allowed": "允許",
           "denied": "拒絕",
-          "followSetting": "跟隨擴充功能設定"
+          "followSetting": "Kilo 預設"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4888,6 +4888,23 @@
       "page": "第 {{page}} 頁 · 最多 100 列",
       "previous": "上一頁",
       "next": "下一頁"
+    },
+    "filters": {
+      "title": "篩選用量",
+      "open": "新增篩選條件",
+      "dimensionPicker": "篩選維度",
+      "directionPicker": "篩選方向",
+      "exclude": "排除",
+      "searchPlaceholder": "搜尋值",
+      "emptyTitle": "沒有符合的值",
+      "emptyDescription": "請嘗試不同的搜尋或維度。",
+      "activeFilters": "使用中的篩選條件",
+      "removeFilter": "移除篩選條件 {{filter}}",
+      "chipInclude": "包含 {{dimension}}：{{value}}",
+      "chipExclude": "排除 {{dimension}}：{{value}}",
+      "dimensions": {
+        "feature": "功能"
+      }
     }
   },
   "integrations": {

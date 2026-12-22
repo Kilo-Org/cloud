@@ -4,6 +4,8 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
   INTERNAL_BOT_PAYER_ORGANIZATION_ID,
   internalBotUserEmail,
   internalBotUserId,
@@ -11,6 +13,7 @@ import {
 } from './bot-identities';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
 import {
+  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAudienceSchema,
   UtsScopeSchema,
@@ -52,6 +55,15 @@ export const BOUNCER_WATCH_BOT = {
   workload: BOUNCER_WATCH_SLUG,
   userId: internalBotUserId(BOUNCER_WATCH_SLUG),
   organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+} as const;
+
+/** The benchmark bot workload, account, payer organization and mint/verify lifetime. */
+export const BENCHMARK_BOT = {
+  workload: 'auto-routing-benchmark',
+  userId: DEFAULT_BENCHMARK_USER_ID,
+  organizationId: DEFAULT_BENCHMARK_ORG_ID,
+  maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
 } as const;
 
 export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
@@ -109,6 +121,21 @@ export type InternalBotGrant = {
   readonly subjects: readonly string[];
   readonly maxLifetimeSeconds: number;
 };
+
+/** The Watch and benchmark grants derive from the canonical bot registries above. */
+export const BOUNCER_WATCH_BOT_GRANT = {
+  workload: BOUNCER_WATCH_BOT.workload,
+  organizationId: BOUNCER_WATCH_BOT.organizationId,
+  subjects: [BOUNCER_WATCH_BOT.userId],
+  maxLifetimeSeconds: BOUNCER_WATCH_BOT.maxLifetimeSeconds,
+} as const satisfies InternalBotGrant;
+
+export const BENCHMARK_BOT_GRANT = {
+  workload: BENCHMARK_BOT.workload,
+  organizationId: BENCHMARK_BOT.organizationId,
+  subjects: [BENCHMARK_BOT.userId],
+  maxLifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+} as const satisfies InternalBotGrant;
 
 type InternalBotGrantClaims = Pick<
   UtsAccessTokenClaims,

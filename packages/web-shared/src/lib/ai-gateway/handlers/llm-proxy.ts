@@ -421,6 +421,7 @@ export async function handleLlmProxyRequest(
         client_request_id: headers.clientRequestId,
         session_id: headers.sessionId,
         vercel_request_id: headers.vercelRequestId,
+        ...(headers.traceContext && { traceId: headers.traceContext.traceId }),
       }
     );
   };
@@ -788,6 +789,7 @@ export async function handleLlmProxyRequest(
       method: request.method,
       signal: request.signal,
       vercelRequestId: headers.vercelRequestId,
+      ...(headers.traceContext ? { traceContext: headers.traceContext } : {}),
       dataRegion,
       anthropicUserProfileId: anthropicUserProfile?.userProfileId ?? null,
       costLimit:

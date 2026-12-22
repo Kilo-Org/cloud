@@ -300,6 +300,7 @@ describe('transparent HTTP pre-header per-source socket cap', () => {
 });
 
 describe('transparent TLS ingress', () => {
+  // 256 handshakes are CPU-bound; leave headroom for parallel workspace suites.
   it('serves a catalog request while 32 sandboxes hold eight TLS connections each', async () => {
     const f = fixture();
     const upstream = await upstreamServer();
@@ -353,7 +354,7 @@ describe('transparent TLS ingress', () => {
       upstream.close();
       f.leases.close();
     }
-  });
+  }, 30_000);
 
   it('brokers Git over TLS 1.3 and rejects TLS 1.2', async () => {
     const f = fixture();

@@ -2,13 +2,13 @@ import { formatError, ttlCached } from '@kilocode/worker-utils';
 import {
   DEFAULT_AUTO_ROUTER,
   routingTableKvKey,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
   type RoutingTable,
   type AutoRouter,
 } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough } from './kv-read-through';
-import { fetchRoutingTableFromOrigin, type BenchmarkEnv } from './benchmark-origin';
+import { fetchRoutingTableOriginRead, type BenchmarkEnv } from './benchmark-origin';
 
 const ROUTING_TABLE_CACHE_TTL_MS = 60_000;
 
@@ -17,17 +17,32 @@ type RoutingTableEnv = Pick<Env, 'AUTO_ROUTING_CONFIG'> & BenchmarkEnv;
 /** The cache loader's input: the env and the invocation that triggered the load. */
 type RoutingTableLoad = { env: RoutingTableEnv; ctx?: SecretsExecutionContext };
 
+type CachedRoutingTable = {
+  /** Consumer projection used in memory (unknown taxonomy entries removed). */
+  table: RoutingTable;
+  /** Origin table verbatim, including entries this build does not recognize. */
+  rawTable: RoutingTable;
+};
+
 function createRoutingTableCache(router: AutoRouter) {
   return ttlCached(ROUTING_TABLE_CACHE_TTL_MS, async ({ env, ctx }: RoutingTableLoad) => {
-    const table = await kvReadThrough<RoutingTable>({
+    const table = await kvReadThrough<CachedRoutingTable>({
       kv: env.AUTO_ROUTING_CONFIG,
       key: routingTableKvKey(router),
       ttlSeconds: 3600,
-      fetchOrigin: () => fetchRoutingTableFromOrigin(env, router, ctx),
+      fetchOrigin: async () => {
+        const origin = await fetchRoutingTableOriginRead(env, router, ctx);
+        return origin ? { table: origin.table, rawTable: origin.rawTable } : null;
+      },
       waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
+      // The KV key is shared across a rolling deploy. Write the origin table
+      // verbatim so this build's consumer projection cannot strip routes or
+      // complexity labels a newer build recognizes.
+      serialize: value => JSON.stringify(value.rawTable),
       parse: raw => {
         try {
-          const parsed = RoutingTableSchema.safeParse(JSON.parse(raw));
+          const rawTable = JSON.parse(raw) as unknown;
+          const parsed = ConsumerRoutingTableSchema.safeParse(rawTable);
           if (!parsed.success) {
             console.warn(
               JSON.stringify({
@@ -37,7 +52,7 @@ function createRoutingTableCache(router: AutoRouter) {
             );
             return null;
           }
-          return parsed.data;
+          return { table: parsed.data, rawTable: rawTable as RoutingTable };
         } catch (error) {
           console.warn(
             JSON.stringify({ event: 'auto_routing_table_invalid', ...formatError(error) })
@@ -46,7 +61,7 @@ function createRoutingTableCache(router: AutoRouter) {
         }
       },
     });
-    return table?.value ?? null;
+    return table?.value.table ?? null;
   });
 }
 

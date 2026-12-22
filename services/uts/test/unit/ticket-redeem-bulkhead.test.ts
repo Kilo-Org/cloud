@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CONNECT_DEADLINE_MS, OPERATION_DEADLINE_MS } from '../../src/db/client';
 import type { RedeemTicketResult, TicketAccess, TicketStore } from '../../src/tickets/store';
 import {
+  TICKET_REDEEM_AUTHORITY_MS,
   TICKET_REDEEM_IN_FLIGHT_CAP,
   TICKET_REDEEM_LEASE_MS,
   redeemTicket,
@@ -99,13 +100,14 @@ describe('ticket redemption concurrency bulkhead', () => {
     expect(limiter.leases.size).toBe(0);
   });
 
-  it('holds a lease past the longest identity-store call before admitting a replacement', async () => {
+  it('holds a lease past both store phases and the authority lookups', async () => {
     const now = 100_000;
-    const maxStoreLifetime = CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS;
-    expect(TICKET_REDEEM_LEASE_MS).toBeGreaterThan(maxStoreLifetime);
+    const maxRedemptionLifetime =
+      2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) + TICKET_REDEEM_AUTHORITY_MS;
+    expect(TICKET_REDEEM_LEASE_MS).toBeGreaterThan(maxRedemptionLifetime);
     const limiter = ticketRedeemLimiter();
     for (let i = 0; i < TICKET_REDEEM_IN_FLIGHT_CAP; i += 1) {
-      limiter.leases.set(i, now - maxStoreLifetime);
+      limiter.leases.set(i, now - maxRedemptionLifetime);
     }
     limiter.nextLease = TICKET_REDEEM_IN_FLIGHT_CAP;
     const redeemStore = vi.fn(async () => redeemed);

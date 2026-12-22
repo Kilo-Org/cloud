@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  assignableOrganizationRoles,
   canManageOrganization,
   canManageOrganizationBilling,
   canManageOrganizationOwners,
+  invitableOrganizationRoles,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
@@ -93,5 +95,46 @@ describe('canManageOrganization', () => {
     expect(canManageOrganization('billing_manager')).toBe(false);
     expect(canManageOrganization('member')).toBe(false);
     expect(canManageOrganization(undefined)).toBe(false);
+  });
+});
+
+describe('invitableOrganizationRoles', () => {
+  it('offers every role to owners and Kilo admins, owner included', () => {
+    expect(invitableOrganizationRoles('owner')).toEqual([...ORGANIZATION_ROLES]);
+    expect(invitableOrganizationRoles('member', { isKiloAdmin: true })).toEqual([
+      ...ORGANIZATION_ROLES,
+    ]);
+  });
+
+  it('stops admins at every role below owner', () => {
+    expect(invitableOrganizationRoles('admin')).toEqual(['admin', 'member', 'billing_manager']);
+  });
+
+  it('lets billing managers invite only plain members', () => {
+    expect(invitableOrganizationRoles('billing_manager')).toEqual(['member']);
+  });
+
+  it('offers nothing to members and undefined', () => {
+    expect(invitableOrganizationRoles('member')).toEqual([]);
+    expect(invitableOrganizationRoles(undefined)).toEqual([]);
+  });
+});
+
+describe('assignableOrganizationRoles', () => {
+  it('offers every role to owners and Kilo admins, owner included', () => {
+    expect(assignableOrganizationRoles('owner')).toEqual([...ORGANIZATION_ROLES]);
+    expect(assignableOrganizationRoles(undefined, { isKiloAdmin: true })).toEqual([
+      ...ORGANIZATION_ROLES,
+    ]);
+  });
+
+  it('stops admins at every role below owner', () => {
+    expect(assignableOrganizationRoles('admin')).toEqual(['admin', 'member', 'billing_manager']);
+  });
+
+  it('offers nothing to billing managers, members and undefined', () => {
+    expect(assignableOrganizationRoles('billing_manager')).toEqual([]);
+    expect(assignableOrganizationRoles('member')).toEqual([]);
+    expect(assignableOrganizationRoles(undefined)).toEqual([]);
   });
 });

@@ -69,6 +69,7 @@ import {
 import { enforceRequestCostLimit } from '@kilocode/web-shared/lib/ai-gateway/request-cost-limit';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
+import type { TraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 
 export type SendUpstreamAttemptInput = {
   providerContext: ProviderRoute;
@@ -84,6 +85,8 @@ export type SendUpstreamAttemptInput = {
   method: string;
   signal?: AbortSignal;
   vercelRequestId?: string | null;
+  /** Validated incoming W3C trace context, propagated to the upstream hop. */
+  traceContext?: TraceContext;
   costLimit?: { maximumMicrodollars: string; availableBalanceMicrodollars: number };
   dataRegion: OrganizationDataRegion | null;
   /** What remains of `UPSTREAM_DURATION_BUDGET_MS` for this attempt. */
@@ -143,6 +146,7 @@ export async function sendUpstreamAttempt({
   method,
   signal,
   vercelRequestId,
+  traceContext,
   costLimit,
   dataRegion,
   upstreamDurationBudgetMs,
@@ -228,6 +232,7 @@ export async function sendUpstreamAttempt({
     provider: providerContext.provider,
     signal,
     vercelRequestId,
+    ...(traceContext ? { traceContext } : {}),
     reasoningEffort: getReasoningEffort(request),
     durationBudgetMs: upstreamDurationBudgetMs,
   };

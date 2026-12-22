@@ -3,6 +3,7 @@
    splitting it would scatter one ported semantic mapping across files. */
 import { firstNonEmpty, parseTimestamp } from '../utils';
 import { isActiveRemediationStatus } from './remediation-status';
+import { parseSupersededFindingId } from './supersession';
 
 export { isActiveRemediationStatus } from './remediation-status';
 
@@ -269,15 +270,9 @@ export function getSecurityAnalysisPresentation(
   }
 }
 
-const SUPERSEDED_PREFIX = 'superseded:';
-
 // Ported from FindingDetailDialog.tsx:272 (getSupersedingFindingId).
 export function getSupersedingFindingId(finding: SecurityFinding): string | null {
-  if (!finding.ignored_reason?.startsWith(SUPERSEDED_PREFIX)) {
-    return null;
-  }
-  const findingId = finding.ignored_reason.slice(SUPERSEDED_PREFIX.length);
-  return findingId || null;
+  return parseSupersededFindingId(finding.ignored_reason);
 }
 
 /**
@@ -492,6 +487,10 @@ const DISMISSAL_REASON_LABELS = {
   not_used: 'vulnerable code is not used',
 } as const satisfies Record<SecurityDismissalReason, string>;
 
+const SYSTEM_DISMISSAL_REASON_LABELS: Record<string, string> = {
+  withdrawn: 'the Dependabot advisory was withdrawn',
+};
+
 /** Own-property lookup so inherited names such as 'constructor' cannot leak. */
 function ownLabel<T extends Record<string, string>>(table: T, key: string): string | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
@@ -501,7 +500,11 @@ export function getDismissalReasonLabel(reason: string | null): string {
   if (!reason) {
     return 'after review';
   }
-  return ownLabel(DISMISSAL_REASON_LABELS, reason) ?? reason.replaceAll('_', ' ');
+  return (
+    ownLabel(DISMISSAL_REASON_LABELS, reason) ??
+    ownLabel(SYSTEM_DISMISSAL_REASON_LABELS, reason) ??
+    reason.replaceAll('_', ' ')
+  );
 }
 
 export function getFindingSourceLabel(source: string): string {

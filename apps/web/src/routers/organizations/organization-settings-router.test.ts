@@ -2883,7 +2883,7 @@ describe('organizations settings trpc router', () => {
 
       expect(auditLogs.map(log => log.message)).toEqual([
         'Data collection: denied',
-        'Data collection: follow extension setting',
+        'Data collection: Kilo default',
       ]);
       for (const log of auditLogs) {
         expect(log.action).toBe('organization.settings.change');

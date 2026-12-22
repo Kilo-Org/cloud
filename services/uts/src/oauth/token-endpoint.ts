@@ -73,7 +73,8 @@ import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } fro
  * detection), the RFC 8628 device grant through its hook, and the RFC 8693 token exchange, told
  * apart by `subject_token_type`: a refresh token goes to the home-widget exchange
  * (src/home-widget/exchange.ts), and anything else to the broker exchange
- * (src/exchange/endpoint.ts). `client_credentials` is not offered.
+ * (src/exchange/endpoint.ts). `client_credentials` takes only assertions the OIDC issuer of a trust
+ * policy signed (src/oidc-exchange/client-credentials.ts), and discovery does not list it.
  *
  * Each call verifies at most one DPoP proof, before the grant read, runs one SQL statement, which
  * also records the proof's `jti` under the proof's key, and signs one token per scope (up to 8)

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Navela",
           "denied": "Nolavina",
-          "followSetting": "Manaraka ny safidin'ny fanitarana"
+          "followSetting": "Mahazatra amin'ny Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Pejy {{page}} · Hatramin'ny 100 andalana",
       "previous": "Teo aloha",
       "next": "Manaraka"
+    },
+    "filters": {
+      "title": "Sivana ny fampiasana",
+      "open": "Manampy sivana",
+      "dimensionPicker": "Refy hosivanina",
+      "directionPicker": "Fizaran'ny sivana",
+      "exclude": "Esory",
+      "searchPlaceholder": "Hikaroka sanda",
+      "emptyTitle": "Tsy misy sanda mifanaraka",
+      "emptyDescription": "Andramo fikarohana hafa na refy hafa.",
+      "activeFilters": "Sivana mavitrika",
+      "removeFilter": "Esory ny sivana {{filter}}",
+      "chipInclude": "Ampidiro {{dimension}}: {{value}}",
+      "chipExclude": "Esory {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Endri-javatra"
+      }
     }
   },
   "integrations": {

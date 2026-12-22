@@ -145,6 +145,19 @@ export function RouteRequirements({
   );
 }
 
+// Lets a long price such as "$0.000075/second" wrap before its unit instead of widening the column.
+function OfferingPrice({ price }: { price: string }) {
+  const unitIndex = price.indexOf('/');
+  if (unitIndex === -1 || price.endsWith('/1M')) return price;
+  return (
+    <>
+      {price.slice(0, unitIndex)}
+      <wbr />
+      {price.slice(unitIndex)}
+    </>
+  );
+}
+
 export function OfferingPriceCells({
   pricing,
   byok,
@@ -160,11 +173,11 @@ export function OfferingPriceCells({
     );
   return (
     <>
-      <TableCell className="text-right whitespace-nowrap tabular-nums">
-        {pricing.promptPrice}
+      <TableCell className="text-right tabular-nums">
+        <OfferingPrice price={pricing.promptPrice} />
       </TableCell>
-      <TableCell className="text-right whitespace-nowrap tabular-nums">
-        {pricing.completionPrice}
+      <TableCell className="text-right tabular-nums">
+        <OfferingPrice price={pricing.completionPrice} />
       </TableCell>
     </>
   );

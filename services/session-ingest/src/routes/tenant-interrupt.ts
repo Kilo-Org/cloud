@@ -1,4 +1,5 @@
 import { getWorkerDb } from '@kilocode/db/client';
+import { rosterSelectionSchema, type RosterSelection } from '@kilocode/session-ingest-contracts';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { getTenantConnection } from '../dos/TenantConnectionDO';
@@ -13,7 +14,6 @@ import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import { requestContext } from '../request-context';
 import { readSessionIngestSecret } from '../secrets';
 import { readInterruptFence } from '../services/live-roster';
-import { rosterSelectionSchema, type RosterSelection } from '../types/tenant-roster';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';

@@ -14,6 +14,7 @@ import {
   replaceStrings,
 } from '../src/probe/capture-shape';
 import { probeFamily, type ProbeFamily } from '../src/probe/family';
+import { catalogModelIsBenchmarkEligible } from '../src/platform-models';
 import { readProbeCliVersion } from './probe-cli-version';
 import {
   PROBE_MODEL_PLACEHOLDER,
@@ -118,12 +119,6 @@ type Representative = {
 // The CLI hides a catalog entry unless its `supported_parameters` list includes "tools"
 // (packages/kilo-gateway/src/api/models.ts `supportsTools`) and its output is text, so a
 // representative the CLI would not list cannot produce a request to capture.
-function servedByCli(model: CatalogModel): boolean {
-  const params = model.supported_parameters;
-  const tools = !params || params.length === 0 || params.includes('tools');
-  const image = (model.architecture?.output_modalities ?? []).includes('image');
-  return tools && !image;
-}
 
 type VariantChoice = { variant: string | null; effort: string | null; rank: number };
 
@@ -162,7 +157,7 @@ function representatives(pool: readonly PoolEntry[], catalog: Catalog): FamilySe
   const unsupported: Record<string, string> = {};
   for (const [key, family] of needed) {
     const candidates = catalog.data
-      .filter(model => probeFamily(model).key === key && servedByCli(model))
+      .filter(model => probeFamily(model).key === key && catalogModelIsBenchmarkEligible(model))
       .map(model => ({ model, choice: variantChoice(model), inPool: poolModels.has(model.id) }))
       .toSorted(
         (a, b) =>
@@ -173,7 +168,7 @@ function representatives(pool: readonly PoolEntry[], catalog: Catalog): FamilySe
     const best = candidates[0];
     if (!best) {
       unsupported[key] =
-        `${key}: no catalog member is served by the CLI (every entry omits "tools"), so there is no request to capture.`;
+        `${key}: no catalog member is served by the CLI (no entry supports tools and text output), so there is no request to capture.`;
       continue;
     }
     chosen.set(key, {

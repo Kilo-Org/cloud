@@ -10,7 +10,7 @@ export const PylonCursorSchema = z
 export const PylonIssueIdSchema = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^\d{1,10}$/i);
-export const PylonTimeFieldSchema = z.enum(['created_at', 'updated_at']);
+export const PylonTimeFieldSchema = z.enum(internalReadProxyCliContract.pylonTimeFields);
 
 export const PYLON_MAX_WINDOW_DAYS = internalReadProxyCliContract.bounds.pylon.maxWindowDays;
 const PYLON_MAX_WINDOW_MS = PYLON_MAX_WINDOW_DAYS * 24 * 60 * 60 * 1000;

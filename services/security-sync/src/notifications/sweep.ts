@@ -19,6 +19,10 @@ import {
   classifySlaNotificationKindSql,
   meetsSecurityNotificationSeverityMinimumSql,
 } from '@kilocode/worker-utils';
+import {
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
+  hasSupersededFindingIgnoredReason,
+} from '@kilocode/worker-utils/security-finding-audit';
 import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
@@ -136,7 +140,7 @@ function ownerPredicate(owner: SecurityNotificationOwner) {
 }
 
 function isSuperseded(row: { ignoredReason: string | null }): boolean {
-  return (row.ignoredReason ?? '').startsWith('superseded:');
+  return hasSupersededFindingIgnoredReason(row.ignoredReason);
 }
 
 function getAgeMs(now: Date, value: string | Date | null): number | null {
@@ -584,7 +588,7 @@ async function materializeSlaNotifications(
         WHERE ${ownerPredicate(state.owner)}
           AND ${security_findings.status} = 'open'
           AND ${security_findings.sla_due_at} IS NOT NULL
-          AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE 'superseded:%'
+          AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
           AND ${meetsSecurityNotificationSeverityMinimumSql(
             security_findings.severity,
             state.policy.sla_notification_min_severity

@@ -21,6 +21,12 @@ import {
   configurations,
   contentVersions,
 } from './schema';
+import {
+  canonicalizeFactoryWorkflowDefinition,
+  factoryWorkflowDefinitionSchema,
+  resolveFactoryWorkflowDefinition,
+  type FactoryWorkflowDefinition,
+} from './workflows';
 
 export const MAX_FACTORY_CONFIGURATION_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_FACTORY_CONFIGURATION_REQUEST_TEXT_CHARS = 500_000;
@@ -59,7 +65,12 @@ export const factoryConfigurationSkillSchema = z
   .strict();
 export type FactoryConfigurationSkill = z.infer<typeof factoryConfigurationSkillSchema>;
 
-export const createFactoryConfigurationInputSchema = z.object({}).strict();
+export const createFactoryConfigurationInputSchema = z
+  .object({
+    workflow: factoryWorkflowDefinitionSchema.optional(),
+  })
+  .strict();
+export type CreateFactoryConfigurationInput = z.infer<typeof createFactoryConfigurationInputSchema>;
 
 export const updateFactoryConfigurationInputSchema = z
   .object({
@@ -69,14 +80,15 @@ export const updateFactoryConfigurationInputSchema = z
       .array(factoryConfigurationSkillSchema)
       .max(MAX_FACTORY_CONFIGURATION_SKILLS)
       .optional(),
+    workflow: factoryWorkflowDefinitionSchema.nullable().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
-    if (value.prompt === undefined && value.skills === undefined) {
+    if (value.prompt === undefined && value.skills === undefined && value.workflow === undefined) {
       ctx.addIssue({
         code: 'custom',
         path: [],
-        message: 'At least one of prompt or skills is required',
+        message: 'At least one of prompt, skills or workflow is required',
       });
       return;
     }
@@ -129,6 +141,7 @@ export const factoryConfigurationRevisionSchema: z.ZodType<FactoryConfigurationR
     createdAt: z.iso.datetime(),
     prompt: z.string().min(1),
     skills: z.array(factoryConfigurationSkillSchema),
+    workflow: factoryWorkflowDefinitionSchema,
   })
   .strict();
 export type FactoryConfigurationRevision = {
@@ -138,6 +151,7 @@ export type FactoryConfigurationRevision = {
   createdAt: string;
   prompt: string;
   skills: FactoryConfigurationSkill[];
+  workflow: FactoryWorkflowDefinition;
 };
 
 export type CreateFactoryConfigurationResult =
@@ -213,10 +227,20 @@ export async function getFactoryConfiguration(
 export async function createFactoryConfiguration(
   db: FactoryDatabase,
   store: FactoryBlobStore,
-  input: { ownerId: string; idempotencyKey: string }
+  input: {
+    ownerId: string;
+    idempotencyKey: string;
+    workflow?: FactoryWorkflowDefinition;
+  }
 ): Promise<CreateFactoryConfigurationResult> {
   const scope = 'configurations.create';
-  const request = {};
+  const workflow =
+    input.workflow === undefined
+      ? undefined
+      : canonicalizeFactoryWorkflowDefinition(
+          factoryWorkflowDefinitionSchema.parse(input.workflow)
+        );
+  const request = workflow === undefined ? {} : { workflow };
   const preflight = await checkFactoryIdempotentWrite({
     db,
     ownerId: input.ownerId,
@@ -261,6 +285,7 @@ export async function createFactoryConfiguration(
           configurationId,
           version: 1,
           promptContentId,
+          workflow: workflow ?? null,
         });
         await appendFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
@@ -294,6 +319,7 @@ async function loadConfigurationForEdit(
   currentRevision: {
     promptContentId: string;
     skills: Array<{ name: string; contentId: string }>;
+    workflow: FactoryWorkflowDefinition | null;
   };
 } | null> {
   const [configuration] = await db
@@ -311,6 +337,7 @@ async function loadConfigurationForEdit(
     .select({
       id: configurationRevisions.id,
       promptContentId: configurationRevisions.promptContentId,
+      workflow: configurationRevisions.workflow,
     })
     .from(configurationRevisions)
     .where(
@@ -333,7 +360,14 @@ async function loadConfigurationForEdit(
 
   return {
     version: configuration.version,
-    currentRevision: { promptContentId: revision.promptContentId, skills },
+    currentRevision: {
+      promptContentId: revision.promptContentId,
+      skills,
+      workflow:
+        revision.workflow === null
+          ? null
+          : factoryWorkflowDefinitionSchema.parse(revision.workflow),
+    },
   };
 }
 
@@ -347,17 +381,27 @@ export async function reviseFactoryConfiguration(
     expectedVersion: number;
     prompt?: string;
     skills?: readonly FactoryConfigurationSkill[];
+    workflow?: FactoryWorkflowDefinition | null;
   }
 ): Promise<ReviseFactoryConfigurationResult> {
   const normalizedSkills =
     input.skills === undefined
       ? undefined
       : sortByName(input.skills).map(skill => ({ name: skill.name, text: skill.text }));
+  const normalizedWorkflow =
+    input.workflow === undefined
+      ? undefined
+      : input.workflow === null
+        ? null
+        : canonicalizeFactoryWorkflowDefinition(
+            factoryWorkflowDefinitionSchema.parse(input.workflow)
+          );
   const request = {
     configurationId: input.configurationId,
     expectedVersion: input.expectedVersion,
     ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
     ...(normalizedSkills !== undefined ? { skills: normalizedSkills } : {}),
+    ...(normalizedWorkflow !== undefined ? { workflow: normalizedWorkflow } : {}),
   };
   const scope = 'configurations.revise';
   const idempotency = {
@@ -412,6 +456,8 @@ export async function reviseFactoryConfiguration(
     skillContentRows = current.currentRevision.skills;
     for (const skill of skillContentRows) reusedContentIds.push(skill.contentId);
   }
+  const nextWorkflow =
+    normalizedWorkflow !== undefined ? normalizedWorkflow : current.currentRevision.workflow;
 
   try {
     const result = await runFactoryIdempotentWrite({
@@ -448,6 +494,7 @@ export async function reviseFactoryConfiguration(
           configurationId: input.configurationId,
           version: nextVersion,
           promptContentId,
+          workflow: nextWorkflow,
         });
         if (skillContentRows.length > 0) {
           await tx.insert(configurationRevisionSkills).values(
@@ -495,6 +542,7 @@ export async function readFactoryConfigurationRevision(
       configurationId: configurationRevisions.configurationId,
       version: configurationRevisions.version,
       promptContentId: configurationRevisions.promptContentId,
+      workflow: configurationRevisions.workflow,
       createdAt: configurationRevisions.createdAt,
     })
     .from(configurationRevisions)
@@ -560,5 +608,8 @@ export async function readFactoryConfigurationRevision(
       if (text === undefined) throw new Error('Factory configuration content is unavailable');
       return { name: skill.name, text };
     }),
+    workflow: resolveFactoryWorkflowDefinition(
+      revision.workflow === null ? null : factoryWorkflowDefinitionSchema.parse(revision.workflow)
+    ),
   };
 }

@@ -27,6 +27,7 @@ import {
   taskRevisions,
   tasks,
 } from './schema';
+import type { FactoryWorkflowDefinition } from './workflows';
 
 export function factoryEnabled() {
   return (
@@ -126,11 +127,16 @@ export function getFactoryConfigurationForOwner(ownerId: string, configurationId
   );
 }
 
-export function createFactoryConfigurationForOwner(ownerId: string, idempotencyKey: string) {
+export function createFactoryConfigurationForOwner(
+  ownerId: string,
+  idempotencyKey: string,
+  input: { workflow?: FactoryWorkflowDefinition } = {}
+) {
   return withFactoryDatabase(async db =>
     factoryConfigurations.createFactoryConfiguration(db, await factoryBlobStore(), {
       ownerId,
       idempotencyKey,
+      ...(input.workflow !== undefined ? { workflow: input.workflow } : {}),
     })
   );
 }
@@ -143,6 +149,7 @@ export function reviseFactoryConfigurationForOwner(
     expectedVersion: number;
     prompt?: string;
     skills?: readonly factoryConfigurations.FactoryConfigurationSkill[];
+    workflow?: FactoryWorkflowDefinition | null;
   }
 ) {
   return withFactoryDatabase(async db =>

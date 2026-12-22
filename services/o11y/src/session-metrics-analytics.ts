@@ -1,6 +1,7 @@
 import { KNOWN_SESSION_PLATFORMS } from './session-metrics-schema';
 import type { SessionMetricsParams } from './session-metrics-schema';
 import { scheduleStreamSend } from './stream-export';
+import type { SessionMetricsStreamRecord } from './stream-schemas';
 
 const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_SESSION_PLATFORMS);
 const UNKNOWN_PLATFORM_INDEX = 'unknown';
@@ -87,28 +88,24 @@ export function writeSessionMetricsDataPoint(
   // Changing this schema? Stream schemas are immutable — run:
   //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream pipelines/session-metrics-schema.json \
   //     o11y_session_metrics_pipeline o11y_session_metrics_sink
-  scheduleStreamSend(
-    env.SESSION_METRICS_STREAM,
-    'session_metrics',
-    {
-      platform: params.platform,
-      termination_reason: params.terminationReason,
-      organization_id: params.organizationId,
-      kilo_user_id: params.kiloUserId,
-      model: params.model,
-      session_duration_ms: params.sessionDurationMs,
-      time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,
-      total_turns: params.totalTurns,
-      total_steps: params.totalSteps,
-      total_errors: params.totalErrors,
-      total_tokens: totalTokensSum,
-      total_cost: params.totalCost,
-      compaction_count: params.compactionCount,
-      stuck_tool_call_count: params.stuckToolCallCount,
-      auto_compaction_count: params.autoCompactionCount,
-      ingest_version: params.ingestVersion,
-      created_at: Date.now(),
-    },
-    waitUntil
-  );
+  const record: SessionMetricsStreamRecord = {
+    platform: params.platform,
+    termination_reason: params.terminationReason,
+    organization_id: params.organizationId,
+    kilo_user_id: params.kiloUserId,
+    model: params.model,
+    session_duration_ms: params.sessionDurationMs,
+    time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,
+    total_turns: params.totalTurns,
+    total_steps: params.totalSteps,
+    total_errors: params.totalErrors,
+    total_tokens: totalTokensSum,
+    total_cost: params.totalCost,
+    compaction_count: params.compactionCount,
+    stuck_tool_call_count: params.stuckToolCallCount,
+    auto_compaction_count: params.autoCompactionCount,
+    ingest_version: params.ingestVersion,
+    created_at: Date.now(),
+  };
+  scheduleStreamSend(env.SESSION_METRICS_STREAM, 'session_metrics', record, waitUntil);
 }

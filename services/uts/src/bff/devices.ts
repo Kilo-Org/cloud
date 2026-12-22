@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
+import { refreshGrantLivenessSql } from '../subjects/predicates';
 import { originalConnectionLive } from '../subjects/selected-sso';
 import {
   browserAccountActiveSql,
@@ -48,6 +49,12 @@ export async function listWebDevices(
   input: HandleInput,
   sessionSso?: OrgAuthority | null
 ): Promise<DeviceListResult> {
+  const refreshGrantLive = refreshGrantLivenessSql({
+    status: sql`rg.status`,
+    deviceStatus: sql`ds.status`,
+    expiresAt: sql`rg.expires_at`,
+    idleExpiresAt: sql`rg.idle_expires_at`,
+  });
   const { rows } = await tx.execute<DeviceListRow>(sql`
     WITH session_state AS (
       SELECT
@@ -77,11 +84,8 @@ export async function listWebDevices(
       INNER JOIN ${deviceSessions} AS ds ON ds.id = rg.device_session_id
       WHERE s.session_live
         AND s.account_active
-        AND rg.status = 'active'
+        AND ${refreshGrantLive}
         AND rg.parent_grant_id IS NULL
-        AND rg.idle_expires_at > now()
-        AND rg.expires_at > now()
-        AND ds.status = 'active'
       ORDER BY rg.last_used_at DESC, rg.id ASC
       LIMIT ${UTS_DEVICE_LIST_MAX}
     ),

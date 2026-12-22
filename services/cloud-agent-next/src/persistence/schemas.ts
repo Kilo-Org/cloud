@@ -26,12 +26,12 @@ import { AgentVariantSchema, Limits } from '../schema.js';
 import { isValidSandboxId } from '../sandbox-id.js';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
-  MAX_ENCRYPTED_DEK_LENGTH,
-  MAX_MCP_TIMEOUT_MS,
-  mcpCommandSchema,
-  mcpEnvOrHeadersRecordSchema,
-  mcpRemoteUrlSchema,
+  encryptedEnvelopeSchema,
+  mcpPlainSecretValueSchema,
+  mcpSecretValueSchema,
+  mcpServerConfigSchema,
   mcpServersRecordSchema,
+  storedMcpTimeoutSchema,
 } from '../shared/prepare-session-limits.js';
 import {
   MODEL_ID_FORMAT_DESCRIPTION,
@@ -48,12 +48,7 @@ export type Attachments = z.infer<typeof AttachmentsSchema>;
  * Matches the EncryptedEnvelope type from kilocode-backend.
  * Defined here to avoid circular dependency with router/schemas.ts.
  */
-export const EncryptedSecretEnvelopeSchema = z.object({
-  encryptedData: z.string().max(MAX_ENCRYPTED_DATA_LENGTH).describe('AES-encrypted value (base64)'),
-  encryptedDEK: z.string().max(MAX_ENCRYPTED_DEK_LENGTH).describe('RSA-encrypted DEK (base64)'),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
+export const EncryptedSecretEnvelopeSchema = encryptedEnvelopeSchema;
 
 export type EncryptedSecretEnvelope = z.infer<typeof EncryptedSecretEnvelopeSchema>;
 
@@ -86,14 +81,11 @@ export type StoredSecretEnvelope = z.infer<typeof StoredSecretEnvelopeSchema>;
  * key: secrets travel as envelopes, non-sensitive config (locale, paths,
  * public IDs, …) travels as plain strings.
  */
-export const MCPSecretValueSchema = z.union([
-  z.string().max(Limits.MAX_ENV_VAR_VALUE_LENGTH),
-  EncryptedSecretEnvelopeSchema,
-]);
+export const MCPSecretValueSchema = mcpSecretValueSchema;
 
 /** A stored MCP env or header value: a plain string or a stored secret envelope. */
 export const StoredMCPSecretValueSchema = z.union([
-  z.string().max(Limits.MAX_ENV_VAR_VALUE_LENGTH),
+  mcpPlainSecretValueSchema,
   StoredSecretEnvelopeSchema,
 ]);
 
@@ -129,35 +121,18 @@ export const modelIdSchema = z
  * Each local env value or remote header value is either a plain string or an
  * encrypted envelope; the worker decrypts envelope-shaped values per key when
  * materializing the `KILO_CONFIG_CONTENT.mcp` block for the sandbox session.
+ * A caller's MCP server carries legacy RSA envelopes only.
  */
-function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(value: ValueSchema) {
-  return z.discriminatedUnion('type', [
-    z
-      .object({
-        type: z.literal('local'),
-        command: mcpCommandSchema,
-        environment: mcpEnvOrHeadersRecordSchema(value).optional(),
-        enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        type: z.literal('remote'),
-        url: mcpRemoteUrlSchema,
-        headers: mcpEnvOrHeadersRecordSchema(value).optional(),
-        enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
-      })
-      .strict(),
-  ]);
-}
-
-/** A caller's MCP server: secret values are legacy RSA envelopes only. */
 export const MCPServerConfigSchema = mcpServerConfigSchema(MCPSecretValueSchema);
 
-/** A stored MCP server: secret values may also be AAD-bound KMS envelopes. */
-export const StoredMCPServerConfigSchema = mcpServerConfigSchema(StoredMCPSecretValueSchema);
+/**
+ * A stored MCP server: secret values may also be AAD-bound KMS envelopes, and
+ * legacy records may carry a fractional timeout that must stay readable.
+ */
+export const StoredMCPServerConfigSchema = mcpServerConfigSchema(
+  StoredMCPSecretValueSchema,
+  storedMcpTimeoutSchema
+);
 
 /** Discriminated payload for the initial execution on a newly-prepared session. */
 export const InitialExecutionPayloadSchema = z.discriminatedUnion('type', [

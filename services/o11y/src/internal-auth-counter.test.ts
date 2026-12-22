@@ -1,4 +1,5 @@
 import type { BundleResult } from '@kilocode/sts-contracts';
+import { INTERNAL_AUTH_METHODS } from '@kilocode/worker-utils/internal-auth-observation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { summarizeInternalAuthCounter, type InternalAuthCounterEnv } from './internal-auth-counter';
 
@@ -149,6 +150,36 @@ describe('summarizeInternalAuthCounter', () => {
       { event: 'o11y_internal_auth_summary_failed', reason: 'row' },
       { event: 'o11y_internal_auth_summary_failed', reason: 'row' },
     ]);
+  });
+
+  it('accepts every shared auth method and rejects an unlisted one', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    stubQuery([
+      ...INTERNAL_AUTH_METHODS.map(auth => ({
+        receiver: 'usage-ingest',
+        route: 'usage_publish',
+        auth,
+        caller: 'unknown',
+        accepted: 1,
+        minute: MINUTE,
+      })),
+      {
+        receiver: 'usage-ingest',
+        route: 'usage_publish',
+        auth: 'not_a_method',
+        caller: 'unknown',
+        accepted: 1,
+        minute: MINUTE,
+      },
+    ]);
+
+    await summarizeInternalAuthCounter(env, undefined, SCHEDULED_MS);
+
+    expect(lines(log).map(line => line.auth)).toEqual([...INTERNAL_AUTH_METHODS, undefined]);
+    expect(lines(log).at(-1)).toEqual({
+      event: 'o11y_internal_auth_summary_failed',
+      reason: 'row',
+    });
   });
 
   it('reports a refused query and writes no counter lines', async () => {

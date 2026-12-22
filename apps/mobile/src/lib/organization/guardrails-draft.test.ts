@@ -1,6 +1,9 @@
 import {
+  detectorChoice as APP_SHARED_DETECTOR_CHOICE,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  hasBlockingDetector as APP_SHARED_HAS_BLOCKING_DETECTOR,
+  withInputDetectorChoice as APP_SHARED_WITH_INPUT_DETECTOR_CHOICE,
 } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 
@@ -48,6 +51,12 @@ describe('shared guardrail constants', () => {
   it('aliases the canonical input detectors and PII groups by reference', () => {
     expect(INPUT_DETECTOR_IDS).toBe(APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS);
     expect(PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
+  });
+
+  it('re-exports the shared detector choice helpers by reference', () => {
+    expect(detectorChoice).toBe(APP_SHARED_DETECTOR_CHOICE);
+    expect(withInputDetectorChoice).toBe(APP_SHARED_WITH_INPUT_DETECTOR_CHOICE);
+    expect(hasBlockingDetector).toBe(APP_SHARED_HAS_BLOCKING_DETECTOR);
   });
 });
 

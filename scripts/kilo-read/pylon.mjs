@@ -5,8 +5,10 @@ const ISSUE_COLUMNS = ['id', 'number', 'updatedAt', 'state', 'type', 'numberOfTo
 const MESSAGE_COLUMNS = ['id', 'timestamp', 'authorRole', 'isPrivate', 'hasAttachments', 'text'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const TIME_FIELDS = internalReadProxyCliContract.pylonTimeFields;
+
 const PYLON_USAGE = [
-  'kilo-read pylon search [--days N] [--time-field created_at|updated_at] [--cursor <cursor>] [--limit N] [--json|--table]',
+  `kilo-read pylon search [--days N] [--time-field ${TIME_FIELDS.join('|')}] [--cursor <cursor>] [--limit N] [--json|--table]`,
   'kilo-read pylon get <issue-id> [--json|--table]',
   'kilo-read pylon messages <issue-id> [--cursor <cursor>] [--limit N] [--json|--table]',
 ];
@@ -58,8 +60,8 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
     params.endTime = new Date(nowMs).toISOString();
     const timeField = values['time-field'];
     if (timeField !== undefined) {
-      if (timeField !== 'created_at' && timeField !== 'updated_at') {
-        throw new Error('--time-field must be created_at or updated_at.');
+      if (!TIME_FIELDS.includes(timeField)) {
+        throw new Error(`--time-field must be ${TIME_FIELDS.join(' or ')}.`);
       }
       params.timeField = timeField;
     }

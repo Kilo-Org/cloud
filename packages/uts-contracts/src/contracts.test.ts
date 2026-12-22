@@ -205,6 +205,10 @@ import {
   UTS_TICKET_SCOPE_MAPPING,
 } from './signin';
 import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_GRANT,
+  BOUNCER_WATCH_BOT,
+  BOUNCER_WATCH_BOT_GRANT,
   BOT_EMAIL_DOMAIN,
   CI_BOT_ID_PREFIX,
   DEFAULT_BENCHMARK_BOT_SLUG,
@@ -2741,6 +2745,25 @@ describe('the canonical bot identity contract', () => {
     expect(DEFAULT_BENCHMARK_ORG_ID).toBe(INTERNAL_BOT_PAYER_ORGANIZATION_ID);
     expect(DEFAULT_BENCHMARK_USER_ID).toBe(internalBotUserId(DEFAULT_BENCHMARK_BOT_SLUG));
     expect(UTS_CI_TOKEN_MAX_LIFETIME_SECONDS).toBe(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS);
+    expect(BENCHMARK_BOT).toEqual({
+      workload: 'auto-routing-benchmark',
+      userId: DEFAULT_BENCHMARK_USER_ID,
+      organizationId: DEFAULT_BENCHMARK_ORG_ID,
+      maxLifetimeSeconds: 600,
+    });
+    expect(BENCHMARK_BOT_GRANT).toEqual({
+      workload: BENCHMARK_BOT.workload,
+      organizationId: BENCHMARK_BOT.organizationId,
+      subjects: [BENCHMARK_BOT.userId],
+      maxLifetimeSeconds: 600,
+    });
+    expect(BOUNCER_WATCH_BOT.maxLifetimeSeconds).toBe(600);
+    expect(BOUNCER_WATCH_BOT_GRANT).toEqual({
+      workload: BOUNCER_WATCH_BOT.workload,
+      organizationId: BOUNCER_WATCH_BOT.organizationId,
+      subjects: [BOUNCER_WATCH_BOT.userId],
+      maxLifetimeSeconds: BOUNCER_WATCH_BOT.maxLifetimeSeconds,
+    });
     expect(INTERNAL_BOT_SLUG_PATTERN.source).toBe('^[a-z0-9][a-z0-9-]{0,40}$');
     expect(INTERNAL_BOT_USER_ID_PATTERN.source).toBe('^bot-internal-[a-z0-9][a-z0-9-]{0,40}$');
     expect(UTS_BOT_ACCOUNT_PATTERN.source).toBe(

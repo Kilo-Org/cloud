@@ -14402,14 +14402,19 @@ export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_cl
 
 /**
  * Durable outbox for live side effects that must be written atomically with
- * the primary write (P2-B-11). The only operation today is the organization
- * invite email, which the invite mutation enqueues instead of sending inline.
- * The cron drainer claims due `pending` rows, sends the mail, and marks
- * `delivered`; on error it backs off and retries, failing a row after 8
- * attempts. `sending` claims older than 5 minutes are reclaimed. A unique
- * `invitation_id` prevents a retry from enqueueing the same invite twice.
+ * the primary write (P2-B-11). The invite-email operation enqueues mail
+ * instead of sending inline; the cron drainer claims due `pending` rows, sends
+ * the mail, and marks `delivered`; on error it backs off and retries, failing
+ * a row after 8 attempts. `sending` claims older than 5 minutes are reclaimed.
+ * A unique `invitation_id` prevents a retry from enqueueing the same invite
+ * twice.
+ *
+ * `purge_bot_identity_links` durably records a deleted account whose Redis
+ * chat-identity cleanup still needs to run. Its deterministic `invitation_id`
+ * is derived from `userId` so a retry of the same deletion cannot enqueue a
+ * duplicate row.
  */
-export type ExternalSideEffectOutboxPayload = {
+export type InviteEmailOutboxPayload = {
   invitationId: string;
   to: string;
   organizationName: string;
@@ -14422,6 +14427,18 @@ export type ExternalSideEffectOutboxPayload = {
   acceptInviteUrl: string;
 };
 
+export type BotIdentityLinkPurgeOutboxPayload = {
+  userId: string;
+};
+
+export type ExternalSideEffectOutboxPayload =
+  | InviteEmailOutboxPayload
+  | BotIdentityLinkPurgeOutboxPayload;
+
+export type ExternalSideEffectOutboxOperation =
+  | 'send_org_invite_email'
+  | 'purge_bot_identity_links';
+
 export const external_side_effect_outbox = pgTable(
   'external_side_effect_outbox',
   {
@@ -14429,7 +14446,10 @@ export const external_side_effect_outbox = pgTable(
       .default(sql`pg_catalog.gen_random_uuid()`)
       .primaryKey()
       .notNull(),
-    operation: text().$type<'send_org_invite_email'>().notNull().default('send_org_invite_email'),
+    operation: text()
+      .$type<ExternalSideEffectOutboxOperation>()
+      .notNull()
+      .default('send_org_invite_email'),
     invitation_id: uuid().notNull(),
     payload: jsonb().$type<ExternalSideEffectOutboxPayload>().notNull(),
     status: text()

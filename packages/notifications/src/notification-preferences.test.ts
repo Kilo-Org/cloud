@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { NOTIFICATION_PREFERENCE_DEFAULTS } from './notification-preferences';
+import { NOTIFICATION_CATEGORY_KEYS } from './notification-categories';
+import {
+  NOTIFICATION_PREFERENCE_COLUMNS,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  NOTIFICATION_PREVIEW_MODES,
+  NotificationPreferenceUpdateSchema,
+  NotificationPreviewsSchema,
+} from './notification-preferences';
 
 describe('NOTIFICATION_PREFERENCE_DEFAULTS', () => {
   it('keeps every category enabled and previews generic when a user has no row', () => {
@@ -15,5 +22,32 @@ describe('NOTIFICATION_PREFERENCE_DEFAULTS', () => {
       securityFindings: true,
       notificationPreviews: 'generic',
     });
+  });
+
+  it('derives defaults, columns and update input from the canonical vocabularies', () => {
+    expect([...NOTIFICATION_PREVIEW_MODES]).toEqual(['generic', 'full']);
+    expect(NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews).toBe(
+      NOTIFICATION_PREVIEW_MODES[0]
+    );
+    expect(Object.keys(NOTIFICATION_PREFERENCE_COLUMNS)).toEqual([...NOTIFICATION_CATEGORY_KEYS]);
+    expect(Object.keys(NOTIFICATION_PREFERENCE_DEFAULTS)).toEqual([
+      ...NOTIFICATION_CATEGORY_KEYS,
+      'notificationPreviews',
+    ]);
+    expect(NotificationPreviewsSchema.options).toEqual([...NOTIFICATION_PREVIEW_MODES]);
+
+    for (const key of NOTIFICATION_CATEGORY_KEYS) {
+      expect(NOTIFICATION_PREFERENCE_DEFAULTS[key]).toBe(true);
+      expect(NotificationPreferenceUpdateSchema.safeParse({ [key]: false }).success).toBe(true);
+    }
+    expect(
+      NotificationPreferenceUpdateSchema.safeParse({
+        notificationPreviews: NOTIFICATION_PREVIEW_MODES[1],
+        agentPushEnabled: true,
+      }).success
+    ).toBe(true);
+    expect(
+      NotificationPreferenceUpdateSchema.safeParse({ notificationPreviews: 'stale' }).success
+    ).toBe(false);
   });
 });

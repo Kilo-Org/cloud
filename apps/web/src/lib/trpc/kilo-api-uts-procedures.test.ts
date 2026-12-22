@@ -15,6 +15,7 @@ import {
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { rootRouter } from '@/routers/root-router';
 import { CATALOG_JSON_PATH, collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
+import { publicTrpcOpenApiProcedures } from '@/lib/openapi/trpc-registry';
 import { readFileSync } from 'node:fs';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
@@ -619,6 +620,23 @@ describe('repository inventory authorization', () => {
     expect(
       kiloApiUtsProcedurePolicy(info, KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
+  });
+});
+
+describe('published OpenAPI procedures', () => {
+  test.each(publicTrpcOpenApiProcedures.map(procedure => procedure.procedurePath))(
+    '%s declares a UTS procedure scope',
+    path => {
+      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBeDefined();
+    }
+  );
+
+  test('organizations.members.listPublic requires organizations.read', () => {
+    const scope = KILO_API_UTS_SCOPES.organizationsRead;
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.members.listPublic'))).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+    });
   });
 });
 

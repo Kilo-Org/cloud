@@ -13,6 +13,7 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { FactoryWorkflowDefinition } from './workflows';
 
 export const factory = pgSchema('factory');
 export const factoryRole = factory.enum('role', ['factory_user']);
@@ -161,6 +162,7 @@ export const configurationRevisions = factory.table(
     promptContentId: uuid('prompt_content_id')
       .notNull()
       .references(() => contentVersions.id),
+    workflow: jsonb('workflow').$type<FactoryWorkflowDefinition>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
@@ -171,6 +173,10 @@ export const configurationRevisions = factory.table(
     unique('factory_configuration_revisions_identity_unique').on(table.configurationId, table.id),
     index('factory_configuration_revisions_prompt_content_idx').on(table.promptContentId),
     check('factory_configuration_revision_version', sql`${table.version} > 0`),
+    check(
+      'factory_configuration_revision_workflow',
+      sql`${table.workflow} is null or jsonb_typeof(${table.workflow}) = 'object'`
+    ),
   ]
 );
 

@@ -218,4 +218,20 @@ describe('PostHogProvider', () => {
     expect(options.disable_session_recording).toBe(true);
     expect(options.session_recording).toEqual({ maskAllInputs: true, maskTextSelector: '*' });
   });
+
+  it('redacts repository filter canaries from captured pageview URLs', () => {
+    const repoCanary = 'canary-private-repo-marker-5d3f1b';
+    mockSearchParams = new URLSearchParams({
+      repoFullName: repoCanary,
+      tab: 'findings',
+    }).toString();
+    mountProvider('/organizations/acme/security/audit-report');
+
+    expect(JSON.stringify(mockPostHog.capture.mock.calls)).not.toContain(repoCanary);
+    expect(mockPostHog.capture).toHaveBeenCalledWith('$pageview', {
+      $current_url: expect.stringMatching(
+        /\/organizations\/acme\/security\/audit-report\?tab=findings$/
+      ),
+    });
+  });
 });

@@ -340,8 +340,11 @@ describe('OIDC policy session validation', () => {
       update() {
         return queryBuilder('update');
       },
-      execute() {
+      execute(query: unknown) {
         calls.executes++;
+        if (/insert into "uts"\."revocations"/i.test(compiled(query).sql.replace(/\s+/g, ' '))) {
+          return Promise.resolve({ rows: [] });
+        }
         return Promise.resolve({
           rows: [{ connection: null, organization: null, keys: [], locked: true, fenced: false }],
         });
@@ -590,7 +593,7 @@ describe('OIDC policy session validation', () => {
       policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     });
 
-    expect(result).toBe('revoked');
+    expect(result).toEqual({ outcome: 'revoked', feedEntries: [] });
     expect(fake.calls.transactions).toBe(1);
     expect(fake.calls.shareLocks).toBe(0);
     expect(fake.calls.executes).toBe(7);
@@ -611,7 +614,7 @@ describe('OIDC policy session validation', () => {
         environment: 'development',
         policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       })
-    ).toBe('invalid_session');
+    ).toEqual({ outcome: 'invalid_session', feedEntries: [] });
     expect(
       (
         await account.createOidcPolicy({
@@ -670,6 +673,8 @@ describe('OIDC policy membership authority fencing', () => {
   function fenceHarness(options: {
     authorityVersion: number;
     mode: 'current' | 'newer_operation' | 'prepared_hold';
+    /** The rows of each successive select of policy ids: the active cap, then the hourly cap. */
+    policyIdRows?: Row[][];
   }) {
     const calls = { transactions: 0, commits: 0, rollbacks: 0, updates: 0 };
     const executed: { sql: string; params: unknown[] }[] = [];
@@ -680,6 +685,7 @@ describe('OIDC policy membership authority fencing', () => {
       const rows = (): Row[] => {
         if (keys.includes('amr')) return [HOLDER];
         if (keys.includes('recent')) return [{ recent: true, step: false }];
+        if (keys.length === 1 && keys[0] === 'id') return options.policyIdRows?.shift() ?? [];
         return [];
       };
       const builder = {
@@ -899,10 +905,26 @@ describe('OIDC policy membership authority fencing', () => {
     );
   });
 
+  it('createOidcPolicy rolls back and answers rate_limited past the hourly organization cap', async () => {
+    const fake = fenceHarness({
+      authorityVersion: 7,
+      mode: 'current',
+      policyIdRows: [[], Array.from({ length: 20 }, (_, index) => ({ id: `policy_${index}` }))],
+    });
+
+    expect(await fake.account.createOidcPolicy(CREATE_INPUT)).toEqual({ outcome: 'rate_limited' });
+
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1 });
+    expect(fake.writes).not.toContain('policy_insert');
+  });
+
   it('revokeOidcPolicy proceeds when the forwarded authority version is current and unheld', async () => {
     const fake = fenceHarness({ authorityVersion: 7, mode: 'current' });
 
-    await expect(fake.account.revokeOidcPolicy(REVOKE_INPUT)).resolves.toBe('revoked');
+    await expect(fake.account.revokeOidcPolicy(REVOKE_INPUT)).resolves.toEqual({
+      outcome: 'revoked',
+      feedEntries: [],
+    });
 
     expectForwardedAuthorityFence(fake, 7);
     expect(fake.calls).toMatchObject({ transactions: 1, commits: 1, rollbacks: 0, updates: 1 });

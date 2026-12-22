@@ -18,7 +18,10 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { REVIEW_MEMORY_DASHBOARD_PROPOSAL_STATUSES } from '@kilocode/app-shared/code-review';
+import {
+  isReviewMemoryProposalEditable,
+  REVIEW_MEMORY_DASHBOARD_PROPOSAL_STATUSES,
+} from '@kilocode/app-shared/code-review';
 import { useTRPC } from '@/lib/trpc/utils';
 
 type ReviewMemoryPanelProps = {
@@ -59,14 +62,10 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
   const proposals = proposalsQuery.data ?? [];
   const selectedProposal = proposals.find(proposal => proposal.id === selectedProposalId) ?? null;
   const canEditSelectedProposal = selectedProposal
-    ? selectedProposal.status === 'open' ||
-      selectedProposal.status === 'edited' ||
-      selectedProposal.status === 'change_request_failed'
+    ? isReviewMemoryProposalEditable(selectedProposal.status)
     : false;
   const canOpenChangeRequest = selectedProposal
-    ? selectedProposal.status === 'open' ||
-      selectedProposal.status === 'edited' ||
-      selectedProposal.status === 'change_request_failed'
+    ? isReviewMemoryProposalEditable(selectedProposal.status)
     : false;
 
   useEffect(() => {

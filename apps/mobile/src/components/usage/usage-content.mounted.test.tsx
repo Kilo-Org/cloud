@@ -1,9 +1,11 @@
+/* eslint-disable max-lines -- the totals grid, dimension filter and view switcher contracts share one mounted suite */
 // Each tile of the totals grid is one accessibility element, announced in the
 // order the tile reads (caption, value, then its own detail). Reading the grid
 // by position instead puts both values first, both captions second, and the
 // tokens tile's input/output detail after the average-cost caption.
 
 import { createElement } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -31,9 +33,15 @@ const usage = vi.hoisted(() => ({
   historyPartial: false,
   isFetching: false,
   refetch: () => undefined,
+  calls: [] as unknown[][],
 }));
 
-vi.mock('@/lib/hooks/use-usage-analytics', () => ({ useUsageAnalytics: () => usage }));
+vi.mock('@/lib/hooks/use-usage-analytics', () => ({
+  useUsageAnalytics: (...args: unknown[]) => {
+    usage.calls.push(args);
+    return usage;
+  },
+}));
 // The tiles are the subject, so money renders as a fixed shape and the compact
 // token notation reads the same way the org section's test writes it.
 vi.mock('@/components/usage/usage-format', () => ({
@@ -62,6 +70,8 @@ vi.mock('@/components/usage/usage-bar-chart', () => ({ UsageBarChart: 'UsageBarC
 vi.mock('@/components/usage/usage-breakdown-list', () => ({
   UsageBreakdownList: 'UsageBreakdownList',
 }));
+vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'UsageFiltersBar' }));
+vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
 vi.mock('react-native', () => ({ View: 'View' }));
 
 const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
@@ -156,6 +166,153 @@ describe('Usage totals grid accessibility', () => {
     const text = renderer.root.findAllByType('Text').map(node => node.props.children);
     expect(text).not.toContain(i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' }));
     unmount();
+  });
+});
+
+describe('UsageContent dimension filters', () => {
+  it('opens the filter sheet and forwards added filters to the hook', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const initialBar = renderer.root.findByType('UsageFiltersBar');
+    act(() => {
+      (initialBar.props.onOpenSheet as () => void)();
+    });
+    expect(renderer.root.findByType('UsageFilterSheet').props.visible).toBe(true);
+
+    const sheet = renderer.root.findByType('UsageFilterSheet');
+    act(() => {
+      (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+        'model',
+        'include',
+        'acme/model'
+      );
+    });
+
+    const forwarded = usage.calls.at(-1)?.[3] as { models: string[] } | undefined;
+    expect(forwarded?.models).toEqual(['acme/model']);
+
+    const filteredBar = renderer.root.findByType('UsageFiltersBar');
+    const filters = filteredBar.props.filters as {
+      models: string[];
+      excludedModels: string[];
+    };
+    act(() => {
+      (
+        filteredBar.props.onRemoveFilter as (filter: {
+          dimension: string;
+          direction: string;
+          value: string;
+        }) => void
+      )({ dimension: 'model', direction: 'include', value: 'acme/model' });
+    });
+    expect(filters.models).toEqual(['acme/model']);
+    expect(usage.calls.at(-1)?.[3]).toEqual({
+      features: [],
+      excludedFeatures: [],
+      models: [],
+      excludedModels: [],
+      modes: [],
+      excludedModes: [],
+      userIds: [],
+      excludedUserIds: [],
+      providers: [],
+      excludedProviders: [],
+      projects: [],
+      excludedProjects: [],
+    });
+    unmount();
+  });
+
+  it('drops user filters when the scope changes or is no longer org-wide', async () => {
+    usage.calls = [];
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+    // Keep the provider at the root so updating the scope preserves the
+    // component's filter state instead of remounting it.
+    const updateScope = (scope: Parameters<typeof UsageContent>[0]['scope']) => {
+      act(() => {
+        renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(UsageContent, { scope })
+          )
+        );
+      });
+    };
+    const addFilters = () => {
+      const sheet = renderer.root.findByType('UsageFilterSheet');
+      act(() => {
+        (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+          'user',
+          'include',
+          'user-1'
+        );
+        (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+          'model',
+          'include',
+          'acme/model'
+        );
+      });
+    };
+    const forwarded = () =>
+      usage.calls.at(-1)?.[3] as { models: string[]; userIds: string[] } | undefined;
+    addFilters();
+    expect(forwarded()?.userIds).toEqual(['user-1']);
+
+    updateScope({ kind: 'organization', organizationId: 'org-2', orgWide: true });
+    expect(forwarded()?.userIds).toEqual([]);
+    expect(forwarded()?.models).toEqual(['acme/model']);
+
+    addFilters();
+    expect(forwarded()?.userIds).toEqual(['user-1']);
+
+    updateScope({ kind: 'organization', organizationId: 'org-2', orgWide: false });
+    expect(forwarded()?.userIds).toEqual([]);
+    expect(forwarded()?.models).toEqual(['acme/model']);
+    unmount();
+  });
+
+  it('offers clear all on an empty filtered result and clears the filters', async () => {
+    usage.calls = [];
+    const originalSummary = usage.summary;
+    usage.summary = { ...originalSummary, requestCount: 0 };
+    try {
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, { scope: { kind: 'personal' } })
+      );
+      const sheet = renderer.root.findByType('UsageFilterSheet');
+      act(() => {
+        (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+          'feature',
+          'exclude',
+          'slack'
+        );
+      });
+
+      const empty = renderer.root.findByType('EmptyState');
+      const action = empty.props.action as { props: { onPress: () => void } } | undefined;
+      expect(action).toBeDefined();
+      act(() => {
+        action?.props.onPress();
+      });
+
+      expect(renderer.root.findByType('EmptyState').props.action).toBeUndefined();
+      const lastFilters = usage.calls.at(-1)?.[3] as { excludedFeatures: string[] };
+      expect(lastFilters.excludedFeatures).toEqual([]);
+      unmount();
+    } finally {
+      usage.summary = originalSummary;
+    }
   });
 });
 

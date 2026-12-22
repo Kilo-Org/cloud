@@ -49,7 +49,8 @@ export const GIT_TOKEN_USER_ASSERTION_HEADER = 'x-kilo-git-user-assertion';
 export const BALANCE_BYPASS_AUTHORIZATION_HEADER = 'x-kilo-balance-bypass-authorization';
 
 /** `legacy_shared_secret` compared a shared secret; `sts` verified an STS service token. */
-export type InternalAuthMethod = 'legacy_shared_secret' | 'sts';
+export const INTERNAL_AUTH_METHODS = ['legacy_shared_secret', 'sts'] as const;
+export type InternalAuthMethod = (typeof INTERNAL_AUTH_METHODS)[number];
 
 /** Receives each line this module would log; see `observeInternalAuth`. */
 export type InternalAuthSink = (line: InternalAuthLine) => void;
@@ -60,6 +61,47 @@ export type InternalAuthSink = (line: InternalAuthLine) => void;
  */
 export const INTERNAL_AUTH_COUNTER_DATASET = INTERNAL_AUTH_ANALYTICS_DATASET;
 
+/** AE layout shared with `o11y`'s reader: blob order, count double, minute index. */
+export const INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS = ['receiver', 'route', 'auth', 'caller'] as const;
+export const INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN = 'double1';
+export const INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN = 'index1';
+
+/** Column layout shared by the writer and `o11y`'s SQL reader; defaults to the exported constants. */
+export type InternalAuthAnalyticsColumnLayout = {
+  countColumn: string;
+  minuteColumn: string;
+};
+export const INTERNAL_AUTH_ANALYTICS_COLUMN_LAYOUT: InternalAuthAnalyticsColumnLayout = {
+  countColumn: INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN,
+  minuteColumn: INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN,
+};
+
+/** Analytics Engine supports double1..double20 and only index1. */
+const MAX_ANALYTICS_DOUBLE_COLUMNS = 20;
+
+/** The 1-based position encoded by a supported Analytics Engine column name such as `double1`. */
+function analyticsColumnPosition(column: string, prefix: 'double' | 'index'): number {
+  const match = /^([a-z]+)([1-9]\d*)$/.exec(column);
+  if (match === null || match[1] !== prefix) {
+    throw new Error(`Expected an Analytics Engine ${prefix} column, got ${column}`);
+  }
+  const position = Number(match[2]);
+  if (prefix === 'index' && position !== 1) {
+    throw new Error(`Analytics Engine supports only index1, got ${column}`);
+  }
+  if (position > MAX_ANALYTICS_DOUBLE_COLUMNS) {
+    throw new Error(
+      `Analytics Engine supports at most double${MAX_ANALYTICS_DOUBLE_COLUMNS}, got ${column}`
+    );
+  }
+  return position;
+}
+
+/** Places `value` at the 1-based `position`, filling earlier double positions so the array is dense. */
+function columnValueAt<T>(position: number, value: T, filler: T): T[] {
+  return Array.from({ length: position }, (_, index) => (index === position - 1 ? value : filler));
+}
+
 /** The part of a Workers Analytics Engine binding this module uses. */
 export type InternalAuthAnalyticsBinding = {
   writeDataPoint(point: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
@@ -67,18 +109,20 @@ export type InternalAuthAnalyticsBinding = {
 
 /**
  * A sink that writes the same line as one Analytics Engine data point, for a Worker whose totals
- * come from `o11y`'s relay. Column order is fixed and shared with `o11y`'s reader:
- * `blob1` receiver, `blob2` route, `blob3` auth, `blob4` caller, `double1` count, `index1` minute.
- * Undefined without the binding, so a local or test run writes no data points.
+ * come from `o11y`'s relay. Column order and names are shared with `o11y`'s reader through the
+ * layout constants below. Undefined without the binding, so a local or test run writes no points.
  */
 export function internalAuthAnalyticsSink(
-  binding: InternalAuthAnalyticsBinding | undefined
+  binding: InternalAuthAnalyticsBinding | undefined,
+  layout: InternalAuthAnalyticsColumnLayout = INTERNAL_AUTH_ANALYTICS_COLUMN_LAYOUT
 ): InternalAuthSink | undefined {
   if (binding === undefined) return undefined;
+  const countPosition = analyticsColumnPosition(layout.countColumn, 'double');
+  analyticsColumnPosition(layout.minuteColumn, 'index');
   return line => {
     binding.writeDataPoint({
-      blobs: [line.receiver, line.route, line.auth, line.caller],
-      doubles: [line.count],
+      blobs: INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS.map(field => line[field]),
+      doubles: columnValueAt(countPosition, line.count, 0),
       indexes: [String(line.minute)],
     });
   };

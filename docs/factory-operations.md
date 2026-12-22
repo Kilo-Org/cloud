@@ -43,8 +43,10 @@ Owner-scoped content and journal reads need `SELECT`, while the runtime role mus
 delete audit rows, change idempotency hashes or delete idempotency records. Configuration and task
 revisions, their milestones, units, condition bindings and checklists are append-only: the runtime
 role may read and insert them and update only a configuration's or task's version, current revision
-and `updated_at`. Withdraw the previous enrollment privileges on upgrades. Do not delete historical
-rows.
+and `updated_at`. Configuration workflow defaults are stored in the nullable
+`configuration_revisions.workflow` JSONB column; the existing table-level `SELECT, INSERT` grant
+covers that column, and no new grant is required for the additive migration. Withdraw the previous
+enrollment privileges on upgrades. Do not delete historical rows.
 
 ```sql
 REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
@@ -142,7 +144,13 @@ curl --fail --silent --show-error \
 
 If verification fails, unset `FACTORY_ENABLED` and redeploy before rolling back. Confirm denial
 and ordinary Cloud page health. Changing a Vercel setting alone does not change a deployed build.
-Keep the additive migration and both stores intact. Clear test permissions via **Manage** on the
+Keep the additive migration and both stores intact. The workflow-defaults migration only adds the
+nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never
+rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
+Rolling back to an older release keeps the column and its metadata; revisions created with
+workflow defaults then behave as the legacy minimal default until the newer release is deployed
+again. Never drop the column or rewrite revision history as part of rollback. Clear test permissions
+via **Manage** on the
 new release before reverting; an older release cannot clear the bit on demotion. Keep Factory off
 until the corrected gate is deployed and approved accounts are reviewed again.
 
@@ -183,7 +191,10 @@ rollback.
   `task_revision_milestones.exit_criteria_content_id`,
   `task_revision_units.description_content_id`,
   `task_revision_unit_checklist.label_content_id`, or `attempt_instructions` row references the
-  content or instruction version before deleting a ready row or Blob object. For `instruction_versions`, "not pinned" means no `attempt_instructions` row
-  references the version. Preserve journal audit rows (metadata only, no payload text or provider
-  URLs) and pinned instruction history. Re-run cleanup and verify remaining references. Never infer
+  content or instruction version before deleting a ready row or Blob object. Workflow definitions
+  are JSONB metadata on their `configuration_revisions` rows and have no separate Blob object;
+  removing the owner's revision rows removes them with the rest of the revision history. For
+  `instruction_versions`, "not pinned" means no `attempt_instructions` row references the version.
+  Preserve journal audit rows (metadata only, no payload text, workflow content or provider URLs)
+  and pinned instruction history. Re-run cleanup and verify remaining references. Never infer
   ownership for legacy rows.

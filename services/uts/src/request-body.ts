@@ -1,13 +1,14 @@
-import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
+import { readBoundedBody, readBoundedStream, withTimeoutSignal } from '@kilocode/worker-utils';
 
 /** One decoder for the isolate: decoding is stateless without `{ stream: true }`. */
 const TEXT_DECODER = new TextDecoder();
 
 /**
- * The body as UTF-8 text, read to its byte cap by `readBoundedBody`: null as soon as the
- * count passes `max`, after the rest of the stream is cancelled, so a body without a
- * `Content-Length` (or with a false one) is never held whole in memory. An aborted signal
- * throws as it did before, and a failed read throws rather than returning a partial body.
+ * The body as UTF-8 text, read to its byte cap: null as soon as the count passes `max`, after
+ * the rest of the stream is cancelled, so a body without a `Content-Length` (or with a false
+ * one) is never held whole in memory. An aborted signal throws as it did before, and a failed
+ * read rejects with the stream's own error (preserving TimeoutError/AbortError) rather than
+ * returning a partial body.
  */
 export async function readBoundedText(
   body: ReadableStream<Uint8Array> | null,
@@ -15,11 +16,15 @@ export async function readBoundedText(
   signal?: AbortSignal
 ): Promise<string | null> {
   if (body === null) return '';
-  signal?.throwIfAborted();
+  if (signal === undefined) {
+    const result = await readBoundedStream(body, max);
+    return result.ok ? TEXT_DECODER.decode(result.bytes) : null;
+  }
+  signal.throwIfAborted();
   const result = await readBoundedBody(body, max, { signal });
   if (result.ok) return TEXT_DECODER.decode(result.bytes);
   if (result.reason === 'too_large') return null;
-  if (result.reason === 'aborted') signal?.throwIfAborted();
+  if (result.reason === 'aborted') signal.throwIfAborted();
   throw new Error('failed to read body');
 }
 

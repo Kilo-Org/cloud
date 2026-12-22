@@ -1,6 +1,7 @@
-/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/prefer-expect-type-of -- test fixture constraints */
+/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/no-hooks, vitest/prefer-expect-type-of, vitest/require-top-level-describe -- test fixture constraints */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore, getDefaultStore } from 'jotai';
+import { setAccountScope } from '@/src/shared/account-scope';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { DEFAULT_WORKFLOW_SETTINGS, MAX_WORKFLOW_COUNT } from '@/src/shared/agent-workflows';
 import type { PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
@@ -20,6 +21,10 @@ import {
   loadPendingWorkflowDraft,
   savePendingWorkflowDraft,
 } from '@/src/shared/agent-workflows-storage';
+
+afterEach(() => {
+  setAccountScope(null);
+});
 
 interface TestStorage {
   values: Map<string, unknown>;
@@ -437,6 +442,54 @@ describe(applyApprovalDecision, () => {
     // Empty string must survive the round-trip without becoming null.
     expect(reloaded?.pathPrefix).toBe('');
     expect(reloaded?.startUrl).toBe('');
+  });
+
+  it('keeps an approval decision off the next account stores when the account switches during hashing', async () => {
+    const storage = createStorage();
+    const digestStarted = Promise.withResolvers<void>();
+    const digestGate = Promise.withResolvers<void>();
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const digestSpy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockImplementation(async (algorithm, data) => {
+        digestStarted.resolve();
+        await digestGate.promise;
+        return digest(algorithm, data);
+      });
+    const storedWorkflow = {
+      approvedScriptHash: 'hash-b',
+      createdAt: 100,
+      description: 'Account B workflow',
+      id: 'wf-b',
+      name: 'Account B',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      updatedAt: 100,
+    };
+    const storedDraft = workflowDraft({ name: 'Account B draft' });
+
+    try {
+      storage.values.set('local:kiloAgentWorkflows:account-b', [storedWorkflow]);
+      storage.values.set('local:kiloPendingWorkflowSave:account-b', storedDraft);
+
+      setAccountScope('account-a');
+      const decision = applyApprovalDecision(storage, 'workflow', workflowDraft(), true);
+      await digestStarted.promise;
+      setAccountScope('account-b');
+      digestGate.resolve();
+      await decision;
+    } finally {
+      digestSpy.mockRestore();
+    }
+
+    expect(storage.values.get('local:kiloAgentWorkflows:account-b')).toStrictEqual([
+      storedWorkflow,
+    ]);
+    expect(storage.values.get('local:kiloPendingWorkflowSave:account-b')).toStrictEqual(
+      storedDraft
+    );
+    expect(storage.values.has('local:kiloAgentWorkflows:account-a')).toBe(false);
+    expect(storage.values.has('local:kiloPendingWorkflowSave:account-a')).toBe(false);
   });
 
   it('reloaded clear-intent draft clears stored fields on approve', async () => {

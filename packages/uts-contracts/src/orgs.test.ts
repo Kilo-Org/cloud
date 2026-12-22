@@ -1,4 +1,8 @@
-import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  ORGANIZATION_MANAGE_ROLES,
+  ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 import {
   OrgRoleSchema,
@@ -7,7 +11,7 @@ import {
   UtsOrganizationNameSchema,
   utsOrganizationDisplayName,
 } from './subjects';
-import { UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES } from './scopes';
+import { BrowserInheritedMembershipSchema } from './browser-sessions';
 import {
   ORGANIZATION_ID_HEADER,
   UTS_AUTHORITY_VERSION_HEADER,
@@ -18,6 +22,11 @@ import {
   UtsOrgsListRequestSchema,
   UtsOrgsListResponseSchema,
 } from './orgs';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES,
+  utsScopeEntry,
+} from './scopes';
 
 const item = {
   id: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
@@ -182,5 +191,22 @@ describe('the organization role contract', () => {
 
   it('re-exports the same role list from the scope registry entrypoint', () => {
     expect(SCOPES_UTS_ORG_ROLES).toBe(UTS_ORG_ROLES);
+  });
+});
+
+describe('the UTS role subsets', () => {
+  it('derives browser inherited membership roles from the manage-role contract', () => {
+    expect(BrowserInheritedMembershipSchema.shape.role.options).toEqual([
+      ...ORGANIZATION_MANAGE_ROLES,
+    ]);
+  });
+
+  it('derives code-review scope roles from the billing-role contract in order', () => {
+    for (const scope of Object.values(BITBUCKET_CODE_REVIEW_SCOPES)) {
+      expect(utsScopeEntry(scope)?.subjects).toEqual({
+        kind: 'org_member',
+        roles: [...ORGANIZATION_BILLING_ROLES],
+      });
+    }
   });
 });

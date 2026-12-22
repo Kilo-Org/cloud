@@ -256,37 +256,66 @@ export async function connectCloudflarePprof(
     if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
     return await withTimeoutSignal(timeoutMs, async signal => {
       const deadlineMs = startedAt + timeoutMs;
+      const poolController = new AbortController();
+      const onOuterAbort = () => poolController.abort(signal.reason);
+      if (signal.aborted) {
+        poolController.abort(signal.reason);
+      } else {
+        signal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+      const outcomes: (CaptureOutcome | undefined)[] = Array.from({ length: jobs.length });
+      let nextIndex = 0;
+      let fatalError: InternalReadProxyServiceError | undefined;
+      const worker = async () => {
+        while (fatalError === undefined && !poolController.signal.aborted) {
+          const index = nextIndex;
+          const job = jobs[index];
+          if (job === undefined) return;
+          nextIndex += 1;
+          const outcome = await capturePprofProfile({
+            actorId: body.actorId,
+            deadlineMs,
+            fetchImpl,
+            job,
+            namespaceId: body.namespaceId,
+            outerSignal: poolController.signal,
+            token,
+          });
+          if (fatalError !== undefined) return;
+          if (!outcome.ok && !outcome.skippable) {
+            fatalError = outcome.error;
+            poolController.abort();
+            return;
+          }
+          if (poolController.signal.aborted) return;
+          outcomes[index] = outcome;
+        }
+      };
+      try {
+        const workerCount = Math.min(MAX_CONCURRENT_CAPTURES, jobs.length);
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      } finally {
+        signal.removeEventListener('abort', onOuterAbort);
+      }
+      if (fatalError !== undefined) {
+        return encodeRouteOutput(fatalError, MAX_RESPONSE_BYTES);
+      }
+      if (signal.aborted) {
+        return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
+      }
       const profiles: InternalReadProxyPprofProfile[] = [];
       let firstSkipped: InternalReadProxyServiceError | undefined;
-      for (let start = 0; start < jobs.length; start += MAX_CONCURRENT_CAPTURES) {
-        if (Date.now() >= deadlineMs - 5) {
-          return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
+      for (const outcome of outcomes) {
+        if (outcome === undefined) continue;
+        if (outcome.ok) {
+          profiles.push(outcome.profile);
+          continue;
         }
-        const batch = jobs.slice(start, start + MAX_CONCURRENT_CAPTURES);
-        const outcomes = await Promise.all(
-          batch.map(job =>
-            capturePprofProfile({
-              actorId: body.actorId,
-              deadlineMs,
-              fetchImpl,
-              job,
-              namespaceId: body.namespaceId,
-              outerSignal: signal,
-              token,
-            })
-          )
-        );
-        for (const outcome of outcomes) {
-          if (outcome.ok) {
-            profiles.push(outcome.profile);
-            continue;
-          }
-          if (outcome.skippable) {
-            firstSkipped ??= outcome.error;
-            continue;
-          }
-          return encodeRouteOutput(outcome.error, MAX_RESPONSE_BYTES);
+        if (outcome.skippable) {
+          firstSkipped ??= outcome.error;
+          continue;
         }
+        return encodeRouteOutput(outcome.error, MAX_RESPONSE_BYTES);
       }
       if (profiles.length === 0) {
         return encodeRouteOutput(

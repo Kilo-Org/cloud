@@ -94,9 +94,7 @@ async function assertModelFromStoredContext(
             cause: error,
           });
         }
-        const isOpaquePlatformError =
-          error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
-        if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
+        if (!isTransientDurableObjectFailure(error)) throw error;
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
           message: 'Could not check model availability for this session',

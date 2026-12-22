@@ -107,6 +107,50 @@ export function canManageOrganizationBilling(role: OrganizationRole | undefined)
   return ORGANIZATION_BILLING_ROLES.some(allowed => allowed === role);
 }
 
+const ORGANIZATION_ROLES_EXCLUDING_OWNER: readonly OrganizationRole[] = ORGANIZATION_ROLES.filter(
+  role => role !== 'owner'
+);
+
+/**
+ * Roles the caller may offer when inviting a member. Owners (and Kilo staff,
+ * through the staff-console override) may invite any role; admins may invite
+ * every role except owner; billing managers may invite only plain members;
+ * members and unknown callers receive no options.
+ */
+export function invitableOrganizationRoles(
+  role: OrganizationRole | undefined,
+  options: { isKiloAdmin?: boolean } = {}
+): OrganizationRole[] {
+  if (options.isKiloAdmin || canManageOrganizationOwners(role)) {
+    return [...ORGANIZATION_ROLES];
+  }
+  if (canManageOrganization(role)) {
+    return [...ORGANIZATION_ROLES_EXCLUDING_OWNER];
+  }
+  if (canManageOrganizationBilling(role)) {
+    return ['member'];
+  }
+  return [];
+}
+
+/**
+ * Roles the caller may assign when changing an existing member's role. Owners
+ * (and Kilo staff, through the staff-console override) may assign any role;
+ * admins may assign every role except owner; nobody else may change roles.
+ */
+export function assignableOrganizationRoles(
+  role: OrganizationRole | undefined,
+  options: { isKiloAdmin?: boolean } = {}
+): OrganizationRole[] {
+  if (options.isKiloAdmin || canManageOrganizationOwners(role)) {
+    return [...ORGANIZATION_ROLES];
+  }
+  if (canManageOrganization(role)) {
+    return [...ORGANIZATION_ROLES_EXCLUDING_OWNER];
+  }
+  return [];
+}
+
 // No shared role-label map: web's getRoleLabel (organization-shared-utils.tsx)
 // has no billing_manager case (falls through its switch default to 'Member'),
 // while mobile's ROLE_LABEL (member-row.tsx) renders 'Billing manager' for

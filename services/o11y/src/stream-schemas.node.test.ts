@@ -1,0 +1,135 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ApiMetricsParamsSchema } from '@kilocode/app-shared/observability';
+import { describe, expect, it } from 'vitest';
+import { SessionMetricsParamsSchema } from './session-metrics-schema';
+import { writeApiMetricsDataPoint } from './o11y-analytics';
+import { writeSessionMetricsDataPoint } from './session-metrics-analytics';
+import {
+  API_METRICS_STREAM_SCHEMA,
+  SESSION_METRICS_STREAM_SCHEMA,
+  type StreamSchemaDescriptor,
+} from './stream-schemas';
+
+function readPipelineSchema(relativePath: string): StreamSchemaDescriptor {
+  const path = resolve(dirname(fileURLToPath(import.meta.url)), '..', relativePath);
+  return JSON.parse(readFileSync(path, 'utf8')) as StreamSchemaDescriptor;
+}
+
+function captureStreamRecord(write: (env: Env, waitUntil: (p: Promise<unknown>) => void) => void) {
+  const records: unknown[][] = [];
+  const waitUntilPromises: Promise<unknown>[] = [];
+  const env = {
+    O11Y_API_METRICS: { writeDataPoint: () => {} },
+    O11Y_SESSION_METRICS: { writeDataPoint: () => {} },
+    API_METRICS_STREAM: {
+      send: (batch: unknown[]) => {
+        records.push(batch);
+        return Promise.resolve();
+      },
+    },
+    SESSION_METRICS_STREAM: {
+      send: (batch: unknown[]) => {
+        records.push(batch);
+        return Promise.resolve();
+      },
+    },
+  } as unknown as Env;
+  write(env, promise => waitUntilPromises.push(promise));
+  return { records, waitUntilPromises };
+}
+
+function assertConformsToSchema(record: Record<string, unknown>, schema: StreamSchemaDescriptor) {
+  const fieldNames = schema.fields.map(field => field.name).sort();
+  expect(Object.keys(record).sort()).toEqual(fieldNames);
+
+  for (const field of schema.fields) {
+    const value = record[field.name];
+    if (!field.required) {
+      if (value === undefined) continue;
+    } else {
+      expect(value, `required field ${field.name}`).toBeDefined();
+    }
+    const actualType = typeof value;
+    const expectedType =
+      field.type === 'string' ? 'string' : field.type === 'bool' ? 'boolean' : 'number';
+    expect(actualType, `field ${field.name}`).toBe(expectedType);
+    if (field.type.startsWith('int')) {
+      expect(Number.isInteger(value as number), `field ${field.name} is integer`).toBe(true);
+    }
+  }
+}
+
+describe('metrics stream schema contracts', () => {
+  it('deployed API metrics pipeline schema matches the canonical descriptor', () => {
+    expect(readPipelineSchema('pipelines/api-metrics-schema.json')).toEqual(
+      API_METRICS_STREAM_SCHEMA
+    );
+  });
+
+  it('deployed session metrics pipeline schema matches the canonical descriptor', () => {
+    expect(readPipelineSchema('pipelines/session-metrics-schema.json')).toEqual(
+      SESSION_METRICS_STREAM_SCHEMA
+    );
+  });
+
+  it('emitted API metrics record conforms to the canonical descriptor', async () => {
+    const params = ApiMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      isAnonymous: false,
+      isStreaming: true,
+      userByok: true,
+      provider: 'anthropic',
+      requestedModel: 'claude',
+      resolvedModel: 'claude-sonnet',
+      toolsAvailable: [],
+      toolsUsed: [],
+      ttfbMs: 120,
+      completeRequestMs: 450,
+      statusCode: 200,
+    });
+    const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
+      writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+    );
+    await Promise.all(waitUntilPromises);
+
+    expect(records).toHaveLength(1);
+    const [record] = records[0] as [Record<string, unknown>];
+    assertConformsToSchema(record, API_METRICS_STREAM_SCHEMA);
+    expect(record).not.toHaveProperty('streamOutcome');
+    expect(record.ttfb_ms).toBe(120);
+    expect(record.is_error).toBe(false);
+  });
+
+  it('emitted session metrics record conforms to the canonical descriptor', async () => {
+    const params = SessionMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      sessionId: 'session-1',
+      platform: 'cli',
+      sessionDurationMs: 1000,
+      totalTurns: 2,
+      totalSteps: 5,
+      toolCallsByType: {},
+      toolErrorsByType: {},
+      totalErrors: 1,
+      errorsByType: {},
+      stuckToolCallCount: 0,
+      totalTokens: { input: 10, output: 20, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      totalCost: 0.5,
+      compactionCount: 0,
+      autoCompactionCount: 0,
+      terminationReason: 'completed',
+    });
+    const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
+      writeSessionMetricsDataPoint(params, env, waitUntil)
+    );
+    await Promise.all(waitUntilPromises);
+
+    expect(records).toHaveLength(1);
+    const [record] = records[0] as [Record<string, unknown>];
+    assertConformsToSchema(record, SESSION_METRICS_STREAM_SCHEMA);
+    expect(record.total_tokens).toBe(30);
+    expect(record.time_to_first_response_ms).toBe(-1);
+  });
+});

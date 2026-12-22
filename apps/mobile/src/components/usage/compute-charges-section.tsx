@@ -21,6 +21,7 @@ import { type UsageRange } from '@/lib/hooks/usage-window';
 import { formatCalendarDate, formatDurationIncludingZero } from '@/lib/format';
 
 import { selectUsageErrorView } from './usage-error-view';
+import { usageScopeKey } from './usage-filters';
 import { formatComputeAmount, formatComputeHourlyRate } from './usage-format';
 
 const GROUP_OPTIONS = [
@@ -211,12 +212,6 @@ export function ComputeChargesView({
   );
 }
 
-function scopeResetKey(scope: UsageScope): string {
-  return scope.kind === 'personal'
-    ? 'personal'
-    : `organization:${scope.organizationId}:${scope.orgWide ? 'all' : 'self'}`;
-}
-
 /**
  * The compute charges tab's connected body. A page belongs to the window,
  * grouping and scope that produced it, so changing any of those resets the
@@ -227,7 +222,7 @@ export function ComputeChargesSection({
   range,
 }: Readonly<{ scope: UsageScope; range: UsageRange }>) {
   const [groupBy, setGroupBy] = useState<ComputeChargesGroupBy>('day');
-  const resetKey = `${range}:${groupBy}:${scopeResetKey(scope)}`;
+  const resetKey = `${range}:${groupBy}:${usageScopeKey(scope)}`;
   const [pageState, setPageState] = useState(() => ({ key: resetKey, page: 0 }));
   if (pageState.key !== resetKey) {
     setPageState({ key: resetKey, page: 0 });

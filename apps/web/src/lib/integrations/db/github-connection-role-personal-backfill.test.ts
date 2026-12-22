@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
+import {
+  github_app_installations,
+  kilocode_users,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -14,14 +18,22 @@ import { assertGitHubInstallationRuntimeAuthorized } from '@/lib/integrations/gi
 const userId = 'oauth/github-personal-role-backfill';
 const otherUserId = 'oauth/github-personal-role-backfill-other';
 
-const BACKFILL_MIGRATION = '0363_github_connection_role_personal_backfill.sql';
+const EARLIER_BACKFILL_MIGRATION = '0363_github_connection_role_personal_backfill.sql';
+const FOLLOWUP_BACKFILL_MIGRATION = '0551_github_connection_role_personal_backfill_followup.sql';
 
-async function applyConnectionRoleBackfill() {
+async function applyMigration(fileName: string) {
   const migration = readFileSync(
-    resolve(process.cwd(), `../../packages/db/src/migrations/${BACKFILL_MIGRATION}`),
+    resolve(process.cwd(), `../../packages/db/src/migrations/${fileName}`),
     'utf8'
   );
-  await db.execute(sql.raw(migration));
+  for (const statement of migration.split(/-->\s+statement-breakpoint/)) {
+    const trimmed = statement.trim();
+    if (trimmed) await db.execute(sql.raw(trimmed));
+  }
+}
+
+async function applyConnectionRoleBackfill() {
+  await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
 }
 
 const installation = (installationId: string) => ({
@@ -338,5 +350,184 @@ describe('personal GitHub installation role backfill', () => {
     await applyConnectionRoleBackfill();
 
     expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('puts back a role the applied earlier backfill assigned to a pending row without authorization provenance', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890013', { metadata: { pending_approval: {} } }))
+      .returning();
+
+    await applyMigration(EARLIER_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+
+    await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('promotes a healthy roleless row with the follow-up migration alone', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890015'))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test('keeps a pending row role that carries authorization provenance', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890016', {
+          metadata: { pending_approval: {} },
+          github_authorized_by_user_id: userId,
+          github_authorized_user_id: '12345',
+          github_authorized_at: new Date().toISOString(),
+        })
+      )
+      .returning();
+
+    await applyMigration(EARLIER_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+
+    await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test('keeps an established completed-installation role', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890017', {
+          metadata: { completed_installation: {} },
+          github_authorized_by_user_id: userId,
+          github_authorized_user_id: '12345',
+          github_authorized_at: new Date().toISOString(),
+        })
+      )
+      .returning();
+
+    await applyMigration(EARLIER_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+
+    await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test('keeps a workflow role when the association becomes suspended after assignment', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890014'))
+      .returning();
+
+    await applyMigration(EARLIER_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, row.id));
+
+    await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test('keeps a workflow role when the owner becomes blocked after assignment', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890018'))
+      .returning();
+
+    await applyMigration(EARLIER_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString() })
+      .where(eq(kilocode_users.id, userId));
+
+    await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test.each([
+    ['auth-invalid', { auth_invalid_at: new Date().toISOString() }],
+    ['shared', { sharing_mode: 'web_cloud_agent' as const }],
+    ['admitted', { sharing_admission_checked_at: new Date().toISOString() }],
+  ])(
+    'keeps a workflow role when the canonical record becomes %s after assignment',
+    async (_label, overrides) => {
+      const [canonical] = await db
+        .insert(github_app_installations)
+        .values(installation('890019'))
+        .returning();
+      const [row] = await db
+        .insert(platform_integrations)
+        .values(personalIntegration('890019', { github_installation_id: canonical.id }))
+        .returning();
+
+      await applyMigration(EARLIER_BACKFILL_MIGRATION);
+      expect(await readRole(row.id)).toBe('workflow');
+
+      await db
+        .update(github_app_installations)
+        .set(overrides)
+        .where(eq(github_app_installations.id, canonical.id));
+
+      await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+      expect(await readRole(row.id)).toBe('workflow');
+    }
+  );
+
+  test.each([
+    [
+      'inactive historical peer',
+      {
+        integration_status: 'suspended' as const,
+        suspended_at: new Date().toISOString(),
+      },
+    ],
+    [
+      'locally disconnected peer',
+      {
+        integration_status: 'suspended' as const,
+        github_disconnected_at: new Date().toISOString(),
+      },
+    ],
+    [
+      'migration-0205 deduplicated peer',
+      {
+        integration_status: 'suspended' as const,
+        suspended_by: 'migration-0205-github-dedup',
+        metadata: { github_dedup: {} },
+      },
+    ],
+    ['agent_only peer', { github_connection_role: 'agent_only' as const }],
+  ])('keeps a workflow role when an %s shares the installation', async (_label, overrides) => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890020'))
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890020', { github_installation_id: canonical.id }))
+      .returning();
+
+    await applyMigration(EARLIER_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
+
+    await db.insert(platform_integrations).values(
+      personalIntegration('890020', {
+        owned_by_user_id: otherUserId,
+        created_by_user_id: otherUserId,
+        github_installation_id: canonical.id,
+        ...overrides,
+      })
+    );
+
+    await applyMigration(FOLLOWUP_BACKFILL_MIGRATION);
+    expect(await readRole(row.id)).toBe('workflow');
   });
 });

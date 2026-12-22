@@ -6,6 +6,7 @@ const decide = vi.hoisted(() => vi.fn());
 const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
 const hasEffectiveOrganizationAccess = vi.hoisted(() => vi.fn());
 const findKiloUserPepper = vi.hoisted(() => vi.fn());
+const tenantConnectionFetch = vi.hoisted(() => vi.fn());
 
 vi.mock('../uts-user-gate', () => ({
   userGate: { decide },
@@ -25,12 +26,14 @@ vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
 vi.mock('../services/live-roster', () => ({}));
 vi.mock('../dos/TenantConnectionDO', () => ({
   ROSTER_GRANT_HEADER: 'X-Kilo-Roster-Grant',
-  getTenantConnection: () => ({ fetch: async () => new Response('roster', { status: 200 }) }),
+  getTenantConnection: () => ({ fetch: tenantConnectionFetch }),
 }));
 
 import { tenantRosterApi } from './tenant-roster';
+import { rosterGrantSchema } from '../types/tenant-roster';
 
 const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+const SESSION = crypto.randomUUID();
 
 const app = new Hono<{ Bindings: Env }>().route('/', tenantRosterApi);
 const env = {
@@ -46,7 +49,7 @@ function decision(ssoOrg?: string, claimOverrides: Record<string, unknown> = {})
       userId: 'user_1',
       org: ORGANIZATION,
       clientId: 'kilo-cli',
-      sessionId: 'sid-1',
+      sessionId: SESSION,
     },
     claims: {
       org: ORGANIZATION,
@@ -79,6 +82,7 @@ async function roster(
 
 beforeEach(() => {
   decide.mockReset();
+  tenantConnectionFetch.mockReset().mockResolvedValue(new Response('roster', { status: 200 }));
   hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);
   findKiloUserPepper.mockReset().mockResolvedValue({ pepper: null, blocked: false });
   readInteractiveOrganizationAccess
@@ -158,5 +162,44 @@ describe('tenant roster organization SSO policy', () => {
     const refused = await roster();
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: 'Unauthorized' });
+  });
+
+  it('emits a roster grant that satisfies the shared strict schema', async () => {
+    const response = await roster();
+    expect(response.status).toBe(200);
+    expect(tenantConnectionFetch).toHaveBeenCalledOnce();
+    const [, init] = tenantConnectionFetch.mock.calls[0] as [string, RequestInit];
+    const header = (init.headers as Record<string, string>)['X-Kilo-Roster-Grant'];
+    expect(header).toBeDefined();
+    expect(rosterGrantSchema.parse(JSON.parse(header ?? ''))).toMatchObject({
+      sub: 'user_1',
+      sid: SESSION,
+      organizationId: ORGANIZATION,
+    });
+  });
+
+  it('refuses malformed grants before opening the DO connection', async () => {
+    const base = decision();
+    const malformed = [
+      { ...base, caller: { ...base.caller, sessionId: 'sid-1' } },
+      { ...base, claims: { ...base.claims, exp: 0 } },
+    ];
+    for (const candidate of malformed) {
+      decide.mockResolvedValue(candidate);
+      const response = await app.request(
+        '/api/user/cli/roster',
+        {
+          headers: {
+            Authorization: 'Bearer token',
+            Upgrade: 'websocket',
+            'X-Kilo-Roster-Tenant': ORGANIZATION,
+          },
+        },
+        env
+      );
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+      expect(tenantConnectionFetch).not.toHaveBeenCalled();
+    }
   });
 });

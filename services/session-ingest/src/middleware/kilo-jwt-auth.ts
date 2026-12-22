@@ -38,7 +38,8 @@ import {
 import { admitVerifiedUtsUser } from '../services/uts-user-admission';
 import { isDbFailureReported } from '../util/db-failure';
 import { parseConnectionTicket, resolveConnectionTicket } from '../dos/connection-ticket';
-import type { CliRelayGrant } from '../dos/cli-relay-grant';
+import { cliRelayGrantSchema, type CliRelayGrant } from '../dos/cli-relay-grant';
+import type { SessionGrant } from '../types/session-grant';
 import {
   checkUtsSession,
   developmentUserGate,
@@ -55,13 +56,7 @@ import { webRouteCredentialMetadata } from '../web-route-auth';
 import type { RuntimeIngestSession } from '../runtime-ingest';
 
 /** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
-export type TicketSession = {
-  sub: string;
-  sid: string;
-  issuedAt: number;
-  expiresAt: number;
-  kid?: string;
-};
+export type TicketSession = SessionGrant;
 
 export type KiloJwtAuthVariables = {
   user_id: string;
@@ -559,13 +554,15 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       if (cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
         const kid = decision.kid;
         if (kid === undefined) return rejectCliWebsocket('invalid-token');
-        c.set('cliRelayGrant', {
+        const grant = cliRelayGrantSchema.safeParse({
           sid: decision.caller.sessionId,
           kid,
           issuedAt: decision.claims.iat,
-          expiresAt: decision.claims.exp * 1000,
+          expiresAt: decision.claims.exp,
           personal: route === 'connect',
         });
+        if (!grant.success) return rejectCliWebsocket('invalid-token');
+        c.set('cliRelayGrant', grant.data);
       }
       return next();
     }

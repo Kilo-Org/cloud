@@ -3,19 +3,8 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { z } from 'zod';
 
 import type { Env } from '../env';
+import { sessionGrantSchema } from '../types/session-grant';
 import { interruptTicketSchema, type InterruptTicket } from '../types/tenant-roster';
-
-/**
- * The verified grant a relay ticket was minted for. `sid` is the UTS grant (a browser or device
- * session), `issuedAt` and `expiresAt` are its access token's UTC seconds, and `sub` the owner.
- */
-const ticketSessionSchema = z.object({
-  sub: z.string().min(1),
-  sid: z.string().min(1),
-  issuedAt: z.number().int(),
-  expiresAt: z.number().int(),
-  kid: z.string().min(1).optional(),
-});
 
 const ticketStateSchema = z.object({
   // The account this ticket relays for. The relay is account-wide by contract, so the tenant is
@@ -27,7 +16,7 @@ const ticketStateSchema = z.object({
   secret: z.string().min(1),
   // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
   // token path, which names only the account.
-  session: ticketSessionSchema.optional(),
+  session: sessionGrantSchema.optional(),
 });
 
 type TicketState = z.infer<typeof ticketStateSchema>;
@@ -37,7 +26,7 @@ export type ConnectionTicketConsumeResponse = {
   userId: string;
   tenant: TicketState['tenant'];
   deviceSessionId?: string;
-  session?: z.infer<typeof ticketSessionSchema>;
+  session?: z.infer<typeof sessionGrantSchema>;
 };
 
 export class ConnectionTicketDO extends DurableObject<Env> {

@@ -1174,6 +1174,58 @@ describe('org bot keys', () => {
     ).toBe('23514');
   });
 
+  it('rejects last_used_at updates on a revoked OIDC policy and leaves the value unchanged', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(botUserId, orgId, 'member');
+
+    const revokedPolicy = async (previouslyTouched: boolean) => {
+      const created = await account.createOidcPolicy(oidcPolicyInput(admin, orgId, botUserId));
+      if (created.outcome !== 'created')
+        throw new Error(`expected created, got ${created.outcome}`);
+      const policyId = created.policy.id;
+      if (previouslyTouched) {
+        await owner.query(
+          `UPDATE uts.oidc_trust_policies
+           SET created_at = now() - interval '3 hours', last_used_at = now() - interval '2 hours'
+           WHERE id = $1`,
+          [policyId]
+        );
+      }
+      expect(await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId })).toBe(
+        'revoked'
+      );
+      return policyId;
+    };
+
+    const lastUsedAt = async (policyId: string) => {
+      const result = await owner.query<{ last_used_at: Date | null }>(
+        'SELECT last_used_at FROM uts.oidc_trust_policies WHERE id = $1',
+        [policyId]
+      );
+      return result.rows[0]?.last_used_at ?? null;
+    };
+
+    for (const previouslyTouched of [false, true]) {
+      const policyId = await revokedPolicy(previouslyTouched);
+      const before = await lastUsedAt(policyId);
+      if (previouslyTouched) expect(before).not.toBeNull();
+
+      expect(
+        await sqlStateOf(() =>
+          app.query('UPDATE uts.oidc_trust_policies SET last_used_at = now() WHERE id = $1', [
+            policyId,
+          ])
+        )
+      ).toBe('23514');
+      expect(await lastUsedAt(policyId)).toEqual(before);
+
+      clearOidcPolicyTouchCache();
+      expect(await touchOidcPolicyLastUsed(new IdentityStore(app), policyId)).toBe(false);
+      expect(await lastUsedAt(policyId)).toEqual(before);
+    }
+  });
+
   it('rejects OIDC creation evidence for another account or credential kind', async () => {
     const { orgId, admin } = await organization();
     const botUserId = `bot-sa-${randomUUID()}`;

@@ -20,13 +20,13 @@ import {
   ModelContextLimitsSchema,
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
-  canonicalRepoFullName,
   clearContextSandboxAllocation,
   getAutoGitSettings,
   getBuiltinAgentSettings,
   getCloudAgentUserSettings,
   getModelContextLimits,
   getWebSearchPreference,
+  getRepoSandboxAllocation,
   getSandboxAllocationSettings,
   listBindings,
   removeRepositorySettings,
@@ -262,11 +262,12 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
       // unchanged while the profile is edited or cleared may already be stale or
       // unavailable; re-validating it would block an unrelated profile change.
       if (input.allocation) {
-        const currentAllocation = (await getSandboxAllocationSettings(db, owner)).repositories.find(
-          row =>
-            row.repositoryPlatform === input.platform &&
-            row.repositoryFullName === canonicalRepoFullName(input.repoFullName)
-        )?.allocation;
+        const currentAllocation = await getRepoSandboxAllocation(
+          db,
+          owner,
+          input.repoFullName,
+          input.platform
+        );
         if (input.allocation !== currentAllocation) {
           const capabilities = await loadSandboxCapabilities(
             ctx,

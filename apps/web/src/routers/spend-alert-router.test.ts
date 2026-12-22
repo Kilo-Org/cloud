@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
+  spend_alert_settings,
   user_notification_preferences,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -271,6 +272,49 @@ describe('spendAlertRouter', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
     expect(preferences).toEqual([]);
+  });
+
+  it('canonicalizes organization UUID casing into a single spend-alert scope', async () => {
+    const suffix = Date.now();
+    const casingOrganization = await createOrganization(
+      `Spend alert UUID casing ${suffix}`,
+      owner.id
+    );
+    const canonicalId = casingOrganization.id.toLowerCase();
+    await addUserToOrganization(casingOrganization.id, billingManager.id, 'billing_manager');
+    const caller = await createCallerForUser(billingManager.id);
+    try {
+      const uppercaseId = casingOrganization.id.toUpperCase();
+      const mixedCaseId = casingOrganization.id
+        .split('')
+        .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char.toLowerCase()))
+        .join('');
+
+      await caller.spendAlerts.save({
+        organizationId: uppercaseId,
+        enabled: true,
+        rules: VALID_RULES,
+      });
+      const saved = await caller.spendAlerts.save({
+        organizationId: mixedCaseId,
+        enabled: false,
+        rules: [{ ...VALID_RULES[0], threshold: 500 }, VALID_RULES[1]],
+      });
+      expect(saved.enabled).toBe(false);
+
+      const fetched = await caller.spendAlerts.get({
+        organizationId: casingOrganization.id.toUpperCase(),
+      });
+      expect(fetched).toMatchObject({ enabled: false, canManage: true, scope: 'organization' });
+
+      const rows = await db
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, canonicalId));
+      expect(rows).toEqual([{ scopeKey: `org:${canonicalId}` }]);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, casingOrganization.id));
+    }
   });
 
   it('preserves a viewer’s notification opt-out when saving push rules', async () => {

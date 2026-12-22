@@ -18,12 +18,14 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   authorizedBillingContacts,
   authorizedBillingContactsForOrganizations,
+  canonicalOrganizationId,
   effectivePushFor,
   organizationScopeKey,
   parseSpendAlertScopeKey,
   personalScopeKey,
   readSpendAlertSettings,
   saveSpendAlertSettings,
+  spendAlertScopeKey,
   type SpendAlertRuleConfig,
 } from './settings';
 import { effectivePushFor as sharedEffectivePushFor } from './push';
@@ -63,6 +65,17 @@ describe('spend alert scope keys', () => {
       type: 'organization',
       organizationId: 'org-1',
     });
+  });
+
+  it('canonicalizes valid organization UUID casing in scope keys', () => {
+    const uuid = '123E4567-E89B-12D3-A456-426614174000';
+    const canonical = uuid.toLowerCase();
+    expect(canonicalOrganizationId(uuid)).toBe(canonical);
+    expect(canonicalOrganizationId('org-1')).toBe('org-1');
+    expect(organizationScopeKey(uuid)).toBe(`org:${canonical}`);
+    expect(spendAlertScopeKey({ type: 'organization', organizationId: uuid })).toBe(
+      `org:${canonical}`
+    );
   });
 
   it('rejects a key that names neither scope', () => {
@@ -434,6 +447,53 @@ describe('saveSpendAlertSettings', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, user.id));
     expect(preference?.enabled).toBe(false);
+  });
+
+  it('stores one canonical row when organization UUID casing varies', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-casing-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert casing', owner.id);
+    try {
+      const rules = [
+        ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
+        ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+      ];
+      const canonical = organization.id.toLowerCase();
+      const mixedCase = organization.id
+        .split('')
+        .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char.toLowerCase()))
+        .join('');
+
+      for (const organizationId of [organization.id.toUpperCase(), canonical, mixedCase]) {
+        await saveSpendAlertSettings(
+          db,
+          { type: 'organization', organizationId },
+          {
+            enabled: true,
+            rules,
+          }
+        );
+      }
+
+      const rows = await db
+        .select({
+          scopeKey: spend_alert_settings.scope_key,
+          organizationId: spend_alert_settings.organization_id,
+        })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, organization.id));
+      expect(rows).toEqual([{ scopeKey: `org:${canonical}`, organizationId: canonical }]);
+
+      const stored = await readSpendAlertSettings(db, {
+        type: 'organization',
+        organizationId: mixedCase,
+      });
+      expect(stored.scopeKey).toBe(`org:${canonical}`);
+      expect(stored.enabled).toBe(true);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
   });
 
   it('is idempotent when replayed', async () => {

@@ -16,9 +16,22 @@ export function personalScopeKey(userId: string): string {
   return `${PERSONAL_SCOPE_PREFIX}${userId}`;
 }
 
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
+ * inputs to the same casing for map keys and lookups, so an uppercase scope id
+ * does not miss rows the database returned in lowercase.
+ */
+export function canonicalOrganizationId(organizationId: string): string {
+  return ORGANIZATION_ID_PATTERN.test(organizationId)
+    ? organizationId.toLowerCase()
+    : organizationId;
+}
+
 /** `org:<organizations.id>` — the organization scope key. */
 export function organizationScopeKey(organizationId: string): string {
-  return `${ORGANIZATION_SCOPE_PREFIX}${organizationId}`;
+  return `${ORGANIZATION_SCOPE_PREFIX}${canonicalOrganizationId(organizationId)}`;
 }
 
 /** The stored `scope_key` for a scope. Shared with the sweep. */

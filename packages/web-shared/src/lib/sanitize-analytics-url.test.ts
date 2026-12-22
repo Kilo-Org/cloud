@@ -470,4 +470,33 @@ describe('sanitizeAnalyticsUrl', () => {
       'https://app.kilo.ai/credits日本語'
     );
   });
+
+  it('sanitizes parameters after internal delimiters in embedded URLs', () => {
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?fields=name,email&token=secret')
+    ).toBe('open https://app.kilo.ai/credits?fields=name%2Cemail');
+    expect(sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?q=日本語&token=secret')).toBe(
+      'open https://app.kilo.ai/credits?q=%E6%97%A5%E6%9C%AC%E8%AA%9E'
+    );
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/credits?a=1;b=2&email=user%40example.com')
+    ).toBe('open https://app.kilo.ai/credits?a=1%3Bb%3D2');
+    expect(
+      sanitizeAnalyticsUrlText(
+        'open https://app.kilo.ai/cloud#/callback?q=日本語&confirm_code=secret'
+      )
+    ).toBe('open https://app.kilo.ai/cloud#/callback?q=%E6%97%A5%E6%9C%AC%E8%AA%9E');
+  });
+
+  it('preserves hash-route query encoding when no parameters are removed', () => {
+    expect(sanitizeAnalyticsUrlText('open https://app.kilo.ai/cloud#/callback?q=a%20b')).toBe(
+      'open https://app.kilo.ai/cloud#/callback?q=a%20b'
+    );
+    expect(sanitizeAnalyticsUrlText('open https://app.kilo.ai/cloud#/callback?debug')).toBe(
+      'open https://app.kilo.ai/cloud#/callback?debug'
+    );
+    expect(
+      sanitizeAnalyticsUrlValue('vscode://kilocode.kilo-code/cloud#/callback?q=a%20b&debug')
+    ).toBe('vscode://kilocode.kilo-code/cloud#/callback?q=a%20b&debug');
+  });
 });

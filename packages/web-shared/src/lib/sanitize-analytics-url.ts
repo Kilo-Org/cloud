@@ -86,8 +86,16 @@ export function sanitizeAnalyticsText(value: string): string {
   return redactCapabilityPaths(value);
 }
 
-const URL_IN_TEXT =
-  /(?<![A-Za-z0-9_])(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^\s"'`<>\\,;\P{ASCII}]+|\/[^\s"'`<>\\,;\P{ASCII}]+)|\?(?=[^\s"'`<>\\,;\P{ASCII}]*=)[^\s"'`<>\\,;\P{ASCII}]+|#(?:\/[^\s"'`<>\\,;\P{ASCII}]*|[A-Za-z0-9_.%+-]+=[^\s"'`<>\\,;\P{ASCII}]*)/gu;
+const URL_CHAR_SOURCE = String.raw`[^\s"'\x60<>\\,;\P{ASCII}]`;
+const URL_SEPARATOR_SOURCE = String.raw`[,;\P{ASCII}]`;
+// Separators and non-ASCII text inside a query or fragment stay in the match
+// when they are followed by more of the same reference, but end the reference
+// when they start a new one.
+const URL_CHARS_SOURCE = `(?:${URL_CHAR_SOURCE}|${URL_SEPARATOR_SOURCE}+(?=(?!(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//|/|\\?|#))${URL_CHAR_SOURCE}))`;
+const URL_IN_TEXT = new RegExp(
+  `(?<![A-Za-z0-9_])(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//${URL_CHARS_SOURCE}+|/${URL_CHARS_SOURCE}+)|\\?(?=${URL_CHARS_SOURCE}*=)${URL_CHARS_SOURCE}+|#(?:/${URL_CHARS_SOURCE}*|[A-Za-z0-9_.%+-]+=${URL_CHARS_SOURCE}*)`,
+  'gu'
+);
 const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]+$/;
 
 function extractFallbackPathname(value: string): string {
@@ -228,18 +236,27 @@ function sanitizeNestedPath(value: string, depth: number): string {
 }
 
 function sanitizeSearchParams(searchParams: string, depth = 0): string {
+  let changed = false;
   const sanitizedParams = new URLSearchParams();
   new URLSearchParams(searchParams).forEach((value, key) => {
     const name = key.toLowerCase();
-    if (SENSITIVE_QUERY_PARAMS.has(name)) return;
+    if (SENSITIVE_QUERY_PARAMS.has(name)) {
+      changed = true;
+      return;
+    }
     if (NESTED_PATH_QUERY_PARAMS.has(name)) {
-      if (depth >= MAX_NESTED_PATH_DEPTH) return;
-      sanitizedParams.append(key, sanitizeNestedPath(value, depth + 1));
+      if (depth >= MAX_NESTED_PATH_DEPTH) {
+        changed = true;
+        return;
+      }
+      const sanitizedValue = sanitizeNestedPath(value, depth + 1);
+      if (sanitizedValue !== value) changed = true;
+      sanitizedParams.append(key, sanitizedValue);
       return;
     }
     sanitizedParams.append(key, value);
   });
-  return sanitizedParams.toString();
+  return changed ? sanitizedParams.toString() : searchParams;
 }
 
 function sanitizeUrlParts(origin: string, pathname: string, searchParams: string): string {

@@ -70,6 +70,7 @@ import {
   createReplaySignalState,
   INGESTION_MARGIN_MS,
   isWithinDir,
+  mergeReplaySourceStatus,
   onTickGrid,
   parseKiloReadResult,
   ReplayTransportError,
@@ -267,7 +268,7 @@ async function main(): Promise<number> {
   for (let atMs = startMs; atMs <= endMs; atMs += stepMs) {
     cutoffMs = atMs;
     const tick = await runReplayTick({ client, state, nowMs: atMs, sources });
-    summary.sourceStatus = tick.sourceStatus;
+    summary.sourceStatus = mergeReplaySourceStatus(summary.sourceStatus, tick.sourceStatus);
     const warmup = atMs < emitFromMs;
     if (warmup) summary.warmupTicks += 1;
     else summary.ticks += 1;

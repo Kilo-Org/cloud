@@ -383,15 +383,19 @@ export async function runSignalRunner(
       }
       continue;
     }
-    if (chronicNotificationOwed(transition.state, dispatchedOpen)) {
+    if (
+      config.dispatchMode === 'webhook' &&
+      chronicNotificationOwed(transition.state, dispatchedOpen)
+    ) {
       // One-shot delivery for a chronic episode seeded while its baseline was
       // collecting: 2xx marks it dispatched so later chronic ticks stay silent.
+      // Shadow mode never marks it dispatched, so switching to webhook still opens once.
       const outcome = await deliver(finding, transition.state, 'chronic->chronic');
       if (outcome === 'dispatched') {
         summary.changed.set(finding.fingerprint, {
           episode: transition.state,
           finding,
-          dispatchedOpen: true,
+          dispatchedOpen: config.dispatchMode === 'webhook',
         });
       }
       continue;
@@ -410,10 +414,10 @@ export async function runSignalRunner(
     if (seen.has(fingerprint)) continue;
     const { detectorId } = prior.finding;
     if (!input.observedDetectors.has(detectorId) || cutDetectors.has(detectorId)) continue;
-    if (
-      prior.finding.source !== undefined &&
-      input.unavailableSources?.has(prior.finding.source) === true
-    ) {
+    const findingSource =
+      prior.finding.source ??
+      (prior.finding.detectorId === 'new_refusal_reason' ? 'vercel' : undefined);
+    if (findingSource !== undefined && input.unavailableSources?.has(findingSource) === true) {
       continue;
     }
     const transition = transitionSignalEpisode(prior.episode, { kind: 'below', atMs: deps.nowMs });

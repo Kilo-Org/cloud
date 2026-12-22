@@ -477,16 +477,17 @@ export async function evaluateSignals(
     : refusals.status === 'ok'
       ? 'ok'
       : 'unavailable';
-  if (sourceStatus.vercel === 'unavailable') evaluation.unavailableSources.add('vercel');
+  if (sourceStatus.vercel !== 'ok') evaluation.unavailableSources.add('vercel');
   const liveRows: RefusalAggregate[] =
     sourceStatus.vercel === 'ok' && refusals.status === 'ok' ? [...refusals.rows] : [];
   for (const result of extraResults) {
     sourceStatus[result.source] = result.status;
-    if (result.status === 'unavailable') {
+    if (result.status !== 'ok') {
+      // Unavailable and skipped/disabled sources never observe `below`, so skipped runs
+      // cannot close stored episodes.
       evaluation.unavailableSources.add(result.source);
       continue;
     }
-    if (result.status === 'skipped') continue;
     evaluation.sourceBaselines[result.source] = result.nextBaseline ?? initialBaseline(nowMs);
     if (result.backfillGap !== undefined) {
       evaluation.sourceBackfillGaps = [
@@ -552,7 +553,9 @@ export async function evaluateSignals(
       state.episodes
         .filter(
           record =>
-            record.finding.detectorId === 'new_refusal_reason' && record.episode.state !== 'closed'
+            record.finding.detectorId === 'new_refusal_reason' &&
+            record.episode.state !== 'closed' &&
+            !(record.episode.state === 'chronic' && !record.dispatchedOpen)
         )
         .map(record => record.fingerprint)
     );

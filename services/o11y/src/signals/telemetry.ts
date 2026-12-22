@@ -15,6 +15,7 @@
 import { z } from 'zod';
 
 import { SurfaceSchema, type Surface } from '@kilocode/app-shared/observability';
+import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 
 import type { AxiomClient, AxiomQueryResult } from './axiom';
 import {
@@ -230,8 +231,12 @@ export function kiloAuditRefusalApl(window: TelemetryWindow): string {
     "['kilo-audit']",
     timeBounds(window),
     "| where tostring(['data.outcome']) in ('denied', 'failure')",
-    "| extend event = tostring(type), reason = tostring(['data.outcomeDetail']), src = tostring(source), actorId = tostring(['data.actor.id'])",
-    '| summarize failCount = count(), distinctActors = dcountif(actorId, isnotempty(actorId)) by src, event, reason',
+    STS_DENIED_PROBE_APL_EXCLUSION,
+    "| extend event = tostring(type), detail = tostring(['data.outcomeDetail']), attrReason = tostring(column_ifexists('data.attributes.reason', '')), src = tostring(source), actorId = tostring(['data.actor.id']), cnt = toint(column_ifexists('data.attributes.count', 1))",
+    '| extend reason = iff(isnotempty(detail), detail, attrReason), weight = iff(isnull(cnt) or cnt < 1, 1, cnt)',
+    '| where isnotempty(event)',
+    '| summarize weight = max(weight), actorId = take_any(actorId) by id, src, event, reason',
+    '| summarize failCount = tolong(sum(weight)), distinctActors = dcountif(actorId, isnotempty(actorId)) by src, event, reason',
     ROW_CAP,
   ].join('\n');
 }
@@ -246,9 +251,10 @@ const KiloAuditRefusalRowSchema = z
   })
   .transform((row): RefusalAggregate => {
     const reason = normalizeStructuredReason(row.reason);
-    const surface: Surface = row.src.includes(':uts:')
-      ? 'auth'
-      : row.src.includes(':sts:') || row.src.includes(':internal-read-proxy:')
+    const surface: Surface =
+      row.src.includes(':uts:') ||
+      row.src.includes(':sts:') ||
+      row.src.includes(':internal-read-proxy:')
         ? 'worker'
         : 'api';
     return {
@@ -282,7 +288,7 @@ export function vercelEventRefusalApl(window: TelemetryWindow): string {
     timeBounds(window),
     `| where ['vercel.environment'] == 'production' and ['vercel.projectName'] in (${aplList(SIGNAL_PROJECTS)}) and isnotempty(message) and message startswith '{'`,
     '| extend parsed = parse_json(message)',
-    '| extend event = tostring(parsed.event), reason = coalesce(tostring(parsed.reason), tostring(parsed.code), tostring(parsed.error))',
+    '| extend event = tostring(parsed.event), reason = iff(isnotempty(tostring(parsed.reason)), tostring(parsed.reason), tostring(parsed.code))',
     "| where isnotempty(event) and (event contains 'refused' or event contains 'denied' or event contains 'failed' or event contains 'mismatch' or event contains 'missing' or event contains 'dead_lettered')",
     "| summarize failCount = count() by project = tostring(['vercel.projectName']), event, reason",
     ROW_CAP,
@@ -340,11 +346,11 @@ const CloudflareLogpushRefusalRowSchema = z
     failCount: count,
   })
   .transform((row): RefusalAggregate => {
-    const reason = normalizeStructuredReason(`${row.script}_${row.status}`);
+    const reason = normalizeStructuredReason(`http_${row.status}`);
     return {
       route: '/cloudflare-logpush',
       status: row.status,
-      event: 'worker.http_error',
+      event: `worker.http_error.${row.script}`,
       ...(reason === undefined ? {} : { reason }),
       source: 'cloudflare_logpush',
       surface: 'worker',
@@ -372,7 +378,7 @@ export function cloudflareWorkersUtsRefusalApl(window: TelemetryWindow): string 
     timeBounds(window),
     "| where isnotempty(body) and tostring(body) startswith '{'",
     '| extend parsed = parse_json(tostring(body))',
-    '| extend event = tostring(parsed.event), reason = coalesce(tostring(parsed.reason), tostring(parsed.error), tostring(parsed.code))',
+    '| extend event = tostring(parsed.event), reason = iff(isnotempty(tostring(parsed.reason)), tostring(parsed.reason), tostring(parsed.code))',
     "| where isnotempty(event) and (event contains 'refused' or event contains 'denied' or event contains 'failed' or event contains 'mismatch' or event contains 'unavailable')",
     '| summarize failCount = count() by event, reason',
     ROW_CAP,
@@ -393,7 +399,7 @@ const CloudflareWorkersUtsRefusalRowSchema = z
       event: row.event,
       ...(reason === undefined ? {} : { reason }),
       source: 'cloudflare_workers_uts',
-      surface: 'auth',
+      surface: 'worker',
       failCount: row.failCount,
       distinctActors: 0,
       peakWindowActors: 0,

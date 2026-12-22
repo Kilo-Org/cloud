@@ -18,7 +18,6 @@ export const SURFACES = [
   'jetbrains',
   'gateway',
   'api',
-  'auth',
   'bot',
   'worker',
 ] as const;

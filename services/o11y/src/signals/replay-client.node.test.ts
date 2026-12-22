@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { redactSensitive } from '../../../internal-read-proxy/src/upstream';
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from './axiom';
 import { routeAggregateKey } from './detectors';
 import { createClosedEpisode } from './episode-machine';
@@ -33,6 +32,11 @@ import {
   type ReplayTransport,
   type ReplayTransportResult,
 } from './replay-client';
+
+/** Test-local stand-in for the proxy's IP redaction; keeps narrowed CI free of service imports. */
+function redactSensitive(text: string): string {
+  return text.replace(/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g, '[ip]');
+}
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -377,9 +381,20 @@ const brokenRow = {
 /** A state whose baseline is complete and where `brokenRow`'s route worked a day ago. */
 function baselineCompleteState(): ReplaySignalState {
   const state = createReplaySignalState();
+  const baseline = {
+    startedAtMs: T0 - 30 * DAY,
+    backfilledFromMs: T0 - 60 * DAY,
+    backfillFailures: 0,
+  };
   state.commit({
     nowMs: T0 - DAY,
-    baseline: { startedAtMs: T0 - 30 * DAY, backfilledFromMs: T0 - 60 * DAY, backfillFailures: 0 },
+    baseline,
+    sourceBaselines: {
+      kilo_audit: baseline,
+      vercel_events: baseline,
+      cloudflare_logpush: baseline,
+      cloudflare_workers_uts: baseline,
+    },
     episodes: [],
     servedSightings: [
       { routeKey: routeAggregateKey(brokenRow), atMs: T0 - 2 * DAY, ok: false },

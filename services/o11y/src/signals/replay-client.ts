@@ -872,6 +872,32 @@ export function checkBaselineLeadIn(args: {
   };
 }
 
+const REPLAY_SOURCE_STATUS_RANK: Readonly<Record<string, number>> = {
+  ok: 0,
+  skipped: 1,
+  unavailable: 2,
+  error: 3,
+};
+
+/**
+ * Merge one tick's per-source statuses into the replay run's summary, keeping
+ * the worst status ever observed for each source (`error` > `unavailable` >
+ * `ok`), so a source that failed mid-replay is never hidden by a later tick.
+ */
+export function mergeReplaySourceStatus(
+  current: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>
+): Record<string, string> {
+  const merged: Record<string, string> = { ...current };
+  for (const [source, status] of Object.entries(next)) {
+    const prior = merged[source];
+    const rank = REPLAY_SOURCE_STATUS_RANK[status] ?? 2;
+    const priorRank = prior === undefined ? -1 : (REPLAY_SOURCE_STATUS_RANK[prior] ?? 2);
+    if (rank > priorRank) merged[source] = status;
+  }
+  return merged;
+}
+
 export type ReplayTickResult = {
   atMs: number;
   /** False when any detector read was incomplete: the tick observed nothing for it. */
@@ -910,7 +936,16 @@ export async function runReplayTick(args: {
     args.nowMs,
     args.sources === undefined ? {} : { sources: args.sources }
   );
-  const baselineComplete = isBaselineComplete(evaluation.baseline, args.nowMs);
+  const backfillUnhealthy =
+    evaluation.backfillGap !== undefined ||
+    (evaluation.sourceBackfillGaps?.length ?? 0) > 0 ||
+    Object.values(evaluation.sourceBaselines).some(
+      baseline => baseline !== undefined && baseline.backfillFailures > 0
+    );
+  const baselineComplete =
+    isBaselineComplete(evaluation.baseline, args.nowMs) &&
+    evaluation.incompleteSources.size === 0 &&
+    !backfillUnhealthy;
   const episodes = new Map<string, StoredSignalEpisode>(
     snapshot.episodes.map(({ fingerprint, ...episode }) => [fingerprint, episode])
   );
@@ -950,6 +985,7 @@ export async function runReplayTick(args: {
   });
   const complete =
     Object.values(evaluation.detectorStatus).every(status => status === 'ok') &&
+    !backfillUnhealthy &&
     summary.dispatchErrors === 0 &&
     summary.deferred === 0 &&
     summary.schemaErrors === 0;

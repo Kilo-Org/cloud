@@ -466,7 +466,8 @@ export function evaluateNewRefusalReason(
       aggregate =>
         isFailureStatus(aggregate.status) && !isNotFoundOrMethodNotAllowed(aggregate.status)
     ),
-    aggregate => refusalIdentity(surfaceOf(aggregate), refusalKey(aggregate)),
+    aggregate =>
+      `${aggregate.source ?? 'vercel'}\u001f${refusalIdentity(surfaceOf(aggregate), refusalKey(aggregate))}`,
     (into, next) => ({
       ...into,
       failCount: into.failCount + next.failCount,
@@ -480,7 +481,6 @@ export function evaluateNewRefusalReason(
     const structured = aggregate.event !== undefined && aggregate.event !== '';
     if (structured) {
       if (aggregate.failCount < MIN_STRUCTURED_REFUSAL_EVENTS) continue;
-      if (aggregate.distinctActors > 0 && aggregate.distinctActors < 1) continue;
     } else if (aggregate.peakWindowActors < MIN_DISTINCT_ACTORS) {
       continue;
     }

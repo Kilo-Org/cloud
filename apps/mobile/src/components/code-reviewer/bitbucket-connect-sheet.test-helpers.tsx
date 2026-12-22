@@ -13,6 +13,17 @@ import { BitbucketConnectSheet } from './bitbucket-connect-sheet';
 
 type IntegrationMethod = 'oauth' | 'workspace_access_token';
 
+type WorkspaceStatus = { uuid: string; slug: string; name: string };
+
+type StatusData = {
+  method: IntegrationMethod;
+  integrationId: string | null;
+  status?: 'connected' | 'reconnect_required' | 'workspace_selection_required' | 'not_connected';
+  canManage?: boolean;
+  canSelectWorkspace?: boolean;
+  availableWorkspaces?: WorkspaceStatus[];
+};
+
 type LeaveOptions = {
   data: { action: { type: string } };
   repeat: () => void;
@@ -59,7 +70,7 @@ const state = vi.hoisted(() => ({
     repositoryCache: { status: 'uninitialized', repositories: [], syncedAt: null as string | null },
   },
   status: {
-    data: undefined as { method: IntegrationMethod; integrationId: string | null } | undefined,
+    data: undefined as StatusData | undefined,
     isPending: false,
     isError: false,
     error: undefined as unknown,
@@ -200,6 +211,16 @@ vi.mock('@/components/organization/permission-denied', () => ({
 // button, and this suite reads the label the sheet handed it.
 vi.mock('@/components/empty-state', () => ({ StateAction: 'StateAction' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/code-reviewer/bitbucket-workspace-picker', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    BitbucketWorkspacePicker: (props: {
+      scope: string;
+      organizationName: string;
+      status: unknown;
+    }) => h('BitbucketWorkspacePicker', props),
+  };
+});
 vi.mock('@/components/code-reviewer/bitbucket-connect-form', async () => {
   const { createElement: h } = await import('react');
   // The real form's surface that the sheet drives: the draft report the leave
@@ -220,6 +241,7 @@ export const DIALOG = 'ConfirmDialog' as ElementType;
 export const FORM = 'BitbucketConnectForm' as ElementType;
 export const HEADER = 'SheetHeader' as ElementType;
 export const PERMISSION_DENIED = 'PermissionDenied' as ElementType;
+export const PICKER = 'BitbucketWorkspacePicker' as ElementType;
 export const QUERY_ERROR = 'QueryError' as ElementType;
 export const SKELETON = 'Skeleton' as ElementType;
 

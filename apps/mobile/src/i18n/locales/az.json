@@ -1620,6 +1620,16 @@
         "majority": "Əksəriyyət",
         "majorityDescription": "Birləşdirməni yalnız mütəxəssislərin əksəriyyəti kritik problem bildirdikdə bloklayır."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "İş sahəsi seç",
+      "description": "{{organization}} kod yoxlaması üçün istifadə edəcəyi Bitbucket iş sahəsini seç.",
+      "waitingTitle": "İcazə verən gözlənilir",
+      "waitingDescription": "İş sahəsini yalnız Bitbucket-i qoşan şəxs seçə bilər. Repozitoriyalar əlçatan olmazdan əvvəl ondan iş sahəsini seçməyi xahiş et.",
+      "emptyTitle": "Əlçatan Bitbucket iş sahəsi yoxdur",
+      "emptyDescription": "Bitbucket bağlantısını kəs, sonra iş sahəsinə girişi olan hesabla OAuth-u yenidən qoş.",
+      "select": "İş sahəsini seç",
+      "selectFailed": "Bitbucket iş sahəsini seçmək mümkün olmadı. Yenidən cəhd et."
     }
   },
   "securityAgent": {

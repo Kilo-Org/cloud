@@ -1620,6 +1620,16 @@
         "majority": "Meirihluti",
         "majorityDescription": "Hindrar sameininguna aðeins þegar meirihluti sérfræðinga tilkynnir alvarlegt vandamál."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Veldu vinnusvæði",
+      "description": "Veldu Bitbucket-vinnusvæðið sem {{organization}} á að nota við kóðarýni.",
+      "waitingTitle": "Bíður eftir leyfisveitanda",
+      "waitingDescription": "Aðeins sá sem tengdi Bitbucket getur valið vinnusvæðið. Biddu viðkomandi að velja það áður en geymslur verða tiltækar.",
+      "emptyTitle": "Engin Bitbucket-vinnusvæði tiltæk",
+      "emptyDescription": "Aftengdu Bitbucket og tengdu svo OAuth aftur með reikningi sem hefur aðgang að vinnusvæðinu.",
+      "select": "Velja vinnusvæði",
+      "selectFailed": "Ekki tókst að velja Bitbucket-vinnusvæðið. Reyndu aftur."
     }
   },
   "securityAgent": {

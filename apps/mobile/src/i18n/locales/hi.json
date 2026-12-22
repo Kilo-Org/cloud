@@ -1058,6 +1058,16 @@
         "majority": "बहुमत",
         "majorityDescription": "ज़्यादातर विशेषज्ञों के गंभीर समस्या बताने पर ही मर्ज रोकता है।"
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "वर्कस्पेस चुनें",
+      "description": "वह Bitbucket वर्कस्पेस चुनें जिसका उपयोग {{organization}} कोड समीक्षा के लिए करे।",
+      "waitingTitle": "अधिकृत करने वाले की प्रतीक्षा",
+      "waitingDescription": "केवल वही व्यक्ति वर्कस्पेस चुन सकता है जिसने Bitbucket कनेक्ट किया है। रिपॉज़िटरी उपलब्ध होने से पहले उनसे इसे चुनने के लिए कहें।",
+      "emptyTitle": "कोई Bitbucket वर्कस्पेस उपलब्ध नहीं है",
+      "emptyDescription": "Bitbucket डिस्कनेक्ट करें, फिर ऐसे खाते से OAuth फिर से कनेक्ट करें जिसके पास वर्कस्पेस तक पहुँच हो।",
+      "select": "वर्कस्पेस चुनें",
+      "selectFailed": "Bitbucket वर्कस्पेस नहीं चुन सके। फिर से प्रयास करें।"
     }
   },
   "securityAgent": {

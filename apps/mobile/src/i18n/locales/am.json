@@ -1620,6 +1620,16 @@
         "majority": "በአብላጫ ድምፅ",
         "majorityDescription": "አብዛኞቹ ባለሙያዎች ወሳኝ ችግር ሪፖርት ሲያደርጉ ብቻ ውህደቱን ያግዳል።"
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "የሥራ ቦታ ይምረጡ",
+      "description": "{{organization}} ለኮድ ግምገማ የሚጠቀምበትን የBitbucket የሥራ ቦታ ይምረጡ።",
+      "waitingTitle": "ፈቃድ ሰጪውን በመጠበቅ ላይ",
+      "waitingDescription": "የBitbucketን ያገናኘው ሰው ብቻ ነው የሥራ ቦታውን መምረጥ የሚችለው። ማከማቻዎች ከመገኘታቸው በፊት እንዲመርጠው ይጠይቁት።",
+      "emptyTitle": "የሚገኙ የBitbucket የሥራ ቦታዎች የሉም",
+      "emptyDescription": "Bitbucketን ያላቅቁ፣ ከዚያም የሥራ ቦታውን ማግኘት በሚችል መለያ በOAuth እንደገና ያገናኙ።",
+      "select": "የሥራ ቦታ ይምረጡ",
+      "selectFailed": "የBitbucket የሥራ ቦታውን መምረጥ አልተቻለም። እንደገና ይሞክሩ።"
     }
   },
   "securityAgent": {

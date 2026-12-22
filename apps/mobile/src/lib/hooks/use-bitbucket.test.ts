@@ -2,9 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 
-import { useConnectBitbucket, useReplaceBitbucketToken } from './use-bitbucket';
+import {
+  useConnectBitbucket,
+  useReplaceBitbucketToken,
+  useSelectBitbucketWorkspace,
+} from './use-bitbucket';
 
 type MutationOptions = {
+  mutationFn?: (vars: { workspaceUuid: string; workspaceSlug: string }) => Promise<unknown>;
   onSuccess?: () => Promise<void>;
 };
 
@@ -12,6 +17,7 @@ const invalidateQueriesMock = vi.fn(() => Promise.resolve());
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const connectMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
 const replaceTokenMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
+const selectWorkspaceMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
@@ -54,6 +60,7 @@ vi.mock('@/lib/trpc', () => ({
       bitbucket: {
         connect: { mutate: connectMutateMock },
         replaceToken: { mutate: replaceTokenMutateMock },
+        selectWorkspace: { mutate: selectWorkspaceMutateMock },
       },
     },
   },
@@ -84,12 +91,24 @@ function replaceTokenOptions(scope: string): MutationOptions {
   return lastCapturedOptions;
 }
 
+function selectWorkspaceOptions(scope: string): MutationOptions {
+  lastCapturedOptions = null;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  useSelectBitbucketWorkspace(scope);
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+  if (!lastCapturedOptions) {
+    throw new Error('mutation options for useSelectBitbucketWorkspace were not captured');
+  }
+  return lastCapturedOptions;
+}
+
 beforeEach(() => {
   lastCapturedOptions = null;
   invalidateQueriesMock.mockClear();
   reconcileFirstPageMock.mockClear();
   connectMutateMock.mockClear();
   replaceTokenMutateMock.mockClear();
+  selectWorkspaceMutateMock.mockClear();
 });
 
 describe('useConnectBitbucket audit log refresh', () => {
@@ -109,6 +128,33 @@ describe('useConnectBitbucket audit log refresh', () => {
 
     expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     // The connection refreshes still run: only the audit reconcile is scoped.
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('useSelectBitbucketWorkspace', () => {
+  it('sends the selected workspace and reconciles the audit log page one', async () => {
+    const options = selectWorkspaceOptions(ORG_ID);
+    await options.mutationFn?.({ workspaceUuid: 'workspace-1', workspaceSlug: 'acme' });
+
+    expect(selectWorkspaceMutateMock).toHaveBeenCalledExactlyOnceWith({
+      organizationId: ORG_ID,
+      workspaceUuid: 'workspace-1',
+      workspaceSlug: 'acme',
+    });
+
+    await options.onSuccess?.();
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+  });
+
+  it('leaves the audit log alone for the personal scope', async () => {
+    await selectWorkspaceOptions(PERSONAL_SCOPE).onSuccess?.();
+
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
   });
 });

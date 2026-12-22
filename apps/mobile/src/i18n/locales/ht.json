@@ -1620,6 +1620,16 @@
         "majority": "Majorite",
         "majorityDescription": "Bloke fizyon an sèlman lè pifò espesyalis rapòte yon pwoblèm kritik."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Chwazi yon espas travay",
+      "description": "Chwazi espas travay Bitbucket {{organization}} dwe itilize pou revizyon kòd.",
+      "waitingTitle": "Ap tann moun ki otorize a",
+      "waitingDescription": "Sèlman moun ki konekte Bitbucket la ka chwazi espas travay la. Mande l pou l chwazi l anvan depo yo disponib.",
+      "emptyTitle": "Pa gen espas travay Bitbucket ki disponib",
+      "emptyDescription": "Dekonekte Bitbucket, epi konekte OAuth ankò ak yon kont ki ka gen aksè nan espas travay la.",
+      "select": "Chwazi espas travay",
+      "selectFailed": "Nou pa t ka chwazi espas travay Bitbucket la. Eseye ankò."
     }
   },
   "securityAgent": {

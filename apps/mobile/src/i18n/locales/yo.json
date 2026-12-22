@@ -1596,6 +1596,16 @@
         "majority": "Ọ̀pọ̀ jù",
         "majorityDescription": "Ń dènà àkópọ̀ kìkì nígbà tí ọ̀pọ̀ àwọn akọ́ṣẹ́mọṣọ́ bá sọ àbùkù tó le jù."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Yan ààyè iṣẹ́ kan",
+      "description": "Yan ààyè iṣẹ́ Bitbucket tí {{organization}} yóò lò fún àtúnyẹ̀wò kóòdù.",
+      "waitingTitle": "Ń dúró fún olùfún ní àṣẹ",
+      "waitingDescription": "Ẹni tó so Bitbucket pọ̀ nìkan ló lè yan ààyè iṣẹ́ náà. Bèèrè lọ́wọ́ wọn kí wọ́n yan rẹ̀ ṣáájú kí àwọn ibi ìpamọ́ tó wà.",
+      "emptyTitle": "Kò sí ààyè iṣẹ́ Bitbucket tó wà",
+      "emptyDescription": "Ya Bitbucket kúrò, lẹ́yìn náà tún so OAuth pọ̀ pẹ̀lú àkọsílẹ̀ tó lè wọlé sí ààyè iṣẹ́ náà.",
+      "select": "Yan ààyè iṣẹ́",
+      "selectFailed": "A kò lè yan ààyè iṣẹ́ Bitbucket. Tún gbìyànjú."
     }
   },
   "securityAgent": {

@@ -1620,6 +1620,16 @@
         "majority": "Többségi",
         "majorityDescription": "Csak akkor blokkolja az összevonást, ha a szakértők többsége kritikus problémát jelez."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Válassz munkaterületet",
+      "description": "Válaszd ki a Bitbucket-munkaterületet, amelyet a {{organization}} a kódellenőrzéshez használ.",
+      "waitingTitle": "Várakozás az engedélyezőre",
+      "waitingDescription": "Csak az a személy választhatja ki a munkaterületet, aki csatlakoztatta a Bitbucketet. Kérd meg, hogy válassza ki, mielőtt a kódtárak elérhetővé válnak.",
+      "emptyTitle": "Nem érhető el Bitbucket-munkaterület",
+      "emptyDescription": "Válaszd le a Bitbucketet, majd csatlakoztasd újra az OAuth-t egy olyan fiókkal, amely hozzáfér a munkaterülethez.",
+      "select": "Munkaterület kiválasztása",
+      "selectFailed": "Nem sikerült kiválasztani a Bitbucket-munkaterületet. Próbáld újra."
     }
   },
   "securityAgent": {

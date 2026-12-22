@@ -1028,6 +1028,16 @@
         "majority": "Maggioranza",
         "majorityDescription": "Blocca l'unione solo se la maggior parte degli specialisti segnala un problema critico."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Scegli un'area di lavoro",
+      "description": "Seleziona l'area di lavoro Bitbucket che {{organization}} deve usare per la revisione del codice.",
+      "waitingTitle": "In attesa dell'autorizzatore",
+      "waitingDescription": "Solo la persona che ha connesso Bitbucket può scegliere l'area di lavoro. Chiedile di selezionarla prima che i repository siano disponibili.",
+      "emptyTitle": "Nessuna area di lavoro Bitbucket disponibile",
+      "emptyDescription": "Scollega Bitbucket, poi connetti di nuovo OAuth con un account che possa accedere all'area di lavoro.",
+      "select": "Seleziona area di lavoro",
+      "selectFailed": "Impossibile selezionare l'area di lavoro Bitbucket. Riprova."
     }
   },
   "securityAgent": {

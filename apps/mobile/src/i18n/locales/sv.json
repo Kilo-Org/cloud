@@ -1620,6 +1620,16 @@
         "majority": "Majoritet",
         "majorityDescription": "Blockerar sammanfogningen endast när de flesta experter rapporterar ett kritiskt problem."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Välj en arbetsyta",
+      "description": "Välj den Bitbucket-arbetsyta som {{organization}} ska använda för kodgranskning.",
+      "waitingTitle": "Väntar på den som gav behörighet",
+      "waitingDescription": "Endast den person som kopplade Bitbucket kan välja arbetsytan. Be personen välja den innan kodarkiv blir tillgängliga.",
+      "emptyTitle": "Inga Bitbucket-arbetsytor är tillgängliga",
+      "emptyDescription": "Koppla från Bitbucket och anslut sedan via OAuth igen med ett konto som har åtkomst till arbetsytan.",
+      "select": "Välj arbetsyta",
+      "selectFailed": "Det gick inte att välja Bitbucket-arbetsytan. Försök igen."
     }
   },
   "securityAgent": {

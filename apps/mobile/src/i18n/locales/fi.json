@@ -1620,6 +1620,16 @@
         "majority": "Enemmistö",
         "majorityDescription": "Estää yhdistämisen vain, jos useimmat asiantuntijat raportoivat kriittisen ongelman."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Valitse työtila",
+      "description": "Valitse Bitbucket-työtila, jota {{organization}} käyttää koodikatselmoinnissa.",
+      "waitingTitle": "Odotetaan valtuuttajaa",
+      "waitingDescription": "Vain Bitbucketin yhdistänyt henkilö voi valita työtilan. Pyydä häntä valitsemaan se, ennen kuin koodivarastot ovat käytettävissä.",
+      "emptyTitle": "Bitbucket-työtiloja ei ole saatavilla",
+      "emptyDescription": "Katkaise Bitbucket-yhteys ja yhdistä OAuth sitten uudelleen tilillä, jolla on pääsy työtilaan.",
+      "select": "Valitse työtila",
+      "selectFailed": "Bitbucket-työtilan valitseminen ei onnistunut. Yritä uudelleen."
     }
   },
   "securityAgent": {

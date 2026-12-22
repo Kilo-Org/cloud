@@ -1620,6 +1620,16 @@
         "majority": "ਬਹੁਮਤ",
         "majorityDescription": "ਸਿਰਫ਼ ਤਦ ਹੀ ਮਰਜ ਰੋਕਦਾ ਹੈ ਜਦੋਂ ਬਹੁਤੇ ਮਾਹਰ ਗੰਭੀਰ ਮੁੱਦਾ ਦੱਸਣ।"
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "ਇੱਕ ਵਰਕਸਪੇਸ ਚੁਣੋ",
+      "description": "ਉਹ Bitbucket ਵਰਕਸਪੇਸ ਚੁਣੋ ਜੋ {{organization}} ਨੂੰ ਕੋਡ ਸਮੀਖਿਆ ਲਈ ਵਰਤਣਾ ਚਾਹੀਦਾ ਹੈ।",
+      "waitingTitle": "ਅਧਿਕਾਰ ਦੇਣ ਵਾਲੇ ਦੀ ਉਡੀਕ ਹੋ ਰਹੀ ਹੈ",
+      "waitingDescription": "ਸਿਰਫ਼ ਉਹੀ ਵਿਅਕਤੀ ਵਰਕਸਪੇਸ ਚੁਣ ਸਕਦਾ ਹੈ ਜਿਸਨੇ Bitbucket ਨਾਲ ਕਨੈਕਟ ਕੀਤਾ ਹੈ। ਰਿਪੋਜ਼ਟਰੀਆਂ ਉਪਲਬਧ ਹੋਣ ਤੋਂ ਪਹਿਲਾਂ ਉਸਨੂੰ ਇਸ ਨੂੰ ਚੁਣਨ ਲਈ ਕਹੋ।",
+      "emptyTitle": "ਕੋਈ Bitbucket ਵਰਕਸਪੇਸ ਉਪਲਬਧ ਨਹੀਂ",
+      "emptyDescription": "Bitbucket ਨੂੰ ਡਿਸਕਨੈਕਟ ਕਰੋ, ਫਿਰ ਉਸ ਖਾਤੇ ਨਾਲ OAuth ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰੋ ਜੋ ਵਰਕਸਪੇਸ ਤੱਕ ਪਹੁੰਚ ਕਰ ਸਕਦਾ ਹੋਵੇ।",
+      "select": "ਵਰਕਸਪੇਸ ਚੁਣੋ",
+      "selectFailed": "Bitbucket ਵਰਕਸਪੇਸ ਚੁਣਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
     }
   },
   "securityAgent": {

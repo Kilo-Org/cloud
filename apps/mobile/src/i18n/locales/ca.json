@@ -1650,6 +1650,16 @@
         "majority": "Per majoria",
         "majorityDescription": "Bloqueja la fusió només si la majoria d'especialistes informen d'una incidència crítica."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Tria un espai de treball",
+      "description": "Selecciona l'espai de treball de Bitbucket que {{organization}} ha d'utilitzar per a la revisió de codi.",
+      "waitingTitle": "S'espera la persona que ha autoritzat la connexió",
+      "waitingDescription": "Només la persona que ha connectat Bitbucket pot triar l'espai de treball. Demana-li que el seleccioni perquè els repositoris estiguin disponibles.",
+      "emptyTitle": "No hi ha cap espai de treball de Bitbucket disponible",
+      "emptyDescription": "Desconnecta Bitbucket i torna a connectar OAuth amb un compte que pugui accedir a l'espai de treball.",
+      "select": "Selecciona l'espai de treball",
+      "selectFailed": "No s'ha pogut seleccionar l'espai de treball de Bitbucket. Torna-ho a provar."
     }
   },
   "securityAgent": {

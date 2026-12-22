@@ -1620,6 +1620,16 @@
         "majority": "බහුතරය",
         "majorityDescription": "බොහෝ විශේෂඥයින් බරපතල ගැටලුවක් වාර්තා කළ විට පමණක් ඒකාබද්ධ කිරීම වළක්වයි."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "වැඩබිමක් තෝරන්න",
+      "description": "කේත සමාලෝචනය සඳහා {{organization}} භාවිත කළ යුතු Bitbucket වැඩබිම තෝරන්න.",
+      "waitingTitle": "අවසර දෙන්නා එනතුරු බලා සිටී",
+      "waitingDescription": "Bitbucket සම්බන්ධ කළ පුද්ගලයාට පමණක් වැඩබිම තෝරා ගත හැක. ගබඩා ලබා ගත හැකි වීමට පෙර ඔවුන්ගෙන් එය තෝරන්න ඉල්ලන්න.",
+      "emptyTitle": "ලබා ගත හැකි Bitbucket වැඩබිම් නොමැත",
+      "emptyDescription": "Bitbucket සම්බන්ධතාවය ඉවත් කර, පසුව වැඩබිමට ප්‍රවේශ විය හැකි ගිණුමකින් OAuth නැවත සම්බන්ධ කරන්න.",
+      "select": "වැඩබිම තෝරන්න",
+      "selectFailed": "Bitbucket වැඩබිම තෝරා ගත නොහැකි විය. නැවත උත්සාහ කරන්න."
     }
   },
   "securityAgent": {

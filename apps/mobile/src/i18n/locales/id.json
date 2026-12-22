@@ -1054,6 +1054,16 @@
         "majority": "Mayoritas",
         "majorityDescription": "Memblokir penggabungan hanya jika sebagian besar spesialis melaporkan masalah kritis."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Pilih ruang kerja",
+      "description": "Pilih ruang kerja Bitbucket yang harus digunakan {{organization}} untuk tinjauan kode.",
+      "waitingTitle": "Menunggu pemberi otorisasi",
+      "waitingDescription": "Hanya orang yang menghubungkan Bitbucket yang dapat memilih ruang kerja. Minta mereka memilihnya sebelum repositori tersedia.",
+      "emptyTitle": "Tidak ada ruang kerja Bitbucket yang tersedia",
+      "emptyDescription": "Putuskan koneksi Bitbucket, lalu hubungkan OAuth lagi dengan akun yang dapat mengakses ruang kerja.",
+      "select": "Pilih ruang kerja",
+      "selectFailed": "Tidak dapat memilih ruang kerja Bitbucket. Coba lagi."
     }
   },
   "securityAgent": {

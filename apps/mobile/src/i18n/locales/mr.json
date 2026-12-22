@@ -1620,6 +1620,16 @@
         "majority": "बहुमत",
         "majorityDescription": "बहुतेक तज्ज्ञांनी गंभीर समस्या नोंदवल्यासच मर्ज रोखते."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "वर्कस्पेस निवडा",
+      "description": "{{organization}} ने कोड पुनरावलोकनासाठी वापरायचे Bitbucket वर्कस्पेस निवडा.",
+      "waitingTitle": "अधिकृत करणाऱ्याची प्रतीक्षा",
+      "waitingDescription": "फक्त Bitbucket कनेक्ट केलेली व्यक्तीच वर्कस्पेस निवडू शकते. रिपॉझिटरी उपलब्ध होण्यापूर्वी त्यांना ते निवडण्यास सांगा.",
+      "emptyTitle": "कोणतेही Bitbucket वर्कस्पेस उपलब्ध नाहीत",
+      "emptyDescription": "Bitbucket डिस्कनेक्ट करा, नंतर वर्कस्पेसला प्रवेश असलेल्या खात्याने OAuth पुन्हा कनेक्ट करा.",
+      "select": "वर्कस्पेस निवडा",
+      "selectFailed": "Bitbucket वर्कस्पेस निवडता आले नाही. पुन्हा प्रयत्न करा."
     }
   },
   "securityAgent": {

@@ -128,6 +128,45 @@ describe('bitbucketRepair', () => {
     ).toEqual({ kind: 'manage-connection' });
   });
 
+  it('offers workspace selection for a pending OAuth authorization the reader can manage', () => {
+    expect(
+      bitbucketRepair(
+        readiness({
+          connected: false,
+          ready: false,
+          integrationId: null,
+          workspace: null,
+          missingRequiredScopes: ['account', 'repository'],
+          repositoryCache: { status: 'uninitialized', repositories: [], syncedAt: null },
+        }),
+        { method: 'oauth', status: 'workspace_selection_required', canManage: true }
+      )
+    ).toEqual({ kind: 'select-workspace' });
+  });
+
+  it('keeps other OAuth states and unmanaged selection on the managed connection path', () => {
+    const disconnected = readiness({
+      connected: false,
+      ready: false,
+      integrationId: null,
+      workspace: null,
+      missingRequiredScopes: ['account', 'repository'],
+      repositoryCache: { status: 'uninitialized', repositories: [], syncedAt: null },
+    });
+    for (const status of ['connected', 'reconnect_required'] as const) {
+      expect(bitbucketRepair(disconnected, { method: 'oauth', status, canManage: true })).toEqual({
+        kind: 'manage-connection',
+      });
+    }
+    expect(
+      bitbucketRepair(disconnected, {
+        method: 'oauth',
+        status: 'workspace_selection_required',
+        canManage: false,
+      })
+    ).toEqual({ kind: 'manage-connection' });
+  });
+
   it('connects when the status read names a token row the readiness read cannot name', () => {
     // Only an OAuth authorization makes the form refuse to connect; a token
     // row the readiness read did not report still needs the token form.

@@ -1620,6 +1620,16 @@
         "majority": "Koʻpchilik",
         "majorityDescription": "Birlashtirishni faqat mutaxassislarning koʻpchiligi jiddiy muammoni xabar qilganda toʻsadi."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Ish maydonini tanlang",
+      "description": "{{organization}} kodni ko'rib chiqish uchun foydalanadigan Bitbucket ish maydonini tanlang.",
+      "waitingTitle": "Ruxsat beruvchi kutilmoqda",
+      "waitingDescription": "Ish maydonini faqat Bitbucketni ulagan shaxs tanlashi mumkin. Repozitoriyalar mavjud bo'lishidan oldin undan uni tanlashni so'rang.",
+      "emptyTitle": "Mavjud Bitbucket ish maydonlari yo'q",
+      "emptyDescription": "Bitbucket ulanishini uzib, so'ng ish maydoniga kirisha oladigan hisob bilan OAuth orqali qayta ulaning.",
+      "select": "Ish maydonini tanlash",
+      "selectFailed": "Bitbucket ish maydonini tanlab bo'lmadi. Qayta urinib ko'ring."
     }
   },
   "securityAgent": {

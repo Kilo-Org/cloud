@@ -1595,6 +1595,16 @@
         "majority": "Ọtụtụ",
         "majorityDescription": "Na-egbochi njikọta naanị mgbe ọtụtụ ndị ọkachamara kọrọ nsogbu dị oké njọ."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Họrọ oghere ọrụ",
+      "description": "Họrọ oghere ọrụ Bitbucket nke {{organization}} ga-eji maka nyocha koodu.",
+      "waitingTitle": "Na-eche onye na-enye ikike",
+      "waitingDescription": "Naanị onye jikọrọ Bitbucket nwere ike ịhọrọ oghere ọrụ ahụ. Gwa ya ka ọ họrọ ya tupu ebe nchekwa adị.",
+      "emptyTitle": "Enweghị oghere ọrụ Bitbucket ọ bụla dị",
+      "emptyDescription": "Kwụpụ Bitbucket, wee jikọọ OAuth ọzọ na akaụntụ nwere ike ịnweta oghere ọrụ ahụ.",
+      "select": "Họrọ oghere ọrụ",
+      "selectFailed": "Enweghị ike ịhọrọ oghere ọrụ Bitbucket. Nwaa ọzọ."
     }
   },
   "securityAgent": {

@@ -1062,6 +1062,16 @@
         "majority": "רוב",
         "majorityDescription": "חוסם את המיזוג רק כשרוב המומחים מדווחים על בעיה קריטית."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "בחירת סביבת עבודה",
+      "description": "בחר את סביבת העבודה של Bitbucket שבה ישתמש {{organization}} לסקירת קוד.",
+      "waitingTitle": "ממתין למאשר",
+      "waitingDescription": "רק מי שחיבר את Bitbucket יכול לבחור את סביבת העבודה. בקש ממנו לבחור אותה לפני שהמאגרים יהיו זמינים.",
+      "emptyTitle": "אין סביבות עבודה זמינות ב-Bitbucket",
+      "emptyDescription": "נתק את Bitbucket, ואז התחבר מחדש באמצעות OAuth עם חשבון שיש לו גישה לסביבת העבודה.",
+      "select": "בחירת סביבת עבודה",
+      "selectFailed": "לא ניתן היה לבחור את סביבת העבודה של Bitbucket. נסה שוב."
     }
   },
   "securityAgent": {

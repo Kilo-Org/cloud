@@ -1620,6 +1620,16 @@
         "majority": "اکثریت",
         "majorityDescription": "یوځای کول یوازې هغه وخت بندوي چې د متخصصینو اکثریت یوه بحراني ستونزه راپور کړي."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "یو کاري چاپېریال غوره کړئ",
+      "description": "هغه Bitbucket کاري چاپېریال غوره کړئ چې {{organization}} باید د کوډ بیاکتنې لپاره یې وکاروي.",
+      "waitingTitle": "د اجازه ورکوونکي په تمه",
+      "waitingDescription": "یوازې هغه کس چې Bitbucket یې وصل کړی دی کولی شي کاري چاپېریال غوره کړي. له هغه څخه وغواړئ چې دا د زېرمتونونو له شتون دمخه غوره کړي.",
+      "emptyTitle": "هېڅ د Bitbucket کاري چاپېریال نشته",
+      "emptyDescription": "Bitbucket قطع کړئ، بیا OAuth د هغه حساب سره بیا وصل کړئ چې کاري چاپېریال ته لاسرسی لري.",
+      "select": "کاري چاپېریال غوره کړئ",
+      "selectFailed": "د Bitbucket کاري چاپېریال غوره نه شو. بیا هڅه وکړئ."
     }
   },
   "securityAgent": {

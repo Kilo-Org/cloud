@@ -1620,6 +1620,16 @@
         "majority": "Flertall",
         "majorityDescription": "Blokkerer flettingen bare når de fleste spesialistene rapporterer et kritisk problem."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Velg et arbeidsområde",
+      "description": "Velg Bitbucket-arbeidsområdet som {{organization}} skal bruke til kodegjennomgang.",
+      "waitingTitle": "Venter på godkjenneren",
+      "waitingDescription": "Bare personen som koblet til Bitbucket, kan velge arbeidsområdet. Be vedkommende velge det før kodelagrene blir tilgjengelige.",
+      "emptyTitle": "Ingen Bitbucket-arbeidsområder er tilgjengelige",
+      "emptyDescription": "Koble fra Bitbucket, og koble deretter til OAuth på nytt med en konto som har tilgang til arbeidsområdet.",
+      "select": "Velg arbeidsområde",
+      "selectFailed": "Kunne ikke velge Bitbucket-arbeidsområdet. Prøv igjen."
     }
   },
   "securityAgent": {

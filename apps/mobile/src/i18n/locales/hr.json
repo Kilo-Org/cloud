@@ -1650,6 +1650,16 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina stručnjaka prijavi kritičan problem."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Odaberi radni prostor",
+      "description": "Odaberi radni prostor na Bitbucketu koji {{organization}} treba koristiti za pregled koda.",
+      "waitingTitle": "Čekanje na osobu koja daje ovlaštenje",
+      "waitingDescription": "Samo osoba koja je povezala Bitbucket može odabrati radni prostor. Zamoli je da ga odabere prije nego repozitoriji postanu dostupni.",
+      "emptyTitle": "Nema dostupnih radnih prostora na Bitbucketu",
+      "emptyDescription": "Odspoji Bitbucket, a zatim ponovno poveži OAuth s računom koji može pristupiti radnom prostoru.",
+      "select": "Odaberi radni prostor",
+      "selectFailed": "Nije moguće odabrati radni prostor na Bitbucketu. Pokušaj ponovno."
     }
   },
   "securityAgent": {

@@ -1680,6 +1680,16 @@
         "majority": "Večina",
         "majorityDescription": "Blokira združitev le, ko večina strokovnjakov prijavi kritično težavo."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Izberi delovni prostor",
+      "description": "Izberi delovni prostor Bitbucket, ki naj ga {{organization}} uporablja za pregled kode.",
+      "waitingTitle": "Čakanje na pooblaščenca",
+      "waitingDescription": "Delovni prostor lahko izbere samo oseba, ki je povezala Bitbucket. Prosi jo, naj ga izbere, preden so na voljo skladišča.",
+      "emptyTitle": "Ni razpoložljivih delovnih prostorov Bitbucket",
+      "emptyDescription": "Prekini povezavo z Bitbucketom, nato znova poveži OAuth z računom, ki lahko dostopa do delovnega prostora.",
+      "select": "Izberi delovni prostor",
+      "selectFailed": "Delovnega prostora Bitbucket ni bilo mogoče izbrati. Poskusi znova."
     }
   },
   "securityAgent": {

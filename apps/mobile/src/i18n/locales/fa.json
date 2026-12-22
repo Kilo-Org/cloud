@@ -1620,6 +1620,16 @@
         "majority": "اکثریت",
         "majorityDescription": "فقط زمانی مانع ادغام می‌شود که بیشتر متخصصان مشکلی بحرانی گزارش کنند."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "یک فضای کاری انتخاب کنید",
+      "description": "فضای کاری Bitbucket را انتخاب کنید که {{organization}} باید برای بازبینی کد استفاده کند.",
+      "waitingTitle": "در انتظار فرد مجازکننده",
+      "waitingDescription": "فقط فردی که Bitbucket را متصل کرده می‌تواند فضای کاری را انتخاب کند. از آن‌ها بخواهید آن را انتخاب کنند تا مخازن در دسترس قرار گیرند.",
+      "emptyTitle": "هیچ فضای کاری Bitbucket در دسترس نیست",
+      "emptyDescription": "اتصال Bitbucket را قطع کنید، سپس OAuth را دوباره با حسابی که به فضای کاری دسترسی دارد وصل کنید.",
+      "select": "انتخاب فضای کاری",
+      "selectFailed": "انتخاب فضای کاری Bitbucket ممکن نشد. دوباره تلاش کنید."
     }
   },
   "securityAgent": {

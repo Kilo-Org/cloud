@@ -1594,6 +1594,16 @@
         "majority": "Majoriti",
         "majorityDescription": "Menyekat penggabungan hanya apabila majoriti pakar melaporkan isu kritikal."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Pilih ruang kerja",
+      "description": "Pilih ruang kerja Bitbucket yang patut digunakan oleh {{organization}} untuk semakan kod.",
+      "waitingTitle": "Menunggu pemberi kebenaran",
+      "waitingDescription": "Hanya orang yang menyambungkan Bitbucket boleh memilih ruang kerja. Mintalah mereka memilihnya sebelum repositori tersedia.",
+      "emptyTitle": "Tiada ruang kerja Bitbucket tersedia",
+      "emptyDescription": "Putuskan sambungan Bitbucket, kemudian sambungkan OAuth semula dengan akaun yang boleh mengakses ruang kerja.",
+      "select": "Pilih ruang kerja",
+      "selectFailed": "Tidak dapat memilih ruang kerja Bitbucket. Cuba lagi."
     }
   },
   "securityAgent": {

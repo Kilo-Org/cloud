@@ -1058,6 +1058,16 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeert de samenvoeging alleen wanneer de meeste deskundigen een kritiek probleem melden."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Kies een werkruimte",
+      "description": "Selecteer de Bitbucket-werkruimte die {{organization}} moet gebruiken voor codebeoordeling.",
+      "waitingTitle": "Wachten op de persoon die heeft geautoriseerd",
+      "waitingDescription": "Alleen de persoon die Bitbucket heeft gekoppeld, kan de werkruimte kiezen. Vraag die persoon om deze te selecteren voordat repositories beschikbaar zijn.",
+      "emptyTitle": "Geen Bitbucket-werkruimten beschikbaar",
+      "emptyDescription": "Koppel Bitbucket los en maak vervolgens opnieuw verbinding via OAuth met een account dat toegang heeft tot de werkruimte.",
+      "select": "Werkruimte selecteren",
+      "selectFailed": "De Bitbucket-werkruimte kon niet worden geselecteerd. Probeer het opnieuw."
     }
   },
   "securityAgent": {

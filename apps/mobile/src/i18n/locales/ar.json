@@ -1074,6 +1074,16 @@
         "majority": "بالأغلبية",
         "majorityDescription": "يمنع الدمج فقط عندما تبلّغ أغلبية المتخصصين عن مشكلة حرجة."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "اختر مساحة عمل",
+      "description": "اختر مساحة عمل Bitbucket التي ستستخدمها {{organization}} لمراجعة الكود.",
+      "waitingTitle": "في انتظار المُخوِّل",
+      "waitingDescription": "يمكن فقط للشخص الذي ربط Bitbucket اختيار مساحة العمل. اطلب منه اختيارها قبل أن تصبح المستودعات متاحة.",
+      "emptyTitle": "لا توجد مساحات عمل Bitbucket متاحة",
+      "emptyDescription": "افصل اتصال Bitbucket، ثم أعد الربط عبر OAuth بحساب يمكنه الوصول إلى مساحة العمل.",
+      "select": "اختر مساحة العمل",
+      "selectFailed": "تعذّر اختيار مساحة عمل Bitbucket. حاول مرة أخرى."
     }
   },
   "securityAgent": {

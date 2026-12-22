@@ -1710,6 +1710,16 @@
         "majority": "Tromlach",
         "majorityDescription": "Ní bhacann sé an cumasc ach nuair a thuairiscíonn formhór na speisialtóirí fadhb chriticiúil."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Roghnaigh spás oibre",
+      "description": "Roghnaigh an spás oibre Bitbucket ba chóir do {{organization}} a úsáid le haghaidh athbhreithniú cóid.",
+      "waitingTitle": "Ag fanacht leis an údaraitheoir",
+      "waitingDescription": "Ní féidir ach leis an duine a cheangail Bitbucket an spás oibre a roghnú. Iarr ar an duine sin é a roghnú sula mbeidh na stórtha ar fáil.",
+      "emptyTitle": "Níl aon spásanna oibre Bitbucket ar fáil",
+      "emptyDescription": "Dícheangail Bitbucket, ansin ceangail OAuth arís le cuntas a bhfuil rochtain aige ar an spás oibre.",
+      "select": "Roghnaigh spás oibre",
+      "selectFailed": "Níorbh fhéidir spás oibre Bitbucket a roghnú. Bain triail as arís."
     }
   },
   "securityAgent": {

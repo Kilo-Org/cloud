@@ -1620,6 +1620,16 @@
         "majority": "Gehiengoa",
         "majorityDescription": "Bateratzea blokeatzen du espezialista gehienek arazo kritiko bat jakinarazten dutenean soilik."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Aukeratu lan-eremu bat",
+      "description": "Hautatu {{organization}} erakundeak kode-berrikuspenerako erabiliko duen Bitbucket lan-eremua.",
+      "waitingTitle": "Baimena eman duenaren zain",
+      "waitingDescription": "Bitbucket konektatu zuen pertsonak soilik aukeratu dezake lan-eremua. Eskatu berari lan-eremua hautatzea biltegiak erabilgarri egon aurretik.",
+      "emptyTitle": "Ez dago Bitbucket lan-eremurik erabilgarri",
+      "emptyDescription": "Deskonektatu Bitbucket, eta gero konektatu berriro OAuth lan-eremura sarbidea duen kontu batekin.",
+      "select": "Hautatu lan-eremua",
+      "selectFailed": "Ezin izan da Bitbucket lan-eremua hautatu. Saiatu berriro."
     }
   },
   "securityAgent": {

@@ -1620,6 +1620,16 @@
         "majority": "બહુમતી",
         "majorityDescription": "મોટાભાગના નિષ્ણાતો ગંભીર સમસ્યાની જાણ કરે ત્યારે જ મર્જ અટકાવે છે."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "વર્કસ્પેસ પસંદ કરો",
+      "description": "{{organization}} કોડ સમીક્ષા માટે જે Bitbucket વર્કસ્પેસનો ઉપયોગ કરશે તે પસંદ કરો.",
+      "waitingTitle": "અધિકૃત કરનારની પ્રતીક્ષા",
+      "waitingDescription": "ફક્ત Bitbucket કનેક્ટ કરનાર વ્યક્તિ જ વર્કસ્પેસ પસંદ કરી શકે છે. રિપોઝિટરીઓ ઉપલબ્ધ થાય તે પહેલાં તેમને તે પસંદ કરવા કહો.",
+      "emptyTitle": "કોઈ Bitbucket વર્કસ્પેસ ઉપલબ્ધ નથી",
+      "emptyDescription": "Bitbucket ડિસ્કનેક્ટ કરો, પછી વર્કસ્પેસની ઍક્સેસ ધરાવતા ખાતા વડે OAuth ફરીથી કનેક્ટ કરો.",
+      "select": "વર્કસ્પેસ પસંદ કરો",
+      "selectFailed": "Bitbucket વર્કસ્પેસ પસંદ કરી શકાયું નહીં. ફરી પ્રયાસ કરો."
     }
   },
   "securityAgent": {

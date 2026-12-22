@@ -1620,6 +1620,16 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeer die samesmelting net wanneer die meeste spesialiste 'n kritieke kwessie rapporteer."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Kies 'n werkruimte",
+      "description": "Kies die Bitbucket-werkruimte wat {{organization}} vir kodehersiening moet gebruik.",
+      "waitingTitle": "Wag vir die magtigingspersoon",
+      "waitingDescription": "Slegs die persoon wat Bitbucket gekoppel het, kan die werkruimte kies. Vra hulle om dit te kies voordat bewaarplekke beskikbaar is.",
+      "emptyTitle": "Geen Bitbucket-werkruimtes is beskikbaar nie",
+      "emptyDescription": "Ontkoppel Bitbucket en koppel dan weer OAuth met 'n rekening wat toegang tot die werkruimte het.",
+      "select": "Kies werkruimte",
+      "selectFailed": "Kon nie die Bitbucket-werkruimte kies nie. Probeer weer."
     }
   },
   "securityAgent": {

@@ -1650,6 +1650,16 @@
         "majority": "Vairākums",
         "majorityDescription": "Bloķē apvienošanu tikai tad, ja vairākums speciālistu ziņo kritisku problēmu."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Izvēlies darbvietu",
+      "description": "Izvēlies Bitbucket darbvietu, ko {{organization}} izmantos koda pārskatīšanai.",
+      "waitingTitle": "Gaida autorizētāju",
+      "waitingDescription": "Tikai persona, kas savienoja Bitbucket, var izvēlēties darbvietu. Lūdz viņu izvēlēties to, pirms repozitoriji kļūst pieejami.",
+      "emptyTitle": "Nav pieejamu Bitbucket darbvietu",
+      "emptyDescription": "Atvieno Bitbucket, pēc tam atkārtoti savieno OAuth ar kontu, kuram ir piekļuve darbvietai.",
+      "select": "Izvēlies darbvietu",
+      "selectFailed": "Neizdevās izvēlēties Bitbucket darbvietu. Mēģini vēlreiz."
     }
   },
   "securityAgent": {

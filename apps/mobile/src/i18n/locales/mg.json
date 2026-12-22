@@ -1620,6 +1620,16 @@
         "majority": "Maro an'isa",
         "majorityDescription": "Manakana ny fampiraisana ihany raha ny ankamaroan'ny manam-pahaizana no mitatitra olana mafy."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Safidio ny sehatra fiasana",
+      "description": "Safidio ny sehatra fiasana Bitbucket hampiasain'ny {{organization}} amin'ny fanamarinana kaody.",
+      "waitingTitle": "Miandry ilay mpanome alalana",
+      "waitingDescription": "Ny olona nampifandray an'i Bitbucket ihany no afaka misafidy ny sehatra fiasana. Angataho izy hisafidy izany alohan'ny ahazoana ny tahirin-kaody.",
+      "emptyTitle": "Tsy misy sehatra fiasana Bitbucket azo ampiasaina",
+      "emptyDescription": "Esory ny fifandraisana amin'i Bitbucket, dia ampifandraiso indray ny OAuth amin'ny kaonty afaka miditra amin'ny sehatra fiasana.",
+      "select": "Safidio ny sehatra fiasana",
+      "selectFailed": "Tsy nety nisafidy ny sehatra fiasana Bitbucket. Andramo indray."
     }
   },
   "securityAgent": {

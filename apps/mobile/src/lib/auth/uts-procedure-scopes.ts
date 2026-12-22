@@ -294,6 +294,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.bitbucket.disconnect': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'organizations.bitbucket.refreshRepositories': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'organizations.bitbucket.replaceToken': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
+  'organizations.bitbucket.selectWorkspace': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'slack.uninstallApp': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   // kilo-api:organizations.members.write
   'organizations.members.deleteInvite': KILO_API_UTS_SCOPES.organizationsMembersWrite,

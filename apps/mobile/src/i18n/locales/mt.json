@@ -1710,6 +1710,16 @@
         "majority": "Maġġoranza",
         "majorityDescription": "Jibblokka l-għaqda biss meta l-maġġoranza tal-ispeċjalisti tirrapporta problema kritika."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Agħżel spazju tax-xogħol",
+      "description": "Agħżel l-ispazju tax-xogħol ta' Bitbucket li {{organization}} għandu juża għar-reviżjoni tal-kodiċi.",
+      "waitingTitle": "Qed nistenna lill-awtorizzatur",
+      "waitingDescription": "Il-persuna li qabbdet Bitbucket biss tista' tagħżel l-ispazju tax-xogħol. Itlobha tagħżlu qabel ma jkunu disponibbli r-repożitorji.",
+      "emptyTitle": "M'hemm l-ebda spazju tax-xogħol ta' Bitbucket disponibbli",
+      "emptyDescription": "Iddiskonnettja Bitbucket, imbagħad erġa' qabbad OAuth b'kont li jista' jaċċessa l-ispazju tax-xogħol.",
+      "select": "Agħżel spazju tax-xogħol",
+      "selectFailed": "Ma setax jintgħażel l-ispazju tax-xogħol ta' Bitbucket. Erġa' pprova."
     }
   },
   "securityAgent": {

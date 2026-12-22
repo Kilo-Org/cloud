@@ -1058,6 +1058,16 @@
         "majority": "Mehrheit",
         "majorityDescription": "Blockiert den Merge nur, wenn die meisten Spezialisten ein kritisches Problem melden."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Workspace auswählen",
+      "description": "Wähle den Bitbucket-Workspace aus, den {{organization}} für Code-Review verwenden soll.",
+      "waitingTitle": "Warten auf die autorisierende Person",
+      "waitingDescription": "Nur die Person, die Bitbucket verbunden hat, kann den Workspace auswählen. Bitte sie, ihn auszuwählen, bevor Repositories verfügbar sind.",
+      "emptyTitle": "Keine Bitbucket-Workspaces verfügbar",
+      "emptyDescription": "Trenne die Bitbucket-Verbindung und verbinde dich dann erneut über OAuth mit einem Konto, das auf den Workspace zugreifen kann.",
+      "select": "Workspace auswählen",
+      "selectFailed": "Der Bitbucket-Workspace konnte nicht ausgewählt werden. Versuche es erneut."
     }
   },
   "securityAgent": {

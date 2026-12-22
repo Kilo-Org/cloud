@@ -1032,6 +1032,16 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a mesclagem apenas quando a maioria dos especialistas relata um problema crítico."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Escolha um espaço de trabalho",
+      "description": "Selecione o espaço de trabalho do Bitbucket que {{organization}} deve usar para revisão de código.",
+      "waitingTitle": "Aguardando o autorizador",
+      "waitingDescription": "Somente a pessoa que conectou o Bitbucket pode escolher o espaço de trabalho. Peça a ela para selecioná-lo antes que os repositórios fiquem disponíveis.",
+      "emptyTitle": "Nenhum espaço de trabalho do Bitbucket disponível",
+      "emptyDescription": "Desconecte o Bitbucket e conecte o OAuth novamente com uma conta que possa acessar o espaço de trabalho.",
+      "select": "Selecionar espaço de trabalho",
+      "selectFailed": "Não foi possível selecionar o espaço de trabalho do Bitbucket. Tente novamente."
     }
   },
   "securityAgent": {

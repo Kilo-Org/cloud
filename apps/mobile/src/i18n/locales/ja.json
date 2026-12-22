@@ -1054,6 +1054,16 @@
         "majority": "多数決",
         "majorityDescription": "過半数のスペシャリストが重大な問題を報告した場合にのみマージをブロックします。"
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "ワークスペースを選択",
+      "description": "{{organization}}がコードレビューに使用するBitbucketワークスペースを選択してください。",
+      "waitingTitle": "認可者の操作を待っています",
+      "waitingDescription": "Bitbucketを接続した本人のみがワークスペースを選択できます。リポジトリが利用可能になる前に、その人に選択を依頼してください。",
+      "emptyTitle": "利用可能なBitbucketワークスペースがありません",
+      "emptyDescription": "Bitbucketの接続を解除してから、ワークスペースにアクセスできるアカウントでOAuthに再接続してください。",
+      "select": "ワークスペースを選択",
+      "selectFailed": "Bitbucketワークスペースを選択できませんでした。もう一度お試しください。"
     }
   },
   "securityAgent": {

@@ -1058,6 +1058,16 @@
         "majority": "Đa số",
         "majorityDescription": "Chỉ chặn việc hợp nhất khi đa số chuyên gia báo cáo vấn đề nghiêm trọng."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Chọn không gian làm việc",
+      "description": "Chọn không gian làm việc Bitbucket mà {{organization}} sẽ dùng để rà soát mã.",
+      "waitingTitle": "Đang chờ người cấp quyền",
+      "waitingDescription": "Chỉ người đã kết nối Bitbucket mới có thể chọn không gian làm việc. Hãy nhờ họ chọn trước khi kho lưu trữ có sẵn.",
+      "emptyTitle": "Không có không gian làm việc Bitbucket nào",
+      "emptyDescription": "Ngắt kết nối Bitbucket, rồi kết nối lại OAuth bằng tài khoản có thể truy cập không gian làm việc.",
+      "select": "Chọn không gian làm việc",
+      "selectFailed": "Không thể chọn không gian làm việc Bitbucket. Hãy thử lại."
     }
   },
   "securityAgent": {

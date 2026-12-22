@@ -1620,6 +1620,16 @@
         "majority": "Nakararami",
         "majorityDescription": "Hinaharangan lang ang merge kapag karamihan ng espesyalista ay nag-ulat ng kritikal na isyu."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Pumili ng workspace",
+      "description": "Piliin ang workspace ng Bitbucket na dapat gamitin ng {{organization}} para sa pagsusuri ng code.",
+      "waitingTitle": "Naghihintay sa nagbigay ng pahintulot",
+      "waitingDescription": "Tanging ang taong nagkonekta sa Bitbucket ang makakapili ng workspace. Hilingin sa kanila na piliin ito bago magamit ang mga repository.",
+      "emptyTitle": "Walang magagamit na workspace sa Bitbucket",
+      "emptyDescription": "I-disconnect ang Bitbucket, pagkatapos ay kumonekta muli sa OAuth gamit ang account na may access sa workspace.",
+      "select": "Piliin ang workspace",
+      "selectFailed": "Hindi mapili ang workspace ng Bitbucket. Subukang muli."
     }
   },
   "securityAgent": {

@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 import { BitbucketConnectForm } from '@/components/code-reviewer/bitbucket-connect-form';
+import { BitbucketWorkspacePicker } from '@/components/code-reviewer/bitbucket-workspace-picker';
 import { StateAction } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
@@ -116,6 +117,9 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   // A workspace connected through Bitbucket OAuth has no token integration to
   // name, so the sheet is about the connection itself rather than about a form.
   const managesExisting = repair?.kind === 'manage-connection';
+  // A pending OAuth authorization can still finish in the app when this reader
+  // is the authorizing owner or billing manager.
+  const selectsWorkspace = repair?.kind === 'select-workspace';
   // Until the two reads settle the sheet cannot know which repair it will
   // offer, and a failed read leaves the answer unknown, not "not connected":
   // the title names the platform in both cases instead of promising a form the
@@ -132,13 +136,17 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   // because the body refuses that reconnect.
   const platformTitle = t('agentChat.repoPicker.platformBitbucket');
   let title = platformTitle;
-  if (readsSettled && !managesExisting) {
-    if (integrationId === null) {
-      title = canManage
-        ? t('common.connectBitbucket')
-        : t('prReview.connect.bitbucketNotConnectedTitle');
-    } else if (canManage) {
-      title = t('prReview.connect.reconnectTitleBitbucket');
+  if (readsSettled) {
+    if (selectsWorkspace && canManage) {
+      title = t('codeReviewer.bitbucketWorkspacePicker.title');
+    } else if (!managesExisting) {
+      if (integrationId === null) {
+        title = canManage
+          ? t('common.connectBitbucket')
+          : t('prReview.connect.bitbucketNotConnectedTitle');
+      } else if (canManage) {
+        title = t('prReview.connect.reconnectTitleBitbucket');
+      }
     }
   }
 
@@ -274,6 +282,25 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
           showBack={false}
           action={deniedAction}
         />
+      );
+    }
+
+    if (
+      selectsWorkspace &&
+      status.data.method === 'oauth' &&
+      status.data.status === 'workspace_selection_required'
+    ) {
+      return (
+        <SheetScrollView
+          className="flex-1 bg-background"
+          contentContainerClassName={SCREEN_BODY_CLASS}
+        >
+          <BitbucketWorkspacePicker
+            scope={scope}
+            organizationName={org.organizationName}
+            status={status.data}
+          />
+        </SheetScrollView>
       );
     }
 

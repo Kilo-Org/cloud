@@ -1561,6 +1561,16 @@
       "tokenPlaceholder": "Workspace access token",
       "tokenRefused": "Bitbucket did not accept this workspace token. Check that it has the scopes above, then try again."
     },
+    "bitbucketWorkspacePicker": {
+      "title": "Choose a workspace",
+      "description": "Select the Bitbucket workspace {{organization}} should use for code review.",
+      "waitingTitle": "Waiting for the authorizer",
+      "waitingDescription": "Only the person who connected Bitbucket can choose the workspace. Ask them to select it before repositories are available.",
+      "emptyTitle": "No Bitbucket workspaces available",
+      "emptyDescription": "Disconnect Bitbucket, then connect OAuth again with an account that can access the workspace.",
+      "select": "Select workspace",
+      "selectFailed": "Couldn't select the Bitbucket workspace. Try again."
+    },
     "scopeList": {
       "personalStillAvailable": "Personal repositories are still available below.",
       "viewOnly": "View only"

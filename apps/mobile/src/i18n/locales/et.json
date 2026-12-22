@@ -1620,6 +1620,16 @@
         "majority": "Enamus",
         "majorityDescription": "Blokeerib ühendamise ainult siis, kui enamik spetsialiste teatab kriitilisest probleemist."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Vali tööruum",
+      "description": "Vali Bitbucketi tööruum, mida {{organization}} peaks koodi ülevaatamiseks kasutama.",
+      "waitingTitle": "Volitaja ootamine",
+      "waitingDescription": "Ainult Bitbucketi ühendanud isik saab tööruumi valida. Palu tal see valida enne, kui hoidlad on saadaval.",
+      "emptyTitle": "Bitbucketi tööruume pole saadaval",
+      "emptyDescription": "Katkesta Bitbucketi ühendus, seejärel ühenda OAuth uuesti kontoga, millel on tööruumile juurdepääs.",
+      "select": "Vali tööruum",
+      "selectFailed": "Bitbucketi tööruumi ei õnnestunud valida. Proovi uuesti."
     }
   },
   "securityAgent": {

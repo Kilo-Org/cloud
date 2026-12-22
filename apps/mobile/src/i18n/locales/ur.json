@@ -1620,6 +1620,16 @@
         "majority": "اکثریتی",
         "majorityDescription": "مرج صرف اس وقت روکتا ہے جب زیادہ تر ماہرین کسی سنگین مسئلے کی اطلاع دیں۔"
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "ورک اسپیس منتخب کریں",
+      "description": "وہ Bitbucket ورک اسپیس منتخب کریں جو {{organization}} کوڈ جائزے کے لیے استعمال کرے۔",
+      "waitingTitle": "مجاز کنندہ کا انتظار",
+      "waitingDescription": "صرف وہی شخص ورک اسپیس منتخب کر سکتا ہے جس نے Bitbucket منسلک کیا ہو۔ ریپوزٹریز دستیاب ہونے سے پہلے ان سے اسے منتخب کرنے کو کہیں۔",
+      "emptyTitle": "کوئی Bitbucket ورک اسپیس دستیاب نہیں ہے",
+      "emptyDescription": "Bitbucket کو منقطع کریں، پھر کسی ایسے اکاؤنٹ سے OAuth دوبارہ منسلک کریں جو ورک اسپیس تک رسائی رکھتا ہو۔",
+      "select": "ورک اسپیس منتخب کریں",
+      "selectFailed": "Bitbucket ورک اسپیس منتخب نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
     }
   },
   "securityAgent": {

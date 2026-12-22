@@ -1058,6 +1058,16 @@
         "majority": "Çoğunluk",
         "majorityDescription": "Birleştirmeyi yalnızca uzmanların çoğu kritik bir sorun bildirirse engeller."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Bir çalışma alanı seçin",
+      "description": "{{organization}} kuruluşunun kod incelemesi için kullanacağı Bitbucket çalışma alanını seçin.",
+      "waitingTitle": "Yetkilendiren kişi bekleniyor",
+      "waitingDescription": "Çalışma alanını yalnızca Bitbucket'ı bağlayan kişi seçebilir. Depolar kullanılabilir hale gelmeden önce bu kişiden çalışma alanını seçmesini isteyin.",
+      "emptyTitle": "Kullanılabilir Bitbucket çalışma alanı yok",
+      "emptyDescription": "Bitbucket bağlantısını kesin, ardından çalışma alanına erişimi olan bir hesapla OAuth bağlantısını yeniden kurun.",
+      "select": "Çalışma alanı seç",
+      "selectFailed": "Bitbucket çalışma alanı seçilemedi. Tekrar deneyin."
     }
   },
   "securityAgent": {

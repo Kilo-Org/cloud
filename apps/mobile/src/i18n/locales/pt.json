@@ -1680,6 +1680,16 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a fusão apenas quando a maioria dos especialistas comunica um problema crítico."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Escolhe um espaço de trabalho",
+      "description": "Seleciona o espaço de trabalho do Bitbucket que {{organization}} deve utilizar para a revisão de código.",
+      "waitingTitle": "A aguardar o autorizador",
+      "waitingDescription": "Apenas a pessoa que ligou o Bitbucket pode escolher o espaço de trabalho. Pede-lhe que o selecione antes de os repositórios ficarem disponíveis.",
+      "emptyTitle": "Não há espaços de trabalho do Bitbucket disponíveis",
+      "emptyDescription": "Desliga o Bitbucket e volta a ligar o OAuth com uma conta que consiga aceder ao espaço de trabalho.",
+      "select": "Selecionar espaço de trabalho",
+      "selectFailed": "Não foi possível selecionar o espaço de trabalho do Bitbucket. Tenta novamente."
     }
   },
   "securityAgent": {

@@ -337,6 +337,16 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Bitbucket workspace picker states
+    // (`kiloapp:///dev/bitbucket-workspace-picker-fixture/<state>`): the fixture
+    // renders each fixed state while signed out.
+    const bitbucketWorkspacePickerFixture =
+      /(?:^|\/)dev\/bitbucket-workspace-picker-fixture\/(happy|waiting|empty|loading|error)\/?$/.exec(
+        path
+      );
+    if (bitbucketWorkspacePickerFixture) {
+      return `/(auth)/bitbucket-workspace-picker-fixture?state=${bitbucketWorkspacePickerFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

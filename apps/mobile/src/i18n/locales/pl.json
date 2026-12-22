@@ -1066,6 +1066,16 @@
         "majority": "Większość",
         "majorityDescription": "Blokuje scalanie tylko wtedy, gdy większość specjalistów zgłosi krytyczny problem."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Wybierz obszar roboczy",
+      "description": "Wybierz obszar roboczy Bitbucket, którego {{organization}} ma używać do przeglądu kodu.",
+      "waitingTitle": "Oczekiwanie na osobę autoryzującą",
+      "waitingDescription": "Tylko osoba, która połączyła Bitbucket, może wybrać obszar roboczy. Poproś ją o wybranie go, zanim repozytoria staną się dostępne.",
+      "emptyTitle": "Brak dostępnych obszarów roboczych Bitbucket",
+      "emptyDescription": "Odłącz Bitbucket, a następnie ponownie połącz OAuth przy użyciu konta, które ma dostęp do obszaru roboczego.",
+      "select": "Wybierz obszar roboczy",
+      "selectFailed": "Nie udało się wybrać obszaru roboczego Bitbucket. Spróbuj ponownie."
     }
   },
   "securityAgent": {

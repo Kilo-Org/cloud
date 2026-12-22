@@ -1680,6 +1680,16 @@
         "majority": "Dauguma",
         "majorityDescription": "Blokuoja sujungimą tik tada, kai dauguma specialistų praneša kritinę problemą."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Pasirink darbo sritį",
+      "description": "Pasirink Bitbucket darbo sritį, kurią {{organization}} turėtų naudoti kodo peržiūrai.",
+      "waitingTitle": "Laukiama autorizavusio asmens",
+      "waitingDescription": "Tik asmuo, prisijungęs Bitbucket, gali pasirinkti darbo sritį. Paprašyk jo pasirinkti ją, kad saugyklos būtų prieinamos.",
+      "emptyTitle": "Nėra prieinamų Bitbucket darbo sričių",
+      "emptyDescription": "Atjunk Bitbucket, tada iš naujo prijunk OAuth naudodamas paskyrą, kuri turi prieigą prie darbo srities.",
+      "select": "Pasirinkti darbo sritį",
+      "selectFailed": "Nepavyko pasirinkti Bitbucket darbo srities. Bandyk dar kartą."
     }
   },
   "securityAgent": {

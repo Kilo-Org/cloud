@@ -113,6 +113,33 @@ export function useReplaceBitbucketToken(scope: string) {
   });
 }
 
+/**
+ * Selects the workspace a pending Bitbucket OAuth authorization should use.
+ * The server accepts only a workspace the authorizing user can reach, so the
+ * picker sends both the UUID and the slug from the status read.
+ */
+export function useSelectBitbucketWorkspace(scope: string) {
+  const refresh = useBitbucketRefresh(scope);
+  const queryClient = useQueryClient();
+  return useMutation({
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    mutationFn: (vars: { workspaceUuid: string; workspaceSlug: string }) =>
+      trpcClient.organizations.bitbucket.selectWorkspace.mutate({
+        organizationId: scope,
+        workspaceUuid: vars.workspaceUuid,
+        workspaceSlug: vars.workspaceSlug,
+      }),
+    // Selecting a workspace activates the integration and writes an
+    // organization audit row, so the log's page one is refreshed too.
+    onSuccess: async () => {
+      await refresh();
+      if (!isPersonal(scope)) {
+        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(scope));
+      }
+    },
+  });
+}
+
 /** Re-reads the workspace's repositories when the saved token still works. */
 export function useRefreshBitbucketRepositories(scope: string) {
   const refresh = useBitbucketRefresh(scope);

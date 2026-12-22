@@ -1620,6 +1620,16 @@
         "majority": "Aqlabiyad",
         "majorityDescription": "Waxay xannibtaa isku-darka oo kaliya marka aqlabiyadda takhasusleyaashu ay soo sheegto arrin halis daran ah."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Dooro goob shaqo",
+      "description": "Dooro goobta shaqada Bitbucket ee {{organization}} ay isticmaalayso dib-u-eegista koodhka.",
+      "waitingTitle": "La sugaya qofka oggolaaday",
+      "waitingDescription": "Kaliya qofka Bitbucket ku xidhay ayaa dooran kara goobta shaqada. Weydii inuu dooro ka hor inta aan kaydadka la heli karin.",
+      "emptyTitle": "Ma jiraan goobo shaqo oo Bitbucket la heli karo",
+      "emptyDescription": "Ka gooy xiriirka Bitbucket, kadibna mar kale ku xidh OAuth xisaab geli karta goobta shaqada.",
+      "select": "Dooro goobta shaqada",
+      "selectFailed": "Lama dooran karin goobta shaqada Bitbucket. Isku day mar kale."
     }
   },
   "securityAgent": {

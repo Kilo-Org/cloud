@@ -47,11 +47,14 @@ export function readBitbucketToken(value: string): BitbucketTokenField {
 export type BitbucketIntegrationStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
 
 /**
- * The one fact a repair needs from an existing integration: which method
- * authorized it. A workspace access token is what this app replaces; an OAuth
- * authorization is not a connection the token form can touch.
+ * The facts a repair needs from an existing integration: which method
+ * authorized it, and — for an OAuth authorization still awaiting workspace
+ * selection — whether this reader may select it.
  */
-export type BitbucketExistingIntegration = Pick<BitbucketIntegrationStatus, 'method'>;
+export type BitbucketExistingIntegration = Pick<BitbucketIntegrationStatus, 'method'> & {
+  readonly status?: BitbucketIntegrationStatus['status'];
+  readonly canManage?: boolean;
+};
 
 /**
  * The one repair a not-ready Bitbucket workspace needs. A workspace with no
@@ -63,14 +66,16 @@ export type BitbucketExistingIntegration = Pick<BitbucketIntegrationStatus, 'met
  * A workspace authorized through Bitbucket OAuth reads as one with no
  * integration, because the readiness read only describes workspace access
  * tokens, but `organizations.bitbucket.connect` refuses a second integration
- * (`credential_conflict`). The app cannot change that connection — its OAuth
- * flow lives on the web — so the repair names the connection itself instead of
- * offering a form that cannot succeed.
+ * (`credential_conflict`). When the authorization still needs a workspace and
+ * this reader may choose it, the repair offers the native picker; every other
+ * OAuth state names the connection itself instead of offering a form that
+ * cannot succeed.
  */
 type BitbucketRepair =
   | { readonly kind: 'connect' }
   | { readonly kind: 'replace-token' }
   | { readonly kind: 'refresh-repositories'; readonly integrationId: string }
+  | { readonly kind: 'select-workspace' }
   | { readonly kind: 'manage-connection' };
 
 export function bitbucketRepair(
@@ -82,9 +87,13 @@ export function bitbucketRepair(
     if (integrationId !== null) {
       return { kind: 'replace-token' };
     }
-    return existingIntegration?.method === 'oauth'
-      ? { kind: 'manage-connection' }
-      : { kind: 'connect' };
+    if (existingIntegration?.method === 'oauth') {
+      return existingIntegration.status === 'workspace_selection_required' &&
+        existingIntegration.canManage === true
+        ? { kind: 'select-workspace' }
+        : { kind: 'manage-connection' };
+    }
+    return { kind: 'connect' };
   }
   // A connected workspace always names its integration; the fallback keeps a
   // response that contradicts itself on the path that can still succeed.

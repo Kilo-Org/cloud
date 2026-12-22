@@ -1620,6 +1620,16 @@
         "majority": "Iningi",
         "majorityDescription": "Ivimba ukuhlanganisa kuphela uma iningi lochwepheshe libika inkinga ebucayi."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Khetha indawo yokusebenza",
+      "description": "Khetha indawo yokusebenza ye-Bitbucket okufanele i-{{organization}} iyisebenzise ekuhlolweni kwekhodi.",
+      "waitingTitle": "Kulindwe umuntu ogunyazayo",
+      "waitingDescription": "Umuntu oxhume i-Bitbucket kuphela ongakhetha indawo yokusebenza. Mcele ukuthi ayikhethe ngaphambi kokuba izinqolobane zekhodi zitholakale.",
+      "emptyTitle": "Azikho izindawo zokusebenza ze-Bitbucket ezitholakalayo",
+      "emptyDescription": "Nqamula i-Bitbucket, bese uphinda uxhume i-OAuth nge-akhawunti engafinyelela endaweni yokusebenza.",
+      "select": "Khetha indawo yokusebenza",
+      "selectFailed": "Asikwazanga ukukhetha indawo yokusebenza ye-Bitbucket. Zama futhi."
     }
   },
   "securityAgent": {

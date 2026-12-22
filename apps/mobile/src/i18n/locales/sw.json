@@ -1620,6 +1620,16 @@
         "majority": "Wengi",
         "majorityDescription": "Huzuia muunganisho tu wakati wataalamu wengi wanaripoti suala la hatari sana."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Chagua nafasi ya kazi",
+      "description": "Chagua nafasi ya kazi ya Bitbucket ambayo {{organization}} inapaswa kutumia kwa ukaguzi wa msimbo.",
+      "waitingTitle": "Inasubiri mtu anayeidhinisha",
+      "waitingDescription": "Ni mtu tu aliyeunganisha Bitbucket anayeweza kuchagua nafasi ya kazi. Mwombe aichague kabla ya hazina kupatikana.",
+      "emptyTitle": "Hakuna nafasi za kazi za Bitbucket zinazopatikana",
+      "emptyDescription": "Ondoa muunganisho wa Bitbucket, kisha unganisha OAuth tena kwa akaunti inayoweza kufikia nafasi ya kazi.",
+      "select": "Chagua nafasi ya kazi",
+      "selectFailed": "Imeshindikana kuchagua nafasi ya kazi ya Bitbucket. Jaribu tena."
     }
   },
   "securityAgent": {

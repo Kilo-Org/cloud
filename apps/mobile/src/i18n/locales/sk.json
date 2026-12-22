@@ -1680,6 +1680,16 @@
         "majority": "Väčšina",
         "majorityDescription": "Zablokuje zlúčenie len vtedy, keď väčšina špecialistov nahlási kritický problém."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Vyberte pracovný priestor",
+      "description": "Vyberte pracovný priestor Bitbucket, ktorý má {{organization}} používať na kontrolu kódu.",
+      "waitingTitle": "Čakanie na autorizátora",
+      "waitingDescription": "Pracovný priestor môže vybrať iba osoba, ktorá pripojila Bitbucket. Požiadajte ju, aby ho vybrala predtým, než budú repozitáre dostupné.",
+      "emptyTitle": "Nie sú dostupné žiadne pracovné priestory Bitbucket",
+      "emptyDescription": "Odpojte Bitbucket a potom znova pripojte OAuth s účtom, ktorý má prístup k pracovnému priestoru.",
+      "select": "Vybrať pracovný priestor",
+      "selectFailed": "Nepodarilo sa vybrať pracovný priestor Bitbucket. Skúste to znova."
     }
   },
   "securityAgent": {

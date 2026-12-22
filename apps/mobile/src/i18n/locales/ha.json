@@ -1620,6 +1620,16 @@
         "majority": "Rinjaye",
         "majorityDescription": "Yana hana haɗawa ne kawai idan yawancin ƙwararru suka ba da rahoton babbar matsala."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Zaɓi muhallin aiki",
+      "description": "Zaɓi muhallin aikin Bitbucket da {{organization}} zai yi amfani da shi don bitar lambar shiri.",
+      "waitingTitle": "Ana jiran mai ba da izini",
+      "waitingDescription": "Mutumin da ya haɗa Bitbucket ne kaɗai zai iya zaɓar muhallin aikin. Ka roƙe shi ya zaɓe shi kafin a samu ma'ajiyoyi.",
+      "emptyTitle": "Babu muhallin aikin Bitbucket da ake iya samu",
+      "emptyDescription": "Cire haɗin Bitbucket, sannan ka sake haɗa OAuth da asusun da zai iya shiga muhallin aikin.",
+      "select": "Zaɓi muhallin aiki",
+      "selectFailed": "An kasa zaɓar muhallin aikin Bitbucket. Sake gwadawa."
     }
   },
   "securityAgent": {

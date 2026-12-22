@@ -1620,6 +1620,16 @@
         "majority": "Baay'ina",
         "majorityDescription": "Yoo ogeessota baay'een rakkoo cimaa gabaasan qofa walitti makuu uggura."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Iddoo hojii filadhu",
+      "description": "Iddoo hojii Bitbucket {{organization}} sakatta'a koodiif itti fayyadamuu qabu filadhu.",
+      "waitingTitle": "Hayyama kennuu eegaa jira",
+      "waitingDescription": "Namni Bitbucket walqunnamsiise qofa iddoo hojii filachuu danda'a. Kuusaawwan koodii argamuun dura isaan filachuu gaafadhu.",
+      "emptyTitle": "Iddoowwan hojii Bitbucket hin argaman",
+      "emptyDescription": "Bitbucket hiiki, achiis iddoo hojii kana bira ga'uu danda'u herregaatiin OAuth irra deebi'ii walqunnamsiisi.",
+      "select": "Iddoo hojii filadhu",
+      "selectFailed": "Iddoo hojii Bitbucket filachuun hin danda'amne. Irra deebi'ii yaali."
     }
   },
   "securityAgent": {

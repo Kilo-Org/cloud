@@ -1054,6 +1054,16 @@
         "majority": "多数决定",
         "majorityDescription": "只有在多数专家报告严重问题时才阻止合并。"
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "选择工作区",
+      "description": "选择 {{organization}} 用于代码审查的 Bitbucket 工作区。",
+      "waitingTitle": "正在等待授权人",
+      "waitingDescription": "只有连接 Bitbucket 的人可以选择工作区。请让其先完成选择，之后仓库才会可用。",
+      "emptyTitle": "没有可用的 Bitbucket 工作区",
+      "emptyDescription": "请断开 Bitbucket，然后使用可访问该工作区的账号重新连接 OAuth。",
+      "select": "选择工作区",
+      "selectFailed": "无法选择 Bitbucket 工作区。请重试。"
     }
   },
   "securityAgent": {

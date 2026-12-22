@@ -1620,6 +1620,16 @@
         "majority": "Flertal",
         "majorityDescription": "Blokerer kun sammenfletningen, når de fleste specialister rapporterer et kritisk problem."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Vælg et arbejdsområde",
+      "description": "Vælg det Bitbucket-arbejdsområde, som {{organization}} skal bruge til kodegennemgang.",
+      "waitingTitle": "Venter på godkenderen",
+      "waitingDescription": "Kun den person, der har forbundet Bitbucket, kan vælge arbejdsområdet. Bed vedkommende om at vælge det, før kodelagre bliver tilgængelige.",
+      "emptyTitle": "Ingen tilgængelige Bitbucket-arbejdsområder",
+      "emptyDescription": "Afbryd forbindelsen til Bitbucket, og forbind derefter OAuth igen med en konto, der har adgang til arbejdsområdet.",
+      "select": "Vælg arbejdsområde",
+      "selectFailed": "Bitbucket-arbejdsområdet kunne ikke vælges. Prøv igen."
     }
   },
   "securityAgent": {

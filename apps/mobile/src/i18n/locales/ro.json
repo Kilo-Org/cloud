@@ -1650,6 +1650,16 @@
         "majority": "Majoritate",
         "majorityDescription": "Blochează îmbinarea doar când majoritatea experților raportează o problemă critică."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Alege un spațiu de lucru",
+      "description": "Selectează spațiul de lucru Bitbucket pe care {{organization}} ar trebui să îl folosească pentru revizuirea codului.",
+      "waitingTitle": "Se așteaptă autorizatorul",
+      "waitingDescription": "Doar persoana care a conectat Bitbucket poate alege spațiul de lucru. Cere-i să îl selecteze înainte ca depozitele să fie disponibile.",
+      "emptyTitle": "Nu sunt disponibile spații de lucru Bitbucket",
+      "emptyDescription": "Deconectează Bitbucket, apoi conectează din nou OAuth cu un cont care poate accesa spațiul de lucru.",
+      "select": "Selectează spațiul de lucru",
+      "selectFailed": "Nu s-a putut selecta spațiul de lucru Bitbucket. Încearcă din nou."
     }
   },
   "securityAgent": {

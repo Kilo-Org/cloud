@@ -22,6 +22,7 @@ import {
   mountForm,
   mountWithoutScope,
   PERMISSION_DENIED,
+  PICKER,
   QUERY_ERROR,
   refetchMock,
   reportDirty,
@@ -83,6 +84,25 @@ describe('BitbucketConnectSheet', () => {
     // The connection page is not a place this sheet sends the reader: the note
     // is text, and the sheet offers nothing to press.
     expect(root.findAll(node => Object.is(node.type, BUTTON))).toHaveLength(0);
+  });
+
+  it('offers workspace selection for a pending OAuth authorization the owner can finish', async () => {
+    state.status.data = {
+      method: 'oauth',
+      integrationId: 'bitbucket-4',
+      status: 'workspace_selection_required',
+      canManage: true,
+      canSelectWorkspace: true,
+      availableWorkspaces: [{ uuid: 'workspace-1', slug: 'acme', name: 'Acme' }],
+    };
+    const root = await mount();
+
+    const [picker] = root.findAll(node => Object.is(node.type, PICKER));
+    expect(picker?.props.scope).toBe('org-1');
+    expect(picker?.props.organizationName).toBe('Acme');
+    expect(picker?.props.status).toMatchObject({ status: 'workspace_selection_required' });
+    expect(rendersText(root, MANAGED_ON_WEB)).toBe(false);
+    expect(root.findAll(node => Object.is(node.type, FORM))).toHaveLength(0);
   });
 
   it('keeps the token form for a workspace with no integration', async () => {

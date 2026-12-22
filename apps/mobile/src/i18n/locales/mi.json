@@ -1620,6 +1620,16 @@
         "majority": "Nuinga",
         "majorityDescription": "Ka ārai i te whakakotahitanga ina pūrongohia e te nuinga o ngā mātanga he take tino kino anake."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Kōwhiria he mokowāmahi",
+      "description": "Kōwhiria te mokowāmahi Bitbucket hei whakamahi mā {{organization}} mō te arotake waehere.",
+      "waitingTitle": "E tatari ana ki te kaiwhakamana",
+      "waitingDescription": "Ko te tangata nāna i hono a Bitbucket anake ka taea te kōwhiri i te mokowāmahi. Tonohia ia kia kōwhiri i taua mea i mua i te wātea o ngā pūranga.",
+      "emptyTitle": "Kāore he mokowāmahi Bitbucket e wātea ana",
+      "emptyDescription": "Wetekia a Bitbucket, kātahi ka hono anō ki a OAuth me tētahi pūkete e taea ana te uru atu ki te mokowāmahi.",
+      "select": "Kōwhiria te mokowāmahi",
+      "selectFailed": "Kāore i taea te kōwhiri i te mokowāmahi Bitbucket. Whakamātauria anō."
     }
   },
   "securityAgent": {

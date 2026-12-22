@@ -1620,6 +1620,16 @@
         "majority": "Shumicë",
         "majorityDescription": "Bllokon bashkimin vetëm kur shumica e ekspertëve raporton një problem kritik."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Zgjidh një hapësirë pune",
+      "description": "Zgjidh hapësirën e punës Bitbucket që {{organization}} duhet të përdorë për shqyrtimin e kodit.",
+      "waitingTitle": "Duke pritur autorizuesin",
+      "waitingDescription": "Vetëm personi që lidhi Bitbucket mund të zgjedhë hapësirën e punës. Kërkoji ta zgjedhë para se depot të bëhen të disponueshme.",
+      "emptyTitle": "Nuk ka hapësira pune Bitbucket të disponueshme",
+      "emptyDescription": "Shkëput Bitbucket, pastaj lidh përsëri OAuth me një llogari që mund të aksesojë hapësirën e punës.",
+      "select": "Zgjidh hapësirën e punës",
+      "selectFailed": "Nuk u zgjodh hapësira e punës Bitbucket. Provo përsëri."
     }
   },
   "securityAgent": {

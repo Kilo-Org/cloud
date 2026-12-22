@@ -1740,6 +1740,16 @@
         "majority": "Mwyafrif",
         "majorityDescription": "Yn rhwystro'r cyfuno dim ond pan fydd y rhan fwyaf o'r arbenigwyr yn adrodd problem gritigol."
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "Dewiswch weithle",
+      "description": "Dewiswch y gweithle Bitbucket y dylai {{organization}} ei ddefnyddio ar gyfer adolygiad cod.",
+      "waitingTitle": "Aros am yr awdurdodydd",
+      "waitingDescription": "Dim ond y person a gysylltodd Bitbucket all ddewis y gweithle. Gofynnwch iddynt ei ddewis cyn i'r ystorfeydd fod ar gael.",
+      "emptyTitle": "Dim gweithleoedd Bitbucket ar gael",
+      "emptyDescription": "Datgysylltwch Bitbucket, yna cysylltwch OAuth eto gyda chyfrif sy'n gallu cael mynediad i'r gweithle.",
+      "select": "Dewis gweithle",
+      "selectFailed": "Methu dewis y gweithle Bitbucket. Rhowch gynnig arall."
     }
   },
   "securityAgent": {

@@ -1054,6 +1054,16 @@
         "majority": "多數決",
         "majorityDescription": "只有在多數專家回報嚴重問題時才阻止合併。"
       }
+    },
+    "bitbucketWorkspacePicker": {
+      "title": "選擇工作區",
+      "description": "請選擇 {{organization}} 要用於程式碼審查的 Bitbucket 工作區。",
+      "waitingTitle": "等待授權者",
+      "waitingDescription": "只有連結 Bitbucket 的人可以選擇工作區。請對方先選擇工作區，之後才能使用存放庫。",
+      "emptyTitle": "沒有可用的 Bitbucket 工作區",
+      "emptyDescription": "中斷 Bitbucket 連結，然後使用可存取該工作區的帳戶重新連結 OAuth。",
+      "select": "選取工作區",
+      "selectFailed": "無法選取 Bitbucket 工作區。請再試一次。"
     }
   },
   "securityAgent": {

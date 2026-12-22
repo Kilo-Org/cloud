@@ -38,6 +38,7 @@ vi.mock('@kilocode/db/client', () => ({
 }));
 
 vi.mock('../services/session-creation-fence', () => ({
+  isSessionRetired: vi.fn(async () => false),
   readCommittedSessionRetirement: vi.fn(async () => false),
 }));
 

@@ -1636,32 +1636,13 @@ export const argumentStringOf = (
   return isString(value) && value.length > 0 ? value : undefined;
 };
 
-/** A `browser_fill_form` field as the vendored contract carries it: `target` is the element reference. */
-const parseFillFormFields = (value: unknown): readonly Record<string, unknown>[] => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const fields: Record<string, unknown>[] = [];
-
-  for (const field of value) {
-    if (!isRecord(field)) {
-      return [];
-    }
-
-    for (const key of ['element', 'name', 'target', 'type', 'value'] as const) {
-      const prop = field[key];
-
-      if (prop !== undefined && !isString(prop)) {
-        return [];
-      }
-    }
-
-    fields.push(field);
-  }
-
-  return fields;
-};
+/**
+ * A `browser_fill_form` field as the vendored contract carries it: `target` is
+ * the element reference. Field values and auxiliary properties may be non-string
+ * or missing, and malformed siblings are skipped rather than hiding the rest.
+ */
+const parseFillFormFields = (value: unknown): readonly Record<string, unknown>[] =>
+  Array.isArray(value) ? value.filter(isRecord) : [];
 
 /**
  * The element references a call carries under `keys`, plus each

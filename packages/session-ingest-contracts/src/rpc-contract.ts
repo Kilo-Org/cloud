@@ -14,6 +14,7 @@ import { NATIVE_PART_ID_SUFFIX_PATTERN, NATIVE_PART_ID_TAIL_PATTERN } from './ki
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
+import { cloudAgentSandboxIdSchema } from './sandbox-id';
 import { tokenUsageSchema } from './token-usage';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
@@ -119,7 +120,7 @@ export type CanGenerateTitleForCloudAgentParams = z.infer<
 
 export const cloudAgentWorktreeLocationSchema = z
   .object({
-    sandboxId: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
+    sandboxId: cloudAgentSandboxIdSchema,
     provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws']),
   })
   .strict();

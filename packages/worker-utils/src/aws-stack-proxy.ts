@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
 import { awsRegionSchema } from './aws-byoc';
 import {
   awsStackProxyInstallationIdSchema,
@@ -145,7 +146,7 @@ export function awsStackProxyRoleName(installationId: string): string {
   return `kilo-proxy-${awsStackProxyInstallationIdSchema.parse(installationId)}`;
 }
 
-const sandboxIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
+const sandboxIdSchema = cloudAgentSandboxIdSchema;
 const freshForMsSchema = z.number().int().positive().max(AWS_STACK_PROXY_FRESHNESS_MS);
 const requestIdSchema = z.uuid();
 const headerValueSchema = z

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   controlLogBatchSchema,
+  controlLogIdentitySchema,
   controlUploadFailureStartsEpisode,
   createControlDiagnosticProjector,
   createControlDiagnosticRecord,
@@ -501,6 +502,17 @@ describe('control diagnostic schema compatibility', () => {
         ],
       }).success
     ).toBe(false);
+  });
+
+  it('validates control log identities through the canonical sandbox id rule', () => {
+    const identity = {
+      allocationId: 'allocation_test',
+      wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
+    };
+    for (const sandboxId of ['sandbox_test', 'sandbox-test:1.2', 'sbx.test'])
+      expect(controlLogIdentitySchema.safeParse({ ...identity, sandboxId }).success).toBe(true);
+    for (const sandboxId of ['.', '..', 'a b', ''])
+      expect(controlLogIdentitySchema.safeParse({ ...identity, sandboxId }).success).toBe(false);
   });
 
   it('drops free-text prompts and unknown secret fields from a diagnostic record', () => {

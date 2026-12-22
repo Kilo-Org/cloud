@@ -100,6 +100,20 @@ describe('AWS stack proxy signing protocol', () => {
     expect(awsStackProxyGitSignUrl()).toBe('http://10.84.0.10:3129/git-sign');
   });
 
+  it('validates sandbox ids through the canonical rule', () => {
+    const message = (sandboxId: string) => ({
+      type: 'git_sign',
+      ...ids,
+      sandboxId,
+      handle: 'header.payload.signature',
+      commit,
+    });
+    for (const sandboxId of ['sbx_test', 'sbx-test:1.2', 'sbx.test'])
+      expect(awsStackProxyMessageSchema.safeParse(message(sandboxId)).success).toBe(true);
+    for (const sandboxId of ['.', '..', 'a b', ''])
+      expect(awsStackProxyMessageSchema.safeParse(message(sandboxId)).success).toBe(false);
+  });
+
   it('accepts one bounded commit and its runtime handle', () => {
     expect(
       awsStackProxyMessageSchema.safeParse({

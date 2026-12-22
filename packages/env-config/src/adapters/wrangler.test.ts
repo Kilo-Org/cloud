@@ -169,4 +169,26 @@ describe('wrangler JSONC adapter', () => {
     expect(() => readWranglerVars(src, 'missing')).toThrow(/does not define env\.missing/);
     expect(() => readWranglerVars(src, '__proto__')).toThrow(/does not define env\.__proto__/);
   });
+
+  it('fails closed when duplicate JSONC blocks drift from the manifest without needing an edit', () => {
+    const duplicateVars = `{
+  "name": "demo",
+  "vars": { "APP_URL": "https://app.kilo.ai" },
+  "vars": { "APP_URL": "https://drifted.example" },
+}
+`;
+    expect(() =>
+      updateWranglerVars(duplicateVars, new Map([['APP_URL', 'https://app.kilo.ai']]))
+    ).toThrow(/does not match manifest/);
+
+    const duplicateEnv = `{
+  "name": "demo",
+  "env": { "local": { "vars": { "MODE": "local" } } },
+  "env": { "local": { "vars": { "MODE": "drifted" } } },
+}
+`;
+    expect(() => updateWranglerVars(duplicateEnv, new Map([['MODE', 'local']]), 'local')).toThrow(
+      /does not match manifest/
+    );
+  });
 });

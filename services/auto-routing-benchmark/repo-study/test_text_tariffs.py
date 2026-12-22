@@ -53,6 +53,28 @@ class CatalogQuote(unittest.TestCase):
         self.assertEqual(quote["quantities"]["input_quantity"], 3048)
         self.assertEqual(quote["quantities"]["output_tokens"], 16384)
 
+    def test_component_specs_are_the_single_source_for_keys_and_models(self):
+        specs = tariffs.COMPONENT_SPECS
+        self.assertEqual(tariffs.PRICE_KEYS, frozenset(specs))
+        self.assertEqual(tariffs.COMPONENT_UNITS, {key: spec.unit for key, spec in specs.items()})
+        self.assertEqual(tariffs.INPUT_COMPONENTS, tuple(key for key, spec in specs.items() if spec.quantity == "input"))
+        self.assertEqual(tariffs.OUTPUT_COMPONENTS, tuple(key for key, spec in specs.items() if spec.quantity == "output"))
+        self.assertEqual(tariffs.ZERO_QUANTITY_COMPONENTS, tuple(key for key, spec in specs.items() if spec.quantity == "zero"))
+        self.assertEqual(tariffs.OUTPUT_MODALITY_COMPONENTS, tuple(key for key, spec in specs.items() if spec.quantity == "output_modality"))
+        self.assertEqual(tariffs.OVERRIDE_PRICE_KEYS, frozenset(key for key, spec in specs.items() if spec.override))
+        self.assertEqual(
+            set(tariffs.Pricing.model_fields),
+            set(specs) | {"discount", "overrides"},
+        )
+        self.assertEqual(
+            {key for key, field in tariffs.Pricing.model_fields.items() if field.is_required()},
+            {key for key, spec in specs.items() if spec.required},
+        )
+        self.assertEqual(
+            set(tariffs.PricingOverride.model_fields),
+            tariffs.OVERRIDE_PRICE_KEYS | tariffs.SELECTOR_KEYS,
+        )
+
     def test_attempt_reservation_uses_actual_byte_bound_and_microdollar_ceiling(self):
         quote = tariffs.catalog_quote(entry(), CFG, endpoints=endpoints())
         amounts = tariffs.attempt_reservation(quote, estimated_input_tokens=1000)

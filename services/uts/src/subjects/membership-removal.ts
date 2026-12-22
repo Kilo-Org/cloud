@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  isServiceAccountUserId,
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -30,7 +34,14 @@ import { lockAccount } from './authority-locks';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
 import { beginCredentialOperation, settleSyncResult } from './sync-operation';
-import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
+import {
+  botKeyStopsAt,
+  flagBotKeys,
+  revokePatsDeferred,
+  revokeServiceAccountBotKeys,
+  revokeServiceAccountOAuth,
+  revokeServiceAccountOidcPolicies,
+} from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
 const operation = 'membership_sync';
@@ -81,7 +92,10 @@ export async function syncMembershipRemoval(
   });
   if (replay !== null) return replay;
   const [account] = await lockAccount(tx, subject, 'update');
-  if (!account) {
+  const serviceAccount = isServiceAccountUserId(subject);
+  // Managed service accounts have no `uts.accounts` row; their delegated state is bound by
+  // `service_account_id` / `bot_user_id` and must still be revoked on removal.
+  if (!account && !serviceAccount) {
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
@@ -94,7 +108,7 @@ export async function syncMembershipRemoval(
   }
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
 
-  const counts = {
+  const counts: Record<string, number> = {
     revokedPats: 0,
     revokedGrants: 0,
     revokedWorkflowGrants: 0,
@@ -108,6 +122,11 @@ export async function syncMembershipRemoval(
     endedSidebarGrants: 0,
     revokedBotRuntimeDelegations: 0,
   };
+  if (serviceAccount) {
+    counts.revokedServiceAccountOidcPolicies = 0;
+    counts.revokedServiceAccountBotKeys = 0;
+    counts.deletedServiceAccountAuthorizationCodes = 0;
+  }
   const systemAuditInput = (type: string, attributes: Record<string, unknown>) => ({
     environment,
     accountId: subject,
@@ -127,6 +146,7 @@ export async function syncMembershipRemoval(
   const thirdPartyFeedIds: string[] = [];
   const workflowFeedIds: string[] = [];
   const runtimeLeaseIds: string[] = [];
+  const botKeyFeedIds: string[] = [];
 
   if (change === 'removed') {
     patIds.push(...(await revokePatsDeferred(tx, subject, reason, environment, { orgId })));
@@ -317,6 +337,33 @@ export async function syncMembershipRemoval(
       )
       .returning({ id: consents.id });
     counts.revokedConsents = revokedConsents.length;
+
+    // Delegated OAuth state, OIDC trust policies and bot keys are bound to the managed
+    // service account rather than a `uts.accounts` row; remove this organization's share.
+    if (serviceAccount) {
+      const serviceAccountOAuth = await revokeServiceAccountOAuth(tx, subject, reason, {
+        orgId,
+        feedMode: 'conservative',
+        thirdPartyFeedIds,
+      });
+      counts.revokedGrants += serviceAccountOAuth.families;
+      counts.revokedConsents += serviceAccountOAuth.consents;
+      counts.deletedServiceAccountAuthorizationCodes += serviceAccountOAuth.authorizationCodes;
+      counts.revokedServiceAccountOidcPolicies = await revokeServiceAccountOidcPolicies(
+        tx,
+        subject,
+        environment,
+        reason,
+        { orgId, grantFeedIds }
+      );
+      counts.revokedServiceAccountBotKeys = await revokeServiceAccountBotKeys(
+        tx,
+        subject,
+        environment,
+        reason,
+        { orgId, botKeyFeedIds }
+      );
+    }
 
     const policies = ciTrustPolicies;
     const revokedPolicies = await tx
@@ -511,6 +558,11 @@ export async function syncMembershipRemoval(
     revocationsBranches.push(sql`
       SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
       FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
+    `);
+  if (botKeyFeedIds.length !== 0)
+    revocationsBranches.push(sql`
+      SELECT 'bot_key'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(botKeyFeedIds)}::text[]) AS ids(id)
     `);
   if (revocationsBranches.length !== 0)
     await tx.execute(sql`

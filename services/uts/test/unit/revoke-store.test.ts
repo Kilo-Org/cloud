@@ -1,9 +1,10 @@
 import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeAuditEvent, writeAuditEvents } from '../../src/audit/write';
 import type { UtsDb } from '../../src/db/client';
 import {
+  applySubjectOperation,
   botKeyStopsAt,
   flagBotKeys,
   revokeEverything,
@@ -14,6 +15,41 @@ type Compiled = { text: string; params: unknown[] };
 type Row = Record<string, unknown>;
 
 const dialect = new PgDialect();
+const SERVICE_ACCOUNT = 'bot-sa-11111111-1111-4111-8111-111111111111';
+
+vi.mock('../../src/subjects/authority-locks', () => ({
+  lockSubject: async () => undefined,
+  lockAccount: async () => [],
+}));
+
+vi.mock('../../src/subjects/held-effects', () => ({
+  beginAuthorityEffect: async () => ({ kind: 'unheld' }),
+  restoreHeldAccount: async () => undefined,
+  settleAuthorityEffect: async () => undefined,
+  rejectAuthorityEffect: (code: string) => {
+    throw new Error(`rejectAuthorityEffect:${code}`);
+  },
+}));
+
+vi.mock('../../src/subjects/operation-receipts', () => ({
+  repeatedOperation: async () => null,
+  replayFeedEntries: async () => [],
+  recordOperation: async () => undefined,
+}));
+
+vi.mock('../../src/revocation/store', () => ({
+  feedEntriesOfTransaction: async () => [],
+}));
+
+function compileCondition(condition: unknown): Compiled {
+  if (condition === undefined || condition === null) return { text: '', params: [] };
+  try {
+    const compiled = dialect.sqlToQuery(condition as never);
+    return { text: compiled.sql, params: compiled.params as unknown[] };
+  } catch {
+    return { text: '', params: [] };
+  }
+}
 
 const state = {
   queries: [] as Compiled[],
@@ -335,6 +371,7 @@ type RecordedQuery = {
   table?: string;
   text: string;
   params: unknown[];
+  setValues?: unknown;
 };
 
 function revokeEverythingTx() {
@@ -391,11 +428,15 @@ function revokeEverythingTx() {
   const update = (table: unknown) => {
     const name = String(getTableName(table as never));
     let hasReturning = false;
+    let where: unknown;
+    let setValues: unknown;
     const builder = {
-      set() {
+      set(values: unknown) {
+        setValues = values;
         return builder;
       },
-      where() {
+      where(condition: unknown) {
+        where = condition;
         return builder;
       },
       returning() {
@@ -406,17 +447,28 @@ function revokeEverythingTx() {
         onFulfilled?: (value: unknown) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        queries.push({ kind: 'update', table: name, text: '', params: [] });
+        const compiled = compileCondition(where);
+        queries.push({
+          kind: 'update',
+          table: name,
+          text: `update "uts"."${name}"${compiled.text ? ` where ${compiled.text}` : ''}`,
+          params: compiled.params,
+          setValues,
+        });
         let value: unknown = hasReturning ? [] : { rowCount: 1 };
         if (name === 'personal_access_tokens' && hasReturning)
           value = [{ id: 'pat-1', hash: new Uint8Array(32) }];
         else if (name === 'third_party_grant_families' && hasReturning)
           value = [{ id: 'family-1', accountId: 'account-1', amr: ['pwd'] }];
+        else if (name === 'third_party_consents' && hasReturning) value = [{ id: 'consent-1' }];
+        else if (name === 'oidc_trust_policies' && hasReturning)
+          value = [{ id: 'policy-1', orgId: 'org-1' }];
         else if (name === 'org_bot_keys' && hasReturning)
           value = [
             {
               id: 'key-1',
               org: 'org-1',
+              orgId: 'org-1',
               tokenHash: new Uint8Array(32),
               stopsAt: '2026-12-26T00:00:00Z',
             },
@@ -464,16 +516,30 @@ function revokeEverythingTx() {
 
   const remove = (table: unknown) => {
     const name = String(getTableName(table as never));
+    let where: unknown;
+    let hasReturning = false;
     const builder = {
-      where() {
+      where(condition: unknown) {
+        where = condition;
+        return builder;
+      },
+      returning() {
+        hasReturning = true;
         return builder;
       },
       then<Result = unknown>(
         onFulfilled?: (value: unknown) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        queries.push({ kind: 'delete', table: name, text: '', params: [] });
-        return Promise.resolve({ rowCount: 1 }).then(onFulfilled, onRejected);
+        const compiled = compileCondition(where);
+        queries.push({
+          kind: 'delete',
+          table: name,
+          text: `delete from "uts"."${name}"${compiled.text ? ` where ${compiled.text}` : ''}`,
+          params: compiled.params,
+        });
+        const value = hasReturning ? [{ codeHash: 'code-1' }] : { rowCount: 1 };
+        return Promise.resolve(value).then(onFulfilled, onRejected);
       },
     };
     return builder;
@@ -666,6 +732,183 @@ describe('revokeEverything', () => {
     expect(conservativeBatch?.text).toContain("'grant'");
     expect(conservativeBatch?.text).toContain("'third_party_family'");
     expect(conservativeBatch?.text).toContain("'pat'");
+  });
+});
+
+describe('service-account credential revocation', () => {
+  it('revokes delegated OAuth state, OIDC policies, auth codes, and bot keys in revokeEverything', async () => {
+    const { tx, queries } = revokeEverythingTx();
+
+    const result = await revokeEverything(
+      tx,
+      SERVICE_ACCOUNT,
+      'member_removed',
+      70,
+      { environment: 'development' },
+      'credential'
+    );
+
+    expect(result).toMatchObject({ oidcPolicies: 1, botKeys: 1 });
+    expect(result.authorizationCodes).toBeGreaterThanOrEqual(1);
+
+    const policyUpdate = queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'oidc_trust_policies' &&
+        /bot_user_id/i.test(query.text)
+    );
+    expect(policyUpdate?.setValues).toMatchObject({
+      status: 'revoked',
+      revokedBy: SERVICE_ACCOUNT,
+    });
+    const botKeyUpdate = queries.find(
+      query =>
+        query.kind === 'update' && query.table === 'org_bot_keys' && /bot_user_id/i.test(query.text)
+    );
+    expect(botKeyUpdate?.setValues).toMatchObject({
+      status: 'revoked',
+      revokedBy: SERVICE_ACCOUNT,
+    });
+    expect(
+      queries.some(
+        query =>
+          query.kind === 'delete' &&
+          query.table === 'authorization_codes' &&
+          /service_account_id/i.test(query.text)
+      )
+    ).toBe(true);
+    expect(
+      queries.some(
+        query =>
+          query.kind === 'update' &&
+          query.table === 'third_party_consents' &&
+          /service_account_id/i.test(query.text)
+      )
+    ).toBe(true);
+
+    const policyAudit = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /audit_events/i.test(query.text) &&
+        query.params.includes('ai.kilo.uts.oidc_policy.revoked')
+    );
+    expect(policyAudit?.params).toContain(SERVICE_ACCOUNT);
+    expect(
+      jsonParams(policyAudit ?? { text: '', params: [] }).some(envelope => {
+        const attributes = (envelope.data as Row | undefined)?.attributes as Row | undefined;
+        return attributes?.policyId === 'policy-1';
+      })
+    ).toBe(true);
+    const botKeyAudit = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /audit_events/i.test(query.text) &&
+        query.params.includes('ai.kilo.uts.bot_key.revoked')
+    );
+    expect(botKeyAudit?.params).toContain(SERVICE_ACCOUNT);
+    expect(
+      jsonParams(botKeyAudit ?? { text: '', params: [] }).some(envelope => {
+        const attributes = (envelope.data as Row | undefined)?.attributes as Row | undefined;
+        return attributes?.botKeyId === 'key-1';
+      })
+    ).toBe(true);
+
+    const feedBatch = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'bot_key'/i.test(query.text)
+    );
+    expect(feedBatch?.text).toContain("'grant'");
+    expect(JSON.stringify(feedBatch?.params)).toContain('policy-1');
+    expect(JSON.stringify(feedBatch?.params)).toContain('key-1');
+  });
+
+  it('revokes managed service-account subject credentials without an accounts row', async () => {
+    const { tx, queries } = revokeEverythingTx();
+
+    const result = await applySubjectOperation(tx, {
+      environment: 'development',
+      workload: 'web',
+      operation: 'revoke',
+      operationId: '00000000-0000-4000-8000-000000000010',
+      subject: SERVICE_ACCOUNT,
+      reason: 'access_block',
+      actor: 'staff-1',
+      sourceVersion: 2,
+    });
+
+    expect(result).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(
+      queries.some(
+        query =>
+          query.kind === 'update' &&
+          query.table === 'oidc_trust_policies' &&
+          /bot_user_id/i.test(query.text)
+      )
+    ).toBe(true);
+    expect(
+      queries.some(
+        query =>
+          query.kind === 'update' &&
+          query.table === 'org_bot_keys' &&
+          /bot_user_id/i.test(query.text)
+      )
+    ).toBe(true);
+    expect(
+      queries.some(
+        query =>
+          query.kind === 'delete' &&
+          query.table === 'authorization_codes' &&
+          /service_account_id/i.test(query.text)
+      )
+    ).toBe(true);
+    const subjectAudit = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /audit_events/i.test(query.text) &&
+        query.params.includes('ai.kilo.uts.subject.revoked')
+    );
+    expect(subjectAudit?.params).toContain(SERVICE_ACCOUNT);
+  });
+
+  it('revokes managed service-account bound bot keys on revoke-api-credentials without an accounts row', async () => {
+    const { tx, queries } = revokeEverythingTx();
+
+    const result = await applySubjectOperation(tx, {
+      environment: 'development',
+      workload: 'web',
+      operation: 'revoke-api-credentials',
+      operationId: '00000000-0000-4000-8000-000000000011',
+      subject: SERVICE_ACCOUNT,
+      reason: 'staff_api_reset',
+      actor: 'staff-1',
+      sourceVersion: 3,
+    });
+
+    expect(result).toEqual({ outcome: 'applied', feedEntries: [] });
+    const botKeyUpdate = queries.find(
+      query =>
+        query.kind === 'update' && query.table === 'org_bot_keys' && /bot_user_id/i.test(query.text)
+    );
+    expect(botKeyUpdate?.setValues).toMatchObject({
+      status: 'revoked',
+      revokedBy: SERVICE_ACCOUNT,
+    });
+    const botKeyAudit = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /audit_events/i.test(query.text) &&
+        query.params.includes('ai.kilo.uts.bot_key.revoked')
+    );
+    expect(botKeyAudit?.params).toContain(SERVICE_ACCOUNT);
+    const feedInsert = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'bot_key'/i.test(query.text)
+    );
+    expect(JSON.stringify(feedInsert?.params)).toContain('key-1');
   });
 });
 

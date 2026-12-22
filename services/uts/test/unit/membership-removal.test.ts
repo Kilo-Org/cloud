@@ -16,6 +16,7 @@ type Query = {
   whereSql?: string;
   orderSql?: string;
   lockSql?: string;
+  setValues?: unknown;
 };
 
 const hoisted = vi.hoisted(() => ({
@@ -27,11 +28,12 @@ const hoisted = vi.hoisted(() => ({
   worktreeRows: [] as Row[],
   feedEntries: [] as unknown[],
   recordedOperations: [] as unknown[][],
+  accountPresent: true,
 }));
 
 vi.mock('../../src/subjects/authority-locks', () => ({
   lockSubject: async () => undefined,
-  lockAccount: async () => [{ id: 'acct-1', status: 'active' }],
+  lockAccount: async () => (hoisted.accountPresent ? [{ id: 'acct-1', status: 'active' }] : []),
 }));
 
 vi.mock('../../src/subjects/held-effects', () => ({
@@ -80,6 +82,7 @@ vi.mock('../../src/grants/end', async importOriginal => {
 const dialect = new PgDialect();
 const ORG = '00000000-0000-0000-0000-000000000001';
 const SUBJECT = 'acct-1';
+const SERVICE_ACCOUNT = 'bot-sa-11111111-1111-4111-8111-111111111111';
 const ELEVATED_SCOPE = 'git-token-service:bitbucket.code-review.pull-request';
 
 function range(count: number): number[] {
@@ -103,8 +106,10 @@ function compileWhere(condition: unknown): { sql: string; params: unknown[] } {
 function updateBuilder(table: unknown) {
   const name = tableName(table);
   let where: unknown;
+  let setValues: unknown;
   const builder = {
-    set(_values: unknown) {
+    set(values: unknown) {
+      setValues = values;
       return builder;
     },
     where(condition: unknown) {
@@ -122,6 +127,7 @@ function updateBuilder(table: unknown) {
         text: `update "uts"."${name}"${compiled.sql ? ` where ${compiled.sql}` : ''}`,
         params: compiled.params,
         whereSql: compiled.sql,
+        setValues,
       });
       const queue = hoisted.updateQueues.get(name) ?? [];
       const rows = queue.length === 0 ? [] : (queue.shift() ?? []);
@@ -264,18 +270,19 @@ function reset(): void {
   hoisted.insertQueues.clear();
   hoisted.worktreeRows = [];
   hoisted.recordedOperations.length = 0;
+  hoisted.accountPresent = true;
   hoisted.feedEntries = [
     { kind: 'grant', id: 'feed-1', revokedBefore: null, revokedAt: 1, expiresAt: 2 },
   ];
 }
 
-function input(change: 'removed' | 'demoted'): MembershipRemovalInput {
+function input(change: 'removed' | 'demoted', subject = SUBJECT): MembershipRemovalInput {
   return {
     environment: 'development',
     workload: 'web',
     request: {
       operation_id: 'op-1',
-      subject: SUBJECT,
+      subject,
       actor: 'user-1',
       org_id: ORG,
       change,
@@ -380,7 +387,7 @@ function setupDemoted(n: number, elevated: number) {
 }
 
 function auditEvents() {
-  const events: { type: string; envelope: Row; attributes: Row }[] = [];
+  const events: { type: string; accountId: string; envelope: Row; attributes: Row }[] = [];
   for (const query of hoisted.queries) {
     if (query.kind !== 'execute' || !/insert\s+into\s+"uts"\."audit_events"/i.test(query.text))
       continue;
@@ -388,12 +395,37 @@ function auditEvents() {
       const envelope = JSON.parse(String(query.params[index + 3])) as Row;
       events.push({
         type: String(query.params[index + 1]),
+        accountId: String(query.params[index + 2]),
         envelope,
         attributes: (envelope.data as Row).attributes as Row,
       });
     }
   }
   return events;
+}
+
+function setupServiceAccountRemoved() {
+  reset();
+  hoisted.accountPresent = false;
+  hoisted.selectResponses.set('third_party_grant_families', (query: Query) => {
+    if (query.whereSql?.includes('consent_id')) return [];
+    if (query.whereSql?.includes('service_account_id')) return [{ id: 'sa-fam-1' }];
+    return [];
+  });
+  hoisted.selectResponses.set('third_party_consents', (query: Query) =>
+    query.whereSql?.includes('service_account_id') ? [{ id: 'sa-consent-1' }] : []
+  );
+  hoisted.updateQueues.set('third_party_grant_families', [
+    [{ id: 'sa-fam-1', accountId: 'human-1', amr: ['pwd'] }],
+    [],
+  ]);
+  hoisted.updateQueues.set('third_party_consents', [[], [{ id: 'sa-consent-1' }]]);
+  hoisted.deleteQueues.set('authorization_codes', [[{ codeHash: 'sa-code-1' }]]);
+  hoisted.updateQueues.set('oidc_trust_policies', [[{ id: 'sa-policy-1', orgId: ORG }]]);
+  hoisted.updateQueues.set('org_bot_keys', [
+    [{ id: 'sa-key-1', orgId: ORG, tokenHash: new Uint8Array(32).fill(7) }],
+    [],
+  ]);
 }
 
 function isFeedWrite(query: Query): boolean {
@@ -619,6 +651,131 @@ describe('syncMembershipRemoval', () => {
       expect(event.attributes.clientKind).toBe('first_party');
       expect(event.attributes.reason).toBe('member_removed');
     }
+  });
+
+  it('revokes managed service-account delegated OAuth, OIDC policies, auth codes, and bound bot keys without an accounts row', async () => {
+    setupServiceAccountRemoved();
+    const result = await syncMembershipRemoval(tx, input('removed', SERVICE_ACCOUNT));
+
+    expect(result).toEqual({ outcome: 'applied', feedEntries: hoisted.feedEntries });
+    expect(
+      hoisted.queries.some(
+        query => query.kind === 'execute' && /subject_tombstones/i.test(query.text)
+      )
+    ).toBe(false);
+
+    const familyUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'third_party_grant_families'
+    );
+    expect(familyUpdate?.setValues).toMatchObject({
+      status: 'revoked',
+      revokeReason: 'member_removed',
+    });
+
+    const consentUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'third_party_consents' &&
+        query.whereSql?.includes('service_account_id')
+    );
+    expect(consentUpdate?.whereSql).toMatch(/status/i);
+    expect(consentUpdate?.whereSql).toMatch(/org_id/i);
+
+    const codeDelete = hoisted.queries.find(
+      query =>
+        query.kind === 'delete' &&
+        query.table === 'authorization_codes' &&
+        query.whereSql?.includes('service_account_id')
+    );
+    expect(codeDelete?.whereSql).toMatch(/org_id/i);
+    expect(codeDelete?.whereSql).toMatch(/status/i);
+    expect(codeDelete?.params).toContain('issued');
+
+    const policyUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'oidc_trust_policies'
+    );
+    expect(policyUpdate?.whereSql).toMatch(/bot_user_id/i);
+    expect(policyUpdate?.whereSql).toMatch(/org_id/i);
+    expect(policyUpdate?.setValues).toMatchObject({
+      status: 'revoked',
+      revokedBy: SERVICE_ACCOUNT,
+    });
+
+    const botKeyUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'org_bot_keys' &&
+        query.whereSql?.includes('bot_user_id')
+    );
+    expect(botKeyUpdate?.whereSql).toMatch(/org_id/i);
+    expect(botKeyUpdate?.setValues).toMatchObject({
+      status: 'revoked',
+      revokedBy: SERVICE_ACCOUNT,
+    });
+
+    const events = auditEvents();
+    const policyEvent = events.find(event => event.type === 'ai.kilo.uts.oidc_policy.revoked');
+    expect(policyEvent?.accountId).toBe(SERVICE_ACCOUNT);
+    expect(policyEvent?.attributes).toMatchObject({ policyId: 'sa-policy-1', org: ORG });
+    const botKeyEvent = events.find(event => event.type === 'ai.kilo.uts.bot_key.revoked');
+    expect(botKeyEvent?.accountId).toBe(SERVICE_ACCOUNT);
+    expect(botKeyEvent?.attributes).toMatchObject({ botKeyId: 'sa-key-1', org: ORG });
+    const orgEvent = events.find(event => event.type === 'ai.kilo.uts.org_member.removed');
+    expect(orgEvent?.accountId).toBe(SERVICE_ACCOUNT);
+    expect(orgEvent?.attributes).toMatchObject({
+      revokedServiceAccountOidcPolicies: 1,
+      revokedServiceAccountBotKeys: 1,
+      deletedServiceAccountAuthorizationCodes: 1,
+    });
+
+    const grantFeeds = hoisted.queries.filter(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'grant'/i.test(query.text)
+    );
+    expect(grantFeeds).toHaveLength(1);
+    expect(JSON.stringify(grantFeeds[0]?.params)).toContain('sa-policy-1');
+    const botKeyFeeds = hoisted.queries.filter(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'bot_key'/i.test(query.text)
+    );
+    expect(botKeyFeeds).toHaveLength(1);
+    expect(JSON.stringify(botKeyFeeds[0]?.params)).toContain('sa-key-1');
+    const familyFeeds = hoisted.queries.filter(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'third_party_family'/i.test(query.text)
+    );
+    expect(JSON.stringify(familyFeeds)).toContain('sa-fam-1');
+  });
+
+  it('does not query service-account tables for a human removal', async () => {
+    setupRemoved(1);
+    await syncMembershipRemoval(tx, input('removed'));
+
+    expect(
+      hoisted.queries.some(
+        query =>
+          query.table === 'oidc_trust_policies' ||
+          /"bot_user_id"\s*=/i.test(query.whereSql ?? '') ||
+          query.whereSql?.includes('service_account_id')
+      )
+    ).toBe(false);
+
+    const orgEvent = auditEvents().find(event => event.type === 'ai.kilo.uts.org_member.removed');
+    expect(orgEvent).toBeDefined();
+    const attributes = orgEvent?.attributes ?? {};
+    for (const value of Object.values(attributes)) {
+      expect(value).not.toBeNull();
+      expect(Number.isNaN(value)).toBe(false);
+    }
+    expect(attributes).not.toHaveProperty('revokedServiceAccountOidcPolicies');
+    expect(attributes).not.toHaveProperty('revokedServiceAccountBotKeys');
+    expect(attributes).not.toHaveProperty('deletedServiceAccountAuthorizationCodes');
   });
 
   it('bulk-revokes elevated workflow grants on demotion with chunked audits and O(1) queries', async () => {

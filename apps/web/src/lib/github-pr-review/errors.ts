@@ -144,7 +144,7 @@ export function classifyGitHubHttpError(
     return { code: 'BAD_GATEWAY', message: FALLBACK_BAD_GATEWAY };
   }
   const status = error.status;
-  const message = getErrorMessage(error) || FALLBACK_BAD_GATEWAY;
+  const message = getErrorMessage(error);
   const headers = error.response?.headers;
 
   if (status === 404) {

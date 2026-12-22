@@ -20,8 +20,9 @@ const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 const ACCOUNT_OVERLOADED_MESSAGE =
   'Your account is generating too much load on Durable Objects. Please back off and try again later.';
 
-const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
-  ACCOUNT_OVERLOADED_MESSAGE,
+const INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
+
+const RESET_PLATFORM_PREFIXES: readonly string[] = [
   "Durable Object's isolate exceeded its memory limit and was reset.",
   'Internal error while starting up Durable Object storage caused object to be reset',
   'Internal error in Durable Object storage caused object to be reset',
@@ -31,10 +32,14 @@ const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
   'Durable Object storage operation exceeded timeout which caused object to be reset',
   'Durable Object exceeded its CPU time limit and was reset.',
   'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
-  'internal error; reference = ',
-  'Durable Object reset because its code was updated.',
   'Durable Object reset because its code was updated',
   "The Durable Object's code has been updated",
+];
+
+const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
+  ACCOUNT_OVERLOADED_MESSAGE,
+  INTERNAL_ERROR_PREFIX,
+  ...RESET_PLATFORM_PREFIXES,
   NETWORK_CONNECTION_LOST_MESSAGE,
 ];
 
@@ -44,6 +49,36 @@ const BROKEN_PLATFORM_MESSAGE = /^(?:(?:The )?Durable Object (?:is )?)?broken(?:
 
 const TRANSIENT_R2_ERROR_CODE = 10001;
 const R2_ERROR_CODE_SUFFIX = /\((\d{3,6})\)$/;
+
+/**
+ * The detailed family of a transient Durable Object failure. `deadline_exceeded`
+ * is the call scope's own timeout rather than a platform message; `retryable`
+ * covers platform failures that are retryable but not one of the named families.
+ */
+export type DurableObjectFailureKind =
+  | 'deadline_exceeded'
+  | 'overloaded'
+  | 'internal_reference'
+  | 'connection_lost'
+  | 'reset'
+  | 'retryable';
+
+/**
+ * Classify a transient Durable Object / platform failure into its detailed
+ * family, or null when the error is not a transient platform failure. Callers
+ * that surface telemetry map the returned kind to their own public labels so
+ * the classification table has one source of truth.
+ */
+export function classifyDurableObjectFailure(error: unknown): DurableObjectFailureKind | null {
+  if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
+  if (error === null || typeof error !== 'object') return null;
+  const message = 'message' in error && typeof error.message === 'string' ? error.message : '';
+  if (message.startsWith(INTERNAL_ERROR_PREFIX)) return 'internal_reference';
+  if (isDurableObjectOverloaded(error)) return 'overloaded';
+  if (isNetworkConnectionLost(error)) return 'connection_lost';
+  if (RESET_PLATFORM_PREFIXES.some(prefix => message.startsWith(prefix))) return 'reset';
+  return isTransientDurableObjectFailure(error) ? 'retryable' : null;
+}
 
 /**
  * True when `error` is a Durable Object / platform failure that a retry can

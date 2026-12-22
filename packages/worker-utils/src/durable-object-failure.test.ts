@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  classifyDurableObjectFailure,
   isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
@@ -202,5 +203,60 @@ describe('isDurableObjectRetryDeadline', () => {
 
   it('does not treat an ordinary error as a deadline', () => {
     expect(isDurableObjectRetryDeadline(new Error('boom'))).toBe(false);
+  });
+});
+
+describe('classifyDurableObjectFailure', () => {
+  it('classifies each transient platform family without re-deriving message tables', () => {
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('Durable Object retry deadline exceeded', 'TimeoutError')
+      )
+    ).toBe('deadline_exceeded');
+    expect(classifyDurableObjectFailure(new Error('internal error; reference = abc123'))).toBe(
+      'internal_reference'
+    );
+    expect(
+      classifyDurableObjectFailure(new Error('Durable Object is overloaded. Too much data queued.'))
+    ).toBe('overloaded');
+    expect(
+      classifyDurableObjectFailure(Object.assign(new Error('busy'), { overloaded: true }))
+    ).toBe('overloaded');
+    expect(classifyDurableObjectFailure(new Error('Network connection lost.'))).toBe(
+      'connection_lost'
+    );
+    expect(
+      classifyDurableObjectFailure(new Error('Durable Object reset because its code was updated.'))
+    ).toBe('reset');
+    expect(
+      classifyDurableObjectFailure(
+        new Error(
+          "The Durable Object's code has been updated, this version can no longer access storage."
+        )
+      )
+    ).toBe('reset');
+    expect(
+      classifyDurableObjectFailure(
+        new Error(
+          'Durable Object storage operation exceeded timeout which caused object to be reset.'
+        )
+      )
+    ).toBe('reset');
+    expect(classifyDurableObjectFailure(new Error('Durable Object is broken.'))).toBe('retryable');
+    expect(
+      classifyDurableObjectFailure(Object.assign(new Error('anything'), { retryable: true }))
+    ).toBe('retryable');
+  });
+
+  it('returns null for application errors and non-object values', () => {
+    expect(classifyDurableObjectFailure(new Error('Ticket already consumed'))).toBeNull();
+    expect(
+      classifyDurableObjectFailure(Object.assign(new Error('x'), { retryable: false }))
+    ).toBeNull();
+    expect(classifyDurableObjectFailure(null)).toBeNull();
+    expect(classifyDurableObjectFailure(undefined)).toBeNull();
+    expect(
+      classifyDurableObjectFailure('Durable Object is overloaded. Too much data queued.')
+    ).toBeNull();
   });
 });

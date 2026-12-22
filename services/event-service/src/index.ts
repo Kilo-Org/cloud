@@ -19,9 +19,11 @@ import {
   withDeadline,
 } from '@kilocode/event-service';
 import {
+  classifyDurableObjectFailure,
   extractBearerToken,
   isDurableObjectRetryDeadline,
   isTransientDurableObjectFailure,
+  type DurableObjectFailureKind,
 } from '@kilocode/worker-utils';
 import {
   AccountLookupTimeoutError,
@@ -95,44 +97,20 @@ type TicketMintResult =
   | { outcome: 'refused'; response: Response; stage: TicketMintStage }
   | { outcome: TicketMintFailure; stage: TicketMintStage; reason?: TicketMintReason };
 
-const DO_OVERLOADED_PREFIX = 'Durable Object is overloaded.';
-const DO_ACCOUNT_OVERLOAD_PREFIX = 'Your account is generating too much load on Durable Objects.';
-const DO_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
-const DO_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
-const DO_RESET_PREFIXES = [
-  'Durable Object reset because its code was updated',
-  'Internal error while starting up Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage',
-  'Durable Object storage operation exceeded timeout which caused object to be reset',
-  'Durable Object exceeded its CPU time limit and was reset.',
-  "Durable Object's isolate exceeded its memory limit",
-  'A call to blockConcurrencyWhile() in a Durable Object waited for too long.',
-];
+const DURABLE_OBJECT_FAILURE_REASONS: Record<DurableObjectFailureKind, DurableObjectFailureReason> =
+  {
+    deadline_exceeded: 'deadline_exceeded',
+    overloaded: 'do_overloaded',
+    internal_reference: 'do_internal_error',
+    connection_lost: 'do_connection_lost',
+    reset: 'do_reset',
+    retryable: 'do_retryable',
+  };
 
 /** A fixed label for a transient DO failure, never the raw platform text. */
 function durableObjectFailureReason(error: unknown): DurableObjectFailureReason {
-  if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
-  const message =
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof error.message === 'string'
-      ? error.message
-      : '';
-  if (message.startsWith(DO_INTERNAL_ERROR_PREFIX)) return 'do_internal_error';
-  if (
-    (typeof error === 'object' &&
-      error !== null &&
-      'overloaded' in error &&
-      error.overloaded === true) ||
-    message.startsWith(DO_OVERLOADED_PREFIX) ||
-    message.startsWith(DO_ACCOUNT_OVERLOAD_PREFIX)
-  ) {
-    return 'do_overloaded';
-  }
-  if (message === DO_CONNECTION_LOST_MESSAGE) return 'do_connection_lost';
-  if (DO_RESET_PREFIXES.some(prefix => message.startsWith(prefix))) return 'do_reset';
-  return 'do_retryable';
+  const kind = classifyDurableObjectFailure(error);
+  return DURABLE_OBJECT_FAILURE_REASONS[kind ?? 'retryable'];
 }
 
 /**

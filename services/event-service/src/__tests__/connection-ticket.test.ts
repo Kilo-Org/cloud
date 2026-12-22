@@ -1414,6 +1414,39 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('answers 503 with Retry-After and reports a code-updated reset as do_reset', async () => {
+    const { ticket } = await storeTicket({
+      userId: 'user-ticket-consume-code-updated-reset',
+      expiresAt: Date.now() + 30_000,
+    });
+    const get = vi.spyOn(ticketNamespace(), 'get').mockReturnValue({
+      consume: async () => {
+        throw new Error(
+          "The Durable Object's code has been updated, this version can no longer access storage."
+        );
+      },
+    } as unknown as DurableObjectStub<ConnectionTicketDO>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const res = await connect(ticket);
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'ticket_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_consume',
+          reason: 'do_reset',
+        })
+      );
+    } finally {
+      get.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('answers 503 with Retry-After when USER_SESSION_DO.fetch throws an internal reference error', async () => {
     const namespace = env.USER_SESSION_DO;
     const reference = 'session-reference-that-must-not-be-logged';

@@ -381,6 +381,53 @@ describe('evaluateReleaseDelta', () => {
       evaluateReleaseDelta({ ...base, current: { okCount: 0, failCount: 10, distinctActors: 2 } })
     ).toBeNull();
   });
+
+  it('fires on exact +5pp and 2x boundaries', () => {
+    for (const [priorFail, priorTotal, currentFail, currentTotal] of [
+      [1, 100, 6, 100],
+      [5, 100, 10, 100],
+      [1, 30, 5, 60],
+      [0, 100, 5, 100],
+    ] as const) {
+      const finding = evaluateReleaseDelta({
+        ...base,
+        prior: {
+          okCount: priorTotal - priorFail,
+          failCount: priorFail,
+          distinctActors: 100,
+        },
+        current: {
+          okCount: currentTotal - currentFail,
+          failCount: currentFail,
+          distinctActors: 50,
+        },
+      });
+      expect(
+        finding,
+        `${priorFail}/${priorTotal} -> ${currentFail}/${currentTotal}`
+      ).not.toBeNull();
+    }
+  });
+
+  it('does not fire strictly below +5pp', () => {
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        prior: { okCount: 99, failCount: 1, distinctActors: 100 },
+        current: { okCount: 9401, failCount: 599, distinctActors: 50 },
+      })
+    ).toBeNull();
+  });
+
+  it('does not fire strictly below 2x the prior ratio', () => {
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        prior: { okCount: 90, failCount: 10, distinctActors: 100 },
+        current: { okCount: 81, failCount: 19, distinctActors: 50 },
+      })
+    ).toBeNull();
+  });
 });
 
 describe('tRPC procedure labels', () => {
@@ -558,6 +605,65 @@ describe('tRPC and refusal-event flow resolution', () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]?.flowId).toBe('checkout_topup');
     expect(findings[0]?.severity).toBe('page');
+  });
+
+  it('tickets a Tier-2 manifest route while preserving flowId and route', () => {
+    const route = '/github/link';
+    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const findings = detectZeroSuccess(rows, {
+      workedPrior7d: new Set([servedKey('POST', route)]),
+      windowMinutes: 15,
+      surface: 'web',
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.flowId).toBe('bot_link');
+    expect(findings[0]?.severity).toBe('ticket');
+    expect(findings[0]?.evidence.route).toBe(route);
+  });
+
+  it('tickets a Tier-2 tRPC procedure while preserving flowId and route', () => {
+    const route = '/api/trpc/integrations.linkGithub';
+    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const findings = detectZeroSuccess(rows, {
+      workedPrior7d: new Set([servedKey('POST', route)]),
+      windowMinutes: 15,
+      surface: 'web',
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.flowId).toBe('bot_link');
+    expect(findings[0]?.severity).toBe('ticket');
+    expect(findings[0]?.evidence.route).toBe(route);
+  });
+
+  it('tickets a Tier-2 refusal event on an off-manifest route while preserving flowId', () => {
+    const rows = rowsForActors(['a', 'b', 'c'], {
+      route: '/some/internal/path',
+      status: 403,
+      event: 'org_switch_settled',
+      reason: 'org_switch_denied',
+    });
+    const findings = detectNewRefusalReason(rows, {
+      priorRefusalKeys: new Set(),
+      windowMinutes: 60,
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.flowId).toBe('org_switch');
+    expect(findings[0]?.severity).toBe('ticket');
+    expect(findings[0]?.evidence.route).toBe('/some/internal/path');
+  });
+
+  it('tickets an off-manifest route without matching procedure or refusal event and omits flowId', () => {
+    const route = '/off/manifest/route';
+    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const findings = detectZeroSuccess(rows, {
+      workedPrior7d: new Set([servedKey('POST', route)]),
+      windowMinutes: 15,
+      surface: 'web',
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.severity).toBe('ticket');
+    expect(findings[0]).not.toHaveProperty('flowId');
+    expect(findings[0]?.evidence.route).toBe(route);
   });
 });
 

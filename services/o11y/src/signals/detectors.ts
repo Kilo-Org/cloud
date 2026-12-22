@@ -684,10 +684,18 @@ export function evaluateReleaseDelta(input: ReleaseDeltaInput): SignalFinding | 
   if (input.current.distinctActors < MIN_DISTINCT_ACTORS) return null;
   if (input.current.failCount === 0) return null;
 
-  const priorRatio = input.prior.failCount / priorTotal;
-  const currentRatio = input.current.failCount / currentTotal;
-  if (currentRatio < priorRatio * RELEASE_DELTA_MIN_RATIO_MULTIPLE) return null;
-  if (currentRatio - priorRatio < RELEASE_DELTA_MIN_PERCENTAGE_POINTS) return null;
+  // Compare ratios and percentage-point deltas with exact cross-multiplied
+  // integer arithmetic so exact +5pp boundaries are not lost to floating point.
+  if (
+    input.current.failCount * priorTotal <
+    input.prior.failCount * currentTotal * RELEASE_DELTA_MIN_RATIO_MULTIPLE
+  ) {
+    return null;
+  }
+  const percentagePointsScaled = Math.round(1 / RELEASE_DELTA_MIN_PERCENTAGE_POINTS);
+  const deltaNumerator =
+    input.current.failCount * priorTotal - input.prior.failCount * currentTotal;
+  if (deltaNumerator * percentagePointsScaled < currentTotal * priorTotal) return null;
 
   return finding({
     detectorId: 'release_delta',

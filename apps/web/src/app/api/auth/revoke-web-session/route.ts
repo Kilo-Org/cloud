@@ -12,14 +12,10 @@ import {
   isAppOriginSubmission,
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
-  endInitialBrowserSession,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
-  readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -154,92 +150,8 @@ export async function POST(request: Request) {
       const localOnly = requested.localOnly;
       if (bound) {
         attempt.failureReason = 'browser_action_unavailable';
-        if (servesUtsBrowserSignIn()) {
-          return refused();
-        }
-        try {
-          if (setup === null || cookieValues(cookie, setup.cookies.session).length !== 0) {
-            return refused();
-          }
-          const secure = setup.appOrigin.startsWith('https://');
-          const selected = await readBrowserAuthority(cookie, secure);
-          if (selected.kind !== 'initial') return refused();
-          const auth = await getUserFromAuth({
-            adminOnly: false,
-            DANGEROUS_allowBlockedUsers: true,
-            requestHeaders: request.headers,
-          });
-          if (auth.sessionCheckUnavailable || auth.browserSessionFamily === 'uts') {
-            return refused();
-          }
-          if (!auth.user) {
-            if (localOnly) {
-              attempt.failureReason = 'no_session';
-              return localNoSessionResponse();
-            }
-            return refused();
-          }
-          attempt.userId = auth.user.id;
-          attempt.email = auth.user.google_user_email;
-          if (auth.webSessionPepper === undefined) {
-            return refused();
-          }
-          if (expectedUserId !== undefined && auth.user.id !== expectedUserId) {
-            // Another tab signed in as someone else between the check and this retry. Ending the
-            // binding now would sign the newer account out, so answer without touching either.
-            attempt.failureReason = 'session_changed';
-            return NextResponse.json({ error: 'session_changed' }, { status: 409 });
-          }
-          if (localOnly) {
-            // Clear only this browser's cookies: no pepper rotation and no UTS end touches
-            // the account's other browsers. A named session is revoked first, in one
-            // transaction with its step-up proofs, so a copied JWT stops resolving; a
-            // failure answers 503 and expires no cookie.
-            if (
-              auth.webSessionId &&
-              !(await revokeLocalWebSession(auth.user.id, auth.webSessionId))
-            ) {
-              attempt.failureReason = 'revocation_unavailable';
-              return NextResponse.json(
-                { error: 'revocation_unavailable', retryable: true },
-                { status: 503 }
-              );
-            }
-            delete attempt.failureReason;
-            attempt.userId = auth.user.id;
-            return revokedBrowserSessionResponse(cookie);
-          }
-          const endedSession = signOutEndedSession(auth);
-          if (!(await endUtsBrowserSessionsFor(setup.environment, auth.user.id, endedSession))) {
-            // UTS must end the account's sessions before the legacy pepper rotates, so the
-            // browser's cookie stays valid for an account-bound retry.
-            attempt.failureReason = 'uts_revocation_unavailable';
-            return NextResponse.json(
-              { error: 'uts_revocation_unavailable', retryable: true },
-              { status: 503 }
-            );
-          }
-          if (
-            !(await endInitialBrowserSession(
-              cookie,
-              secure,
-              selected.authority,
-              auth.user.id,
-              auth.webSessionPepper,
-              true
-            ))
-          ) {
-            return refused();
-          }
-          delete attempt.failureReason;
-          attempt.userId = auth.user.id;
-          return revokedBrowserSessionResponse(cookie);
-        } catch {
-          return refused();
-        }
+        return refused();
       }
-      // The legacy branch takes the binding parsed at the top; the initial-binding branch above
-      // takes the same one.
       const auth = await getUserFromAuth({
         adminOnly: false,
         DANGEROUS_allowBlockedUsers: true,

@@ -4,10 +4,6 @@ import { POST } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import {
-  endInitialBrowserSession,
-  readBrowserAuthority,
-} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { utsInternalConnection } from '@/lib/auth/uts-internal-connection';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -25,11 +21,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
     existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
   };
 });
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
-  endInitialBrowserSession: jest.fn(),
-  readBrowserAuthority: jest.fn(),
-}));
 jest.mock('@/lib/auth/uts-internal-connection', () => ({
   utsInternalConnection: jest.fn(),
 }));
@@ -392,12 +383,6 @@ describe('initial browser binding', () => {
     environment: process.env.VERCEL_ENV,
     target: process.env.VERCEL_TARGET_ENV,
   };
-  // The initial-binding branch exists only where this deployment does not serve UTS sign-in.
-  beforeEach(() => {
-    process.env.VERCEL = '1';
-    process.env.VERCEL_ENV = 'preview';
-    process.env.VERCEL_TARGET_ENV = 'preview';
-  });
   afterEach(() => {
     if (savedDeployment.vercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = savedDeployment.vercel;
@@ -407,87 +392,19 @@ describe('initial browser binding', () => {
     else process.env.VERCEL_TARGET_ENV = savedDeployment.target;
   });
 
-  function initialBinding() {
-    jest.mocked(browserSessionSetup).mockReturnValue({
-      appOrigin: APP,
-      cookies: { session: 'next-auth.session-token' },
-    } as never);
-    jest.mocked(readBrowserAuthority).mockResolvedValue({
-      kind: 'initial',
-      authority: { binding_hash: 'synthetic-binding', generation: 'synthetic-generation' },
-    } as never);
-    jest.mocked(getUserFromAuth).mockResolvedValue({
-      user,
-      authFailedResponse: null,
-      browserSessionFamily: 'nextauth',
-      webSessionPepper: 'synthetic-pepper',
-    } as never);
-  }
-
-  test('a binding for another account is refused without ending it', async () => {
-    initialBinding();
-
-    const changed = await revoke(BINDING, {}, { expectedUserId: 'synthetic-other-account' });
-    expect(changed.status).toBe(409);
-    expect(await changed.json()).toEqual({ error: 'session_changed' });
-    expect(endInitialBrowserSession).not.toHaveBeenCalled();
-    expect(endRequests).toEqual([]);
-    expect(revokeWebSessions).not.toHaveBeenCalled();
-  });
-
-  test('a confirmed binding reports the revocation it completed', async () => {
-    initialBinding();
-    jest.mocked(endInitialBrowserSession).mockResolvedValue(true);
-
-    const revoked = await revoke(BINDING, {}, { expectedUserId: user.id });
-    expect(revoked.status).toBe(200);
-    expect(await revoked.json()).toEqual({ success: true, revoked: true });
-    // An unregistered deployment reaches no UTS environment to end.
-    expect(endRequests).toEqual([]);
-    expect(endInitialBrowserSession).toHaveBeenCalledWith(
-      BINDING,
-      false,
-      { binding_hash: 'synthetic-binding', generation: 'synthetic-generation' },
-      user.id,
-      'synthetic-pepper',
-      true
-    );
-  });
-
-  test('a binding whose end fails is refused', async () => {
-    initialBinding();
-    jest.mocked(endInitialBrowserSession).mockResolvedValue(false);
-
-    const refused = await revoke(BINDING, {}, { expectedUserId: user.id });
-    expect(refused.status).toBe(409);
-    expect(await refused.json()).toEqual({ error: 'browser_action_unavailable' });
-    expect(endRequests).toEqual([]);
-    expect(endInitialBrowserSession).toHaveBeenCalled();
-  });
-
-  test('a registered deployment serves UTS sign-in and refuses the initial-binding branch', async () => {
-    const saved = {
-      vercel: process.env.VERCEL,
-      environment: process.env.VERCEL_ENV,
-      target: process.env.VERCEL_TARGET_ENV,
-    };
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    try {
-      initialBinding();
+  test.each([
+    ['unregistered preview', { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+    ['production', { VERCEL: '1', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }],
+  ] as const)(
+    'a bound browser on %s is refused with browser_action_unavailable',
+    async (_label, env) => {
+      Object.assign(process.env, env);
 
       const refused = await revoke(BINDING, {}, { expectedUserId: user.id });
       expect(refused.status).toBe(409);
       expect(await refused.json()).toEqual({ error: 'browser_action_unavailable' });
       expect(endRequests).toEqual([]);
-      expect(endInitialBrowserSession).not.toHaveBeenCalled();
-    } finally {
-      if (saved.vercel === undefined) delete process.env.VERCEL;
-      else process.env.VERCEL = saved.vercel;
-      if (saved.environment === undefined) delete process.env.VERCEL_ENV;
-      else process.env.VERCEL_ENV = saved.environment;
-      if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
-      else process.env.VERCEL_TARGET_ENV = saved.target;
+      expect(revokeWebSessions).not.toHaveBeenCalled();
     }
-  });
+  );
 });

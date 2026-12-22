@@ -1,4 +1,5 @@
 import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   BENCHMARK_ALIAS_PROMOTION_PATH,
   BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CLASSIFIER_WINNER_PATH,
@@ -201,7 +202,7 @@ const receiver = createInternalServiceReceiver({
   receiver: RECEIVER,
   audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
   routes: Object.values(RECEIVER_ROUTES),
-  resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
+  resourceOrigins: { production: AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN },
   localOrigin: 'http://localhost:8814',
 });
 

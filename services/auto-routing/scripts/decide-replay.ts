@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   MirrorPayloadSchema,
@@ -143,7 +144,7 @@ async function main(): Promise<void> {
     (url.protocol === 'http:' || url.protocol === 'https:') &&
     (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
   if (
-    (!loopback && url.origin !== 'https://auto-routing.kiloapps.io') ||
+    (!loopback && url.origin !== AUTO_ROUTING_PRODUCTION_ORIGIN) ||
     url.username ||
     url.password ||
     url.pathname !== '/' ||

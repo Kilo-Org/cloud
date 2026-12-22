@@ -420,3 +420,4 @@ export * from './benchmark-project';
 export * from './paid-benchmark-admin';
 export * from './alias-promotion';
 export * from './decision-timings';
+export * from './worker-origins';

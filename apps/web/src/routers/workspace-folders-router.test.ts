@@ -1171,6 +1171,18 @@ describe('workspaceFolders worktree membership', () => {
       { metadata: {}, session: { organization_id: ORGANIZATION_ID } },
       { metadata: {}, session: { parent_session_id: SESSION_ID } },
       { metadata: {}, session: { cloud_agent_session_id: 'agent_hidden_legacy' } },
+      {
+        metadata: {},
+        session: { cloud_agent_session_id: 'workspace_4f4f4f4f-4f4f-4f4f-4f4f-4f4f4f4f4f4f' },
+      },
+      {
+        metadata: {},
+        session: { cloud_agent_session_id: 'workspace_4f4f4f4f-4f4f-0f4f-8f4f-4f4f4f4f4f4f' },
+      },
+      {
+        metadata: {},
+        session: { cloud_agent_session_id: 'WORKSPACE_2a345678-1234-4234-9234-123456789abc' },
+      },
       { metadata: { deletion_started_at: INITIAL_TIME }, session: {} },
       {
         metadata: { deletion_started_at: INITIAL_TIME, deletion_completed_at: LATER_TIME },
@@ -1241,7 +1253,8 @@ describe('workspaceFolders worktree membership', () => {
       );
       expect(listQuery).toBeDefined();
       expect(listQuery).toMatch(/exists\s*\(\s*select\s+1\s+from\s+"cli_sessions_v2"/i);
-      expect(listQuery).toMatch(/~[*]?\s*'\^workspace_/i);
+      expect(listQuery).toMatch(/~\s*'\^workspace_\(/);
+      expect(listQuery).toMatch(/\[1-8\]\[0-9a-fA-F\]\{3\}-\[89abAB\]/);
       expect(listQuery).not.toMatch(/left\s+join\s+"cli_sessions_v2"/i);
     } finally {
       select.mockRestore();

@@ -352,7 +352,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
               where ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
                 and ${ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope)}
                 and ${isNull(cli_sessions_v2.parent_session_id)}
-                and ${cli_sessions_v2.cloud_agent_session_id} ~* '^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                and ${cli_sessions_v2.cloud_agent_session_id} ~ '^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
             )`
           )
         )

@@ -1281,6 +1281,28 @@ describe('OpenID Connect JWKS fault injection', () => {
       { kty: 'RSA', kid: 'idp-key', alg: 'RS256', use: 'sig', e: 'AQAB' },
     ],
     [
+      'an RSA key with a weak modulus',
+      {
+        kty: 'RSA',
+        kid: 'idp-key',
+        alg: 'RS256',
+        use: 'sig',
+        n: Buffer.alloc(128, 0xff).toString('base64url'),
+        e: 'AQAB',
+      },
+    ],
+    [
+      'an RSA key with an invalid exponent',
+      {
+        kty: 'RSA',
+        kid: 'idp-key',
+        alg: 'RS256',
+        use: 'sig',
+        n: Buffer.alloc(256, 0xff).toString('base64url'),
+        e: 'AQ',
+      },
+    ],
+    [
       'an EC key with an invalid point',
       { kty: 'EC', kid: 'idp-key', alg: 'ES256', crv: 'P-256', use: 'sig', x: 'AAAA', y: 'AAAA' },
     ],
@@ -1311,6 +1333,150 @@ describe('OpenID Connect JWKS fault injection', () => {
       expect(proxy.jwksCalls()).toBe(2);
     }
   );
+
+  it('refuses a JWKS with duplicate signing kids before caching it', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const duplicatePair = await generateKeyPair('RS256', { extractable: true });
+    const duplicateJwk: JWK = {
+      ...(await exportJWK(duplicatePair.publicKey)),
+      kid: 'idp-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const proxy = jwksStandIn(spec, token, [
+      () => Response.json({ keys: [publicJwk, duplicateJwk] }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  it('does not let a stale JWKS success overwrite a newer cached key set', async () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const rotatedPair = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotatedPair.publicKey)),
+      kid: 'rotated-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const rotatedToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(rotatedPair.privateKey);
+    const pending: Array<PromiseWithResolvers<Response>> = [];
+    const bothRequested = Promise.withResolvers<void>();
+    const calls = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: token, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        if (pending.length >= 2) throw new Error('unexpected extra JWKS fetch');
+        const deferred = Promise.withResolvers<Response>();
+        pending.push(deferred);
+        if (pending.length === 2) bothRequested.resolve();
+        return deferred.promise;
+      },
+    });
+    const stale = providerIdentity(spec, secret, callback);
+    const fresh = providerIdentity(spec, secret, callback);
+    await bothRequested.promise;
+    const staleFetch = pending[0];
+    const freshFetch = pending[1];
+    if (staleFetch === undefined || freshFetch === undefined) throw new Error('missing fetch');
+    freshFetch.resolve(Response.json({ keys: [publicJwk, rotatedJwk] }));
+    expect(await fresh).toMatchObject({ status: 'ok' });
+    staleFetch.resolve(Response.json({ keys: [publicJwk] }));
+    expect(await stale).toMatchObject({ status: 'ok' });
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).resolves.toMatchObject({
+      sub: 'u',
+    });
+    expect(calls.filter(call => call.url === spec.endpoints.jwks)).toHaveLength(2);
+  });
+
+  it('does not let a fetch in flight across an invalidation re-cache keys or clear the refusal', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const valid = await idToken({ sub: 'u', nonce: 'n-1' });
+    const sparePair = await generateKeyPair('RS256', { extractable: true });
+    const spareJwk: JWK = {
+      ...(await exportJWK(sparePair.publicKey)),
+      kid: 'spare-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const spareToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'spare-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(sparePair.privateKey);
+    const rotatedPair = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotatedPair.publicKey)),
+      kid: 'rotated-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const rotatedToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(rotatedPair.privateKey);
+    const deferred = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    let jwksCall = 0;
+    const proxy = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: valid, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        jwksCall += 1;
+        if (jwksCall === 1) return Response.json({ keys: [publicJwk, spareJwk] });
+        if (jwksCall === 2) {
+          started.resolve();
+          return deferred.promise;
+        }
+        return Response.json({ keys: [publicJwk, rotatedJwk] });
+      },
+    });
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+    now += 31_000;
+    const refresh = verifyIdToken(spec, 'client-1', rotatedToken);
+    await started.promise;
+    // The spare key was cached with the set but never used by an earlier verification, so a
+    // WebCrypto import failure exercises the non-JOSE verification failure path.
+    const importKey = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new TypeError('unusable key material'));
+    await expect(verifyIdToken(spec, 'client-1', spareToken)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    importKey.mockRestore();
+    deferred.resolve(Response.json({ keys: [publicJwk, rotatedJwk] }));
+    await expect(refresh).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    await expect(verifyIdToken(spec, 'client-1', valid)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    const jwksCalls = () => proxy.filter(call => call.url === spec.endpoints.jwks).length;
+    expect(jwksCalls()).toBe(2);
+    now += 30_000;
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).resolves.toMatchObject({
+      sub: 'u',
+    });
+    expect(jwksCalls()).toBe(3);
+  });
 
   it('ignores non-signing JWKS keys while validating signing keys', async () => {
     const spec = testSpec();

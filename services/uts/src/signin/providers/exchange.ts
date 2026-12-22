@@ -438,6 +438,40 @@ function signingAlgorithmOf(
   return null;
 }
 
+const MIN_RSA_MODULUS_BITS = 2048;
+const BASE64URL_PARAM = /^[A-Za-z0-9_-]+$/;
+
+function decodeKeyParameter(value: string | undefined): Uint8Array | null {
+  if (value === undefined || value.length === 0 || !BASE64URL_PARAM.test(value)) return null;
+  return new Uint8Array(Buffer.from(value, 'base64url'));
+}
+
+function rsaModulusBitLength(modulus: Uint8Array): number {
+  let offset = 0;
+  while (offset < modulus.length && modulus[offset] === 0) offset++;
+  if (offset === modulus.length) return 0;
+  const leadingByte = modulus[offset];
+  if (leadingByte === undefined) return 0;
+  return (modulus.length - offset - 1) * 8 + (32 - Math.clz32(leadingByte));
+}
+
+function validRsaExponent(exponent: Uint8Array): boolean {
+  let offset = 0;
+  while (offset < exponent.length && exponent[offset] === 0) offset++;
+  const significant = exponent.subarray(offset);
+  if (significant.length === 0 || significant.length > 4) return false;
+  let value = 0;
+  for (const byte of significant) value = value * 256 + byte;
+  return value >= 3 && value <= 2_147_483_647 && value % 2 === 1;
+}
+
+function validRsaSigningKey(key: z.infer<typeof ProviderJwkSchema>): boolean {
+  const modulus = decodeKeyParameter(key.n);
+  const exponent = decodeKeyParameter(key.e);
+  if (modulus === null || exponent === null) return false;
+  return rsaModulusBitLength(modulus) >= MIN_RSA_MODULUS_BITS && validRsaExponent(exponent);
+}
+
 /**
  * Validates and imports every usable signing key before the set is cached, so malformed key
  * material is refused as an upstream configuration error instead of surfacing later as a
@@ -448,12 +482,18 @@ async function validateKeySet(
   allowed: readonly IdTokenAlgorithm[]
 ): Promise<JWK[] | null> {
   const keys: JWK[] = [];
+  const signingKids = new Set<string>();
   for (const raw of rawKeys) {
     const parsed = ProviderJwkSchema.safeParse(raw);
     if (!parsed.success) return null;
     const key = parsed.data;
     const algorithm = signingAlgorithmOf(key, allowed);
     if (algorithm === null) continue;
+    if (key.kty === 'RSA' && !validRsaSigningKey(key)) return null;
+    if (key.kid !== undefined) {
+      if (signingKids.has(key.kid)) return null;
+      signingKids.add(key.kid);
+    }
     const normalized = key.alg === undefined ? { ...key, alg: algorithm } : key;
     try {
       await importJWK(normalized as unknown as JWK, algorithm);
@@ -710,6 +750,26 @@ async function keySetFor(
     throw new ProviderError('retryable', result.reason, fallbackDelay);
   }
 
+  if (state.epoch !== attemptEpoch) {
+    // A newer attempt or an invalidation settled first: keep its cached keys or refusal rather
+    // than letting this stale completion overwrite newer state.
+    if (state.keySet !== null) return state.keySet;
+    if (finishedAt < state.refusedUntil) {
+      throw new ProviderError('refused', state.lastRefusalReason ?? 'jwks_invalid');
+    }
+    if (finishedAt < state.backoffUntil) {
+      const remaining = Math.min(
+        MAX_RETRY_AFTER_SECONDS,
+        Math.max(1, Math.ceil((state.backoffUntil - finishedAt) / 1000))
+      );
+      throw new ProviderError(
+        'retryable',
+        state.lastFailureReason ?? 'jwks_unreachable',
+        remaining
+      );
+    }
+    return result.keySet;
+  }
   state.epoch += 1;
   state.keySet = result.keySet;
   state.expiresAt = finishedAt + KEY_SET_CACHE_MS;

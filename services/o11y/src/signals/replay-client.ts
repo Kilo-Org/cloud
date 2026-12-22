@@ -64,6 +64,7 @@ import {
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
   type RefusalKeySighting,
+  type RefusalSourceId,
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
@@ -650,6 +651,8 @@ export function createReplayAxiomClient(deps: {
 export type ReplaySignalRunCommit = {
   nowMs: number;
   baseline: SignalBaselineRecord;
+  /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
+  sourceBaselines?: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
   episodes: StoredEpisodeRecord[];
   servedSightings: ServedRouteSighting[];
   refusalSightings: RefusalKeySighting[];
@@ -676,6 +679,7 @@ function isStale(stored: number | null, next: number): boolean {
  */
 export function createReplaySignalState(): ReplaySignalState {
   let baseline: SignalBaselineRecord | null = null;
+  const sourceBaselines: Partial<Record<RefusalSourceId, SignalBaselineRecord>> = {};
   const episodes = new Map<string, { record: StoredEpisodeRecord; updatedAtMs: number }>();
   const served = new Map<
     string,
@@ -742,6 +746,9 @@ export function createReplaySignalState(): ReplaySignalState {
     snapshot() {
       return {
         baseline: baseline === null ? null : { ...baseline },
+        ...(Object.keys(sourceBaselines).length === 0
+          ? {}
+          : { sourceBaselines: structuredClone(sourceBaselines) }),
         episodes: [...episodes.values()]
           .map(entry => structuredClone(entry.record))
           .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint)),
@@ -765,6 +772,12 @@ export function createReplaySignalState(): ReplaySignalState {
     },
     commit(commit) {
       baseline = { ...commit.baseline };
+      if (commit.sourceBaselines !== undefined) {
+        for (const [source, record] of Object.entries(commit.sourceBaselines)) {
+          if (record === undefined) continue;
+          sourceBaselines[source as RefusalSourceId] = { ...record };
+        }
+      }
       for (const episode of commit.episodes) {
         // Validated on write as in the Durable Object: a row the next load would reject is
         // never stored, so it cannot replace a good row and take its history with it.
@@ -864,6 +877,7 @@ export type ReplayTickResult = {
   /** False when any detector read was incomplete: the tick observed nothing for it. */
   complete: boolean;
   detectorStatus: Record<string, string>;
+  sourceStatus: Record<string, string>;
   baselineComplete: boolean;
   findings: number;
   schemaErrors: number;
@@ -886,9 +900,16 @@ export async function runReplayTick(args: {
   client: AxiomClient;
   state: ReplaySignalState;
   nowMs: number;
+  /** Refusal sources to query; defaults to every source. */
+  sources?: readonly RefusalSourceId[];
 }): Promise<ReplayTickResult> {
   const snapshot = args.state.snapshot();
-  const evaluation = await evaluateSignals(args.client, snapshot, args.nowMs);
+  const evaluation = await evaluateSignals(
+    args.client,
+    snapshot,
+    args.nowMs,
+    args.sources === undefined ? {} : { sources: args.sources }
+  );
   const baselineComplete = isBaselineComplete(evaluation.baseline, args.nowMs);
   const episodes = new Map<string, StoredSignalEpisode>(
     snapshot.episodes.map(({ fingerprint, ...episode }) => [fingerprint, episode])
@@ -908,7 +929,11 @@ export async function runReplayTick(args: {
     {
       findings: evaluation.findings,
       observedDetectors: evaluation.observedDetectors,
-      baselineDetectors: new Set(baselineComplete ? [] : DETECTORS),
+      baselineDetectors: new Set(
+        baselineComplete ? [] : DETECTORS.filter(detector => detector !== 'new_refusal_reason')
+      ),
+      baselineSources: evaluation.incompleteSources,
+      unavailableSources: evaluation.unavailableSources,
       episodes,
     },
     config,
@@ -917,6 +942,7 @@ export async function runReplayTick(args: {
   args.state.commit({
     nowMs: args.nowMs,
     baseline: evaluation.baseline,
+    sourceBaselines: evaluation.sourceBaselines,
     episodes: [...summary.changed].map(([fingerprint, episode]) => ({ fingerprint, ...episode })),
     servedSightings: evaluation.servedSightings,
     refusalSightings: deliverableRefusalSightings(evaluation, episodes, summary.changed),
@@ -931,6 +957,7 @@ export async function runReplayTick(args: {
     atMs: args.nowMs,
     complete,
     detectorStatus: evaluation.detectorStatus,
+    sourceStatus: evaluation.sourceStatus,
     baselineComplete,
     findings: evaluation.findings.length,
     schemaErrors: summary.schemaErrors,

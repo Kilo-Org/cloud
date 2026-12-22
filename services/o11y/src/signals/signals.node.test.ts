@@ -843,20 +843,31 @@ describe('signal runner', () => {
     expect(requests).toHaveLength(0);
   });
 
-  it('seeds a silent chronic episode while the detector is collecting its baseline', async () => {
+  it('seeds a silent chronic episode during baseline, then notifies it exactly once', async () => {
     const finding = sampleFinding();
     const { requests, fetchImpl } = recordingFetch();
     const seeded = await run({ findings: [finding], baseline: ['zero_success'], fetchImpl });
     expect(requests).toHaveLength(0);
     expect(seeded.episodes.get(finding.fingerprint)?.episode.state).toBe('chronic');
-    // The persisting failure stays silent after the baseline completes.
-    await run({
+    // Once the baseline completes, the persisting failure is investigated once.
+    const notified = await run({
       findings: [finding],
       episodes: seeded.episodes,
       fetchImpl,
       nowMs: T0 + 5 * MINUTE,
     });
-    expect(requests).toHaveLength(0);
+    expect(notified.summary.dispatched).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body.episode.state).toBe('chronic');
+    // It then stays silent while chronic.
+    const silent = await run({
+      findings: [finding],
+      episodes: notified.episodes,
+      fetchImpl,
+      nowMs: T0 + 10 * MINUTE,
+    });
+    expect(silent.summary.dispatched).toBe(0);
+    expect(requests).toHaveLength(1);
   });
 
   it('never moves the episode of a detector whose telemetry was not read', async () => {

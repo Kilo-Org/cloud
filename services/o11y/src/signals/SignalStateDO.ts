@@ -25,11 +25,14 @@ import {
   signalServedRoutes,
 } from './sqlite-schema';
 import {
+  EXTRA_REFUSAL_SOURCE_IDS,
   HISTORY_REFRESH_MS,
   REFUSAL_KEY_RETENTION_MS,
+  REFUSAL_SOURCE_BASELINE_ROW_IDS,
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
   type RefusalKeySighting,
+  type RefusalSourceId,
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
@@ -66,6 +69,8 @@ export type SignalRunCommit = {
   runId: string;
   nowMs: number;
   baseline: SignalBaselineRecord;
+  /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
+  sourceBaselines?: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
   /** Episodes the run changed. */
   episodes: StoredEpisodeRecord[];
   servedSightings: ServedRouteSighting[];
@@ -142,11 +147,21 @@ export class SignalStateDO extends DurableObject<Env> {
   }
 
   loadSignalState(): SignalStateSnapshot {
-    const baseline = this.db
-      .select()
-      .from(signalBaseline)
-      .where(eq(signalBaseline.id, BASELINE_ROW_ID))
-      .get();
+    const baselineRows = this.db.select().from(signalBaseline).all();
+    const baseline = baselineRows.find(row => row.id === BASELINE_ROW_ID);
+    const sourceBaselines: Partial<Record<RefusalSourceId, SignalBaselineRecord>> = {};
+    for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
+      const row = baselineRows.find(
+        candidate => candidate.id === REFUSAL_SOURCE_BASELINE_ROW_IDS[source]
+      );
+      if (row !== undefined) {
+        sourceBaselines[source] = {
+          startedAtMs: row.started_at_ms,
+          backfilledFromMs: row.backfilled_from_ms,
+          backfillFailures: row.backfill_failures,
+        };
+      }
+    }
     const episodes: StoredEpisodeRecord[] = [];
     for (const row of this.db.select().from(signalEpisodes).all()) {
       const parsed = parseEpisodeRow(row);
@@ -167,6 +182,7 @@ export class SignalStateDO extends DurableObject<Env> {
               backfilledFromMs: baseline.backfilled_from_ms,
               backfillFailures: baseline.backfill_failures,
             },
+      ...(Object.keys(sourceBaselines).length === 0 ? {} : { sourceBaselines }),
       episodes,
       servedRoutes: this.db
         .select()
@@ -225,6 +241,20 @@ export class SignalStateDO extends DurableObject<Env> {
         .values({ id: BASELINE_ROW_ID, ...baseline })
         .onConflictDoUpdate({ target: signalBaseline.id, set: baseline })
         .run();
+      for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
+        const record = commit.sourceBaselines?.[source];
+        if (record === undefined) continue;
+        const values = {
+          started_at_ms: record.startedAtMs,
+          backfilled_from_ms: record.backfilledFromMs,
+          backfill_failures: record.backfillFailures,
+        };
+        this.db
+          .insert(signalBaseline)
+          .values({ id: REFUSAL_SOURCE_BASELINE_ROW_IDS[source], ...values })
+          .onConflictDoUpdate({ target: signalBaseline.id, set: values })
+          .run();
+      }
 
       for (const episode of commit.episodes) {
         // Validated on write as on read: a row the next load would reject is never stored, so

@@ -24,6 +24,18 @@ export { CONSECUTIVE_BELOW_TO_RESOLVE, MAX_MUTE_MS };
 export const FLAP_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const CHRONIC_CYCLES_IN_WINDOW = 3;
 export const CHRONIC_OPEN_MS = 24 * 60 * 60 * 1000;
+/**
+ * A baseline-seeded chronic episode has never notified (`dispatchedOpen === false`) and carries
+ * only its seed cycle, unlike a flap-promoted chronic episode whose first cycle already notified.
+ * It owes one delivery once its source baseline is complete, then stays silent as chronic.
+ */
+export function chronicNotificationOwed(episode: EpisodeState, dispatchedOpen: boolean): boolean {
+  return (
+    episode.state === 'chronic' &&
+    !dispatchedOpen &&
+    episode.cycleTimestampsMs.length < CHRONIC_CYCLES_IN_WINDOW
+  );
+}
 /** Must match the `cycleTimestampsMs` cap in `EpisodeStateSchema`. */
 export const MAX_CYCLE_TIMESTAMPS = 64;
 

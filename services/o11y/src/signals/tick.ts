@@ -30,6 +30,7 @@ import {
   refusalKey,
   RELEASE_DELTA_WINDOW_MINUTES,
   routeAggregateKey,
+  type RefusalAggregate,
   type SignalFinding,
 } from './detectors';
 import { isFailureStatus, isNotFoundOrMethodNotAllowed } from './noise-filters';
@@ -39,16 +40,21 @@ import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './
 // replay (`scripts/replay-signals.ts`) loads `evaluateSignals` under Node. The Worker entry
 // still imports `SignalStateDO` directly, so its registration does not depend on this.
 import {
+  EXTRA_REFUSAL_SOURCE_IDS,
   HISTORY_REFRESH_MS,
   REFUSAL_KEY_RETENTION_MS,
+  REFUSAL_SOURCE_IDS,
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
+  type ExtraRefusalSourceId,
   type RefusalKeySighting,
+  type RefusalSourceId,
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
 } from './state-types';
 import {
+  EXTRA_REFUSAL_SOURCE_READERS,
   NEW_REFUSAL_WINDOW_MINUTES,
   readActorLoops,
   readDeployments,
@@ -63,6 +69,7 @@ import {
   ZERO_SUCCESS_WINDOW_MINUTES,
   DEPLOYMENT_WINDOW_MINUTES,
   type DeploymentObservation,
+  type TelemetryWindow,
 } from './telemetry';
 
 const MINUTE_MS = 60 * 1000;
@@ -145,31 +152,171 @@ export type SignalEvaluation = {
   observedDetectors: Set<DetectorId>;
   /** Per query: `ok` or `unavailable:<reason>`, for the run log. */
   detectorStatus: Record<string, string>;
+  /** Per-source refusal baselines for the additional sources; `vercel` is `baseline`. */
+  sourceBaselines: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
+  /** Per refusal source: `ok`, `unavailable` or `skipped`. */
+  sourceStatus: Record<RefusalSourceId, string>;
+  /** Refusal sources whose live read failed this run. */
+  unavailableSources: Set<RefusalSourceId>;
+  /** Refusal sources whose baseline is still collecting this run. */
+  incompleteSources: Set<RefusalSourceId>;
   servedSightings: ServedRouteSighting[];
   refusalSightings: EvaluatedRefusalSighting[];
   deployments: DeploymentRecord[];
   baseline: SignalBaselineRecord;
   /** A backfill slice skipped after `BACKFILL_MAX_ATTEMPTS` failed reads. */
   backfillGap?: { startMs: number; endMs: number; reason: string };
+  /** Per-source backfill slices skipped after repeated failed reads. */
+  sourceBackfillGaps?: Array<{
+    source: RefusalSourceId;
+    startMs: number;
+    endMs: number;
+    reason: string;
+  }>;
   /** New-refusal findings hit the per-detector cap: some refusals were never evaluated. */
   refusalsCapped?: boolean;
 };
 
+export type EvaluateSignalsOptions = {
+  /** Refusal sources to query; defaults to every source. */
+  sources?: readonly RefusalSourceId[];
+};
+
+function initialBaseline(nowMs: number): SignalBaselineRecord {
+  return { startedAtMs: nowMs, backfilledFromMs: nowMs, backfillFailures: 0 };
+}
+
 function statusOf(result: AxiomQueryResult<unknown>): string {
   return result.status === 'ok' ? 'ok' : `unavailable:${result.reason}`;
+}
+
+type ExtraRefusalSourceResult = {
+  source: ExtraRefusalSourceId;
+  status: 'ok' | 'unavailable' | 'skipped';
+  liveRows: RefusalAggregate[];
+  backfillRows: RefusalAggregate[];
+  backfillWindow: TelemetryWindow | null;
+  nextBaseline?: SignalBaselineRecord;
+  backfillStatus?: string;
+  backfillGap?: {
+    source: RefusalSourceId;
+    startMs: number;
+    endMs: number;
+    reason: string;
+  };
+};
+
+/**
+ * Read one additional refusal source, isolated from every other source: a
+ * missing dataset grant (HTTP 400/403) or any failed read marks only this
+ * source unavailable and leaves its baseline untouched.
+ */
+async function readExtraRefusalSource(args: {
+  source: ExtraRefusalSourceId;
+  client: AxiomClient;
+  window: TelemetryWindow;
+  baseline: SignalBaselineRecord;
+  enabled: boolean;
+}): Promise<ExtraRefusalSourceResult> {
+  const empty = {
+    source: args.source,
+    liveRows: [],
+    backfillRows: [],
+    backfillWindow: null,
+  };
+  if (!args.enabled) return { ...empty, status: 'skipped' };
+  const historyTargetMs = args.baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
+  const backfillWindow =
+    args.baseline.backfilledFromMs > historyTargetMs
+      ? {
+          startMs: Math.max(historyTargetMs, args.baseline.backfilledFromMs - BACKFILL_SLICE_MS),
+          endMs: args.baseline.backfilledFromMs,
+        }
+      : null;
+  const reader = EXTRA_REFUSAL_SOURCE_READERS[args.source];
+  try {
+    const live = await reader(args.client, args.window);
+    if (live.status !== 'ok') {
+      return { ...empty, status: 'unavailable', backfillWindow };
+    }
+    if (backfillWindow === null) {
+      return {
+        source: args.source,
+        status: 'ok',
+        liveRows: live.rows,
+        backfillRows: [],
+        backfillWindow: null,
+        nextBaseline: args.baseline,
+      };
+    }
+    const backfill = await reader(args.client, backfillWindow);
+    if (backfill.status !== 'ok') {
+      if (backfill.httpStatus === 400 || backfill.httpStatus === 403) {
+        return {
+          ...empty,
+          status: 'unavailable',
+          backfillWindow,
+          backfillStatus: statusOf(backfill),
+        };
+      }
+      const failures = args.baseline.backfillFailures + 1;
+      if (failures >= BACKFILL_MAX_ATTEMPTS) {
+        return {
+          source: args.source,
+          status: 'ok',
+          liveRows: live.rows,
+          backfillRows: [],
+          backfillWindow,
+          nextBaseline: {
+            ...args.baseline,
+            backfilledFromMs: backfillWindow.startMs,
+            backfillFailures: 0,
+          },
+          backfillStatus: statusOf(backfill),
+          backfillGap: {
+            source: args.source,
+            ...backfillWindow,
+            reason: backfill.reason,
+          },
+        };
+      }
+      return {
+        source: args.source,
+        status: 'ok',
+        liveRows: live.rows,
+        backfillRows: [],
+        backfillWindow,
+        nextBaseline: { ...args.baseline, backfillFailures: failures },
+        backfillStatus: statusOf(backfill),
+      };
+    }
+    return {
+      source: args.source,
+      status: 'ok',
+      liveRows: live.rows,
+      backfillRows: backfill.rows,
+      backfillWindow,
+      nextBaseline: {
+        ...args.baseline,
+        backfilledFromMs: backfillWindow.startMs,
+        backfillFailures: 0,
+      },
+      backfillStatus: 'ok',
+    };
+  } catch {
+    return { ...empty, status: 'unavailable', backfillWindow };
+  }
 }
 
 /** Read every detector's telemetry and evaluate it against the stored history. */
 export async function evaluateSignals(
   client: AxiomClient,
   state: SignalStateSnapshot,
-  nowMs: number
+  nowMs: number,
+  options: EvaluateSignalsOptions = {}
 ): Promise<SignalEvaluation> {
-  const baseline = state.baseline ?? {
-    startedAtMs: nowMs,
-    backfilledFromMs: nowMs,
-    backfillFailures: 0,
-  };
+  const enabledSources = new Set<RefusalSourceId>(options.sources ?? REFUSAL_SOURCE_IDS);
+  const baseline = state.baseline ?? initialBaseline(nowMs);
   const historyTargetMs = baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
   const backfillWindow =
     baseline.backfilledFromMs > historyTargetMs
@@ -178,25 +325,47 @@ export async function evaluateSignals(
           endMs: baseline.backfilledFromMs,
         }
       : null;
+  const refusalWindow = windowEndingAt(nowMs, NEW_REFUSAL_WINDOW_MINUTES);
 
-  const [routeFailures, actorLoops, refusals, deploymentRows, backfill] = await Promise.all([
-    readRouteFailures(client, windowEndingAt(nowMs, ZERO_SUCCESS_WINDOW_MINUTES)),
-    readActorLoops(client, windowEndingAt(nowMs, REPETITION_WINDOW_MINUTES)),
-    readRefusals(client, windowEndingAt(nowMs, NEW_REFUSAL_WINDOW_MINUTES)),
-    readDeployments(client, windowEndingAt(nowMs, DEPLOYMENT_WINDOW_MINUTES)),
-    backfillWindow === null ? null : readKeySightings(client, backfillWindow),
-  ]);
+  const [routeFailures, actorLoops, refusals, deploymentRows, backfill, ...extraResults] =
+    await Promise.all([
+      readRouteFailures(client, windowEndingAt(nowMs, ZERO_SUCCESS_WINDOW_MINUTES)),
+      readActorLoops(client, windowEndingAt(nowMs, REPETITION_WINDOW_MINUTES)),
+      readRefusals(client, refusalWindow),
+      readDeployments(client, windowEndingAt(nowMs, DEPLOYMENT_WINDOW_MINUTES)),
+      backfillWindow === null ? null : readKeySightings(client, backfillWindow),
+      ...EXTRA_REFUSAL_SOURCE_IDS.map(source =>
+        readExtraRefusalSource({
+          source,
+          client,
+          window: refusalWindow,
+          baseline: state.sourceBaselines?.[source] ?? initialBaseline(nowMs),
+          enabled: enabledSources.has(source),
+        })
+      ),
+    ]);
 
+  const sourceStatus: Record<RefusalSourceId, string> = {
+    vercel: 'skipped',
+    kilo_audit: 'skipped',
+    vercel_events: 'skipped',
+    cloudflare_logpush: 'skipped',
+    cloudflare_workers_uts: 'skipped',
+  };
   const evaluation: SignalEvaluation = {
     findings: [],
     observedDetectors: new Set(),
     detectorStatus: {
       zero_success: statusOf(routeFailures),
       repetition_loop: statusOf(actorLoops),
-      new_refusal_reason: statusOf(refusals),
+      new_refusal_reason: 'ok',
       deployments: statusOf(deploymentRows),
       ...(backfill === null ? {} : { backfill: statusOf(backfill) }),
     },
+    sourceBaselines: { ...(state.sourceBaselines ?? {}) },
+    sourceStatus,
+    unavailableSources: new Set(),
+    incompleteSources: new Set(),
     servedSightings: [],
     refusalSightings: [],
     deployments:
@@ -262,6 +431,100 @@ export async function evaluateSignals(
     evaluation.observedDetectors.add('zero_success');
   }
 
+  // Historical backfill runs before live evaluation so a key seen in this
+  // run's historical slice is already prior, never falsely new on launch day.
+  if (backfillWindow !== null && backfill !== null && backfill.status !== 'ok') {
+    // A slice that keeps failing is skipped as a logged gap, so one bad historical window can
+    // never hold the baseline (and every notification) back.
+    const failures = baseline.backfillFailures + 1;
+    if (failures >= BACKFILL_MAX_ATTEMPTS) {
+      evaluation.backfillGap = { ...backfillWindow, reason: backfill.reason };
+      evaluation.baseline = {
+        ...baseline,
+        backfilledFromMs: backfillWindow.startMs,
+        backfillFailures: 0,
+      };
+    } else {
+      evaluation.baseline = { ...baseline, backfillFailures: failures };
+    }
+  }
+  if (backfillWindow !== null && backfill?.status === 'ok') {
+    const atMs = backfillWindow.endMs;
+    for (const row of backfill.rows) {
+      if (atMs >= nowMs - SERVED_ROUTE_RETENTION_MS) {
+        evaluation.servedSightings.push({
+          routeKey: routeAggregateKey(row),
+          atMs,
+          ok: row.okCount > 0,
+        });
+      }
+      if (isFailureStatus(row.status) && !isNotFoundOrMethodNotAllowed(row.status)) {
+        evaluation.refusalSightings.push({
+          refusalKey: refusalIdentity(row.surface, refusalKey(row)),
+          atMs,
+        });
+      }
+    }
+    evaluation.baseline = {
+      ...baseline,
+      backfilledFromMs: backfillWindow.startMs,
+      backfillFailures: 0,
+    };
+  }
+
+  sourceStatus.vercel = !enabledSources.has('vercel')
+    ? 'skipped'
+    : refusals.status === 'ok'
+      ? 'ok'
+      : 'unavailable';
+  if (sourceStatus.vercel === 'unavailable') evaluation.unavailableSources.add('vercel');
+  const liveRows: RefusalAggregate[] =
+    sourceStatus.vercel === 'ok' && refusals.status === 'ok' ? [...refusals.rows] : [];
+  for (const result of extraResults) {
+    sourceStatus[result.source] = result.status;
+    if (result.status === 'unavailable') {
+      evaluation.unavailableSources.add(result.source);
+      continue;
+    }
+    if (result.status === 'skipped') continue;
+    evaluation.sourceBaselines[result.source] = result.nextBaseline ?? initialBaseline(nowMs);
+    if (result.backfillGap !== undefined) {
+      evaluation.sourceBackfillGaps = [
+        ...(evaluation.sourceBackfillGaps ?? []),
+        result.backfillGap,
+      ];
+    }
+    if (result.backfillWindow !== null) {
+      const atMs = result.backfillWindow.endMs;
+      for (const row of result.backfillRows) {
+        if (!isFailureStatus(row.status) || isNotFoundOrMethodNotAllowed(row.status)) continue;
+        const surface = row.surface ?? 'api';
+        evaluation.refusalSightings.push({
+          refusalKey: refusalIdentity(surface, refusalKey(row)),
+          atMs,
+        });
+      }
+    }
+    liveRows.push(...result.liveRows);
+  }
+
+  const enabledRefusalSources = REFUSAL_SOURCE_IDS.filter(source => enabledSources.has(source));
+  evaluation.detectorStatus.new_refusal_reason = enabledRefusalSources.every(
+    source => sourceStatus[source] === 'ok'
+  )
+    ? 'ok'
+    : 'unavailable';
+  if (sourceStatus.vercel === 'ok' && !isBaselineComplete(evaluation.baseline, nowMs)) {
+    evaluation.incompleteSources.add('vercel');
+  }
+  for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
+    if (sourceStatus[source] !== 'ok') continue;
+    const sourceBaseline = evaluation.sourceBaselines[source];
+    if (sourceBaseline === undefined || !isBaselineComplete(sourceBaseline, nowMs)) {
+      evaluation.incompleteSources.add(source);
+    }
+  }
+
   if (actorLoops.status === 'ok') {
     addFindings(
       'repetition_loop',
@@ -270,7 +533,8 @@ export async function evaluateSignals(
     evaluation.observedDetectors.add('repetition_loop');
   }
 
-  if (refusals.status === 'ok') {
+  const anyLiveSourceOk = enabledRefusalSources.some(source => sourceStatus[source] === 'ok');
+  if (anyLiveSourceOk) {
     const windowStartMs = nowMs - NEW_REFUSAL_WINDOW_MINUTES * MINUTE_MS;
     // A key first seen inside the current window is still new: history that
     // includes earlier runs of this same window must not mark it as prior.
@@ -279,6 +543,11 @@ export async function evaluateSignals(
         .filter(record => record.firstSeenAtMs < windowStartMs)
         .map(record => record.refusalKey)
     );
+    for (const sighting of evaluation.refusalSightings) {
+      if (sighting.fingerprint === undefined && sighting.atMs < windowStartMs) {
+        priorRefusalKeys.add(sighting.refusalKey);
+      }
+    }
     const activeFingerprints = new Set(
       state.episodes
         .filter(
@@ -289,13 +558,13 @@ export async function evaluateSignals(
     );
     addFindings(
       'new_refusal_reason',
-      evaluateNewRefusalReason(refusals.rows, {
+      evaluateNewRefusalReason(liveRows, {
         windowMinutes: NEW_REFUSAL_WINDOW_MINUTES,
         priorRefusalKeys,
         activeFingerprints,
       })
     );
-    for (const row of refusals.rows) {
+    for (const row of liveRows) {
       const key = refusalKey(row);
       // The same surface default `evaluateNewRefusalReason` applies.
       const surface = row.surface ?? 'api';
@@ -343,44 +612,6 @@ export async function evaluateSignals(
     if (releaseStatus === 'ok') evaluation.observedDetectors.add('release_delta');
   }
 
-  if (backfillWindow !== null && backfill !== null && backfill.status !== 'ok') {
-    // A slice that keeps failing is skipped as a logged gap, so one bad historical window can
-    // never hold the baseline (and every notification) back.
-    const failures = baseline.backfillFailures + 1;
-    if (failures >= BACKFILL_MAX_ATTEMPTS) {
-      evaluation.backfillGap = { ...backfillWindow, reason: backfill.reason };
-      evaluation.baseline = {
-        ...baseline,
-        backfilledFromMs: backfillWindow.startMs,
-        backfillFailures: 0,
-      };
-    } else {
-      evaluation.baseline = { ...baseline, backfillFailures: failures };
-    }
-  }
-  if (backfillWindow !== null && backfill?.status === 'ok') {
-    const atMs = backfillWindow.endMs;
-    for (const row of backfill.rows) {
-      if (atMs >= nowMs - SERVED_ROUTE_RETENTION_MS) {
-        evaluation.servedSightings.push({
-          routeKey: routeAggregateKey(row),
-          atMs,
-          ok: row.okCount > 0,
-        });
-      }
-      if (isFailureStatus(row.status) && !isNotFoundOrMethodNotAllowed(row.status)) {
-        evaluation.refusalSightings.push({
-          refusalKey: refusalIdentity(row.surface, refusalKey(row)),
-          atMs,
-        });
-      }
-    }
-    evaluation.baseline = {
-      ...baseline,
-      backfilledFromMs: backfillWindow.startMs,
-      backfillFailures: 0,
-    };
-  }
   for (const detectorId of capped) {
     evaluation.observedDetectors.delete(detectorId);
     evaluation.detectorStatus[detectorId] = 'capped';
@@ -514,7 +745,11 @@ export async function runScheduledSignals(
         {
           findings: evaluation.findings,
           observedDetectors: evaluation.observedDetectors,
-          baselineDetectors: new Set(baselineComplete ? [] : DETECTORS),
+          baselineDetectors: new Set(
+            baselineComplete ? [] : DETECTORS.filter(detector => detector !== 'new_refusal_reason')
+          ),
+          baselineSources: evaluation.incompleteSources,
+          unavailableSources: evaluation.unavailableSources,
           episodes,
         },
         config,
@@ -531,6 +766,7 @@ export async function runScheduledSignals(
         runId: lease.runId,
         nowMs,
         baseline: evaluation.baseline,
+        sourceBaselines: evaluation.sourceBaselines,
         episodes: [...summary.changed].map(([fingerprint, episode]) => ({
           fingerprint,
           ...episode,
@@ -543,12 +779,16 @@ export async function runScheduledSignals(
       if (evaluation.backfillGap !== undefined) {
         log(JSON.stringify({ event: 'o11y.signal.backfill_gap', ...evaluation.backfillGap }));
       }
+      for (const gap of evaluation.sourceBackfillGaps ?? []) {
+        log(JSON.stringify({ event: 'o11y.signal.source_backfill_gap', ...gap }));
+      }
       log(
         JSON.stringify({
           event: commit === 'committed' ? 'o11y.signal.run' : 'o11y.signal.commit_rejected',
           dispatchMode: config.dispatchMode,
           baselineComplete,
           detectors: evaluation.detectorStatus,
+          sources: evaluation.sourceStatus,
           findings: evaluation.findings.length,
           evaluated: summary.evaluated,
           emitted: summary.emitted,

@@ -1,30 +1,32 @@
 import * as z from 'zod';
 import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
 import {
+  OUTCOME_FILTERS,
+  SECURITY_DISMISSAL_REASONS,
+  SECURITY_FINDING_STATUSES,
+  SECURITY_SEVERITIES,
+  SORT_OPTIONS,
+  SecurityAutomationMinSeveritySchema,
+} from '@kilocode/app-shared/security-agent';
+import {
   SecurityNotificationSeveritySchema,
   SecurityNotificationWarningDaysSchema,
 } from '@kilocode/worker-utils/security-notification-policy';
 
 // 'closed' is a UI-only filter that maps to status IN ('fixed', 'ignored').
-export const SecurityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored', 'closed']);
+export const SecurityFindingStatusSchema = z.enum(SECURITY_FINDING_STATUSES);
 
-export const SecuritySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
+export const SecuritySeveritySchema = z.enum(SECURITY_SEVERITIES);
 
 /** Matches GitHub API dismiss reasons. */
-export const DismissReasonSchema = z.enum([
-  'fix_started',
-  'no_bandwidth',
-  'tolerable_risk',
-  'inaccurate',
-  'not_used',
-]);
+export const DismissReasonSchema = z.enum(SECURITY_DISMISSAL_REASONS);
 export type DismissReason = z.infer<typeof DismissReasonSchema>;
 
 export const RepositorySelectionModeSchema = z.enum(['all', 'selected']);
 export const AutoDismissConfidenceThresholdSchema = z.enum(['high', 'medium', 'low']);
 export const AnalysisModeSchema = z.enum(['auto', 'shallow', 'deep']);
-export const AutoAnalysisMinSeveritySchema = z.enum(['critical', 'high', 'medium', 'all']);
-export const AutoRemediationMinSeveritySchema = z.enum(['critical', 'high', 'medium', 'all']);
+export const AutoAnalysisMinSeveritySchema = SecurityAutomationMinSeveritySchema;
+export const AutoRemediationMinSeveritySchema = SecurityAutomationMinSeveritySchema;
 export const NotificationMinSeveritySchema = SecurityNotificationSeveritySchema;
 export const SecurityAgentUiInteractionSchema = z.enum([
   'finding_detail_opened',
@@ -78,19 +80,7 @@ export const SaveSecurityConfigInputSchema = z.object({
   newFindingNotificationMinSeverity: NotificationMinSeveritySchema.optional(),
 });
 
-export const OutcomeFilterSchema = z.enum([
-  'all',
-  'not_analyzed',
-  'analyzing',
-  'failed',
-  'exploitable',
-  'not_exploitable',
-  'safe_to_dismiss',
-  'needs_review',
-  'triage_complete',
-  'fixed',
-  'dismissed',
-]);
+export const OutcomeFilterSchema = z.enum(OUTCOME_FILTERS);
 
 export const ListFindingsInputSchema = z.object({
   repoFullName: z.string().optional(),
@@ -98,7 +88,7 @@ export const ListFindingsInputSchema = z.object({
   severity: SecuritySeveritySchema.optional(),
   outcomeFilter: OutcomeFilterSchema.optional(),
   overdue: z.boolean().optional(),
-  sortBy: z.enum(['severity_desc', 'severity_asc', 'sla_due_at_asc']).default('severity_desc'),
+  sortBy: z.enum(SORT_OPTIONS).default('severity_desc'),
   limit: z.number().int().min(1).max(100).default(50),
   offset: z.number().int().min(0).default(0),
 });

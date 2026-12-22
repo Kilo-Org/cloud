@@ -1,5 +1,9 @@
+import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  NOTIFICATION_PREVIEW_MODES,
+  NotificationPreviewsSchema,
+} from '@kilocode/notifications';
 import { Effect } from 'effect';
-import { z } from 'zod';
 
 import {
   getCondenseToolCalls,
@@ -80,9 +84,6 @@ import { type AppSettingEntry } from './types';
  */
 
 const THEME_OPTIONS = ['system', 'light', 'dark'] as const;
-const PREVIEW_OPTIONS = ['generic', 'full'] as const;
-
-const previewSchema = z.enum(PREVIEW_OPTIONS);
 
 type BooleanToggle = Readonly<{
   name: string;
@@ -189,18 +190,20 @@ export const ENTRIES: readonly AppSettingEntry[] = [
     name: 'notifications.previews',
     description: 'Whether notification previews show their content or stay generic.',
     kind: 'enum',
-    options: PREVIEW_OPTIONS,
+    options: NOTIFICATION_PREVIEW_MODES,
     bind: () => ({
       readEffect: () =>
         Effect.map(
           readNotificationPreferences(),
-          preferences => preferences.notificationPreviews ?? 'generic'
+          preferences =>
+            preferences.notificationPreviews ??
+            NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
         ),
       write: value => {
-        const parsed = previewSchema.safeParse(value);
+        const parsed = NotificationPreviewsSchema.safeParse(value);
         if (!parsed.success) {
           return Effect.fail(
-            invalidValue('notifications.previews', value, PREVIEW_OPTIONS.join(', '))
+            invalidValue('notifications.previews', value, NOTIFICATION_PREVIEW_MODES.join(', '))
           );
         }
         const preview = parsed.data;

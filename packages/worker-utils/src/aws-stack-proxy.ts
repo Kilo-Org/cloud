@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
 import { awsRegionSchema } from './aws-byoc';
 import {
   awsStackProxyInstallationIdSchema,
@@ -13,6 +14,13 @@ import {
   networkSecretStoredPolicySchema,
 } from './network-secrets';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
+import { isNetworkSecretAlias } from './network-secret-substitution';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from './aws-stack-proxy-constants.mjs';
+
+export { AWS_STACK_PROXY_VM_ADDRESS, AWS_STACK_PROXY_VM_PORT };
 
 export {
   AWS_STACK_PROXY_ENV_HEADER_PREFIX,
@@ -83,13 +91,6 @@ export const AWS_STACK_PROXY_FRESHNESS_MS = 30_000;
 /** One sandbox subnet holds at most this many instances. */
 export const AWS_STACK_PROXY_MAX_GRANTS = 256;
 export const AWS_STACK_PROXY_NONCE_HEADER = 'x-kilo-proxy-nonce';
-/** Sandbox VMs reach the proxy's plain HTTP endpoints (`/ca.pem`, `/launch`, `/stopped`, `/git-sign`) on this port. */
-export const AWS_STACK_PROXY_VM_PORT = 3129;
-/**
- * The stack proxy's fixed sandbox-facing address. CloudFormation sets `KILO_PROXY_ADDRESS` to it
- * and DHCP points sandbox DNS at it, so a sandbox can name the signature endpoint.
- */
-export const AWS_STACK_PROXY_VM_ADDRESS = '10.84.0.10';
 /** Where a sandbox posts personal commit-signing bytes through its stack proxy. */
 export function awsStackProxyGitSignUrl(): string {
   return `http://${AWS_STACK_PROXY_VM_ADDRESS}:${AWS_STACK_PROXY_VM_PORT}/git-sign`;
@@ -144,7 +145,7 @@ export function awsStackProxyRoleName(installationId: string): string {
   return `kilo-proxy-${awsStackProxyInstallationIdSchema.parse(installationId)}`;
 }
 
-const sandboxIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
+const sandboxIdSchema = cloudAgentSandboxIdSchema;
 const freshForMsSchema = z.number().int().positive().max(AWS_STACK_PROXY_FRESHNESS_MS);
 const requestIdSchema = z.uuid();
 const headerValueSchema = z
@@ -366,7 +367,7 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       id: requestIdSchema,
       sandboxId: sandboxIdSchema,
       allocationId: z.uuid(),
-      credential: z.string().regex(/^kcp\d+\.[A-Za-z0-9_-]{1,256}\.secret\.[0-9a-f]{64}$/),
+      credential: z.string().refine(isNetworkSecretAlias),
       method: z.string().regex(/^[A-Z]{1,16}$/),
       url: z.url({ protocol: /^https$/ }).max(8192),
     })

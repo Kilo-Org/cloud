@@ -11,10 +11,12 @@ android {
   defaultConfig {
     versionCode 1
     versionName project.version
+    consumerProguardFiles 'consumer-rules.pro'
   }
 }
 
 dependencies {
+  testImplementation 'junit:junit:4.13.2'
   // The uniffi Kotlin bindings call into libssh_core.so through JNA direct mapping.
   implementation 'net.java.dev.jna:jna:5.17.0@aar'
   // The bindings expose async functions and callback interfaces as coroutines.

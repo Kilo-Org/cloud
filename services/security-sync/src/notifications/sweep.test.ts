@@ -5,8 +5,13 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { ServiceTokenError, type MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
+  SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX,
+  SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX,
+  organizationNotificationOwnerKey,
   resolveNotificationRecipientUserIds,
   resolveNotificationRecipientUserIdsForOwners,
+  securityNotificationOwnerKey,
+  userNotificationOwnerKey,
 } from './recipients.js';
 import { dispatchNotification, runSecurityNotificationSweep } from './sweep.js';
 import { supersededSecurityFindingResultSchema } from '../security-finding-supersession.js';
@@ -174,6 +179,15 @@ function createStagedRecoveryDb(
 }
 
 describe('resolveNotificationRecipientUserIdsForOwners', () => {
+  it('builds owner keys from the shared prefix constants', () => {
+    expect(SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX).toBe('org:');
+    expect(SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX).toBe('user:');
+    expect(organizationNotificationOwnerKey('org-1')).toBe('org:org-1');
+    expect(userNotificationOwnerKey('user-1')).toBe('user:user-1');
+    expect(securityNotificationOwnerKey({ organizationId: 'org-1' })).toBe('org:org-1');
+    expect(securityNotificationOwnerKey({ userId: 'user-1' })).toBe('user:user-1');
+  });
+
   it('batches organization membership lookup across enabled organization owners', async () => {
     const dialect = new PgDialect();
     const queries: RenderedQuery[] = [];
@@ -860,6 +874,40 @@ describe('dispatchNotification', () => {
     expect(headers.get('authorization')).toBe('Bearer sts-token');
     expect(headers.has('X-Internal-Secret')).toBe(false);
   });
+
+  it('treats a response whose HTTP status disagrees with its outcome as unexpected', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        { outcome: 'retryable_failure', reason: 'provider_unavailable' },
+        { status: 200 }
+      )
+    );
+
+    const outcome = await dispatchNotification(
+      'https://app.kilo.ai',
+      { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
+      'notification-1'
+    );
+
+    expect(outcome).toEqual({ outcome: 'retryable_failure', reason: 'unexpected_response' });
+  });
+
+  it('accepts a retryable failure only with the shared 503 status', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        { outcome: 'retryable_failure', reason: 'provider_unavailable' },
+        { status: 503 }
+      )
+    );
+
+    const outcome = await dispatchNotification(
+      'https://app.kilo.ai',
+      { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
+      'notification-1'
+    );
+
+    expect(outcome).toEqual({ outcome: 'retryable_failure', reason: 'provider_unavailable' });
+  });
 });
 
 /**
@@ -1215,10 +1263,21 @@ describe('SLA notification materialization', () => {
     expect(candidateQuery.sql).toMatch(/"security_findings"\."severity" = 'low' THEN 3/);
     expect(candidateQuery.sql).toMatch(/END <= \$\d+/);
     expect(candidateQuery.sql).toMatch(
-      /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE 'superseded:%'/
+      /WHEN "security_findings"\."sla_due_at" IS NULL THEN NULL\s+WHEN "security_findings"\."sla_due_at" <= .*?::timestamptz THEN 'sla_breach'\s+WHEN "security_findings"\."sla_due_at" <= [\s\S]*?interval '1 day'[\s\S]*? THEN 'sla_warning'/
     );
+    expect(candidateQuery.sql).toMatch(
+      /CASE\s+CASE[\s\S]*?END\s+WHEN 'sla_breach' THEN 0\s+WHEN 'sla_warning' THEN 1/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /n\.kind = CASE[\s\S]*?THEN 'sla_breach'[\s\S]*?THEN 'sla_warning'/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE \$\d+/
+    );
+    expect(candidateQuery.params).toContain('superseded:%');
     expect(candidateQuery.sql).toMatch(/"security_findings"\."sla_due_at" IS NOT NULL/);
     expect(candidateQuery.sql).toMatch(/interval '1 day'/);
+    expect(candidateQuery.params).toContain(3);
     expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
     expect(candidateQuery.params).toContainEqual(['user-1']);
     expect(candidateQuery.params).toContain(1);
@@ -1600,6 +1659,7 @@ describe('SLA notification materialization', () => {
     expect(rankOrder).toBeDefined();
     expect(rankOrder!.sql).toMatch(/partition by/i);
     expect(rankOrder!.sql).toMatch(/COALESCE\('org:' \|\|/);
+    expect(rankOrder!.sql).toContain("'user:' ||");
   });
 
   it('enforces a per-owner dispatch cap while dispatching other owners', async () => {

@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import {
+  AUTO_ROUTER_MODEL_IDS,
   CLASSIFIER_SUBTASK_TYPES,
   CLASSIFIER_TASK_TYPES,
   ClassifierSubtaskTypeSchema,
@@ -74,8 +76,14 @@ function columnsFor(scope: RequestLogsScope) {
 const FILTER_DEBOUNCE_MS = 300;
 
 const AUTO_MODEL_OPTIONS = [
-  { value: 'kilo-auto/efficient', label: 'Auto Efficient' },
-  { value: 'kilo-auto/frontier', label: 'Auto Frontier' },
+  {
+    value: AUTO_ROUTER_MODEL_IDS.efficient,
+    label: KILO_AUTO_MODEL_TIERS.efficient.name,
+  },
+  {
+    value: AUTO_ROUTER_MODEL_IDS.frontier,
+    label: KILO_AUTO_MODEL_TIERS.frontier.name,
+  },
 ] as const satisfies readonly { value: RequestLogAutoModel; label: string }[];
 
 function taxonomyOption<T extends string>(value: T) {

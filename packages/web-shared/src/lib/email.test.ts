@@ -720,3 +720,109 @@ describe('maintenance notice email', () => {
     expect(html).toContain('Database upgrade');
   });
 });
+
+describe('shared transactional email layouts', () => {
+  it.each([
+    ['clawSuspendedTrial', 'Your free KiloClaw trial has ended', 'Subscribe Now'],
+    ['clawSuspendedSubscription', 'Your KiloClaw subscription has ended', 'Resubscribe'],
+    ['clawSuspendedPayment', 'Your KiloClaw payment has failed', 'Update Payment'],
+  ])('renders %s with its own suspended copy', (template, intro, cta) => {
+    const html = renderTemplate(template, {
+      claw_url: 'https://app.example.test/claw',
+      destruction_date: 'December 1, 2026',
+      year: '2026',
+    });
+
+    expect(html).toContain(intro);
+    expect(html).toContain(cta);
+    expect(html).toContain('href="https://app.example.test/claw"');
+  });
+
+  it.each([
+    ['ossInviteNewUser', 'accept_invite_url', 'Accept Invite', "You've been added as the"],
+    ['ossInviteExistingUser', 'organization_url', 'View Organization', "You've been added as the"],
+    [
+      'ossExistingOrgProvisioned',
+      'organization_url',
+      'View Organization',
+      'Your sponsorship includes:',
+    ],
+  ])('renders %s with its own CTA and OSS copy', (template, urlVar, cta, lead) => {
+    const html = renderTemplate(template, {
+      tier_name: 'Premier',
+      seats: '25',
+      seat_value: '48,000',
+      credits_section: new RawHtml(''),
+      [urlVar]: 'https://app.example.test/oss',
+      integrations_url: 'https://app.example.test/integrations',
+      code_reviews_url: 'https://app.example.test/code-reviews',
+      year: '2026',
+    });
+
+    expect(html).toContain(lead);
+    expect(html).toContain(cta);
+    expect(html).toContain('href="https://app.example.test/oss"');
+  });
+
+  it('does not claim new ownership for an existing organization', () => {
+    const html = renderTemplate('ossExistingOrgProvisioned', {
+      tier_name: 'Premier',
+      seats: '25',
+      seat_value: '48,000',
+      credits_section: new RawHtml(''),
+      organization_url: 'https://app.example.test/oss',
+      integrations_url: 'https://app.example.test/integrations',
+      code_reviews_url: 'https://app.example.test/code-reviews',
+      year: '2026',
+    });
+
+    expect(html).not.toContain("You've been added as the");
+    expect(html).toContain('View your upgraded Organization here:');
+  });
+
+  it('rejects an OSS render missing its caller URL variable', () => {
+    expect(() =>
+      renderTemplate('ossInviteNewUser', {
+        tier_name: 'Premier',
+        seats: '25',
+        seat_value: '48,000',
+        credits_section: new RawHtml(''),
+        integrations_url: 'https://app.example.test/integrations',
+        code_reviews_url: 'https://app.example.test/code-reviews',
+        year: '2026',
+      })
+    ).toThrow("Missing template variable 'accept_invite_url'");
+  });
+
+  it.each([
+    [
+      'securityFindingNew',
+      'New Security Finding',
+      'Security Agent found a new high severity finding in acme/api.',
+    ],
+    [
+      'securityFindingSlaWarning',
+      'SLA Warning',
+      'A high severity Security Finding is approaching its SLA deadline.',
+    ],
+    [
+      'securityFindingSlaBreach',
+      'SLA Breached',
+      'A high severity Security Finding has reached or passed its SLA deadline.',
+    ],
+  ])('renders %s with its own security heading and intro', (template, heading, intro) => {
+    const html = renderTemplate(template, {
+      severity: 'high',
+      repository_name: 'acme/api',
+      finding_title: 'SQL injection',
+      finding_description: 'Details',
+      finding_details: new RawHtml(''),
+      action_url: 'https://app.example.test/findings',
+      manage_notifications_url: 'https://app.example.test/config',
+      year: '2026',
+    });
+
+    expect(html).toContain(heading);
+    expect(html).toContain(intro);
+  });
+});

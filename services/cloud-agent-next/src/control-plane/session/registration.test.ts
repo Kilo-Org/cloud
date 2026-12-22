@@ -70,6 +70,27 @@ function metadata(overrides: Record<string, unknown> = {}) {
 
 const selection = { provider: 'cloudflare' as const };
 
+describe('synthetic review checkout', () => {
+  it.each([
+    { type: 'github', repo: 'acme/widgets', upstreamBranch: 'refs/pull/42/head' },
+    {
+      type: 'gitlab',
+      url: 'https://gitlab.com/acme/widgets.git',
+      upstreamBranch: 'refs/merge-requests/7/head',
+    },
+  ])('projects the $type target only as a review base', repository => {
+    const input = metadata({ repository: { ...repository, reviewBaseBranch: 'release/2.x' } });
+    input.identity.createdOnPlatform = 'code-review';
+    const { spec } = buildControlPlaneSessionRegistration(input, selection);
+    expect(spec.branch).toBe(repository.upstreamBranch);
+    expect(spec.reviewBaseBranch).toBe('release/2.x');
+    expect(spec).not.toHaveProperty('baseBranch');
+    expect(
+      controlPlaneRouteSpecSchema.parse({ ...spec, reviewBaseBranch: 'bad:ref' }).reviewBaseBranch
+    ).toBeUndefined();
+  });
+});
+
 describe('trusted runtime origin', () => {
   it.each(['cloud-agent-web', 'cloud-agent', 'code-review', 'agent-manager', undefined])(
     'preserves the worker origin %s separately from a client web claim',
@@ -122,6 +143,20 @@ describe('workspace tail snapshot authority', () => {
         directory: registration.spec.directory,
         sourceAllocationId: 'source',
       },
+    };
+    expect(controlPlaneRouteSpecSchema.safeParse(spec).success).toBe(true);
+    expect(controlPlaneRegistrationRouteSpecSchema.safeParse(spec).success).toBe(false);
+    expect(
+      controlPlanePrepareInputSchema.safeParse({ spec, credentials: registration.credentials })
+        .success
+    ).toBe(false);
+  });
+
+  it('rejects caller-supplied canonical wakeup state at both registration boundaries', () => {
+    const registration = buildControlPlaneSessionRegistration(metadata(), selection);
+    const spec = {
+      ...registration.spec,
+      cloudWakeupState: { id: 'wku_1', state: 'pending' },
     };
     expect(controlPlaneRouteSpecSchema.safeParse(spec).success).toBe(true);
     expect(controlPlaneRegistrationRouteSpecSchema.safeParse(spec).success).toBe(false);

@@ -348,6 +348,26 @@ describe('GitHubIdentityCard commit signing', () => {
     }
   });
 
+  test('explains that another signing key operation is already in progress', async () => {
+    setIdentity({
+      ...IDENTITY,
+      signingKey: { publicKey: 'ssh-ed25519 AAAA', updatedAt: null },
+    });
+    const { container, cleanup } = await renderCard();
+    try {
+      await act(async () => {
+        mockMutationOptions.generate?.onError?.(new Error('generation_in_progress'));
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain(
+        'A signing key change is already in progress. Wait a moment and try again.'
+      );
+      expect(container.textContent).not.toContain('Your GitHub connection changed');
+    } finally {
+      await cleanup();
+    }
+  });
+
   test('excludes the stored key and committer address from session replay', async () => {
     setIdentity({
       ...IDENTITY,

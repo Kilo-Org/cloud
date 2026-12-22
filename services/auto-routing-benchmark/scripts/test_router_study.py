@@ -40,23 +40,147 @@ def task_expectations(instance="task"):
     return {"instance_id": instance, "FAIL_TO_PASS": ["test_fix"], "PASS_TO_PASS": ["test_retained"]}
 
 
+def routing_table_fixture(version, rows):
+    return {"version": version, "generatedAt": "2026-01-01T00:00:00.000Z", "minAccuracy": 0.7, "switchCostFactor": 3, "source": "benchmark", "routes": {"implementation/code_generation": rows}}
+
+
+def snapshot_fixture(baseline_rows=None, candidate_rows=None):
+    capabilities = {"x/y": {"inputModalities": ["text"], "contextLength": 1000}, "z/w": {"inputModalities": ["text"], "contextLength": 1000, "absent": True}, "fallback/model": {"inputModalities": ["text"], "contextLength": None}}
+    def row(model, **fields):
+        return {"model": model, "accuracy": 0.9, "avgCostUsd": 0, "meetsThreshold": True, **fields}
+    baseline_rows = baseline_rows or [row("x/y", variant="low"), row("z/w", reasoningEffort="high"), row("fallback/model")]
+    candidate_rows = candidate_rows or [row("x/y", variant="low"), row("z/w", reasoningEffort="high"), row("fallback/model")]
+    winner = {"engine": "system-one", "model": "winner/model", "runId": "run-1", "accuracy": 0.9, "p95LatencyMs": None, "generatedAt": "2026-01-01T00:00:00.000Z"}
+    def kv(version, rows):
+        return {
+            "model_capabilities_v2": json.dumps(capabilities),
+            "routing_table_v1": json.dumps(routing_table_fixture("eff-" + version, rows)),
+            "routing_table_frontier_v1": json.dumps(routing_table_fixture("front-" + version, [row("x/y", variant="low")])),
+            "classifier_system_one_winner": json.dumps(winner),
+        }
+    return {"baseline": {"kv": kv("v1", baseline_rows)}, "candidate": {"kv": kv("v2", candidate_rows)}}
+
+
 def complete_grade(resolved):
     return {"resolved": resolved, "patch_successfully_applied": True, "tests_status": {"FAIL_TO_PASS": {"success": ["test_fix"] if resolved else [], "failure": [] if resolved else ["test_fix"]}, "PASS_TO_PASS": {"success": ["test_retained"], "failure": []}}}
+
+
+class CampaignPolicySource(unittest.TestCase):
+    def test_study_policy_aliases_ledger_constants(self):
+        campaign = router_study.CAMPAIGN
+        self.assertEqual(router_study.SPEC_VERSION, campaign.MANIFEST_VERSION)
+        self.assertEqual(router_study.CAP, campaign.CAP)
+        self.assertEqual(router_study.PILOT_CAP_USD, campaign.PILOT_CAP_USD)
+        self.assertEqual(router_study.RUN_CAP_USD, campaign.RUN_CAP_USD)
+        self.assertIs(router_study.MODES, campaign.MODES)
+        self.assertEqual(router_study.MODES, ("efficient", "frontier"))
+
+    def test_ledger_validation_derives_from_single_mode_tuple(self):
+        campaign = router_study.CAMPAIGN
+        approval = {"schema": campaign.PROSPECTIVE_SCHEMA, "authorized": True, "action": "authorize-capped-exploration-router-study", "grant_id": "grant", "campaign_id": "campaign", "inventory_sha256": "inventory", "committed_upper_baseline_usd": "0", "additional_cap_usd": "10", "total_cap_usd": "250", "candidate_slots": {mode: 1 for mode in campaign.MODES}, "historical_unknown_policy": "immutable-funded-historical-commitments", "accepted_proposal": "proposal", "user_response": "yes"}
+        with self.assertRaisesRegex(ValueError, "exactly one prospective candidate per mode"):
+            campaign.authorize("missing.sqlite", self.write_json(approval | {"candidate_slots": {"efficient": 1, "frontier": 1, "extra": 1}}))
+        modes = ("efficient", "frontier", "experimental")
+        with mock.patch.object(campaign, "MODES", modes):
+            with self.assertRaisesRegex(ValueError, "exactly one prospective candidate per mode"):
+                campaign.authorize("missing.sqlite", self.write_json(approval))
+            with self.assertRaises(FileNotFoundError):
+                campaign.authorize("missing.sqlite", self.write_json(approval | {"candidate_slots": {mode: 1 for mode in modes}}))
+
+    def write_json(self, value):
+        temp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(Path(temp.name).unlink)
+        with temp:
+            json.dump(value, temp)
+        return temp.name
 
 
 class VariantResolution(unittest.TestCase):
     def test_variant_uses_frozen_catalog_and_legacy_effort_matches_gateway(self):
         catalog = {"anthropic/claude-haiku-5.5": {"max": {"reasoning": {"effort": "max"}, "verbosity": "max"}}}
-        self.assertEqual(router_study.resolve_variant(catalog, "anthropic/claude-haiku-5.5", router_study.variant_label({"variant": "max"})), {"reasoning": {"effort": "max"}, "verbosity": "max"})
-        self.assertEqual(router_study.resolve_variant(catalog, "x/y", router_study.variant_label({"variant": None, "reasoningEffort": "low"})), {"reasoning": {"enabled": True, "effort": "low"}})
-        self.assertEqual(router_study.resolve_variant(catalog, "x/y", router_study.variant_label({"variant": None})), {})
+        self.assertEqual(router_study.resolve_variant(catalog, "anthropic/claude-haiku-5.5", "variant=max"), {"reasoning": {"effort": "max"}, "verbosity": "max"})
+        self.assertEqual(router_study.resolve_variant(catalog, "x/y", "effort=low"), {"reasoning": {"enabled": True, "effort": "low"}})
+        self.assertEqual(router_study.resolve_variant(catalog, "x/y", "effort="), {})
         with self.assertRaises(ValueError):
             router_study.resolve_variant(catalog, "anthropic/claude-haiku-5.5", "variant=instant")
 
-    def test_table_pairs_cover_every_ranked_fallback_variant_and_model(self):
-        rows = [{"model": "x/y", "variant": "low"}, {"model": "x/y", "variant": "max"}, {"model": "x/y", "variant": "high"}, {"model": "z/w", "variant": "low"}, {"model": "fallback/model", "reasoningEffort": "low"}]
-        table = {"routes": {"a": rows, "b": [{"model": "z/w", "reasoningEffort": "high"}]}, "effortByComplexity": {"a": {"x/y": {"low": "max", "high": "absent"}, "z/w": {"low": "low"}}}, "productionTokenProfile": {"model": "ignored"}}
-        self.assertEqual(router_study.table_pairs(table), {("x/y", "variant=low"), ("x/y", "variant=max"), ("x/y", "variant=high"), ("z/w", "variant=low"), ("fallback/model", "effort=low"), ("z/w", "effort=high")})
+    def test_snapshot_contract_resolves_pairs_and_mode_pools_from_serving_contract(self):
+        snapshot = snapshot_fixture(
+            candidate_rows=[
+                {"model": "x/y", "accuracy": 0.9, "avgCostUsd": 0, "meetsThreshold": True, "variant": "max"},
+                {"model": "fallback/model", "accuracy": 0.9, "avgCostUsd": 0, "meetsThreshold": True},
+            ]
+        )
+        runtime = {"node": {"path": "/prepared/node"}, "tsx_esm_api": "/prepared/tsx/esm-api.mjs"}
+        resolved = {
+            "baseline": {"routers": {"efficient": {"pairs": [["fallback/model", "effort="], ["x/y", "variant=low"], ["z/w", "effort=high"]]}, "frontier": {"pairs": [["x/y", "variant=low"]]}}},
+            "candidate": {"routers": {"efficient": {"pairs": [["fallback/model", "effort="], ["x/y", "variant=max"]]}, "frontier": {"pairs": [["x/y", "variant=low"]]}}},
+            "pairs": [["fallback/model", "effort="], ["x/y", "variant=low"], ["x/y", "variant=max"], ["z/w", "effort=high"]],
+        }
+        completed = SimpleNamespace(returncode=0, stdout=json.dumps(resolved), stderr="")
+        with mock.patch.object(router_study.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(
+                router_study.snapshot_contract(snapshot, runtime),
+                [("fallback/model", "effort="), ("x/y", "variant=low"), ("x/y", "variant=max"), ("z/w", "effort=high")],
+            )
+            self.assertEqual(router_study.mode_pairs(snapshot, "efficient", runtime), {("fallback/model", "effort="), ("x/y", "variant=low"), ("x/y", "variant=max"), ("z/w", "effort=high")})
+            self.assertEqual(router_study.mode_pairs(snapshot, "frontier", runtime), {("x/y", "variant=low")})
+        argv = run.call_args_list[0].args[0]
+        self.assertEqual(argv[0], "/prepared/node")
+        self.assertIn(json.dumps(Path(runtime["tsx_esm_api"]).as_uri()), argv[3])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), snapshot)
+
+
+class SnapshotResolution(unittest.TestCase):
+    runtime = {"node": {"path": "/prepared/node"}, "tsx_esm_api": "/prepared/tsx/esm-api.mjs"}
+
+    def test_resolution_binds_prepared_runtime_and_finite_timeout(self):
+        completed = SimpleNamespace(returncode=0, stdout=json.dumps({"baseline": {}, "candidate": {}, "pairs": []}), stderr="")
+        with mock.patch.object(router_study, "_node_binary", side_effect=AssertionError("ambient Node")), mock.patch.object(router_study, "_tsx_esm_api", side_effect=AssertionError("ambient tsx")), mock.patch.object(router_study.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(router_study.resolve_snapshot({"baseline": {}, "candidate": {}}, self.runtime), {"baseline": {}, "candidate": {}, "pairs": []})
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], "/prepared/node")
+        self.assertIn(json.dumps(Path(self.runtime["tsx_esm_api"]).as_uri()), argv[3])
+        self.assertEqual(run.call_args.kwargs["timeout"], router_study.SNAPSHOT_BRIDGE_TIMEOUT_SECONDS)
+
+    def test_timeout_is_reported_as_validation_failure(self):
+        with mock.patch.object(router_study.subprocess, "run", side_effect=subprocess.TimeoutExpired("node", router_study.SNAPSHOT_BRIDGE_TIMEOUT_SECONDS)):
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                router_study.resolve_snapshot({"baseline": {}, "candidate": {}}, self.runtime)
+
+    def test_freeze_inputs_verifies_execution_identity_before_snapshot_resolution(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            snapshot_path = root / "snapshot.json"
+            snapshot_path.write_text(json.dumps({"baseline": {"kv": {}}, "candidate": {"kv": {}}}))
+            identity = {"identity_sha256": "identity", "runtime": self.runtime}
+            events = []
+            resolution = {
+                "baseline": {"classifierModel": "winner/model", "routers": {"efficient": {"pairs": [["a/b", "effort="]]}, "frontier": {"pairs": [["c/d", "effort="]]}}},
+                "candidate": {"classifierModel": "winner/model", "routers": {"efficient": {"pairs": [["a/b", "effort="]]}, "frontier": {"pairs": [["c/d", "effort="]]}}},
+                "pairs": [["a/b", "effort="], ["c/d", "effort="]],
+            }
+            spec = {
+                "prospective_grant_id": "grant",
+                "execution_manifest": str(root / "execution.json"),
+                "configurations": [{"id": mode, "router": mode, "snapshot": str(snapshot_path)} for mode in ("efficient", "frontier")],
+                "fixed_models": {mode: [{"model": model, "variant": "effort="}] for mode, model in (("efficient", "a/b"), ("frontier", "c/d"))},
+                "variant_catalog": str(root / "variants.json"),
+                "campaign_ledger": str(root / "budget.sqlite"),
+            }
+            def execution_identity(path):
+                events.append("identity")
+                return identity
+            def resolve(value, binding=None):
+                events.append(("snapshot", binding))
+                return resolution
+            proof = SimpleNamespace(execution_identity=execution_identity)
+            with mock.patch.object(router_study, "validate_spec"), mock.patch.object(router_study, "helper", return_value=proof), mock.patch.object(router_study, "panel_inputs", return_value=({}, {})), mock.patch.object(router_study, "resolve_snapshot", side_effect=resolve), mock.patch.object(router_study, "load", return_value={}), mock.patch.object(router_study, "catalog_coverage"), mock.patch.object(router_study, "make_plan", return_value={"arms": [], "runs": []}), mock.patch.object(router_study, "sources", return_value={}), mock.patch.object(router_study.CAMPAIGN, "readonly", return_value=nullcontext(None)), mock.patch.object(router_study.CAMPAIGN, "metadata", return_value={}), mock.patch.object(router_study.CAMPAIGN, "effective_authorization", return_value={"approval_sha256": "approval"}), mock.patch.object(router_study.CAMPAIGN, "authorization_summary", return_value={}), mock.patch.object(router_study, "file_hash", return_value="catalog"):
+                approval, plan = router_study.freeze_inputs(root, "router", root, spec, {})
+            self.assertEqual(events, ["identity", ("snapshot", self.runtime), ("snapshot", self.runtime)])
+            self.assertEqual(approval["execution_identity"], identity)
+            self.assertEqual(approval["classifier_model"], "winner/model")
+            self.assertEqual(approval["mode_pools"], {"efficient": [["a/b", "effort="]], "frontier": [["c/d", "effort="]]})
 
 
 class SolverAvailability(unittest.TestCase):
@@ -151,14 +275,17 @@ class SolverAvailability(unittest.TestCase):
             with mock.patch.object(router_study, "solver_cfg", return_value=cfg):
                 self.assertEqual(router_study.read_quote(out, "batch", manifest, modules)["models"], [])
 
-    def test_classifier_model_reads_frozen_baseline_kv(self):
-        override = {"baseline": {"kv": {"classifier_model": "custom/classifier-x"}}, "candidate": {"kv": {}}}
-        self.assertEqual(router_study.classifier_model(override), "custom/classifier-x")
-        winner = {"baseline": {"kv": {"classifier_system_one_winner": json.dumps({"model": "winner/model"})}}, "candidate": {"kv": {}}}
-        self.assertEqual(router_study.classifier_model(winner), "winner/model")
-        self.assertEqual(router_study.classifier_model({"baseline": {"kv": {}}}), router_study.DEFAULT_CLASSIFIER_MODEL)
-        with self.assertRaises(ValueError):
-            router_study.classifier_model({"baseline": {}})
+    def test_classifier_model_reads_resolved_baseline_classifier(self):
+        runtime = {"node": {"path": "/prepared/node"}, "tsx_esm_api": "/prepared/tsx/esm-api.mjs"}
+        for model in ("custom/classifier-x", "winner/model"):
+            completed = SimpleNamespace(returncode=0, stdout=json.dumps({"baseline": {"classifierModel": model}}), stderr="")
+            with self.subTest(model=model), mock.patch.object(router_study.subprocess, "run", return_value=completed):
+                self.assertEqual(router_study.classifier_model(snapshot_fixture(), runtime), model)
+        missing = snapshot_fixture()
+        missing["baseline"]["kv"].pop("classifier_system_one_winner")
+        failed = SimpleNamespace(returncode=1, stdout="", stderr="baseline: classifier_system_one_winner missing")
+        with mock.patch.object(router_study.subprocess, "run", return_value=failed), self.assertRaisesRegex(ValueError, "classifier_system_one_winner missing"):
+            router_study.classifier_model(missing, runtime)
 
     def test_provider_outage_does_not_override_unknown_charge_status(self):
         result = {"exit_status": "ProviderUnavailable"}
@@ -628,6 +755,13 @@ class PinnedDriverAdapters(unittest.TestCase):
         self.assertEqual(grade["error"]["kind"], "TimeoutError")
         self.assertIn("Test timed out", grade["error"]["message"])
 
+    def test_action_timeout_defaults_and_rejects_invalid_values(self):
+        self.assertEqual(self.study.action_timeout({}), 60)
+        self.assertEqual(self.study.action_timeout({"action_timeout_seconds": 120}), 120)
+        for value in (0, -1, True, False, "60", float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                self.study.action_timeout({"action_timeout_seconds": value})
+
     def test_summary_matches_pinned_known_usage_and_retains_unknown_breach_caps(self):
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary)
@@ -881,7 +1015,7 @@ class ProspectiveBudget(unittest.TestCase):
                 db.execute("INSERT INTO router_runs VALUES (?, 'pilot', 'finished',0)", (row["run"],))
                 db.execute("INSERT INTO requests VALUES (?,?, '0.2','0.1',1,'settled',?,1)", (request_id, row["run"], str(receipt)))
                 db.execute("INSERT INTO router_requests VALUES (?, 'solver')", (request_id,))
-        parser = {"revision": router_study.helper("router-replay").MINI_REVISION, "files": {"parser.py": "hash"}, "model_settings": {}, "action_regex": "bash"}
+        parser = {"revision": router_study.helper("router-replay").mini_revision(), "files": {"parser.py": "hash"}, "model_settings": {}, "action_regex": "bash"}
         evidence = {"schema": "router-protocol-pilot-v2", "manifest_sha256": router_study.digest(manifest), "execution_plan_sha256": router_study.digest(plan), "prospective_grant_id": "bounded-two", "passed": True, "runs": [row["run"] for row in plan["runs"][:2]], "parser": parser, "evidence_files": files, "failures": [], "observations": observations, "total_cost_usd": "0.2"}
         evidence_path = root / "pilot.json"
         evidence_path.write_text(json.dumps(evidence))

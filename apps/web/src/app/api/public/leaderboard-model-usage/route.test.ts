@@ -1,5 +1,4 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { insertUsageDaily } from '@/tests/helpers/usage-daily.helper';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
@@ -19,19 +18,11 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
-  resolveOpenRouterModelAlias: jest.fn(),
-}));
-
 const yesterday = utcDaysAgo(1);
 
 describe('GET /api/public/leaderboard-model-usage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockReset()
-      .mockImplementation(async model => model);
   });
 
   test('answers 502 while the rollup has no rows in the window', async () => {
@@ -202,42 +193,127 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('attributes OpenRouter router ids to the served model', async () => {
+  test('keeps the router ID for direct BYOK or a missing served name', async () => {
+    await insertLeaderboardUsage([
+      {
+        provider: 'openrouter',
+        requested_model: 'openrouter/auto',
+        model: 'anthropic/claude-sonnet-4.5',
+        input_tokens: 1_000_000,
+        output_tokens: 0,
+      },
+      {
+        provider: 'direct-byok',
+        requested_model: 'openrouter/auto',
+        model: 'acme-internal-coder',
+        input_tokens: 2_000_000,
+        output_tokens: 0,
+      },
+      {
+        provider: 'openrouter',
+        requested_model: 'openrouter/auto',
+        model: '   ',
+        input_tokens: 3_000_000,
+        output_tokens: 0,
+      },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'openrouter/auto', mode: 'code', tokens: 5_000_000 },
+      { usageDate: yesterday, model: 'claude-sonnet-4.5', mode: 'code', tokens: 1_000_000 },
+    ]);
+  });
+
+  test('skips rows whose resolved model normalizes to an empty string', async () => {
+    await insertLeaderboardUsage([
+      { requested_model: ':nitro', input_tokens: 5_000_000, output_tokens: 0 },
+      {
+        provider: 'direct-byok',
+        requested_model: 'openrouter/auto',
+        model: ':nitro',
+        input_tokens: 3_000_000,
+        output_tokens: 0,
+      },
+      { requested_model: 'acme/valid', input_tokens: 2_000_000, output_tokens: 0 },
+    ]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'openrouter/auto', mode: 'code', tokens: 3_000_000 },
+      { usageDate: yesterday, model: 'valid', mode: 'code', tokens: 2_000_000 },
+    ]);
+  });
+
+  test('answers 502 when every row resolves to an empty model', async () => {
+    await insertLeaderboardUsage([{ requested_model: ':nitro', input_tokens: 5_000_000 }]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(502);
+  });
+
+  test('normalizes served OpenRouter snapshots and falls back to the router for unusable IDs', async () => {
     await insertLeaderboardUsage([
       {
         requested_model: 'openrouter/auto',
-        model: 'anthropic/claude-sonnet-4.5',
+        model: 'openai/gpt-6.2-sol-20261117',
         input_tokens: 1_500_000,
         output_tokens: 0,
       },
+      { requested_model: 'openrouter/auto', model: ':nitro', input_tokens: 500_000, output_tokens: 0 },
       { requested_model: null, model: 'upstream/model', input_tokens: 1_000_000, output_tokens: 0 },
     ]);
 
     const response = await GET();
 
     expect(await response.json()).toEqual([
-      { usageDate: yesterday, model: 'claude-sonnet-4.5', mode: 'code', tokens: 1_500_000 },
+      { usageDate: yesterday, model: 'gpt-6.2-sol', mode: 'code', tokens: 1_500_000 },
       { usageDate: yesterday, model: 'model', mode: 'code', tokens: 1_000_000 },
+      { usageDate: yesterday, model: 'openrouter/auto', mode: 'code', tokens: 500_000 },
     ]);
   });
 
-  test('resolves latest aliases to their current gateway target, falling back to the served model', async () => {
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockImplementation(async model =>
-        model === '~deepseek/deepseek-pro-latest' ? 'deepseek/deepseek-v4-pro-0813' : model
-      );
+  test('attributes named routers across gateways while hiding direct BYOK names', async () => {
+    const model = 'deepseek/deepseek-v4.1-flash-1017';
+    await insertLeaderboardUsage([
+      { requested_model: 'typesafe/jev-router', provider: 'partner', model },
+      { requested_model: 'nvidia/switchyard', model },
+      { requested_model: 'typesafe/jev-router', provider: 'direct-byok', model: 'internal-only' },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'deepseek-v4.1-flash-1017', mode: 'code', tokens: 24_000_000 },
+      { usageDate: yesterday, model: 'jev-router', mode: 'code', tokens: 12_000_000 },
+    ]);
+  });
+
+  test('merges dated snapshots with direct requests and keeps private routes under the alias', async () => {
     await insertLeaderboardUsage([
       {
-        requested_model: '~deepseek/deepseek-pro-latest',
-        model: 'deepseek-v4-pro',
+        requested_model: '~typesafe/jev-latest',
+        model: 'typesafe/jev-1.14-20261014',
         input_tokens: 6_000_000,
         output_tokens: 0,
       },
       {
-        requested_model: 'deepseek/deepseek-v4-pro-0813',
-        model: 'deepseek-v4-pro',
+        requested_model: 'typesafe/jev-1.14',
+        model: 'typesafe/jev-1.14-20261014',
         input_tokens: 6_000_000,
+        output_tokens: 0,
+      },
+      {
+        requested_model: '~typesafe/jev-latest',
+        provider: 'direct-byok',
+        inference_provider: 'private-a1b2c3d4e5',
+        is_user_byok: true,
+        model: 'internal-checkpoint',
+        input_tokens: 3_000_000,
         output_tokens: 0,
       },
       {
@@ -246,13 +322,21 @@ describe('GET /api/public/leaderboard-model-usage', () => {
         input_tokens: 2_000_000,
         output_tokens: 0,
       },
+      {
+        requested_model: '~deepseek/blank-served-latest',
+        model: ':nitro',
+        input_tokens: 1_000_000,
+        output_tokens: 0,
+      },
     ]);
 
     const response = await GET();
 
     expect(await response.json()).toEqual([
-      { usageDate: yesterday, model: 'deepseek-v4-pro-0813', mode: 'code', tokens: 12_000_000 },
+      { usageDate: yesterday, model: 'jev-1.14', mode: 'code', tokens: 12_000_000 },
+      { usageDate: yesterday, model: 'jev-latest', mode: 'code', tokens: 3_000_000 },
       { usageDate: yesterday, model: 'served-model', mode: 'code', tokens: 2_000_000 },
+      { usageDate: yesterday, model: 'blank-served-latest', mode: 'code', tokens: 1_000_000 },
     ]);
   });
 

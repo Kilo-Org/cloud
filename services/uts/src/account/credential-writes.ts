@@ -4,16 +4,20 @@ import {
   UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_CREDENTIAL_LIVE_LIMIT,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  audienceOfScope,
+  requestedPatScopes,
 } from '@kilocode/uts-contracts';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
-import { byteaParameter } from '../bff/session-queries';
+import { byteaParameter, recentSignInInterval } from '../bff/session-queries';
+import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import { credentialCreatedKey } from '../notices/store';
 import {
   createOidcTrustPolicy,
+  oidcTrustPolicyExists,
   prepareOidcTrustPolicyInput,
   revokeOidcTrustPolicy,
   type StoredOidcTrustPolicy,
@@ -111,7 +115,7 @@ async function insertPass(
     insert into ${gatePasses} (account_id, browser_session_id, device_session_id, tier, action,
       satisfied_by, expires_at, status, consumed_at)
     values (${accountId}, ${holder.browserSessionId}, ${holder.deviceSessionId}, 'b', ${action},
-      ${`{${checks.join(',')}}`}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now())
+      ${`{${checks.join(',')}}`}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now())
     returning id
   `);
   return z.object({ id: z.uuid() }).parse(rows[0]).id;
@@ -134,8 +138,6 @@ async function recordCreate(
   ssoOrg?: string | null;
 }> {
   const { environment, accountId, orgId, scope, grantId, lifetimeDays, tokenHash } = input;
-  const patScopes =
-    kind === 'pat' && 'scopes' in input && input.scopes !== undefined ? input.scopes : undefined;
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
   const key = credentialCreatedKey(kind, row.id);
@@ -156,9 +158,9 @@ async function recordCreate(
       ...identifier,
       org: orgId,
       ...(kind === 'pat' ? { patRef: ref } : { botKeyRef: ref }),
-      audience: scope.split(':', 1)[0],
+      audience: audienceOfScope(scope),
       scope,
-      ...(patScopes === undefined ? {} : { scopes: [...patScopes] }),
+      ...('scopes' in input && input.scopes !== undefined ? { scopes: [...input.scopes] } : {}),
       ...(kind === 'pat' && ssoOrg ? { ssoOrg } : {}),
       expiresAt: expiresAt.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       lifetimeDays,
@@ -190,7 +192,7 @@ export async function createPat(
   authorityVersion?: number
 ): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
-  const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
+  const { accountId, orgId, name, tokenHash, lastFour, lifetimeDays } = input;
   if (orgId !== null) await lockOrganizationAuthorityShared(tx, orgId);
   const [account] = await lockAccount(tx, accountId, 'no key update');
   if (account?.status !== 'active') return { outcome: 'invalid_session' };
@@ -245,10 +247,7 @@ export async function createPat(
   const counts = QuotaCounts.parse(quotaRows[0]);
   if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
-  const patScopes = [
-    ...new Set(input.scopes && input.scopes.length > 0 ? input.scopes : [scope]),
-  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const primaryScope = patScopes[0] ?? scope;
+  const patScopes = requestedPatScopes(input);
   // Stamp WorkOS SSO provenance ONLY when `patAdmission` verified a live SSO authority for `orgId`
   // via `proofMatches` above, so a session signed into Org A never stamps Org A's WorkOS ID onto
   // a PAT bound to a non-SSO Org B.
@@ -260,14 +259,14 @@ export async function createPat(
     insert into ${pats} (account_id, org_id, sso_organization_id, sso_connection_id, name,
       token_hash, last_four, scope, scopes, audience, gate_pass_id, expires_at)
     values (${accountId}, ${orgId}, ${ssoOrganizationId}, ${ssoConnectionId}, ${name},
-      ${byteaParameter(tokenHash)}, ${lastFour}, ${primaryScope},
-      ${`{${patScopes.join(',')}}`}::text[], ${primaryScope.split(':', 1)[0]},
+      ${byteaParameter(tokenHash)}, ${lastFour}, ${patScopes[0]},
+      ${`{${patScopes.join(',')}}`}::text[], ${audienceOfScope(patScopes[0])},
       ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
   return recordCreate(
     tx,
-    { ...input, scope: primaryScope, scopes: [primaryScope, ...patScopes.slice(1)] },
+    { ...input, scope: patScopes[0], scopes: patScopes },
     held,
     'pat',
     CreatedRow.parse(rows[0]),
@@ -319,7 +318,7 @@ export async function createBotKey(
   }
   if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
   await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended('uts.org_bot_keys:' || ${orgId}::uuid::text, 0))`
+    sql`select ${advisoryLockSql('orgBotKeys', sql`${orgId}::uuid::text`, 'exclusive')}`
   );
   const { rows: quotaRows } = await tx.execute(sql`
     select
@@ -346,7 +345,7 @@ export async function createBotKey(
   const { rows } = await tx.execute(sql`
     insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at, bot_user_id)
     values (${orgId}, ${name}, ${accountId}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
-      ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}), ${input.botUserId ?? null})
+      ${audienceOfScope(scope)}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}), ${input.botUserId ?? null})
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
   return recordCreate(tx, input, held, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);
@@ -678,15 +677,15 @@ export async function revokeOidcPolicy(
   await lockAccount(tx, accountId, 'key share');
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
-  if (!held) return 'invalid_session';
-  if (!bffOrgAuthority(held)) return 'not_org_admin';
+  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin', feedEntries: [] };
   if (
     !originalConnectionLive(sessionSso, {
       connection: held.selectedSsoConnection,
       organization: held.selectedSsoOrganization,
     })
   )
-    return 'invalid_session';
+    return { outcome: 'invalid_session', feedEntries: [] };
   if (
     authority !== null &&
     !proofMatches(authority, {
@@ -694,10 +693,14 @@ export async function revokeOidcPolicy(
       organization: held.selectedSsoOrganization,
     })
   )
-    return 'org_sso_required';
+    return { outcome: 'org_sso_required', feedEntries: [] };
   await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
-  const revoked = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
-  if (!revoked) return 'not_found';
+  const feedEntries = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
+  if (feedEntries === null) {
+    return (await oidcTrustPolicyExists(tx, { orgId, policyId }))
+      ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) }
+      : { outcome: 'not_found', feedEntries: [] };
+  }
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.oidc_policy.revoked',
@@ -713,5 +716,5 @@ export async function revokeOidcPolicy(
       reason: 'org_admin_revoke',
     },
   });
-  return 'revoked';
+  return { outcome: 'revoked', feedEntries };
 }

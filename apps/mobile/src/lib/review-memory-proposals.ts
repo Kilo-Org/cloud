@@ -1,20 +1,9 @@
+import { REVIEW_MEMORY_PROPOSAL_LIMITS } from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
 
 export type ReviewMemoryProposal =
   inferRouterOutputs<MobileRouter>['reviewMemory']['listProposalsPage']['proposals'][number];
-
-export const ACTIVE_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-] satisfies ReviewMemoryProposal['status'][];
-
-export function isProposalActionable(status: ReviewMemoryProposal['status']) {
-  return status === 'open' || status === 'edited' || status === 'change_request_failed';
-}
 
 export function proposalStatusLabel(status: ReviewMemoryProposal['status'], t: TFunction) {
   switch (status) {
@@ -70,10 +59,10 @@ export function sameProposalDraft(left: ProposalDraft, right: ProposalDraft) {
 export function validProposalDraft(draft: ProposalDraft) {
   return (
     draft.title.trim().length > 0 &&
-    draft.title.length <= 140 &&
+    draft.title.length <= REVIEW_MEMORY_PROPOSAL_LIMITS.titleChars &&
     draft.rationale.trim().length > 0 &&
-    draft.rationale.length <= 1_500 &&
+    draft.rationale.length <= REVIEW_MEMORY_PROPOSAL_LIMITS.rationaleChars &&
     draft.proposedMarkdown.trim().length > 0 &&
-    draft.proposedMarkdown.length <= 4_000
+    draft.proposedMarkdown.length <= REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars
   );
 }

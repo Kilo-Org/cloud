@@ -16,7 +16,7 @@ import type {
 import {
   benchmarkPairKey,
   resolveVariantIdentity,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
 } from '@kilocode/auto-routing-contracts';
 import type { BenchmarkPair } from '@kilocode/auto-routing-contracts';
 import { POLICY_SETTINGS } from '@kilocode/auto-routing-contracts';
@@ -41,7 +41,10 @@ import {
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
+import { BenchmarkCaseStopSchema, CliRunResultSchema } from './cli-runner';
+import { ToolEvidenceSchema } from './kilo-events';
 import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
+import { readyProfileSql } from './profile-readiness';
 import {
   activePlatformRequestedProfileSql,
   benchmarkConfig,
@@ -60,12 +63,23 @@ import {
   runModels,
 } from './db-schema';
 export { PARKED_REQUESTED_AT };
+import {
+  deciderRunScopeSql,
+  minimumPromptRevisionFloorSql,
+  pendingOutputUngradedSql,
+  profileInvalidationFenceSql,
+  reusablePendingOutputPayloadSql,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
 import { pickClassifierWinner } from './winner';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import {
   PAID_CASE_UNUSABLE_REASON,
+  canonicalRequestCaseDisplayTransitionSql,
+  canonicalTerminalRequestCaseValuesSql,
+  mutableRequestCaseDisplayGuardSql,
   platformCoverageStatements,
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
@@ -75,6 +89,7 @@ import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
 } from './scheduler';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
+import { DISPATCH_LEASE_ID, OPERATOR_PAUSE_PREFIX } from './scheduler-dispatch-lock.js';
 import {
   aliasReadinessClearSql,
   aliasReadinessFenceReadStatement,
@@ -376,17 +391,45 @@ export type RunAdmission =
   | { admitted: false; occupancy: QueueRunOccupancy }
   | { admitted: false; operatorHold: true };
 
+/** Active running decider runs of one (router, queue) scope. */
+function activeQueueDeciderRunScopeSql(input: {
+  alias: string;
+  routerSql: string;
+  purposeSql: string;
+}): string {
+  return `${input.alias}.router = ${input.routerSql}
+    AND ${input.alias}.kind = 'decider'
+    AND ${input.alias}.purpose = ${input.purposeSql}
+    AND ${input.alias}.status = 'running'`;
+}
+
+/** A running decider that has not materialized its scheduler row yet. */
+function startingDeciderRunPredicateSql(alias: string): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = ${alias}.id
+  )`;
+}
+
 /**
  * Running decider runs of one (router ?1, queue ?2), and the oldest of them that
  * has not finished materializing its chunks (no `scheduler_runs` marker yet).
  */
 const QUEUE_RUN_OCCUPANCY_SQL = `
   SELECT COUNT(*) AS activeRuns,
-    MIN(CASE WHEN NOT EXISTS (SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = run.id)
+    MIN(CASE WHEN ${startingDeciderRunPredicateSql('run')}
       THEN run.id END) AS startingRunId
   FROM benchmark_runs AS run
-  WHERE run.router = ?1 AND run.kind = 'decider' AND run.purpose = ?2 AND run.status = 'running'
+  WHERE ${activeQueueDeciderRunScopeSql({
+    alias: 'run',
+    routerSql: '?1',
+    purposeSql: '?2',
+  })}
 `;
+
+/** Whether the shared admission rule refuses a new run for this queue occupancy. */
+export function queueRunAdmissionBlocked(occupancy: QueueRunOccupancy): boolean {
+  return occupancy.startingRunId !== null || occupancy.activeRuns >= MAX_RUNNING_RUNS_PER_QUEUE;
+}
 
 /**
  * Admission predicate for a *live operator pause* on the dispatch lock row (id 1,
@@ -400,8 +443,8 @@ const QUEUE_RUN_OCCUPANCY_SQL = `
  */
 const OPERATOR_HOLD_CLEAR_PREDICATE_SQL = `
     SELECT 1 FROM scheduler_dispatch_lock AS held
-    WHERE held.id = 1
-      AND held.token LIKE 'operator-pause-%'
+    WHERE held.id = ${DISPATCH_LEASE_ID}
+      AND held.token LIKE '${OPERATOR_PAUSE_PREFIX}%'
       AND held.lease_until > `;
 
 /**
@@ -419,13 +462,19 @@ const ADMIT_DECIDER_RUN_SQL = `
     ?16, ?18
   WHERE NOT EXISTS (
     SELECT 1 FROM benchmark_runs AS active
-    WHERE active.router = ?2 AND active.kind = 'decider' AND active.purpose = ?15
-      AND active.status = 'running'
-      AND NOT EXISTS (SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = active.id)
+    WHERE ${activeQueueDeciderRunScopeSql({
+      alias: 'active',
+      routerSql: '?2',
+      purposeSql: '?15',
+    })}
+      AND ${startingDeciderRunPredicateSql('active')}
   ) AND (
     SELECT COUNT(*) FROM benchmark_runs AS active
-    WHERE active.router = ?2 AND active.kind = 'decider' AND active.purpose = ?15
-      AND active.status = 'running'
+    WHERE ${activeQueueDeciderRunScopeSql({
+      alias: 'active',
+      routerSql: '?2',
+      purposeSql: '?15',
+    })}
   ) < ?17
   AND NOT EXISTS (${OPERATOR_HOLD_CLEAR_PREDICATE_SQL}?19)
 `;
@@ -727,6 +776,17 @@ const CASE_RESULT_COLUMNS = [
 ] as const satisfies readonly (keyof CaseResultRow)[];
 
 /**
+ * Copy SELECT list for every CASE_RESULT_COLUMNS field, replacing the destination
+ * run_id expression while preserving the canonical column order.
+ */
+function caseResultCopySelectSql(runIdExpression: string, sourceAlias?: string): string {
+  const sourcePrefix = sourceAlias ? `${sourceAlias}.` : '';
+  return CASE_RESULT_COLUMNS.map(column =>
+    column === 'run_id' ? runIdExpression : `${sourcePrefix}${column}`
+  ).join(', ');
+}
+
+/**
  * Raw upsert so its statements can join a settlement batch. A paid case settles its
  * payer split in the same D1 transaction as the graded result
  * (`settlePaidCaseStatements`, src/paid-case-store.ts); `orm.batch` cannot take those
@@ -800,36 +860,27 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
     FROM case_results AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-      AND run.router = ? AND run.engine_identity = ?
+      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
       -- A prior run of any repetition count contributes only the repetitions it
       -- measured, and only the repetitions this run measures: repetition r fills
       -- repetition r, so one stored repetition is never copied to two.
       AND source.rep < ?
       AND source.model = ? AND source.variant = ?
-      AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
+      AND ${usableGradedResultSql('source')}
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${minimumPromptRevisionFloorSql({
+        sourceCaseIdSql: 'source.case_id',
+        sourcePromptRevisionSql: 'source.prompt_revision',
+        minimumRevisionsSql: '?',
+      })}
   )
-  INSERT INTO case_results (
-    run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-    input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-    error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-    event_count, last_event_types, tool_calls, tool_names, step_count,
-    final_finish_reason, rep, timed_out, prompt_revision
-  )
-  SELECT ?, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-    input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-    error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-    event_count, last_event_types, tool_calls, tool_names, step_count,
-    final_finish_reason, rep, timed_out, prompt_revision
+  INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
+  SELECT ${caseResultCopySelectSql('?')}
   FROM ranked WHERE reuse_rank = 1
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
@@ -846,32 +897,23 @@ export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
     FROM pending_decider_outputs AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-      AND run.router = ? AND run.engine_identity = ?
+      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
       -- Same repetition rule as PRIOR_CASE_RESULTS_REUSE_SQL.
       AND source.rep < ?
       AND source.model = ? AND source.variant = ?
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND CASE WHEN json_valid(source.payload) THEN
-        json_type(source.payload, '$.result.exitCode') = 'integer'
-        AND json_extract(source.payload, '$.result.exitCode') = 0
-        AND json_type(source.payload, '$.result.timedOut') = 'false'
-        AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-      ELSE 0 END
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results AS graded
-        WHERE graded.run_id = source.run_id AND graded.model = source.model
-          AND graded.variant = source.variant AND graded.case_id = source.case_id
-          AND graded.rep = source.rep
-      )
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${reusablePendingOutputPayloadSql('source')}
+      AND ${minimumPromptRevisionFloorSql({
+        sourceCaseIdSql: 'source.case_id',
+        sourcePromptRevisionSql: 'source.prompt_revision',
+        minimumRevisionsSql: '?',
+      })}
+      AND ${pendingOutputUngradedSql('source')}
   )
   INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
     prompt_revision)
@@ -958,21 +1000,8 @@ export async function reuseDeciderCaseResults(
  * minimum revision, and not preceded by the profile's invalidation.
  */
 export const ADOPT_CASE_RESULT_SQL = `
-  INSERT INTO case_results (
-    run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-    input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-    error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-    event_count, last_event_types, tool_calls, tool_names, step_count,
-    final_finish_reason, rep, timed_out, prompt_revision
-  )
-  SELECT ?1, candidate.model, candidate.variant, candidate.case_id, candidate.route_key,
-    candidate.score, candidate.latency_ms, candidate.cost_usd, candidate.input_tokens,
-    candidate.cached_input_tokens, candidate.output_tokens, candidate.reasoning_tokens,
-    candidate.error, candidate.fallback_reason, candidate.route_hit, candidate.retried,
-    candidate.exit_code, candidate.output_prefix, candidate.event_count,
-    candidate.last_event_types, candidate.tool_calls, candidate.tool_names,
-    candidate.step_count, candidate.final_finish_reason, candidate.rep, candidate.timed_out,
-    candidate.prompt_revision
+  INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
+  SELECT ${caseResultCopySelectSql('?1', 'candidate')}
   FROM (
     SELECT source.*
     -- Slot-keyed source seek, then run primary-key probe. The uncorrelated
@@ -980,19 +1009,21 @@ export const ADOPT_CASE_RESULT_SQL = `
     FROM case_results AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
-      AND run.router = ?2 AND run.engine_identity = ?3
+      AND ${deciderRunScopeSql({
+        routerSql: '?2',
+        engineIdentitySql: '?3',
+        includeRunning: true,
+      })}
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
-      AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+      AND ${usableGradedResultSql('source')}
       AND source.prompt_revision >= ?8
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
     ORDER BY run.started_at DESC, run.id DESC
     LIMIT 1
   ) AS candidate
@@ -1019,30 +1050,22 @@ export const ADOPT_PENDING_OUTPUT_SQL = `
     FROM pending_decider_outputs AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
-      AND run.router = ?2 AND run.engine_identity = ?3
+      AND ${deciderRunScopeSql({
+        routerSql: '?2',
+        engineIdentitySql: '?3',
+        includeRunning: true,
+      })}
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND CASE WHEN json_valid(source.payload) THEN
-        json_type(source.payload, '$.result.exitCode') = 'integer'
-        AND json_extract(source.payload, '$.result.exitCode') = 0
-        AND json_type(source.payload, '$.result.timedOut') = 'false'
-        AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-      ELSE 0 END
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${reusablePendingOutputPayloadSql('source')}
       AND source.prompt_revision >= ?8
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results AS graded
-        WHERE graded.run_id = source.run_id AND graded.model = source.model
-          AND graded.variant = source.variant AND graded.case_id = source.case_id
-          AND graded.rep = source.rep
-      )
+      AND ${pendingOutputUngradedSql('source')}
     ORDER BY run.started_at DESC, run.id DESC
     LIMIT 1
   ) AS candidate
@@ -1530,10 +1553,12 @@ export function completePaidCaseStatements(
   ] as const;
   const displayKeyPredicate = `rc.engine_identity = ? AND rc.model = ? AND rc.variant = ?
     AND rc.rep = ? AND rc.case_id = ?`;
-  const liveRequestScalar = `EXISTS (
-    SELECT 1 FROM paid_benchmark_requests AS req
-    WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
-  )`;
+  const terminalDisplay = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    ...canonicalTerminalRequestCaseValuesSql('run', '?'),
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -1571,10 +1596,7 @@ export function completePaidCaseStatements(
     db
       .prepare(
         `UPDATE paid_benchmark_request_cases AS rc
-        SET status = CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END,
-          reason = CASE WHEN run.result_usable = 1 THEN NULL
-            ELSE COALESCE(run.failure_reason, ?) END,
-          updated_at = ?
+        ${terminalDisplay.setSql}
         FROM benchmark_case_runs AS run
         WHERE run.engine_identity = rc.engine_identity
           AND run.model = rc.model AND run.variant = rc.variant
@@ -1582,17 +1604,14 @@ export function completePaidCaseStatements(
           AND ${displayKeyPredicate}
           -- Older-generation display rows still follow the canonical slot once a newer
           -- generation settles it; only rows from a newer generation stay untouched.
-          AND (rc.generation IS NULL OR rc.generation <= ?)
-          AND rc.status IN ('queued', 'running')
           AND run.status IN ('settled', 'failed')
           AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
-          AND ${liveRequestScalar}`
+          AND ${terminalDisplay.guardSql}`
       )
       .bind(
         PAID_CASE_UNUSABLE_REASON,
         at,
         ...keyBindings,
-        input.generation.generation,
         input.generation.runId,
         input.generation.token,
         input.generation.generation
@@ -1608,16 +1627,13 @@ export function completePaidCaseStatements(
           AND ${displayKeyPredicate}
           -- A usable canonical result is shared by every request that joined this slot,
           -- including an older generation reclaimed by a newer one.
-          AND (rc.generation IS NULL OR rc.generation <= ?)
-          AND rc.status = 'failed'
           AND run.status IN ('settled', 'failed') AND run.result_usable = 1
           AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
-          AND ${liveRequestScalar}`
+          AND ${mutableRequestCaseDisplayGuardSql('rc', 'run.generation', "('failed')")}`
       )
       .bind(
         at,
         ...keyBindings,
-        input.generation.generation,
         input.generation.runId,
         input.generation.token,
         input.generation.generation
@@ -1674,6 +1690,13 @@ export function failPaidCasesForUnavailablePairStatements(
   //    this batch move. Covered, settled, completed and later generations keep their state.
   // A scheduler caller additionally fences both writes on its own live claim, so a stale
   // claim can never terminalize a link another pass is about to measure.
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'case_run.generation',
+    statusSql: "'failed'",
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -1691,21 +1714,17 @@ export function failPaidCasesForUnavailablePairStatements(
       .bind(input.reason, at, input.transitionId, at, ...pairBindings, ...claimBindings),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = 'failed', reason = ?, updated_at = ?
-        WHERE ${pairPredicate}
-          AND status IN ('queued', 'running')
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS case_run
+        WHERE rc.engine_identity = ? AND rc.model = ? AND rc.variant = ?
           AND ${claimPredicate}
-          AND EXISTS (
-            SELECT 1 FROM benchmark_case_runs AS case_run
-            WHERE case_run.engine_identity = paid_benchmark_request_cases.engine_identity
-              AND case_run.model = paid_benchmark_request_cases.model
-              AND case_run.variant = paid_benchmark_request_cases.variant
-              AND case_run.rep = paid_benchmark_request_cases.rep
-              AND case_run.case_id = paid_benchmark_request_cases.case_id
-              AND case_run.status = 'failed'
-              AND case_run.settlement_id = ?
-          )`
+          AND case_run.engine_identity = rc.engine_identity
+          AND case_run.model = rc.model AND case_run.variant = rc.variant
+          AND case_run.rep = rc.rep AND case_run.case_id = rc.case_id
+          AND case_run.status = 'failed'
+          AND case_run.settlement_id = ?
+          AND ${transition.guardSql}`
       )
       .bind(input.reason, at, ...pairBindings, ...claimBindings, input.transitionId),
   ];
@@ -2369,38 +2388,23 @@ type PendingDeciderOutputKey = {
   rep: number;
 };
 
-const PendingDeciderOutputSchema = z.object({
-  result: z.object({
-    text: z.string(),
-    costUsd: z.number().nullable(),
-    inputTokens: z.number().int().nonnegative().nullable().default(null),
-    cachedInputTokens: z.number().int().nonnegative().nullable().default(null),
-    outputTokens: z.number().int().nonnegative().nullable().default(null),
-    reasoningTokens: z.number().int().nonnegative().nullable().default(null),
-    latencyMs: z.number(),
-    exitCode: z.number(),
-    stderrTail: z.string(),
-    eventCount: z.number(),
-    lastEventTypes: z.array(z.string()),
-    // Absent from outputs saved before tool evidence was recorded.
-    tools: z
-      .object({
-        calls: z.number().int().nonnegative(),
-        names: z.array(z.string()),
-        steps: z.number().int().nonnegative(),
-        finalFinishReason: z.string().nullable(),
-      })
-      .nullable()
-      .default(null),
-    timedOut: z.boolean(),
-    unavailableModelId: z.string().min(1).optional(),
-    // The Worker-origin stop that ended this case, carried through the durable output so a
-    // late or recovered delivery classifies exactly like the live one. Absent means normal.
-    stop: z.object({ reason: z.string().min(1), status: z.number().int() }).optional(),
-  }),
-  retried: z.boolean(),
-  attemptStartedAt: z.number().int().nonnegative().optional(),
-});
+const PendingDeciderResultSchema = CliRunResultSchema.extend({
+  // Legacy payloads may omit token counts and tool evidence; keep reading them as null.
+  inputTokens: z.number().int().nonnegative().nullable().default(null),
+  cachedInputTokens: z.number().int().nonnegative().nullable().default(null),
+  outputTokens: z.number().int().nonnegative().nullable().default(null),
+  reasoningTokens: z.number().int().nonnegative().nullable().default(null),
+  tools: ToolEvidenceSchema.loose().nullable().default(null),
+  stop: BenchmarkCaseStopSchema.loose().optional(),
+}).loose();
+
+const PendingDeciderOutputSchema = z
+  .object({
+    result: PendingDeciderResultSchema,
+    retried: z.boolean(),
+    attemptStartedAt: z.number().int().nonnegative().optional(),
+  })
+  .loose();
 
 export type PendingDeciderOutput = z.infer<typeof PendingDeciderOutputSchema>;
 
@@ -3279,11 +3283,7 @@ function activePlatformRequestedProfileCondition() {
     ${benchmarkProfiles.platform_requested} = 1
     AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
     AND (
-      (
-        ${benchmarkProfiles.status} = 'ready'
-        AND ${benchmarkProfiles.run_id} IS NOT NULL
-        AND ${benchmarkProfiles.run_id} <> ''
-      )
+      (${sql.raw(readyProfileSql('benchmark_profiles'))})
       OR COALESCE(
         ${benchmarkProfiles.requested_at} >= (
           SELECT cutover_at FROM benchmark_cutover WHERE id = 1
@@ -3308,9 +3308,7 @@ function readyProfileForRemeasure(allowParkedPlatform = false) {
       AND ${benchmarkProfiles.variant} = ${profileRemeasures.variant}
       AND ${benchmarkProfiles.engine_identity} = ${profileRemeasures.engine_identity}
       AND ${benchmarkProfiles.repetitions} = ${profileRemeasures.repetitions}
-      AND ${benchmarkProfiles.status} = 'ready'
-      AND ${benchmarkProfiles.run_id} IS NOT NULL
-      AND ${benchmarkProfiles.run_id} <> ''
+      AND ${sql.raw(readyProfileSql('benchmark_profiles'))}
       ${activePlatformGuard}
   )`;
 }
@@ -3326,25 +3324,12 @@ export async function copyRemeasureBaselines(
 ): Promise<number> {
   const result = await db
     .prepare(`
-      INSERT INTO case_results (
-        run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-        input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-        error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-        event_count, last_event_types, tool_calls, tool_names, step_count,
-        final_finish_reason, rep, timed_out, prompt_revision
-      )
-      SELECT r.run_id, source.model, source.variant, source.case_id, source.route_key,
-        source.score, source.latency_ms, source.cost_usd, source.input_tokens,
-        source.cached_input_tokens, source.output_tokens, source.reasoning_tokens,
-        source.error, source.fallback_reason,
-        source.route_hit, source.retried, source.exit_code, source.output_prefix,
-        source.event_count, source.last_event_types, source.tool_calls, source.tool_names,
-        source.step_count, source.final_finish_reason, source.rep, source.timed_out,
-        source.prompt_revision
+      INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
+      SELECT ${caseResultCopySelectSql('r.run_id', 'source')}
       FROM profile_remeasures AS r
       JOIN benchmark_profiles AS p ON p.router = r.router AND p.model = r.model
         AND p.variant = r.variant AND p.engine_identity = r.engine_identity
-        AND p.repetitions = r.repetitions AND p.status = 'ready'
+        AND p.repetitions = r.repetitions AND ${readyProfileSql('p')}
       JOIN case_results AS source ON source.run_id = p.run_id
         AND source.model = p.model AND source.variant = p.variant
       WHERE r.run_id = ?
@@ -3903,8 +3888,7 @@ export async function listQueuedRemeasures(
         current.requestedAfter
           ? gte(profileRemeasures.requested_at, current.requestedAfter)
           : undefined,
-        eq(benchmarkProfiles.status, 'ready'),
-        sql`${benchmarkProfiles.run_id} IS NOT NULL AND ${benchmarkProfiles.run_id} <> ''`,
+        sql.raw(readyProfileSql('benchmark_profiles')),
         queue === 'platform'
           ? activePlatformRequestedProfileCondition()
           : eq(benchmarkProfiles.user_requested, true)
@@ -4336,7 +4320,7 @@ export async function listReadyCurrentProfilesForEntries(
         .where(
           and(
             inArray(benchmarkProfiles.model, models.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE)),
-            eq(benchmarkProfiles.status, 'ready'),
+            sql.raw(readyProfileSql('benchmark_profiles')),
             eq(benchmarkProfiles.router, current.router ?? 'efficient'),
             eq(benchmarkProfiles.engine_identity, current.engineIdentity),
             eq(benchmarkProfiles.repetitions, current.repetitions)
@@ -4803,12 +4787,19 @@ export async function recordPublishedDesiredPairs(
   return result.meta.changes ?? 0;
 }
 
+type ParsedRoutingTable = {
+  /** Consumer projection for this build (unknown taxonomy entries removed). */
+  table: RoutingTable;
+  /** Full D1 representation, including taxonomy entries unknown to this build. */
+  rawTable: RoutingTable;
+};
+
 function parseRoutingTable(
   tableRow: RoutingTableRow,
   candidateRows: RoutingTableCandidateRow[]
-): RoutingTable | null {
+): ParsedRoutingTable | null {
   const assembled = rowsToRoutingTable(tableRow, candidateRows);
-  const parsed = RoutingTableSchema.safeParse(assembled);
+  const parsed = ConsumerRoutingTableSchema.safeParse(assembled);
   if (!parsed.success) {
     console.warn(
       JSON.stringify({
@@ -4819,7 +4810,7 @@ function parseRoutingTable(
     );
     return null;
   }
-  return parsed.data;
+  return { table: parsed.data, rawTable: assembled };
 }
 
 /**
@@ -4845,15 +4836,18 @@ export async function getLatestRoutingTablePublication(
   return { version: tableRow.run_id, publishedAt: tableRow.published_at };
 }
 
-export async function getLatestRoutingTable(
-  db: D1Database,
-  router: AutoRouter = 'efficient'
-): Promise<{
+type LatestRoutingTableRecord = {
   table: RoutingTable;
+  rawTable: RoutingTable;
   publishedAt: string;
   /** Exact desired platform membership at publication; null on pre-cutover publications. */
   desiredPairs: string[] | null;
-} | null> {
+};
+
+async function loadLatestRoutingTable(
+  db: D1Database,
+  router: AutoRouter
+): Promise<LatestRoutingTableRecord | null> {
   const orm = drizzle(db);
   const tableRow = await orm
     .select()
@@ -4871,22 +4865,53 @@ export async function getLatestRoutingTable(
     .where(eq(routingTableCandidates.run_id, tableRow.run_id))
     .orderBy(routingTableCandidates.route_key, routingTableCandidates.rank);
 
-  const table = parseRoutingTable(tableRow, candidateRows);
-  if (table === null) return null;
+  const parsed = parseRoutingTable(tableRow, candidateRows);
+  if (parsed === null) return null;
 
   return {
-    table,
+    table: parsed.table,
+    rawTable: parsed.rawTable,
     publishedAt: tableRow.published_at,
     desiredPairs: tableRow.desired_pairs ?? null,
   };
 }
 
+export async function getLatestRoutingTable(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<{
+  table: RoutingTable;
+  publishedAt: string;
+  /** Exact desired platform membership at publication; null on pre-cutover publications. */
+  desiredPairs: string[] | null;
+} | null> {
+  const latest = await loadLatestRoutingTable(db, router);
+  if (latest === null) return null;
+  return {
+    table: latest.table,
+    publishedAt: latest.publishedAt,
+    desiredPairs: latest.desiredPairs,
+  };
+}
+
+/**
+ * Latest routing table for the shared admin response cache. The D1 rows are
+ * validated as a consumer, but the full representation is returned so routes and
+ * complexity labels unknown to this build are not dropped before other workers
+ * read the cached response. Consumers apply their own projection when parsing.
+ */
+export async function getLatestRoutingTableForResponse(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<{ table: RoutingTable; publishedAt: string } | null> {
+  const latest = await loadLatestRoutingTable(db, router);
+  if (latest === null) return null;
+  return { table: latest.rawTable, publishedAt: latest.publishedAt };
+}
+
 // Only runs measured under the current classifier engine count: a winner from
 // the earlier chat-completions classifier is not a System One model id.
-export async function getClassifierWinner(
-  db: D1Database,
-  engineIdentity: string
-): Promise<ClassifierWinner | null> {
+async function selectClassifierWinner(db: D1Database, engineIdentity: string) {
   const orm = drizzle(db);
   // Find the latest completed classifier run.
   const runRow = await orm
@@ -4919,6 +4944,17 @@ export async function getClassifierWinner(
   );
   if (!winner) return null;
 
+  return { runRow, winner };
+}
+
+export async function getClassifierWinner(
+  db: D1Database,
+  engineIdentity: string
+): Promise<ClassifierWinner | null> {
+  const selected = await selectClassifierWinner(db, engineIdentity);
+  if (!selected) return null;
+  const { runRow, winner } = selected;
+
   return {
     engine: 'system-one',
     model: winner.model,
@@ -4927,4 +4963,13 @@ export async function getClassifierWinner(
     p95LatencyMs: winner.p95LatencyMs,
     generatedAt: runRow.completed_at ?? new Date().toISOString(),
   };
+}
+
+/** Route accuracy of the canonical classifier winner, for scoreboard reporting. */
+export async function getClassifierRouteAccuracy(
+  db: D1Database,
+  engineIdentity: string
+): Promise<number | null> {
+  const selected = await selectClassifierWinner(db, engineIdentity);
+  return selected?.winner.routeAccuracy ?? null;
 }

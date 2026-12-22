@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
-import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+import {
+  SESSION_CARD_QUIET_AFTER_MS,
+  SESSION_LIVE_ACTIVITY_NAME,
+} from '@kilocode/notifications/schemas';
 
-import { sessionLiveActivityLayout } from './session-live-activity';
+import { refreshSessionLiveActivityCopy, sessionLiveActivityLayout } from './session-live-activity';
 
 function mockComponent(kind: string) {
   return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });
@@ -15,7 +18,11 @@ function mockModifier(name: string) {
   return (args?: unknown) => ({ $type: name, args });
 }
 
-vi.mock('expo-widgets', () => ({ createLiveActivity: () => ({}), widgetsDirectory: '' }));
+const createLiveActivityMock = vi.hoisted(() => vi.fn(() => ({})));
+vi.mock('expo-widgets', () => ({
+  createLiveActivity: createLiveActivityMock,
+  widgetsDirectory: '',
+}));
 vi.mock('@expo/ui/swift-ui', () => ({
   Button: mockComponent('Button'),
   Circle: mockComponent('Circle'),
@@ -132,6 +139,15 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('session card layout: registration', () => {
+  it('registers the widget factory under the shared activity name', () => {
+    expect(SESSION_LIVE_ACTIVITY_NAME).toBe('SessionLiveActivity');
+    createLiveActivityMock.mockClear();
+    refreshSessionLiveActivityCopy();
+    expect(createLiveActivityMock).toHaveBeenCalledWith('SessionLiveActivity', expect.anything());
+  });
 });
 
 describe('session card layout: states', () => {

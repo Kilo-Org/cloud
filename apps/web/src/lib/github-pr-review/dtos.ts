@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { ReviewSideSchema } from '@kilocode/app-shared/pr-review';
 import { z } from 'zod';
 
 export const GitHubPrReviewAuthorSchema = z
@@ -181,7 +182,7 @@ export const GitHubPrReviewReviewThreadSchema = z
     startLine: z.number().int().nullable(),
     originalLine: z.number().int().nullable(),
     originalStartLine: z.number().int().nullable(),
-    diffSide: z.enum(['LEFT', 'RIGHT']).nullable(),
+    diffSide: ReviewSideSchema.nullable(),
     diffHunk: z.string().nullable(),
     comments: z.array(GitHubPrReviewReviewCommentSchema),
   })

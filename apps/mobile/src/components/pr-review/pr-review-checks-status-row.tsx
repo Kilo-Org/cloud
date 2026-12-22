@@ -2,6 +2,7 @@ import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
+import { type ProviderPrCheckRollupStatus } from '@kilocode/app-shared/provider-review';
 
 import {
   CheckCircle2,
@@ -20,7 +21,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
 /** The four rollup statuses the checks card summarises, in summary order. */
-export type PrReviewChecksStatus = 'success' | 'failure' | 'pending' | 'skipped';
+export type PrReviewChecksStatus = ProviderPrCheckRollupStatus;
 
 const STATUS_ICON = {
   success: CheckCircle2,

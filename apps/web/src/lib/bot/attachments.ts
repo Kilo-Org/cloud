@@ -5,14 +5,15 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_IMAGE_ALLOWED_TYPES,
+  cloudAgentAttachmentKey,
   type CloudAgentAttachmentAllowedType,
   type CloudAgentAttachments,
   type CloudAgentImageAllowedType,
 } from '@/lib/cloud-agent/constants';
 import {
   admitPendingUploads,
+  discardServerPendingUploads,
   linkAttachmentsForDispatch,
-  releasePendingUploads,
   releaseUnadmittedUploads,
   updatePendingUploadByteSize,
 } from '@/lib/r2/cloud-agent-pending-uploads';
@@ -192,8 +193,14 @@ async function readAttachmentUrl(
     return undefined;
   }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if (contentType.includes('text/html')) {
+  const mediaType =
+    (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (
+    mediaType === 'text/html' ||
+    mediaType === 'application/json' ||
+    mediaType === 'text/json' ||
+    mediaType.endsWith('+json')
+  ) {
     await response.body?.cancel().catch(() => undefined);
     return undefined;
   }
@@ -352,7 +359,6 @@ export async function extractAndUploadAttachments(
   if (uploadableAttachments.length === 0) return undefined;
 
   const messageUuid = randomUUID();
-  const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
   const slots: AttachmentUploadSlot[] = uploadableAttachments.map(({ attachment, mimeType }) => {
     const attachmentId = randomUUID();
     const extension = CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[mimeType];
@@ -362,8 +368,12 @@ export async function extractAndUploadAttachments(
       mimeType,
       attachmentId,
       label: attachment.name ?? filename,
-      objectKey: `${keyPrefix}/${filename}`,
-      freshObjectKey: `${keyPrefix}/${randomUUID()}.${extension}`,
+      objectKey: cloudAgentAttachmentKey({ userId, messageUuid, filename }),
+      freshObjectKey: cloudAgentAttachmentKey({
+        userId,
+        messageUuid,
+        filename: `${randomUUID()}.${extension}`,
+      }),
       declaredSize:
         typeof attachment.size === 'number' && Number.isFinite(attachment.size)
           ? attachment.size
@@ -559,7 +569,7 @@ export async function extractAndUploadAttachments(
 /** Delete pending ledger rows and their objects, never throwing. */
 async function discardPendingUploads(kiloUserId: string, objectKeys: string[]): Promise<void> {
   try {
-    await releasePendingUploads(kiloUserId, objectKeys);
+    await discardServerPendingUploads(kiloUserId, objectKeys);
   } catch (error) {
     logAttachmentFailure('discard-bot-attachments', error);
   }

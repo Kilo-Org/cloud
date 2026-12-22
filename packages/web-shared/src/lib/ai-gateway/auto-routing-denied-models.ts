@@ -45,6 +45,7 @@ import {
   withoutVirtualProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import {
   isKeyPlanStep,
   planRoutes,
@@ -486,7 +487,9 @@ export async function deniedAutoRoutingModelIdsForMember(
       ),
       getConfiguredUnavailableModelIdSet(),
     ]);
-  const deniedByUnavailable = uniqueServedIds.filter(id => configuredUnavailable.has(id));
+  const deniedByUnavailable = uniqueServedIds.filter(id =>
+    isModelInUnavailableSet(configuredUnavailable, id)
+  );
   const deniedServed = new Set([
     ...deniedByPolicy,
     ...deniedByPrivacy,

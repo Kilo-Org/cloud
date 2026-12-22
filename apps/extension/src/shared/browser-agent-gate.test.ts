@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createStepTokenStore,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   SENSITIVE_REASON,
   STALE_REF_ERROR,
 } from './browser-agent-checks';
@@ -465,6 +466,62 @@ describe('origin grants', () => {
     });
   });
 
+  it('requires the main-frame read grant for a snapshot targeting a non-iframe child-frame ref', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [{ class: 'read', origin: 'https://pay.example.com' }],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_snapshot',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'read', origin: 'https://app.example.com' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('allows a snapshot targeting a non-iframe child-frame ref when both frames are granted', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [
+        { class: 'read', origin: 'https://app.example.com' },
+        { class: 'read', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_snapshot',
+    });
+
+    expect(result).toMatchObject({ class: 'read', ok: true });
+  });
+
+  it('requires the main-frame read grant for a screenshot targeting a non-iframe child-frame ref', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [{ class: 'read', origin: 'https://pay.example.com' }],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_take_screenshot',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'read', origin: 'https://app.example.com' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('allows a screenshot targeting a non-iframe child-frame ref when both frames are granted', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [
+        { class: 'read', origin: 'https://app.example.com' },
+        { class: 'read', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_take_screenshot',
+    });
+
+    expect(result).toMatchObject({ class: 'read', ok: true });
+  });
+
   describe('a call on an iframe element', () => {
     const iframeSession = () =>
       createSession({
@@ -631,6 +688,28 @@ describe('origin grants', () => {
         fields: [
           { name: 'Card', target: 'e12', type: 'textbox', value: '4111' },
           { name: 'Name', target: 'e13', type: 'textbox', value: 'Igor' },
+        ],
+      },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'read', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({ frameIdForBackendNode: frameIdForTestNode }),
+      toolName: 'browser_fill_form',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'https://pay.example.com' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('requires act for every fill_form field frame when a field value is not a string', async () => {
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'Card', target: 'e12', type: 'textbox', value: 4111 },
+          { element: 7, name: 'Consent', target: 'e5', value: true },
         ],
       },
       authorized: [
@@ -916,6 +995,35 @@ describe('sensitive steps', () => {
     });
   });
 
+  it('refuses filling a password field with a non-string value without a step token', async () => {
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'Password', target: 'e12', type: 'textbox', value: 1234 },
+          { name: 'Accept', target: 'e5', value: false },
+        ],
+      },
+      probe: passwordProbe,
+      toolName: 'browser_fill_form',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://app.example.com',
+          reason: SENSITIVE_REASON.password,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(sensitiveOf(result)).toStrictEqual({
+      element: 'e12',
+      origin: 'https://app.example.com',
+      reason: SENSITIVE_REASON.password,
+    });
+  });
+
   it('refuses typing through a label into the password field it names without a step token', async () => {
     const label = fixtureElement(
       '<form><label id="pw-label" for="pw">Password</label><input id="pw" type="password"></form>',
@@ -979,7 +1087,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the token for the element the refusal reports.
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1089,7 +1197,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the approval against the element and the origin the refusal reported.
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://pay.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1418,7 +1526,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-b' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1445,7 +1553,7 @@ describe('sensitive steps', () => {
   it('refuses a token issued for other arguments', async () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-c' });
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments({ target: 'e12', text: 'other' }),
+      argumentHash: hashStepTokenArguments({ target: 'e12', text: 'other' }),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1465,6 +1573,74 @@ describe('sensitive steps', () => {
     );
 
     expect(result.ok).toBe(false);
+  });
+
+  it('keeps arguments with the same legacy hash on separate approvals', async () => {
+    const tokens = createStepTokenStore({ now: () => 1000 });
+    const approvedArgs = { target: 'e12', text: '5tzlaaaa' };
+    const otherArgs = { target: 'e12', text: 'k3apaaaa' };
+
+    // The legacy correlation hash agrees for both argument sets.
+    expect(hashBrowserToolArguments(approvedArgs)).toBe(hashBrowserToolArguments(otherArgs));
+
+    // A token bound to the legacy hash must not approve a different argument set.
+    const legacyToken = tokens.issue({
+      argumentHash: hashBrowserToolArguments(approvedArgs),
+      element: 'e12',
+      origin: 'https://app.example.com',
+      reason: SENSITIVE_REASON.password,
+      session: 'session-1',
+      tabId: 7,
+      toolName: 'browser_type',
+    });
+    const legacyResult = await run(
+      {
+        args: otherArgs,
+        probe: passwordProbe,
+        stepTokens: [legacyToken],
+        toolName: 'browser_type',
+      },
+      tokens
+    );
+
+    expect(legacyResult.ok).toBe(false);
+
+    // A token bound to the digest approves only the argument set it names.
+    const issueDigestToken = (text: string): string =>
+      tokens.issue({
+        argumentHash: hashStepTokenArguments({ target: 'e12', text }),
+        element: 'e12',
+        origin: 'https://app.example.com',
+        reason: SENSITIVE_REASON.password,
+        session: 'session-1',
+        tabId: 7,
+        toolName: 'browser_type',
+      });
+    const otherToken = issueDigestToken(approvedArgs.text);
+    const otherResult = await run(
+      {
+        args: otherArgs,
+        probe: passwordProbe,
+        stepTokens: [otherToken],
+        toolName: 'browser_type',
+      },
+      tokens
+    );
+
+    expect(otherResult.ok).toBe(false);
+
+    const approvedToken = issueDigestToken(approvedArgs.text);
+    const approved = await run(
+      {
+        args: approvedArgs,
+        probe: passwordProbe,
+        stepTokens: [approvedToken],
+        toolName: 'browser_type',
+      },
+      tokens
+    );
+
+    expect(approved).toMatchObject({ ok: true, sensitiveToken: { token: approvedToken } });
   });
 
   it('classifies a submit inside a card form', async () => {
@@ -1550,7 +1726,7 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.fileUpload);
 
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1567,7 +1743,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-e' });
     const approved = { paths: ['/tmp/receipt.pdf'], target: 'e1' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(approved),
+      argumentHash: hashStepTokenArguments(approved),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1605,7 +1781,7 @@ describe('sensitive steps', () => {
       url: 'https://app.example.com/invoice.pdf',
     };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       need,
       origin: 'https://app.example.com',
@@ -1627,7 +1803,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-g' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.download,
@@ -1810,7 +1986,7 @@ describe('script calls', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-s' });
     const args = { function: '() => document.body.innerText' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.script,
       session: 'session-1',

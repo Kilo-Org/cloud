@@ -51,7 +51,7 @@ function tokenizeJsonc(source: string): Token[] {
     }
     if (ch === '/' && source[i + 1] === '/') {
       i += 2;
-      while (i < len && source[i] !== '\n') i++;
+      while (i < len && source[i] !== '\n' && source[i] !== '\r') i++;
       continue;
     }
     if (ch === '/' && source[i + 1] === '*') {
@@ -126,6 +126,66 @@ function isValueEndToken(kind: TokenKind | undefined): boolean {
   return kind === 'string' || kind === 'primitive' || kind === 'rbrace' || kind === 'rbracket';
 }
 
+function assertNoDuplicateKeys(tokens: Token[]): void {
+  let index = 0;
+
+  const parseValue = (): void => {
+    const token = tokens[index];
+    if (!token) throw new Error('Unexpected end of JSONC value');
+    if (token.kind === 'lbrace') {
+      index++;
+      const seenKeys = new Set<string>();
+      while (tokens[index]?.kind !== 'rbrace') {
+        const keyToken = tokens[index];
+        if (!keyToken || keyToken.kind !== 'string') {
+          throw new Error('Expected JSONC object key string');
+        }
+        const key = JSON.parse(keyToken.raw) as string;
+        if (seenKeys.has(key)) {
+          throw new Error(`Duplicate JSONC object key '${key}'`);
+        }
+        seenKeys.add(key);
+        index++;
+        if (tokens[index]?.kind !== 'colon') {
+          throw new Error(`Expected ':' after key '${key}'`);
+        }
+        index++;
+        parseValue();
+        if (tokens[index]?.kind === 'comma') {
+          index++;
+        } else if (tokens[index]?.kind !== 'rbrace') {
+          throw new Error('Expected "," or "}" in JSONC object');
+        }
+      }
+      index++;
+      return;
+    }
+    if (token.kind === 'lbracket') {
+      index++;
+      while (tokens[index]?.kind !== 'rbracket') {
+        parseValue();
+        if (tokens[index]?.kind === 'comma') {
+          index++;
+        } else if (tokens[index]?.kind !== 'rbracket') {
+          throw new Error('Expected "," or "]" in JSONC array');
+        }
+      }
+      index++;
+      return;
+    }
+    if (token.kind === 'string' || token.kind === 'primitive') {
+      index++;
+      return;
+    }
+    throw new Error(`Unexpected token '${token.raw}' in JSONC value`);
+  };
+
+  parseValue();
+  if (index !== tokens.length) {
+    throw new Error(`Unexpected trailing token '${tokens[index]?.raw ?? ''}' in JSONC`);
+  }
+}
+
 /**
  * Strips comments and valid trailing commas (only after an actual value/property, never leading
  * commas like `{,}`) from JSONC and parses JSON strictly.
@@ -147,7 +207,9 @@ export function parseJsonc(source: string): unknown {
     }
     parts.push(token.raw);
   }
-  return JSON.parse(parts.join(' ')) as unknown;
+  const parsed = JSON.parse(parts.join(' ')) as unknown;
+  assertNoDuplicateKeys(tokens);
+  return parsed;
 }
 
 function skipValue(tokens: Token[], startIdx: number): number {
@@ -176,6 +238,7 @@ function parseObjectAt(tokens: Token[], openIdx: number): ParsedObject {
     throw new Error('Expected JSONC object');
   }
   const properties: ObjectProperty[] = [];
+  const seenKeys = new Set<string>();
   let i = openIdx + 1;
 
   while (i < tokens.length) {
@@ -188,6 +251,10 @@ function parseObjectAt(tokens: Token[], openIdx: number): ParsedObject {
       throw new Error(`Expected object key string at offset ${String(token.start)}`);
     }
     const key = JSON.parse(token.raw) as string;
+    if (seenKeys.has(key)) {
+      throw new Error(`Duplicate JSONC object key '${key}'`);
+    }
+    seenKeys.add(key);
     const colon = tokens[i + 1];
     if (!colon || colon.kind !== 'colon') {
       throw new Error(`Expected ':' after key '${key}'`);
@@ -385,10 +452,9 @@ export function updateWranglerVars(
   const varsProp = container.properties.find(prop => prop.key === 'vars');
   let updated: string;
 
-  if (!varsProp) {
-    if (desired.size === 0) {
-      return source;
-    }
+  if (!varsProp && desired.size === 0) {
+    updated = source;
+  } else if (!varsProp) {
     const closeLineStart = source.lastIndexOf('\n', container.closeToken.start - 1) + 1;
     const isCloseOnOwnLine = source.slice(closeLineStart, container.closeToken.start).trim() === '';
     const sortedEntries = [...desired.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -536,10 +602,7 @@ export function updateWranglerVars(
       }
     }
 
-    if (edits.length === 0) {
-      return source;
-    }
-    updated = applyTextEdits(source, edits);
+    updated = edits.length === 0 ? source : applyTextEdits(source, edits);
   }
 
   // Post-edit safety invariants.

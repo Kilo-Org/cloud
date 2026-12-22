@@ -1,6 +1,5 @@
 import type { OrganizationCardOrg } from './OrganizationCard';
 import { OrganizationCard } from './OrganizationCard';
-import { NewOrganizationCard } from './NewOrganizationCard';
 
 type IncompleteOrganization = {
   id: string;
@@ -15,9 +14,12 @@ type OrganizationsListProps = {
 
 export function OrganizationsList({ orgs }: OrganizationsListProps) {
   return (
-    <div className="grid gap-4">
-      {orgs.length > 0 && orgs.map(org => <OrganizationCard key={org.organizationId} org={org} />)}
-      {<NewOrganizationCard />}
-    </div>
+    <ul className="bg-surface-raised border-border min-w-0 divide-y divide-border rounded-xl border">
+      {orgs.map(org => (
+        <li key={org.organizationId} className="min-w-0">
+          <OrganizationCard org={org} />
+        </li>
+      ))}
+    </ul>
   );
 }

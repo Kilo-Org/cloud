@@ -56,6 +56,11 @@ describe('getCodingPlanDisplayStatus', () => {
     expect(codingPlanStatusLabelKey('past_due')).toBe('kiloPass.statusPastDue');
     expect(codingPlanStatusLabelKey('canceled')).toBe('codingPlans.statusCanceled');
   });
+
+  it('keeps past_due over cancelAtPeriodEnd', () => {
+    const pastDue = subscription({ status: 'past_due', cancelAtPeriodEnd: true });
+    expect(getCodingPlanDisplayStatus(pastDue)).toBe('past_due');
+  });
 });
 
 describe('getCodingPlanBillingDate', () => {
@@ -74,6 +79,17 @@ describe('getCodingPlanBillingDate', () => {
     ).toEqual({ kind: 'ended', date: '2026-01-31T00:00:00.000Z' });
   });
 
+  it('prefers ended plans over cancelAtPeriodEnd and falls back to the period end', () => {
+    const base = { status: 'canceled' as const, cancelAtPeriodEnd: true };
+    for (const [canceledAt, date] of [
+      ['2026-01-02T12:00:00.000Z', '2026-01-02T12:00:00.000Z'],
+      [null, '2026-01-31T00:00:00.000Z'],
+    ] as const) {
+      const plan = subscription({ ...base, canceledAt });
+      expect(getCodingPlanBillingDate(plan)).toEqual({ kind: 'ended', date });
+    }
+  });
+
   it('uses the grace deadline for past-due plans', () => {
     expect(
       getCodingPlanBillingDate(
@@ -88,6 +104,17 @@ describe('getCodingPlanBillingDate', () => {
       kind: 'grace',
       date: '2026-01-31T00:00:00.000Z',
     });
+  });
+
+  it('prefers grace deadlines over cancelAtPeriodEnd for past-due plans', () => {
+    const base = { status: 'past_due' as const, cancelAtPeriodEnd: true };
+    for (const [paymentGraceExpiresAt, date] of [
+      ['2026-01-15T12:00:00.000Z', '2026-01-15T12:00:00.000Z'],
+      [null, '2026-01-31T00:00:00.000Z'],
+    ] as const) {
+      const plan = subscription({ ...base, paymentGraceExpiresAt });
+      expect(getCodingPlanBillingDate(plan)).toEqual({ kind: 'grace', date });
+    }
   });
 
   it('uses the period end for cancelling plans and the credit renewal for active plans', () => {
@@ -161,6 +188,85 @@ describe('partitionCodingPlanSubscriptions', () => {
       'sub-ended-newer',
       'sub-past-due',
     ]);
+  });
+
+  it('orders live plans by status rank before billing date and id', () => {
+    const active = subscription({
+      id: 'sub-a',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+    const cancelling = subscription({
+      id: 'sub-cancelling',
+      cancelAtPeriodEnd: true,
+      currentPeriodEnd: '2026-02-15T00:00:00.000Z',
+    });
+    const pastDue = subscription({
+      id: 'sub-past-due',
+      status: 'past_due',
+      paymentGraceExpiresAt: '2026-03-01T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([active, cancelling, pastDue]);
+
+    expect(groups.live.map(item => item.id)).toEqual(['sub-past-due', 'sub-cancelling', 'sub-a']);
+  });
+
+  it('orders live plans sharing a status by billing date ascending before id', () => {
+    const later = subscription({
+      id: 'sub-a-date',
+      creditRenewalAt: '2026-02-10T00:00:00.000Z',
+    });
+    const earlier = subscription({
+      id: 'sub-z-date',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([later, earlier]);
+
+    expect(groups.live.map(item => item.id)).toEqual(['sub-z-date', 'sub-a-date']);
+  });
+
+  it('tie-breaks live plans sharing status and billing date by id ascending', () => {
+    const second = subscription({
+      id: 'sub-b',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+    const first = subscription({
+      id: 'sub-a',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([second, first]);
+
+    expect(groups.live.map(item => item.id)).toEqual(['sub-a', 'sub-b']);
+  });
+
+  it('tie-breaks ended plans sharing a billing date by id ascending', () => {
+    const second = subscription({
+      id: 'sub-ended-b',
+      status: 'canceled',
+      canceledAt: '2026-01-05T00:00:00.000Z',
+    });
+    const first = subscription({
+      id: 'sub-ended-a',
+      status: 'canceled',
+      canceledAt: '2026-01-05T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([second, first]);
+
+    expect(groups.ended.map(item => item.id)).toEqual(['sub-ended-a', 'sub-ended-b']);
+  });
+
+  it('orders ended plans by billing date descending when the newer id sorts last', () => {
+    const plan = (id: string, canceledAt: string) =>
+      subscription({ id, status: 'canceled', canceledAt });
+    const groups = partitionCodingPlanSubscriptions([
+      plan('sub-ended-a-older', '2026-01-03T00:00:00.000Z'),
+      plan('sub-ended-z-newer', '2026-01-08T00:00:00.000Z'),
+    ]);
+
+    expect(groups.ended.map(item => item.id)).toEqual(['sub-ended-z-newer', 'sub-ended-a-older']);
   });
 });
 

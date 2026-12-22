@@ -17,7 +17,17 @@ import {
 import { db, isUSRegion } from '../drizzle';
 import { recordUsageInPrimaryRegion } from './usage-record-client';
 import { after } from 'next/server';
-import { enqueueUsage, type UsageEnqueueOutcome } from './usage-publisher';
+import {
+  enqueueUsage,
+  PUBLISHER_NOT_CONFIGURED_REASON,
+  type UsageEnqueueOutcome,
+} from './usage-publisher';
+import {
+  isNothingSentOutcome,
+  REGISTRATION_FAILED_REASON,
+  registrationFailedOutcome,
+  unexpectedRejection,
+} from './usage-publication-outcome';
 import {
   describeDatabaseError,
   isDependencyUnavailableError,
@@ -27,6 +37,7 @@ import {
   stackFramesUnderHeader,
 } from './usage-record-diagnostics';
 import { microdollar_usage } from '@kilocode/db/schema';
+import { microdollarUsageV2CTEs, usageMetadataReturning } from '@kilocode/db/microdollar-usage-v2';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { createTimer } from '@kilocode/web-shared/lib/timer';
@@ -116,6 +127,7 @@ import {
   parseUsageWithRecovery,
   reportUpstreamStreamError,
   readResponseText,
+  appendResponseContent,
   REPORTED_MODEL_MAX_LENGTH,
   usageContextReportFields,
   openRouterUsageSchema,
@@ -454,11 +466,11 @@ async function enqueueUsageWithinLifetime(
 ): Promise<UsageEnqueueOutcome> {
   const start = Promise.withResolvers<boolean>();
   const publication = start.promise.then(async (registered): Promise<UsageEnqueueOutcome> => {
-    if (!registered) return { kind: 'unavailable', reason: 'registration_failed' };
+    if (!registered) return registrationFailedOutcome();
     try {
       return await enqueueUsage(payload, { retryTransientFailures: true });
-    } catch {
-      return { kind: 'unavailable', reason: 'unexpected_rejection' };
+    } catch (error) {
+      return unexpectedRejection(error);
     }
   });
   try {
@@ -514,53 +526,34 @@ async function logMicrodollarUsageWithTransport(
   if (transport === 'queue') {
     const outcome = await enqueueUsageWithinLifetime(payload);
     if (outcome.kind === 'accepted') {
-      console.info('usage accounting queued', {
+      console.debug('usage accounting queued', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
       });
       return { status: 'queued', usageId: core.id, createdAt: core.created_at };
     }
-    if (outcome.reason === 'publisher_not_configured') {
-      // Nothing was attempted, so a direct write cannot duplicate the event.
-      reportPublisherNotConfigured(core.id);
-      console.warn('usage accounting queue publisher not configured', {
-        usageId: core.id,
-        execution_region: getVercelExecutionRegion(),
-        fallback: 'direct',
-      });
-      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
-    }
-    if (outcome.reason === 'registration_failed') {
-      // No request scope or `waitUntil`, so `after()` could not track the publication.
-      // Nothing was published, so the direct write cannot duplicate it.
-      console.warn('usage accounting queue unavailable without a request lifetime', {
-        usageId: core.id,
-        execution_region: getVercelExecutionRegion(),
-        reason: outcome.reason,
-        fallback: 'direct',
-      });
-      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
-    }
-    if (outcome.kind === 'not_sent') {
-      // STS gave no token before any request was launched, so the direct write cannot duplicate it.
+    // Do not add status-based fallback here. See packages/web-shared/AGENTS.md, “Usage transport”.
+    if (isNothingSentOutcome(outcome)) {
+      if (outcome.reason === PUBLISHER_NOT_CONFIGURED_REASON) {
+        reportPublisherNotConfigured(core.id);
+        console.warn('usage accounting queue publisher not configured', {
+          usageId: core.id,
+          execution_region: getVercelExecutionRegion(),
+          fallback: 'direct',
+        });
+        return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+      }
+      if (outcome.reason === REGISTRATION_FAILED_REASON) {
+        // No request scope or `waitUntil`, so `after()` could not track the publication.
+        console.warn('usage accounting queue unavailable without a request lifetime', {
+          usageId: core.id,
+          execution_region: getVercelExecutionRegion(),
+          reason: outcome.reason,
+          fallback: 'direct',
+        });
+        return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+      }
       console.warn('usage accounting queue sent nothing without an STS token', {
-        usageId: core.id,
-        execution_region: getVercelExecutionRegion(),
-        reason: outcome.reason,
-        fallback: 'direct',
-      });
-      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
-    }
-    if (
-      outcome.kind === 'unavailable' &&
-      (outcome.reason === 'http_401' ||
-        outcome.reason === 'http_403' ||
-        outcome.reason === 'http_503')
-    ) {
-      // Direct write is idempotent on the `core.id` primary key (a duplicate rolls back and
-      // `findAlreadyRecordedUsage` recovers the existing row) and Bouncer outbox deduplicates on
-      // the same usage id, so falling back on 401/403/503 recovers dropped billing safely.
-      console.warn('usage accounting queue rejected publication; falling back to direct write', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
         reason: outcome.reason,
@@ -605,30 +598,9 @@ async function recordUsageDirectly(
 }
 
 /**
- * Direct (unselected or definitive-rejection fallback) usage write dispatch.
- *
- * Selected usage normally goes through `enqueueUsage` and the configured queue
- * transport; the production Cloudflare consumer then calls the existing
- * Frankfurt `/api/internal/usage/record` writer. This path is for unselected
- * accounting, plus the safe fallbacks where the event was not enqueued:
- * missing/unparseable publisher configuration, failed lifetime registration,
- * `not_sent` (no STS token before any request was launched), and definitive
- * HTTP rejections (`http_401`, `http_403`, `http_503`). Ambiguous failures
- * (timeouts, request failures, other statuses) never fall back here, because
- * the event may already be queued.
- *
- * SFO instances hand this write to Frankfurt through
- * `recordUsageInPrimaryRegion`; Frankfurt instances write locally.
- *
- * `kilocode-ai-gateway` executes in both Frankfurt and SFO while the primary is
- * Frankfurt-only. This write holds row locks on `kilocode_users`,
- * `organizations` and `organization_user_usage` across several sequential
- * statements, so from SFO the lock hold is dominated by transatlantic round
- * trips rather than by database work — which is what turns a contended counter
- * row into a lock backlog and, downstream, exhausts the connection pool.
- *
- * Frankfurt instances keep writing directly: a Frankfurt-to-Frankfurt HTTP hop
- * would be pure overhead and a pointless new failure mode.
+ * Direct writes only. Run multi-statement billing transactions near the primary so
+ * contended payer rows aren't locked across transatlantic round trips. In Frankfurt
+ * the HTTP handoff would only add a failure mode.
  */
 async function saveUsageRelatedData(
   coreUsageFields: CoreUsage,
@@ -1248,7 +1220,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${coreUsageFields.inference_provider},
               ${coreUsageFields.project_id}
             )
-            RETURNING id, created_at
+            RETURNING *
           )
           -- Append rather than locking a shared hour during a burst of redeliveries.
           , late_arrival AS (
@@ -1387,7 +1359,9 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
               ${metadataFields.parent_session_id ?? null}
+            RETURNING ${usageMetadataReturning}
           )
+          , ${microdollarUsageV2CTEs}
           -- Probes for earlier usage only until the user's flag is set. Every CTE reads the
           -- statement's snapshot, so this sees neither this insert nor the flag that balance_update
           -- sets below. Concurrent first writes with different usage ids can both report a first
@@ -1714,6 +1688,11 @@ const chatUsageResponseSchema = chatUsageFieldsSchema.extend({
     .nullish(),
 });
 
+/** Upstream codes are unvalidated, and `status_code` is stored in a Postgres smallint. */
+function fitsSmallint(value: number): boolean {
+  return Number.isInteger(value) && value >= -32768 && value <= 32767;
+}
+
 export async function parseMicrodollarUsageFromStream(
   stream: ReadableStream<Uint8Array>,
   kiloUserId: string,
@@ -1732,7 +1711,7 @@ export async function parseMicrodollarUsageFromStream(
   });
   let messageId: string | null = null;
   let model: string | null = null;
-  let responseContent = ''; // for abuse investigation
+  let responseContent = '';
   let reportedError = statusCode >= 400;
   let effectiveStatusCode = statusCode;
   let usage: z.infer<typeof openRouterUsageSchema> | null = null;
@@ -1756,7 +1735,7 @@ export async function parseMicrodollarUsageFromStream(
     if (json.error != null) {
       const error = json.error;
       reportedError = true;
-      if (typeof error.code === 'number') {
+      if (typeof error.code === 'number' && fitsSmallint(error.code)) {
         effectiveStatusCode = error.code;
       }
       reportUpstreamStreamError({
@@ -1789,7 +1768,10 @@ export async function parseMicrodollarUsageFromStream(
       json.provider ?? chunkProviderMetadata?.gateway?.routing?.finalProvider ?? inference_provider;
     finish_reason = choice?.finish_reason ?? finish_reason;
 
-    responseContent += chatContentText(choice?.delta?.content);
+    responseContent = appendResponseContent(
+      responseContent,
+      chatContentText(choice?.delta?.content)
+    );
 
     return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
   };
@@ -1893,12 +1875,15 @@ export function parseMicrodollarUsageFromString(
  * `servingProvider` is the provider that served the request. Its key looks up
  * the generation, so a request made with a user's own gateway key is looked up
  * in that user's account.
+ *
+ * Resolves the final usage stats and applies the billed pricing without recording the usage.
+ * Callers that report the billed cost in the response resolve once and then record the same stats.
  */
-export async function processTokenData(
+export async function prepareTokenData(
   usageStats: MicrodollarUsageStats | null,
   usageContext: MicrodollarUsageContext,
   servingProvider?: Provider
-): Promise<UsageAccountingResult | null> {
+): Promise<MicrodollarUsageStats | null> {
   if (!usageStats) {
     captureMessage('SUSPICIOUS: No usage information', {
       level: 'error',
@@ -1993,7 +1978,19 @@ export async function processTokenData(
 
   applyUsagePricing(usageStats, usageContext);
 
-  return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
+  return usageStats;
+}
+
+/**
+ * Resolves usage stats against the provider's generation lookup and records them in the ledger.
+ */
+export async function processTokenData(
+  usageStats: MicrodollarUsageStats | null,
+  usageContext: MicrodollarUsageContext,
+  servingProvider?: Provider
+): Promise<UsageAccountingResult | null> {
+  const prepared = await prepareTokenData(usageStats, usageContext, servingProvider);
+  return prepared ? logMicrodollarUsageAndReportToBouncer(prepared, usageContext) : null;
 }
 
 /**

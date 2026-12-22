@@ -1,6 +1,105 @@
-const STATUS_FILTERS = ['open', 'fixed', 'ignored', 'closed', 'all'] as const;
-const SEVERITY_FILTERS = ['all', 'critical', 'high', 'medium', 'low'] as const;
-const OUTCOME_FILTERS = [
+import * as z from 'zod';
+
+export const SecuritySeverity = {
+  CRITICAL: 'critical',
+  HIGH: 'high',
+  MEDIUM: 'medium',
+  LOW: 'low',
+} as const;
+
+export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
+
+export const SECURITY_SEVERITIES = [
+  SecuritySeverity.CRITICAL,
+  SecuritySeverity.HIGH,
+  SecuritySeverity.MEDIUM,
+  SecuritySeverity.LOW,
+] as const;
+
+export function isSecuritySeverity(value: string): value is SecuritySeverity {
+  return (SECURITY_SEVERITIES as readonly string[]).includes(value);
+}
+
+export const SecurityAutomationMinSeverity = {
+  CRITICAL: SecuritySeverity.CRITICAL,
+  HIGH: SecuritySeverity.HIGH,
+  MEDIUM: SecuritySeverity.MEDIUM,
+  ALL: 'all',
+} as const;
+
+export type SecurityAutomationMinSeverity =
+  (typeof SecurityAutomationMinSeverity)[keyof typeof SecurityAutomationMinSeverity];
+
+export const SECURITY_AUTOMATION_MIN_SEVERITIES = [
+  SecurityAutomationMinSeverity.CRITICAL,
+  SecurityAutomationMinSeverity.HIGH,
+  SecurityAutomationMinSeverity.MEDIUM,
+  SecurityAutomationMinSeverity.ALL,
+] as const;
+
+export const DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY: SecurityAutomationMinSeverity = 'high';
+
+export const SecurityAutomationMinSeveritySchema = z.enum(SECURITY_AUTOMATION_MIN_SEVERITIES);
+
+export const DependabotAlertState = {
+  OPEN: 'open',
+  FIXED: 'fixed',
+  DISMISSED: 'dismissed',
+  AUTO_DISMISSED: 'auto_dismissed',
+} as const;
+
+export type DependabotAlertState = (typeof DependabotAlertState)[keyof typeof DependabotAlertState];
+
+export const DEPENDABOT_ALERT_STATES = [
+  DependabotAlertState.OPEN,
+  DependabotAlertState.FIXED,
+  DependabotAlertState.DISMISSED,
+  DependabotAlertState.AUTO_DISMISSED,
+] as const;
+
+export const SecurityFindingStatus = {
+  OPEN: 'open',
+  FIXED: 'fixed',
+  IGNORED: 'ignored',
+} as const;
+
+export type SecurityFindingStatus =
+  (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
+
+export const SECURITY_FINDING_STATUSES = [
+  SecurityFindingStatus.OPEN,
+  SecurityFindingStatus.FIXED,
+  SecurityFindingStatus.IGNORED,
+  'closed',
+] as const;
+
+export const SECURITY_FINDING_DB_STATUSES = [
+  SecurityFindingStatus.OPEN,
+  SecurityFindingStatus.FIXED,
+  SecurityFindingStatus.IGNORED,
+] as const;
+
+export function isSecurityFindingDbStatus(value: string): value is SecurityFindingStatus {
+  return (SECURITY_FINDING_DB_STATUSES as readonly string[]).includes(value);
+}
+
+export function mapDependabotAlertStateToFindingStatus(
+  state: DependabotAlertState
+): SecurityFindingStatus {
+  switch (state) {
+    case DependabotAlertState.OPEN:
+      return SecurityFindingStatus.OPEN;
+    case DependabotAlertState.FIXED:
+      return SecurityFindingStatus.FIXED;
+    case DependabotAlertState.DISMISSED:
+    case DependabotAlertState.AUTO_DISMISSED:
+      return SecurityFindingStatus.IGNORED;
+  }
+}
+
+export const STATUS_FILTERS = ['all', ...SECURITY_FINDING_STATUSES] as const;
+export const SEVERITY_FILTERS = ['all', ...SECURITY_SEVERITIES] as const;
+export const OUTCOME_FILTERS = [
   'all',
   'not_analyzed',
   'analyzing',
@@ -13,8 +112,20 @@ const OUTCOME_FILTERS = [
   'fixed',
   'dismissed',
 ] as const;
-const SORT_OPTIONS = ['severity_desc', 'severity_asc', 'sla_due_at_asc'] as const;
-const STATUS_IMPLYING_OUTCOMES = new Set<SecurityOutcomeFilter>(['fixed', 'dismissed']);
+export const SORT_OPTIONS = ['severity_desc', 'severity_asc', 'sla_due_at_asc'] as const;
+export const STATUS_IMPLYING_OUTCOMES: ReadonlySet<SecurityOutcomeFilter> = new Set([
+  'exploitable',
+  'not_exploitable',
+  'safe_to_dismiss',
+  'needs_review',
+  'triage_complete',
+  'fixed',
+  'dismissed',
+]);
+
+export function isStatusImplyingOutcome(outcome: string | undefined): boolean {
+  return outcome !== undefined && STATUS_IMPLYING_OUTCOMES.has(outcome as SecurityOutcomeFilter);
+}
 
 export type SecurityFindingStatusFilter = (typeof STATUS_FILTERS)[number];
 export type SecuritySeverityFilter = (typeof SEVERITY_FILTERS)[number];

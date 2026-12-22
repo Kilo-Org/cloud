@@ -5,11 +5,13 @@ import {
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
+import { advisoryLockSql } from '../db/advisory-locks';
 import {
+  createIdentityStoreSession,
   IdentityStoreError,
   type IdentityStore,
+  type UtsDb,
   type WaitUntil,
-  withIdentityStore,
 } from '../db/client';
 import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
 import { runtimeParentBinding } from '../sso-authority/prefetch';
@@ -82,7 +84,8 @@ export type RuntimeTokenStore = (input: RuntimeTokenInput) => Promise<RuntimeTok
 
 export function identityStoreRuntimeTokens(
   store: IdentityStore,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  release?: () => void
 ): RuntimeTokenStore {
   return async input => {
     if (
@@ -115,10 +118,15 @@ export function identityStoreRuntimeTokens(
     // A session-ingest mint never presents an organization SSO proof, so only the membership is
     // read: asking Web for the SSO authority would be unused work (and a needless network
     // dependency) before the transaction answers `membership_denied` for a required policy.
-    const authority =
-      binding === null || binding.orgId === null
-        ? null
-        : authorityAnswerOf(await orgMembershipOf(ports.orgs, binding.accountId, binding.orgId));
+    let authority: OrgAuthorityAnswer | null = null;
+    if (binding !== null && binding.orgId !== null) {
+      // Release the lookup connection before awaiting the outbound membership read; the mint
+      // transaction below opens a fresh one.
+      release?.();
+      authority = authorityAnswerOf(
+        await orgMembershipOf(ports.orgs, binding.accountId, binding.orgId)
+      );
+    }
     const authorityVersion =
       authority === null || authority.kind === 'unavailable'
         ? undefined
@@ -139,9 +147,7 @@ export function identityStoreRuntimeTokens(
             select account_id from ${parents} where id = ${input.parentId}
           )
           select account_id,
-                 pg_advisory_xact_lock_shared(
-                   hashtextextended('uts.subject:' || account_id::text, 0)
-                 )
+                 ${advisoryLockSql('subject', sql`account_id::text`, 'shared')}
           from located
         `);
         const found = located.rows[0];
@@ -283,14 +289,23 @@ export function identityStoreRuntimeTokens(
   };
 }
 
-/** Each call opens one identity-store connection and closes it in the background. */
 export function runtimeTokenStore(
   connectionString: string,
   context: WaitUntil,
   ports: AuthorityPorts
 ): RuntimeTokenStore {
-  return input =>
-    withIdentityStore(connectionString, context, store =>
-      identityStoreRuntimeTokens(store, ports)(input)
+  return input => {
+    const session = createIdentityStoreSession(connectionString, context);
+    const store = {
+      drizzle: <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
+        session.access(inner => inner.drizzle(work)),
+      transaction: <Result>(
+        work: (tx: UtsDb) => PromiseLike<Result>,
+        options?: Parameters<IdentityStore['transaction']>[1]
+      ) => session.access(inner => inner.transaction(work, options)),
+    } as unknown as IdentityStore;
+    return session.scope(() =>
+      identityStoreRuntimeTokens(store, ports, () => session.release())(input)
     );
+  };
 }

@@ -2,17 +2,12 @@ import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import {
-  type CodingPlansListState,
-  type CodingPlanSubscription,
-  deriveCodingPlansListState,
-} from '@/lib/billing/coding-plans';
-import { formatDate } from '@/lib/format';
-import { parseTimestamp } from '@/lib/utils';
-import { act, type TestRenderer } from '@/test/renderer';
+import { type CodingPlansListState, deriveCodingPlansListState } from '@/lib/billing/coding-plans';
+import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { CodingPlansListView } from './coding-plans-screen';
+import { formatTimestamp, subscription, texts } from './coding-plans-screen.test-helpers';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -24,10 +19,10 @@ vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/accessible-status', () => ({
-  AccessibleStatus: ({ message }: { message: string | null }) =>
+  AccessibleStatus: ({ message, tone }: { message: string | null; tone?: string }) =>
     message === null
       ? null
-      : createElement('AccessibleStatus', { message }, createElement('Text', null, message)),
+      : createElement('AccessibleStatus', { message, tone }, createElement('Text', null, message)),
 }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
@@ -64,32 +59,6 @@ vi.mock('@/lib/organization-invoice-error-variant', () => ({
   selectInvoiceErrorVariant: () => 'neutral',
 }));
 
-function subscription(overrides: Partial<CodingPlanSubscription> = {}): CodingPlanSubscription {
-  return {
-    id: 'sub-active',
-    planId: 'minimax-token-plan-plus',
-    planName: 'Token Plan Plus',
-    providerName: 'MiniMax',
-    providerId: 'minimax',
-    routeLabel: 'MiniMax via Kilo Gateway',
-    features: [],
-    canQueryUsage: true,
-    hasInstalledByokKey: true,
-    status: 'active',
-    billingPeriodDays: 30,
-    currentPeriodStart: '2026-01-01T00:00:00.000Z',
-    currentPeriodEnd: '2026-01-31T00:00:00.000Z',
-    creditRenewalAt: '2026-02-20T12:00:00.000Z',
-    cancelAtPeriodEnd: false,
-    paymentGraceExpiresAt: null,
-    canceledAt: null,
-    cancellationReason: null,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    costKiloCredits: 20,
-    ...overrides,
-  };
-}
-
 type ViewProps = {
   state: CodingPlansListState;
   errorVariant?: 'neutral' | 'offline' | 'permission';
@@ -114,25 +83,6 @@ function renderView(props: ViewProps) {
       onRefresh,
     })
   );
-}
-
-function texts(renderer: TestRenderer.ReactTestRenderer): string[] {
-  const collected: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        collected.push(child);
-      } else if (typeof child !== 'number') {
-        walk(child);
-      }
-    }
-  };
-  walk(renderer.root);
-  return collected;
-}
-
-function formatTimestamp(value: string): string {
-  return formatDate(parseTimestamp(value), i18n.language, { dateStyle: 'medium' });
 }
 
 describe('CodingPlansListView', () => {
@@ -266,6 +216,14 @@ describe('CodingPlansListView', () => {
       i18n.t('codingPlans.attentionPendingCancellation', { date: cancellingDate })
     );
     expect(rendered).toContain(i18n.t('codingPlans.attentionPastDue', { date: graceDate }));
+    expect(
+      renderer.root
+        .findAllByType('AccessibleStatus')
+        .map(node => [node.props.message, node.props.tone])
+    ).toEqual([
+      [i18n.t('codingPlans.attentionPastDue', { date: graceDate }), 'error'],
+      [i18n.t('codingPlans.attentionPendingCancellation', { date: cancellingDate }), 'warn'],
+    ]);
 
     const scroll = renderer.root.findByType('TabScreenScrollView');
     const refresh = scroll.props.refreshControl as {
@@ -321,6 +279,36 @@ describe('CodingPlansListView', () => {
       (retry.props.onPress as () => void)();
     });
     expect(onRetry).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('renders non-monthly and fractional credit pricing', async () => {
+    const quarterly = subscription({
+      id: 'sub-quarterly',
+      billingPeriodDays: 90,
+      costKiloCredits: 20,
+    });
+    const fractional = subscription({
+      id: 'sub-fractional',
+      planName: 'Token Plan Max',
+      billingPeriodDays: 30,
+      costKiloCredits: 12.5,
+    });
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: false,
+      data: [quarterly, fractional],
+    });
+    const { renderer, unmount } = await renderView({ state });
+
+    const rendered = texts(renderer);
+    const joined = rendered.join(' ');
+    expect(rendered).toContain(i18n.t('codingPlans.priceForDays', { amount: '$20', days: 90 }));
+    expect(joined).toContain('$20 every 90 days');
+    expect(joined).not.toContain('$20 per month');
+    expect(rendered).toContain(i18n.t('codingPlans.priceMonthly', { amount: '$12.50' }));
+    expect(joined).toContain('$12.50 per month');
+    expect(joined).not.toContain('$12.5 per month');
     unmount();
   });
 });

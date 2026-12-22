@@ -2,6 +2,12 @@ import {
   firstPartyClient,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  UTS_ATTESTATION_TYPES,
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_DELIVERY_STATES,
+  UTS_NOTICE_KINDS,
+  UTS_SIGN_IN_PROVIDERS,
+  UTS_TICKET_PURPOSES,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import {
@@ -23,7 +29,6 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { UTS_NOTICE_ATTEMPT_OUTCOMES, UTS_NOTICE_KINDS } from '@kilocode/uts-contracts';
 import {
   accountId,
   audience,
@@ -49,12 +54,7 @@ export const attestationState = uts.enum('attestation_state', [
   'refused',
   'exempt',
 ]);
-export const attestationType = uts.enum('attestation_type', [
-  'app_attest_key',
-  'app_attest_assertion',
-  'play_integrity',
-  'e2e_ed25519',
-]);
+export const attestationType = uts.enum('attestation_type', UTS_ATTESTATION_TYPES);
 export const authMethod = uts.enum('auth_method', [
   'oauth',
   'sso',
@@ -118,12 +118,7 @@ export const gatedAction = uts.enum('gated_action', [
 export const grantStatus = uts.enum('grant_status', ['active', 'revoked']);
 export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', UTS_NOTICE_ATTEMPT_OUTCOMES);
 export const noticeChannel = uts.enum('notice_channel', ['push', 'email', 'in_app']);
-export const noticeDelivery = uts.enum('notice_delivery', [
-  'pending',
-  'sending',
-  'delivered',
-  'failed',
-]);
+export const noticeDelivery = uts.enum('notice_delivery', UTS_NOTICE_DELIVERY_STATES);
 export const noticeKind = uts.enum('notice_kind', UTS_NOTICE_KINDS);
 export const revocationKind = uts.enum('revocation_kind', [
   'subject',
@@ -163,19 +158,7 @@ export const revokeReason = uts.enum('revoke_reason', [
 export const sandboxGrantStatus = uts.enum('sandbox_grant_status', ['active', 'ended']);
 export const sessionStatus = uts.enum('session_status', ['active', 'revoked']);
 export const signInIntent = uts.enum('sign_in_intent', ['sign_in', 'link']);
-export const signInProvider = uts.enum('sign_in_provider', [
-  'google',
-  'openai',
-  'anthropic',
-  'anaconda',
-  'apple',
-  'github',
-  'gitlab',
-  'discord',
-  'linkedin',
-  'workos',
-  'email',
-]);
+export const signInProvider = uts.enum('sign_in_provider', UTS_SIGN_IN_PROVIDERS);
 export const signInSessionKind = uts.enum('sign_in_session_kind', ['browser', 'device']);
 export const stepUpPurpose = uts.enum('step_up_purpose', ['gate', 'admin']);
 export const subjectOperation = uts.enum('subject_operation', [
@@ -191,14 +174,15 @@ export const subjectOperation = uts.enum('subject_operation', [
   'credential_reset_sync',
   'workos_relink_sync',
 ]);
+export const REVOKING_TOMBSTONE_OPERATIONS = [
+  'revoke',
+  'credential_reset_sync',
+  'workos_relink_sync',
+] as const satisfies readonly (typeof subjectOperation.enumValues)[number][];
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',
-  'stream',
-  'terminal',
-  'preview',
-  'dispatch',
-  'download',
-]);
+  ...UTS_TICKET_PURPOSES,
+] as const);
 export const webauthnCeremony = uts.enum('webauthn_ceremony', [
   'registration',
   'sign_in',
@@ -921,6 +905,8 @@ export const thirdPartyGrantFamilies = uts.table(
     serviceAccountId: text('service_account_id'),
     /** The RFC 9396 details the user approved with the code (`UtsAuthorizationDetailsSchema`). */
     authorizationDetails: jsonb('authorization_details'),
+    /** The issuer browser session that authorized this grant family (for OIDC Back-Channel Logout). */
+    issuerBrowserSessionId: uuid('issuer_browser_session_id'),
   },
   table => [
     check(
@@ -943,6 +929,9 @@ export const thirdPartyGrantFamilies = uts.table(
     index('third_party_grant_families_client_id_idx').using('btree', table.clientId),
     index('third_party_grant_families_consent_idx').using('btree', table.consentId),
     index('third_party_grant_families_expires_idx').using('btree', table.expiresAt),
+    index('third_party_grant_families_issuer_browser_session_idx')
+      .using('btree', table.issuerBrowserSessionId)
+      .where(sql`(issuer_browser_session_id IS NOT NULL)`),
     index('third_party_grant_families_revoked_idx')
       .using('btree', table.id)
       .where(sql`(status = 'revoked'::uts.grant_status)`),
@@ -961,6 +950,11 @@ export const thirdPartyGrantFamilies = uts.table(
       foreignColumns: [thirdPartyConsents.id],
       name: 'third_party_grant_families_consent_id_fkey',
     }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.issuerBrowserSessionId],
+      foreignColumns: [browserSessions.id],
+      name: 'third_party_grant_families_issuer_browser_session_id_fkey',
+    }).onDelete('set null'),
     check(
       'third_party_grant_families_amr_check',
       sql`(((cardinality(amr) >= 1) AND (cardinality(amr) <= 8)) AND (array_position(amr, NULL::uts.auth_method) IS NULL))`
@@ -1385,6 +1379,72 @@ END`
  * The transactional counter behind the revocation feed revision: the one row the stamp trigger
  * increments inside the revoking transaction, so `rev` commits or rolls back with its entry.
  */
+export const backchannelLogoutOutbox = uts.table(
+  'backchannel_logout_outbox',
+  {
+    id: uuid().primaryKey().notNull().defaultRandom(),
+    clientId: text('client_id').notNull(),
+    subjectId: text('subject_id').notNull(),
+    sid: uuid().notNull(),
+    logoutUri: text('logout_uri').notNull(),
+    status: text()
+      .notNull()
+      .default(sql`'pending'::text`),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true, mode: 'string' }),
+    claimId: uuid('claim_id'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true, mode: 'string' }),
+    lastError: text('last_error'),
+  },
+  table => [
+    unique('backchannel_logout_outbox_client_sid_key').on(table.clientId, table.sid),
+    index('backchannel_logout_outbox_due_idx')
+      .using('btree', table.nextAttemptAt)
+      .where(sql`(status = 'pending'::text)`),
+    index('backchannel_logout_outbox_completed_idx')
+      .using('btree', table.createdAt)
+      .where(sql`(status = ANY (ARRAY['sent'::text, 'failed'::text]))`),
+    index('backchannel_logout_outbox_pending_created_idx')
+      .using('btree', table.createdAt)
+      .where(sql`(status = 'pending'::text)`),
+    check(
+      'backchannel_logout_outbox_status_check',
+      sql`(status = ANY (ARRAY['pending'::text, 'sent'::text, 'failed'::text]))`
+    ),
+    check('backchannel_logout_outbox_attempts_check', sql`((attempts >= 0) AND (attempts <= 16))`),
+    check(
+      'backchannel_logout_outbox_client_id_check',
+      sql`((length(client_id) >= 1) AND (length(client_id) <= 2048))`
+    ),
+    check(
+      'backchannel_logout_outbox_subject_id_check',
+      sql`((length(subject_id) >= 1) AND (length(subject_id) <= 255))`
+    ),
+    check(
+      'backchannel_logout_outbox_logout_uri_check',
+      sql`((length(logout_uri) >= 1) AND (length(logout_uri) <= 2048))`
+    ),
+    check(
+      'backchannel_logout_outbox_last_error_check',
+      sql`((last_error IS NULL) OR (length(last_error) <= 128))`
+    ),
+    check(
+      'backchannel_logout_outbox_claim_shape',
+      sql`((claimed_at IS NULL) = (claim_id IS NULL))`
+    ),
+    check(
+      'backchannel_logout_outbox_status_shape',
+      sql`(((status = 'pending'::text) AND (completed_at IS NULL)) OR ((status = ANY (ARRAY['sent'::text, 'failed'::text])) AND (completed_at IS NOT NULL) AND (claimed_at IS NULL) AND (claim_id IS NULL)))`
+    ),
+  ]
+);
+
 export const revocationFeedMeta = uts.table(
   'revocation_feed_meta',
   {
@@ -1726,6 +1786,8 @@ export const deviceCodes = uts.table(
     selectedSsoConnection: text('selected_sso_connection'),
     selectedSsoOrganization: text('selected_sso_organization'),
     selectedSsoActivation: uuid('selected_sso_activation'),
+    resources: text().array(),
+    authorizationDetails: jsonb('authorization_details'),
   },
   table => [
     index('device_codes_approved_account_idx')
@@ -1765,6 +1827,14 @@ export const deviceCodes = uts.table(
     check(
       'device_codes_lifetime',
       sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+    ),
+    check(
+      'device_codes_resources_valid',
+      sql`((resources IS NULL) OR uts.is_resource_set(resources))`
+    ),
+    check(
+      'device_codes_authorization_details_check',
+      sql`((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))`
     ),
     check(
       'device_codes_status_shape',
@@ -3226,6 +3296,36 @@ export const backchannelLogoutTokens = uts.table(
   ]
 );
 
+/**
+ * Short-lived RFC 9126 Pushed Authorization Requests (`POST /par`). `request_hash` is the SHA-256
+ * of the 43-char opaque URI token (`urn:ietf:params:oauth:request_uri:<token>`). `consumed_at` is
+ * set once atomically on `/authorize` resolution; expired rows are pruned by `maintainOAuthRows`.
+ */
+export const pushedAuthorizationRequests = uts.table(
+  'pushed_authorization_requests',
+  {
+    requestHash: sha256('request_hash').primaryKey(),
+    clientId: text('client_id').notNull(),
+    params: text().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  table => [
+    index('pushed_authorization_requests_expires_idx').using('btree', table.expiresAt),
+    check(
+      'pushed_authorization_requests_client_id_check',
+      sql`((length(client_id) >= 1) AND (length(client_id) <= 2048))`
+    ),
+    check(
+      'pushed_authorization_requests_params_check',
+      sql`((length(params) >= 1) AND (length(params) <= 3072))`
+    ),
+  ]
+);
+
 export const botRuntimeStops = uts.table(
   'bot_runtime_stops',
   {
@@ -3463,6 +3563,10 @@ export const oidcTrustPolicies = uts.table(
       .where(sql`(status = 'active'::text)`),
     index('oidc_trust_policies_bot_issuer_active_idx')
       .using('btree', table.botUserId, table.issuer)
+      .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_org_created_idx').using('btree', table.orgId, table.createdAt),
+    index('oidc_trust_policies_creator_active_idx')
+      .using('btree', table.createdBy)
       .where(sql`(status = 'active'::text)`),
     index('oidc_trust_policies_org_created_active_idx')
       .using('btree', table.orgId, table.createdAt.desc().nullsFirst())

@@ -25,6 +25,7 @@ import { config, env } from './test-env';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PUBLIC_FIELDS = ['alg', 'kid', 'kty', 'pub', 'use'];
+const OKP_PUBLIC_FIELDS = ['alg', 'crv', 'kid', 'kty', 'use', 'x'];
 
 const keySet = () => getTokenKeySetStub(env, config);
 const shard = (index: number) => getTokenSignerStub(env, config, index);
@@ -134,6 +135,69 @@ function aged(ring: KeyRing, ageMs: number): KeyRing {
   };
 }
 
+type ShardKey = Record<string, unknown>;
+
+function validAkpKey(kid = unusedKid()): ShardKey {
+  return {
+    kty: 'AKP',
+    alg: 'ML-DSA-87',
+    pub: 'A'.repeat(3456),
+    kid,
+    use: 'sig',
+  };
+}
+
+function validOkpKey(kid = unusedKid()): ShardKey {
+  return {
+    kty: 'OKP',
+    crv: 'Ed25519',
+    x: 'B'.repeat(43),
+    kid,
+    alg: 'EdDSA',
+    use: 'sig',
+  };
+}
+
+function shardAnswer(provider: (index: number) => readonly ShardKey[]) {
+  return async function (this: TokenSignerDO): Promise<{ keys: TokenJwk[] }> {
+    const { ctx } = this as unknown as { ctx: DurableObjectState };
+    const index = shardIndexes.find(candidate => ctx.id.equals(shard(candidate).id));
+    if (index === undefined) throw new Error('unexpected token signer');
+    return { keys: [...provider(index)] as unknown as TokenJwk[] };
+  };
+}
+
+function mockShardKeys(provider: (index: number) => readonly ShardKey[]) {
+  return vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockImplementation(shardAnswer(provider));
+}
+
+const malformedShardKeys: ReadonlyArray<readonly [string, ShardKey]> = [
+  [
+    'AKP pub with the wrong length',
+    { ...validAkpKey('bad-akp-pub-length'), pub: 'A'.repeat(3455) },
+  ],
+  [
+    'AKP pub with non-base64url characters',
+    { ...validAkpKey('bad-akp-pub-chars'), pub: `${'A'.repeat(3455)}!` },
+  ],
+  ['AKP with a mismatched alg', { ...validAkpKey('bad-akp-alg'), alg: 'EdDSA' }],
+  ['AKP with an invalid use', { ...validAkpKey('bad-akp-use'), use: 'enc' }],
+  ['AKP with an empty kid', { ...validAkpKey(''), kid: '' }],
+  ['OKP with an invalid curve', { ...validOkpKey('bad-okp-curve'), crv: 'X25519' }],
+  ['OKP with an empty x', { ...validOkpKey('bad-okp-x'), x: '' }],
+  [
+    'unknown kty',
+    {
+      kty: 'RSA',
+      alg: 'RS256',
+      n: 'A',
+      e: 'AQAB',
+      kid: 'bad-unknown-kty',
+      use: 'sig',
+    },
+  ],
+];
+
 describe('token key-set object', () => {
   it('serves the same key set as the per-shard read, with public fields only', async () => {
     const before = await perShardKeys([]);
@@ -172,6 +236,143 @@ describe('token key-set object', () => {
     expect(keys).toHaveLength(TOKEN_SIGNER_SHARDS);
     for (const key of keys) expect(Object.keys(key).sort()).toEqual(PUBLIC_FIELDS);
     expect(JSON.stringify(await storedDocument())).not.toMatch(/private/);
+  });
+
+  it('strips leaked private and stray fields from AKP keys in responses and storage', async () => {
+    mockShardKeys(index => [
+      {
+        ...validAkpKey(),
+        priv: `leaked-priv-${index}`,
+        d: `leaked-d-${index}`,
+        pkcs8: `leaked-pkcs8-${index}`,
+        crv: 'Ed25519',
+        x: `leaked-x-${index}`,
+        extra: 'leaked-extra',
+      },
+    ]);
+
+    const keys = await read();
+    expect(keys).toHaveLength(TOKEN_SIGNER_SHARDS);
+    for (const key of keys) {
+      expect(Object.keys(key).sort()).toEqual(PUBLIC_FIELDS);
+      expect(key).toMatchObject({ kty: 'AKP', alg: 'ML-DSA-87', use: 'sig' });
+    }
+    expect(JSON.stringify(keys)).not.toMatch(/leaked-/);
+
+    const stored = await storedDocument();
+    expect(stored?.keys).toEqual(keys);
+    for (const key of stored?.keys ?? []) expect(Object.keys(key).sort()).toEqual(PUBLIC_FIELDS);
+    expect(JSON.stringify(stored)).not.toMatch(/leaked-/);
+  });
+
+  it('projects mixed AKP and OKP keys with leaked fields and serves both after a restart', async () => {
+    const keysByShard = shardIndexes.map((index): ShardKey[] =>
+      index % 2 === 0
+        ? [
+            {
+              ...validAkpKey(),
+              priv: `leaked-priv-${index}`,
+              d: `leaked-d-${index}`,
+              pkcs8: `leaked-pkcs8-${index}`,
+              crv: 'Ed25519',
+              x: `leaked-x-${index}`,
+            },
+          ]
+        : [
+            {
+              ...validOkpKey(),
+              priv: `leaked-priv-${index}`,
+              d: `leaked-d-${index}`,
+              pkcs8: `leaked-pkcs8-${index}`,
+              pub: `leaked-pub-${index}`,
+            },
+          ]
+    );
+    const shardReads = mockShardKeys(index => keysByShard[index] ?? []);
+    const list = [unusedKid()];
+
+    const keys = await read(list);
+    expect(new Set(keys.map(key => key.kty))).toEqual(new Set(['AKP', 'OKP']));
+    expect(keys).toHaveLength(TOKEN_SIGNER_SHARDS);
+    for (const key of keys) {
+      expect(Object.keys(key).sort()).toEqual(
+        key.kty === 'AKP' ? PUBLIC_FIELDS : OKP_PUBLIC_FIELDS
+      );
+    }
+    expect(JSON.stringify(keys)).not.toMatch(/leaked-/);
+
+    const stored = await storedDocument(list);
+    expect(stored?.keys).toEqual(keys);
+    for (const key of stored?.keys ?? []) {
+      expect(Object.keys(key).sort()).toEqual(
+        key.kty === 'AKP' ? PUBLIC_FIELDS : OKP_PUBLIC_FIELDS
+      );
+    }
+    expect(JSON.stringify(stored)).not.toMatch(/leaked-/);
+
+    await runInDurableObject(keySet(), (_instance, state) => state.abort('restart')).catch(
+      () => undefined
+    );
+    shardReads.mockClear();
+    const restarted = await served(list);
+    expect(restarted).toMatchObject({ status: 200, cacheControl: 'no-store' });
+    expect(restarted.keys).toEqual(keys);
+    expect(shardReads).not.toHaveBeenCalled();
+  });
+
+  it.each(malformedShardKeys)(
+    'rejects a cold build when a shard returns a malformed key: %s',
+    async (_name, malformed) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const list = [unusedKid()];
+      mockShardKeys(index => [index === 1 ? malformed : validAkpKey()]);
+
+      expect(await keySet().read(list)).toEqual({ status: 'unavailable' });
+      expect(warn).toHaveBeenCalledWith('sts: token key set could not be built', {
+        outcome: 'malformed_key',
+      });
+      expect(await storedDocument(list)).toBeUndefined();
+      expect(await storedLists()).toEqual([]);
+
+      const answer = await served(list);
+      expect(answer).toMatchObject({ status: 503, cacheControl: 'no-store' });
+      expect(answer.keys).toEqual([]);
+    }
+  );
+
+  it('rejects a malformed stale rebuild without overwriting storage and serves the prior keys', async () => {
+    const list = [unusedKid()];
+    const validByShard = shardIndexes.map(() => [validAkpKey()]);
+    const getJwks = mockShardKeys(index => validByShard[index] ?? []);
+    const built = await read(list);
+    const name = await documentName(list.join(','));
+
+    await runInDurableObject(keySet(), async (_instance, state) => {
+      const document = await state.storage.get<StoredDocument>(name);
+      if (document === undefined) throw new Error('expected a stored document');
+      await state.storage.put(name, { ...document, stale: true });
+      await state.storage.deleteAlarm();
+    });
+    await runInDurableObject(keySet(), (_instance, state) => state.abort('restart')).catch(
+      () => undefined
+    );
+    const marked = await storedDocument(list);
+    expect(marked).toMatchObject({ stale: true });
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    getJwks.mockImplementation(
+      shardAnswer(index => [
+        index === 1 ? { ...validAkpKey('bad-rebuild'), pub: 'short' } : validAkpKey(),
+      ])
+    );
+
+    const fallback = await keySet().read(list);
+    expect(fallback).toMatchObject({ status: 'ok', stale: true });
+    expect(fallback.status === 'ok' ? fallback.keys : []).toEqual(built);
+    expect(warn).toHaveBeenCalledWith('sts: token key set could not be built', {
+      outcome: 'malformed_key',
+    });
+    expect(await storedDocument(list)).toEqual(marked);
   });
 
   it('makes one object call per isolate-copy miss and no shard call while its document is fresh', async () => {

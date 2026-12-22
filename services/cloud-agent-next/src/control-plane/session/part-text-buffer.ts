@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type { kilo2ConversationMessageSchema } from '@kilocode/session-ingest-contracts';
-import { slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
+import { isWithinIngestEventLimit, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import type { SessionEventQueries } from './event-queries.js';
 
 /** The longest time streamed text stays newer than its stored row. */
@@ -115,12 +115,15 @@ export function createPartTextBuffer(input: {
     }[] = [];
     for (const [entityId, buffered] of entries) {
       try {
+        const payload = JSON.stringify(slimPersistedKilocodeEvent(storedEvent(buffered)));
+        if (!isWithinIngestEventLimit(payload))
+          throw new Error('Buffered text event exceeds MAX_INGEST_EVENT_BYTES');
         updates.push({
           entityId,
           buffered,
           update: {
             id: buffered.rowId,
-            payload: JSON.stringify(slimPersistedKilocodeEvent(storedEvent(buffered))),
+            payload,
             timestamp: buffered.timestamp,
           },
         });

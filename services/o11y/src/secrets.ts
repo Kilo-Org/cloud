@@ -15,7 +15,11 @@ export type O11ySecretName =
   | 'O11Y_CF_AE_API_TOKEN'
   | 'O11Y_SLACK_WEBHOOK_PAGE'
   | 'O11Y_SLACK_WEBHOOK_TICKET'
-  | 'O11Y_CF_CONTAINERS_API_TOKEN';
+  | 'O11Y_CF_CONTAINERS_API_TOKEN'
+  /** Axiom API token with query access to the `vercel` dataset: the signal telemetry source. */
+  | 'O11Y_AXIOM_QUERY_TOKEN'
+  /** Bearer token `kwf-webhook /intake/o11y` checks; one `/shared` value both workloads read. */
+  | 'KWF_O11Y_INTAKE_TOKEN';
 
 /**
  * Every read goes through the STS bundle over the service binding: production binds `sts`, and

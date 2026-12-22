@@ -18,23 +18,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 import {
-  AUTO_ROUTERS,
   AutoRouterSchema,
   AutoRoutingDecisionResponseSchema,
-  CLASSIFIER_MODEL_CONFIG_KEY,
-  CLASSIFIER_WINNER_KV_KEY,
-  ClassifierWinnerSchema,
-  MODEL_CAPABILITIES_KV_KEY,
-  ModelCapabilitiesCacheRowSchema,
-  RoutingTableSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   normalizeClassifierInput,
-  routingTableKvKey,
+  resolveRouterSnapshot,
   type AutoRouter,
   type MirrorPayload,
-  type ModelCapabilitiesCacheRow,
+  type ResolvedRouterSnapshot,
+  type ResolvedRouterSnapshotVersion,
 } from '@kilocode/auto-routing-contracts';
+import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 import { LOCAL_STS_ISSUER, STS_AUTO_ROUTING_DECIDE } from '@kilocode/sts-contracts';
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 import {
@@ -48,20 +43,134 @@ import {
 } from 'miniflare';
 import * as z from 'zod';
 import { parse as parseJsonc } from 'jsonc-parser';
+import { ISOLATION_VIOLATION_HEADER } from './router-isolation';
 
 const execFileAsync = promisify(execFile);
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptsDir, '../../..');
-const ISOLATION_VIOLATION_HEADER = 'x-benchmark-isolation-violations';
 
 // Must match services/auto-routing/wrangler.jsonc so the bundle runs under the production
 // compatibility settings.
 const COMPATIBILITY_DATE = '2026-05-15';
 const COMPATIBILITY_FLAGS = ['nodejs_compat', 'webcrypto_modern_algorithms'];
 
-const CLASSIFIER_URL = 'https://openrouter.ai/api/v1/systemone';
-const CLASSIFIER_PATH = '/api/v1/systemone';
+const DurableObjectBindingSchema = z.looseObject({
+  name: z.string().min(1),
+  class_name: z.string().min(1),
+});
+const MigrationSchema = z.looseObject({
+  tag: z.string().min(1),
+  new_sqlite_classes: z.array(z.string().min(1)).optional(),
+});
+const AnalyticsEngineDatasetSchema = z.looseObject({
+  binding: z.string().min(1),
+  dataset: z.string().min(1),
+});
+const ProductionWorkerConfigSchema = z.looseObject({
+  compatibility_date: z.literal(COMPATIBILITY_DATE),
+  compatibility_flags: z.array(z.string()),
+  durable_objects: z.looseObject({
+    bindings: z.array(DurableObjectBindingSchema),
+  }),
+  migrations: z.array(MigrationSchema),
+  analytics_engine_datasets: z.array(AnalyticsEngineDatasetSchema),
+});
+export type ProductionWorkerConfig = z.infer<typeof ProductionWorkerConfigSchema>;
+
+function sqliteDurableObjectClasses(
+  config: Pick<ProductionWorkerConfig, 'migrations'>
+): Set<string> {
+  return new Set(config.migrations.flatMap(migration => migration.new_sqlite_classes ?? []));
+}
+
+export function parseProductionWorkerConfig(raw: string): ProductionWorkerConfig {
+  const result = ProductionWorkerConfigSchema.safeParse(parseJsonc(raw));
+  if (!result.success) {
+    fail(`Production Worker config is invalid: ${result.error.message}`);
+  }
+  const config = result.data;
+  if (!isDeepStrictEqual(config.compatibility_flags, COMPATIBILITY_FLAGS)) {
+    fail('Production compatibility settings differ from the proof runtime');
+  }
+  const bindingNames = new Set<string>();
+  for (const binding of config.durable_objects.bindings) {
+    if (bindingNames.has(binding.name)) {
+      fail(`Duplicate Durable Object binding name: ${binding.name}`);
+    }
+    bindingNames.add(binding.name);
+  }
+  const sqliteClasses = sqliteDurableObjectClasses(config);
+  for (const binding of config.durable_objects.bindings) {
+    if (!sqliteClasses.has(binding.class_name)) {
+      fail(`Durable Object class is not a SQLite migration class: ${binding.class_name}`);
+    }
+  }
+  const analyticsBindings = new Set<string>();
+  for (const dataset of config.analytics_engine_datasets) {
+    if (bindingNames.has(dataset.binding) || analyticsBindings.has(dataset.binding)) {
+      fail(`Duplicate Worker binding name: ${dataset.binding}`);
+    }
+    analyticsBindings.add(dataset.binding);
+  }
+  return config;
+}
+
+export function buildBundleWorkerConfig(production: ProductionWorkerConfig, main: string) {
+  return {
+    name: 'auto-routing-benchmark-isolated',
+    main,
+    tsconfig: './tsconfig.json',
+    compatibility_date: COMPATIBILITY_DATE,
+    compatibility_flags: COMPATIBILITY_FLAGS,
+    durable_objects: production.durable_objects,
+    migrations: production.migrations,
+    analytics_engine_datasets: production.analytics_engine_datasets,
+  };
+}
+
+type RuntimeBinding =
+  | { type: 'kv' }
+  | { type: 'durable-object'; worker: string; exportName: string }
+  | { type: 'analytics-engine-dataset'; name: string }
+  | { type: 'text'; value: string };
+
+export function buildWorkerRuntimeBindings(
+  config: Pick<
+    ProductionWorkerConfig,
+    'durable_objects' | 'migrations' | 'analytics_engine_datasets'
+  >,
+  syntheticEnv: Record<string, string>
+) {
+  const sqliteClasses = sqliteDurableObjectClasses(config);
+  const exports: Record<string, { type: 'durable-object'; storage: 'sqlite' }> = {};
+  const env: Record<string, RuntimeBinding> = {
+    AUTO_ROUTING_CONFIG: { type: 'kv' },
+  };
+  for (const binding of config.durable_objects.bindings) {
+    if (!sqliteClasses.has(binding.class_name)) {
+      fail(`Durable Object class is not a SQLite migration class: ${binding.class_name}`);
+    }
+    exports[binding.class_name] = { type: 'durable-object', storage: 'sqlite' };
+    env[binding.name] = {
+      type: 'durable-object',
+      worker: 'router',
+      exportName: binding.class_name,
+    };
+  }
+  for (const dataset of config.analytics_engine_datasets) {
+    env[dataset.binding] = {
+      type: 'analytics-engine-dataset',
+      name: dataset.dataset,
+    };
+  }
+  for (const [key, value] of Object.entries(syntheticEnv)) {
+    env[key] = { type: 'text', value };
+  }
+  return { exports, env };
+}
+
+const CLASSIFIER_PATH = new URL(OPENROUTER_SYSTEM_ONE_URL).pathname;
 const USAGE_URL = 'http://benchmark-usage.invalid/api/internal/usage/record';
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 const FIXTURE_JWKS_URL = `${LOCAL_STS_ISSUER}/.well-known/jwks.json`;
@@ -72,13 +181,6 @@ const EGRESS_SCRIPT = `export default { fetch: (request, env) => env.BROKER.fetc
 
 const VersionSchema = z.enum(['baseline', 'candidate']);
 type Version = z.infer<typeof VersionSchema>;
-
-const KvSchema = z.record(z.string(), z.string());
-const SnapshotSchema = z.object({
-  baseline: z.object({ kv: KvSchema }),
-  candidate: z.object({ kv: KvSchema }),
-});
-type Snapshot = z.infer<typeof SnapshotSchema>;
 
 const RunIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
 const RouteRequestSchema = z.strictObject({
@@ -93,7 +195,7 @@ const UsageRecordSchema = z.object({ core: z.object({ id: z.string(), cost: z.nu
 
 type VersionSummary = {
   classifierModel: string;
-  classifierModelSource: typeof CLASSIFIER_MODEL_CONFIG_KEY | typeof CLASSIFIER_WINNER_KV_KEY;
+  classifierModelSource: ResolvedRouterSnapshotVersion['classifierModelSource'];
   routers: Record<string, { tableVersion: string; models: number }>;
   tombstonedModels: string[];
 };
@@ -119,62 +221,20 @@ function parseJson(raw: string, label: string): unknown {
   }
 }
 
-// Every value the Worker could otherwise fetch from the benchmark origin or Postgres must be in
-// the snapshot, so a decision can never degrade into an origin read.
-function validateVersion(version: Version, kv: Record<string, string>): VersionSummary {
-  const capabilitiesRaw = kv[MODEL_CAPABILITIES_KV_KEY];
-  if (capabilitiesRaw === undefined) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} missing`);
-  const capabilities = parseJson(capabilitiesRaw, `${version}: ${MODEL_CAPABILITIES_KV_KEY}`);
-  if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
-    fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} must be an object`);
-  }
-  const capabilityRows = new Map<string, ModelCapabilitiesCacheRow>();
-  for (const [id, row] of Object.entries(capabilities)) {
-    const parsed = ModelCapabilitiesCacheRowSchema.safeParse(row);
-    if (!parsed.success) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} row ${id} is invalid`);
-    capabilityRows.set(id, parsed.data);
-  }
-
+function snapshotSummary(version: ResolvedRouterSnapshotVersion): VersionSummary {
   const routers: VersionSummary['routers'] = {};
-  const tombstoned = new Set<string>();
-  for (const router of AUTO_ROUTERS) {
-    const key = routingTableKvKey(router);
-    const raw = kv[key];
-    if (raw === undefined) fail(`${version}: ${key} missing`);
-    const table = RoutingTableSchema.safeParse(parseJson(raw, `${version}: ${key}`));
-    if (!table.success) fail(`${version}: ${key} fails RoutingTableSchema`);
-    const models = new Set<string>();
-    for (const route of Object.values(table.data.routes)) {
-      for (const candidate of route) models.add(candidate.model);
-    }
-    const missing = [...models].filter(id => !capabilityRows.has(id));
-    if (missing.length > 0) {
-      fail(`${version}: ${router} table models lack capability rows: ${missing.join(', ')}`);
-    }
-    for (const id of models) {
-      if (capabilityRows.get(id)?.absent === true) tombstoned.add(id);
-    }
-    routers[router] = { tableVersion: table.data.version, models: models.size };
+  for (const [router, summary] of Object.entries(version.routers)) {
+    routers[router] = { tableVersion: summary.tableVersion, models: summary.models };
   }
-
-  const winnerRaw = kv[CLASSIFIER_WINNER_KV_KEY];
-  if (winnerRaw === undefined) fail(`${version}: ${CLASSIFIER_WINNER_KV_KEY} missing`);
-  const winner = ClassifierWinnerSchema.safeParse(
-    parseJson(winnerRaw, `${version}: ${CLASSIFIER_WINNER_KV_KEY}`)
-  );
-  if (!winner.success) fail(`${version}: ${CLASSIFIER_WINNER_KV_KEY} fails ClassifierWinnerSchema`);
-
-  const override = kv[CLASSIFIER_MODEL_CONFIG_KEY]?.trim() || null;
   return {
-    classifierModel: override ?? winner.data.model,
-    classifierModelSource:
-      override === null ? CLASSIFIER_WINNER_KV_KEY : CLASSIFIER_MODEL_CONFIG_KEY,
+    classifierModel: version.classifierModel,
+    classifierModelSource: version.classifierModelSource,
     routers,
-    tombstonedModels: [...tombstoned].sort(),
+    tombstonedModels: version.tombstonedModels,
   };
 }
 
-function normalizeBrokerUrl(raw: string): string {
+export function normalizeBrokerUrl(raw: string): string {
   const url = new URL(raw);
   const loopback = ['127.0.0.1', 'localhost', '[::1]'];
   if (url.protocol !== 'http:' || !loopback.includes(url.hostname)) {
@@ -204,6 +264,7 @@ type WorkerBundle = {
   workerRoot: string;
   workerBundleSha256: string;
   manifest: NonNullable<WorkerOptions['config']['manifest']>;
+  workerConfig: ProductionWorkerConfig;
 };
 
 const VersionIdentitySchema = z.looseObject({
@@ -342,18 +403,9 @@ async function buildWorkerBundle(workDir: string, workerRoot: string): Promise<v
   await mkdir(workDir, { recursive: true });
   await mkdir(path.join(workDir, 'home'), { recursive: true });
   const outDir = path.join(workDir, 'bundle');
-  const productionConfig: unknown = parseJsonc(
+  const productionConfig = parseProductionWorkerConfig(
     await readFile(path.join(workerRoot, 'services/auto-routing/wrangler.jsonc'), 'utf8')
   );
-  const compatibility = z
-    .object({
-      compatibility_date: z.literal(COMPATIBILITY_DATE),
-      compatibility_flags: z.array(z.string()),
-    })
-    .parse(productionConfig);
-  if (!isDeepStrictEqual(compatibility.compatibility_flags, COMPATIBILITY_FLAGS)) {
-    fail(`${workerRoot}: production compatibility settings differ from the proof runtime`);
-  }
   const tsconfigSource = path.join(workerRoot, 'services/auto-routing-benchmark/tsconfig.json');
   const compilerConfig: unknown = parseJsonc(await readFile(tsconfigSource, 'utf8'));
   z.object({ extends: z.never().optional() }).parse(compilerConfig);
@@ -363,28 +415,12 @@ async function buildWorkerBundle(workDir: string, workerRoot: string): Promise<v
   await copyFile(tsconfigSource, path.join(workDir, 'tsconfig.json'));
   await writeFile(
     configPath,
-    JSON.stringify({
-      name: 'auto-routing-benchmark-isolated',
-      main: path.join(
-        workerRoot,
-        'services/auto-routing-benchmark/scripts/router-isolated-worker.ts'
-      ),
-      tsconfig: './tsconfig.json',
-      compatibility_date: COMPATIBILITY_DATE,
-      compatibility_flags: COMPATIBILITY_FLAGS,
-      durable_objects: {
-        bindings: [
-          { name: 'AUTO_ROUTING_DECISION_CACHE', class_name: 'AutoRoutingDecisionCacheDO' },
-          { name: 'AUTO_ROUTING_MODE_CONFIG', class_name: 'AutoRoutingModeConfigDO' },
-        ],
-      },
-      migrations: [
-        {
-          tag: 'v1',
-          new_sqlite_classes: ['AutoRoutingDecisionCacheDO', 'AutoRoutingModeConfigDO'],
-        },
-      ],
-    })
+    JSON.stringify(
+      buildBundleWorkerConfig(
+        productionConfig,
+        path.join(workerRoot, 'services/auto-routing-benchmark/scripts/router-isolated-worker.ts')
+      )
+    )
   );
   try {
     await execFileAsync(
@@ -456,12 +492,16 @@ async function loadBundle(
   if (workerBundleSha256 !== versionIdentity.workerBundleSha256) {
     fail(`${version}: compiled Worker bytes changed while loading`);
   }
+  const workerConfig = parseProductionWorkerConfig(
+    await readFile(path.join(preparedDirectory, version, 'wrangler.jsonc'), 'utf8')
+  );
   return {
     dir,
     entry,
     workerRoot: versionIdentity.workerRoot,
     workerBundleSha256,
     manifest: { mainModule: path.relative(dir, entry), modulesRoot: dir, modules },
+    workerConfig,
   };
 }
 
@@ -567,7 +607,7 @@ type Runtime = {
 
 async function createRuntime(options: {
   snapshotBytes: Buffer;
-  snapshot: Snapshot;
+  snapshot: ResolvedRouterSnapshot;
   summaries: Record<Version, VersionSummary>;
   brokerUrl: string;
   bundles: Record<Version, WorkerBundle>;
@@ -618,7 +658,7 @@ async function createRuntime(options: {
       if (request.method === 'GET' && request.url === FIXTURE_JWKS_URL) {
         return Response.json(signer.jwks);
       }
-      if (request.method === 'POST' && request.url === CLASSIFIER_URL) {
+      if (request.method === 'POST' && request.url === OPENROUTER_SYSTEM_ONE_URL) {
         const headers = new Headers(request.headers);
         for (const name of ['authorization', 'host', 'content-length', 'connection']) {
           headers.delete(name);
@@ -659,6 +699,14 @@ async function createRuntime(options: {
       return new Response('Outbound request denied', { status: 403 });
     }
 
+    const bindings = buildWorkerRuntimeBindings(bundle.workerConfig, {
+      BENCHMARK_INTERNAL_TOKEN: token,
+      STS_ENVIRONMENT: FIXTURE_STS_ENVIRONMENT,
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      O11Y_CF_ACCOUNT_ID: 'benchmark-local',
+      KILO_WEB_API_BASE_URL: new URL(USAGE_URL).origin,
+      KILO_AI_GATEWAY_BASE_URL: 'http://benchmark-gateway.invalid',
+    });
     const miniflareOptions: MiniflareOptions = {
       host: '127.0.0.1',
       port: 0,
@@ -671,33 +719,8 @@ async function createRuntime(options: {
             manifest: bundle.manifest,
             compatibilityDate: COMPATIBILITY_DATE,
             compatibilityFlags: COMPATIBILITY_FLAGS,
-            exports: {
-              AutoRoutingDecisionCacheDO: { type: 'durable-object', storage: 'sqlite' },
-              AutoRoutingModeConfigDO: { type: 'durable-object', storage: 'sqlite' },
-            },
-            env: {
-              AUTO_ROUTING_CONFIG: { type: 'kv' },
-              AUTO_ROUTING_DECISION_CACHE: {
-                type: 'durable-object',
-                worker: 'router',
-                exportName: 'AutoRoutingDecisionCacheDO',
-              },
-              AUTO_ROUTING_MODE_CONFIG: {
-                type: 'durable-object',
-                worker: 'router',
-                exportName: 'AutoRoutingModeConfigDO',
-              },
-              AUTO_ROUTING_CLASSIFIER_METRICS_V2: {
-                type: 'analytics-engine-dataset',
-                name: 'benchmark_local_metrics',
-              },
-              BENCHMARK_INTERNAL_TOKEN: { type: 'text', value: token },
-              STS_ENVIRONMENT: { type: 'text', value: FIXTURE_STS_ENVIRONMENT },
-              STS_ISSUER: { type: 'text', value: LOCAL_STS_ISSUER },
-              O11Y_CF_ACCOUNT_ID: { type: 'text', value: 'benchmark-local' },
-              KILO_WEB_API_BASE_URL: { type: 'text', value: new URL(USAGE_URL).origin },
-              KILO_AI_GATEWAY_BASE_URL: { type: 'text', value: 'http://benchmark-gateway.invalid' },
-            },
+            exports: bindings.exports,
+            env: bindings.env,
           },
           dev: { outboundService: { type: 'worker', worker: 'egress' } },
         },
@@ -1002,12 +1025,10 @@ async function main(preparedIdentity: unknown): Promise<void> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) fail('--port must be 0-65535');
 
   const snapshotBytes = await readFile(values.snapshot);
-  const snapshotResult = SnapshotSchema.safeParse(JSON.parse(snapshotBytes.toString('utf8')));
-  if (!snapshotResult.success) fail(`Snapshot is invalid: ${snapshotResult.error.message}`);
-  const snapshot = snapshotResult.data;
+  const snapshot = resolveRouterSnapshot(JSON.parse(snapshotBytes.toString('utf8')));
   const summaries = {
-    baseline: validateVersion('baseline', snapshot.baseline.kv),
-    candidate: validateVersion('candidate', snapshot.candidate.kv),
+    baseline: snapshotSummary(snapshot.baseline),
+    candidate: snapshotSummary(snapshot.candidate),
   };
 
   const suppliedPath = await realpath(path.resolve(values['prepared-execution']));

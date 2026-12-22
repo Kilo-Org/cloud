@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { decideAutoAnalysisEligibility } from './security-auto-analysis-policy.js';
+import {
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
+  decideAutoAnalysisEligibility,
+} from './security-auto-analysis-policy.js';
+
+describe('manual analysis start wire contract', () => {
+  it('publishes the canonical manual analysis route path and disabled-routing message', () => {
+    expect(MANUAL_ANALYSIS_START_ROUTE_PATH).toBe('/internal/manual-analysis-start');
+    expect(MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR).toBe(
+      'Manual analysis Worker routing is disabled'
+    );
+  });
+});
 
 describe('decideAutoAnalysisEligibility', () => {
   it('treats null severity as low-ranked eligible work at the all threshold', () => {

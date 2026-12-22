@@ -1,6 +1,9 @@
+import { EVENT_SERVICE_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
+  AI_ATTRIBUTION_AUDIENCE,
   AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE,
@@ -57,9 +60,9 @@ export const UTS_GRANT_TYPES = {
    */
   jwtBearer: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
   /**
-   * RFC 6749 §4.4 / MCP `io.modelcontextprotocol/oauth-client-credentials` (SEP-1046): machine-to-
-   * machine grant authenticated via RFC 7523 `private_key_jwt` assertions against active OIDC trust
-   * policies (never shared client secrets).
+   * RFC 6749 §4.4: machine-to-machine grant authenticated via RFC 7523 `private_key_jwt` assertions
+   * the OIDC issuer of an active trust policy signed (never a self-issued assertion or a shared
+   * client secret). Discovery does not list it.
    */
   clientCredentials: 'client_credentials',
 } as const;
@@ -89,6 +92,10 @@ export const UTS_RESOURCE_PREFIX = 'urn:kilo:service:';
 export function resourceOfAudience(audience: string): string {
   return `${UTS_RESOURCE_PREFIX}${UtsAudienceSchema.parse(audience)}`;
 }
+
+const DEVELOPMENT_ISSUER = new URL(UTS_ENDPOINTS.development.issuer);
+/** Local AI Attribution Worker dev origin, on the loopback host the development issuer uses. */
+const AI_ATTRIBUTION_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8787`;
 
 /**
  * The HTTPS resource origins each environment accepts as RFC 8707 resource indicators, and the
@@ -123,16 +130,16 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://app.kilo.ai': KILO_API_AUDIENCE,
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
     'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
-    'https://ai-attribution.kiloapps.io': 'ai-attribution',
+    'https://ai-attribution.kiloapps.io': AI_ATTRIBUTION_AUDIENCE,
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
-    'https://events.kiloapps.io': 'event-service',
+    [EVENT_SERVICE_PRODUCTION_ORIGIN]: 'event-service',
     'https://latency.kiloapps.io': 'latency-ingest',
     'https://chat.kiloapps.io': 'kilo-chat',
     'https://ingest.kilosessions.ai': 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
     'https://git-token-service.kilosessions.ai': 'git-token-service',
-    'https://cloud-agent-next.kilosessions.ai': 'cloud-agent-next',
+    [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
@@ -144,7 +151,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:3010': KILO_GATEWAY_AUDIENCE,
     [UTS_ENDPOINTS.development.issuer]: UTS_ACCOUNT_AUDIENCE,
     'http://localhost:8810': AUTO_ROUTING_UTS_AUDIENCE,
-    'http://localhost:8787': 'ai-attribution',
+    [AI_ATTRIBUTION_DEVELOPMENT_ORIGIN]: AI_ATTRIBUTION_AUDIENCE,
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',
     'http://localhost:8809': 'event-service',
@@ -312,10 +319,13 @@ export const OAuthErrorSchema = z.strictObject({
   error_description: z.string().optional(),
 });
 
+/** RFC 6749 / RFC 9449 token type returned for issued access tokens. */
+export const TokenTypeSchema = z.enum(['Bearer', 'DPoP']);
+
 /** One access token of a token response: one audience and one scope. */
 export const IssuedTokenSchema = z.strictObject({
   access_token: z.string().min(1),
-  token_type: z.literal('Bearer'),
+  token_type: TokenTypeSchema,
   expires_in: z.number().int().positive(),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
@@ -332,7 +342,7 @@ export type IssuedToken = z.infer<typeof IssuedTokenSchema>;
 export const TokenResponseSchema = z
   .strictObject({
     access_token: z.string().min(1),
-    token_type: z.literal('Bearer'),
+    token_type: TokenTypeSchema,
     expires_in: z.number().int().positive(),
     scope: UtsScopeSchema,
     issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
@@ -346,6 +356,7 @@ export const TokenResponseSchema = z
   .refine(
     response =>
       response.issued_tokens[0]?.access_token === response.access_token &&
+      response.issued_tokens[0].token_type === response.token_type &&
       response.issued_tokens[0].scope === response.scope,
     'the standard members describe the first issued token'
   )

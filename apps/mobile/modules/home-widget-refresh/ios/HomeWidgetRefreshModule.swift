@@ -67,6 +67,10 @@ public class HomeWidgetRefreshModule: Module {
       guard let target = HomeWidgetUts.Target(key: id) else { throw HomeWidgetUts.Failure.unavailable }
       return try HomeWidgetUts.tokenProof(target, nonce: nonce)
     }
+    AsyncFunction("appUtsTicketProof") { (id: String, nonce: String?) in
+      guard let target = HomeWidgetUts.Target(key: id) else { throw HomeWidgetUts.Failure.unavailable }
+      return try HomeWidgetUts.ticketProof(target, nonce: nonce)
+    }
     AsyncFunction("deleteUtsWidgetKey") { (id: String) in
       try HomeWidgetRefreshStore.retireUtsKey(id)
       await HomeWidgetRefreshStore.revokeRetired()

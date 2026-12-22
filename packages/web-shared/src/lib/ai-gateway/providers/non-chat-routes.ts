@@ -10,6 +10,7 @@ import {
   type ByokKeyState,
   type ByokKeysUnreadable,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { logByokCredentialFailure } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { getAllowedGatewayRoutedByokProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 import { isGatewayUserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -92,6 +93,7 @@ function byokRefusal(
   kiloCreditsFallback: boolean
 ): ByokKeysUnreadable | NonChatKiloCreditsFallbackRefused | null {
   if (reasons.length === 0 || kiloCreditsFallback) return null;
+  logByokCredentialFailure(reasons);
   if (firstError && reasons.every(reason => reason.reason === 'unusable-credential')) {
     throw firstError.error;
   }
@@ -106,7 +108,7 @@ function byokRefusal(
  * first enabled key that serves the model takes it:
  *
  * - a provider key the Vercel AI Gateway serves the mapped model with; every such key of the owner
- *   then travels with the request, as chat's Vercel BYOK route does,
+ *   that can be decrypted then travels with the request,
  * - the owner's OpenRouter key, which serves any model OpenRouter does,
  * - the owner's Vercel AI Gateway key, when Vercel serves the mapped model.
  *

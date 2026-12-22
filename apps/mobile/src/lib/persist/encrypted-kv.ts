@@ -26,6 +26,7 @@ import {
   PERSIST_MIGRATION_FAILURES_KEY,
   PERSIST_RESET_NOTICE_KEY,
 } from '@/lib/storage-keys';
+import { enableForeignKeys } from './foreign-keys';
 import { kv } from './schema';
 
 /**
@@ -417,6 +418,8 @@ async function migrateSchema(db: KVDatabase): Promise<void> {
     // each one through the migration branch, never into the destructive reset.
     throw new Error(MIGRATION_FAILURE_MESSAGE, { cause: error });
   }
+  // After the migrator, for the reason `enableForeignKeys` records.
+  enableForeignKeys(db.$client);
 }
 
 /**

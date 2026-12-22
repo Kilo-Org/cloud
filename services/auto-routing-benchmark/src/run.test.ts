@@ -13,6 +13,7 @@ import {
 import { deciderCasesForRouter, ENGINE_IDENTITY_REVISION } from './measurement-revision';
 import { pickClassifierWinner } from './winner';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
+import { BenchmarkKindSchema } from '@kilocode/auto-routing-contracts';
 
 function makeRow(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
   return {
@@ -634,6 +635,16 @@ describe('decider scheduler message compatibility', () => {
       importedChunks: [0],
     };
     expect(BenchmarkJobMessageSchema.parse(legacy)).toEqual(legacy);
+  });
+
+  it('accepts every canonical benchmark kind in a queue message', () => {
+    for (const kind of BenchmarkKindSchema.options) {
+      const message = { runId: 'r1', kind, model: 'm1' };
+      expect(BenchmarkJobMessageSchema.parse(message)).toEqual(message);
+    }
+    expect(
+      BenchmarkJobMessageSchema.safeParse({ runId: 'r1', kind: 'unknown', model: 'm1' }).success
+    ).toBe(false);
   });
 
   it('keeps nullable variants and optional classifier repetition compatible', () => {

@@ -1,11 +1,16 @@
 /** @jest-config-loader esbuild-register */
 
+import { withBlacksmith } from '@useblacksmith/jest';
 import type { Config } from 'jest';
+
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
 const config: Config = {
   testEnvironment: 'node',
   transform: {
-    '^.+\\.(t|j)sx?$': [
+    '^.+\\.(t|j|mj)sx?$': [
       '@swc/jest',
       {
         jsc: {
@@ -36,6 +41,7 @@ const config: Config = {
     '^@kilocode/worker-uts-auth$': '<rootDir>/../../packages/worker-uts-auth/src/index.ts',
     '^@kilocode/app-shared/(.*)$': '<rootDir>/../../packages/app-shared/src/$1',
     '^@kilocode/web-shared/(.*)$': '<rootDir>/../../packages/web-shared/src/$1',
+    '^@kilocode/uts-contracts$': '<rootDir>/../../packages/uts-contracts/src/index.ts',
     '^@cloud-agent-shared/(.*)$': '<rootDir>/../../services/cloud-agent-next/src/shared/$1',
     '^@cloud-agent-shared$':
       '<rootDir>/../../services/cloud-agent-next/src/shared/slash-commands.ts',
@@ -49,11 +55,14 @@ const config: Config = {
     '<rootDir>/../../packages/web-shared',
     '<rootDir>/../ai-gateway',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
+    '<rootDir>/../../dev/seed/lib',
   ],
   testMatch: [
     '**/src/**/*.test.ts',
+    '<rootDir>/../ai-gateway/**/*.test.mjs',
     '<rootDir>/../../packages/db/src/**/*.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
+    '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
   ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',
@@ -85,4 +94,25 @@ const config: Config = {
   silent: process.env.JEST_SILENT === 'true',
 };
 
-export default config;
+export default useBlacksmithTestSelection
+  ? withBlacksmith(config, {
+      dependencies: {
+        // Globs resolve from repository root: map network-backed DB migrations,
+        // per-worker DB partition provisioners (run once per worker, so later
+        // tests do not enter their functions), CI service/env definitions, test
+        // bootstrap files, and pnpm patches that runtime tracking cannot see.
+        '**': [
+          'packages/db/src/migrations/**',
+          'packages/db/src/schema.ts',
+          'packages/db/src/usage-rollup.ts',
+          'apps/web/src/lib/usage-partitions.ts',
+          'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
+          'apps/web/src/tests/setup/**',
+          'apps/web/.env',
+          'apps/web/.env.test',
+          '.github/workflows/ci.yml',
+          'patches/**',
+        ],
+      },
+    })
+  : config;

@@ -1,41 +1,23 @@
 import 'server-only';
 
 import { and, eq, isNull } from 'drizzle-orm';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
 import {
-  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BitbucketCachedRepositoryListResultSchema,
   BitbucketOAuthCredentialRowSchema,
   CachedBitbucketRepositoryListSchema,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { after } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
-import {
-  BitbucketRepositorySchema,
-  fetchBitbucketRepositoriesFromTokenService,
-} from './token-service-client';
+import { fetchBitbucketRepositoriesFromTokenService } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 
-export const CachedBitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-      syncedAt: z.iso.datetime(),
-    })
-    .strict(),
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.workspace_selection_required,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
-]);
+export const CachedBitbucketRepositoryListResultSchema = BitbucketCachedRepositoryListResultSchema;
 
 export type CachedBitbucketRepositoryListResult = z.infer<
   typeof CachedBitbucketRepositoryListResultSchema

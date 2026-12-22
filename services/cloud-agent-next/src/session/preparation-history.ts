@@ -1,3 +1,7 @@
+import {
+  PREPARATION_OUTPUT_TAIL_MAX_BYTES,
+  PREPARATION_SNAPSHOT_TIMESTAMP_MAX,
+} from '@kilocode/cloud-agent-sdk/limits';
 import type {
   PreparationAttempt,
   PreparationStepSnapshot,
@@ -7,8 +11,6 @@ import type {
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
 import { logger } from '../logger.js';
-
-const OUTPUT_TAIL_MAX_BYTES = 65_536;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
@@ -64,7 +66,7 @@ function isPreparationEvent(data: unknown): data is PreparingEventDataV2 {
       (typeof data.snapshotCapturedAt === 'number' &&
         Number.isInteger(data.snapshotCapturedAt) &&
         data.snapshotCapturedAt >= 0 &&
-        data.snapshotCapturedAt <= 8_640_000_000_000_000)) &&
+        data.snapshotCapturedAt <= PREPARATION_SNAPSHOT_TIMESTAMP_MAX)) &&
     typeof data.action === 'string'
   );
 }
@@ -242,7 +244,7 @@ export function createPreparationOutputBuffer(options: {
     flushDelayMs = PREPARATION_OUTPUT_FLUSH_MS,
     maxEntries = PREPARATION_OUTPUT_CACHE_MAX_ENTRIES,
     entryTtlMs = PREPARATION_OUTPUT_CACHE_TTL_MS,
-    maxBufferedBytes = OUTPUT_TAIL_MAX_BYTES,
+    maxBufferedBytes = PREPARATION_OUTPUT_TAIL_MAX_BYTES,
   } = options;
   const now = options.now ?? Date.now;
   const entries = new Map<string, BufferedOutputEntry>();
@@ -293,7 +295,7 @@ export function createPreparationOutputBuffer(options: {
       if (entry.lastRevision > step.revision) {
         const tail = utf8Tail(
           `${step.outputTail ?? ''}${entry.pendingTail}`,
-          OUTPUT_TAIL_MAX_BYTES
+          PREPARATION_OUTPUT_TAIL_MAX_BYTES
         );
         const updatedStep: PreparationStepSnapshot = {
           ...step,
@@ -636,7 +638,10 @@ export function materializePreparationEvent(
         revision: data.revision,
       };
     } else if (data.action === 'step_output') {
-      const tail = utf8Tail(`${step.outputTail ?? ''}${data.output}`, OUTPUT_TAIL_MAX_BYTES);
+      const tail = utf8Tail(
+        `${step.outputTail ?? ''}${data.output}`,
+        PREPARATION_OUTPUT_TAIL_MAX_BYTES
+      );
       step = {
         ...step,
         outputTail: tail.text,

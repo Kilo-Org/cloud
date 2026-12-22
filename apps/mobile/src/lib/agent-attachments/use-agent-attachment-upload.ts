@@ -5,6 +5,7 @@ import { File, Paths } from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner-native';
 
+import { cloudAgentAttachmentKey } from '@kilocode/app-shared/cloud-agent';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { announceForA11y } from '@/lib/a11y/announce';
@@ -198,7 +199,7 @@ function resolveRestoredAttachmentReference(input: {
     const filename = sandbox[4];
     if (userId !== undefined && messageUuid !== undefined && filename !== undefined) {
       return {
-        remoteKey: `${userId}/cloud-agent/${messageUuid}/${filename}`,
+        remoteKey: cloudAgentAttachmentKey({ userId, messageUuid, filename }),
         remoteFilename: filename,
         messageUuid,
       };

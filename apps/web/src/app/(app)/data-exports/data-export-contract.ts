@@ -3,15 +3,16 @@
  * router. The explicit status union keeps UI behavior easy to review.
  */
 
-/**
- * Digits in an emailed download code.
- *
- * The per-code attempt budget resets whenever a new code is issued, so it caps
- * the guess *rate*, not the total. The search space is therefore what bounds a
- * held session's odds over time, which is why this is wider than the 6 digits a
- * sign-in code uses: those are spent in one sitting, this one is not.
- */
-export const DOWNLOAD_CODE_LENGTH = 8;
+import {
+  isActiveUserDataExportStatus,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN,
+  USER_DATA_EXPORT_STATUSES,
+  type UserDataExportStatus,
+} from '@kilocode/uts-contracts';
+
+export const DOWNLOAD_CODE_LENGTH = USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH;
+export const DOWNLOAD_CODE_PATTERN = USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN;
 const DOWNLOAD_CODE_REUSE_MARGIN_MS = 30_000;
 
 export type DownloadCodeChallenge = {
@@ -30,16 +31,9 @@ export function canReuseDownloadCodeChallenge(
   );
 }
 
-export const USER_EXPORT_STATUSES = [
-  'queued',
-  'processing',
-  'finalizing',
-  'ready',
-  'failed',
-  'expired',
-] as const;
+export const USER_EXPORT_STATUSES = USER_DATA_EXPORT_STATUSES;
 
-export type UserExportStatus = (typeof USER_EXPORT_STATUSES)[number];
+export type UserExportStatus = UserDataExportStatus;
 
 /** Whose data an export holds, which is not necessarily who requested it. */
 export type UserExportSubjectType = 'user' | 'organization';
@@ -117,7 +111,7 @@ export const USER_EXPORTS_POLL_INTERVAL_MS = 5000;
 export type UserExportDisplayStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'expired';
 
 export function isActiveUserExportStatus(status: UserExportStatus): boolean {
-  return status === 'queued' || status === 'processing' || status === 'finalizing';
+  return isActiveUserDataExportStatus(status);
 }
 
 export function hasActiveExports(records: readonly UserExport[] | null | undefined): boolean {

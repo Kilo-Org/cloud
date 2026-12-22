@@ -1,4 +1,16 @@
-import { MAX_GIT_BRANCH_LENGTH, gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_GIT_BRANCH_LENGTH,
+  MAX_GIT_URL_LENGTH,
+  MAX_SESSION_STATUS_LENGTH,
+  gitBranchValueSchema,
+  gitUrlValueSchema,
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
+  sessionStatusValueSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   cloudBackgroundActivityChangedEventSchema,
   cloudSandboxStatusEventSchema,
@@ -60,12 +72,12 @@ export const MAX_HEARTBEAT_FRAME_SESSIONS = 2048;
 export const MAX_HEARTBEAT_SESSION_ID_LENGTH = 256;
 // Statuses are idle, busy, question, permission, retry and scheduled;
 // `permission` is the longest at 10 characters.
-export const MAX_HEARTBEAT_STATUS_LENGTH = 64;
+export const MAX_HEARTBEAT_STATUS_LENGTH = MAX_SESSION_STATUS_LENGTH;
 // Five times the 200-character titles the web rename route, the VS Code rename
 // helper and the mobile rename dialog allow; a generated title is one line.
 export const MAX_HEARTBEAT_TITLE_LENGTH = 1024;
 // A normalized git remote URL; the sibling `prLink.prUrl` uses the same bound.
-export const MAX_HEARTBEAT_GIT_URL_LENGTH = 2048;
+export const MAX_HEARTBEAT_GIT_URL_LENGTH = MAX_GIT_URL_LENGTH;
 // A per-session branch; the create-session contract caps `gitBranch` and
 // `baseBranch` at 256.
 export const MAX_HEARTBEAT_GIT_BRANCH_LENGTH = MAX_GIT_BRANCH_LENGTH;
@@ -133,7 +145,7 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
         // Identity fields keep a hard limit: a cut id would name a different
         // session, and a cut status could read as another known status.
         id: z.string().max(MAX_HEARTBEAT_SESSION_ID_LENGTH),
-        status: z.string().max(MAX_HEARTBEAT_STATUS_LENGTH),
+        status: sessionStatusValueSchema,
         // Wake time for a `scheduled` session (ISO-8601). Sent beside `status`;
         // absent for every other status and on legacy CLIs that predate
         // scheduling. A producer that serializes the absent field as an explicit
@@ -143,7 +155,7 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
         scheduledAt: z.string().max(MAX_HEARTBEAT_SCHEDULED_AT_LENGTH).optional().catch(undefined),
         // Display metadata is shortened to its limit.
         title: boundedMetadata(MAX_HEARTBEAT_TITLE_LENGTH),
-        gitUrl: boundedMetadata(MAX_HEARTBEAT_GIT_URL_LENGTH).optional(),
+        gitUrl: gitUrlValueSchema.optional(),
         gitBranch: gitBranchValueSchema.optional(),
         parentSessionId: z.string().max(MAX_HEARTBEAT_PARENT_SESSION_ID_LENGTH).optional(),
         // Platform the session is running on (e.g. "darwin", "linux", "vscode").
@@ -154,25 +166,19 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
         // CLIs that predate this field.
         prLink: z
           .object({
-            platform: z.string().min(1).max(32),
-            prUrl: z.string().max(2048),
-            prNumber: z.number().int().positive(),
+            platform: prPlatformSchema,
+            prUrl: prUrlSchema,
+            prNumber: prNumberSchema,
             // Branch the session pushed and the commit it pushed to that
             // branch. Optional for older CLIs; these fields supply per-session
             // evidence for verification. Like parallel ingest, null means no
             // evidence; normalize it to the legacy absent form without catching
             // other errors.
-            headRef: z
-              .string()
-              .min(1)
-              .max(256)
+            headRef: prHeadRefSchema
               .nullable()
               .optional()
               .transform(value => value ?? undefined),
-            headSha: z
-              .string()
-              .min(1)
-              .max(64)
+            headSha: prHeadShaSchema
               .nullable()
               .optional()
               .transform(value => value ?? undefined),

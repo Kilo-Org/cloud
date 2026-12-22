@@ -6,6 +6,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
@@ -34,10 +35,7 @@ import {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   hasBitbucketWorkspaceDisconnectingMetadata,
 } from './metadata';
-import {
-  BitbucketRepositorySchema,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
-} from './token-service-client';
+import { fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
@@ -64,7 +62,7 @@ export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discrim
     z
       .object({
         status: z.literal('available'),
-        repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
+        repositories: BitbucketRepositoryListSchema,
         syncedAt: z.iso.datetime(),
       })
       .strict(),

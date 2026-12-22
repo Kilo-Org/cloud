@@ -44,7 +44,6 @@ const ISSUER = STS_ISSUERS.production;
 const ORIGIN = 'https://ingest.kilosessions.ai';
 const fixtureKey = 'fixture-user-assertion-hmac-key';
 const activeSession = { id: SESSION_ID, title: 'Heartbeat title' };
-const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
 const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
@@ -89,14 +88,6 @@ beforeAll(async () => {
 
 const dialect = new PgDialect();
 
-function sessionPredicate(predicate: SQL): string {
-  const { sql, params } = dialect.sqlToQuery(predicate);
-  expect(sql).toContain('"cli_sessions_v2"."kilo_user_id"');
-  expect(sql).toContain('"cli_sessions_v2"."session_id"');
-  expect(params).toEqual([USER_ID, SESSION_ID]);
-  return sql;
-}
-
 beforeEach(() => {
   clearSecretCacheForTest();
   vi.clearAllMocks();
@@ -129,14 +120,6 @@ beforeEach(() => {
         if ('organizationId' in columns && !('kiloSessionId' in columns)) {
           // The rename cutover's primary tenant read.
           return { where: () => ({ limit: async () => authorizedSessions }) };
-        }
-        if ('title' in columns) {
-          return {
-            where: async (predicate: SQL) => {
-              sessionPredicate(predicate);
-              return [overlay];
-            },
-          };
         }
         const query = {
           leftJoin: () => query,
@@ -400,7 +383,7 @@ describe.each(routes)('$method $path', route => {
   });
 });
 
-it('returns the same user-keyed active list and title overlay in every credential arm', async () => {
+it('returns the same user-keyed active list in every credential arm', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
   for (const options of [{ env: { STS_ENVIRONMENT: 'development' } }, { service }]) {
     const response = await request(`${ACTIVE_PATH}?userId=usr_untrusted`, {
@@ -410,7 +393,7 @@ it('returns the same user-keyed active list and title overlay in every credentia
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      sessions: [{ ...activeSession, title: overlay.title }],
+      sessions: [activeSession],
     });
   }
   expect(getUserConnectionDO).toHaveBeenCalledTimes(2);

@@ -111,7 +111,7 @@ export type SharedGatewayRequestProperties = {
   // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#server-side-fallback
   fallbacks?: unknown;
 
-  // OpenRouter plugins (web search, PDF parsing with OCR, ...), stripped from free requests
+  // Client-supplied paid plugins are stripped for free models and inference BYOK.
   plugins?: OpenRouterPlugin[];
 
   // Non-standard reasoning configuration

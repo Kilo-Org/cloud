@@ -14,6 +14,7 @@ import {
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { attestationChallengeIsValid } from '../attest/challenge';
 import { type ClientAttesters, verifyClientAttestation } from '../attest/client-attestation';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
@@ -41,9 +42,12 @@ import {
 } from '../token/credentials';
 import {
   type IdTokenSignerAccess,
+  type SignWithIdTokenAccess,
   type SignerAccess,
   accessTokenClaims,
+  idTokenBaseClaims,
   idTokenClaims,
+  signingAlgOfJwt,
   tokenResponseBody,
 } from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
@@ -69,7 +73,8 @@ import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } fro
  * detection), the RFC 8628 device grant through its hook, and the RFC 8693 token exchange, told
  * apart by `subject_token_type`: a refresh token goes to the home-widget exchange
  * (src/home-widget/exchange.ts), and anything else to the broker exchange
- * (src/exchange/endpoint.ts). `client_credentials` is not offered.
+ * (src/exchange/endpoint.ts). `client_credentials` takes only assertions the OIDC issuer of a trust
+ * policy signed (src/oidc-exchange/client-credentials.ts), and discovery does not list it.
  *
  * Each call verifies at most one DPoP proof, before the grant read, runs one SQL statement, which
  * also records the proof's `jti` under the proof's key, and signs one token per scope (up to 8)
@@ -137,6 +142,8 @@ export type TokenDeps = {
   sign: SignerAccess;
   /** Signs the OIDC ID Token of a code exchange that chose an OIDC scope; absent fails it closed. */
   signIdToken?: IdTokenSignerAccess;
+  /** Signs the access tokens and OIDC ID token of an authorization_code exchange in one RPC. */
+  signWithIdToken?: SignWithIdTokenAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
   recordMintCompletion?: RecordMintCompletion;
@@ -455,7 +462,7 @@ export function publicClientAuthRefusal(request: Request, params: Params): Respo
   return null;
 }
 
-function carriesClientAttestation(request: Request): boolean {
+export function carriesClientAttestation(request: Request): boolean {
   return (
     request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) ||
     request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)
@@ -485,7 +492,8 @@ export async function clientAttestationRefusal(
   request: Request,
   params: Params,
   issuer: string,
-  readAttesters: (() => ClientAttesters) | undefined
+  readAttesters: (() => ClientAttesters) | undefined,
+  options?: { grants?: GrantsAccess; dpopNonce?: DpopNonceRead; endpoint?: string }
 ): Promise<Response | null> {
   if (!carriesClientAttestation(request)) return null;
   const attesters = readAttesters?.();
@@ -496,13 +504,29 @@ export async function clientAttestationRefusal(
   if (clientId.status !== 'present') {
     return attestationRefused('client attestation requires client_id');
   }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const nonceState = options?.dpopNonce === undefined ? null : await options.dpopNonce();
   const outcome = await verifyClientAttestation({
     headers: request.headers,
     clientId: clientId.value,
     issuer,
     attesterKey: attesters.keyOf,
+    ...(nonceState?.status === 'on'
+      ? {
+          verifyChallenge: challenge =>
+            attestationChallengeIsValid(nonceState.key, challenge, nowSeconds),
+        }
+      : {}),
   });
-  return outcome.status === 'valid' ? null : attestationRefused('client attestation failed');
+  if (outcome.status !== 'valid') return attestationRefused('client attestation failed');
+  if (options?.grants === undefined) return temporarilyUnavailable();
+  try {
+    const fresh = await options.grants(grants => grants.consumeJti(outcome.jtiUse));
+    if (!fresh) return attestationRefused('client attestation PoP jti was used before');
+  } catch (error) {
+    return failureResponse(error, options.endpoint ?? 'token');
+  }
+  return null;
 }
 
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
@@ -547,27 +571,32 @@ export function deviceContext(
 /** The signed tokens of one mint, in the order of the minted scopes. */
 export type SignedMint = { claims: UtsAccessTokenClaims[]; tokens: string[]; nowMs: number };
 
+type BrowserSessionMint = {
+  now: () => number;
+  issuedAtSeconds: number;
+  deadlineSeconds: number;
+  ended: () => Response;
+  cloudSession?: string;
+};
+
+type PreparedMint = { claims: UtsAccessTokenClaims[]; nowMs: number };
+
 /**
- * Signs the minted tokens with `grantId` as their `sid`, or answers the error. The statement
+ * Validates the mint and builds its access-token claim sets, before any signer RPC. The statement
  * already refused a role outside a scope's roles without writing anything (migration 0005), and
  * `/authorize` stored only scopes the client may hold; this last check before signing keeps a
  * token from ever carrying a scope the registry does not allow the client, or an organization
  * scope without `org` or with another role, even if the registry changed after the grant was
  * created.
  */
-export async function signMinted(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+async function prepareAccessTokenClaims(
+  deps: Pick<TokenDeps, 'config' | 'scopes'>,
   client: MintClient,
   grantId: string,
   minted: Minted,
-  browserSession?: {
-    now: () => number;
-    issuedAtSeconds: number;
-    deadlineSeconds: number;
-    ended: () => Response;
-    cloudSession?: string;
-  }
-): Promise<SignedMint | Response> {
+  browserSession?: BrowserSessionMint,
+  dpopJkt?: Uint8Array
+): Promise<PreparedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
     console.error(JSON.stringify({ event: 'uts.token.client_scope_refused', client: clientId }));
@@ -604,12 +633,36 @@ export async function signMinted(
     grantId,
     minted,
     issuedAtSeconds,
-    browserSession?.deadlineSeconds
+    browserSession?.deadlineSeconds,
+    dpopJkt
   );
   if (browserSession?.cloudSession !== undefined) {
     claims[0].cloud_session = browserSession.cloudSession;
   }
-  const signed = await deps.sign(grantId, claims);
+  return { claims, nowMs };
+}
+
+/**
+ * Signs the minted tokens with `grantId` as their `sid`, or answers the error.
+ */
+export async function signMinted(
+  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+  client: MintClient,
+  grantId: string,
+  minted: Minted,
+  browserSession?: BrowserSessionMint,
+  dpopJkt?: Uint8Array
+): Promise<SignedMint | Response> {
+  const prepared = await prepareAccessTokenClaims(
+    deps,
+    client,
+    grantId,
+    minted,
+    browserSession,
+    dpopJkt
+  );
+  if (prepared instanceof Response) return prepared;
+  const signed = await deps.sign(grantId, prepared.claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') {
     if (browserSession !== undefined && signed.reason === 'already_expired') {
@@ -621,10 +674,12 @@ export async function signMinted(
     const responseNowMs = browserSession.now();
     const responseSeconds = Math.ceil(responseNowMs / 1000);
     if (browserSession.deadlineSeconds <= responseSeconds) return browserSession.ended();
-    if (claims.some(claim => claim.exp <= responseSeconds)) return temporarilyUnavailable();
-    return { claims, tokens: signed.tokens, nowMs: responseNowMs };
+    if (prepared.claims.some(claim => claim.exp <= responseSeconds)) {
+      return temporarilyUnavailable();
+    }
+    return { claims: prepared.claims, tokens: signed.tokens, nowMs: responseNowMs };
   }
-  return { claims, tokens: signed.tokens, nowMs };
+  return { claims: prepared.claims, tokens: signed.tokens, nowMs: prepared.nowMs };
 }
 
 async function observeMint(
@@ -663,13 +718,20 @@ function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted 
 export async function completeMint(
   deps: Pick<
     TokenDeps,
-    'config' | 'sign' | 'signIdToken' | 'scopes' | 'recordMintCompletion' | 'releaseStore'
+    | 'config'
+    | 'sign'
+    | 'signIdToken'
+    | 'signWithIdToken'
+    | 'scopes'
+    | 'recordMintCompletion'
+    | 'releaseStore'
   >,
   client: MintClient,
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
-  flow: CompletionFlow['flow']
+  flow: CompletionFlow['flow'],
+  dpopJkt?: Uint8Array
 ): Promise<Response> {
   // Signing is a Signer DO RPC: never hold the identity-store connection across it.
   deps.releaseStore?.();
@@ -693,12 +755,34 @@ export async function completeMint(
             ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
           ],
         };
-  let signed = await signMinted(deps, client, grantId, current);
+  let signed: SignedMint | Response | undefined;
   let idToken: string | undefined;
-  if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
-    const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
-    if (idTokenSigned instanceof Response) signed = idTokenSigned;
-    else idToken = idTokenSigned;
+  const signWithIdToken = deps.signWithIdToken;
+  if (flow === 'authorization_code' && oidcIndex !== -1 && signWithIdToken !== undefined) {
+    const combined = await signMintedWithIdToken(
+      { config: deps.config, scopes: deps.scopes, signWithIdToken },
+      client,
+      grantId,
+      current,
+      dpopJkt
+    );
+    if (combined.status === 'signed') {
+      signed = combined.signed;
+      idToken = combined.idToken;
+    } else if (combined.status === 'error') {
+      signed = combined.response;
+    }
+    // `unavailable`: fall through to separate signMany and signIdToken calls, so a mint Worker
+    // during a mixed-version rollout still works with an older signer object that lacks the
+    // combined RPC.
+  }
+  if (signed === undefined) {
+    signed = await signMinted(deps, client, grantId, current, undefined, dpopJkt);
+    if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
+      const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
+      if (idTokenSigned instanceof Response) signed = idTokenSigned;
+      else idToken = idTokenSigned;
+    }
   }
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
@@ -736,9 +820,81 @@ export async function completeMint(
 }
 
 /**
- * The ID Token of a code exchange whose first token is the OIDC scope's (`completeMint`). A
- * missing signer, claims the schema refuses (such as a client id that is no URL) or a signer
- * failure answers an error, which the code exchange turns into `invalid_grant`.
+ * OIDC Back-Channel Logout 1.0 §2.4: bind `sid` to the grant family id via `minted.oidc.sid` so
+ * every ID Token (including re-signs across key rotations) carries it without adding a positional
+ * parameter to `idTokenClaims`.
+ */
+function withMintedSid(minted: Minted, grantId: string): Minted {
+  return {
+    ...minted,
+    oidc:
+      minted.oidc === undefined
+        ? { nonce: null, email: null, sid: grantId }
+        : { ...minted.oidc, sid: grantId },
+  };
+}
+
+type SignedWithIdTokenResult =
+  | { status: 'signed'; signed: SignedMint; idToken: string }
+  | { status: 'unavailable' }
+  | { status: 'error'; response: Response };
+
+/**
+ * Signs the access tokens and the OIDC ID token of an authorization_code exchange in one Signer
+ * DO RPC, so both share one signing key and kid. Claims the schema refuses (such as a client id
+ * that is no URL) or a signer refusal answers an error, which the code exchange turns into
+ * `invalid_grant`; an unavailable signer answers `unavailable`, so the caller can fall back to
+ * separate `signMany` and `signIdToken` calls (an older signer during a rollout).
+ */
+async function signMintedWithIdToken(
+  deps: Pick<TokenDeps, 'config' | 'scopes'> & {
+    signWithIdToken: SignWithIdTokenAccess;
+  },
+  client: MintClient,
+  grantId: string,
+  minted: Minted,
+  dpopJkt?: Uint8Array
+): Promise<SignedWithIdTokenResult> {
+  const prepared = await prepareAccessTokenClaims(
+    deps,
+    client,
+    grantId,
+    minted,
+    undefined,
+    dpopJkt
+  );
+  if (prepared instanceof Response) return { status: 'error', response: prepared };
+  let baseClaims;
+  try {
+    baseClaims = idTokenBaseClaims(
+      deps.config,
+      client.clientId,
+      withMintedSid(minted, grantId),
+      Math.floor(prepared.nowMs / 1000)
+    );
+  } catch (error) {
+    console.error(
+      JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+    );
+    return { status: 'error', response: oauthError('server_error', 500) };
+  }
+  const result = await deps.signWithIdToken(grantId, prepared.claims, baseClaims);
+  if (result.status === 'unavailable') return { status: 'unavailable' };
+  if (result.status === 'misconfigured') {
+    return { status: 'error', response: oauthError('server_error', 500) };
+  }
+  return {
+    status: 'signed',
+    signed: { claims: prepared.claims, tokens: result.tokens, nowMs: prepared.nowMs },
+    idToken: result.idToken,
+  };
+}
+
+/**
+ * The ID Token of a code exchange whose first token is the OIDC scope's (`completeMint`), when the
+ * combined signer is absent. A missing signer, claims the schema refuses (such as a client id that
+ * is no URL) or a signer failure answers an error, which the code exchange turns into
+ * `invalid_grant`.
  */
 async function signIdToken(
   deps: Pick<TokenDeps, 'config' | 'signIdToken'>,
@@ -748,22 +904,35 @@ async function signIdToken(
   signed: SignedMint
 ): Promise<string | Response> {
   if (deps.signIdToken === undefined) return oauthError('server_error', 500);
-  const claims = await idTokenClaims(
-    deps.config,
-    clientId,
-    minted,
-    signed.tokens[0],
-    Math.floor(signed.nowMs / 1000)
-  ).catch((error: unknown) => {
-    console.error(
-      JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+  const mintedWithSid: Minted = withMintedSid(minted, grantId);
+  const nowSeconds = Math.floor(signed.nowMs / 1000);
+  const expectedAlg = signingAlgOfJwt(signed.tokens[0]);
+  const buildClaims = (alg: 'ML-DSA-87' | 'EdDSA') =>
+    idTokenClaims(deps.config, clientId, mintedWithSid, signed.tokens[0], nowSeconds, alg).catch(
+      (error: unknown) => {
+        console.error(
+          JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+        );
+        return null;
+      }
     );
-    return null;
-  });
+  const claims = await buildClaims(expectedAlg);
   if (claims === null) return oauthError('server_error', 500);
   const result = await deps.signIdToken(grantId, claims);
   if (result.status === 'unavailable') return temporarilyUnavailable();
   if (result.status === 'misconfigured') return oauthError('server_error', 500);
+  // If the signer rotated between `signMany` (access token) and `signIdToken` (EdDSA ↔ ML-DSA-87),
+  // recompute `at_hash` for the ID Token's actual signing algorithm and re-sign once.
+  const actualAlg = signingAlgOfJwt(result.token);
+  if (actualAlg !== expectedAlg) {
+    const rotatedClaims = await buildClaims(actualAlg);
+    if (rotatedClaims === null) return oauthError('server_error', 500);
+    const reSigned = await deps.signIdToken(grantId, rotatedClaims);
+    if (reSigned.status === 'unavailable') return temporarilyUnavailable();
+    if (reSigned.status === 'misconfigured') return oauthError('server_error', 500);
+    if (signingAlgOfJwt(reSigned.token) !== actualAlg) return temporarilyUnavailable();
+    return reSigned.token;
+  }
   return result.token;
 }
 
@@ -896,7 +1065,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     result.refreshExpiresAt === null
       ? null
       : { token: refreshToken, expiresAt: result.refreshExpiresAt },
-    'authorization_code'
+    'authorization_code',
+    binding.kind === 'first_party' ? binding.proof.jkt : undefined
   );
   return spentCredentialFailure(
     minted,
@@ -953,7 +1123,18 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       return result.outcome === 'temporarily_unavailable'
         ? temporarilyUnavailable()
         : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
-    return await completeMint(deps, client, grantId, result, null, 'refresh_token');
+    // Home-widget child grants (`parent_grant_id IS NOT NULL`) use the Bearer-only
+    // `HomeWidgetGrantResponseSchema` on initial exchange; exempt only those child grants so
+    // regular first-party grants narrowed to `kilo-api:home-widget.use` stay DPoP-bound.
+    return await completeMint(
+      deps,
+      client,
+      grantId,
+      result,
+      null,
+      'refresh_token',
+      result.isChildGrant === true ? undefined : proof.jkt
+    );
   }
 
   const refused = refuseThirdPartyProof(request);
@@ -1048,7 +1229,8 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             request,
             form.params,
             deps.config.endpoints.issuer,
-            deps.clientAttesters
+            deps.clientAttesters,
+            { grants: deps.grants, dpopNonce: deps.dpopNonce }
           )))
         : null;
     if (web !== null) {

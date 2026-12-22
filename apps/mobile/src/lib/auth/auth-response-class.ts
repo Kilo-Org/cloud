@@ -65,6 +65,7 @@ const AUTH_TERMINAL_ROUTES = [
   '/api/auth/passkey/authenticate',
   '/api/auth/passkey/register',
   '/api/auth/passkey/management/authorize',
+  '/api/auth/passkey/management/email-code',
   '/api/auth/passkey/management/sso/start',
   '/api/auth/passkey/management/sso/collect',
 ] as const;

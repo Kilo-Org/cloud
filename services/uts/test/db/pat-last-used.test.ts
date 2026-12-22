@@ -190,9 +190,22 @@ describe('the PAT last-used touch', () => {
   it('writes through the drizzle statement the scheduler runs', async () => {
     const patId = await insertPat();
     const waits: Promise<unknown>[] = [];
-    await touchPatLastUsed(db.url('uts_app_a'), { waitUntil: p => void waits.push(p) }, patId);
+    const context = { waitUntil: (p: Promise<unknown>) => void waits.push(p) };
+    await touchPatLastUsed(db.url('uts_app_a'), context, patId);
 
-    expect(await lastUsedAt(patId)).not.toBeNull();
+    const first = await lastUsedAt(patId);
+    expect(first).not.toBeNull();
+    await touchPatLastUsed(db.url('uts_app_a'), context, patId);
+    expect((await lastUsedAt(patId))?.getTime()).toBe(first?.getTime());
+
+    await owner.query(
+      `UPDATE uts.personal_access_tokens
+       SET last_used_at = now() - interval '2 hours' WHERE id = $1`,
+      [patId]
+    );
+    const stale = await lastUsedAt(patId);
+    await touchPatLastUsed(db.url('uts_app_a'), context, patId);
+    expect((await lastUsedAt(patId))?.getTime()).toBeGreaterThan(stale?.getTime() ?? 0);
     await Promise.all(waits);
   });
 
@@ -250,13 +263,22 @@ describe('the org bot key last-used touch', () => {
   it('writes through the drizzle statement the scheduler runs', async () => {
     const botKeyId = await insertBotKey();
     const waits: Promise<unknown>[] = [];
-    await touchBotKeyLastUsed(
-      db.url('uts_app_a'),
-      { waitUntil: p => void waits.push(p) },
-      botKeyId
-    );
+    const context = { waitUntil: (p: Promise<unknown>) => void waits.push(p) };
+    await touchBotKeyLastUsed(db.url('uts_app_a'), context, botKeyId);
 
-    expect(await botKeyLastUsedAt(botKeyId)).not.toBeNull();
+    const first = await botKeyLastUsedAt(botKeyId);
+    expect(first).not.toBeNull();
+    await touchBotKeyLastUsed(db.url('uts_app_a'), context, botKeyId);
+    expect((await botKeyLastUsedAt(botKeyId))?.getTime()).toBe(first?.getTime());
+
+    await owner.query(
+      `UPDATE uts.org_bot_keys
+       SET last_used_at = now() - interval '2 hours' WHERE id = $1`,
+      [botKeyId]
+    );
+    const stale = await botKeyLastUsedAt(botKeyId);
+    await touchBotKeyLastUsed(db.url('uts_app_a'), context, botKeyId);
+    expect((await botKeyLastUsedAt(botKeyId))?.getTime()).toBeGreaterThan(stale?.getTime() ?? 0);
     await Promise.all(waits);
   });
 

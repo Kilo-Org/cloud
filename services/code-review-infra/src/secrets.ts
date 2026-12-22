@@ -1,18 +1,17 @@
 import {
-  readLegacyBinding,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
   secretsSource as sharedSecretsSource,
-  workerBrokerProofFromEnv,
-  workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
-  type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'kilo-code-review-worker', env.ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'kilo-code-review-worker',
+  env => env.ENVIRONMENT
+);
 
 /**
  * Canonical shared bundle names mapped to the original Worker bindings. Production reads the
@@ -70,13 +69,12 @@ export function secretsSource(
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export async function readCodeReviewInfraSecret(
-  env: CodeReviewInfraSecretsEnv,
-  name: CodeReviewInfraSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  if (secretsSource(env) === 'sts') {
-    return workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
-  }
-  return readLegacyBinding(env, BINDINGS[name]);
-}
+export const readCodeReviewInfraSecret = createWorkerSecretReader<
+  CodeReviewInfraSecretsEnv,
+  CodeReviewInfraSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'SECRETS_SOURCE must be either "secrets-store" or "sts"',
+  bindingName: name => BINDINGS[name],
+  brokerProof: stsBrokerProof,
+});

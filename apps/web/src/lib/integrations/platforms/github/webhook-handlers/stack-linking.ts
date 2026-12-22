@@ -14,7 +14,12 @@ import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/gi
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
-import type { WebhookInstallationOwner } from './upsert-cli-session-pull-requests';
+import {
+  tenantCachePredicate,
+  tenantSessionPredicate,
+  tenantWorktreePredicate,
+  type WebhookInstallationOwner,
+} from './tenant-predicates';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2026-03-10';
@@ -97,18 +102,6 @@ type PairArgs = {
 
 function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
-}
-
-function tenantSessionPredicate(owner: WebhookInstallationOwner) {
-  return owner.kind === 'organization'
-    ? eq(cli_sessions_v2.organization_id, owner.organizationId)
-    : and(isNull(cli_sessions_v2.organization_id), eq(cli_sessions_v2.kilo_user_id, owner.userId));
-}
-
-function tenantCachePredicate(owner: WebhookInstallationOwner) {
-  return owner.kind === 'organization'
-    ? eq(github_branch_pull_requests.owned_by_organization_id, owner.organizationId)
-    : eq(github_branch_pull_requests.owned_by_user_id, owner.userId);
 }
 
 function openOrDraft(state: string | null): boolean {
@@ -310,12 +303,7 @@ async function readWorktree(
     .where(
       and(
         eq(cloud_agent_worktrees.worktree_id, worktreeId),
-        owner.kind === 'organization'
-          ? eq(cloud_agent_worktrees.organization_id, owner.organizationId)
-          : and(
-              isNull(cloud_agent_worktrees.organization_id),
-              eq(cloud_agent_worktrees.kilo_user_id, owner.userId)
-            ),
+        tenantWorktreePredicate(owner),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -340,12 +328,7 @@ async function eligibleChildren(
     .where(
       and(
         eq(cloud_agent_worktrees.parent_worktree_id, parentWorktree.worktreeId),
-        owner.kind === 'organization'
-          ? eq(cloud_agent_worktrees.organization_id, owner.organizationId)
-          : and(
-              isNull(cloud_agent_worktrees.organization_id),
-              eq(cloud_agent_worktrees.kilo_user_id, parentWorktree.kiloUserId)
-            ),
+        tenantWorktreePredicate(owner),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )

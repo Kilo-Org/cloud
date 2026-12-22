@@ -12,6 +12,11 @@ import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './
 import { ORGANIZATION_ID_HEADER } from './auth';
 import type * as AuthHttpModule from './auth/http';
 import type * as RefreshReuseModule from './oauth/refresh-reuse';
+import {
+  MAX_FEEDBACK_PATH_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+  MAX_FEEDBACK_TOOL_LENGTH,
+} from './schemas';
 import { MAX_SEARCH_QUERY_LENGTH } from './search';
 import type {
   Catalog,
@@ -3312,8 +3317,23 @@ describe('send_feedback tool and feedback pointer gating', () => {
 
     const listWith = (await (
       await rpc(withFeedback, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
-    ).json()) as { result: { tools: Array<{ name: string }> } };
+    ).json()) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema?: {
+            properties?: Record<string, { maxLength?: number }>;
+          };
+        }>;
+      };
+    };
     expect(listWith.result.tools.map(t => t.name)).toEqual(['search', 'call', 'send_feedback']);
+    const feedbackTool = listWith.result.tools.find(tool => tool.name === 'send_feedback');
+    expect(feedbackTool?.inputSchema?.properties?.feedback_text?.maxLength).toBe(
+      MAX_FEEDBACK_TEXT_LENGTH
+    );
+    expect(feedbackTool?.inputSchema?.properties?.tool?.maxLength).toBe(MAX_FEEDBACK_TOOL_LENGTH);
+    expect(feedbackTool?.inputSchema?.properties?.path?.maxLength).toBe(MAX_FEEDBACK_PATH_LENGTH);
 
     const listAdminWith = (await (
       await rpc(withFeedback, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, AUTH_ADMIN)

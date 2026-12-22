@@ -502,6 +502,14 @@ describe('personal commit signing key mutations', () => {
       message: 'connection_conflict',
     });
 
+    mockGenerateUserSigningKey.mockRejectedValueOnce(
+      new GitHubSigningKeyError('generation_in_progress')
+    );
+    await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'generation_in_progress',
+    });
+
     mockGenerateUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('feature_disabled'));
     await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -514,6 +522,12 @@ describe('personal commit signing key mutations', () => {
     await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'key_service_unavailable',
+    });
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('rate_limited'));
+    await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'rate_limited',
     });
   });
 

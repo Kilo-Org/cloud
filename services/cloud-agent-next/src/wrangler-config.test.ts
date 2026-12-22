@@ -12,6 +12,20 @@ describe('cloud-agent-next wrangler.jsonc', () => {
     expect(unstable_readConfig({ config, env: 'dev' }).vars?.CLOUD_WAKEUP_ORG_IDS).toBe('');
   });
 
+  it('routes exhausted callback delivery messages to the dead-letter queue', () => {
+    for (const [env, dlq] of [
+      [undefined, 'cloud-agent-next-callback-queue-dlq'],
+      ['dev', 'cloud-agent-next-callback-queue-dlq-dev'],
+    ] as const) {
+      const consumers = unstable_readConfig({ config, env }).queues?.consumers ?? [];
+      const callback = consumers.find(consumer =>
+        consumer.queue?.startsWith('cloud-agent-next-callback-queue')
+      );
+      expect(callback?.max_retries).toBe(4);
+      expect(callback?.dead_letter_queue).toBe(dlq);
+    }
+  });
+
   it('ships no UTS or credential rollback switch', () => {
     const production = unstable_readConfig({ config });
 

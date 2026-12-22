@@ -1,6 +1,7 @@
 import {
   UTS_LINK_HANDOFF_PARAM,
   UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS,
   UtsOAuthProviderSchema,
   isUtsOpenAiWebConnectState,
   utsAppReturnPath,
@@ -127,14 +128,6 @@ export async function handleProviderRequest(
   );
 }
 
-const OPENAI_WEB_CONNECT_RELAY_PARAMS = [
-  'code',
-  'state',
-  'iss',
-  'error',
-  'error_description',
-] as const;
-
 /**
  * Forwards OpenAI's callback for Web's standalone ChatGPT BYOK connect flow (`state` tagged with
  * `UTS_OPENAI_WEB_CONNECT_STATE_PREFIX`) from UTS's registered callback URL to Web's hardcoded
@@ -150,14 +143,14 @@ function relayOpenAiWebConnectCallback(
   const incoming = new URL(request.url).searchParams;
   const state = incoming.get('state');
   if (!isUtsOpenAiWebConnectState(state)) return null;
-  for (const name of OPENAI_WEB_CONNECT_RELAY_PARAMS) {
+  for (const name of UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS) {
     if (incoming.getAll(name).length > 1) return null;
   }
   if (incoming.get('code') === null && incoming.get('error') === null) return null;
   const appOrigin = appOriginOf(environment);
   if (appOrigin === null) return null;
   const target = new URL(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH, appOrigin);
-  for (const name of OPENAI_WEB_CONNECT_RELAY_PARAMS) {
+  for (const name of UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS) {
     const value = incoming.get(name);
     if (value !== null) target.searchParams.set(name, value);
   }

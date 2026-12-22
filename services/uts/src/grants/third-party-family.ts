@@ -39,6 +39,8 @@ type NewFamily = Pick<
   serviceAccountId?: string | null;
   /** The RFC 9396 details the code was approved with; absent for a scope-only grant. */
   authorizationDetails?: UtsAuthorizationDetails;
+  /** The issuer browser session that authorized this family (null for device grants). */
+  issuerBrowserSessionId?: string | null;
 };
 
 /**
@@ -61,7 +63,7 @@ export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
     INSERT INTO ${thirdPartyGrantFamilies} (
       id, account_id, client_id, consent_id, scopes, org_id, auth_time, amr, expires_at,
       selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization,
-      sso_organization_id, service_account_id, authorization_details
+      sso_organization_id, service_account_id, authorization_details, issuer_browser_session_id
     ) VALUES (
       ${family.id}, ${family.accountId}, ${family.clientId}, ${family.consentId},
       ${sql.param(family.scopes)}::text[], ${family.orgId}, ${family.authTime},
@@ -69,7 +71,8 @@ export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
       now() + ${lifetime}, ${family.selectedSsoBrowserSessionId},
       ${family.selectedSsoConnection}, ${family.selectedSsoOrganization}, ${family.ssoOrganizationId},
       ${family.serviceAccountId ?? null},
-      ${family.authorizationDetails === undefined ? null : JSON.stringify(family.authorizationDetails)}::jsonb
+      ${family.authorizationDetails === undefined ? null : JSON.stringify(family.authorizationDetails)}::jsonb,
+      ${family.issuerBrowserSessionId ?? null}
     )
   `);
 }

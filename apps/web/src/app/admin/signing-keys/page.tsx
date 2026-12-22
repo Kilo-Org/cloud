@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { KeyRound, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
-import { UtsTokenKidSchema } from '@kilocode/uts-contracts';
+import { ADMIN_SIGNING_KEYS_PATH, UtsTokenKidSchema } from '@kilocode/uts-contracts';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
@@ -18,6 +18,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useTRPC } from '@/lib/trpc/utils';
+import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
 
 const MAX_REASON_LENGTH = 500;
 
@@ -45,8 +46,8 @@ export default function AdminSigningKeysPage() {
     if (typeof window === 'undefined') return;
     if (!reauthRequiredFromSearch(window.location.search)) return;
     setReauthRequired(true);
-    const url = new URL(window.location.href);
     try {
+      const url = new URL(window.location.href);
       window.history.replaceState(null, '', scrubbedReauthUrl(url.pathname, url.search, url.hash));
     } catch {
       // History is unavailable in this context; keep the re-auth prompt visible instead.
@@ -65,7 +66,7 @@ export default function AdminSigningKeysPage() {
         toast.success(`Signing key ${data.kid} revoked.`);
       },
       onError: error => {
-        if (error.message === 'uts_step_up_required') {
+        if (error.message === STEP_UP_REQUIRED_ERROR) {
           setStepUpRequired(true);
           toast.error('Verify with your passkey to revoke a signing key.');
           return;
@@ -126,7 +127,7 @@ export default function AdminSigningKeysPage() {
             <CardContent>
               <UtsStepUpButton
                 forceSignInAgain={reauthRequired}
-                callbackPath="/admin/signing-keys"
+                callbackPath={ADMIN_SIGNING_KEYS_PATH}
                 verifyHint={
                   reauthRequired
                     ? undefined

@@ -33,7 +33,8 @@
  *                                     sessions remain.
  *
  * Idempotent: a rerun revokes only sessions that are still live, and leaves
- * sessions revoked earlier, for any reason, unchanged. Deletes no rows.
+ * sessions revoked earlier, for any reason, unchanged. Clears legacy delivery
+ * rows for the affected accounts.
  * Rerun with --retry-realtime-closes --require-realtime-close to retry and
  * gate the realtime closes after the database revocation has committed.
  *

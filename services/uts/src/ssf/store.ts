@@ -3,7 +3,7 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, signInMethods } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
-import { fetchIssuerJwks } from '../oidc-exchange/ssrf-jwks';
+import { fetchIssuerJwksWithStatus } from '../oidc-exchange/ssrf-jwks';
 import { subjectDeps } from '../subjects/deps';
 import type { OperationRow } from '../subjects/store';
 import type { Window } from '../windows';
@@ -97,7 +97,7 @@ export function ssfDeps(
     audience: config.endpoints.issuer,
     transmitters,
     jwks: (issuer, forceRefresh) =>
-      fetchIssuerJwks(issuer, { forceRefresh, metadata: 'ssf-configuration' }),
+      fetchIssuerJwksWithStatus(issuer, { forceRefresh, metadata: 'ssf-configuration' }),
     store:
       binding.kind === 'unprovisioned' || subjects === null
         ? null

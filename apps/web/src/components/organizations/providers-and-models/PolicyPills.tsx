@@ -1,12 +1,14 @@
-import { Check } from 'lucide-react';
+import { Check, KeyRound } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { TableCell } from '@/components/ui/table';
-import type { ProviderOffering, ProviderRow } from './providersAndModels.types';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import type { OfferingPricing, ProviderOffering, ProviderRow } from './providersAndModels.types';
 
 const PILL_BASE =
   'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none';
 
 export const BYOK_ONLY_DESCRIPTION =
-  'Only serves requests through your organization’s own API key for this provider, when the key uses Kilo catalog model IDs. Its training and prompt retention badges are a best-effort summary of the provider’s published policies. Your organization’s own terms with the provider govern these requests.';
+  'Use your organization’s own API key with Kilo catalog model IDs. Privacy badges summarize published policies. Your agreement with the provider governs these requests.';
 
 export const RETAINS_PROMPTS_DESCRIPTION =
   'Routinely stores prompts or responses after processing. “No” means zero data retention, which may still allow keeping them to prevent abuse or meet legal obligations.';
@@ -17,9 +19,10 @@ export const ZDR_DESCRIPTION =
 export function DataPrivacyLegend() {
   return (
     <p className="text-muted-foreground text-xs">
-      <strong>Data privacy:</strong> ✓ means all routes report no training or zero data retention
-      (ZDR). A dash means unknown or not guaranteed. “Safety only” means abuse monitoring. Legal
-      exceptions may apply. Based on public sources. Not verified by Anaconda.
+      <strong>Data privacy:</strong> ✓ means the protection applies on every route. A dash means
+      unknown or not guaranteed. ZDR means zero data retention. “Safety only” allows retention for
+      abuse monitoring. Legal exceptions may apply. Based on public sources. Not verified by
+      Anaconda.
     </p>
   );
 }
@@ -66,16 +69,16 @@ export function DataPrivacyCells({
 
 export function ProviderPolicyTags({
   provider,
-  showDefaultLabel = false,
+  showScope = false,
 }: {
   provider: ProviderRow;
-  showDefaultLabel?: boolean;
+  showScope?: boolean;
 }) {
   if (provider.trains && provider.retainsPrompts) return null;
   const tag = `${PILL_BASE} border-status-success-border bg-status-success-surface text-status-success`;
   return (
     <>
-      {showDefaultLabel && <span className="text-muted-foreground text-xs">Provider default:</span>}
+      {showScope && <span className="text-muted-foreground text-xs">All models:</span>}
       {!provider.trains && <span className={tag}>No training</span>}
       {!provider.retainsPrompts && (
         <span className={tag} title={ZDR_DESCRIPTION}>
@@ -86,38 +89,96 @@ export function ProviderPolicyTags({
   );
 }
 
-export function OpenRouterRequiredTag() {
-  return (
-    <span
-      className={`${PILL_BASE} border-border bg-muted text-muted-foreground gap-1 whitespace-nowrap`}
-      title="OpenRouter required"
-    >
-      <img src="/logos/openrouter.svg" alt="" width={14} height={10} />
-      <span className="sr-only">OpenRouter </span>required
-    </span>
-  );
-}
-
-/** Marks a provider that Kilo never routes to: it only serves the organization's own keys. */
-export function ByokOnlyTag({
-  value,
-  description = BYOK_ONLY_DESCRIPTION,
+function RequirementIcon({
+  label,
+  description,
+  children,
 }: {
-  value: boolean | undefined;
+  label: string;
   description?: string;
+  children: ReactNode;
 }) {
-  if (!value) return null;
   return (
-    <span
-      className={`${PILL_BASE} border-border bg-muted text-muted-foreground shrink-0 whitespace-nowrap`}
-      title={description}
-    >
-      BYOK only
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          role="img"
+          aria-label={label}
+          className="text-muted-foreground focus-visible:ring-ring inline-flex size-5 cursor-help items-center justify-center rounded-xs focus-visible:ring-2"
+          onClick={event => event.preventDefault()}
+        >
+          {children}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs">
+        {label}
+        {description && `. ${description}`}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export function RouteRequirements({
+  openRouter,
+  byok,
+  byokDescription = BYOK_ONLY_DESCRIPTION,
+}: {
+  openRouter?: boolean;
+  byok?: boolean;
+  byokDescription?: string;
+}) {
+  if (!openRouter && !byok) return null;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      {openRouter && (
+        <RequirementIcon label="OpenRouter required">
+          <img src="/logos/openrouter.svg" alt="" width={16} height={12} />
+        </RequirementIcon>
+      )}
+      {byok && (
+        <RequirementIcon label="BYOK required" description={byokDescription}>
+          <KeyRound aria-hidden="true" className="size-4" />
+        </RequirementIcon>
+      )}
     </span>
   );
 }
 
-/** Replaces both price cells of a BYOK-only offering: the provider bills the organization. */
-export function ByokOnlyPriceCell() {
-  return <span className="text-muted-foreground text-xs">Billed by provider</span>;
+// Lets a long price such as "$0.000075/second" wrap before its unit instead of widening the column.
+function OfferingPrice({ price }: { price: string }) {
+  const unitIndex = price.indexOf('/');
+  if (unitIndex === -1 || price.endsWith('/1M')) return price;
+  return (
+    <>
+      {price.slice(0, unitIndex)}
+      <wbr />
+      {price.slice(unitIndex)}
+    </>
+  );
+}
+
+export function OfferingPriceCells({
+  pricing,
+  byok,
+}: {
+  pricing: OfferingPricing;
+  byok?: boolean;
+}) {
+  if (byok)
+    return (
+      <TableCell colSpan={2} className="text-muted-foreground text-right text-xs whitespace-nowrap">
+        Billed by provider
+      </TableCell>
+    );
+  return (
+    <>
+      <TableCell className="text-right tabular-nums">
+        <OfferingPrice price={pricing.promptPrice} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        <OfferingPrice price={pricing.completionPrice} />
+      </TableCell>
+    </>
+  );
 }

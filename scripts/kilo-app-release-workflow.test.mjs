@@ -289,7 +289,7 @@ function validate(workflow) {
   );
   assert.match(
     suite.run,
-    /select\(\.name == "mobile-test \(1\/8\)"\)/,
+    /select\(\.name == "mobile-test \(1\/3\)"\)/,
     'the proof must read a shard job that runs only when the suite runs'
   );
   assert.match(
@@ -680,6 +680,8 @@ function validate(workflow) {
   const bumpCommit = bumpJob.steps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
   assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
   assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /repos\/\$GITHUB_REPOSITORY\/git\/refs/);
+  assert.match(bumpCommit.run, /repositoryNameWithOwner: \$repository/);
   assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
   for (const item of bumpJob.steps) {
     assert.doesNotMatch(item.run ?? '', /\bgit (?:push|commit)\b/, item.name);
@@ -1809,7 +1811,7 @@ const mutations = {
   'the suite proof reads a job that runs for every commit': workflow => {
     const suite = step(workflow, 'check-changes', 'suite');
     suite.run = suite.run.replace(
-      'select(.name == "mobile-test (1/8)")',
+      'select(.name == "mobile-test (1/3)")',
       'select(.name == "mobile-changes")'
     );
   },
@@ -2224,6 +2226,7 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   const rewriteCommit = jobSteps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
   assert.ok(rewriteCommit, 'the rewrite must create its commit through the GitHub API');
   assert.equal(rewriteCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(rewriteCommit.run, /repositoryNameWithOwner: \$repository/);
   assert.match(rewriteCommit.run, /expectedHeadOid: \$parent/);
   assert.match(rewriteCommit.run, /git\/refs\/heads\/\$BRANCH/, 'the branch is replaced at main');
   assert.doesNotMatch(rewriteCommit.run, /\bgit (?:push|commit)\b/);

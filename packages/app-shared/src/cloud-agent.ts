@@ -3,6 +3,69 @@ import {
   CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
   KILO_SESSION_ID_PREFIX_PATTERN,
 } from '@kilocode/session-ingest-contracts';
+import * as z from 'zod';
+
+/** Wire shape of a Cloud Agent MCP server configuration. */
+export type MCPServerConfig = {
+  type: string;
+  url: string;
+  headers: Record<string, string>;
+  timeout: number;
+};
+
+export const MCPServerConfigSchema = z.looseObject({
+  type: z.string(),
+  url: z.string(),
+  headers: z.record(z.string(), z.string()),
+  timeout: z.number(),
+});
+
+/**
+ * One runtime (inline) agent for a single session, aligned with cloud-agent-next's
+ * `RuntimeAgentSchema`. Used to pin a distinct model/effort per sub-agent in ONE session
+ * (e.g. council specialists). `slug` must not collide with a built-in agent mode; if
+ * `config.variant` is set, `config.model` must be set too.
+ */
+export type RuntimeAgentInput = {
+  slug: string;
+  name: string;
+  config: {
+    mode?: 'subagent' | 'primary' | 'all';
+    model?: string | null;
+    variant?: string;
+    prompt?: string;
+    description?: string;
+  };
+};
+
+export const RuntimeAgentInputSchema = z.looseObject({
+  slug: z.string(),
+  name: z.string(),
+  config: z.looseObject({
+    mode: z.enum(['subagent', 'primary', 'all']).optional(),
+    model: z.string().nullable().optional(),
+    variant: z.string().optional(),
+    prompt: z.string().optional(),
+    description: z.string().optional(),
+  }),
+});
+
+/** Every persisted and selectable Cloud Agent sandbox allocation. */
+export const sandboxAllocationSchema = z.enum([
+  'isolated-standard',
+  'cloudflare-single',
+  'cloudflare-shared',
+  'cloudflare-containers-standard-3',
+  'cloudflare-containers-standard-4',
+  'vercel-small',
+  'vercel-large',
+  'aws-ec2-4g',
+  'aws-ec2-8g',
+  'aws-ec2-8g-4vcpu',
+  'aws-ec2-16g',
+]);
+
+export type SandboxAllocation = z.infer<typeof sandboxAllocationSchema>;
 
 /**
  * Cloud agent attachment reference shared by the web and mobile apps.
@@ -13,6 +76,31 @@ export type CloudAgentAttachments = {
   path: string;
   files: string[];
 };
+
+/** The storage service segment used unless a session opts into another one. */
+export const CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE = 'cloud-agent';
+
+export type CloudAgentAttachmentService = 'cloud-agent' | 'app-builder';
+
+/**
+ * Canonical R2 object key for a Cloud Agent attachment.
+ *
+ * The helper only interpolates its inputs: user IDs, message paths, and
+ * filenames are stored exactly as passed, matching the existing key layout.
+ */
+export function cloudAgentAttachmentKey({
+  userId,
+  messageUuid,
+  filename,
+  service = CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE,
+}: {
+  userId: string;
+  messageUuid: string;
+  filename: string;
+  service?: CloudAgentAttachmentService;
+}): string {
+  return `${userId}/${service}/${messageUuid}/${filename}`;
+}
 
 /**
  * Cloud Agent workspaces put the repo inside an absolute, account-scoped
@@ -74,7 +162,47 @@ export function cloudAgentFileLabel(path: string): string {
  */
 export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
 
+/** Web search providers a Cloud Agent workspace may select. */
+export const WEB_SEARCH_PROVIDERS = ['exa', 'firecrawl', 'parallel', 'tavily', 'tinyfish'] as const;
+
+export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
+
+export const webSearchProviderSchema = z.enum(WEB_SEARCH_PROVIDERS);
+
+export const webSearchProviders = {
+  exa: 'Exa',
+  firecrawl: 'Firecrawl',
+  parallel: 'Parallel',
+  tavily: 'Tavily',
+  tinyfish: 'TinyFish',
+} satisfies Record<WebSearchProvider, string>;
+
+export const webSearchPreferenceSchema = z.union([
+  z.literal('default'),
+  webSearchProviderSchema,
+  z.literal('off'),
+]);
+
+export type WebSearchPreference = z.infer<typeof webSearchPreferenceSchema>;
+
 export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';
+
+/**
+ * Canonical minimum balance floor ($1) enforced by the Cloud Agent worker,
+ * backend admission, and web balance/eligibility gates.
+ */
+export const CLOUD_AGENT_MIN_BALANCE_DOLLARS = 1;
+
+/** The canonical minimum balance floor expressed in microdollars. */
+export const CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS = CLOUD_AGENT_MIN_BALANCE_DOLLARS * 1_000_000;
+
+/** The 402 refusal text derived from the canonical minimum balance floor. */
+export const CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE = `Insufficient credits: $${CLOUD_AGENT_MIN_BALANCE_DOLLARS} minimum required`;
+
+/** Whether a dollar-denominated balance meets the canonical minimum floor. */
+export function meetsCloudAgentMinimumBalance(balanceDollars: number): boolean {
+  return balanceDollars >= CLOUD_AGENT_MIN_BALANCE_DOLLARS;
+}
 
 /** The stable failure-responsibility taxonomy shared across services. */
 export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
@@ -124,5 +252,8 @@ export type SlashCommandCatalogStatus = {
   overLimit: boolean;
 };
 
+export * from './active-session';
+export * from './cloud-agent-attachments';
+export * from './cloud-agent-commits';
 export * from './pr-observations';
 export * from './session-associated-pr';

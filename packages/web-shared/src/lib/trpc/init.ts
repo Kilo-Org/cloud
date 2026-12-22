@@ -97,6 +97,7 @@ import {
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import {
   buildTimingLine,
+  extractTimingError,
   readClientDimensions,
   shouldLogTiming,
 } from '@kilocode/web-shared/lib/observability/request-timing';
@@ -375,12 +376,12 @@ export function contextAuthRefusal(
   },
   headersList: Pick<Headers, 'get'> | null | undefined
 ): TRPCError | null {
-  // A UTS browser session that could not be checked is neither signed in nor signed out: a
+  // A presented credential that could not be checked is neither signed in nor signed out: a
   // retryable 503, never the AuthContextError that makes a client sign out.
   if (auth.sessionCheckUnavailable) {
     return new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
-      message: 'The browser session could not be checked; retry later',
+      message: 'The credential could not be checked; retry later',
       cause: new SessionCheckUnavailableError(auth.sessionCheckUnavailable.retryAfterSeconds),
     });
   }
@@ -614,14 +615,14 @@ const sentryMiddleware = t.middleware(
  * driven directly in `init-timing.test.ts`; `baseProcedure.use` accepts it as a
  * regular middleware function.
  */
-export type TimingMiddlewareOptions<TResult extends { ok: boolean }> = {
+export type TimingMiddlewareOptions<TResult extends { ok: boolean; error?: unknown }> = {
   path: string;
   type: ProcedureType;
   ctx: TRPCContext;
   next: () => Promise<TResult>;
 };
 
-export const timingMiddleware = async <TResult extends { ok: boolean }>({
+export const timingMiddleware = async <TResult extends { ok: boolean; error?: unknown }>({
   path,
   type,
   ctx,
@@ -633,7 +634,10 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
   const result = await next();
   const durationMs = performance.now() - start;
   const dimensions = readClientDimensions(ctx.headersList);
-  if (!shouldLogTiming({ client: dimensions.client })) return result;
+  const errorInfo = result.ok ? {} : extractTimingError(result.error);
+  if (!shouldLogTiming({ client: dimensions.client, ok: result.ok, status: errorInfo.status })) {
+    return result;
+  }
   console.log(
     JSON.stringify(
       buildTimingLine({
@@ -642,6 +646,7 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
         procedureType: type, // 'query' | 'mutation' | 'subscription'
         durationMs: Math.round(durationMs),
         ok: result.ok,
+        ...errorInfo,
         userId: ctx.userBearerFamily === 'uts' ? null : (ctx.user?.id ?? null),
         dimensions,
       })

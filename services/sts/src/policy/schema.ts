@@ -11,6 +11,7 @@ import {
   GithubRepositoryNameSchema,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
+  STS_SCOPE_WORKLOADS,
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
@@ -612,7 +613,9 @@ const CloudflareRoutePatternSchema = z
  * Workers the job deploys (empty for a job that deploys none) and `intendedRoutes` the zone route
  * patterns it may add or change for audit and review. `scriptTags` maps each Worker to its Cloudflare script tag.
  * A mint selects one tag by name, or every tag when `allowAllScripts` is set and the request
- * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide.
+ * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide,
+ * except for the two `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions allowed by
+ * `allowsAccountWideScripts`.
  */
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
@@ -668,7 +671,10 @@ export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
 
 export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 
-/** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
+/**
+ * The most mints a `github-oidc` grant may allow per hour through `maxPerHour`; `maxPerRun`
+ * has the separate `GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING`.
+ */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
 /** The most mints a read-only Vercel or non-fleet GCP grant may allow per hour. */
 export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
@@ -1014,7 +1020,11 @@ export const PolicySchema = z
     sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
     /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
     scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
+    /**
+     * CI deploy, migration-lease, and GitHub App token grants it may request: up to
+     * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
+     * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
+     */
     dynamic: z
       .array(DynamicGrantSchema)
       .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
@@ -1071,8 +1081,10 @@ export const PolicySnapshotEntrySchema = z.strictObject({
 export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
 
 /**
- * Dynamic grants (design 6.3): at most one entry per grant, lifetimes within the grant's ceiling,
- * and each grant only for the identity it was built for. `cloudflare-deploy` serves GitHub jobs.
+ * Dynamic grants (design 6.3): at most one `cloudflare-deploy` and one `db-migration-lease`
+ * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries,
+ * lifetimes within each grant's ceiling, and each grant only for the identity it was built for.
+ * `cloudflare-deploy` serves GitHub jobs.
  */
 function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   const problems: string[] = [];
@@ -1561,6 +1573,7 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   if (policy.workload === 'ci-deploy-bouncer') {
     return (
       identity.repository === 'Kilo-Org/bouncer' &&
+      identity.requireRefProtected === true &&
       identity.directWorkflow === true &&
       identity.repositoryId === '1395255492' &&
       sameList(identity.jobWorkflowRefs, [
@@ -1600,6 +1613,7 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
   if (!ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(policy.workload)) return false;
   if (
     identity.kind !== 'github-oidc' ||
+    identity.requireRefProtected !== true ||
     identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
     identity.environment !== 'production' ||
     !sameList(policy.environments, ['production'])
@@ -1917,6 +1931,15 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
     if (!isRegisteredStsScope(audience, scope, registry)) {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
     }
+    if (Object.hasOwn(STS_SCOPE_WORKLOADS, scope)) {
+      const allowedWorkloads: readonly string[] =
+        STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+      if (!allowedWorkloads.includes(policy.workload)) {
+        problems.push(
+          `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
+        );
+      }
+    }
   }
   for (const audience of policy.audiences) {
     if (STS_RESERVED_SCOPES.some(scope => scopeAudience(scope) === audience)) {
@@ -2093,6 +2116,11 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     if (identity.environment === undefined) {
       problems.push('a github-oidc policy that grants production must bind identity.environment');
     }
+    if (identity.repoContextRef !== undefined && identity.requireRefProtected !== true) {
+      problems.push(
+        'identity.repoContextRef requires identity.requireRefProtected: true on a production policy'
+      );
+    }
     const pinnedException = matchesPinnedPolicy(policy, identity);
     if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF) && !pinnedException) {
       problems.push(
@@ -2102,6 +2130,28 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   }
   if (policy.audiences.length > 0 && identity.environment === undefined) {
     problems.push('a github-oidc policy that grants tokens must bind identity.environment');
+  }
+  return problems;
+}
+
+/**
+ * Rules a policy served in one STS environment must meet when its GitHub identity binds the
+ * preview environment, whatever its case: every granted secret resolves from its own workload
+ * folder, and no alias targets /shared.
+ */
+function previewProblems(policy: Policy, identity: GithubIdentity): string[] {
+  if (identity.environment?.toLowerCase() !== 'preview') return [];
+  const problems: string[] = [];
+  const localOnly = new Set(policy.localOnlySecrets ?? []);
+  for (const name of policy.secrets) {
+    if (!localOnly.has(name)) {
+      problems.push(
+        `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+      );
+    }
+  }
+  if (Object.keys(policy.aliases ?? {}).length > 0) {
+    problems.push('a preview github-oidc policy cannot declare aliases into /shared');
   }
   return problems;
 }
@@ -2128,29 +2178,37 @@ export function policyFileProblems(
   }
   for (const environment of STS_ENVIRONMENTS) {
     const grants = policy.environmentGrants[environment];
-    if (grants === undefined) continue;
-    if (!policy.environments.includes(environment)) {
-      problems.push(
-        `environmentGrants.${environment} names an environment the policy does not list`
-      );
-    }
-    if (
-      grants.audiences.length +
-        grants.scopes.length +
-        grants.secrets.length +
-        grants.dynamic.length +
-        (grants.localOnlySecrets?.length ?? 0) ===
-        0 &&
-      Object.keys(grants.aliases ?? {}).length === 0
-    ) {
-      problems.push(`environmentGrants.${environment} grants nothing`);
-    }
-    for (const problem of appliedPolicyProblems(
-      effectivePolicy(policy, environment),
-      registry,
-      pins
-    )) {
-      if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
+    if (grants !== undefined) {
+      if (!policy.environments.includes(environment)) {
+        problems.push(
+          `environmentGrants.${environment} names an environment the policy does not list`
+        );
+      }
+      if (
+        grants.audiences.length +
+          grants.scopes.length +
+          grants.secrets.length +
+          grants.dynamic.length +
+          (grants.localOnlySecrets?.length ?? 0) ===
+          0 &&
+        Object.keys(grants.aliases ?? {}).length === 0
+      ) {
+        problems.push(`environmentGrants.${environment} grants nothing`);
+      }
+      const effective = effectivePolicy(policy, environment);
+      const effectiveProblems = appliedPolicyProblems(effective, registry, pins);
+      if (effective.identity.kind === 'github-oidc') {
+        effectiveProblems.push(...previewProblems(effective, effective.identity));
+      }
+      for (const problem of effectiveProblems) {
+        if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
+      }
+    } else if (policy.environments.includes(environment)) {
+      const effective = effectivePolicy(policy, environment);
+      if (effective.identity.kind !== 'github-oidc') continue;
+      for (const problem of previewProblems(effective, effective.identity)) {
+        if (!problems.includes(problem)) problems.push(problem);
+      }
     }
   }
   return problems;

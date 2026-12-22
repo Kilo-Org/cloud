@@ -4,20 +4,20 @@ import {
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
 } from '@/lib/security-agent/core/constants';
-import type { DependabotAlertsAvailability } from '@/lib/security-agent/core/types';
+import type {
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  DependabotAlertsAvailability,
+} from '@/lib/security-agent/core/types';
+import type { SecuritySeverity } from '@kilocode/app-shared/security-agent';
 
-export type SlaConfig = {
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-};
+export type { AutoAnalysisMinSeverity, AutoRemediationMinSeverity };
+
+export type SlaConfig = Record<SecuritySeverity, number>;
 
 export type AnalysisMode = 'auto' | 'shallow' | 'deep';
 export type AutoDismissConfidenceThreshold = 'high' | 'medium' | 'low';
-export type AutoAnalysisMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type AutoRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type NotificationMinSeverity = 'critical' | 'high' | 'medium' | 'low';
+export type NotificationMinSeverity = SecuritySeverity;
 export type RepositorySelectionMode = 'all' | 'selected';
 
 export type SecurityRepository = {

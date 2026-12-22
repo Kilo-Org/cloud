@@ -275,6 +275,36 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'internal_or_infra',
     rationale: 'Authenticated loopback-only readiness probe for local Factory sign-in.',
   },
+  '/api/factory/content/[versionId]': {
+    status: 'excluded',
+    reason: 'binary_or_stream',
+    rationale:
+      'Owner-scoped private content download in the personal Factory API; not a tRPC/MCP capability.',
+  },
+  '/api/factory/configurations': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory configuration API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/configurations/[configurationId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory configuration read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/configurations/[configurationId]/journal': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory configuration journal API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/configurations/[configurationId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped immutable Factory configuration revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',

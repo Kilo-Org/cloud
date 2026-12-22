@@ -1,12 +1,13 @@
 import {
   brokerProofFromEnv,
-  readLegacyBinding,
+  createStsSourceReadMarker,
+  createWorkerSecretReader,
+  requireWorkerEnvironment,
   secretsSource as sharedSecretsSource,
-  workerSecretsFor,
+  WORKER_ENV_ERROR_MESSAGE,
   type BrokerProofEnv,
   type BundleBinding,
   type LegacySecretValue,
-  type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 /**
@@ -42,11 +43,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function gmailPushBrokerProof(
   env: Pick<GmailPushSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
 ) {
-  return brokerProofFromEnv(
-    env,
-    'cloudflare-gmail-push',
-    env.WORKER_ENV === 'development' ? 'development' : 'production'
-  );
+  return brokerProofFromEnv(env, 'cloudflare-gmail-push', requireWorkerEnvironment(env.WORKER_ENV));
 }
 
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
@@ -59,17 +56,13 @@ export function secretsSource(
 /** The fixed event the first non-empty value production serves in an isolate logs, once. */
 export const STS_SOURCE_READ_EVENT = 'gmail_push_secret_source_read';
 
-let stsReadLogged = false;
-
-function logStsReadOnce(value: string): void {
-  if (stsReadLogged || value === '') return;
-  stsReadLogged = true;
-  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
-}
+const stsReadMarker = createStsSourceReadMarker(() =>
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' })
+);
 
 /** Test-only: re-arm the once-per-isolate marker. */
 export function resetStsReadMarkerForTest(): void {
-  stsReadLogged = false;
+  stsReadMarker.resetForTest();
 }
 
 /**
@@ -78,24 +71,13 @@ export function resetStsReadMarkerForTest(): void {
  * (the Worker request or queue batch): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export async function readGmailPushSecret(
-  env: GmailPushSecretsEnv,
-  name: GmailPushSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const source = secretsSource(env);
-  if (source === undefined) {
-    throw new Error('WORKER_ENV must be either "production" or "development"');
-  }
-  if (source === 'secrets-store') return readLegacySecret(env, name);
-  const value = await workerSecretsFor(env.STS, { brokerProof: gmailPushBrokerProof(env) }).get(
-    name,
-    ctx
-  );
-  logStsReadOnce(value);
-  return value;
-}
-
-async function readLegacySecret(env: LegacyBindings, name: GmailPushSecretName): Promise<string> {
-  return readLegacyBinding(env, BINDINGS[name]);
-}
+export const readGmailPushSecret = createWorkerSecretReader<
+  GmailPushSecretsEnv,
+  GmailPushSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: WORKER_ENV_ERROR_MESSAGE,
+  bindingName: name => BINDINGS[name],
+  brokerProof: gmailPushBrokerProof,
+  onStsValue: value => stsReadMarker.record(value),
+});

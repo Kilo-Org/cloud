@@ -5,6 +5,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { AccessTokenKeys } from '../account/bearer';
 import type { UtsConfig } from '../env';
+import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
 import { requestNetwork } from '../signin/network';
 import { ipv6LoopbackRedirectPage, logoutConfirmPage, messagePage } from '../signin/pages';
@@ -14,6 +15,12 @@ import type { SignInAccess } from '../signin/store';
 import type { ThirdPartyClients } from '../third-party/clients';
 import { matchesRegisteredThirdPartyRedirect } from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
+import type { LogoutTokenSignerAccess } from '../token/mint';
+import type { BackchannelLogoutTarget } from './backchannel-logout-dispatch';
+import {
+  type BackchannelLogoutOutboxAccess,
+  sweepBackchannelLogouts,
+} from './backchannel-logout-outbox';
 import {
   identifyClient,
   isPreregisteredThirdPartyRedirect,
@@ -57,6 +64,11 @@ export type EndSessionDeps = {
   clients: ThirdPartyClients;
   signInStore: SignInAccess;
   publish: FeedPublish;
+  /** Optional Logout Token signer + waitUntil hook for OIDC Back-Channel Logout 1.0 delivery. */
+  signLogoutToken?: LogoutTokenSignerAccess;
+  backchannelOutbox?: BackchannelLogoutOutboxAccess;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  fetchImpl?: typeof fetch;
 };
 
 /** The longest `state` UTS carries back, as at the authorization endpoint. */
@@ -269,11 +281,54 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
   if (posted.status !== 'present' || posted.value !== binding) {
     return confirmation(binding, false);
   }
+  let entries: FeedEntry[] = [];
+  let logoutTargets: BackchannelLogoutTarget[] = [];
   try {
     const hash = await sha256(cookie);
-    const entries = await deps.signInStore(store =>
-      store.endSession(deps.config.environment, hash)
+    const ended = await deps.signInStore(async store =>
+      deps.signLogoutToken !== undefined && store.endSessionWithBackchannelLogouts !== undefined
+        ? await store.endSessionWithBackchannelLogouts(deps.config.environment, hash)
+        : {
+            feedEntries: await store.endSession(deps.config.environment, hash),
+            targets: [] as BackchannelLogoutTarget[],
+          }
     );
+    entries = ended.feedEntries;
+    logoutTargets = ended.targets;
+  } catch (error) {
+    if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);
+    return refusal('Signing out could not complete because of a server error.', 500);
+  }
+  // Trigger an immediate best-effort sweep scoped to the sessions just revoked in this transaction
+  // so reachable RPs receive Logout Tokens right away (marking outbox rows `sent` to avoid
+  // duplicate cron sends), while transient failures or Worker eviction are retried by the cron.
+  if (
+    deps.signLogoutToken !== undefined &&
+    deps.backchannelOutbox !== undefined &&
+    logoutTargets.length > 0
+  ) {
+    const sids = [...new Set(logoutTargets.map(target => target.sid))];
+    const work = sweepBackchannelLogouts({
+      outbox: deps.backchannelOutbox,
+      config: deps.config,
+      signLogoutToken: deps.signLogoutToken,
+      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+      sids,
+      batchSize: sids.length,
+      maxRounds: 1,
+      prune: false,
+    }).catch(error => {
+      console.error(
+        JSON.stringify({
+          event: 'uts.op_backchannel_logout.kick_failed',
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+    });
+    if (deps.waitUntil !== undefined) deps.waitUntil(work);
+    else await work;
+  }
+  try {
     if ((await deps.publish(entries)) === 'unpublished') return confirmation(binding, true);
   } catch (error) {
     if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);

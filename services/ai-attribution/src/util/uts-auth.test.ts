@@ -1,4 +1,10 @@
 import { Hono } from 'hono';
+import {
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_BLOCKED_SUBJECT,
@@ -21,8 +27,8 @@ import {
 const USER_ID = 'uts-fixture-user';
 const ORGANIZATION_ID = '3f2f6f06-9d2e-4b41-9e0b-5cbb1c1e0001';
 const AUDIENCE = 'ai-attribution';
-const READ_SCOPE = 'ai-attribution:identity.read';
-const WRITE_SCOPE = 'ai-attribution:attributions.write';
+const READ_SCOPE = AI_ATTRIBUTION_IDENTITY_READ_SCOPE;
+const WRITE_SCOPE = AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE;
 
 /**
  * A cold gate with its own keys per case: the isolation the gate's own suite uses, so one case
@@ -109,6 +115,48 @@ async function call(
 }
 
 describe('the attribution UTS arm', () => {
+  it('binds each route to its canonical registry scope and constraints', () => {
+    expect(ATTRIBUTION_UTS_ROUTES).toEqual({
+      identityRead: {
+        scope: AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+        requiresSession: true,
+        org: 'required',
+      },
+      attributionsWrite: {
+        scope: AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+        requiresSession: true,
+        org: 'required',
+      },
+    });
+    for (const route of Object.values(ATTRIBUTION_UTS_ROUTES)) {
+      expect(utsScopeEntry(route.scope)).toMatchObject({
+        audience: AUDIENCE,
+        requiresSession: true,
+        requiresOrgClaim: true,
+      });
+    }
+  });
+
+  it('consults the canonical scope registry when constructing each route', async () => {
+    const contracts = jest.requireActual('@kilocode/uts-contracts') as typeof UtsContracts;
+    const lookup = jest.fn(contracts.utsScopeEntry);
+    jest.resetModules();
+    jest.doMock('@kilocode/uts-contracts', () => ({
+      ...contracts,
+      utsScopeEntry: lookup,
+    }));
+    try {
+      const { ATTRIBUTION_UTS_ROUTES: routes } = await import('./auth');
+      expect(lookup).toHaveBeenCalledWith(AI_ATTRIBUTION_IDENTITY_READ_SCOPE);
+      expect(lookup).toHaveBeenCalledWith(AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE);
+      expect(routes.identityRead.scope).toBe(AI_ATTRIBUTION_IDENTITY_READ_SCOPE);
+      expect(routes.attributionsWrite.scope).toBe(AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE);
+    } finally {
+      jest.dontMock('@kilocode/uts-contracts');
+      jest.resetModules();
+    }
+  });
+
   it('admits a signed token for the route scope and reports the live membership role', async () => {
     const checkIdentity = jest.fn(admitsMember);
     const harness = await setup(checkIdentity);

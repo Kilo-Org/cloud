@@ -241,6 +241,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         fetch: deps.fetch,
         signal: stop.signal,
         now,
+        waitUntil,
       });
       return finish(response, reason, detail);
     } finally {

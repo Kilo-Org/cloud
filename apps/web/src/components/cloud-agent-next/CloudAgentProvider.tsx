@@ -31,7 +31,6 @@ import { createWorktreeReviewSend, type WorktreeReviewSendApi } from './worktree
 import { MarkdownParseCacheProvider } from './markdown-parse-cache';
 import { createWebSessionTranscriptCache, transcriptCacheScope } from './session-transcript-cache';
 import { createWebSessionResolver } from './session-resolver';
-import { dbSessionsAtom } from './store/db-session-atoms';
 import { serializeBackgroundActivityReads } from '@kilocode/cloud-agent-sdk/background-activity';
 import {
   activeSessionsForResolution,
@@ -46,6 +45,7 @@ import {
   requestChatStreamTicket,
   streamTicketAuthRequiredAtom,
 } from './chat-stream-ticket';
+import type { CloudAgentMode } from '@kilocode/app-shared/agent-profile';
 
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
@@ -253,14 +253,7 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
               ),
             ]
           );
-          if (workspaceSessionId) return workspaceSessionId;
-          return storeRef.current
-            .get(dbSessionsAtom)
-            .find(
-              session =>
-                session.session_id === kiloSessionId &&
-                session.organization_id === (organizationId ?? null)
-            )?.cloud_agent_session_id;
+          return workspaceSessionId;
         },
         getSession: kiloSessionId =>
           trpcClient.cliSessionsV2.get.query(
@@ -444,22 +437,13 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
       },
 
       prepare: async input => {
-        // PrepareInput.mode is string; tRPC schema expects the specific union
-        type AgentMode =
-          | 'code'
-          | 'plan'
-          | 'debug'
-          | 'orchestrator'
-          | 'ask'
-          | 'build'
-          | 'architect'
-          | 'custom';
+        // PrepareInput.mode is string; tRPC schema expects the accepted mode union
         const castInput = {
           ...input,
           initialPayload: input.initialPayload
             ? normalizeTransportPayload(input.initialPayload)
             : undefined,
-          mode: input.mode as AgentMode,
+          mode: input.mode as CloudAgentMode,
         };
         const result = organizationId
           ? await trpcClient.organizations.cloudAgentNext.prepareSession.mutate({

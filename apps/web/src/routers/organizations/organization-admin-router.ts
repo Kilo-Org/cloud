@@ -41,6 +41,10 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+} from '@kilocode/app-shared/commerce';
 import { AdminCreditTransactionSchema, OrganizationsApiGetResponseSchema } from '@/types/admin';
 import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscription-statuses';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -59,6 +63,7 @@ import {
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
+import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -247,16 +252,9 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
   managedByOrganization: z.object({ id: z.uuid(), name: z.string() }),
   agreement: z
     .object({
-      state: z.enum(['pending_payment', 'active', 'cancel_at_period_end', 'ended']),
-      processingCondition: z.enum([
-        'ready',
-        'manual',
-        'blocked',
-        'overallocated',
-        'failed',
-        'suspended_for_review',
-      ]),
-      tier: z.enum(['tier_19', 'tier_49', 'tier_199']),
+      state: z.enum(KILO_PASS_ORG_AGREEMENT_STATES),
+      processingCondition: z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS),
+      tier: z.enum(KILO_PASS_TIERS),
       tierName: z.string().min(1),
       cadence: z.enum(['monthly', 'yearly']),
       purchasedPassCapacity: z.number().int().nonnegative(),
@@ -442,6 +440,8 @@ export const organizationAdminRouter = createTRPCRouter({
             .select({
               id: organizations.id,
               parent_organization_id: organizations.parent_organization_id,
+              directory_id: organizations.directory_id,
+              directory_group_id: organizations.directory_group_id,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
             })
@@ -460,6 +460,15 @@ export const organizationAdminRouter = createTRPCRouter({
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'Organization hierarchy changed; retry the operation',
+            });
+          }
+          if (
+            (before?.directory_id || before?.directory_group_id) &&
+            input.parentOrganizationId !== currentParentId
+          ) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: "Unbind the directory before changing the organization's parent",
             });
           }
 
@@ -1113,9 +1122,9 @@ export const organizationAdminRouter = createTRPCRouter({
               processingCondition: agreementRow.agreement.processing_condition,
               tier: agreementRow.tier,
               tierName:
-                agreementRow.tier === 'tier_19'
+                agreementRow.tier === KiloPassTier.Tier19
                   ? 'Starter'
-                  : agreementRow.tier === 'tier_49'
+                  : agreementRow.tier === KiloPassTier.Tier49
                     ? 'Pro'
                     : 'Expert',
               cadence: agreementRow.agreement.cadence,

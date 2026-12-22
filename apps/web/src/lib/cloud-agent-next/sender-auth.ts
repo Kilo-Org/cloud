@@ -11,6 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { isLocalStsIssuer, isOutsideVercel } from '@kilocode/web-shared/lib/sts-deployment';
 import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
@@ -31,7 +32,7 @@ import {
 type CloudAgentScope = { audience: 'cloud-agent-next'; scope: `cloud-agent-next:${string}` };
 type ResolvedSender = 'legacy' | 'sts' | 'local-sts';
 
-export const CLOUD_AGENT_NEXT_CANONICAL_URL = 'https://cloud-agent-next.kilosessions.ai';
+export const CLOUD_AGENT_NEXT_CANONICAL_URL = CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN;
 
 const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
 const localWorkerPort = localWorkerOrigin === null ? null : Number(new URL(localWorkerOrigin).port);

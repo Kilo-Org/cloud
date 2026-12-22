@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   SecurityAuditLogAction,
   SecurityAuditLogActorType,
@@ -7,12 +9,17 @@ import {
 import {
   SECURITY_FINDING_AUDIT_SCHEMA_VERSION,
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
   buildSecurityFindingAuditHumanActor,
   buildSecurityFindingAuditLogValues,
   buildSecurityFindingAuditSnapshot,
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   insertSecurityFindingAuditEvents,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type NewSecurityFindingAuditLogValues,
   type SecurityFindingAuditBatchWriterDb,
   type SecurityFindingAuditEventFinding,
@@ -67,6 +74,17 @@ const baseInput = {
 };
 
 describe('security finding audit contract', () => {
+  it('binds the superseded marker in SQL instead of interpolating a raw literal', () => {
+    const rendered = new PgDialect().sqlToQuery(
+      sql`ignored_reason LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} OR ignored_reason = ${SECURITY_FINDING_SUPERSEDED_REASON_PREFIX}::text || canonical_id`
+    );
+
+    expect(rendered.sql).toBe(
+      'ignored_reason LIKE $1 OR ignored_reason = $2::text || canonical_id'
+    );
+    expect(rendered.params).toEqual(['superseded:%', 'superseded:']);
+  });
+
   it('builds compact snapshots with normalized timestamps only', () => {
     const snapshot = buildSecurityFindingAuditSnapshot(finding);
 
@@ -453,5 +471,59 @@ describe('security finding audit contract', () => {
       ])
     ).rejects.toThrow('owner does not match');
     expect(insert).not.toHaveBeenCalled();
+  });
+});
+
+describe('security finding audit owner helpers', () => {
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('derives the audit owner from scope owners', () => {
+    expect(toSecurityFindingAuditOwner({ organizationId })).toEqual({
+      type: 'organization',
+      organizationId,
+    });
+    expect(toSecurityFindingAuditOwner({ userId: 'user_123' })).toEqual({
+      type: 'user',
+      userId: 'user_123',
+    });
+  });
+
+  it('derives the audit owner from finding rows, preferring organization ownership', () => {
+    expect(
+      toSecurityFindingAuditOwner({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: 'user_123',
+      })
+    ).toEqual({ type: 'organization', organizationId });
+    expect(
+      toSecurityFindingAuditOwner({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user_123',
+      })
+    ).toEqual({ type: 'user', userId: 'user_123' });
+  });
+
+  it('rejects sources without an owner', () => {
+    expect(() =>
+      toSecurityFindingAuditOwner({ owned_by_organization_id: null, owned_by_user_id: null })
+    ).toThrow(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+    expect(() => securityFindingAuditOwnerKeyPart({})).toThrow(
+      SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE
+    );
+  });
+
+  it('formats the canonical audit key prefix for both owner kinds', () => {
+    expect(securityFindingAuditOwnerKeyPart({ organizationId })).toBe(
+      `organization:${organizationId}`
+    );
+    expect(securityFindingAuditOwnerKeyPart({ owned_by_user_id: 'user_123' })).toBe(
+      'user:user_123'
+    );
+    expect(
+      deriveSecurityFindingAuditEventKey([
+        securityFindingAuditOwnerKeyPart({ organizationId }),
+        finding.id,
+      ])
+    ).toBe(`security_finding_audit:v1:organization%3A${organizationId}:${finding.id}`);
   });
 });

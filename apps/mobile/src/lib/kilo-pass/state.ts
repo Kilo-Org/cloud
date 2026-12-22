@@ -1,4 +1,9 @@
-import { isKiloPassSubscriptionEndedStatus, KILO_PASS_TITLE } from '@kilocode/app-shared/commerce';
+import {
+  isKiloPassSubscriptionEndedStatus,
+  KILO_PASS_TITLE,
+  KiloPassTier,
+  type KiloPassTierValue,
+} from '@kilocode/app-shared/commerce';
 
 import { i18n } from '@/i18n';
 import { formatDate, formatPrefixedMoney } from '@/lib/format';
@@ -11,7 +16,7 @@ import { parseTimestamp } from '@/lib/utils';
  * while the mapper stays a pure function a node test can call.
  */
 export type KiloPassSubscription = {
-  tier: 'tier_19' | 'tier_49' | 'tier_199';
+  tier: KiloPassTierValue;
   cadence: 'monthly' | 'yearly';
   /** The provider reports statuses as an open set. */
   status: string;
@@ -33,10 +38,10 @@ export type KiloPassSubscription = {
 
 /** The plan's tier name, keyed by the tier the server stores. */
 const TIER_LABEL_KEYS = {
-  tier_19: 'kiloPass.tierStarter',
-  tier_49: 'kiloPass.tierPro',
-  tier_199: 'kiloPass.tierExpert',
-} as const satisfies Record<KiloPassSubscription['tier'], string>;
+  [KiloPassTier.Tier19]: 'kiloPass.tierStarter',
+  [KiloPassTier.Tier49]: 'kiloPass.tierPro',
+  [KiloPassTier.Tier199]: 'kiloPass.tierExpert',
+} as const satisfies Record<KiloPassTierValue, string>;
 
 /** The tier's own name, for a row that names the plan without its cadence. */
 export function kiloPassTierLabel(tier: KiloPassSubscription['tier']): string {

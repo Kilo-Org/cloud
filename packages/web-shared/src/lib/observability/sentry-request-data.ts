@@ -14,15 +14,62 @@ import { FILTERED_VALUE } from '@kilocode/web-shared/lib/observability/sentry-se
 // this request carries. The rest of the request is kept.
 const EXTRA_REDACTED_QUERY_KEYS = new Set(['installstate']);
 
-// Decode a raw query component the way URLSearchParams would, so
-// percent-encoded forms are compared against their decoded value. Malformed
-// percent-encoding is left in its raw form.
-function decodeQueryComponent(raw: string): string {
-  try {
-    return decodeURIComponent(raw.replace(/\+/g, ' '));
-  } catch {
-    return raw;
+function isPercentEscape(input: string, index: number): boolean {
+  if (input[index] !== '%' || index + 2 >= input.length) {
+    return false;
   }
+  const high = input.charCodeAt(index + 1);
+  const low = input.charCodeAt(index + 2);
+  return (
+    ((high >= 48 && high <= 57) || (high >= 65 && high <= 70) || (high >= 97 && high <= 102)) &&
+    ((low >= 48 && low <= 57) || (low >= 65 && low <= 70) || (low >= 97 && low <= 102))
+  );
+}
+
+function decodePercentRun(run: string): string {
+  let decoded = '';
+  let index = 0;
+  while (index < run.length) {
+    let consumed = false;
+    for (let bytes = 1; bytes <= 4 && index + bytes * 3 <= run.length; bytes++) {
+      try {
+        decoded += decodeURIComponent(run.slice(index, index + bytes * 3));
+        index += bytes * 3;
+        consumed = true;
+        break;
+      } catch {
+        // Try a longer UTF-8 sequence before leaving this byte in its raw form.
+      }
+    }
+    if (!consumed) {
+      decoded += run.slice(index, index + 3);
+      index += 3;
+    }
+  }
+  return decoded;
+}
+
+// Decode a raw query component the way URLSearchParams would, so
+// percent-encoded forms are compared against their decoded value. Valid escapes
+// are decoded even when another escape in the value is malformed.
+function decodeQueryComponent(raw: string): string {
+  const input = raw.replace(/\+/g, ' ');
+  let decoded = '';
+  let index = 0;
+  while (index < input.length) {
+    if (!isPercentEscape(input, index)) {
+      decoded += input[index];
+      index++;
+      continue;
+    }
+    let end = index;
+    while (isPercentEscape(input, end)) {
+      end += 3;
+    }
+    decoded += decodePercentRun(input.slice(index, end));
+    index = end;
+  }
+  return decoded;
 }
 
 // A value that holds its own query, such as `callbackPath=/pages-auth?state=...`,
@@ -30,14 +77,35 @@ function decodeQueryComponent(raw: string): string {
 // whole value is dropped rather than parsed against the key deny list.
 const NESTED_QUERY_VALUE = /[?&=]/;
 
+// A path-shaped value can carry a capability token, in a literal or a
+// percent-encoded path, so it is dropped as well.
+const CAPABILITY_PATH_VALUE =
+  /(?:^|\/)(?:s|share|users\/accept-invite|device-auth\/codes)\/[^/?#&\s"']+/;
+
+// A nested URL can be percent-encoded more than once. Decode a bounded number of
+// times so every encoded form is matched without accepting arbitrary input depth.
+const MAX_QUERY_VALUE_DECODE_DEPTH = 4;
+
+function decodeQueryValue(raw: string): string {
+  let decoded = raw;
+  for (let depth = 0; depth < MAX_QUERY_VALUE_DECODE_DEPTH; depth++) {
+    const next = decodeQueryComponent(decoded);
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded;
+}
+
 // One predicate for every query form: URL, string, array, and object. Keys are
 // matched after URL-decoding and case-folding.
 function isRedactedQueryParam(rawKey: string, rawValue: string): boolean {
   const key = decodeQueryComponent(rawKey).toLowerCase();
+  const value = decodeQueryValue(rawValue);
   return (
     SENSITIVE_QUERY_PARAMS.has(key) ||
     EXTRA_REDACTED_QUERY_KEYS.has(key) ||
-    NESTED_QUERY_VALUE.test(decodeQueryComponent(rawValue))
+    NESTED_QUERY_VALUE.test(value) ||
+    CAPABILITY_PATH_VALUE.test(value)
   );
 }
 

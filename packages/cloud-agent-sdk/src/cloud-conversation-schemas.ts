@@ -45,6 +45,24 @@ export function isValidCloudAgentEvent(event: unknown): event is CloudAgentEvent
   return cloudAgentEventSchema.safeParse(event).success;
 }
 
+/**
+ * One stored runtime agent's metadata, shared by session metadata, the SDK
+ * session config, and the web getSession output so the fields cannot drift.
+ */
+export const cloudRuntimeAgentSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  mode: z.enum(['primary', 'subagent', 'all']).optional(),
+  hidden: z.boolean().optional(),
+  disable: z.boolean().optional(),
+  model: z.string().optional(),
+  variant: z.string().optional(),
+});
+export type CloudRuntimeAgent = z.infer<typeof cloudRuntimeAgentSchema>;
+
+export const cloudRuntimeAgentsSchema = z.array(cloudRuntimeAgentSchema).optional();
+export type CloudRuntimeAgents = z.infer<typeof cloudRuntimeAgentsSchema>;
+
 export const cloudSessionMetadataSchema = z.object({
   sessionId: z.string().min(1),
   kiloSessionId: z.string().optional(),
@@ -70,19 +88,7 @@ export const cloudSessionMetadataSchema = z.object({
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
   createdOnPlatform: z.string().nullable().optional(),
   profileId: z.string().nullable().optional(),
-  runtimeAgents: z
-    .array(
-      z.object({
-        slug: z.string(),
-        name: z.string(),
-        mode: z.enum(['primary', 'subagent', 'all']).optional(),
-        hidden: z.boolean().optional(),
-        disable: z.boolean().optional(),
-        model: z.string().optional(),
-        variant: z.string().optional(),
-      })
-    )
-    .optional(),
+  runtimeAgents: cloudRuntimeAgentsSchema,
 });
 
 const sessionGoalSchema = z
@@ -225,7 +231,7 @@ export const cloudSessionMessagesPageInputSchema = z.object({
  * control-plane route caps each detail line, ingest guards the capture time to
  * an integer, and the page strips output tails).
  */
-export const preparationAttemptPageSchema = z.object({
+export const preparationAttemptBaseSchema = z.object({
   id: z.string(),
   triggerMessageId: z.string(),
   status: z.enum(['running', 'completed', 'failed']),
@@ -233,8 +239,34 @@ export const preparationAttemptPageSchema = z.object({
   completedAt: z.number().optional(),
   safeError: z.string().optional(),
   revision: z.number(),
+});
+
+export const preparationAttemptPageSchema = preparationAttemptBaseSchema.extend({
   steps: z.array(preparationStepSchema),
 });
+
+/**
+ * The failure payload shared by queued-message snapshots and live
+ * `cloud.message.failed` events. Both boundaries derive from this declaration
+ * so a field or its optionality cannot drift between replay and live delivery.
+ */
+export const cloudMessageFailedPayloadSchema = z.object({
+  messageId: z.string(),
+  // Historically live payloads passed `completionSource` through unchecked and
+  // snapshots stripped unknown keys, so a malformed scalar drops itself instead
+  // of failing the whole event or snapshot page.
+  executionId: z.string().optional().catch(undefined),
+  status: z.string().optional(),
+  delivery: z.enum(['queued', 'sent']).optional(),
+  accepted: z.boolean().optional(),
+  completionSource: z.string().optional().catch(undefined),
+  reason: z.string().optional(),
+  attempts: z.number().optional().catch(undefined),
+  error: z.string().optional(),
+  failure: z.unknown().optional(),
+  billingFailure: customerBillingFailureSchema.optional().catch(undefined),
+});
+export type CloudMessageFailedPayload = z.infer<typeof cloudMessageFailedPayloadSchema>;
 
 /**
  * The page's copy of one queued or failed turn. The shape is closed: the page
@@ -248,18 +280,7 @@ export const queuedMessageSnapshotSchema = z.object({
   delivery: z.enum(['queued', 'sent']).optional(),
   turnType: z.literal('command').optional(),
   completedAt: z.number().optional(),
-  terminalFailure: z
-    .object({
-      messageId: z.string(),
-      status: z.string().optional(),
-      delivery: z.enum(['queued', 'sent']).optional(),
-      accepted: z.boolean().optional(),
-      error: z.string().optional(),
-      reason: z.string().optional(),
-      billingFailure: customerBillingFailureSchema.optional().catch(undefined),
-      timestamp: z.number(),
-    })
-    .optional(),
+  terminalFailure: cloudMessageFailedPayloadSchema.extend({ timestamp: z.number() }).optional(),
 });
 
 const cloudV1MessagesPageWireSchema = z.object({

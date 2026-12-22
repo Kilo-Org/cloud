@@ -12,10 +12,8 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants } from '../db/schema';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
-import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
-  authorityVersionFenceSql,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
@@ -24,6 +22,7 @@ import {
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
+  subjectHoldState,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -49,7 +48,7 @@ import type {
 const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 
 /**
- * The narrow scopes `kilo-cli` can mint silently for a non-SSO organization using its primary
+ * The narrow scopes `kilo-cli` can mint silently for an organization using its primary
  * account-scoped DPoP refresh grant:
  * - `kilo-api:permission-policy.read`: read-only org policy scope for an authenticated `kilo-cli`
  *   primary grant (`profile.read` + `gateway:inference`). Cannot be stored on an account-scoped
@@ -58,8 +57,9 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  *   (no RFC 6749 §6 scope widening).
  * - `session-sync:grants.exchange` and `kilo-api:cloud-agent.sessions.read`: admitted only
  *   when the primary grant already holds the requested scope (no RFC 6749 §6 scope widening).
- * Enterprise SSO-enforced organizations always return `interaction_required` so strict
- * single-connection WorkOS proof is never bypassed.
+ * Enterprise SSO-enforced organizations require the primary grant to carry `'sso'` AMR and the
+ * organization's exact live single-connection WorkOS proof; grants without matching proof return
+ * `interaction_required` so strict single-connection WorkOS proof is never bypassed.
  */
 const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
@@ -117,42 +117,6 @@ function grantAuthorityState(
     cliPolicy,
     cliCurrent: cliPolicy ? cliOrgAuthorityIsCurrent(authority, proof) : false,
   };
-}
-
-/**
- * How the subject's own hold fences a grant right now: `temporary` while a hold transaction holds
- * the subject's shared lock, or a prepared hold masked an otherwise active account; `held` for any
- * other prepared hold, which still makes the subject's grants not current; `fenced` when the
- * caller's `authorityVersion` has been superseded by a newer subject operation; `null` when clear.
- * The lock is a separate statement so the hold and version probes take a fresh `READ COMMITTED`
- * snapshot strictly after it, and both probes run in the one query. A `temporary` hold clears
- * without the account being blocked, so a caller answers a retryable 503 instead of the terminal
- * refusal that would make a client delete its credentials.
- */
-async function subjectHoldState(
-  tx: UtsDb,
-  subject: string,
-  authorityVersion?: number
-): Promise<'temporary' | 'held' | 'fenced' | null> {
-  if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
-  const versionFenced = authorityVersionFenceSql(subject, authorityVersion);
-  const { rows } = await tx.execute<{
-    savedStatus: string | null;
-    hasHold: boolean;
-    versionFenced: boolean;
-  }>(sql`
-    SELECT
-      h.saved_status AS "savedStatus",
-      (h.intent_id IS NOT NULL) AS "hasHold",
-      ${versionFenced} AS "versionFenced"
-    FROM (SELECT 1) AS probe
-    LEFT JOIN uts.authority_holds AS h
-      ON h.subject = ${subject} AND h.state = 'prepared'
-  `);
-  const row = rows[0];
-  if (row === undefined) return null;
-  if (row.hasHold) return row.savedStatus === 'active' ? 'temporary' : 'held';
-  return row.versionFenced ? 'fenced' : null;
 }
 
 /**
@@ -338,7 +302,19 @@ export async function refreshFirstParty(
     if (cli.kind === 'not_member') return { outcome: 'org_denied' };
     // Never answer terminal `invalid_grant` for an organization-side SSO misconfiguration; that
     // would make `kilo-cli` discard its healthy personal refresh grant.
-    if (cli.kind === 'invalid_sso' || cli.kind === 'required') {
+    if (cli.kind === 'invalid_sso') {
+      return { outcome: 'interaction_required' };
+    }
+    // An SSO-enforced organization requires strict single-connection WorkOS proof. A personal
+    // grant minted through that exact connection already carries it (stamped from the approving
+    // browser session and re-checked for liveness above); non-SSO grants or proofs for another
+    // organization continue to answer `interaction_required`.
+    if (
+      cli.kind === 'required' &&
+      (!grant.amr.includes('sso') ||
+        grant.selectedSsoConnection !== cli.connection ||
+        grant.selectedSsoOrganization !== cli.organization)
+    ) {
       return { outcome: 'interaction_required' };
     }
     if (authority === null || authority.kind !== 'member') return { outcome: 'org_denied' };
@@ -425,6 +401,7 @@ export async function refreshFirstParty(
     scopes: chosen.scopes,
     tokenIds,
     grantExpiresAt: new Date(grant.expiresAt),
+    ...(grant.parentId === null ? {} : { isChildGrant: true as const }),
     ...(grant.revision === null ? {} : { grantRevision: Number(grant.revision) }),
   };
 }

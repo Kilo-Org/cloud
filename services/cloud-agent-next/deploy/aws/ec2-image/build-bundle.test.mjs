@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { buildBundle, parseSystemdUnits } from './build-bundle.mjs';
 import { signProxyRelease } from './sign-proxy-release.mjs';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from '../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -47,6 +51,7 @@ test('bundles the release layer and the runtime archives with a manifest that in
     assert.ok(
       listed.includes('./install') &&
         listed.includes('./systemd-units.manifest') &&
+        listed.includes('./aws-stack-proxy-constants.mjs') &&
         listed.includes('./stack-proxy.mjs') &&
         listed.includes('./proxy-claim.mjs') &&
         listed.includes('./proxy-updater.mjs') &&
@@ -60,6 +65,11 @@ test('bundles the release layer and the runtime archives with a manifest that in
     execFileSync('mkdir', [unpacked]);
     execFileSync('tar', ['-xzf', output, '-C', unpacked]);
     execFileSync('shasum', ['-a', '256', '-c', 'manifest.sha256'], { cwd: unpacked });
+    const bundledConstants = await import(
+      pathToFileURL(join(unpacked, 'aws-stack-proxy-constants.mjs'))
+    );
+    assert.equal(bundledConstants.AWS_STACK_PROXY_VM_ADDRESS, AWS_STACK_PROXY_VM_ADDRESS);
+    assert.equal(bundledConstants.AWS_STACK_PROXY_VM_PORT, AWS_STACK_PROXY_VM_PORT);
     assert.deepEqual(
       readFileSync(join(unpacked, 'release-keys.json')),
       readFileSync(new URL('./release-keys.json', import.meta.url))
@@ -141,6 +151,35 @@ test('refuses to bundle an empty trust store or private key material', async () 
       buildBundle(output, undefined, { releaseKeys }),
       /Ed25519 or ML-DSA-87 public key/
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('refuses unsupported SPKI public key algorithms in the release trust store', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
+  try {
+    const releaseKeys = join(root, 'test-keys.json');
+    const output = join(root, 'bundle.tar.gz');
+    const ed25519Pem = generateKeyPairSync('ed25519').publicKey.export({
+      type: 'spki',
+      format: 'pem',
+    });
+    const unsupported = [
+      generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey,
+      generateKeyPairSync('ed448').publicKey,
+    ];
+    for (const key of unsupported) {
+      const pem = key.export({ type: 'spki', format: 'pem' });
+      for (const keys of [{ unsupported: pem }, { test: ed25519Pem, unsupported: pem }]) {
+        writeFileSync(releaseKeys, JSON.stringify(keys));
+        await assert.rejects(
+          buildBundle(output, undefined, { releaseKeys }),
+          /Ed25519 or ML-DSA-87 public key/
+        );
+        assert.equal(existsSync(output), false);
+      }
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -10,6 +10,7 @@ import type { UserId } from '../types/ids.js';
 import type { AgentMode } from '../schema.js';
 import type { Attachments } from '../router/schemas.js';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import type { RetryableResultCode } from '../shared/retryable-result-codes.js';
 
 /** Mode of execution - passed directly to kilocode CLI */
@@ -120,14 +121,7 @@ export type SubmittedSessionMessageRequest = {
 
 export type { RetryableResultCode };
 
-// Keep aligned with the customer-safe schemas in trpc-error.ts and cloud-agent-sdk.
-export type CustomerBillingFailure = {
-  code: 'INSUFFICIENT_CREDITS' | 'COMPUTE_STOPPING' | 'BILLING_UNAVAILABLE';
-  payer: { type: 'user' | 'org'; id: string };
-  retryable: boolean;
-  remainingMicrodollars?: number;
-  minimumRequiredMicrodollars?: number;
-};
+export type { CustomerBillingFailure };
 
 export type AdmissionFailure = {
   success: false;

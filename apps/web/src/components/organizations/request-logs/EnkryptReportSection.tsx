@@ -507,11 +507,8 @@ function ScanCard({
           {part && <span className="text-muted-foreground font-normal"> · {part}</span>}
         </span>
         <ToneBadge tone={decision.tone}>{decision.label}</ToneBadge>
-        <span
-          className="text-muted-foreground ml-auto text-xs tabular-nums"
-          title="Total time in Enkrypt calls; concurrency can make it exceed the elapsed scan time."
-        >
-          Total call time {formatDurationMs(scan.latency_ms)}
+        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+          {formatDurationMs(scan.latency_ms)}
         </span>
       </div>
       <DetailGrid

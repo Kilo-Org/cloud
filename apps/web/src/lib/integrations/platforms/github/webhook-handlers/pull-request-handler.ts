@@ -665,6 +665,8 @@ export async function handlePullRequestCodeReview(
 
     const [repoOwner, repoName] = repository.full_name.split('/');
     const clientScope = createGitHubInstallationClientScope();
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
 
     const createCheck = (async () => {
       if (appType === 'lite') return;
@@ -684,6 +686,8 @@ export async function handlePullRequestCodeReview(
             },
           },
           appType,
+          integration.id,
+          purpose,
           clientScope
         );
         await updateCheckRunId(reviewId, checkRunId);
@@ -725,6 +729,8 @@ export async function handlePullRequestCodeReview(
           pull_request.number,
           'eyes',
           appType,
+          integration.id,
+          purpose,
           clientScope
         );
         logExceptInTest(`Added eyes reaction to ${repository.full_name}#${pull_request.number}`);

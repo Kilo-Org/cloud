@@ -1,3 +1,4 @@
+import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
   type SessionLiveActivityContentState,
@@ -39,8 +40,7 @@ import {
  * Update promotion.
  */
 
-/** A finished notification stays in the shade this long after it ends. */
-export const SESSION_FINISHED_DISMISS_MS = 15 * 60 * 1000;
+export const SESSION_FINISHED_DISMISS_MS = SESSION_CARD_FINISHED_DISMISS_MS;
 
 export type SessionFollowContext = SessionCardScope;
 export type SessionLiveUpdateContent = SessionLiveActivityContentState;

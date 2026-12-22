@@ -3,11 +3,13 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { getTableConfig, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 
 import sessionMigrations from '../../drizzle/migrations';
 import relayMigrations from '../../drizzle-relay/migrations';
 import tenantMigrations from '../../drizzle-tenant/migrations';
+import { ACTIVE_SESSION_STATUSES, createdSessions } from '../../src/db/tenant-sqlite-schema';
 import { getRelayStub } from '../../src/dos/SessionRelayDO';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { migrationsCurrent } from '../../src/dos/migrations';
@@ -274,6 +276,24 @@ describe('SessionSyncTenantDO migration', () => {
       return true;
     });
     expect(result).toBe(true);
+  });
+
+  it('keeps the created_sessions_active index predicate aligned with ACTIVE_SESSION_STATUSES and migration 0003', () => {
+    const index = getTableConfig(createdSessions).indexes.find(
+      candidate => candidate.config.name === 'created_sessions_active'
+    );
+    expect(index).toBeDefined();
+    const where = index?.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error('Missing created_sessions_active predicate');
+
+    const expectedWhere = `"created_sessions"."status" IN (${ACTIVE_SESSION_STATUSES.map(status => `'${status}'`).join(', ')})`;
+    const serialized = new SQLiteSyncDialect().sqlToQuery(where);
+    expect(serialized.params).toEqual([]);
+    expect(serialized.sql).toBe(expectedWhere);
+    expect(tenantMigrations.migrations.m0003).toContain(
+      `CREATE INDEX \`created_sessions_active\` ON \`created_sessions\` (\`tenant_type\`,\`tenant_id\`,\`status\`) WHERE ${expectedWhere};`
+    );
   });
 });
 

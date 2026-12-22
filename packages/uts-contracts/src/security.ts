@@ -132,6 +132,9 @@ export const UTS_NOTICE_ATTEMPT_OUTCOMES = [
   'permanent_failure',
 ] as const;
 
+/** How a notice's delivery stands. */
+export const UTS_NOTICE_DELIVERY_STATES = ['pending', 'sending', 'delivered', 'failed'] as const;
+
 /** One channel tried for a notice: push, then email, in each delivery round. */
 export const SecurityNoticeAttemptSchema = z.strictObject({
   round: z.number().int().min(1).max(UTS_NOTICE_DELIVERY_MAX_ROUNDS),
@@ -147,7 +150,7 @@ export const SecurityNoticeSchema = z.strictObject({
   /** The same words the push and email carry; plain text without links. */
   title: z.string(),
   text: z.string(),
-  delivery: z.enum(['pending', 'sending', 'delivered', 'failed']),
+  delivery: z.enum(UTS_NOTICE_DELIVERY_STATES),
   attempts: z.array(SecurityNoticeAttemptSchema),
 });
 

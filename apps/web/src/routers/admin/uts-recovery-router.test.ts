@@ -10,6 +10,7 @@ import {
   kilocode_users,
   passkey_credentials,
   session_step_up_proofs,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
   type User,
@@ -67,6 +68,7 @@ afterEach(async () => {
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   for (const id of ids) {
+    await db.delete(uts_web_authority_intents).where(eq(uts_web_authority_intents.subject, id));
     await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, id));
     await db.delete(uts_web_authority_versions).where(eq(uts_web_authority_versions.subject, id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
@@ -202,6 +204,95 @@ describe('admin.utsRecovery.clear', () => {
         expect(clearCredentialRecovery).not.toHaveBeenCalled();
       })
     );
+  });
+
+  it.each([
+    ['reserved', false],
+    ['prepared', true],
+    ['committed', false],
+  ] as const)(
+    'refuses a hold-enrolled mirror with a %s intent (recovery_required: %s) before calling UTS',
+    async (phase, recoveryRequired) => {
+      await withEnforcedAdminNetwork(() =>
+        withAdminStepUpEnabled(async () => {
+          const { subject, caller } = await givenOperatorAndTarget();
+          await db.insert(uts_web_authority_versions).values({
+            stream: 'user',
+            subject: subject.id,
+            source_version: 5,
+            hold_required: true,
+          });
+          await db.insert(uts_web_authority_intents).values({
+            subject: subject.id,
+            intent_id: randomUUID(),
+            phase,
+            request: {},
+            batch_digest: 'recovery-clear-fixture-digest',
+            lease_id: randomUUID(),
+            due_at: new Date().toISOString(),
+            recovery_required: recoveryRequired,
+          });
+          await expect(
+            caller.admin.utsRecovery.clear({
+              userId: subject.id,
+              reason: REASON,
+              operationId: OPERATION_ID,
+            })
+          ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+          expect(clearCredentialRecovery).not.toHaveBeenCalled();
+        })
+      );
+    }
+  );
+
+  it('clears a hold-enrolled account whose committed recovery-required intent is the repair', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    try {
+      await withEnforcedAdminNetwork(() =>
+        withAdminStepUpEnabled(async () => {
+          const { subject, caller } = await givenOperatorAndTarget();
+          await db.insert(uts_web_authority_versions).values({
+            stream: 'user',
+            subject: subject.id,
+            source_version: 41,
+            hold_required: true,
+          });
+          await db.insert(uts_web_authority_intents).values({
+            subject: subject.id,
+            intent_id: randomUUID(),
+            phase: 'committed',
+            request: {},
+            batch_digest: 'recovery-clear-fixture-digest',
+            lease_id: randomUUID(),
+            due_at: new Date().toISOString(),
+            recovery_required: true,
+          });
+          await expect(
+            caller.admin.utsRecovery.clear({
+              userId: subject.id,
+              reason: REASON,
+              operationId: OPERATION_ID,
+            })
+          ).resolves.toEqual({
+            outcome: 'cleared',
+            sourceVersion: 42,
+          });
+          expect(clearCredentialRecovery).toHaveBeenCalledWith({
+            subject: subject.id,
+            sourceVersion: 41,
+            operationId: OPERATION_ID,
+            staffAccessToken: 'staff-token',
+          });
+          expect(repairMirror).toHaveBeenCalledWith(subject.id, { replayed: false });
+        })
+      );
+    } finally {
+      env.restore();
+    }
   });
 
   it.each(['credential-removal', 'credential-reset', 'email', 'workos-relink'] as const)(

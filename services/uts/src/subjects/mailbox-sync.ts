@@ -44,6 +44,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
+import { emailAmr, hasEmailAmr } from './email-amr';
 import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
@@ -66,13 +67,9 @@ const t = subjectTombstones;
 const ops = subjectOperations;
 const receipts = unconfirmedMailboxReceipts;
 const now = sql`now()`;
-const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'scim_mailbox_move'` };
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
-
-const emailAmrMethods = new Set(['email_link', 'email_code']);
-const hasEmailAmr = (amr: readonly string[]) => amr.some(method => emailAmrMethods.has(method));
 
 export async function revokeMailboxAccess(
   tx: UtsDb,
@@ -296,6 +293,7 @@ async function settleEmailRemoval(
   feedMode: FeedMode
 ) {
   const { subject, primaryEmail } = input;
+  const scimMove = input.actor === 'system:scim-mailbox-move';
   const recoveryRequired = !(
     await remainingMethods(tx, subject, primaryEmail, required, unmirrored)
   ).usable;
@@ -308,8 +306,8 @@ async function settleEmailRemoval(
       subject,
       input.environment,
       feedMode,
-      required.kind === 'required' ? required.workosOrganizationId : null,
-      required.kind === 'required'
+      scimMove ? null : required.kind === 'required' ? required.workosOrganizationId : null,
+      scimMove ? true : required.kind === 'required'
     );
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
@@ -530,10 +528,10 @@ async function syncMailboxRows(
       sourceVersion: version,
     });
   } else if (changed) {
-    // Consume the old address's pending sign-in codes/links before releasing it, on every
-    // settlement path (including recovery, which otherwise skips code consumption): a code
-    // minted for the old address must not redeem into whoever holds it next.
-    await consumeSignInEmailCodesForAddresses(tx, [account.email]);
+    // Consume pending sign-in codes/links for both the old address (before releasing it, on every
+    // settlement path) and the destination address: a code minted for either must not redeem
+    // across the move.
+    await consumeSignInEmailCodesForAddresses(tx, [account.email, email]);
     await tx
       .update(a)
       .set({ primaryEmail: email, emailVersion: versionString, updatedAt: now })
@@ -549,7 +547,11 @@ async function syncMailboxRows(
     // A move into an SSO-required domain settles even when no email method row was deleted
     // (a Google/passkey/WorkOS-only account): its non-SSO access still must not carry over,
     // and the remaining-methods quarantine check still must run.
-    if (removed.rowCount !== 0 || required.kind === 'required') {
+    if (
+      removed.rowCount !== 0 ||
+      required.kind === 'required' ||
+      actor === 'system:scim-mailbox-move'
+    ) {
       const settlement = await settleEmailRemoval(tx, input, required, unmirrored, feedMode);
       settled = true;
       feedEntries = settlement.feedEntries;
@@ -560,6 +562,7 @@ async function syncMailboxRows(
   }
   let mailboxAction: 'assisted_recovery' | 'confirm_with_existing_method' | null = null;
   if (unconfirmed) {
+    if (!changed && !deleted) await consumeSignInEmailCodesForAddresses(tx, [email]);
     if (account) {
       const removed = await tx
         .delete(m)
@@ -568,12 +571,16 @@ async function syncMailboxRows(
         );
       if (outcome !== 'refused' && !settled) {
         // If neither an old nor destination email method was removed, still verify a usable
-        // method. A required-domain move settles here too when the changed branch did not.
+        // method. A required-domain move settles here too when the changed branch did not,
+        // and a directory move always sweeps its prior access even when the address already
+        // matches the account.
+        const scimMove = actor === 'system:scim-mailbox-move';
         const unusable =
           removed.rowCount === 0 &&
           required.kind !== 'required' &&
+          !scimMove &&
           !(await remainingMethods(tx, subject, email, required, unmirrored)).usable;
-        if (unusable || removed.rowCount !== 0 || required.kind === 'required') {
+        if (unusable || removed.rowCount !== 0 || required.kind === 'required' || scimMove) {
           const settlement = await settleEmailRemoval(tx, input, required, unmirrored, feedMode);
           feedEntries = settlement.feedEntries;
           if (settlement.recoveryRequired) outcome = 'refused';

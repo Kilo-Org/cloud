@@ -5,9 +5,22 @@ import { sql } from 'drizzle-orm';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { factoryBlobStore } from './blob';
+import * as factoryConfigurations from './configurations';
+import { readFactoryContent } from './content';
 import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { readFactoryInstructions } from './instructions';
-import { instructionVersions } from './schema';
+import { readFactoryJournalPage } from './journal';
+import {
+  attemptInstructions,
+  configurationRevisions,
+  configurationRevisionSkills,
+  configurations,
+  contentVersions,
+  factoryJournal,
+  idempotencyRecords,
+  instructionVersions,
+} from './schema';
+import type { FactoryWorkflowDefinition } from './workflows';
 
 export function factoryEnabled() {
   return (
@@ -58,8 +71,19 @@ export async function getFactoryAccess(
   if (!factoryEnabled()) return 'denied';
   try {
     if (!(await canCurrentUserAccessFactory(userId))) return 'denied';
-    // Check runtime connectivity and read privileges without fetching any instruction data.
-    await withFactoryDatabase(db => db.execute(sql`select 1 from ${instructionVersions} limit 0`));
+    // Check runtime connectivity and read privileges without fetching any user data.
+    await withFactoryDatabase(db =>
+      db.execute(sql`
+        select 1 from ${attemptInstructions} where false
+        union all select 1 from ${instructionVersions} where false
+        union all select 1 from ${contentVersions} where false
+        union all select 1 from ${factoryJournal} where false
+        union all select 1 from ${idempotencyRecords} where false
+        union all select 1 from ${configurations} where false
+        union all select 1 from ${configurationRevisions} where false
+        union all select 1 from ${configurationRevisionSkills} where false
+      `)
+    );
     await factoryBlobStore();
     return 'allowed';
   } catch {
@@ -68,8 +92,84 @@ export async function getFactoryAccess(
   }
 }
 
-export function downloadFactoryInstruction(versionId: string) {
+export function downloadFactoryInstruction(ownerId: string, versionId: string) {
   return withFactoryDatabase(async db =>
-    readFactoryInstructions(db, await factoryBlobStore(), versionId)
+    readFactoryInstructions(db, await factoryBlobStore(), ownerId, versionId)
+  );
+}
+
+export function downloadFactoryContent(ownerId: string, versionId: string) {
+  return withFactoryDatabase(async db =>
+    readFactoryContent(db, await factoryBlobStore(), ownerId, versionId)
+  );
+}
+
+export function listFactoryConfigurationsForOwner(ownerId: string) {
+  return withFactoryDatabase(db => factoryConfigurations.listFactoryConfigurations(db, ownerId));
+}
+
+export function getFactoryConfigurationForOwner(ownerId: string, configurationId: string) {
+  return withFactoryDatabase(db =>
+    factoryConfigurations.getFactoryConfiguration(db, ownerId, configurationId)
+  );
+}
+
+export function createFactoryConfigurationForOwner(
+  ownerId: string,
+  idempotencyKey: string,
+  input: { workflow?: FactoryWorkflowDefinition } = {}
+) {
+  return withFactoryDatabase(async db =>
+    factoryConfigurations.createFactoryConfiguration(db, await factoryBlobStore(), {
+      ownerId,
+      idempotencyKey,
+      ...(input.workflow !== undefined ? { workflow: input.workflow } : {}),
+    })
+  );
+}
+
+export function reviseFactoryConfigurationForOwner(
+  ownerId: string,
+  configurationId: string,
+  input: {
+    idempotencyKey: string;
+    expectedVersion: number;
+    prompt?: string;
+    skills?: readonly factoryConfigurations.FactoryConfigurationSkill[];
+    workflow?: FactoryWorkflowDefinition | null;
+  }
+) {
+  return withFactoryDatabase(async db =>
+    factoryConfigurations.reviseFactoryConfiguration(db, await factoryBlobStore(), {
+      ownerId,
+      configurationId,
+      ...input,
+    })
+  );
+}
+
+export function readFactoryConfigurationRevisionForOwner(
+  ownerId: string,
+  configurationId: string,
+  revisionId: string
+) {
+  return withFactoryDatabase(async db =>
+    factoryConfigurations.readFactoryConfigurationRevision(
+      db,
+      await factoryBlobStore(),
+      ownerId,
+      configurationId,
+      revisionId
+    )
+  );
+}
+
+export function readFactoryConfigurationJournalForOwner(
+  ownerId: string,
+  configurationId: string,
+  input: { limit?: number; cursor?: string | null }
+) {
+  return withFactoryDatabase(db =>
+    readFactoryJournalPage(db, { ownerId, configurationId, ...input })
   );
 }

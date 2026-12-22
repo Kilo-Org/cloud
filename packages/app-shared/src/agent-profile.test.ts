@@ -2,16 +2,152 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_SLUG_PATTERN,
+  BUILTIN_AGENT_MODES,
+  BUILTIN_COMMAND_NAMES,
+  buildProfileConfigIndicatorState,
+  CLOUD_AGENT_MODES,
+  COMMAND_NAME_PATTERN,
+  dedupeCustomModeOptions,
+  DIRECT_CLOUD_AGENT_MODES,
+  ensureSelectedCustomModeOption,
+  INTERNAL_CLOUD_AGENT_MODES,
+  isBuiltinAgentMode,
   isRedundantAgentSlug,
+  isReservedEnvironmentKey,
+  LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PROFILE_AGENTS,
+  MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_DESCRIPTION_LENGTH,
+  MAX_PROFILE_KILO_COMMANDS,
+  MAX_PROFILE_MCP_SERVERS,
+  MAX_PROFILE_NAME_LENGTH,
+  MAX_PROFILE_SKILLS,
+  MAX_PROFILE_VARS,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_NAME_LENGTH,
   mergePermissions,
+  parseSkillFrontmatter,
+  normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  RESERVED_ENVIRONMENT_KEY_NAMES,
+  RESERVED_ENVIRONMENT_KEY_PREFIXES,
+  SKILL_NAME_PATTERN,
+  skillCompanionFileSegments,
   type PermissionTool,
 } from './agent-profile';
+
+describe('reserved environment keys', () => {
+  it('rejects every canonical runtime-owned name and prefix case-sensitively', () => {
+    for (const key of RESERVED_ENVIRONMENT_KEY_NAMES) {
+      expect(isReservedEnvironmentKey(key)).toBe(true);
+    }
+    for (const prefix of RESERVED_ENVIRONMENT_KEY_PREFIXES) {
+      expect(isReservedEnvironmentKey(`${prefix}VALUE`)).toBe(true);
+    }
+    expect(isReservedEnvironmentKey('CLOUD_AGENT_SENTRY_DSN')).toBe(true);
+    expect(isReservedEnvironmentKey('SANDBOX_TRANSFER_URL')).toBe(true);
+    expect(isReservedEnvironmentKey('cloud_agent_sentry_dsn')).toBe(false);
+    expect(isReservedEnvironmentKey('API_KEY')).toBe(false);
+  });
+
+  it('keeps the profile and session bounds canonical', () => {
+    expect(MAX_PROFILE_NAME_LENGTH).toBe(100);
+    expect(MAX_PROFILE_DESCRIPTION_LENGTH).toBe(500);
+    expect(MAX_ENVIRONMENT_KEY_LENGTH).toBe(128);
+    expect(MAX_SESSION_ENV_VAR_VALUE_LENGTH).toBe(256);
+  });
+});
+
+describe('agent mode contract', () => {
+  it('derives the accepted and internal modes from the built-in and legacy alias lists', () => {
+    expect(BUILTIN_AGENT_MODES).toEqual(['code', 'plan', 'debug', 'orchestrator', 'ask']);
+    expect(LEGACY_AGENT_MODE_ALIASES).toEqual({ build: 'code', architect: 'plan' });
+    expect(DIRECT_CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'build',
+      'architect',
+    ]);
+    expect(CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'build',
+      'architect',
+      'custom',
+    ]);
+    expect(INTERNAL_CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'custom',
+    ]);
+  });
+
+  it('maps legacy aliases and leaves other modes untouched', () => {
+    expect(normalizeLegacyAgentMode('build')).toBe('code');
+    expect(normalizeLegacyAgentMode('architect')).toBe('plan');
+    expect(normalizeLegacyAgentMode('code')).toBe('code');
+    expect(normalizeLegacyAgentMode('reviewer')).toBe('reviewer');
+    expect(normalizeLegacyAgentMode('')).toBe('');
+    expect(normalizeLegacyAgentMode(null)).toBe('');
+    expect(normalizeLegacyAgentMode(undefined)).toBe('');
+  });
+
+  it('recognizes only the canonical built-in modes', () => {
+    for (const mode of BUILTIN_AGENT_MODES) {
+      expect(isBuiltinAgentMode(mode)).toBe(true);
+    }
+    expect(isBuiltinAgentMode('build')).toBe(false);
+    expect(isBuiltinAgentMode('custom')).toBe(false);
+    expect(isBuiltinAgentMode('')).toBe(false);
+  });
+
+  it('dedupes custom options by dropping built-ins, empty slugs, and later duplicates', () => {
+    const options = [
+      { value: '', label: '', description: '' },
+      { value: 'code', label: 'Built-in', description: '' },
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+      { value: 'reviewer', label: 'Reviewer again', description: 'Later' },
+      { value: 'architect', label: 'Legacy', description: '' },
+    ];
+    expect(dedupeCustomModeOptions(options)).toEqual([
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+      { value: 'architect', label: 'Legacy', description: '' },
+    ]);
+    expect(dedupeCustomModeOptions(options, [...BUILTIN_AGENT_MODES, 'architect'])).toEqual([
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+    ]);
+  });
+
+  it('appends a selected custom slug once and skips built-ins or empty values', () => {
+    const createOption = (value: string) => ({ value, label: value, description: '' });
+    expect(ensureSelectedCustomModeOption([], 'reviewer', createOption)).toEqual([
+      { value: 'reviewer', label: 'reviewer', description: '' },
+    ]);
+    expect(ensureSelectedCustomModeOption([], 'code', createOption)).toEqual([]);
+    expect(ensureSelectedCustomModeOption([], '', createOption)).toEqual([]);
+    const existing = [{ value: 'reviewer', label: 'Reviewer', description: '' }];
+    expect(ensureSelectedCustomModeOption(existing, 'reviewer', createOption)).toBe(existing);
+  });
+});
 
 describe('isRedundantAgentSlug', () => {
   it('matches a slug that repeats the name in lowercase', () => {
@@ -145,5 +281,149 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+});
+
+const noManual = { hasManualEnvVars: false, hasManualSetupCommands: false };
+
+describe('buildProfileConfigIndicatorState', () => {
+  it('orders repo, selected, and manual layers semantically', () => {
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: 'Backend',
+        repoBoundProfileName: 'Repo profile',
+        hasSelectedProfileId: true,
+        hasManualEnvVars: true,
+        hasManualSetupCommands: true,
+      })
+    ).toEqual({
+      kind: 'profiles-active',
+      layers: [
+        { kind: 'repo-profile', profileName: 'Repo profile' },
+        { kind: 'selected-profile', profileName: 'Backend' },
+        { kind: 'manual-overrides', hasManualEnvVars: true, hasManualSetupCommands: true },
+      ],
+      needsAttention: false,
+    });
+  });
+
+  it('counts unique profile names for the active kind', () => {
+    const state = buildProfileConfigIndicatorState({
+      selectedProfileName: 'Same',
+      repoBoundProfileName: 'Same',
+      hasSelectedProfileId: true,
+      ...noManual,
+    });
+    expect(state?.kind).toBe('profile-active');
+
+    const manual = buildProfileConfigIndicatorState({
+      selectedProfileName: 'Backend',
+      repoBoundProfileName: null,
+      hasSelectedProfileId: true,
+      hasManualEnvVars: true,
+      hasManualSetupCommands: false,
+    });
+    expect(manual?.kind).toBe('custom-config-active');
+    expect(manual?.layers[1]).toEqual({
+      kind: 'manual-overrides',
+      hasManualEnvVars: true,
+      hasManualSetupCommands: false,
+    });
+  });
+
+  it('prefers attention states and suppresses loading profile-only states', () => {
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: null,
+        repoBoundProfileName: null,
+        hasSelectedProfileId: true,
+        ...noManual,
+      })
+    ).toEqual({
+      kind: 'config-needs-attention',
+      layers: [{ kind: 'profile-selection-attention' }],
+      needsAttention: true,
+    });
+
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: null,
+        repoBoundProfileName: null,
+        hasSelectedProfileId: false,
+        ...noManual,
+        hasRepoBindingError: true,
+      })
+    ).toEqual({
+      kind: 'config-needs-attention',
+      layers: [{ kind: 'repo-profile-attention' }],
+      needsAttention: true,
+    });
+
+    expect(
+      buildProfileConfigIndicatorState({
+        selectedProfileName: null,
+        repoBoundProfileName: null,
+        hasSelectedProfileId: true,
+        ...noManual,
+        isProfilesLoading: true,
+      })
+    ).toBeNull();
+  });
+});
+
+describe('profile validation contract', () => {
+  it('exposes the shared built-in command names and command/skill patterns', () => {
+    expect([...BUILTIN_COMMAND_NAMES].sort()).toEqual([
+      'init',
+      'local-review',
+      'local-review-uncommitted',
+      'review',
+    ]);
+
+    expect(COMMAND_NAME_PATTERN.test('release-notes')).toBe(true);
+    expect(COMMAND_NAME_PATTERN.test('Bad Name')).toBe(false);
+    expect(COMMAND_NAME_PATTERN.test('1cmd')).toBe(false);
+
+    expect(SKILL_NAME_PATTERN.test('code-review')).toBe(true);
+    expect(SKILL_NAME_PATTERN.test('1skill')).toBe(true);
+    expect(SKILL_NAME_PATTERN.test('-leading-dash')).toBe(false);
+  });
+
+  it('keeps the shared per-profile collection and command limits', () => {
+    expect(MAX_PROFILE_AGENTS).toBe(20);
+    expect(MAX_PROFILE_MCP_SERVERS).toBe(20);
+    expect(MAX_PROFILE_SKILLS).toBe(50);
+    expect(MAX_PROFILE_KILO_COMMANDS).toBe(50);
+    expect(MAX_PROFILE_COMMANDS).toBe(20);
+    expect(MAX_PROFILE_COMMAND_LENGTH).toBe(500);
+    expect(MAX_PROFILE_VARS).toBe(50);
+    expect(MAX_KILO_COMMAND_NAME_LENGTH).toBe(50);
+    expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
+    expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
+    expect(MAX_SKILL_NAME_LENGTH).toBe(100);
+  });
+});
+
+describe('skill frontmatter and companion contract', () => {
+  it('parses +++ delimiters, trailing whitespace, and a closing delimiter at EOF', () => {
+    expect(parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploys\n+++')).toEqual({
+      name: 'deploy',
+      description: 'Deploys',
+    });
+    expect(parseSkillFrontmatter('--- \t\nname: deploy\n--- \t')).toEqual({
+      name: 'deploy',
+      description: null,
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({
+      name: null,
+      description: null,
+    });
+  });
+
+  it('rejects dot and empty path segments in companion files', () => {
+    expect(skillCompanionFileSegments('scripts/run.sh')).toEqual(['scripts', 'run.sh']);
+    for (const path of ['./SKILL.md', 'a/./b.md', 'a/../b.md', 'x/', '/x']) {
+      expect(skillCompanionFileSegments(path)).toBeNull();
+    }
   });
 });

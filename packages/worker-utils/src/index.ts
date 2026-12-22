@@ -4,11 +4,14 @@ export { withCallScope, stubRetryForDeadline } from './call-scope.js';
 export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
+  classifyDurableObjectFailure,
+  isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
+export type { DurableObjectFailureKind } from './durable-object-failure.js';
 
 export { withTimeout } from './timeout.js';
 export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout.js';
@@ -78,6 +81,10 @@ export {
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
+  USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
+  USER_DATA_EXPORT_AUDIENCE,
+  USER_DATA_EXPORT_MAX_FUTURE_IAT_SECONDS,
+  withinExportAssertionBounds,
 } from './internal-service-token-audiences.js';
 export {
   EXPORT_DISPATCH_TARGET_AUDIENCE,
@@ -227,11 +234,17 @@ export { chunkArray } from './chunk-array.js';
 export { webUrlHost } from './web-url-host.js';
 
 export {
+  CALLBACK_TOKEN_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
   deriveCallbackTokenV2,
   verifyCallbackToken,
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
+
+export type { SecurityLifecycleEvent } from '@kilocode/app-shared/security-agent';
 
 export {
   BILLING_FLOW,
@@ -265,6 +278,7 @@ export { ttlCached } from './ttl-cache.js';
 export type { TtlCache } from './ttl-cache.js';
 
 export {
+  CloudAgentFailedRunDiagnosticSchema,
   CloudAgentQueueReportSchema,
   CloudAgentRunStatuses,
   CloudAgentRunFailureClassifications,
@@ -278,6 +292,7 @@ export type {
 export {
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
   SECURITY_FINDING_AUDIT_EVENT_KEY_PREFIX,
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
   SECURITY_FINDING_AUDIT_SCHEMA_VERSION,
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   SecurityFindingAuditActorSchema,
@@ -291,6 +306,8 @@ export {
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   insertSecurityFindingAuditEvents,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
 } from './security-finding-audit.js';
 export type {
   NewSecurityFindingAuditLogValues,
@@ -301,6 +318,7 @@ export type {
   SecurityFindingAuditHumanActor,
   SecurityFindingAuditLogEntry,
   SecurityFindingAuditOwner,
+  SecurityFindingAuditOwnerSource,
   SecurityFindingAuditSnapshot,
   SecurityFindingAuditSnapshotExtras,
   SecurityFindingAuditSnapshotSource,
@@ -334,6 +352,12 @@ export {
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
 
+export {
+  classifySlaNotificationKindSql,
+  getSecurityNotificationSeverityRankSql,
+  meetsSecurityNotificationSeverityMinimumSql,
+} from './security-notification-policy-sql.js';
+
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';
 
@@ -346,6 +370,12 @@ export type {
 
 export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
 
+export {
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  CALLBACK_CAPABILITY_PATTERN,
+} from './callback-capability.js';
+
 export { serveFavicon } from './serve-favicon.js';
 
 export * from './audit-outbox.js';
@@ -357,3 +387,17 @@ export {
   scheduleAlarmAt,
 } from './durable-object-alarm.js';
 export type { AlarmStorage } from './durable-object-alarm.js';
+
+export {
+  SessionSnapshotSchema,
+  extractLastAssistantText,
+} from '@kilocode/session-ingest-contracts';
+export type { SessionSnapshot, SessionMessage } from '@kilocode/session-ingest-contracts';
+
+export {
+  FEATURE_HEADER,
+  FEATURE_VALUES,
+  isServerSideProductFeature,
+  validateFeatureHeader,
+} from '@kilocode/app-shared/platforms';
+export type { FeatureValue } from '@kilocode/app-shared/platforms';

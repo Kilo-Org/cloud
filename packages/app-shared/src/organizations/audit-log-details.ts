@@ -52,7 +52,10 @@ export type AuditRegionTag = (typeof AUDIT_REGION_TAGS)[number];
 export const AUDIT_PLATFORM_TAGS = CODE_REVIEW_PLATFORMS;
 export type AuditPlatformTag = (typeof AUDIT_PLATFORM_TAGS)[number];
 
-/** A stored `allow`/`deny`/unset, as the audit reader's three tags. */
+/**
+ * A stored `allow`/`deny`/unset, as the audit reader's three tags. Unset is the
+ * Kilo default; saved rows and released apps still use its original tag, `followSetting`.
+ */
 export const AUDIT_DATA_COLLECTION_TAGS = ['allowed', 'denied', 'followSetting'] as const;
 export type AuditDataCollectionTag = (typeof AUDIT_DATA_COLLECTION_TAGS)[number];
 

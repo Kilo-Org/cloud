@@ -1,5 +1,6 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsAuthorizationDetails,
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
@@ -21,7 +22,10 @@ import {
   type OrgAuthorityAnswer,
   type OrgsDirectory,
 } from '../sso-authority/ports';
-import { endIssuerBrowserSession } from '../bff/session-end';
+import {
+  endIssuerBrowserSession,
+  endIssuerBrowserSessionWithBackchannelLogouts,
+} from '../bff/session-end';
 import {
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
@@ -37,6 +41,7 @@ import {
 } from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
+import type { BackchannelLogoutTarget } from '../oauth/backchannel-logout-dispatch';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -290,6 +295,10 @@ export type DeviceCodeInput = {
   scopes: readonly string[];
   /** The organization a first-party client asked for (`org`), or null for a personal sign-in. */
   orgId: string | null;
+  /** Optional canonical RFC 8707 `resource` set (unique, ascending byte order, 1..16 entries). */
+  resources?: readonly string[] | null;
+  /** Optional RFC 9396 `authorization_details` (third-party clients only). */
+  authorizationDetails?: UtsAuthorizationDetails | null;
   network: NetworkContext;
 };
 
@@ -341,6 +350,8 @@ export type PendingDevice = {
   sessionId: string;
   /** The organization a first-party code is bound to; absent for a personal sign-in. */
   organization?: DeviceOrganization;
+  /** Validated RFC 9396 `authorization_details` on a third-party device code, when present. */
+  authorizationDetails?: UtsAuthorizationDetails;
 };
 
 export type DeviceCodeRead =
@@ -441,6 +452,8 @@ export type DeviceExchangeResult =
       tokenIds: string[];
       scopes: string[];
       refreshExpiresAt: Date | null;
+      /** Validated RFC 9396 `authorization_details` bound to the grant, when present. */
+      authorizationDetails?: UtsAuthorizationDetails;
     }
   | {
       outcome:
@@ -469,6 +482,10 @@ export type SignInStore = {
     options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
+  endSessionWithBackchannelLogouts?(
+    environment: UtsEnvironment,
+    sessionTokenHash: Uint8Array
+  ): Promise<{ feedEntries: FeedEntry[]; targets: BackchannelLogoutTarget[] }>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   /** Stores the single-use challenge of one native email start (design 5.5). */
   createEmailChallenge(input: {
@@ -800,6 +817,16 @@ export function identityStoreSignIn(
       try {
         return await store.transaction(tx =>
           endIssuerBrowserSession(tx, environment, sessionTokenHash)
+        );
+      } finally {
+        invalidateSessionSso(sessionTokenHash);
+      }
+    },
+    endSessionWithBackchannelLogouts: async (environment, sessionTokenHash) => {
+      invalidateSessionSso(sessionTokenHash);
+      try {
+        return await store.transaction(tx =>
+          endIssuerBrowserSessionWithBackchannelLogouts(tx, environment, sessionTokenHash)
         );
       } finally {
         invalidateSessionSso(sessionTokenHash);

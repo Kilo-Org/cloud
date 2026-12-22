@@ -26,11 +26,20 @@ import {
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
 import { securityLifecycleEventSchema } from '@kilocode/notifications/schemas';
+import { hasSupersededFindingIgnoredReason } from '@kilocode/worker-utils/security-finding-audit';
 import {
   SecurityNotificationPolicySchema,
   getEligibleSlaNotificationKind,
+  getSecurityNotificationDispatchStatus,
   meetsSecurityNotificationSeverityMinimum,
+  type SecurityNotificationDispatchResponse,
 } from '@kilocode/worker-utils/security-notification-policy';
+
+function dispatchResponse(response: SecurityNotificationDispatchResponse) {
+  return NextResponse.json(response, {
+    status: getSecurityNotificationDispatchStatus(response.outcome),
+  });
+}
 
 // The sweep posts the strict `{ notificationId }` shape with no discriminator,
 // so a discriminated union on `kind` would break it. A plain union keeps the
@@ -156,7 +165,7 @@ function isNotificationStillEligible(
   policy: z.infer<typeof SecurityNotificationPolicySchema>
 ): boolean {
   if (row.findingStatus !== 'open') return false;
-  if ((row.ignoredReason ?? '').startsWith('superseded:')) return false;
+  if (hasSupersededFindingIgnoredReason(row.ignoredReason)) return false;
   if (row.kind === 'new_finding') {
     return (
       policy.new_finding_notifications_enabled &&
@@ -248,7 +257,7 @@ export async function POST(req: NextRequest) {
         // Push is best-effort: the lifecycle persist already committed.
       }
     });
-    return NextResponse.json({ outcome: 'sent' }, { status: 200 });
+    return dispatchResponse({ outcome: 'sent' });
   }
 
   const [row] = await db
@@ -308,42 +317,27 @@ export async function POST(req: NextRequest) {
     .limit(1);
 
   if (!row || row.notificationStatus !== 'sending') {
-    return NextResponse.json({ outcome: 'cancelled', reason: 'not_sending' }, { status: 200 });
+    return dispatchResponse({ outcome: 'cancelled', reason: 'not_sending' });
   }
 
   const config = currentConfig(row);
   if (config.kind === 'malformed') {
-    return NextResponse.json(
-      { outcome: 'deferred', reason: 'invalid_notification_config' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'deferred', reason: 'invalid_notification_config' });
   }
   if (config.kind !== 'enabled') {
-    return NextResponse.json(
-      { outcome: 'cancelled', reason: 'security_agent_disabled' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'cancelled', reason: 'security_agent_disabled' });
   }
 
   if (!(await recipientStillAuthorized(row))) {
-    return NextResponse.json(
-      { outcome: 'cancelled', reason: 'recipient_not_authorized' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'cancelled', reason: 'recipient_not_authorized' });
   }
 
   if (!isNotificationStillEligible(row, config.policy)) {
-    return NextResponse.json(
-      { outcome: 'cancelled', reason: 'finding_ineligible' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'cancelled', reason: 'finding_ineligible' });
   }
 
   if (!row.recipientEmail) {
-    return NextResponse.json(
-      { outcome: 'permanent_failure', reason: 'no_usable_email' },
-      { status: 422 }
-    );
+    return dispatchResponse({ outcome: 'permanent_failure', reason: 'no_usable_email' });
   }
 
   const templateName = notificationKindToTemplate[row.kind];
@@ -365,10 +359,7 @@ export async function POST(req: NextRequest) {
   }).catch(() => null);
 
   if (!result) {
-    return NextResponse.json(
-      { outcome: 'retryable_failure', reason: 'provider_unavailable' },
-      { status: 503 }
-    );
+    return dispatchResponse({ outcome: 'retryable_failure', reason: 'provider_unavailable' });
   }
   if (result.sent) {
     // Push must not extend route latency: the security-sync sweep aborts at 10s
@@ -390,10 +381,7 @@ export async function POST(req: NextRequest) {
         // Push is best-effort: the email was sent; the response stays `sent`.
       }
     });
-    return NextResponse.json({ outcome: 'sent' }, { status: 200 });
+    return dispatchResponse({ outcome: 'sent' });
   }
-  return NextResponse.json(
-    { outcome: 'retryable_failure', reason: 'provider_unavailable' },
-    { status: 503 }
-  );
+  return dispatchResponse({ outcome: 'retryable_failure', reason: 'provider_unavailable' });
 }

@@ -13,7 +13,7 @@ import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encrypti
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import {
   TEST_BYOK_DATA_KEY,
   testByokEnvelope,
@@ -40,6 +40,8 @@ import {
   requeueManualCredentialRevocation,
 } from '@/lib/coding-plans/revocation';
 import {
+  gateConcurrentKms,
+  gateDecryptForDataKeyRefusal,
   insertInventoryRow,
   sealedInventoryColumns,
 } from '@/tests/helpers/coding-plan-inventory.helper';
@@ -92,6 +94,44 @@ function expectSealedForRow(row: Awaited<ReturnType<typeof selectInventory>>, pl
 
 async function insertSubscribableUser() {
   return insertTestUser({ total_microdollars_acquired: COST_MICRODOLLARS, microdollars_used: 0 });
+}
+
+async function insertAssignedSubscription(
+  previousColumns: Pick<typeof coding_plan_key_inventory.$inferInsert, 'encrypted_api_key_envelope'>
+) {
+  const user = await insertTestUser();
+  const previous = await insertInventoryRow({
+    ...previousColumns,
+    status: 'assigned',
+    assigned_to_user_id: user.id,
+  });
+  const [byok] = await db
+    .insert(byok_api_keys)
+    .values({
+      kilo_user_id: user.id,
+      provider_id: BYTEPLUS_PROVIDER_ID,
+      encrypted_api_key_envelope: testByokEnvelope('previous-secret'),
+      management_source: 'coding_plan',
+      created_by: user.id,
+    })
+    .returning();
+  const [subscription] = await db
+    .insert(coding_plan_subscriptions)
+    .values({
+      user_id: user.id,
+      plan_id: BYTEPLUS_PLAN_ID,
+      provider_id: BYTEPLUS_PROVIDER_ID,
+      key_inventory_id: previous.id,
+      installed_byok_key_id: byok.id,
+      status: 'active',
+      cost_microdollars: COST_MICRODOLLARS,
+      billing_period_days: 30,
+      current_period_start: '2026-06-20T12:00:00.000Z',
+      current_period_end: '2026-07-20T12:00:00.000Z',
+      credit_renewal_at: '2026-07-20T12:00:00.000Z',
+    })
+    .returning();
+  return { user, previous, subscription };
 }
 
 async function installedByokPlaintext(userId: string) {
@@ -550,47 +590,6 @@ describe('claiming an inventory credential', () => {
     expect((await selectInventory(refused.id)).status).toBe('available');
   });
 
-  async function insertAssignedSubscription(
-    previousColumns: Pick<
-      typeof coding_plan_key_inventory.$inferInsert,
-      'encrypted_api_key_envelope'
-    >
-  ) {
-    const user = await insertTestUser();
-    const previous = await insertInventoryRow({
-      ...previousColumns,
-      status: 'assigned',
-      assigned_to_user_id: user.id,
-    });
-    const [byok] = await db
-      .insert(byok_api_keys)
-      .values({
-        kilo_user_id: user.id,
-        provider_id: BYTEPLUS_PROVIDER_ID,
-        encrypted_api_key_envelope: testByokEnvelope('previous-secret'),
-        management_source: 'coding_plan',
-        created_by: user.id,
-      })
-      .returning();
-    const [subscription] = await db
-      .insert(coding_plan_subscriptions)
-      .values({
-        user_id: user.id,
-        plan_id: BYTEPLUS_PLAN_ID,
-        provider_id: BYTEPLUS_PROVIDER_ID,
-        key_inventory_id: previous.id,
-        installed_byok_key_id: byok.id,
-        status: 'active',
-        cost_microdollars: COST_MICRODOLLARS,
-        billing_period_days: 30,
-        current_period_start: '2026-06-20T12:00:00.000Z',
-        current_period_end: '2026-07-20T12:00:00.000Z',
-        credit_renewal_at: '2026-07-20T12:00:00.000Z',
-      })
-      .returning();
-    return { user, previous, subscription };
-  }
-
   it('reassign installs the credential from the envelope and clears the previous row', async () => {
     const { user, previous, subscription } = await insertAssignedSubscription(
       sealedInventoryColumns('previous-secret')
@@ -611,6 +610,54 @@ describe('claiming an inventory credential', () => {
     expect(previousAfter.status).toBe('revocation_pending');
     expectClearedCredential(previousAfter);
     expect((await selectInventory(pooled.id)).status).toBe('assigned');
+  });
+
+  it('reassign prepares the pooled credential and creates a data key concurrently', async () => {
+    const { subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    await insertInventoryRow({ ...sealedInventoryColumns('pooled-secret') });
+    const gate = gateConcurrentKms();
+    try {
+      await reassignSubscriptionCredential(subscription.id, ADMIN_USER_ID);
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toHaveLength(2);
+    expect(gate.started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
+  });
+
+  it('reassign fails fast when the data key is refused while a decrypt is in flight', async () => {
+    const { subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    await insertInventoryRow({ ...sealedInventoryColumns('pooled-secret') });
+    const gate = gateDecryptForDataKeyRefusal();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const reassignment = reassignSubscriptionCredential(subscription.id, ADMIN_USER_ID).then(
+        () => 'resolved',
+        (error: unknown) => error
+      );
+      // Arm the deadlock guard only after the refusal, so the preview/preflight queries and
+      // the start of the decrypt are not counted against the error-path budget.
+      await gate.dataKeyRefused;
+      const outcome = await Promise.race([
+        reassignment,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('timed out waiting for the data-key refusal')),
+            1_000
+          );
+        }),
+      ]);
+      expect(String(outcome)).toContain('Unable to create an encryption key');
+    } finally {
+      clearTimeout(timer);
+      gate.release();
+      gate.restore();
+    }
   });
 
   it('reassign does not claim a row whose envelope is null', async () => {
@@ -647,6 +694,26 @@ describe('replacing an inventory credential', () => {
         body: { ...inventoryContext(row.id), actor_user_id: ADMIN_USER_ID },
       },
     ]);
+  });
+
+  it('replaceInventoryCredential creates inventory and installed-key data keys concurrently', async () => {
+    const { previous, subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    const gate = gateConcurrentKms();
+    try {
+      await replaceInventoryCredential(previous.id, 'replacement-secret', ADMIN_USER_ID, {
+        validateCredential: async () => ({ valid: true, upstreamUsageId: 'seat-replacement' }),
+      });
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toEqual(['/data-key', '/data-key']);
+    expect(kms.requests.filter(request => request.path === '/data-key')).toHaveLength(2);
+    expect(kms.requests.map(request => request.body.key_id)).toEqual(
+      expect.arrayContaining([previous.id, subscription.installed_byok_key_id])
+    );
   });
 
   it.each([

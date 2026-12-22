@@ -1,4 +1,4 @@
-import { workerBrokerProofFromEnv } from '@kilocode/secrets-client';
+import { createWorkerBrokerProof } from '@kilocode/secrets-client';
 import type { InternalReadProxyKnownService } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
@@ -8,9 +8,10 @@ import type { TokenLedgerDO } from './token-ledger';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'internal-read-proxy', env.ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'internal-read-proxy',
+  env => env.ENVIRONMENT
+);
 
 export interface Env {
   ENVIRONMENT: string;

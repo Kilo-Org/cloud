@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ORGANIZATION_EXPORT_ROLES } from '@kilocode/db/organization-export-access';
 import {
+  EXPORT_MESSAGE_OPERATION,
+  EXPORT_MESSAGE_SCHEMA_VERSION,
+} from '@kilocode/db/user-data-export-file';
+import {
   DownloadRequestSchema,
   EXPORT_FILE_SCHEMA_VERSION,
   EXPORT_SCHEMA_VERSION,
@@ -45,6 +49,11 @@ describe('organization export roles', () => {
 describe('schema versions', () => {
   it('versions the file separately from the message contract', () => {
     expect(EXPORT_FILE_SCHEMA_VERSION).not.toBe(EXPORT_SCHEMA_VERSION);
+  });
+
+  it('derives the message contract from the shared database contract', () => {
+    expect(EXPORT_SCHEMA_VERSION).toBe(EXPORT_MESSAGE_SCHEMA_VERSION);
+    expect(EXPORT_MESSAGE_OPERATION).toBe('generate');
   });
 
   it('keeps the message contract at the version in-flight messages carry', () => {

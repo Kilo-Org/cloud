@@ -24,7 +24,8 @@
       "@kilocode/db/*": ["../db/src/*"],
       "@kilocode/cloud-agent-profile": ["../cloud-agent-profile/src/index.ts"],
       "@kilocode/cloud-agent-profile/*": ["../cloud-agent-profile/src/*"],
-      "@kilocode/encryption": ["../encryption/src/index.ts"]
+      "@kilocode/encryption": ["../encryption/src/index.ts"],
+      "@kilocode/uts-contracts": ["../uts-contracts/src/index.ts"]
     }
   },
   "include": [

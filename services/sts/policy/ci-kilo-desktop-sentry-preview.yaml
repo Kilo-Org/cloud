@@ -7,9 +7,11 @@ identity:
   repositoryOwnerId: '201822503'
   environment: preview
   refs: [refs/heads/main]
+  requireRefProtected: true
   repoContextRef:
     callerWorkflowRef: Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main
   jobWorkflowRefs:
     - Kilo-Org/kilo-desktop/.github/workflows/publish_sentry_sts.yml@refs/heads/main
   events: [schedule, workflow_dispatch]
 secrets: [DESKTOP_SENTRY_AUTH_TOKEN]
+localOnlySecrets: [DESKTOP_SENTRY_AUTH_TOKEN]

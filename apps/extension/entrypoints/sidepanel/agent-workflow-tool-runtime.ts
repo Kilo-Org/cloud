@@ -18,6 +18,8 @@ import {
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 import type { WorkflowRunResult } from '@/src/shared/agent-workflow-runner';
+import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
+import { sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
 
 type MaybePromise<Value> = Promise<Value> | Value;
@@ -38,7 +40,7 @@ export interface WorkflowToolContext {
   readonly evalInTab: (
     tabId: number,
     code: string,
-    caller: BrowserCaller
+    options: { readonly caller: BrowserCaller; readonly expectedOrigin: string }
   ) => Promise<EvalTabResult>;
   /**
    * Takes the tab's lease for a run's caller before the run's first command,
@@ -504,7 +506,8 @@ const executeRunWorkflow = async (
       // Sees two different EvalTabResult declarations. Cast through Parameters to reconcile.
       // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- required for tsc project-reference type identity
       {
-        evalInTab: (tabId: number, code: string) => ctx.evalInTab(tabId, code, caller),
+        evalInTab: (tabId: number, code: string, expectedOrigin: string) =>
+          ctx.evalInTab(tabId, code, { caller, expectedOrigin }),
         getTabUrl: ctx.getTabUrl,
         navigateTab: ctx.navigateTab,
       } as Parameters<typeof runWorkflow>[0],
@@ -571,8 +574,8 @@ const executeSaveMemory = async (
 
   const draft = {
     createdAt: Date.now(),
-    pageTitle: ctx.selectedTabTitle,
-    pageUrl: ctx.selectedTabUrl,
+    pageTitle: sanitizeMemoryPageTitle(ctx.selectedTabTitle),
+    pageUrl: ctx.selectedTabUrl === '' ? '' : sanitizeTabContextUrl(ctx.selectedTabUrl),
     text: trimmedText,
     ...(note !== undefined && note.trim().length > 0 ? { note: note.trim() } : {}),
   };

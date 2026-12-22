@@ -26,7 +26,9 @@ import {
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { ClientAttesters } from '../attest/client-attestation';
 import type { AttestationService } from '../attest/gate';
+import type { DpopNonceRead } from './dpop-nonce';
 import {
   browserRecoveryCodeChallenge,
   verifyBrowserRecoveryRequest,
@@ -65,7 +67,7 @@ import {
   clientServedIn,
   isPreregisteredThirdPartyRedirect,
   isRegisteredRedirect,
-  isRegisteredWebRedirect,
+  resolveWebRedirect,
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { RETRY_AFTER_SECONDS, classifyFailure, oauthError, temporarilyUnavailable } from './errors';
@@ -371,6 +373,10 @@ export type AuthorizeDeps = {
    * purpose. Absent where it is not configured.
    */
   sealKey?: SealKey;
+  /** Trusted client attesters for `attest_jwt_client_auth` on `POST /par`. */
+  clientAttesters?: () => ClientAttesters;
+  /** Memoized DPoP server-nonce state for `POST /par` `DPoP` headers and attestation challenges. */
+  dpopNonce?: DpopNonceRead;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
@@ -572,7 +578,6 @@ async function authorize(
       );
     }
     const resolution = await resolvePushedRequest(
-      deps.sealKey,
       deps.grants,
       pushedClientId.value,
       requestUri.value,
@@ -773,13 +778,8 @@ async function authorize(
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
-    const registered = webClient.redirectUris[deps.config.environment];
-    if (redirectParam.status === 'present') {
-      redirectUri = redirectParam.value;
-    } else if (registered.length === 1) {
-      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
-      redirectUri = registered[0];
-    } else {
+    const resolution = resolveWebRedirect(webClient, deps.config.environment, redirectParam);
+    if (resolution.status === 'required') {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -787,7 +787,7 @@ async function authorize(
         'redirect_uri is required once'
       );
     }
-    if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
+    if (resolution.status === 'unregistered') {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -795,6 +795,7 @@ async function authorize(
         'redirect_uri is not registered for this client'
       );
     }
+    redirectUri = resolution.redirectUri;
     const keySet = await deps.web.keys();
     if (keySet.status === 'ready') webKeys = keySet.keys;
     else unserved = { error: 'temporarily_unavailable', description: 'sign-in is not available' };

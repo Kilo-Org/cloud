@@ -1,12 +1,19 @@
 import { getWorkerDb } from '@kilocode/db/client';
+import { rosterSelectionSchema, type RosterSelection } from '@kilocode/session-ingest-contracts';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { getTenantConnection } from '../dos/TenantConnectionDO';
-import { createConnectionTicket, resolveConnectionTicket } from '../dos/connection-ticket';
+import {
+  createConnectionTicket,
+  isConnectionTicketFormat,
+  parseConnectionTicket,
+  resolveConnectionTicket,
+} from '../dos/connection-ticket';
 import type { Env } from '../env';
 import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
+import { requestContext } from '../request-context';
+import { readSessionIngestSecret } from '../secrets';
 import { readInterruptFence } from '../services/live-roster';
-import { rosterSelectionSchema, type RosterSelection } from '../types/tenant-roster';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';
@@ -15,7 +22,7 @@ const interruptTicketRequestSchema = rosterSelectionSchema.extend({
 });
 const interruptSelectionSchema = interruptTicketRequestSchema;
 const interruptRequestSchema = z.strictObject({
-  ticket: z.string().regex(/^[\da-f]{64}\.[\da-f-]{36}$/u),
+  ticket: z.string().refine(isConnectionTicketFormat, { message: 'Invalid connection ticket' }),
 });
 
 type InterruptContext = Context<{ Bindings: Env; Variables: KiloJwtAuthVariables }>;
@@ -69,7 +76,17 @@ tenantInterruptApi.post(ticketPath, async c => {
   try {
     const resolved = await resolveInterruptSelection(c, selection);
     if (!resolved) return c.json({ error: 'Roster selection is stale' }, 409);
-    const { ticket, secret, getStub } = createConnectionTicket(c.env.CONNECTION_TICKET_DO);
+    const signingSecret = await readSessionIngestSecret(
+      c.env,
+      'NEXTAUTH_SECRET',
+      requestContext(c)
+    );
+    if (signingSecret === '') throw new Error('NEXTAUTH_SECRET is not configured');
+    const { ticket, secret, getStub } = await createConnectionTicket(
+      c.env.CONNECTION_TICKET_DO,
+      signingSecret,
+      resolved.expiresAt
+    );
     await getStub().mintInterrupt({
       secret,
       expiresAt: resolved.expiresAt,
@@ -113,7 +130,21 @@ tenantInterruptApi.post(dispatchPath, async c => {
     }
     if (!legacyParsed?.success) return c.json({ error: 'Invalid interrupt request' }, 400);
     const parsed = legacyParsed;
-    const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, parsed.data.ticket);
+    const ticketParts = parseConnectionTicket(parsed.data.ticket);
+    if (!ticketParts || ticketParts.expiresAt <= Date.now()) {
+      return c.json({ error: 'Invalid or expired interrupt ticket' }, 403);
+    }
+    const signingSecret = await readSessionIngestSecret(
+      c.env,
+      'NEXTAUTH_SECRET',
+      requestContext(c)
+    );
+    if (signingSecret === '') throw new Error('NEXTAUTH_SECRET is not configured');
+    const resolved = await resolveConnectionTicket(
+      c.env.CONNECTION_TICKET_DO,
+      parsed.data.ticket,
+      signingSecret
+    );
     const ticket = resolved ? await resolved.stub.consumeInterrupt(resolved.secret) : null;
     if (
       !ticket ||

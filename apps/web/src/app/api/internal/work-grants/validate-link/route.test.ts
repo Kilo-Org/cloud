@@ -57,6 +57,7 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: async () => 'provider-fixture',
   getOrCreateProjectAccessToken: async () => null,
 }));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: async () => 'fixture-review-bot-principal',
 }));
@@ -460,7 +461,7 @@ beforeAll(async () => {
     title: 'Fixture review',
     description: null,
     author: { id: 1, username: 'fixture', name: 'Fixture' },
-    sha: 'fixture-sha-gitlab-ingress',
+    sha: 'a'.repeat(40),
     web_url: url,
   });
   const authorizedInstallation = { ...gitlabIntegration, webhook_secret: 'fixture-webhook-secret' };
@@ -486,7 +487,7 @@ beforeAll(async () => {
         created_at: timestamp,
         updated_at: timestamp,
         action: 'open',
-        last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
+        last_commit: { id: 'a'.repeat(40), message: 'Fixture' },
       },
     }),
     authorizedInstallation,

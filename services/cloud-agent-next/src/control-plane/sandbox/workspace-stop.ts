@@ -1,6 +1,7 @@
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { withTimeout } from '@kilocode/worker-utils';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
@@ -194,7 +195,11 @@ export type StopOwners = {
   };
   pending: PendingRequests;
   provider: { adapter(): ProviderAdapter; durable(): boolean; pin(): StoredProviderPin | null };
-  snapshots: { abortCapture(): void };
+  snapshots: {
+    beginCapture(): AbortSignal;
+    endCapture(signal?: AbortSignal): void;
+    abortCapture(): void;
+  };
   workspace: { idleTimeoutMs(state: AllocationState): number };
 };
 
@@ -934,20 +939,30 @@ async function captureAndStopWorkspace(
   };
   const provider = owners.provider.adapter().workspaceSnapshots;
   if (provider?.capture !== undefined) {
-    return (
-      (await captureIdleWorkspaceSnapshot({
-        db,
-        sandboxId: platform.sandboxId,
-        provider,
-        idleMs: 0,
-        stopCapture: true,
-        allowNoRoutes: true,
-        enqueue: operation => platform.enqueue(operation),
-        eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
-        stored: () => commitWorkspaceStop(platform, db, owners),
-        read: current,
-      })) === 'stored'
-    );
+    let captureSignal: AbortSignal | undefined;
+    try {
+      return (
+        (await captureIdleWorkspaceSnapshot({
+          db,
+          sandboxId: platform.sandboxId,
+          provider,
+          idleMs: 0,
+          stopCapture: true,
+          allowNoRoutes: true,
+          timeoutMs: () => stopCaptureTimeoutMs(platform, owners, reason),
+          activate: () => {
+            captureSignal = owners.snapshots.beginCapture();
+            return captureSignal;
+          },
+          enqueue: operation => platform.enqueue(operation),
+          eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
+          stored: () => commitWorkspaceStop(platform, db, owners),
+          read: current,
+        })) === 'stored'
+      );
+    } finally {
+      if (captureSignal !== undefined) owners.snapshots.endCapture(captureSignal);
+    }
   }
   // EC2 stops the instance with its attached disk. Verify the exact retained
   // root and recheck the wrapper's idle fence before allowing that stop.
@@ -978,6 +993,22 @@ async function captureAndStopWorkspace(
     await commitWorkspaceStop(platform, db, owners, retainedDisk);
     return true;
   });
+}
+
+/** The client-side deadline for a stop-time capture, clamped to a forced-stop window. */
+function stopCaptureTimeoutMs(platform: Platform, owners: StopOwners, reason: StopReason): number {
+  const configured =
+    platform.timers().snapshotCaptureMs ?? CONTROL_PLANE_TIMERS.sandbox.snapshotCaptureMs;
+  if (reason.kind !== 'lease') return configured;
+  const deadlines: number[] = [];
+  const lease = owners.stop.lease();
+  const factory = owners.stop.factory();
+  if (lease?.allocationId === reason.allocationId && lease.forceAt !== null)
+    deadlines.push(lease.forceAt);
+  if (factory?.allocationId === reason.allocationId && factory.forceAt !== null)
+    deadlines.push(factory.forceAt);
+  if (deadlines.length === 0) return configured;
+  return Math.min(configured, Math.min(...deadlines) - Date.now());
 }
 
 function sameDisconnection(state: AllocationState, expected: AllocationState): boolean {

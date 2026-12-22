@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { useTRPC } from '@/lib/trpc/utils';
+import { showErrorToast } from '@/lib/observability/error-toast';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
@@ -68,7 +69,8 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
       );
       toast.success(`Deleted ${router.name}`);
     },
-    onError: error => toast.error(error.message),
+    onError: error =>
+      showErrorToast('delete_failed', error.message, { flow: 'custom_routers', step: 'delete' }),
   });
 
   const routers = (query.data?.routers ?? []).filter(router => router.scope === scope);

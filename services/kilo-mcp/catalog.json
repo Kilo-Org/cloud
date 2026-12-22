@@ -10,74 +10,6 @@
     ],
     "searchBlob": "activeSessions.createWebTicket Create a one-time web ticket that lets the current user watch or attach to a live active session from the browser. Use it before opening a session stream in the web UI. activesessions createwebticket"
   },
-  "activeSessions.interruptScopedSession": {
-    "path": "activeSessions.interruptScopedSession",
-    "kind": "mutation",
-    "summary": "Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        },
-        "worktreeId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "connectionId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "fence": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      },
-      "required": [
-        "organizationId",
-        "sessionId",
-        "worktreeId",
-        "connectionId",
-        "fence"
-      ],
-      "additionalProperties": false
-    },
-    "tags": [
-      "activesessions",
-      "interruptscopedsession",
-      "organizationid",
-      "sessionid",
-      "worktreeid",
-      "connectionid",
-      "fence"
-    ],
-    "searchBlob": "activeSessions.interruptScopedSession Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused. activesessions interruptscopedsession organizationid sessionid worktreeid connectionid fence organizationId sessionId worktreeId connectionId fence"
-  },
   "activeSessions.list": {
     "path": "activeSessions.list",
     "kind": "query",
@@ -121,38 +53,6 @@
       "listinstances"
     ],
     "searchBlob": "activeSessions.listInstances List the currently active/connected agent instances or devices from the session ingest worker. activesessions listinstances"
-  },
-  "activeSessions.scopedRoster": {
-    "path": "activeSessions.scopedRoster",
-    "kind": "query",
-    "summary": "List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "organizationId"
-      ]
-    },
-    "tags": [
-      "activesessions",
-      "scopedroster",
-      "organizationid"
-    ],
-    "searchBlob": "activeSessions.scopedRoster List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list. activesessions scopedroster organizationid organizationId"
   },
   "activeSessions.widgetSnapshot": {
     "path": "activeSessions.widgetSnapshot",
@@ -7842,6 +7742,56 @@
     ],
     "searchBlob": "byok.listCatalogModeSupportedModels List which AI models each direct BYOK provider supports when running in catalog mode, grouped by provider and returned as model names with catalog ids. Use to discover available catalog-mode models per provider. byok listcatalogmodesupportedmodels"
   },
+  "byok.listConnectionModels": {
+    "path": "byok.listConnectionModels",
+    "kind": "query",
+    "summary": "List models and cost tracking support for ChatGPT or Claude linked billing. Includes ChatGPT model availability, independent of individual account access.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "connection": {
+          "type": "string",
+          "enum": [
+            "chatgpt",
+            "claude"
+          ]
+        }
+      },
+      "required": [
+        "connection"
+      ]
+    },
+    "tags": [
+      "byok",
+      "listconnectionmodels",
+      "connection"
+    ],
+    "searchBlob": "byok.listConnectionModels List models and cost tracking support for ChatGPT or Claude linked billing. Includes ChatGPT model availability, independent of individual account access. byok listconnectionmodels connection connection"
+  },
+  "byok.listModelDetails": {
+    "path": "byok.listModelDetails",
+    "kind": "query",
+    "summary": "List BYOK models by provider with model IDs, names and cost tracking support. Set catalogMode to true for direct providers using Kilo catalog model IDs.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "catalogMode": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "catalogMode"
+      ]
+    },
+    "tags": [
+      "byok",
+      "listmodeldetails",
+      "catalogmode"
+    ],
+    "searchBlob": "byok.listModelDetails List BYOK models by provider with model IDs, names and cost tracking support. Set catalogMode to true for direct providers using Kilo catalog model IDs. byok listmodeldetails catalogmode catalogMode"
+  },
   "byok.listModelsDevProvidersForPrivateProvider": {
     "path": "byok.listModelsDevProvidersForPrivateProvider",
     "kind": "query",
@@ -12723,7 +12673,7 @@
             },
             "worktreeId": {
               "type": "string",
-              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "cloudAgentSessionId": {
               "not": {}
@@ -12750,7 +12700,7 @@
             },
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "worktreeId": {
               "not": {}
@@ -12784,6 +12734,9 @@
         "cloudAgentSessionId": {
           "type": "string"
         },
+        "mintTicket": {
+          "type": "boolean"
+        },
         "cols": {
           "type": "integer",
           "minimum": 2,
@@ -12803,10 +12756,11 @@
       "cloudagentnext",
       "createterminal",
       "cloudagentsessionid",
+      "mintticket",
       "cols",
       "rows"
     ],
-    "searchBlob": "cloudAgentNext.createTerminal Open a new terminal session inside a cloud agent session and get its connection ticket. cloudagentnext createterminal cloudagentsessionid cols rows cloudAgentSessionId cols rows"
+    "searchBlob": "cloudAgentNext.createTerminal Open a new terminal session inside a cloud agent session and get its connection ticket. cloudagentnext createterminal cloudagentsessionid mintticket cols rows cloudAgentSessionId mintTicket cols rows"
   },
   "cloudAgentNext.createWorktreeChat": {
     "path": "cloudAgentNext.createWorktreeChat",
@@ -13098,7 +13052,7 @@
             },
             "worktreeId": {
               "type": "string",
-              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "cloudAgentSessionId": {
               "not": {}
@@ -13118,7 +13072,7 @@
             },
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "worktreeId": {
               "not": {}
@@ -13640,7 +13594,7 @@
           "properties": {
             "worktreeId": {
               "type": "string",
-              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "cloudAgentSessionId": {
               "not": {}
@@ -13655,7 +13609,7 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "worktreeId": {
               "not": {}
@@ -14169,18 +14123,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -14239,18 +14195,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -14856,18 +14814,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -14926,18 +14886,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -17019,72 +16981,6 @@
     ],
     "searchBlob": "cloudEnvironments.setupRuns.agent.recordVerification Record reported smoke check results alongside observed preparation, revision and network facts. cloudenvironments setupruns agent recordverification runid childsessionid results runId childSessionId results"
   },
-  "cloudEnvironments.setupRuns.agent.requestNetworkHosts": {
-    "path": "cloudEnvironments.setupRuns.agent.requestNetworkHosts",
-    "kind": "mutation",
-    "summary": "Recommend required hosts from the setup discovery audit or a bound verification audit for user approval before restricted verification.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "runId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "childSessionId": {
-          "type": "string",
-          "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "auditCursor": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "hosts": {
-          "minItems": 1,
-          "maxItems": 20,
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "host": {
-                "type": "string",
-                "maxLength": 254,
-                "pattern": "^[A-Za-z0-9.-]+$"
-              },
-              "reason": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 500
-              }
-            },
-            "required": [
-              "host",
-              "reason"
-            ],
-            "additionalProperties": false
-          }
-        }
-      },
-      "required": [
-        "runId",
-        "hosts"
-      ],
-      "additionalProperties": false
-    },
-    "tags": [
-      "cloudenvironments",
-      "setupruns",
-      "agent",
-      "requestnetworkhosts",
-      "runid",
-      "childsessionid",
-      "auditcursor",
-      "hosts"
-    ],
-    "searchBlob": "cloudEnvironments.setupRuns.agent.requestNetworkHosts Recommend required hosts from the setup discovery audit or a bound verification audit for user approval before restricted verification. cloudenvironments setupruns agent requestnetworkhosts runid childsessionid auditcursor hosts runId childSessionId auditCursor hosts"
-  },
   "cloudEnvironments.setupRuns.agent.requestSecrets": {
     "path": "cloudEnvironments.setupRuns.agent.requestSecrets",
     "kind": "mutation",
@@ -17236,7 +17132,7 @@
   "cloudEnvironments.setupRuns.agent.updateDraft": {
     "path": "cloudEnvironments.setupRuns.agent.updateDraft",
     "kind": "mutation",
-    "summary": "Save setup script, variables, generated secrets, sandbox allocation or required hosts in the authorized draft.",
+    "summary": "Save setup script, variables, generated secrets, or sandbox allocation in the authorized draft.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -17325,15 +17221,6 @@
               "type": "null"
             }
           ]
-        },
-        "requiredHosts": {
-          "maxItems": 50,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "maxLength": 254,
-            "pattern": "^[A-Za-z0-9.-]+$"
-          }
         }
       },
       "required": [
@@ -17352,10 +17239,9 @@
       "script",
       "plainvars",
       "secrets",
-      "sandboxallocation",
-      "requiredhosts"
+      "sandboxallocation"
     ],
-    "searchBlob": "cloudEnvironments.setupRuns.agent.updateDraft Save setup script, variables, generated secrets, sandbox allocation or required hosts in the authorized draft. cloudenvironments setupruns agent updatedraft runid expectedrevision script plainvars secrets sandboxallocation requiredhosts runId expectedRevision script plainVars secrets sandboxAllocation requiredHosts"
+    "searchBlob": "cloudEnvironments.setupRuns.agent.updateDraft Save setup script, variables, generated secrets, or sandbox allocation in the authorized draft. cloudenvironments setupruns agent updatedraft runid expectedrevision script plainvars secrets sandboxallocation runId expectedRevision script plainVars secrets sandboxAllocation"
   },
   "cloudEnvironments.setupRuns.buildSnapshot": {
     "path": "cloudEnvironments.setupRuns.buildSnapshot",
@@ -26436,7 +26322,7 @@
                 },
                 "worktreeId": {
                   "type": "string",
-                  "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "cloudAgentSessionId": {
                   "not": {}
@@ -26469,7 +26355,7 @@
                 },
                 "cloudAgentSessionId": {
                   "type": "string",
-                  "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "worktreeId": {
                   "not": {}
@@ -26513,6 +26399,9 @@
         "cloudAgentSessionId": {
           "type": "string"
         },
+        "mintTicket": {
+          "type": "boolean"
+        },
         "cols": {
           "type": "integer",
           "minimum": 2,
@@ -26535,10 +26424,11 @@
       "createterminal",
       "organizationid",
       "cloudagentsessionid",
+      "mintticket",
       "cols",
       "rows"
     ],
-    "searchBlob": "organizations.cloudAgentNext.createTerminal Open an interactive terminal in a cloud agent session. Use to start a shell in the session. organizations cloudagentnext createterminal organizationid cloudagentsessionid cols rows organizationId cloudAgentSessionId cols rows"
+    "searchBlob": "organizations.cloudAgentNext.createTerminal Open an interactive terminal in a cloud agent session. Use to start a shell in the session. organizations cloudagentnext createterminal organizationid cloudagentsessionid mintticket cols rows organizationId cloudAgentSessionId mintTicket cols rows"
   },
   "organizations.cloudAgentNext.createWorktreeChat": {
     "path": "organizations.cloudAgentNext.createWorktreeChat",
@@ -27735,7 +27625,7 @@
                 },
                 "worktreeId": {
                   "type": "string",
-                  "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "cloudAgentSessionId": {
                   "not": {}
@@ -27756,7 +27646,7 @@
                 },
                 "cloudAgentSessionId": {
                   "type": "string",
-                  "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "worktreeId": {
                   "not": {}
@@ -28345,18 +28235,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",
@@ -28415,18 +28307,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",
@@ -29038,18 +28932,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",
@@ -29108,18 +29004,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",

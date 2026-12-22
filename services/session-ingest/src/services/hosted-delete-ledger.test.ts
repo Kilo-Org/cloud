@@ -24,6 +24,10 @@ vi.mock('./session-sync-hosted-lifecycle', () => ({
 }));
 
 import { getWorkerDb } from '@kilocode/db/client';
+import {
+  hostedDeleteOperationKey,
+  parseHostedDeleteOperationKey,
+} from '@kilocode/db/operation-ledger';
 import type { Env } from '../env';
 import { loggedText } from '../test-fixtures/console-capture';
 import { replayHostedDeletes } from './hosted-delete-ledger';
@@ -58,6 +62,71 @@ function queuedDb(selects: Array<unknown[] | Error>, updates: Array<null | Error
         if (next instanceof Error) throw next;
         return undefined;
       });
+    },
+  };
+}
+
+/** Collects scalar bind values from a Drizzle SQL condition tree. */
+function conditionStrings(condition: unknown): string[] {
+  const found: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') {
+      found.push(value);
+      return;
+    }
+    if (typeof value !== 'object' || value === null || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    if ('value' in record) visit(record.value);
+    if ('queryChunks' in record) visit(record.queryChunks);
+  };
+  visit(condition);
+  return found;
+}
+
+/** A query-builder stand-in that keeps each select's `where` condition for inspection. */
+function capturingWhereDb(selects: Array<unknown[] | Error>, updates: Array<null | Error> = []) {
+  const selectQueue = [...selects];
+  const updateQueue = [...updates];
+  const whereConditions: unknown[][] = [];
+  return {
+    whereConditions,
+    select: () => {
+      const next = selectQueue.shift() ?? [];
+      const conditions: unknown[] = [];
+      whereConditions.push(conditions);
+      const chain: Record<string, unknown> = {};
+      for (const method of ['from', 'orderBy', 'limit']) chain[method] = () => chain;
+      chain.where = (condition: unknown) => {
+        conditions.push(condition);
+        return chain;
+      };
+      chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+        Promise.resolve()
+          .then(() => {
+            if (next instanceof Error) throw next;
+            return next;
+          })
+          .then(resolve, reject);
+      return chain;
+    },
+    update: () => {
+      const next = updateQueue.shift() ?? null;
+      const chain: Record<string, unknown> = {};
+      for (const method of ['set', 'where']) chain[method] = () => chain;
+      chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+        Promise.resolve()
+          .then(() => {
+            if (next instanceof Error) throw next;
+            return undefined;
+          })
+          .then(resolve, reject);
+      return chain;
     },
   };
 }
@@ -117,6 +186,37 @@ describe('replayHostedDeletes diagnostics', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it('replays a prefixed hosted-delete row using the parsed session id', async () => {
+    const binding = { kiloSessionId: sessionId, organizationId: null, cloudAgentSessionId };
+    const db = capturingWhereDb(
+      [
+        [{ kiloUserId: owner, operationKey: hostedDeleteOperationKey(sessionId) }],
+        [{ status: 'admitted', canonical_result: { hostedBindings: [binding] } }],
+        [],
+      ],
+      [null, null]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await expect(replayHostedDeletes(env, Date.now() + 1_000)).resolves.toBeUndefined();
+
+    expect(lifecycle.tombstone).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: owner,
+        kiloSessionId: sessionId,
+        cloudAgentSessionId,
+      })
+    );
+    const lookupWhere = db.whereConditions[1] ?? [];
+    const lookupValues = lookupWhere.flatMap(conditionStrings);
+    expect(lookupValues).toContain(hostedDeleteOperationKey(sessionId));
+    expect(lookupValues).not.toContain(
+      hostedDeleteOperationKey(hostedDeleteOperationKey(sessionId))
+    );
+    expect(parseHostedDeleteOperationKey(hostedDeleteOperationKey(sessionId))).toBe(sessionId);
+    expect(parseHostedDeleteOperationKey(sessionId)).toBe(sessionId);
   });
 
   it('does not let one failing record abort the rest of the batch', async () => {

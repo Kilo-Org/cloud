@@ -33,10 +33,18 @@ import { CREDIT_CAMPAIGN_SLUG_FORMAT, isCampaignEligible } from '@/lib/credit-ca
 export {
   CREDIT_CAMPAIGN_SLUG_FORMAT,
   CREDIT_CAMPAIGN_CATEGORY_PREFIX,
+  CREDIT_CAMPAIGN_LIMITS,
+  CREDIT_CAMPAIGN_END_DATE_FUTURE_MESSAGE,
+  createCreditCampaignFieldSchemas,
+  createCampaignInputSchema,
+  updateCampaignInputSchema,
+  isCampaignEndDateInFuture,
   credit_categoryForSlug,
   isCreditCampaignCallback,
   isCampaignEligible,
   type CampaignEligibility,
+  type CreateCampaignInput,
+  type UpdateCampaignInput,
 } from '@/lib/credit-campaigns-shared';
 
 export async function lookupCampaignBySlug(slug: string): Promise<CreditCampaign | null> {

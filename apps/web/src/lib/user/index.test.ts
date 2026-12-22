@@ -150,6 +150,7 @@ import {
   model_eval_ingestions,
   microdollar_usage,
   microdollar_usage_metadata,
+  microdollar_usage_v2,
   stripe_dispute_actions,
   stripe_dispute_cases,
   stripe_early_fraud_warning_cases,
@@ -203,6 +204,7 @@ import {
 
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
+import { mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   softDeleteUser,
@@ -336,6 +338,7 @@ jest.mock<typeof PostHogModule>('@kilocode/web-shared/lib/posthog', () => {
       getFeatureFlag: jest.fn(),
       getFeatureFlagPayload: jest.fn(),
     })),
+    capturePostHogBatch: jest.fn(async () => {}),
     flushPostHog: jest.fn(async () => {}),
     shutdownPosthog: jest.fn(async () => {}),
     mockCapture,
@@ -358,6 +361,15 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
 const mockSendNewSignInMethodEmail = jest.mocked(
   jest.requireMock<typeof EmailModule>('@kilocode/web-shared/lib/email').sendNewSignInMethodEmail
 );
+
+const mockGetBotState = jest.fn(() => ({}));
+const mockPurgeKiloUserLinks = jest.fn(async (..._args: unknown[]) => 0);
+jest.mock('@/lib/bot/state', () => ({
+  getBotState: () => mockGetBotState(),
+}));
+jest.mock('@/lib/bot-identity', () => ({
+  purgeKiloUserLinks: (...args: unknown[]) => mockPurgeKiloUserLinks(...args),
+}));
 
 // Account deletion purges the deleted user's pending cloud-agent objects from
 // R2 before it drops the ledger rows; keep that off the network in tests.
@@ -530,6 +542,7 @@ describe('User', () => {
     await db.delete(organization_user_limits);
     await db.delete(organization_memberships);
     await db.delete(microdollar_usage_metadata);
+    await db.delete(microdollar_usage_v2);
     await db.delete(microdollar_usage);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
@@ -5089,6 +5102,50 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('purges bot-identity links during direct deletion', async () => {
+      const user = await insertTestUser();
+      mockGetBotState.mockClear();
+      mockPurgeKiloUserLinks.mockClear().mockResolvedValueOnce(0);
+
+      await softDeleteUser(user.id);
+
+      expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(
+        mockGetBotState(),
+        user.id,
+        expect.objectContaining({ deadlineMs: expect.any(Number) })
+      );
+    });
+
+    it('keeps a durable bot-identity purge marker when cleanup fails after deletion', async () => {
+      const user = await insertTestUser();
+      mockPurgeKiloUserLinks
+        .mockReset()
+        .mockRejectedValueOnce(new Error('synthetic redis failure'))
+        .mockResolvedValue(0);
+
+      await expect(softDeleteUser(user.id)).resolves.toBeUndefined();
+
+      const markers = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(
+          and(
+            eq(external_side_effect_outbox.operation, 'purge_bot_identity_links'),
+            sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
+          )
+        );
+      expect(markers).toEqual([
+        expect.objectContaining({
+          operation: 'purge_bot_identity_links',
+          status: 'pending',
+          payload: { userId: user.id },
+        }),
+      ]);
+      await db
+        .delete(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.id, markers[0]!.id));
+    });
+
     it('invalidates the connector cache after a successful soft delete', async () => {
       const user = await insertTestUser();
       resetOpenAiChatGptConnectorCacheForTest();
@@ -9373,19 +9430,29 @@ describe('User', () => {
       expect(otherUserRun.data.requirements).toBe('Other user requirements.');
     });
 
-    it('should nullify user_feedback FK', async () => {
+    it('should delete user_feedback content for the deleted user and preserve other users', async () => {
       const user = await insertTestUser();
-      await db.insert(user_feedback).values({
-        kilo_user_id: user.id,
-        feedback_text: 'Great product!',
-      });
+      const otherUser = await insertTestUser();
+      await db.insert(user_feedback).values([
+        {
+          kilo_user_id: user.id,
+          feedback_text: 'Synthetic feedback canary do-not-leak',
+          context_json: { detail: 'synthetic context canary do-not-leak' },
+        },
+        {
+          kilo_user_id: otherUser.id,
+          feedback_text: 'Other user synthetic feedback',
+          context_json: { detail: 'other user synthetic context' },
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const feedback = await db.select().from(user_feedback);
       expect(feedback).toHaveLength(1);
-      expect(feedback[0].kilo_user_id).toBeNull();
-      expect(feedback[0].feedback_text).toBe('Great product!');
+      expect(feedback[0].kilo_user_id).toBe(otherUser.id);
+      expect(feedback[0].feedback_text).toBe('Other user synthetic feedback');
+      expect(feedback[0].context_json).toEqual({ detail: 'other user synthetic context' });
     });
 
     it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {
@@ -10194,6 +10261,43 @@ describe('User', () => {
       // Analytics fields preserved
       expect(scans[0].source_platform).toBe('openclaw');
       expect(scans[0].findings_critical).toBe(1);
+    });
+
+    it('retains existing microdollar billing attribution but mirrors late writes anonymously', async () => {
+      const user = await insertTestUser({ id: `oauth/${randomUUID()}` });
+      const write = () =>
+        db.transaction(async tx => {
+          const [row] = await tx
+            .insert(microdollar_usage)
+            .values({
+              kilo_user_id: user.id,
+              cost: 100,
+              input_tokens: 10,
+              output_tokens: 2,
+              cache_write_tokens: 0,
+              cache_hit_tokens: 0,
+            })
+            .returning({ id: microdollar_usage.id });
+          await mirrorInsertedUsage(tx, [row.id]);
+          return row.id;
+        });
+      const before = await write();
+      await softDeleteUser(user.id);
+      const late = await write();
+      const rows = await db
+        .select({
+          id: microdollar_usage_v2.id,
+          user: microdollar_usage_v2.user_numeric_id,
+          cost: microdollar_usage_v2.cost,
+        })
+        .from(microdollar_usage_v2)
+        .where(inArray(microdollar_usage_v2.id, [before, late]));
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          { id: before, user: user.user_numeric_id, cost: 100 },
+          { id: late, user: null, cost: 100 },
+        ])
+      );
     });
 
     it('should retain enkrypt_usage_v2 billing rows and attribution when the user is soft-deleted', async () => {

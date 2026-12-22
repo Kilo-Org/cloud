@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { Container } from '@cloudflare/containers';
 import {
   ContainerUsageAdmissionError,
@@ -13,7 +14,37 @@ import {
   type BillingContextStorage,
 } from './context';
 import type { ContainerUsageRpcMethods, HeartbeatAck, RecordAck } from './contracts';
+import { stopDetailsSchema, usageContextSchema } from './contracts';
 import { BILLING_HEARTBEAT_CALLBACK, installBillingHeartbeat } from './heartbeat';
+
+const BILLING_CONTEXT_KEY = 'container-usage:billing-context:v1';
+
+const nMinus1BillingContextSchema = usageContextSchema
+  .extend({
+    startEpochMs: z.number().int().nonnegative().finite(),
+    generation: z.uuid(),
+    measurementStarted: z.boolean(),
+    nextSeq: z.number().int().positive().max(2_147_483_647).default(1),
+    usageMeasuredAtMs: z.number().int().nonnegative().finite(),
+    stoppedObservedAtMs: z.number().int().nonnegative().finite().optional(),
+    pendingHeartbeat: z
+      .object({
+        seq: z.number().int().positive().finite(),
+        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
+        measuredAtMs: z.number().int().nonnegative().finite(),
+      })
+      .strict()
+      .optional(),
+    pendingStop: stopDetailsSchema
+      .extend({
+        seq: z.number().int().positive().max(2_147_483_647),
+        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
+        measuredAtMs: z.number().int().nonnegative().finite(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 function memoryStorage(): BillingContextStorage {
   const values = new Map<string, unknown>();
@@ -2461,5 +2492,82 @@ describe('installBillingHeartbeat', () => {
     expect(schedule).toHaveBeenCalledWith(300, BILLING_HEARTBEAT_CALLBACK, expect.any(String));
     expect(await getBillingContext(storage)).toBeDefined();
     expect(onGenerationClosed).not.toHaveBeenCalled();
+  });
+
+  it('preserves N+1 additive fields and projects strict meter context across heartbeat and stop', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const base = (await storage.get<Record<string, unknown>>(BILLING_CONTEXT_KEY))!;
+    const nPlusOne = {
+      ...base,
+      futureTopLevel: { version: 2 },
+      subject: { ...(base.subject as Record<string, unknown>), futureSubject: 'subject-extra' },
+      actor: { ...(base.actor as Record<string, unknown>), futureActor: 'actor-extra' },
+      pendingHeartbeat: {
+        seq: 1,
+        usageSinceLast: 0,
+        measuredAtMs: 123,
+        futureHeartbeat: 'heartbeat-extra',
+      },
+    };
+    await storage.put(BILLING_CONTEXT_KEY, nPlusOne);
+    const client = usageClient('continue');
+    const recordHeartbeat = vi.spyOn(client, 'recordHeartbeat');
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: vi.fn() as Container['schedule'],
+      },
+      { client, storage, enforceBudgetStop: vi.fn() }
+    );
+
+    await controller.billingHeartbeatTick();
+
+    const sentContext = recordHeartbeat.mock.calls[0]?.[0].context;
+    expect(sentContext).toMatchObject({
+      subject: { type: 'user', id: 'user-1' },
+      actor: { type: 'user', id: 'user-1' },
+    });
+    expect(sentContext?.subject).not.toHaveProperty('futureSubject');
+    expect(sentContext?.actor).not.toHaveProperty('futureActor');
+    expect(await getBillingContext(storage)).toMatchObject({
+      futureTopLevel: { version: 2 },
+      subject: { futureSubject: 'subject-extra' },
+      actor: { futureActor: 'actor-extra' },
+      nextSeq: 2,
+    });
+
+    await controller.persistStop({ reason: 'exit' }, 2_000);
+
+    expect(await getBillingContext(storage)).toMatchObject({
+      futureTopLevel: { version: 2 },
+      subject: { futureSubject: 'subject-extra' },
+      actor: { futureActor: 'actor-extra' },
+      pendingStop: { seq: 2, reason: 'exit' },
+    });
+  });
+
+  it('persists standard v1 heartbeat and stop records readable by an N-1 strict reader', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: vi.fn() as Container['schedule'],
+      },
+      { client: usageClient('continue'), storage, enforceBudgetStop: vi.fn() }
+    );
+
+    await controller.billingHeartbeatTick();
+    expect(nMinus1BillingContextSchema.parse(await storage.get(BILLING_CONTEXT_KEY))).toMatchObject(
+      { nextSeq: 2 }
+    );
+
+    await controller.persistStop({ reason: 'exit', exitCode: 0 }, 2_000);
+    expect(nMinus1BillingContextSchema.parse(await storage.get(BILLING_CONTEXT_KEY))).toMatchObject(
+      { nextSeq: 2, pendingStop: { seq: 2, reason: 'exit', exitCode: 0 } }
+    );
   });
 });

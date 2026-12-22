@@ -1,7 +1,9 @@
+import { isAccessTokenType } from '@kilocode/sts-contracts';
 import {
   THIRD_PARTY_CLIENTS,
-  UTS_ACCESS_TOKEN_TYPE,
   UTS_ACCOUNT_AUDIENCE,
+  UTS_KEY_SET_COPY_MS,
+  UTS_KEY_SET_SHARD_DEADLINE_MS,
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
@@ -13,6 +15,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+import {
+  createDpopReplayCache,
+  verifyResourceDpopProof,
+  type DpopFailureReason,
+  type DpopRequestInput,
+} from '@kilocode/verify';
 import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 import type { UtsConfig } from '../env';
 import { isUtsSigningAlg } from '../keys/ed25519';
@@ -35,14 +43,9 @@ import { identifyClient } from '../oauth/clients';
 const SKEW_SECONDS = 60;
 /** RFC 6750 section 2.1: `Bearer` (any case, RFC 9110 section 11.1), 1*SP, and a b64token. */
 export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
-
-/** RFC 9068 section 4: `at+jwt` or its full media type `application/at+jwt`, in any case. */
-function isAccessTokenTyp(typ: unknown): boolean {
-  return (
-    typeof typ === 'string' &&
-    typ.toLowerCase().replace(/^application\//, '') === UTS_ACCESS_TOKEN_TYPE
-  );
-}
+/** RFC 6750 / RFC 9449 §7.1: `Bearer` or `DPoP` (any case), 1*SP, and a b64token. */
+const ACCOUNT_AUTH = /^(Bearer|DPoP) +([A-Za-z0-9\-._~+/]+=*)$/i;
+const accountDpopReplay = createDpopReplayCache();
 
 export type KeyLookup =
   | { status: 'found'; key: UtsPublicJwk }
@@ -72,6 +75,7 @@ export type BearerCheck =
   | { status: 'ok'; caller: AccountCaller }
   | { status: 'missing' }
   | { status: 'invalid' }
+  | { status: 'invalid_dpop'; reason: DpopFailureReason }
   | { status: 'insufficient_scope' }
   | { status: 'invalid_scope' }
   /** The scope registry does not allow the token's client for the route's scope. */
@@ -90,9 +94,9 @@ export const ACCESS_TOKEN_KEYS_FRESH_MS = 10 * 1000;
  * the key-set shard's own copy, so tokens under made-up kids cost at most one Durable Object call
  * per isolate per 5 seconds.
  */
-export const ACCESS_TOKEN_KEYS_RECHECK_MS = 5 * 1000;
+export const ACCESS_TOKEN_KEYS_RECHECK_MS = UTS_KEY_SET_COPY_MS;
 /** Matches `KEY_SET_SHARD_DEADLINE_MS` so an abandoned Workers request cannot leak a read slot. */
-export const ACCESS_TOKEN_KEYS_LEASE_MS = 8 * 1000;
+export const ACCESS_TOKEN_KEYS_LEASE_MS = UTS_KEY_SET_SHARD_DEADLINE_MS;
 /**
  * Hard ceiling for serving a warm copy while a healthy default-policy refresh is in flight: well
  * inside the 24-hour key-set hold and emergency `kid` revocation floor.
@@ -321,6 +325,15 @@ export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
   return imported;
 }
 
+/**
+ * A runtime that cannot import ML-DSA-87 keys rejects with a `NotSupportedError` DOMException.
+ * Only that failure means this verifier cannot check an AKP token; any other import error, and
+ * any OKP import error, makes the token invalid.
+ */
+export function isUnsupportedAkpImportError(kty: UtsPublicJwk['kty'], error: unknown): boolean {
+  return kty === 'AKP' && error instanceof DOMException && error.name === 'NotSupportedError';
+}
+
 export async function verifyUtsAccessToken(
   token: string,
   config: UtsConfig,
@@ -335,7 +348,7 @@ export async function verifyUtsAccessToken(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (!isUtsSigningAlg(header.alg) || !isAccessTokenTyp(header.typ) || !kid.success) {
+  if (!isUtsSigningAlg(header.alg) || !isAccessTokenType(header.typ) || !kid.success) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);
@@ -346,11 +359,7 @@ export async function verifyUtsAccessToken(
   try {
     importedKey = await importKeyCached(kid.data, found.key);
   } catch (error) {
-    if (
-      found.key.kty === 'AKP' &&
-      error instanceof DOMException &&
-      error.name === 'NotSupportedError'
-    ) {
+    if (isUnsupportedAkpImportError(found.key.kty, error)) {
       return { status: 'unavailable' };
     }
     return { status: 'invalid' };
@@ -386,7 +395,8 @@ export async function checkAccountBearer(
   requiredScope: string,
   config: UtsConfig,
   keys: AccessTokenKeys,
-  nowSeconds: number
+  nowSeconds: number,
+  dpop?: DpopRequestInput | null
 ): Promise<BearerCheck> {
   const entry = utsScopeEntry(requiredScope);
   if (entry === null || !entry.requiresSession) {
@@ -394,8 +404,11 @@ export async function checkAccountBearer(
     throw new Error(`account route scope ${requiredScope} is not registered as session-bound`);
   }
   if (authorization === null) return { status: 'missing' };
-  const token = BEARER.exec(authorization)?.[1];
-  if (token === undefined || token.startsWith(PAT_PREFIX)) return { status: 'invalid' };
+  const match = ACCOUNT_AUTH.exec(authorization);
+  if (match === null) return { status: 'invalid' };
+  const scheme = match[1].toLowerCase() === 'dpop' ? 'dpop' : 'bearer';
+  const token = match[2];
+  if (token.startsWith(PAT_PREFIX)) return { status: 'invalid' };
 
   const verified = await verifyUtsAccessToken(
     token,
@@ -406,6 +419,28 @@ export async function checkAccountBearer(
   );
   if (verified.status !== 'ok') return verified;
   const { claims, kid } = verified;
+  // RFC 9449 §7.1: a DPoP-bound token (`cnf.jkt`) must be presented with `Authorization: DPoP`
+  // and a valid `DPoP` proof matching `cnf.jkt`, `htm`, `htu`, `iat`, and `ath`; an unbound token
+  // must not be presented with the `DPoP` scheme.
+  const expectedJkt = claims.cnf?.jkt;
+  if (expectedJkt !== undefined) {
+    if (scheme !== 'dpop') return { status: 'invalid_dpop', reason: 'dpop_required' };
+    if (dpop == null || dpop.proof === null) {
+      return { status: 'invalid_dpop', reason: 'dpop_missing' };
+    }
+    const checked = await verifyResourceDpopProof({
+      proof: dpop.proof,
+      method: dpop.method,
+      url: dpop.url,
+      accessToken: token,
+      expectedJkt,
+      nowSeconds,
+      consumeJti: accountDpopReplay,
+    });
+    if (!checked.ok) return { status: 'invalid_dpop', reason: checked.reason };
+  } else if (scheme === 'dpop') {
+    return { status: 'invalid_dpop', reason: 'dpop_unbound_token' };
+  }
   // The scope requires a session (checked above), and a token names its session by `sid`.
   const grantId = claims.sid;
   if (grantId === undefined) return { status: 'invalid' };

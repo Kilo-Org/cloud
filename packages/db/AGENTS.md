@@ -142,6 +142,68 @@ hand-written `PARTITION BY` clause and a `DO` block that creates the partitions,
 as `0437_enkrypt_usage_v2.sql` does, when a test in `schema.test.ts` asserts the
 resulting partitioning.
 
+## Microdollar usage: dual writes
+
+`microdollar_usage` and `microdollar_usage_metadata` remain the source of truth
+for all queries, rollups, exports and redelivery checks. `microdollar_usage_v2`
+is an incomplete shadow ledger: one row per inference, partitioned by UTC
+`created_at` month. Read cutover and retiring legacy writes are separate future
+changes. Do not use v2 as a read fallback.
+
+- Mirror every insert, update, delete and reset of either legacy table in the
+  same statement or transaction, including demo and seed code. Match the core
+  `(id, created_at)` exactly; metadata can be absent. Use
+  `@kilocode/db/microdollar-usage-v2`. The gateway consumes the legacy inserts'
+  `RETURNING` rows in its existing billing statement. Never debit twice.
+- Reflect legacy schema changes in v2, its writer and the schema parity test in
+  the same change. Reuse metadata lookup ids. Use bounded `usage_model`,
+  `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for
+  repeating strings. Resolve distinct keys before inserting misses, in that
+  writer's lock order. Never advance serials on every request.
+- Write only `organization_numeric_id` for v2 organization attribution. Legacy
+  usage keeps the UUID. The partial `(organization_numeric_id, created_at)`
+  index is leaf-local: the backfill builds it concurrently on existing partitions
+  and the partition cron creates it before attaching new leaves. PostgreSQL cannot build a
+  partitioned parent index concurrently.
+- `user_numeric_id` is null for anonymous usage. If the user is missing,
+  soft-deleted or being deleted, or a supplied organization is missing or deleted,
+  clear both account fields on the new v2 row. A matching `org-bot-key:<orgId>`
+  represents a live organization without a personal account: retain only the
+  organization. Personal usage keeps the live user and has a null
+  `organization_numeric_id`. Like the legacy ledger, existing v2 rows are billing
+  records retained on soft deletion.
+- Keep the row narrow: nullable when absent, smallest adequate numeric type,
+  no foreign keys, no new raw text, JSON, arrays, request bodies or duplicated
+  diagnostics. `client_request_id` is the existing per-request exception.
+  `cache_discount` is retired; routing candidates and their count belong in R2.
+  Measure incremental bytes with `pg_column_size` and justify any index with a
+  query. Keep per-leaf vacuum settings in sync between migration and
+  `apps/web/src/lib/usage-partitions.ts`.
+
+### Temporary v2 backfill
+
+- Before retiring the UUID column, confirm numeric-only writers have rolled out,
+  the operator reset is complete, and no UUID-only v2 rows remain.
+- Use **Gateway → Monitoring → Usage backfill** (`/admin/gateway?tab=usage-backfill`)
+  to enable, pause or resume the cron. First enable creates the checkpoint on
+  the primary. It prepares one leaf index per run, then copies from March 1,
+  2025 up to **but not including December 23, 2026 UTC**, once the cutoff is 24 hours old.
+- Resume only after recovery. Unhealthy or missing replica probes,
+  ≥5 s replay lag, ≥32 MiB replay backlog or ≥1.5M inserts since vacuum on any
+  v2 leaf pause the job. A replica disabled for reads still receives WAL, so
+  `replica_disabled` also pauses the copy. Replicas supply health signals only.
+- For `index_timeout`, check `pg_stat_progress_create_index` and long-running
+  snapshots or locks in `pg_stat_activity` before resuming.
+- Start at 500 rows every 5 s, ten batches per run. Change `MIN_START_INTERVAL_MS`
+  in `apps/web/src/lib/microdollar-usage-backfill.ts` only by reviewed PR after
+  checking replica lag, WAL and vacuum progress. Never ramp automatically.
+- In Axiom `vercel`, filter parsed `message.type` on `microdollar_usage_backfill`
+  and group by `runId`. The summary ETA uses planner estimates and the current
+  scheduled rate, not a full ledger count.
+- To replay a gap, pause, rewind `cursor_at` and clear `cursor_id`. Existing
+  `(id, created_at)` rows are skipped. At `cursor_at = end_at`, verify parity
+  and remove the temporary cron by PR.
+
 ## Usage rollups
 
 `usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and
@@ -198,8 +260,9 @@ column:
 
 Added columns go at the end of the physical row, so check row size with
 `pg_column_size`. Add no foreign keys and no index without a reader. Resolve new
-lookups in the single id statement of `recordEnkryptUsageLocally`. A proposal
-for a new column states its measured bytes per row.
+lookups in the existing lookup statements of both `recordEnkryptUsageLocally`
+and `recordEnkryptUsageBatchLocally`. A proposal for a new column states its
+measured bytes per row.
 
 ## User IDs
 

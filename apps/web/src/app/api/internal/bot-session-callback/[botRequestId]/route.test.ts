@@ -448,6 +448,31 @@ describe('completed callback continuation', () => {
     });
   });
 
+  test('skips posting a duplicate thread reply when continuation.replyAlreadyPosted is true', async () => {
+    addSession();
+    jest.mocked(runBotAgent).mockResolvedValueOnce({
+      finalText: '',
+      replyAlreadyPosted: true,
+      startedCloudAgentSession: false,
+      collectedSteps: [],
+      responseTimeMs: 1,
+    });
+    await deliver({ finalMessage: 'Summary text' });
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  test('still posts when continuation.finalText is empty without replyAlreadyPosted', async () => {
+    addSession();
+    jest.mocked(runBotAgent).mockResolvedValueOnce({
+      finalText: '',
+      startedCloudAgentSession: false,
+      collectedSteps: [],
+      responseTimeMs: 1,
+    });
+    await deliver({ finalMessage: 'Summary text' });
+    expect(mockPost).toHaveBeenCalledWith({ markdown: '' });
+  });
+
   test('preserves the genuine final response path', async () => {
     addSession();
     await deliver({

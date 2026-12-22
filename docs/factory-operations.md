@@ -1,9 +1,11 @@
 # Factory operations
 
-Use this runbook for the internal `/factory` entry point on `kilocode-app` **Production only**.
+Use this runbook for the internal `/factory` entry point and owner-scoped personal Factory API on `kilocode-app` **Production only**.
 Cloud controls admission. The separate Neon database and private Blob store hold Factory data,
 not permissions. Access does not establish ownership of an instruction or authorize dispatch.
-Use synthetic content only until resource ownership is enforced separately.
+Browser routes require a browser session; API paths require supported personal authentication and
+check ownership separately from the Cloud permission. Do not record credentials, object URLs, caller
+keys or content.
 
 ## Cut over with Factory off
 
@@ -30,11 +32,21 @@ pnpm --filter web factory:migrate --apply
 ```
 
 The migrator uses its own lock and `factory_migrations` ledger. If another migration is running,
-wait for it to finish before retrying. Reapplying a completed migration is safe.
+wait for it to finish before retrying. Reapplying a completed migration is safe. Run the migration
+only inside the Factory-off cutover window while `FACTORY_ENABLED` is unset or false and no Factory
+runtime is writing: the transactional migrator builds indexes and validates check constraints on
+the existing historical `journal` and `instruction_versions` tables under table locks.
 
 During provisioning or migration, have the database administrator apply these privileges in
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
-Withdraw the previous enrollment privileges on upgrades. Do not delete historical rows.
+Owner-scoped content and journal reads need `SELECT`, while the runtime role must not update or
+delete audit rows, change idempotency hashes or delete idempotency records. Configuration
+revisions and their named skills are append-only: the runtime role may read and insert them and
+update only a configuration's version, current revision and `updated_at`. Configuration workflow
+defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
+table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
+additive migration. Withdraw the previous enrollment privileges on upgrades. Do not delete
+historical rows.
 
 ```sql
 REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
@@ -45,14 +57,27 @@ GRANT SELECT, INSERT ON factory.attempt_instructions TO factory_app;
 GRANT UPDATE (version_id) ON factory.attempt_instructions TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.instruction_versions TO factory_app;
 GRANT UPDATE (state) ON factory.instruction_versions TO factory_app;
-REVOKE ALL PRIVILEGES ON factory.access_grants, factory.journal FROM factory_app;
+GRANT SELECT, INSERT, DELETE ON factory.content_versions TO factory_app;
+GRANT UPDATE (state) ON factory.content_versions TO factory_app;
+GRANT SELECT, INSERT ON factory.journal TO factory_app;
+GRANT SELECT, INSERT ON factory.idempotency_records TO factory_app;
+GRANT UPDATE (response) ON factory.idempotency_records TO factory_app;
+GRANT SELECT, INSERT ON factory.configurations TO factory_app;
+GRANT UPDATE (version, current_revision_id, updated_at) ON factory.configurations TO factory_app;
+GRANT SELECT, INSERT ON factory.configuration_revisions TO factory_app;
+GRANT SELECT, INSERT ON factory.configuration_revision_skills TO factory_app;
+REVOKE ALL PRIVILEGES ON factory.access_grants FROM factory_app;
 ```
 
-Check that `factory_app` can run `SELECT 1 FROM factory.instruction_versions LIMIT 0` and
-cannot read or modify historical enrollment or journal data, including via inherited privileges.
-Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in Infisical Cloud EU, project
-`kilo`, production `/workloads/web`. Check the deployed [Web STS policy](../services/sts/policy/web.yaml)
-and [Web secret names](../apps/web/src/production-secret-names.ts). Never deploy the owner URL.
+Check that `factory_app` can run the owner-scoped read/insert/state-update operations above and
+cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
+request hashes or delete idempotency records, delete configurations, update or delete configuration
+revisions or skills, update configuration columns other than `version`, `current_revision_id` and
+`updated_at` (including `owner_id`), or change a configuration owner, including via inherited
+privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
+Infisical Cloud EU, project `kilo`, production `/workloads/web`. Check the deployed
+[Web STS policy](../services/sts/policy/web.yaml) and
+[Web secret names](../apps/web/src/production-secret-names.ts). Never deploy the owner URL.
 
 In the dedicated **Private** Vercel Blob store's **Projects** tab, connect only `kilocode-app`
 Production with prefix `FACTORY_BLOB`. Confirm `FACTORY_BLOB_STORE_ID` and Vercel-managed OIDC
@@ -69,25 +94,89 @@ a default store, or expose either store to Preview, Development, or the AI gatew
    redeploy. Both `VERCEL_ENV` and `VERCEL_TARGET_ENV` must be `production`. This switch does
    not launch work or alter GitHub access.
 3. With a permitted active admin, check the account menu and `/factory`. For an approved synthetic
-   ready version, check `/api/factory/instructions/<version-id>` returns a private, no-store
-   attachment. Do not record credentials, object URLs or content. The page does not create versions.
-4. Without permission, including as a Superadmin or former tester, verify the item is hidden,
-   direct access is not found and the download returns 404. API tokens are not browser sessions.
-   Revoke via **Manage** and verify the next request cannot retrieve content, including with the old
-   session. Recheck after sign-in. Removal of platform admin access also clears the permission.
+   ready version, check `/api/factory/instructions/<version-id>` from a browser session returns a
+   private, no-store attachment. Do not record credentials, object URLs or content. The page does
+   not create versions.
+4. Without permission, including as a Superadmin or former tester, verify the item is hidden and
+   direct page, API and download access is not found. Browser routes require a browser session;
+   owner-scoped API paths accept browser sessions and personal bearer tokens bound to a verified
+   active device session. Unmarked legacy bearer tokens, including organization KiloClaw runtime
+   keys and previously issued unmarked workload credentials, are rejected along with delegated
+   workers, service assertions, bot tokens, Cloud Agent scoped authorities and organization-bound
+   sessions. Normal UTS browser sessions that carry the cookie generation binding are admitted;
+   actual organization and delegation claims are rejected. Identity comes only from authentication;
+   never accept owner or user IDs from bodies or query strings. Revoke via **Manage** and verify the
+   next request cannot retrieve content, including with the old session. Recheck after sign-in.
+   Removal of platform admin access also clears the permission.
+
+## Owner-scoped personal API
+
+The Factory API prefix is `/api/factory`. Every request rechecks the switch, the active unblocked
+platform admin's current `can_access_factory` permission on the primary and the resource owner.
+Cross-owner, foreign or legacy unowned content returns 404 without revealing metadata. Personal
+bearer admission requires a verified active device session; unmarked legacy bearer tokens are
+rejected because organization KiloClaw provisioning and other workload issuers produce the same
+shape. Responses are private, no-store downloads or JSON; provider URLs, object keys, payloads,
+idempotency keys and credentials are never logged or returned. Configuration routes and payload
+limits for task and profile consumers are documented in
+[factory-configurations-api.md](factory-configurations-api.md).
+
+Example authenticated content read using a device-session personal bearer credential (replace the
+placeholder and keep tokens out of prompts, logs, repository files and shell history):
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $FACTORY_DEVICE_TOKEN" \
+  "https://app.kilo.ai/api/factory/content/<content-version-id>"
+```
 
 ## Failure, rollback and cleanup
 
 If verification fails, unset `FACTORY_ENABLED` and redeploy before rolling back. Confirm denial
 and ordinary Cloud page health. Changing a Vercel setting alone does not change a deployed build.
-Keep the additive migration and both stores intact. Clear test permissions via **Manage** on the
+Keep the additive migration and both stores intact. The workflow-defaults migration only adds the
+nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never
+rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
+Rolling back to an older release keeps the column and its metadata; revisions created with
+workflow defaults then behave as the legacy minimal default until the newer release is deployed
+again. Never drop the column or rewrite revision history as part of rollback. Clear test permissions
+via **Manage** on the
 new release before reverting; an older release cannot clear the bit on demotion. Keep Factory off
 until the corrected gate is deployed and approved accounts are reviewed again.
 
 An unavailable primary, missing runtime secret, failed storage probe or missing managed identity
 must not admit a request. Expect a hidden menu, a retry state or a failed download (503 for a
 storage failure). Check Web STS, the dedicated role and the private store binding; never fall back
-to shared storage. Remove test access after verification. For failed instruction uploads, the
-`cleanAbandonedFactoryInstructions` helper processes up to 25 pending or abandoned versions older
-than one hour per call. Retry failed cleanup; never delete ready or pinned objects, the journal,
-the migration ledger or historical enrollment data as part of rollback.
+to shared storage. Remove test access after verification. For failed instruction or content uploads,
+the `cleanAbandonedFactoryInstructions` and `cleanAbandonedFactoryContent` helpers process up to 25
+pending or abandoned versions older than one hour per call. Retry failed cleanup; never delete ready
+or pinned objects, the journal, the migration ledger or historical enrollment data as part of
+rollback.
+
+## Retention, legacy data and account cleanup
+
+- `factory.access_grants` is historical enrollment only and is never read for authorization. Do not
+  delete it as part of rollback and do not backfill ownership from it or from tester notes.
+- Legacy `instruction_versions` and `journal` rows with `owner_id IS NULL` have no proven owner and
+  are denied to every owner. Keep their ready rows, historical audit and pins (`attempt_instructions`);
+  never guess an owner. Unpinned legacy `pending`/`abandoned` uploads remain eligible for the bounded
+  abandoned-upload cleanup. Ready content versions and pinned instruction versions stay while
+  referenced by revisions or attempt history. Idempotency records retain only a canonical request
+  hash and the committed response; they contain no raw request payload and are never logged.
+- Cloud account deletion does not cascade into the isolated Factory database because there are no
+  cross-database foreign keys or shared storage connections. For an account erasure request, an
+  operator with direct Factory database access uses the opaque Kilo user ID to remove that owner's
+  unreferenced pending uploads, then in one transaction removes the owner's configuration rows in
+  dependency order—`configuration_revision_skills` first, then `configuration_revisions`, then
+  `configurations` so the deferred current-revision constraint is checked at commit—before deleting
+  owner-scoped content, instruction rows and their Blob objects only after verifying they are
+  unreferenced, and finally owner-scoped idempotency records. For `content_versions`, deleting an
+  owner's configuration revision/skill rows removes their FK references; also verify no retained
+  `configuration_revisions.prompt_content_id`, `configuration_revision_skills.content_id`, or
+  `attempt_instructions` row references the content or instruction version before deleting a ready
+  row or Blob object. Workflow definitions are JSONB metadata on their `configuration_revisions`
+  rows and have no separate Blob object; removing the owner's revision rows removes them with the
+  rest of the revision history. For `instruction_versions`, "not pinned" means no
+  `attempt_instructions` row references the version. Preserve journal audit rows (metadata only, no
+  payload text, workflow content or provider URLs) and pinned instruction history. Re-run cleanup
+  and verify remaining references. Never infer ownership for legacy rows.

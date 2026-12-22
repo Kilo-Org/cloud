@@ -6,6 +6,21 @@
  */
 export const MODE_SLUG_MAX_LENGTH = 50;
 
+/** The server's mode-name bound. */
+export const MODE_NAME_MAX_LENGTH = 100;
+
+/** The server's mode-slug character set; the length bound lives with the derivation. */
+export const MODE_SLUG_PATTERN = /^[a-z0-9-]+$/;
+
+/**
+ * The tool groups an organization mode may enable, in the order every form
+ * presents them. The server's config schema accepts exactly these names, so the
+ * forms offer exactly these.
+ */
+export const MODE_TOOL_GROUPS = ['read', 'edit', 'browser', 'command', 'mcp'] as const;
+
+export type ModeToolGroup = (typeof MODE_TOOL_GROUPS)[number];
+
 /** The fallback a name with no Latin letters or digits at all derives. */
 const FALLBACK_SLUG = 'mode';
 

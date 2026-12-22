@@ -18,11 +18,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { canonicalProxyReleasePayload } from '../../../../sandbox-egress/src/proxy-release.ts';
+import {
+  canonicalProxyReleasePayload,
+  isValidProxyReleaseUrl,
+} from '../../../../sandbox-egress/src/proxy-release.ts';
 
 export function signProxyRelease({ bytes, url, version, keyId, privateKeyPem }) {
-  const parsedUrl = new URL(url);
-  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+  if (!isValidProxyReleaseUrl(url)) {
     throw new Error('Release URL must be an HTTPS URL without credentials');
   }
   const sha256 = createHash('sha256').update(bytes).digest('hex');

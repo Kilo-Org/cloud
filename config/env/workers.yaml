@@ -72,16 +72,20 @@ vars:
     description: Approved EC2 host AMIs and the current Cloud Agent Next BYOC release.
     production: |-
       {
-        "approvedHostAmiIds": ["ami-03db87ae65858bf34", "ami-006d0d9635535d4c4"],
+        "approvedHostAmiIds": [
+          "ami-03db87ae65858bf34",
+          "ami-006d0d9635535d4c4",
+          "ami-04a806c47f80c5cf4"
+        ],
         "release": {
           "format": 1,
           "templateVersion": 2,
-          "imageId": "ami-006d0d9635535d4c4",
-          "proxyImageId": "ami-006d0d9635535d4c4",
+          "imageId": "ami-04a806c47f80c5cf4",
+          "proxyImageId": "ami-04a806c47f80c5cf4",
           "template": {
             "bucket": "kilo-byoc-release-481448018896",
-            "key": "templates/ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3/template.ec2.json",
-            "sha256": "ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3"
+            "key": "templates/e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6/template.ec2.json",
+            "sha256": "e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6"
           }
         }
       }
@@ -818,6 +822,17 @@ vars:
     production: local
     targets:
       - worker:o11y-local
+  O11Y_SIGNALS_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `O11Y_SIGNALS_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:o11y
+  O11Y_SIGNALS_ENABLED_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `O11Y_SIGNALS_ENABLED`.
+    production: 'false'
+    targets:
+      - target: worker:o11y-local
+        as: O11Y_SIGNALS_ENABLED
   OIDC_AUDIENCE_BASE:
     description: Cloudflare Worker Wrangler non-secret variable `OIDC_AUDIENCE_BASE`.
     production: https://kiloclaw-gmail.kiloapps.io
@@ -828,18 +843,6 @@ vars:
     production: https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai
     targets:
       - worker:kiloclaw
-  ORGANIZATION_TENANT_BYTES:
-    description: Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_BYTES`.
-    production: '2199023255552'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
-  ORGANIZATION_TENANT_SESSIONS:
-    description: Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_SESSIONS`.
-    production: '200000'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
   PAGES_ACCOUNT_LINKS:
     description: Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`.
     production: '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]'
@@ -1094,6 +1097,22 @@ vars:
     production: 'true'
     targets:
       - worker:session-sync-local
+  SIGNALS_DISPATCH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNALS_DISPATCH_MODE`.
+    production: webhook
+    targets:
+      - worker:o11y
+  SIGNALS_DISPATCH_MODE_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNALS_DISPATCH_MODE`.
+    production: shadow
+    targets:
+      - target: worker:o11y-local
+        as: SIGNALS_DISPATCH_MODE
+  SIGNALS_WEBHOOK_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNALS_WEBHOOK_URL`.
+    production: https://kwf-webhook-dqbttfjgaq-uc.a.run.app/intake/o11y
+    targets:
+      - worker:o11y
   SIGNIN_ANACONDA_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANACONDA_CLIENT_ID`.
     production: e71c4d81-129a-483b-aacc-706bfa923035
@@ -1341,18 +1360,6 @@ vars:
     production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFpbmRPOVowTzY0R3VvK3ZPRkphMQpuKzVSUzJFOWRVUS9wNlB3Q0ZkcXljQ3FWRWpoQXZQK0tFOG00UHkrTlVjNCtJZDgxV2NhMDczYUkvV0lJVG9yCmMzQWRoa0xDKzR1MDVoMEhBM09HejVkS3RYcFlnM202NUF2N2N6aU5EUHBqSFZLUXZPVnQ0VldsTUYrV2p0TmIKNVRkVy8ycjFtcVJQMUVrWmcxaGo4Nm45NWFicmswL1U2NHRJNjM4M0ZjRUUwOWF3NHJHMXBCK1BVNEJURFkxLwprYWU2NktpQS8rOGIvTFVqcytlaXkzSlJUbzQzdjkwL2ZhZmVhMWE2UTk4ZWtKa1k4MkZ6VWZQT0NXejdxNzU2CndDNEZBL3p5dW9zNGJHQldzTEI1bEh6LzBEUElBVWNRYlRhRTRCbGVmeHhiV2V2a1M1TXZKMEs4UVZZVGJPSEoKQy92Smt6VURPQnh0UkIxNEMzYmVvdStsVXJ6cGtxT3RwaXRRMGR1c3IvMDZUamthVXFBb3lPOXRSczJyTjg1Vgo4M0g4bUdtVUI0aWFDU2wrVy9jcWNMODU1K2ZmWnB5ZnRwNk5MWE92K1JJQ2tpTHo2VldrN3pzSzQrVERMdlhxCmQvT1U0US9kaEhjZ1hKVG1Sa1ZMMmFVU1hiaDlnOGhUcjJFQy9FbkVya0FGOUR3UXVkNUU0Q3dWRUwvQlRFK00KUzhUL05kcnpTQ0tzZWEzSGgwN2ZGbThXd2twK3N0WTYvR2lGaER5Mlg3aHBibllVVlBXQm1Vd2dPa3RHdlN2VgpwVXEzeDJrNlAxTnNqUHQrcm5uSUJBNEpmalBUeklXTWJ5ak85UVl1UndocEJRaHRkSGhOa3orNE9CdCtSY2N0CklaTTFxTCtNMlRsdjRtZHl4MG92dWpFQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
     targets:
       - worker:git-token-service
-  USER_TENANT_BYTES:
-    description: Cloudflare Worker Wrangler non-secret variable `USER_TENANT_BYTES`.
-    production: '107374182400'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
-  USER_TENANT_SESSIONS:
-    description: Cloudflare Worker Wrangler non-secret variable `USER_TENANT_SESSIONS`.
-    production: '10000'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
   UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`.
     production: bundled:production
@@ -1512,7 +1519,7 @@ vars:
       - worker:scim-sync
   WORKOS_EVENT_CURSOR:
     description: Cloudflare Worker Wrangler non-secret variable `WORKOS_EVENT_CURSOR`.
-    production: ''
+    production: event_01M9B0P5QYVMMWBBT865DV1TW7
     targets:
       - worker:scim-sync
   WORKSPACE_ARTIFACTS_BUCKET_NAME:

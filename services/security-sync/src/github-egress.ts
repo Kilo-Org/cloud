@@ -10,11 +10,8 @@ import {
 export const GITHUB_EGRESS_CALLER = 'cloudflare-security-sync';
 
 /** The bindings the egress client needs. `STS` mints the service token. */
-export type GitHubEgressEnv = StsBrokerEnv & {
-  GITHUB_EGRESS_ORG_IDS?: string;
-  GITHUB_EGRESS_ORIGIN?: string;
-  STS?: CloudflareEnv['STS'];
-};
+export type GitHubEgressEnv = StsBrokerEnv &
+  Partial<Pick<CloudflareEnv, 'GITHUB_EGRESS_ORG_IDS' | 'GITHUB_EGRESS_ORIGIN' | 'STS'>>;
 
 /**
  * The egress `fetch` for one organization the caller already proved, or `null` for the direct

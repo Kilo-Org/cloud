@@ -8,6 +8,7 @@ import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-sch
 import { isGptOssModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -154,8 +155,7 @@ export type OpenAiChatGptRoutingResult =
   | {
       /**
        * The person has an enabled connection for an eligible request, but the KMS service did
-       * not open it, such as during an outage. The request must fail: serving it through
-       * another billing path would spend Kilo credits instead of the ChatGPT plan.
+       * not open it. Unlike `unservable`, this stops selection when fallback is off.
        */
       kind: 'unreadable';
     }
@@ -207,9 +207,16 @@ function reportedReason(
     : next;
 }
 
-function isOpenAiChatGptModel(requestedModel: string): boolean {
+export function isOpenAiChatGptModel(requestedModel: string): boolean {
   const model = requestedModel.trim().toLowerCase();
   return OPENAI_MODEL_PREFIX.test(model) && !isGptOssModel(model);
+}
+
+function hasOpenAiChatGptCandidate(candidateModelIds: readonly string[]): boolean {
+  return candidateModelIds.some(modelId => {
+    const model = modelId.trim();
+    return isLatestAliasId(model) || isOpenAiChatGptModel(model);
+  });
 }
 
 /**
@@ -497,6 +504,7 @@ export async function getOpenAiChatGptByokModelIds(
   owner: OpenAiChatGptOwner,
   candidateModelIds: readonly string[]
 ): Promise<Set<string> | null> {
+  if (!hasOpenAiChatGptCandidate(candidateModelIds)) return new Set();
   const eligibility = await prepareOpenAiChatGptByokEligibility(owner);
   return eligibility.kind === 'active' ? eligibility.servedModelIds(candidateModelIds) : null;
 }
@@ -673,11 +681,7 @@ export function buildOpenAiChatGptProvider(
     async transformRequest(context) {
       if (context.request.kind !== 'responses') return;
 
-      // The delegated token is resolved before the provider is built, so a
-      // terminal refresh failure is reported to the person instead of silently
-      // running this request on another billing path. Resolution and the
-      // upstream send happen back-to-back in the same gateway request, so the
-      // captured token is still the fresh one.
+      // The provider is request-scoped; token resolution precedes this send.
       context.extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER] = accessToken;
 
       const body = context.request.body;
@@ -757,16 +761,9 @@ export function buildOpenAiChatGptProvider(
 }
 
 /**
- * Resolves the ChatGPT connection as a provider, or null when the request is not eligible or
- * cannot be served. An `unreadable` result is returned when the KMS service cannot open the
- * connection or seal its refreshed tokens, such as during an outage: the request must fail
- * readably instead of silently running on another billing path. An `unservable` result is
- * returned when an owner has a connection for an eligible request that cannot serve it, such as
- * a terminally dead credential (`reconnect`), and no later candidate served it; `getProvider` then refuses the request or takes Kilo's route, as the
- * owner's Kilo-credits fallback setting says. Null means no owner has a connection for the
- * request, which is then not a ChatGPT request at all. Without the partner key the deployment
- * is not configured for token sharing, so it returns null without consulting any stored
- * credential.
+ * Report connection eligibility separately from payer fallback (`selectProvider`).
+ * Without the partner key this deployment cannot share tokens, so return null
+ * without consulting stored credentials.
  * Callers keep the standard abuse and organization policy checks
  * (`bypassAccessCheck: false`), but skip the zero-balance paid-model block:
  * the ChatGPT plan pays for the request, not Kilo credits.

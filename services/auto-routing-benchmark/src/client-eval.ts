@@ -1,8 +1,5 @@
 import {
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
-  CUSTOM_ROUTER_EVAL_CASE_PATH,
-  CUSTOM_ROUTER_EVAL_PLAN_PATH,
-  CUSTOM_ROUTER_EVAL_RESULT_PATH,
   InternalClientEvalCaseRequestSchema,
   InternalClientEvalPlanRequestSchema,
   InternalClientEvalResultRequestSchema,
@@ -36,6 +33,7 @@ import {
   claimClientCaseGrading,
   clearPendingGraderUsage,
   clientCaseKey,
+  clientCaseRan,
   clientPairKey,
   deleteClientCaseUpload,
   ensureClientProfile,
@@ -62,9 +60,8 @@ import { createSystemOneClient } from './openrouter';
 import { requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { currentProfileContextFromConfig } from './profiles';
-import type { DeciderCase } from './datasets/decider-cases';
-import { isProbeCase } from './datasets/probe-cases';
-import { CLIENT_EVAL_REVISION, deciderCasesForRouter } from './measurement-revision';
+import { GOVERNED_ROUTE_TABLE } from './auth';
+import { CLIENT_EVAL_REVISION, clientEvalCasesForRouter } from './measurement-revision';
 
 export class ClientEvalError extends Error {
   constructor(
@@ -84,16 +81,10 @@ export type ClientEvalDeps = {
   now?: () => Date;
 };
 
-// Client eval runs the CLI with the case's prompt, so it covers the prompt cases only; a
-// probe case is a cut of a recorded history, sent through the gateway by the worker.
-function clientEvalCases(router: AutoRouter): DeciderCase[] {
-  return deciderCasesForRouter(router, CLIENT_EVAL_REVISION).filter(
-    (benchCase): benchCase is DeciderCase => !isProbeCase(benchCase)
-  );
-}
-
 function findCase(router: AutoRouter, caseId: string) {
-  const benchCase = clientEvalCases(router).find(c => c.id === caseId);
+  const benchCase = clientEvalCasesForRouter(router, CLIENT_EVAL_REVISION).find(
+    c => c.id === caseId
+  );
   if (!benchCase) {
     throw new ClientEvalError('invalid_request', `Unknown ${router} case: ${caseId}`);
   }
@@ -135,7 +126,7 @@ export async function planClientEval(
     })
   );
   const uploaded = await listClientCaseKeys(db, [...currentProfileIds.values()]);
-  const cases = clientEvalCases(request.baseRouter);
+  const cases = clientEvalCasesForRouter(request.baseRouter, CLIENT_EVAL_REVISION);
   const items: ClientEvalPlanItem[] = [];
   const staleEntries: ClientEvalPair[] = [];
   for (const { entry, variant, rows } of pairs) {
@@ -246,7 +237,11 @@ export async function gradeClientEvalResult(
     return settleStoredClientCase(db, caseKey, stored, deps);
   }
 
-  const ran = request.exitCode === 0 && !request.timedOut && request.output.length > 0;
+  const ran = clientCaseRan({
+    exit_code: request.exitCode,
+    timed_out: request.timedOut,
+    output: request.output,
+  });
   // Only a judged check pays for a grading call, so only it needs the claim.
   const gradingToken = ran && benchCase.check.kind === 'judged' ? crypto.randomUUID() : null;
   if (gradingToken !== null) {
@@ -439,11 +434,11 @@ function errorBody(
 
 export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
   const route = <S extends z.ZodType, R>(
-    path: string,
+    { method, path }: { method: string; path: string },
     schema: S,
     handle: (env: Env, request: z.infer<S>, ctx?: SecretsExecutionContext) => Promise<R> | R
   ) =>
-    app.post(path, async c => {
+    app.on(method, path, async c => {
       const parsed = schema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) {
         return c.json(errorBody('invalid_request', 'Invalid client eval request'), 400);
@@ -462,16 +457,21 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
       }
     });
 
-  route(CUSTOM_ROUTER_EVAL_PLAN_PATH, InternalClientEvalPlanRequestSchema, async (env, request) =>
-    planClientEval(env.BENCH_DB, await requireConfig(env.BENCH_DB, request.baseRouter), request, {
-      catalogEnv: env,
-    })
-  );
-  route(CUSTOM_ROUTER_EVAL_CASE_PATH, InternalClientEvalCaseRequestSchema, (_env, request) =>
-    clientEvalCase(request)
+  route(
+    GOVERNED_ROUTE_TABLE.clientEvalPlanPost,
+    InternalClientEvalPlanRequestSchema,
+    async (env, request) =>
+      planClientEval(env.BENCH_DB, await requireConfig(env.BENCH_DB, request.baseRouter), request, {
+        catalogEnv: env,
+      })
   );
   route(
-    CUSTOM_ROUTER_EVAL_RESULT_PATH,
+    GOVERNED_ROUTE_TABLE.clientEvalCasePost,
+    InternalClientEvalCaseRequestSchema,
+    (_env, request) => clientEvalCase(request)
+  );
+  route(
+    GOVERNED_ROUTE_TABLE.clientEvalResultPost,
     InternalClientEvalResultRequestSchema,
     async (env, request, ctx) =>
       gradeClientEvalResult(

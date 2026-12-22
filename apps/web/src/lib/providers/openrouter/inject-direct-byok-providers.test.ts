@@ -9,6 +9,7 @@ import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-dir
 
 async function defaultListCatalogModels(providerId: string) {
   switch (providerId) {
+    case 'opencode-go':
     case 'synthetic':
       return [
         {
@@ -37,9 +38,9 @@ async function defaultListCatalogModels(providerId: string) {
 const mockListCatalogModels = jest.fn(defaultListCatalogModels);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
-  getDirectByokProviderListings: jest.requireActual<typeof DirectByok>(
+  ...jest.requireActual<typeof DirectByok>(
     '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
-  ).getDirectByokProviderListings,
+  ),
   listDirectByokCatalogModels: (providerId: string) => mockListCatalogModels(providerId),
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -124,6 +125,11 @@ describe('injectDirectByokProviders', () => {
     expect(synthetic?.models[1]?.endpoint?.pricing).toEqual({
       prompt: '0.000000500000',
       completion: '0.000002500000',
+    });
+    const go = result.find(provider => provider.slug === 'opencode-go');
+    expect(go?.models[1]?.endpoint).toMatchObject({
+      is_free: false,
+      pricing: { prompt: '0', completion: '0' },
     });
     expect(result[0].models[0].endpoint?.pricing).toEqual({
       prompt: '0.000001',

@@ -78,15 +78,18 @@ import {
   getCodeReviewDetailHref,
   type CodeReviewUiPlatform,
 } from '@/lib/code-reviews/code-review-links';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
 import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
 import {
+  CODE_REVIEW_PLATFORM_CAPABILITIES,
   CODE_REVIEW_STATUS_LABELS,
   MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
   canRetriggerReview,
   hasInFlightReview,
   isCancellableReviewStatus,
+  isManualReviewPlatform,
   type CodeReviewStatus,
 } from '@kilocode/app-shared/code-review';
 
@@ -175,10 +178,12 @@ export function CodeReviewJobsCard({
   const [manualJobSubmitted, setManualJobSubmitted] = useState(false);
   const [manualJobSubmitError, setManualJobSubmitError] = useState<string | null>(null);
 
+  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
   // Council UI shows in local dev, or for entitled enterprise orgs with the rollout flag.
   const councilFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_COUNCIL_FLAG);
   const councilUiEnabled =
-    localCodeReviewDevelopmentEnabled || (councilEntitled && !!councilFlagEnabled);
+    capabilities.council &&
+    (localCodeReviewDevelopmentEnabled || (councilEntitled && !!councilFlagEnabled));
   const manualJobCouncilEnabledCount = countEnabledSelections(manualJobCouncilSelections);
   const manualJobCouncilBelowMin =
     manualJobCouncilEnabled && manualJobCouncilEnabledCount < COUNCIL_MIN_SPECIALISTS;
@@ -194,8 +199,8 @@ export function CodeReviewJobsCard({
   const offset = (currentPage - 1) * PAGE_SIZE;
   const prLabel = platform === 'gitlab' ? 'merge requests' : 'pull requests';
   const changeLabel = platform === 'gitlab' ? 'merge request' : 'pull request';
-  const platformLabel = platform === 'gitlab' ? 'GitLab' : 'GitHub';
-  const manualJobSupported = platform !== 'bitbucket';
+  const platformLabel = capabilities.label;
+  const manualJobSupported = capabilities.manualReview;
   const urlPlaceholder =
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
@@ -392,8 +397,8 @@ export function CodeReviewJobsCard({
       return;
     }
 
-    if (platform === 'bitbucket') {
-      setManualJobSubmitError('Manual Code Reviewer jobs are not supported for Bitbucket.');
+    if (!isManualReviewPlatform(platform)) {
+      setManualJobSubmitError(`Manual Code Reviewer jobs are not supported for ${platformLabel}.`);
       return;
     }
 
@@ -805,6 +810,10 @@ export function CodeReviewJobsCard({
               const failureRecovery = actionRequiredReason
                 ? null
                 : getCodeReviewFailureRecovery(review.error_message, organizationId);
+              const repositoryUrl = toSafeHttpUrl(
+                getCodeReviewRepositoryUrl(platform, review.pr_url)
+              );
+              const prUrl = toSafeHttpUrl(review.pr_url);
 
               return (
                 <div key={review.id} className="space-y-2">
@@ -833,24 +842,32 @@ export function CodeReviewJobsCard({
                             {review.pr_title}
                           </Link>
                           <div className="text-muted-foreground mt-0.5 flex items-center gap-2 text-xs">
-                            <a
-                              href={getCodeReviewRepositoryUrl(platform, review.pr_url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-primary transition-colors hover:underline"
-                            >
-                              {review.repo_full_name}
-                            </a>
+                            {repositoryUrl ? (
+                              <a
+                                href={repositoryUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-primary transition-colors hover:underline"
+                              >
+                                {review.repo_full_name}
+                              </a>
+                            ) : (
+                              <span>{review.repo_full_name}</span>
+                            )}
                             <span>&middot;</span>
-                            <a
-                              href={review.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-primary inline-flex items-center gap-1 transition-colors hover:underline"
-                            >
-                              #{review.pr_number}
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
+                            {prUrl ? (
+                              <a
+                                href={prUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-primary inline-flex items-center gap-1 transition-colors hover:underline"
+                              >
+                                #{review.pr_number}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : (
+                              <span>#{review.pr_number}</span>
+                            )}
                             <span>&middot;</span>
                             <span>by @{review.pr_author}</span>
                           </div>

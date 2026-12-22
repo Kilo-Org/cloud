@@ -137,7 +137,10 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
       newUniqueId: vi.fn(),
     },
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    STS: testSts({ SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes' }),
+    STS: testSts({
+      SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+      NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes',
+    }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     ...overrides,
   };
@@ -6150,8 +6153,6 @@ describe('api routes', () => {
       connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
     );
 
-    // The title-overlay query is best-effort: a DB hit with no matching rows
-    // keeps the heartbeat titles intact, which is what this test asserts.
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
 
@@ -6162,15 +6163,10 @@ describe('api routes', () => {
 
     expect(res.status).toBe(200);
     expect(getUserConnectionDO).toHaveBeenCalledWith(expect.anything(), { kiloUserId: 'usr_test' });
-    expect(fns.select).toHaveBeenCalledTimes(1);
-    expect(fns.selectWhere).toHaveBeenCalledTimes(1);
-    const predicate = fns.selectWhere.mock.calls[0]?.[0];
-    expect(predicate).toBeInstanceOf(SQL);
-    const dialect = new PgDialect();
-    const rendered = dialect.sqlToQuery(predicate as SQL);
-    expect(rendered.sql).toContain('"cli_sessions_v2"."kilo_user_id" = $1');
-    expect(rendered.sql).toContain('"cli_sessions_v2"."session_id" in ($2)');
-    expect(rendered.params).toEqual(['usr_test', 'ses_12345678901234567890123456']);
+    // Title precedence lives in web's enrichment merge; this route returns
+    // the DO payload as-is and must not query Postgres.
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(fns.select).not.toHaveBeenCalled();
     expect(await res.json()).toEqual({
       sessions: [
         {
@@ -6191,8 +6187,6 @@ describe('api routes', () => {
       connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
     );
 
-    // No active sessions means the overlay query must not run at all
-    // (saves a DB round-trip and avoids unnecessary noise).
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
 
@@ -6204,211 +6198,6 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(fns.select).not.toHaveBeenCalled();
     expect(await res.json()).toEqual({ sessions: [] });
-  });
-
-  describe('GET /sessions/active title overlay', () => {
-    const baseHeartbeat = (id: string, title: string) => ({
-      id,
-      status: 'active',
-      title,
-      connectionId: `conn-${id}`,
-    });
-
-    function setupOverlayTest(overlayRows: Array<{ session_id: string; title: unknown }>) {
-      const connectionStub = {
-        getActiveSessions: vi.fn(async () => [
-          baseHeartbeat('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'Heartbeat A'),
-          baseHeartbeat('ses_bbbbbbbbbbbbbbbbbbbbbbbbbb', 'Heartbeat B'),
-        ]),
-      };
-      vi.mocked(getUserConnectionDO).mockReturnValue(
-        connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
-      );
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValueOnce(overlayRows as never);
-      return { app: makeApiApp(), fns };
-    }
-
-    it('overlays a meaningful DB title onto the heartbeat session', async () => {
-      const { app, fns } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: 'Renamed Title' },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions).toEqual([
-        {
-          id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-          status: 'active',
-          title: 'Renamed Title',
-          connectionId: 'conn-ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-        },
-        {
-          id: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
-          status: 'active',
-          title: 'Heartbeat B',
-          connectionId: 'conn-ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
-        },
-      ]);
-      // Overlay query was scoped to the authenticated user.
-      const predicate = fns.selectWhere.mock.calls[0]?.[0] as SQL;
-      const rendered = new PgDialect().sqlToQuery(predicate);
-      expect(rendered.sql).toContain('"cli_sessions_v2"."kilo_user_id" = $1');
-      expect(rendered.params).toContain('usr_test');
-      expect(rendered.params).toEqual(
-        expect.arrayContaining(['ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb'])
-      );
-    });
-
-    it('keeps the heartbeat title when no matching DB row exists', async () => {
-      const { app } = setupOverlayTest([]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('keeps the heartbeat title when the DB title is null', async () => {
-      const { app } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: null },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('keeps the heartbeat title when the DB title is an empty string', async () => {
-      const { app } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: '' },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('keeps the heartbeat title when the DB title is whitespace-only', async () => {
-      const { app } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: '   ' },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('returns 200 with heartbeat titles when the overlay query throws', async () => {
-      const connectionStub = {
-        getActiveSessions: vi.fn(async () => [
-          baseHeartbeat('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'Heartbeat A'),
-        ]),
-      };
-      vi.mocked(getUserConnectionDO).mockReturnValue(
-        connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
-      );
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockRejectedValueOnce(new Error('db down'));
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-      const app = makeApiApp();
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions).toEqual([
-        {
-          id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-          status: 'active',
-          title: 'Heartbeat A',
-          connectionId: 'conn-ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-        },
-      ]);
-      expect(warn).toHaveBeenCalledWith(
-        'Failed to overlay active-session titles from Postgres (non-fatal)',
-        expect.objectContaining({ kiloUserId: 'usr_test', error: 'db down' })
-      );
-      warn.mockRestore();
-    });
-
-    it('falls back to heartbeat titles when the overlay query outlives its budget', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        const connectionStub = {
-          getActiveSessions: vi.fn(async () => [
-            baseHeartbeat('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'Heartbeat A'),
-          ]),
-        };
-        vi.mocked(getUserConnectionDO).mockReturnValue(
-          connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
-        );
-        const { db, fns } = makeDbFakes();
-        vi.mocked(getWorkerDb).mockReturnValue(db);
-        // A Postgres hop that never answers. The overlay is an embellishment on
-        // an answer that is already complete, so the route must return the
-        // heartbeat titles instead of holding the caller open until its own
-        // budget expires — which is what made this route a client timeout.
-        const overlayStarted = Promise.withResolvers<void>();
-        fns.selectResult.mockImplementationOnce(() => {
-          overlayStarted.resolve();
-          return new Promise<unknown[]>(() => {});
-        });
-
-        const app = makeApiApp();
-        const pending = app.fetch(
-          new Request('http://local/sessions/active', { method: 'GET' }),
-          makeTestEnv()
-        );
-        // The overlay budget is armed before the stalled query starts, so its
-        // deferred is the signal that the budget timer exists. Run past it only
-        // then.
-        await awaitStartedOrEarlyResponse(overlayStarted.promise, pending, 'title overlay query');
-        await vi.advanceTimersByTimeAsync(5_000);
-        const res = await pending;
-
-        expect(res.status).toBe(200);
-        const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-        expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A']);
-        expect(warn).toHaveBeenCalledWith(
-          'Failed to overlay active-session titles from Postgres (non-fatal)',
-          expect.objectContaining({ error: expect.stringContaining('exceeded its') })
-        );
-      } finally {
-        warn.mockRestore();
-        vi.useRealTimers();
-      }
-    });
   });
 
   it('GET /user/cli returns 426 without Upgrade header', async () => {
@@ -6534,7 +6323,9 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ticket: string; expiresAt: number };
     expect(body).toEqual({
-      ticket: expect.stringMatching(new RegExp(`^${objectId}\\.[0-9a-f-]{36}$`)),
+      ticket: expect.stringMatching(
+        new RegExp(`^${objectId}_[0-9a-f]+_[0-9a-f]{64}\\.[0-9a-f-]{36}$`)
+      ),
       expiresAt: 1_700_000_060,
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
@@ -6548,6 +6339,24 @@ describe('api routes', () => {
       { mintId: expect.any(String), attempt: 1 }
     );
   });
+
+  it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
+    'POST %s answers retryable without allocating when the secret is unavailable',
+    async route => {
+      const env = makeTestEnv({
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
+      });
+      const res = await makeApiApp().fetch(
+        new Request(`http://local${route}`, { method: 'POST' }),
+        env
+      );
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+      expect(env.CONNECTION_TICKET_DO.newUniqueId).not.toHaveBeenCalled();
+      expect(env.CONNECTION_TICKET_DO.get).not.toHaveBeenCalled();
+    }
+  );
 
   it('POST /user/web-ticket attempts an unmarked mint once and stays retryable', async () => {
     const reset = Object.assign(new Error('Durable Object reset because its code was updated.'), {
@@ -6587,11 +6396,13 @@ describe('api routes', () => {
     'POST %s answers retryable after one slow mint settles inside the budget',
     async route => {
       const reset = Object.assign(new Error('test reset'), { retryable: true });
+      const started = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementation(
-          () => new Promise((_, reject) => setTimeout(() => reject(reset), 2_500))
-        );
+        .mockImplementation(() => {
+          started.resolve();
+          return new Promise((_, reject) => setTimeout(() => reject(reset), 2_500));
+        });
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
@@ -6603,6 +6414,7 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
+        await started.promise;
         await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
@@ -6629,9 +6441,13 @@ describe('api routes', () => {
   it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
     'POST %s logs one slow successful mint',
     async route => {
+      const started = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementation(() => new Promise<void>(resolve => setTimeout(resolve, 2_500)));
+        .mockImplementation(() => {
+          started.resolve();
+          return new Promise<void>(resolve => setTimeout(resolve, 2_500));
+        });
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'd'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
@@ -6643,6 +6459,7 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
+        await started.promise;
         await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
@@ -6665,12 +6482,19 @@ describe('api routes', () => {
   it.each(['transient_failure', 'timeout'] as const)(
     'POST /user/web-ticket identifies %s while keeping the answer retryable',
     async outcome => {
+      const started = Promise.withResolvers<void>();
       const mint =
         vi.fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>();
       if (outcome === 'timeout') {
-        mint.mockImplementation(() => new Promise<never>(() => {}));
+        mint.mockImplementation(() => {
+          started.resolve();
+          return new Promise<never>(() => {});
+        });
       } else {
-        mint.mockRejectedValue(new Error('Durable Object is overloaded. Too much data queued.'));
+        mint.mockImplementation(() => {
+          started.resolve();
+          return Promise.reject(new Error('Durable Object is overloaded. Too much data queued.'));
+        });
       }
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'c'.repeat(64) });
@@ -6683,7 +6507,8 @@ describe('api routes', () => {
           new Request('http://local/user/web-ticket', { method: 'POST' }),
           env
         );
-        await vi.advanceTimersByTimeAsync(3_000);
+        await started.promise;
+        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(3_000);
         const res = await pending;
         expect(res.status).toBe(503);
         expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });

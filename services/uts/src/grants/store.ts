@@ -35,7 +35,14 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from './personal-sso';
-import { consumeJtiUse, REFRESH_GRANT_LOCK_TIMEOUT_MS } from './refresh-queries';
+import {
+  consumeJtiUse,
+  consumePushedAuthorizationRequest,
+  insertPushedAuthorizationRequest,
+  REFRESH_GRANT_LOCK_TIMEOUT_MS,
+  type StorePushedRequestInput,
+  type StorePushedRequestResult,
+} from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
 
@@ -172,7 +179,11 @@ export type Minted = {
    * The ID Token inputs of an authorization code exchange that chose an OIDC scope (OIDC Core
    * 3.1.3.3): the code's `nonce`, and the primary email when the scope grants `email`.
    */
-  oidc?: { nonce: string | null; email: { address: string; verified: boolean } | null };
+  oidc?: {
+    nonce: string | null;
+    email: { address: string; verified: boolean } | null;
+    sid?: string;
+  };
   /**
    * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token
    * response returns them and every token carries them as its `authorization_details` claim.
@@ -195,7 +206,7 @@ export type ExchangeResult =
       deniedAudited?: true;
     };
 export type FirstPartyRefreshResult =
-  | ({ outcome: 'issued' } & Minted)
+  | ({ outcome: 'issued'; isChildGrant?: true } & Minted)
   | {
       outcome:
         | SelectionFailure
@@ -320,6 +331,11 @@ export type GrantStore = {
    * the `dpop_proofs` ledger until it expires; false when the id was used before.
    */
   consumeJti(use: JtiUse): Promise<boolean>;
+  storePushedRequest(input: StorePushedRequestInput): Promise<StorePushedRequestResult>;
+  consumePushedRequest(input: {
+    requestHash: Uint8Array;
+    clientId: string;
+  }): Promise<string | null>;
 };
 
 /** Runs `work` with the grant store of one request's identity-store connection. */
@@ -476,5 +492,24 @@ export function identityStoreGrants(
     },
 
     consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),
+    storePushedRequest: async input => {
+      if (input.dpopProof === undefined) {
+        return store.drizzle(db => insertPushedAuthorizationRequest(db, input));
+      }
+      const collisionRollback = new Error('pushed request hash collision');
+      try {
+        return await store.transaction(async tx => {
+          const result = await insertPushedAuthorizationRequest(tx, input);
+          // Roll back `dpop_proofs` consumption on a hash collision so the retry with a fresh id succeeds.
+          if (result === 'collision') throw collisionRollback;
+          return result;
+        });
+      } catch (error) {
+        if (error === collisionRollback) return 'collision';
+        throw error;
+      }
+    },
+    consumePushedRequest: input =>
+      store.drizzle(db => consumePushedAuthorizationRequest(db, input)),
   };
 }

@@ -7,6 +7,8 @@ import { softDeleteUser } from '@/lib/user';
 import { emailDomainBackfillCandidates } from './email-candidates';
 import { backfillEmailDomainBatch } from './email-domain';
 
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+
 describe('emailDomainBackfillCandidates', () => {
   afterEach(async () => {
     await db.delete(kilocode_users);

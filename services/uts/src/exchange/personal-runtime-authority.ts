@@ -1,15 +1,15 @@
 import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
   deviceSessions,
   refreshGrants,
-  revocations,
   runtimeDelegationRevokedKeys as revokedKeys,
 } from '../db/schema';
 import type { DelegatedExchangeInput } from '../grants/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { refreshGrantLivenessSql, subjectRevocationFenceSql } from '../subjects/predicates';
 import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 
 type Exchange = DelegatedExchangeInput;
@@ -30,12 +30,12 @@ export const grantIdentity = (input: Pick<Exchange, 'grantId' | 'accountId' | 'c
   );
 
 export const activeGrant = () =>
-  and(
-    eq(refreshGrants.status, 'active'),
-    gt(refreshGrants.expiresAt, sql`now()`),
-    gt(refreshGrants.idleExpiresAt, sql`now()`),
-    eq(deviceSessions.status, 'active')
-  );
+  refreshGrantLivenessSql({
+    status: refreshGrants.status,
+    deviceStatus: deviceSessions.status,
+    expiresAt: refreshGrants.expiresAt,
+    idleExpiresAt: refreshGrants.idleExpiresAt,
+  });
 
 export async function leaseAuthority(
   tx: UtsDb,
@@ -49,11 +49,7 @@ export async function leaseAuthority(
   } = await tx.execute<{ active: boolean }>(sql`
     select ${deadline}::timestamptz > clock_timestamp()
       and not exists (select 1 from ${revokedKeys} where ${revokedKeys.kid} = ${kid})
-      and not exists (select 1 from ${accounts} where ${accounts.id} = ${accountId}
-        and ${accounts.revokedBefore} >= ${issuedAt}::timestamptz)
-      and not exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
-        and ${revocations.subjectId} = ${accountId}
-        and ${revocations.revokedBefore} >= ${issuedAt}::timestamptz) as active
+      and ${subjectRevocationFenceSql(sql`${accountId}`, sql`${issuedAt}::timestamptz`)} as active
   `);
   return result.active;
 }

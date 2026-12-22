@@ -40,21 +40,21 @@ export function getKiloPassPriceMetadataFromInvoice(
     const meta = getKiloPassPriceMetadataForId(priceId);
     if (!meta || !priceId) continue;
 
+    const amount = typeof line.amount === 'number' ? line.amount : 0;
+    // Negative lines are proration credits for a previous plan, not the active charge.
+    if (amount < 0) continue;
+
     candidates.push({
       tier: meta.tier,
       cadence: meta.cadence,
       priceId,
-      amount: typeof line.amount === 'number' ? line.amount : 0,
+      amount,
     });
   }
 
   if (candidates.length === 0) return null;
 
-  candidates.sort((a, b) => {
-    const absDiff = Math.abs(b.amount) - Math.abs(a.amount);
-    if (absDiff !== 0) return absDiff;
-    return b.amount - a.amount;
-  });
+  candidates.sort((a, b) => b.amount - a.amount);
 
   const best = candidates[0] ?? null;
   if (!best) return null;

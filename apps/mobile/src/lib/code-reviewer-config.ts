@@ -1,10 +1,14 @@
 import {
+  CODE_REVIEW_PLATFORM_CAPABILITIES,
+  CODE_REVIEW_PLATFORMS,
   type CodeReviewActionRequiredState,
   type CodeReviewConfigPatch,
   type CodeReviewPlatform,
+  codeReviewPlatformLabel,
+  isPersonalReviewPlatform,
+  type PersonalReviewPlatform,
   type RepositoryModelOverrideInput,
 } from '@kilocode/app-shared/code-review';
-
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseParam } from '@/lib/route-params';
@@ -24,63 +28,14 @@ export function isPersonal(scope: string) {
   return scope === PERSONAL_SCOPE;
 }
 
-export const PLATFORM_CAPABILITIES = {
-  github: {
-    scopes: 'all',
-    selectionModePicker: true,
-    gateRow: true,
-    reviewMd: true,
-    manualReview: true,
-    skipBotPullRequests: true,
-    council: true,
-    label: 'GitHub',
-  },
-  gitlab: {
-    scopes: 'all',
-    selectionModePicker: false,
-    gateRow: true,
-    reviewMd: true,
-    manualReview: true,
-    skipBotPullRequests: false,
-    council: true,
-    label: 'GitLab',
-  },
-  bitbucket: {
-    scopes: 'org',
-    selectionModePicker: false,
-    gateRow: false,
-    reviewMd: false,
-    manualReview: false,
-    skipBotPullRequests: false,
-    council: false,
-    label: 'Bitbucket',
-  },
-} satisfies Record<
-  ReviewerPlatform,
-  {
-    scopes: 'all' | 'org';
-    selectionModePicker: boolean;
-    gateRow: boolean;
-    reviewMd: boolean;
-    manualReview: boolean;
-    skipBotPullRequests: boolean;
-    council: boolean;
-    label: string;
-  }
->;
-
-const REVIEWER_PLATFORMS = Object.keys(PLATFORM_CAPABILITIES) as ReviewerPlatform[];
+export const PLATFORM_CAPABILITIES = CODE_REVIEW_PLATFORM_CAPABILITIES;
 
 /**
  * Display label for a code-review platform (e.g. 'github' → 'GitHub'), falling
  * back to the raw value for anything unrecognized. Use this instead of a CSS
  * `capitalize`, which renders 'github' → 'Github'.
  */
-export function reviewerPlatformLabel(platform: string): string {
-  return REVIEWER_PLATFORMS.includes(platform as ReviewerPlatform)
-    ? PLATFORM_CAPABILITIES[platform as ReviewerPlatform].label
-    : platform;
-}
+export const reviewerPlatformLabel = codeReviewPlatformLabel;
 
 /**
  * A route's validated scope+platform combination, as a discriminated union.
@@ -89,7 +44,7 @@ export function reviewerPlatformLabel(platform: string): string {
  * `github | gitlab`, so a personal+bitbucket object is not representable.
  */
 export type ReviewerScopePlatform =
-  | { kind: 'personal'; platform: 'github' | 'gitlab' }
+  | { kind: 'personal'; platform: PersonalReviewPlatform }
   | { kind: 'org'; organizationId: string; platform: ReviewerPlatform };
 
 /**
@@ -105,12 +60,12 @@ export function parseReviewerPlatform(
   scope: string,
   rawPlatform: string | string[] | undefined
 ): ReviewerScopePlatform | null {
-  const platform = parseParam(rawPlatform, REVIEWER_PLATFORMS);
+  const platform = parseParam(rawPlatform, CODE_REVIEW_PLATFORMS);
   if (!platform) {
     return null;
   }
   if (scope === PERSONAL_SCOPE) {
-    if (platform === 'bitbucket') {
+    if (!isPersonalReviewPlatform(platform)) {
       return null;
     }
     return { kind: 'personal', platform };
@@ -126,8 +81,8 @@ export function parseReviewerPlatform(
  * rejects it upstream), so it throws rather than silently read or mutate
  * another platform's config.
  */
-export function toPersonalPlatform(platform: ReviewerPlatform): 'github' | 'gitlab' {
-  if (platform === 'bitbucket') {
+export function toPersonalPlatform(platform: ReviewerPlatform): PersonalReviewPlatform {
+  if (!isPersonalReviewPlatform(platform)) {
     throw new Error('Bitbucket is not available for personal code review');
   }
   return platform;

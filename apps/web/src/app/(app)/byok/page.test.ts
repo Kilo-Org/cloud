@@ -76,18 +76,19 @@ describe('PersonalBYOKPageClient', () => {
     expect(fallbackHeadingIndex).toBeLessThan(fallbackCardIndex);
   });
 
-  it('groups the provider connections into a responsive two-column grid', () => {
+  it('groups both provider connections in one panel separate from fallback settings', () => {
     const { document } = renderPage();
     const directHeading = [...document.querySelectorAll('h2')].find(
       heading => heading.textContent === 'Direct connections'
     );
     const section = directHeading?.closest('section');
-    const grid = section?.querySelector('.grid');
-
-    expect(grid?.className).toContain('@3xl:grid-cols-2');
-    expect(grid?.className).toContain('*:only:col-span-full');
-    expect(grid?.querySelector('[data-testid="openai-chatgpt-card"]')).not.toBeNull();
-    expect(grid?.querySelector('[data-testid="claude-billing-card"]')).not.toBeNull();
+    const panel = section?.querySelector('[data-testid="openai-chatgpt-card"]')?.parentElement;
+    expect(panel).toBeTruthy();
+    expect(panel).not.toBe(section);
+    expect(section?.querySelector('[data-testid="claude-billing-card"]')?.parentElement).toBe(
+      panel
+    );
+    expect(section?.querySelector('[data-testid="kilocredits-fallback-card"]')).toBeNull();
 
     const fallbackHeading = [...document.querySelectorAll('h2')].find(
       heading => heading.textContent === 'Fallback behavior'

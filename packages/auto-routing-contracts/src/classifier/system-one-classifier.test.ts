@@ -128,6 +128,17 @@ describe('classifyWithSystemOne', () => {
     });
   });
 
+  it('refuses redirects without replaying the classifier request', async () => {
+    const fetchMock = mockFetch(Response.redirect('https://other.example/', 307));
+
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'http_307',
+      cost: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].redirect).toBe('manual');
+  });
+
   it('throws an http-stage error without billing or retrying when OpenRouter rejects the request', async () => {
     const fetchMock = mockFetch(new Response('{"error":"bad model"}', { status: 400 }));
 

@@ -1,5 +1,5 @@
-/* eslint-disable import/no-nodejs-modules, max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the probe is injected as its own source; running that exact source against a test DOM is the point, and the in-page cases and the mask cases read one fixture set */
-import { describe, expect, it } from 'vitest';
+/* eslint-disable import/no-nodejs-modules, max-classes-per-file, max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the probe is injected as its own source; running that exact source against a test DOM is the point, the in-page cases and the mask cases read one fixture set, and the canvas and reader fakes model browser globals */
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   maskIsolatedAgentScreenshot,
@@ -367,6 +367,63 @@ describe('isolated agent probe in the page', () => {
     });
   });
 
+  it('includes sensitive select, textarea and unreadable closed custom-element boxes in field-boxes', () => {
+    expect(
+      runInPage(
+        '<input id="a" type="password"><select id="bb" name="card-number"></select><textarea id="ccc" autocomplete="cc-number"></textarea><x-pay id="dddd"></x-pay>',
+        'field-boxes',
+        {
+          setup: window => {
+            const host = window.document.querySelector<HTMLElement>('#dddd')!;
+
+            host.attachShadow({ mode: 'closed' });
+            window.Element.prototype.getBoundingClientRect = function getBoundingClientRect(
+              this: Element
+            ) {
+              const left = this.id.length;
+
+              return { height: 20, left, top: 10, width: 30 } as DOMRect;
+            };
+          },
+        }
+      )
+    ).toStrictEqual({
+      boxes: [
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 1, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 2, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 3, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 4, y: 10 },
+      ],
+      scrollX: 0,
+      scrollY: 0,
+    });
+  });
+
+  it('includes sensitive select and textarea boxes in boxes', () => {
+    expect(
+      runInPage(
+        '<select autocomplete="cc-number"></select><textarea name="cardnumber"></textarea>',
+        'boxes',
+        {
+          setup: window => {
+            window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+              return { height: 20, left: 7, top: 10, width: 30 } as DOMRect;
+            };
+          },
+        }
+      )
+    ).toMatchObject({
+      fields: [
+        { height: 20, left: 7, top: 10, width: 30 },
+        { height: 20, left: 7, top: 10, width: 30 },
+      ],
+    });
+  });
+
   it('masks a custom element when chrome.dom.openOrClosedShadowRoot throws', () => {
     expect(
       runInPage('<x-pay id="host"></x-pay>', 'boxes', {
@@ -390,6 +447,7 @@ describe('isolated agent probe in the page', () => {
     ).toStrictEqual({
       fields: [{ height: 20, left: 7, top: 10, width: 30 }],
       owners: [],
+      viewport: { height: 768, width: 1024 },
     });
   });
 
@@ -528,6 +586,7 @@ describe('isolated agent probe in the page', () => {
             transformed: false,
           },
         ],
+        viewport: { height: 768, width: 1024 },
       });
     });
 
@@ -538,7 +597,11 @@ describe('isolated agent probe in the page', () => {
             attach('closed')(window);
           },
         })
-      ).toStrictEqual({ fields: [{ height: 20, left: 7, top: 10, width: 30 }], owners: [] });
+      ).toStrictEqual({
+        fields: [{ height: 20, left: 7, top: 10, width: 30 }],
+        owners: [],
+        viewport: { height: 768, width: 1024 },
+      });
     });
 
     it('reads a closed root through Firefox’s openOrClosedShadowRoot', () => {
@@ -588,6 +651,7 @@ describe('isolated agent probe in the page', () => {
             transformed: false,
           },
         ],
+        viewport: { height: 768, width: 1024 },
       });
       expect(
         runInPage(xhtml, 'target', { contentType: 'application/xhtml+xml', selector: '#pw' })
@@ -1148,6 +1212,22 @@ describe('isolated refs inside a child frame', () => {
     ).resolves.toStrictEqual({ class: 'act', ok: true, origin: PAY, targetOriginFrame: true });
   });
 
+  it('snapshots a child-frame ref without requiring the top document', async () => {
+    await expect(
+      preflightAgentCall({
+        args: { target: 'e3' },
+        authorized: [{ class: 'read', origin: PAY }],
+        consumeStepToken: () => ({ ok: false }),
+        readWebMcpTools: noWebMcpTools,
+        session: framedSession({ pay: PLAIN, shop: PLAIN }),
+        sessionHandle: 'session-1',
+        stepTokens: [],
+        tabId: 7,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toStrictEqual({ class: 'read', ok: true, origin: PAY, targetOriginFrame: true });
+  });
+
   it('requires the main frame’s read grant for a screenshot targeting a child-frame ref', async () => {
     const screenshot = (
       authorized: readonly { readonly class: 'read'; readonly origin: string }[]
@@ -1436,6 +1516,106 @@ describe('isolated screenshot mask', () => {
 
     await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
       boxes: [unseen.box],
+    });
+  });
+
+  it('scales mask boxes by the captured PNG scale on HiDPI screens', async () => {
+    const pngBytes = new Uint8Array(24);
+    pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    pngBytes.set([73, 72, 68, 82], 12);
+    const view = new DataView(pngBytes.buffer);
+    view.setUint32(16, 200);
+    view.setUint32(20, 200);
+    const dataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+    const fillRect = vi.fn();
+    const bitmap = { close: vi.fn(), height: 200, width: 200 };
+    class FakeOffscreenCanvas {
+      readonly height: number;
+      readonly width: number;
+
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+
+      getContext = () => ({ drawImage: vi.fn(), fillRect, fillStyle: '' });
+      convertToBlob = () => Promise.resolve(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    }
+    class FakeFileReader {
+      error: Error | null = null;
+      result: string | null = null;
+      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
+
+      addEventListener(type: string, listener: () => void) {
+        this.listeners[type]!.push(listener);
+      }
+
+      readAsDataURL() {
+        queueMicrotask(() => {
+          this.result = 'data:image/png;base64,bWFza2Vk';
+          for (const listener of this.listeners['load']!) {
+            listener();
+          }
+        });
+      }
+    }
+    vi.stubGlobal('FileReader', FakeFileReader);
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => Promise.resolve(bitmap))
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) })
+      )
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const probe = fakeProbe({
+      0: {
+        boxes: {
+          fields: [{ height: 20, left: 10, top: 10, width: 20 }],
+          owners: [],
+          viewport: { height: 100, width: 100 },
+        },
+      },
+    });
+
+    await expect(
+      maskIsolatedAgentScreenshot({
+        capture: { ok: true, value: { dataUrl } },
+        frames,
+        probe,
+        readableOrigins: [SHOP],
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(fillRect).toHaveBeenCalledWith(20, 20, 40, 40);
+  });
+
+  it('fails closed when the screenshot scale cannot be proven', async () => {
+    const probe = fakeProbe({
+      0: {
+        boxes: {
+          fields: [{ height: 20, left: 10, top: 10, width: 20 }],
+          owners: [],
+          viewport: { height: 100, width: 100 },
+        },
+      },
+    });
+
+    await expect(
+      maskIsolatedAgentScreenshot({
+        capture: { ok: true, value: { dataUrl: 'data:image/png;base64,AAAA' } },
+        frames,
+        probe,
+        readableOrigins: [SHOP],
+      })
+    ).resolves.toStrictEqual({
+      error: 'The screenshot could not be masked for this caller.',
+      ok: false,
     });
   });
 

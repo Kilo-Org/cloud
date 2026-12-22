@@ -136,6 +136,26 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
     logs.assertPrivate();
   });
 
+  it('names schema-owned metadata paths instead of redacting them', async () => {
+    const logs = capture();
+    const { env, send } = setup();
+    const response = await worker.fetch(
+      request(
+        JSON.stringify({ ...usage, metadata: { ...usage.metadata, client_request_id: 123 } })
+      ),
+      env
+    );
+    expect(response.status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+    expect(logs.events()[0].issues).toContainEqual({
+      code: 'invalid_type',
+      path: ['metadata', 'client_request_id'],
+      expected_type: 'string',
+      received_type: 'number',
+    });
+    logs.assertPrivate();
+  });
+
   it('sanitizes future validator paths, text, expected types and key lists at the handler boundary', async () => {
     const logs = capture();
     const { env, send } = setup();

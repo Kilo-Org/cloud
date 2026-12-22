@@ -29,22 +29,12 @@ def check_family(arguments):
         manifest, cfg, tasks = driver.census.check_candidates(Path(out))
         by_id = {task["instance_id"]: task for task in tasks}
         for task_id in instance_ids:
+            task = by_id[task_id]
             record_path = Path(out) / "readiness-tasks" / f"{task_id}.json"
-            if record_path.exists():
-                record = driver.study.load(record_path)
-            else:
-                task = by_id[task_id]
-                record = {**driver.census.readiness_task(Path(out), task, cfg), "instance_id": task_id, "family": task["family"],
-                          "fixture_sha256": driver.study.digest(task), "implementation_hashes": driver.census.implementation_hashes(),
-                          "candidates_sha256": driver.study.digest(manifest)}
-                if not isinstance(record.get("ready"), bool) or (not record["ready"] and not record.get("rejections")):
-                    raise RuntimeError("Readiness checker did not retain a terminal structural decision")
-                driver.census.create_only(record_path, record)
-                try:
-                    removal = driver.census.remove_task_images(Path(out), task)
-                except Exception as error:
-                    removal = {"removed": [], "errors": [{"kind": type(error).__name__, "message": str(error)}]}
-                driver.modern.private_save(Path(out) / "image-removals" / f"{task_id}.json", removal)
+            existed = record_path.exists()
+            record = driver.census.readiness_record(Path(out), task, manifest, cfg)
+            if not existed:
+                driver.census.record_image_removal(Path(out), task)
             results.append((task_id, record["ready"]))
             if record["ready"]:
                 break
@@ -59,20 +49,19 @@ def main():
     parser.add_argument("--workers", type=int, default=6)
     args = parser.parse_args()
     out = Path(args.out).resolve()
-    manifest = json.loads((out / "candidates.json").read_text())
-    target = json.loads((out / "router-panel-spec.json").read_text())["evaluation_panel"]["target_tasks"]
+    panel = load_router_panel()
+    driver = panel.load_driver(args.driver_dir)
+    spec_path = panel.frozen_spec(out)
+    cfg = panel.load_config(driver, out, spec_path)
+    manifest = panel.check_candidates(driver, out, spec_path)
     families = manifest["families"]
-    ready_index = {}
+    records = {}
+    ready_families = set()
     context = multiprocessing.get_context("spawn")
     with context.Pool(args.workers, maxtasksperchild=1) as pool:
         pending, launched = {}, 0
         while True:
-            ready_prefix = 0
-            for index in range(launched):
-                if index in pending:
-                    break
-                ready_prefix += ready_index.get(index, False)
-            if ready_prefix >= target:
+            if driver.census.select_ready(manifest, records, cfg)["complete"]:
                 break
             while launched < len(families) and len(pending) < args.workers:
                 family = families[launched]
@@ -87,14 +76,18 @@ def main():
             try:
                 results = pending.pop(done).get()
             except Exception as error:
-                ready_index[done] = False
+                for task_id in families[done]["instance_ids"]:
+                    records[task_id] = {"ready": False}
                 print(json.dumps({"family": families[done]["repo"], "index": done, "error": f"{type(error).__name__}: {error}"}), flush=True)
                 continue
-            ready_index[done] = any(ready for _, ready in results)
+            for task_id, ready in results:
+                records[task_id] = {"ready": ready}
+            if any(ready for _, ready in results):
+                ready_families.add(done)
             print(json.dumps({"family": families[done]["repo"], "index": done, "results": results}), flush=True)
         for result in pending.values():
             result.wait()
-    print(json.dumps({"launched": launched, "ready_families": sum(ready_index.values())}))
+    print(json.dumps({"launched": launched, "ready_families": len(ready_families)}))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,5 @@
 export const MODEL_NOT_FOUND_RUNTIME_DIAGNOSTIC_MAX_MODEL_ID_LENGTH = 512;
 export const MODEL_NOT_FOUND_RUNTIME_DIAGNOSTIC_MAX_SUGGESTIONS = 5;
-export const MODEL_NOT_FOUND_RUNTIME_DIAGNOSTIC_MAX_SERIALIZED_BYTES = 96_000;
-export const MODEL_NOT_FOUND_RUNTIME_DIAGNOSTIC_LOG_CHUNK_SIZE = 50;
 
 export type ModelNotFoundSuggestionSource = 'fuzzy' | 'first-five' | 'none';
 
@@ -153,27 +151,4 @@ export function parseModelNotFoundRuntimeDiagnostics(
     },
     serializedByteLength: serializedLength ?? 0,
   };
-}
-
-export function isModelNotFoundRuntimeDiagnosticsWithinQueueBudget(
-  diagnostics: ModelNotFoundRuntimeDiagnostics
-): boolean {
-  const byteLength = serializedByteLength(diagnostics);
-  return (
-    byteLength !== undefined &&
-    byteLength <= MODEL_NOT_FOUND_RUNTIME_DIAGNOSTIC_MAX_SERIALIZED_BYTES
-  );
-}
-
-export function formatModelNotFoundDashboardError(
-  diagnostics: ModelNotFoundRuntimeDiagnostics
-): string {
-  const prefix = `Model not found: ${diagnostics.requestedModel}. Available runtime models: ${diagnostics.availableModelCount}.`;
-  if (diagnostics.availableModelCount === 0 || diagnostics.suggestedModels.length === 0) {
-    return prefix;
-  }
-
-  const label =
-    diagnostics.suggestionSource === 'fuzzy' ? 'Closest matches' : 'Available models include';
-  return `${prefix} ${label}: ${diagnostics.suggestedModels.join(', ')}.`;
 }

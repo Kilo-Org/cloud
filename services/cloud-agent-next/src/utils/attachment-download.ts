@@ -1,21 +1,22 @@
 import type { R2Client } from '@kilocode/worker-utils';
 import {
+  attachmentFilenameSchema,
+  attachmentMessageUuidSchema,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
-  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
-  isDeniedAttachmentExtension,
 } from '@kilocode/worker-utils/cloud-agent-attachments';
+import {
+  cloudAgentAttachmentKey,
+  type CloudAgentAttachmentService,
+} from '@kilocode/app-shared/cloud-agent';
 import type { Attachments } from '../router/schemas.js';
 
-export type AttachmentService = 'app-builder' | 'cloud-agent';
+export type AttachmentService = CloudAgentAttachmentService;
 
 export type PresignedAttachment = {
   filename: string;
   signedUrl: string;
   localPath: string;
 };
-
-const MESSAGE_UUID_REGEX =
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 export function deriveAttachmentService(createdOnPlatform?: string): AttachmentService {
   return createdOnPlatform === 'app-builder' ? 'app-builder' : 'cloud-agent';
@@ -30,7 +31,7 @@ function sanitizeLocalPathSegment(value: string): string {
 }
 
 function validateAttachments(attachments: Attachments): void {
-  if (!MESSAGE_UUID_REGEX.test(attachments.path)) {
+  if (!attachmentMessageUuidSchema.safeParse(attachments.path).success) {
     throw new Error('Invalid attachment message UUID');
   }
 
@@ -42,12 +43,13 @@ function validateAttachments(attachments: Attachments): void {
   }
 
   for (const filename of attachments.files) {
-    if (!CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX.test(filename)) {
-      throw new Error('Invalid attachment filename');
-    }
-    const suffix = filename.slice(filename.lastIndexOf('.') + 1).toLowerCase();
-    if (isDeniedAttachmentExtension(suffix)) {
-      throw new Error(`Attachment extension "${suffix}" is not allowed`);
+    const parsed = attachmentFilenameSchema.safeParse(filename);
+    if (!parsed.success) {
+      const hasShapeError = parsed.error.issues.some(issue => issue.code !== 'custom');
+      const deniedIssue = parsed.error.issues.find(issue => issue.code === 'custom');
+      throw new Error(
+        hasShapeError || !deniedIssue ? 'Invalid attachment filename' : deniedIssue.message
+      );
     }
   }
 }
@@ -63,14 +65,16 @@ export async function buildPresignedAttachments(
   validateAttachments(attachments);
 
   const messageUuid = attachments.path;
-  const r2Prefix = `${userId}/${service}/${messageUuid}`;
   const tmpDir = `/tmp/attachments/${sanitizeLocalPathSegment(sessionId)}/${sanitizeLocalPathSegment(userId)}/${messageUuid}`;
 
   const presignedAttachments: PresignedAttachment[] = [];
   for (const filename of attachments.files) {
     presignedAttachments.push({
       filename,
-      signedUrl: await r2Client.getSignedURL(bucketName, `${r2Prefix}/${filename}`),
+      signedUrl: await r2Client.getSignedURL(
+        bucketName,
+        cloudAgentAttachmentKey({ userId, service, messageUuid, filename })
+      ),
       localPath: `${tmpDir}/${filename}`,
     });
   }

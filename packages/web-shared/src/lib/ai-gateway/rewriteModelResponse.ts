@@ -21,11 +21,12 @@ import {
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { after, type NextResponse } from 'next/server';
-import type {
-  RequestLogCapture,
-  ResponseIdRewrite,
-  ResponseUsageContext,
-  StreamObserver,
+import {
+  MAX_CAPTURED_RESPONSE_BYTES,
+  type RequestLogCapture,
+  type ResponseIdRewrite,
+  type ResponseUsageContext,
+  type StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
@@ -94,6 +95,7 @@ async function createRequestLogCapture(
     return null;
   }
   const status = response.status;
+  let responseTruncated = false;
   let generationId: string | null = null;
   let responseFormat: 'unset' | 'sse' | 'json' = 'unset';
   let toolErrorAccumulator: ToolCallArgumentErrorAccumulator | null = null;
@@ -128,7 +130,7 @@ async function createRequestLogCapture(
           ? null
           : responseFormat === 'sse'
             ? (toolErrorAccumulator?.finalize() ?? null)
-            : responseFormat === 'json'
+            : responseFormat === 'json' || responseTruncated
               ? null
               : detectToolCallArgumentErrors(responseText, request);
       const responseError =
@@ -162,6 +164,7 @@ async function createRequestLogCapture(
       const uploadError = await uploadApiRequestLogBlob(apiRequestLogBlobKey(row), {
         request: redactApiRequestLogRequest(request),
         response: responseText ?? null,
+        response_truncated: responseTruncated,
         error: detectedError,
         enkrypt: await logging.enkrypt?.(),
       });
@@ -190,6 +193,9 @@ async function createRequestLogCapture(
       generationId ??= id;
     },
     setBody: text => settleOnce({ text }),
+    onTruncated: () => {
+      responseTruncated = true;
+    },
     setReadError: (error, partialBody) =>
       settleOnce(
         partialBody !== undefined && partialBody.length > 0
@@ -217,6 +223,40 @@ async function createRequestLogCapture(
   };
 }
 
+async function readBoundedUnrewrittenText(
+  response: Response,
+  capture: RequestLogCapture
+): Promise<string> {
+  const body = response.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = MAX_CAPTURED_RESPONSE_BYTES - totalBytes;
+      if (value.byteLength > remaining) {
+        // This branch is exclusively for logging. Never wait for its accounting peer.
+        void reader.cancel().catch(() => undefined);
+        capture.onTruncated?.();
+        return text + decoder.decode(value.subarray(0, remaining), { stream: true });
+      }
+      totalBytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader may already be released by cancellation.
+    }
+  }
+}
+
 /** For paths where the upstream response is not passed through rewriteModelResponse. */
 export async function logUnrewrittenResponse({
   response,
@@ -226,10 +266,17 @@ export async function logUnrewrittenResponse({
 }: LogUnrewrittenResponseParams): Promise<void> {
   const capture = await createRequestLogCapture(response, model, logging, error);
   if (!capture) {
+    // The replacement response is returned to the client; release the upstream body without
+    // waiting, since cancelling a teed branch can remain pending until its sibling finishes.
+    try {
+      void response.body?.cancel().catch(() => undefined);
+    } catch {
+      // Cancellation only releases resources; a failure must not break the answer.
+    }
     return;
   }
   try {
-    capture.setBody(await response.text());
+    capture.setBody(await readBoundedUnrewrittenText(response, capture));
   } catch (error) {
     capture.setReadError(error);
   }

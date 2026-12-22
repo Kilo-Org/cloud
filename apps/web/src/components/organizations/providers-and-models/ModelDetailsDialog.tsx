@@ -16,13 +16,13 @@ import {
 } from '@/components/ui/table';
 import { MarkdownProse } from '@/components/security-agent/MarkdownProse';
 import {
-  ByokOnlyPriceCell,
-  ByokOnlyTag,
-  OpenRouterRequiredTag,
+  OfferingPriceCells,
+  RouteRequirements,
   DataPrivacyCells,
   DataPrivacyLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
+import { ProviderLogo } from './ProviderLogo';
 import type {
   ModelRow,
   ProviderOffering,
@@ -61,7 +61,7 @@ export function ModelDetailsDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4">
+      <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col max-lg:p-4">
         <DialogHeader className="text-left wrap-anywhere">
           <div className="flex flex-wrap items-center gap-3 pr-9">
             <DialogTitle className="leading-none">
@@ -84,7 +84,7 @@ export function ModelDetailsDialog({
           <DialogDescription>{infoModel ? infoModel.modelId : 'Model details'}</DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+        <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
           {infoBaseModel ? (
             <div className="space-y-3">
               <MarkdownProse markdown={infoBaseModel.description} />
@@ -124,11 +124,13 @@ export function ModelDetailsDialog({
                 <TableRow>
                   <TableHead>Enabled</TableHead>
                   <TableHead>Provider</TableHead>
-                  <TableHead>In</TableHead>
-                  <TableHead>Out</TableHead>
+                  <TableHead className="w-px text-right">In</TableHead>
+                  <TableHead className="w-px text-right">Out</TableHead>
                   <TableHead className="text-center whitespace-nowrap">No training</TableHead>
                   <TableHead className="text-center">ZDR</TableHead>
-                  {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
+                  {showGatewayAvailability ? (
+                    <TableHead className="text-center">Regions</TableHead>
+                  ) : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -147,44 +149,24 @@ export function ModelDetailsDialog({
                         />
                       </TableCell>
                       <TableCell className="font-medium whitespace-nowrap">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                           <div className="flex items-center gap-2">
-                            <div className="h-4 w-4 shrink-0">
-                              {offering.providerIconUrl ? (
-                                <img
-                                  src={offering.providerIconUrl}
-                                  alt=""
-                                  referrerPolicy="no-referrer"
-                                  className="h-4 w-4 object-contain"
-                                />
-                              ) : null}
+                            <div className="size-4 shrink-0">
+                              <ProviderLogo provider={offering} className="size-4" />
                             </div>
                             <span>{offering.providerDisplayName}</span>
                           </div>
-                          {showGatewayAvailability &&
-                          offering.openRouterRequired &&
-                          !offering.byokOnly ? (
-                            <OpenRouterRequiredTag />
-                          ) : null}
-                          <ByokOnlyTag
-                            value={offering.byokOnly}
-                            description={offering.byokOnlyDescription}
+                          <RouteRequirements
+                            openRouter={showGatewayAvailability && offering.openRouterRequired}
+                            byok={offering.byokOnly}
+                            byokDescription={offering.byokOnlyDescription}
                           />
                         </div>
                       </TableCell>
-                      {offering.byokOnly ? (
-                        <TableCell colSpan={2}>
-                          <ByokOnlyPriceCell />
-                        </TableCell>
-                      ) : (
-                        <>
-                          <TableCell>{offering.promptPrice}</TableCell>
-                          <TableCell>{offering.completionPrice}</TableCell>
-                        </>
-                      )}
+                      <OfferingPriceCells pricing={offering} byok={offering.byokOnly} />
                       <DataPrivacyCells policy={offering} />
                       {showGatewayAvailability ? (
-                        <TableCell>
+                        <TableCell className="text-center">
                           <InferenceRegionFlags regions={offering.inferenceRegions} />
                         </TableCell>
                       ) : null}

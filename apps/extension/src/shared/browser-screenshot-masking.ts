@@ -140,7 +140,7 @@ const decodeBase64Char = (code: number): number =>
  * whole image. Returns null when the header cannot be parsed, so the caller
  * falls back to decoding the image.
  */
-const parsePngDimensions = (dataUrl: string): { height: number; width: number } | null => {
+export const parsePngDimensions = (dataUrl: string): { height: number; width: number } | null => {
   const payload = dataUrl.slice(PNG_DATA_URL_PREFIX.length);
   if (payload.length < 32) {
     return null;

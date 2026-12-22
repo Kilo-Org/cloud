@@ -37,7 +37,11 @@ import {
   selectStartup,
   type StartupCohortContext,
 } from '../../sandbox-control/startup-selection.js';
-import { buildControlWrapperLaunchEnv } from '../../sandbox-control/wrapper-launch-env.js';
+import {
+  buildControlWrapperLaunchEnv,
+  controlWorkloadOverrides,
+  type ControlWorkloadLaunchEnv,
+} from '../../sandbox-control/wrapper-launch-env.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
@@ -1250,8 +1254,7 @@ async function wrapperLaunchEnv(
     { sandboxId: platform.sandboxId, allocationId, credential },
     signingSecret
   );
-  const workloadCgroup = (platform.env() as { CONTROL_WORKLOAD_CGROUP?: unknown })
-    .CONTROL_WORKLOAD_CGROUP;
+  const workloadOverrides = controlWorkloadOverrides(platform.env() as ControlWorkloadLaunchEnv);
   return {
     ...buildControlWrapperLaunchEnv({
       workerUrl: platform.env().WORKER_URL,
@@ -1263,7 +1266,7 @@ async function wrapperLaunchEnv(
         CLOUD_AGENT_SENTRY_ENVIRONMENT: platform.env().CLOUD_AGENT_SENTRY_ENVIRONMENT,
       },
       diagnostics: { allocationId, signingSecret },
-      ...(typeof workloadCgroup === 'string' ? { workloadCgroup } : {}),
+      ...workloadOverrides,
     }),
     [CONTROL_PLANE_ALLOCATION_ID_ENV]: allocationId,
     // Opt-in launch gate: only an opted-in launch gives its wrapper the new

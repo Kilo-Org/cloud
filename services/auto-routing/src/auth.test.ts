@@ -1,3 +1,4 @@
+import { AUTO_ROUTING_PRODUCTION_ORIGIN } from '@kilocode/auto-routing-contracts';
 import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
@@ -199,7 +200,8 @@ describe('the internal routes', () => {
     );
     expect(response.status).toBe(200);
     const text = await response.text();
-    expect(JSON.parse(text)).toEqual({
+    const metadata = JSON.parse(text);
+    expect(metadata).toEqual({
       resource: 'https://auto-routing.kiloapps.io',
       authorization_servers: [ISSUER],
       bearer_methods_supported: ['header'],
@@ -209,6 +211,7 @@ describe('the internal routes', () => {
         'auto-routing:decide',
       ],
     });
+    expect(metadata.resource).toBe(AUTO_ROUTING_PRODUCTION_ORIGIN);
     expect(text).not.toContain(LEGACY_SECRET);
   });
 

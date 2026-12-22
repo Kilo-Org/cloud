@@ -821,11 +821,10 @@ function geminiRole(content: GeminiContent): string {
 }
 
 /** Each part is an item of its own, except that consecutive text parts are one item. */
-function geminiContentItems(content: GeminiContent): Item[] {
-  const role = geminiRole(content);
+function geminiPartItems(role: string, parts: GeminiPart[] | undefined): Item[] {
   const items: Item[] = [];
   let previous: GeminiPart | undefined;
-  for (const part of content.parts ?? []) {
+  for (const part of parts ?? []) {
     const pieces = geminiPartPieces(role, part);
     const item = items.at(-1);
     if (item && typeof part.text === 'string' && typeof previous?.text === 'string') {
@@ -838,14 +837,20 @@ function geminiContentItems(content: GeminiContent): Item[] {
   return items;
 }
 
+function geminiContentItems(content: GeminiContent): Item[] {
+  return geminiPartItems(geminiRole(content), content.parts);
+}
+
 function geminiToolDefinitionItems(tool: GeminiTool): ToolPieces[] {
   if (tool.functionDeclarations) {
     return tool.functionDeclarations.map(declaration =>
       toolPieces(declaration.name, [
         toolDefinition(declaration.name, [
           declaration.description,
-          jsonText(declaration.parametersJsonSchema ?? declaration.parameters),
-          jsonText(declaration.responseJsonSchema ?? declaration.response),
+          jsonText(declaration.parametersJsonSchema),
+          jsonText(declaration.parameters),
+          jsonText(declaration.responseJsonSchema),
+          jsonText(declaration.response),
         ]),
       ])
     );
@@ -864,16 +869,7 @@ function generateContentParts(body: GatewayGenerateContentRequest): ScanPieces {
         jsonText(config?.responseSchema),
       ]),
     ],
-    system: [
-      [
-        piece(
-          'system',
-          (body.systemInstruction?.parts ?? []).map(part =>
-            typeof part.text === 'string' ? part.text : undefined
-          )
-        ),
-      ],
-    ],
+    system: geminiPartItems('system', body.systemInstruction?.parts),
     conversation: (body.contents ?? []).flatMap(geminiContentItems),
   };
 }

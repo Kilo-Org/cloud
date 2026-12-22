@@ -875,6 +875,13 @@ describe('narrowProfileAgents', () => {
 });
 
 describe('glob coverage edge cases', () => {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  function adversarialPair(offset: number) {
+    const sequence = [...alphabet.slice(offset, offset + 50)].map(char => `${char}?`).join('');
+    const refusal = `a*${sequence}*${'?'.repeat(10)}`;
+    return { refusal, coveringAllow: `*${refusal}` };
+  }
+
   it('treats equivalent patterns with single-character wildcards as covering each other', () => {
     // `*?` and `?*` both match every non-empty command, so the session's later
     // allow covers the refusal and the refusal is dropped.
@@ -967,6 +974,129 @@ describe('glob coverage edge cases', () => {
       agents.map(() => ({ bash: { '*': 'allow' } }))
     );
     expect(addCalls).toBeLessThan(1000);
+  });
+
+  it('bounds NFA subset search for wide-class adversarial glob coverage pairs', () => {
+    const { refusal, coveringAllow } = adversarialPair(0);
+    const session: PermissionMap = {
+      bash: { '*': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' },
+    };
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfilePermission> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { bash: { '*': 'allow' } });
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    // Coverage cannot be proven within the work bound, so the refusal stays.
+    expect(narrowed).toEqual({ bash: { '*': 'allow', [refusal]: 'deny' } });
+    expect(popCalls).toBeLessThan(5_000);
+  });
+
+  it('fails closed on patterns whose trimmed NFA exceeds the token cap', () => {
+    const tail = '?'.repeat(300);
+    const refusal = `?*a${tail}`;
+    const coveringAllow = `*a${tail}`;
+    const session: PermissionMap = {
+      bash: { '*': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' },
+    };
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfilePermission> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { bash: { '*': 'allow' } });
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    expect(narrowed).toEqual({ bash: { '*': 'allow', [refusal]: 'deny' } });
+    expect(popCalls).toBeLessThan(100);
+  });
+
+  it('keeps a narrow deny last when coverage exceeds the work budget', () => {
+    const { refusal, coveringAllow } = adversarialPair(0);
+    const session: PermissionMap = { bash: { [coveringAllow]: 'allow' } };
+    const narrowed = narrowProfilePermission(session, {
+      bash: { [refusal]: 'deny', [coveringAllow]: 'allow' },
+    }) as PermissionMap;
+    const bashRules = narrowed['bash'] as Record<string, string>;
+    expect(Object.keys(bashRules)).toEqual([coveringAllow, refusal]);
+    const middle = [...alphabet.slice(0, 50)].map(char => `${char}x`).join('');
+    const command = `a${middle}${'y'.repeat(10)}`;
+    expect(resolve(session, narrowed, 'bash', command)).toBe('deny');
+  });
+
+  it('keeps a narrow deny last when coverage exceeds the token cap', () => {
+    const tail = '?'.repeat(260);
+    const refusal = `a?b${tail}`;
+    const coveringAllow = `a*b${tail}`;
+    const session: PermissionMap = { bash: { [coveringAllow]: 'allow' } };
+    const narrowed = narrowProfilePermission(session, {
+      bash: { [refusal]: 'deny', [coveringAllow]: 'allow' },
+    }) as PermissionMap;
+    const bashRules = narrowed['bash'] as Record<string, string>;
+    expect(Object.keys(bashRules)).toEqual([coveringAllow, refusal]);
+    const command = `axb${'y'.repeat(260)}`;
+    expect(resolve(session, narrowed, 'bash', command)).toBe('deny');
+  });
+
+  it('keeps a narrow deny last after the shared work budget is exhausted', () => {
+    const session: PermissionMap = { tool: { 'a?b*': 'allow' } };
+    const agentRules: PermissionMap = {};
+    for (let index = 0; index < 6; index++) {
+      const { refusal, coveringAllow } = adversarialPair(index);
+      session[`burn${index}`] = {
+        '*': 'allow',
+        [refusal]: 'deny',
+        [coveringAllow]: 'allow',
+      };
+      agentRules[`burn${index}`] = { '*': 'allow' };
+    }
+    agentRules['tool'] = { 'a*b*': 'deny', 'a?b*': 'allow' };
+    const narrowed = narrowProfilePermission(session, agentRules) as PermissionMap;
+    const toolRules = narrowed['tool'] as Record<string, string>;
+    expect(Object.keys(toolRules)).toEqual(['a?b*', 'a*b*']);
+    expect(resolve(session, narrowed, 'tool', 'axb')).toBe('deny');
+  });
+
+  it('bounds multi-rule adversarial agent maps and keeps session refusals', () => {
+    const pairs = [0, 1, 2, 3].map(adversarialPair);
+    const sessionBash: Record<string, 'allow' | 'deny'> = { '*': 'allow' };
+    for (const { refusal, coveringAllow } of pairs) {
+      sessionBash[refusal] = 'deny';
+      sessionBash[coveringAllow] = 'allow';
+    }
+    const session: PermissionMap = { bash: sessionBash };
+    const agents = [0, 1].map(index => {
+      const rules: Record<string, 'ask'> = {};
+      for (const { refusal, coveringAllow } of pairs.slice(index * 2, index * 2 + 2)) {
+        rules[refusal] = 'ask';
+        rules[coveringAllow] = 'ask';
+      }
+      return {
+        slug: `agent-${index}`,
+        name: `Agent ${index}`,
+        config: { mode: 'primary' as const, permission: { bash: rules } },
+      };
+    });
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfileAgents> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfileAgents(session, agents);
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    expect(popCalls).toBeLessThan(33_000);
+    narrowed!.forEach((agent, index) => {
+      const bash = (agent.config.permission as PermissionMap)['bash'] as Record<string, string>;
+      for (const { refusal } of pairs.slice(index * 2, index * 2 + 2)) {
+        expect(bash[refusal]).toBe('deny');
+      }
+    });
   });
 
   it('handles single-run prefix/suffix coverage edge cases without entering the NFA walk', () => {

@@ -26,6 +26,7 @@ const stringCodeErrorSchema = z.object({ code: z.string() });
 const ADMISSION_RECOVERY_ROUTES: ReadonlySet<AuthTerminalRoute> = new Set<AuthTerminalRoute>([
   '/api/auth/native/token',
   '/api/auth/passkey/management/authorize',
+  '/api/auth/passkey/management/email-code',
   '/api/auth/passkey/management/sso/start',
 ]);
 

@@ -25,6 +25,8 @@ export const UTS_OAUTH_PROVIDERS = [
   'discord',
   'linkedin',
 ] as const;
+/** Every provider an identity can sign in or be imported with: OAuth providers, WorkOS SSO, and email. */
+export const UTS_SIGN_IN_PROVIDERS = [...UTS_OAUTH_PROVIDERS, 'workos', 'email'] as const;
 export const UtsOAuthProviderSchema = z.enum(UTS_OAUTH_PROVIDERS);
 export type UtsOAuthProvider = z.infer<typeof UtsOAuthProviderSchema>;
 
@@ -121,6 +123,19 @@ export const UTS_OPENAI_WEB_CONNECT_STATE_PREFIX = 'wconn_';
 
 /** Web's standalone OpenAI BYOK connect callback path on the Web app origin. */
 export const UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH = '/auth/openai/callback';
+
+/**
+ * The OpenAI web-connect callback query parameters UTS relays to Web's callback path and Web
+ * forwards to NextAuth. Both sides share this allowlist so a change cannot drop a parameter on
+ * one hop and leak or lose it on the other.
+ */
+export const UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS = [
+  'code',
+  'state',
+  'iss',
+  'error',
+  'error_description',
+] as const;
 
 const UTS_OPENAI_WEB_CONNECT_STATE_PATTERN = /^wconn_[A-Za-z0-9_-]{43,122}$/;
 

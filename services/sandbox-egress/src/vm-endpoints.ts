@@ -12,6 +12,9 @@ const GIT_SIGN_BODY_READ_DEADLINE_MS = 15_000;
 /** Bounds concurrent signing bodies so one sandbox cannot starve the stack's other endpoints. */
 const GIT_SIGN_MAX_BODY_READS = 8;
 const GIT_SIGN_MAX_BODY_READS_PER_SOURCE = 2;
+/** Bounds repeated commit signing so one sandbox cannot flood the shared link. */
+const GIT_SIGN_RATE_CAPACITY = 20;
+const GIT_SIGN_RATE_REFILL_MS = 1_000;
 
 /**
  * Bounds concurrent VM endpoint handlers per source and in total, leaving capacity for other
@@ -164,6 +167,17 @@ function bearerHandle(value: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
+/** Linux reserves TCP source ports 1-1023 for root / CAP_NET_BIND_SERVICE processes. */
+export function isPrivilegedSourcePort(port: number | undefined): boolean {
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port < 1024;
+}
+
+export type UnprivilegedVmEndpointEvent = {
+  path: '/launch' | '/stopped';
+  grant: AwsStackProxyGrant;
+  remotePort: number | undefined;
+};
+
 /**
  * Plain HTTP endpoints for sandbox VMs on AWS_STACK_PROXY_VM_PORT, reached before they trust the CA. The VM has no credential, so the source address selects its
  * grant. AWS source/destination checks stop a VM from using another VM's address.
@@ -182,8 +196,22 @@ export function createVmEndpointServer(input: {
     commitBytes: Uint8Array<ArrayBuffer>,
     signal: AbortSignal
   ): Promise<Response>;
+  /** Telemetry hook invoked during expand rollout when /launch or /stopped arrives from port >= 1024. */
+  onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
 }) {
   const now = input.now ?? (() => performance.now());
+  const onUnprivilegedPort =
+    input.onUnprivilegedPort ??
+    (({ path, grant }) => {
+      console.warn(
+        JSON.stringify({
+          event: 'vm_endpoint_unprivileged_source_port',
+          path,
+          instanceId: grant.instanceId,
+          allocationId: grant.allocationId,
+        })
+      );
+    });
   /** Concurrent signing handlers are bounded per source and process-wide. */
   const bodyReads = createInFlightLimiter(
     GIT_SIGN_MAX_BODY_READS,
@@ -194,6 +222,7 @@ export function createVmEndpointServer(input: {
   const caRate = createRateLimiter(CA_RATE_CAPACITY, CA_RATE_REFILL_MS, now);
   const launchRate = createRateLimiter(LAUNCH_RATE_CAPACITY, LAUNCH_RATE_REFILL_MS, now);
   const stoppedRate = createRateLimiter(STOPPED_RATE_CAPACITY, STOPPED_RATE_REFILL_MS, now);
+  const gitSignRate = createRateLimiter(GIT_SIGN_RATE_CAPACITY, GIT_SIGN_RATE_REFILL_MS, now);
 
   /** One per-source key for both IPv4 and IPv4-mapped IPv6 forms of the same address. */
   function sourceKey(request: IncomingMessage): string {
@@ -228,6 +257,11 @@ export function createVmEndpointServer(input: {
       try {
         const retryAfter = launchRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
+        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
+        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
+        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
+          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+        }
         return await input.launch(grant, signal);
       } finally {
         release();
@@ -242,6 +276,11 @@ export function createVmEndpointServer(input: {
       try {
         const retryAfter = stoppedRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
+        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
+        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
+        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
+          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+        }
         await input.stopped(grant, signal);
         return new Response(null, { status: 204 });
       } finally {
@@ -280,6 +319,11 @@ export function createVmEndpointServer(input: {
         logGitSignRefusal('declared_too_large');
         return new Response(null, { status: 413 });
       }
+    }
+    const retryAfter = gitSignRate.take(grant.address);
+    if (retryAfter !== null) {
+      logGitSignRefusal('rate_limit');
+      return tooManyRequests(retryAfter);
     }
     const release = bodyReads.take(grant.address);
     if (release === null) {

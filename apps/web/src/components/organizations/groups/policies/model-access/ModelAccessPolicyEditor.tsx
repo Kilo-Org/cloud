@@ -5,15 +5,12 @@ import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
 import { ProvidersTab } from '@/components/organizations/providers-and-models/ProvidersTab';
+import { buildProviderRows } from '@/components/organizations/providers-and-models/providerRows';
 import {
   buildModelProvidersIndex,
   sortUniqueStrings,
 } from '@/components/organizations/providers-and-models/allowLists.domain';
-import type {
-  ModelRow,
-  ProviderRow,
-} from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
+import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import {
   providerLocations,
   sortedCountries,
@@ -99,22 +96,7 @@ export function ModelAccessPolicyEditor({
     });
   }, [modelRows, modelSearch, selectedModels, selectedModelsOnly]);
 
-  const providerRows = useMemo((): ProviderRow[] => {
-    return providers
-      .map(provider => ({
-        providerSlug: provider.slug,
-        providerDisplayName: provider.displayName,
-        providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
-        modelCount: provider.models.filter(model => model.endpoint).length,
-        trains: provider.dataPolicy.training,
-        retainsPrompts: provider.dataPolicy.retainsPrompts,
-        headquarters: provider.headquarters,
-        datacenters: provider.datacenters,
-        byokOnly: provider.byokOnly,
-      }))
-      .filter(provider => provider.modelCount > 0)
-      .sort((a, b) => a.providerDisplayName.localeCompare(b.providerDisplayName));
-  }, [providers]);
+  const providerRows = useMemo(() => buildProviderRows(providers), [providers]);
 
   const locationOptions = useMemo(
     () => sortedCountries(providerRows.flatMap(providerLocations)),

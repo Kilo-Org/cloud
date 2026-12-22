@@ -1,85 +1,24 @@
-declare type Hyperdrive = {
-  connectionString: string;
-};
-
-declare type Message<T> = {
-  body: T;
-  attempts: number;
-  ack(): void;
-  retry(): void;
-};
-
-declare type MessageBatch<T> = {
-  queue?: string;
-  messages: Array<Message<T>>;
-};
-
-declare type MessageSendRequest<T> = {
-  body: T;
-  contentType: 'json' | 'text' | 'bytes' | 'v8';
-};
-
-declare type Queue<T> = {
-  sendBatch(messages: Array<MessageSendRequest<T>>): Promise<void>;
-};
-
-/** Every method takes the `git-token-service:rpc.tokens.read` STS token as its trailing `auth`. */
-declare type GitTokenService = {
-  getToken(
-    installationId: string,
-    appType?: 'standard' | 'lite',
-    expectedIntegrationId?: string,
-    allowAuthenticationRecovery?: boolean,
-    auth?: string
-  ): Promise<string>;
-};
-
-/** The dismissal path also mints tokens restricted to one repository ID. */
-declare type DismissTokenService = GitTokenService & {
-  getRepositoryToken(
-    installationId: string,
-    appType: 'standard' | 'lite',
-    expectedIntegrationId: string,
-    repositoryId: number,
-    auth?: string
-  ): Promise<string>;
-};
-
-declare type SecretBinding = {
-  get(): Promise<string>;
-};
-
-declare type ScheduledController = {
-  scheduledTime: number;
-  cron: string;
-  noRetry(): void;
-};
-
-declare type ExecutionContext = {
-  waitUntil(promise: Promise<unknown>): void;
-  passThroughOnException(): void;
-};
-
-/** The workerd built-in; only the `sts` secrets source loads it (src/secrets.ts). */
-declare module 'cloudflare:workers' {
-  export function waitUntil(promise: Promise<unknown>): void;
-}
-
-declare type CloudflareEnv = {
-  INTERNAL_API_SECRET?: SecretBinding;
-  /**
-   * Production and the isolated local renderer bind STS; raw `env.dev` does not. The binding
-   * serves runtime bundle reads and the optional Web service-token mints.
-   */
-  STS?: import('@kilocode/secrets-client').BundleBinding &
-    NonNullable<import('@kilocode/worker-utils/web-internal-credential').WebInternalAuthEnv['STS']>;
-  SYNC_QUEUE: Queue<import('./src/index').SecuritySyncQueueMessage>;
-  DISMISS_QUEUE: Queue<import('./src/index').SecurityDismissMessage>;
+/* eslint-disable */
+// Wrangler-generated binding table for `wrangler.jsonc`. Config-backed string vars are widened to
+// `string` so local and test values stay assignable.
+interface SecuritySyncBindings {
+  INTERNAL_API_SECRET?: SecretsStoreSecret;
+  STS?: Service /* entrypoint SecretsBroker from sts */;
+  SYNC_QUEUE: Queue<unknown>;
+  DISMISS_QUEUE: Queue<unknown>;
   HYPERDRIVE: Hyperdrive;
-  GIT_TOKEN_SERVICE: DismissTokenService;
+  GIT_TOKEN_SERVICE: Service /* entrypoint GitTokenRPCEntrypoint from git-token-service */;
   ENVIRONMENT: string;
-  BACKEND_API_URL: string | undefined;
-  SECRETS_SOURCE: string | undefined;
+  GITHUB_EGRESS_ORIGIN?: string;
+  GITHUB_EGRESS_ORG_IDS?: string;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
-};
+  BACKEND_API_URL: string;
+}
+
+declare namespace Cloudflare {
+  interface GlobalProps {
+    mainModule: typeof import('./src/index');
+  }
+  interface Env extends SecuritySyncBindings {}
+}

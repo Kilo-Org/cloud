@@ -1,14 +1,10 @@
+import { IMPORT_CATEGORIES } from '@kilocode/app-shared/agent-profile';
 import type { ImportCategory, ParsedLocalConfig } from './types';
+
+export { IMPORT_CATEGORIES };
 
 /** Identities the user chose to import, per category: agent slugs and other names. */
 export type ImportSelection = Record<ImportCategory, string[]>;
-
-export const IMPORT_CATEGORIES: readonly ImportCategory[] = [
-  'agents',
-  'commands',
-  'skills',
-  'instructions',
-];
 
 /** Identity of a parsed definition, as used by selection, preview and storage. */
 export function importItemId(item: { slug: string } | { name: string }): string {

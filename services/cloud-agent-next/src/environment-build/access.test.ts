@@ -60,7 +60,10 @@ function envWith(getCloudAgentAuthForRepo: GitTokenService['getCloudAgentAuthFor
     GIT_TOKEN_SERVICE: {
       getCloudAgentAuthForRepo,
       getTokenForRepo: unexpected,
+      getTokenForRepositoryId: unexpected,
       getToken: unexpected,
+      getRepositoryToken: unexpected,
+      getTokenForIntegration: unexpected,
       issueGitHubSessionCapability: unexpected,
       redeemGitHubSessionCapability: unexpected,
       getGitLabToken: unexpected,

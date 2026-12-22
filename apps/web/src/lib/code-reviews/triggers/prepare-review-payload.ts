@@ -9,6 +9,7 @@ import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-a
  */
 
 import { captureException } from '@sentry/nextjs';
+import { optionalReviewBaseBranchSchema } from '@cloud-agent-shared/git-branch';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -29,14 +30,13 @@ import type {
   ReviewAgentSelection,
   ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
-import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
-  type GateThreshold,
+  type CodeReviewSessionInput,
 } from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import {
@@ -100,6 +100,7 @@ import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants'
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+  CachedBitbucketRepositoryListSchema,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
@@ -116,17 +117,6 @@ const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-const BitbucketCachedRepositoriesSchema = z.array(
-  z
-    .object({
-      id: z.string().uuid(),
-      name: z.string().min(1),
-      full_name: z.string().min(3),
-      private: z.boolean(),
-      default_branch: z.string().min(1).optional(),
-    })
-    .passthrough()
-);
 
 export type PreparePayloadParams = {
   reviewId: string;
@@ -139,52 +129,7 @@ export type PreparePayloadParams = {
   platform?: CodeReviewPlatform;
 };
 
-export type SessionInput = {
-  /** GitHub repo in format "owner/repo" (for GitHub platform) */
-  githubRepo?: string;
-  /** Full git URL for cloning (for GitLab and other platforms) */
-  gitUrl?: string;
-  kilocodeOrganizationId?: string;
-  prompt: string;
-  mode: 'code';
-  model: string;
-  /** Thinking effort variant name (e.g. "high", "max") — undefined means model default */
-  variant?: string;
-  upstreamBranch: string;
-  /** GitHub installation token (for GitHub platform) */
-  githubToken?: string;
-  /** GitHub pull request number the review must publish its summary to. */
-  githubPullRequestNumber?: number;
-  /** Exact GitHub pull request head commit recorded for the review. */
-  githubExpectedHeadSha?: string;
-  /** GitHub integration the session must authorize through (delegated reviews). */
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  /** GitLab merge request IID the review must publish its summary to. */
-  gitlabMergeRequestIid?: number;
-  /** Generic git token for authentication (for GitLab and other platforms) */
-  gitToken?: string;
-  /** Git platform type for correct token/env var handling */
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  bitbucketWorkspaceUuid?: string;
-  bitbucketWorkspaceSlug?: string;
-  bitbucketRepositoryUuid?: string;
-  bitbucketRepositorySlug?: string;
-  bitbucketIntegrationId?: string;
-  bitbucketPullRequestId?: number;
-  bitbucketExpectedHeadSha?: string;
-  /** Gate threshold — when not 'off', the agent should report gateResult in its callback */
-  gateThreshold?: GateThreshold;
-  /** Council runs only: one inline sub-agent per specialist, each pinned to its own model. */
-  runtimeAgents?: RuntimeAgentInput[];
-  /** Session environment variables, e.g. the publication self-check opt-in. */
-  envVars?: Record<string, string>;
-  /**
-   * Organization only: the compute allocation this review runs on. Absent means
-   * the dedicated Kilo review container.
-   */
-  sandboxAllocation?: SandboxAllocation;
-};
+export type SessionInput = CodeReviewSessionInput;
 
 /**
  * The organization setting this review dispatches with. Personal owners never
@@ -353,7 +298,7 @@ export async function prepareReviewPayload(
           throw new Error('Bitbucket review integration identity does not match its integration');
         }
 
-        const cachedRepositories = BitbucketCachedRepositoriesSchema.safeParse(
+        const cachedRepositories = CachedBitbucketRepositoryListSchema.safeParse(
           integration.repositories
         );
         const selectedRepositoryIds = config.selected_repository_ids ?? [];
@@ -981,6 +926,7 @@ export async function prepareReviewPayload(
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
+    const reviewBaseBranch = optionalReviewBaseBranchSchema.parse(review.base_ref);
     const sessionInput: SessionInput =
       outputMode === 'kilo'
         ? {
@@ -1010,6 +956,7 @@ export async function prepareReviewPayload(
               model: standardModel,
               variant,
               upstreamBranch: gitlabCheckoutRef,
+              ...(reviewBaseBranch ? { reviewBaseBranch } : {}),
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
               ...(sandboxAllocation ? { sandboxAllocation } : {}),
             }
@@ -1033,6 +980,7 @@ export async function prepareReviewPayload(
               model: standardModel,
               variant,
               upstreamBranch: githubCheckoutRef,
+              ...(reviewBaseBranch ? { reviewBaseBranch } : {}),
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
               ...(sandboxAllocation ? { sandboxAllocation } : {}),
             };

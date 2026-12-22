@@ -5,8 +5,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
 import type { DpopCheck } from '../oauth/dpop';
+import { sha256 } from '../token/credentials';
 import {
   type IsServiceAccountActive,
   type SignWorkloadInferenceToken,
@@ -18,6 +18,8 @@ import {
   isWorkloadExtAuthScope,
   mintForTrustPolicies,
   namesWorkloadTarget,
+  storeAccessOf,
+  type WorkloadStoreAccessSource,
 } from './endpoint';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
@@ -90,6 +92,14 @@ function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
   });
 }
 
+/**
+ * Maximum ID-JAG assertion lifetime (1 hour) so `uts.dpop_proofs` replay rows stay bounded even
+ * if a trusted IdP emits far-future `exp` values.
+ */
+const MAX_ID_JAG_LIFETIME_SECONDS = 3600;
+/** Replay retention margin past `exp`, matching `verify-jwt.ts` clock tolerance. */
+const ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS = 60;
+
 function refusal(
   error: WorkloadOidcMintError['error'],
   description: string
@@ -97,16 +107,17 @@ function refusal(
   return { ok: false, status: 400, error, description };
 }
 
-export async function exchangeIdJagAssertion(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  environment: UtsEnvironment;
-  request: IdJagExchangeRequest;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, environment, request } = params;
+export async function exchangeIdJagAssertion(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    environment: UtsEnvironment;
+    request: IdJagExchangeRequest;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, environment, request } = params;
 
   if (!isServiceAccountUserId(request.clientId)) {
     return refusal('invalid_grant', 'client_id must be a managed service account ID');
@@ -180,10 +191,13 @@ export async function exchangeIdJagAssertion(params: {
 
   const claims = idJagClaimsSchema(utsIssuer, request.clientId, proofJkt);
   const { proof } = request.dpop;
-  const policies = await listActiveOidcPoliciesForBot(store, request.clientId);
+  const access = storeAccessOf(params);
+  const policies = await access(store => listActiveOidcPoliciesForBot(store, request.clientId));
   return await mintForTrustPolicies({
-    store,
+    withStore: access,
     utsIssuer,
+    environment,
+    grantType: 'jwt_bearer',
     token: request.assertion,
     serviceAccountId: request.clientId,
     // A policy pinned to another audience trusts the issuer's tokens for that audience only.
@@ -194,6 +208,15 @@ export async function exchangeIdJagAssertion(params: {
     accepts: payload => {
       const parsed = claims.safeParse(payload);
       if (!parsed.success) return false;
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (
+        parsed.data.exp <= parsed.data.iat ||
+        parsed.data.exp - parsed.data.iat > MAX_ID_JAG_LIFETIME_SECONDS ||
+        parsed.data.exp >
+          nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS
+      ) {
+        return false;
+      }
       const named = resourcesOfClaim(parsed.data.resource);
       const scopeExplicitlyAuthorized =
         inferredScope === WORKLOAD_OIDC_EXT_AUTH_SCOPES[0]
@@ -204,6 +227,20 @@ export async function exchangeIdJagAssertion(params: {
         namesWorkloadTarget(inferredScope, named, environment) &&
         request.resources.every(resource => named.includes(resource))
       );
+    },
+    // RFC 7523 §3 / ID-JAG draft §4.4: consume the ID-JAG's `jti` single-use under a
+    // domain-separated issuer key so a stolen assertion cannot be replayed with a fresh DPoP proof.
+    assertionReplay: async verified => {
+      const parsed = claims.parse(verified);
+      const [jkt, jtiDigest] = await Promise.all([
+        sha256(`id_jag:${parsed.iss}`),
+        sha256(parsed.jti),
+      ]);
+      return {
+        jkt,
+        jti: Buffer.from(jtiDigest).toString('hex'),
+        expiresAt: new Date((Math.ceil(parsed.exp) + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS) * 1000),
+      };
     },
     targetScope: inferredScope,
     dpopProof: proof,

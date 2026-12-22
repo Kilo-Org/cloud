@@ -49,11 +49,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  RESERVED_TRIGGER_IDS,
+  TRIGGER_ID_MAX_LENGTH,
   normalizeTriggerId,
+} from '@kilocode/app-shared/utils';
+import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
+import {
   triggerIdSchema,
   triggerIdCreateSchema,
-  RESERVED_TRIGGER_IDS,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
@@ -76,11 +80,7 @@ const BUILTIN_TRIGGER_MODE_OPTIONS = NEXT_MODE_OPTIONS;
  * one, otherwise as the runtime agent the mode stands for. Editing must keep it
  * as a built-in instead of falling back to the free-form custom-agent field.
  */
-const STORED_TRIGGER_MODE_VALUES = new Set<string>([
-  ...BUILTIN_TRIGGER_MODE_OPTIONS.map(option => option.value),
-  'architect',
-  'build',
-]);
+const STORED_TRIGGER_MODE_VALUES = new Set<string>(DIRECT_CLOUD_AGENT_MODES);
 const TRIGGER_MODE_OPTIONS = [
   ...BUILTIN_TRIGGER_MODE_OPTIONS,
   {
@@ -1488,7 +1488,7 @@ const TriggerIdField = memo(function TriggerIdField({
         disabled={disabled}
         aria-invalid={!!error}
         className={cn(error && 'border-destructive')}
-        maxLength={64}
+        maxLength={TRIGGER_ID_MAX_LENGTH}
       />
       {error ? (
         <p className="text-destructive text-xs">{error}</p>

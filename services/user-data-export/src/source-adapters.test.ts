@@ -182,6 +182,7 @@ describe('warehouse scoping guard', () => {
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
+    'userFeedbackUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -209,6 +210,14 @@ describe('warehouse scoping guard', () => {
     expect(query).toContain('ORDER BY');
     expect(query).toContain('LIMIT');
   });
+
+  it.each(Object.entries(sourceQueryDefinitions))(
+    '%s declares the table its query reads',
+    (_name, definition) => {
+      expect(definition.query).toMatch(new RegExp(`FROM ${definition.table}\\b`));
+      expect(definition.columns.length).toBeGreaterThan(0);
+    }
+  );
 
   // A cursor column selected through a cast under its own name shadows the column it
   // came from: a bare name in ORDER BY resolves to the output column first, so the page
@@ -334,16 +343,38 @@ describe('warehouse availability probe', () => {
     expect(requirementFor('organization', 'app_builder_projects')).not.toContain('kilo_user_id');
   });
 
-  // The exception: this source's cursor reads the opposite scope column as its second
-  // key, so it genuinely needs both whichever subject is asking.
-  it('requires both scope columns for the source whose cursor spans them', () => {
+  // Sources whose cursor reads the opposite scope column declare it in their query
+  // definition metadata, so the probe requires both whichever subject is asking.
+  it.each([
+    ['system_prompt_prefix', ['system_prompt_prefix_id', 'system_prompt_prefix']],
+    ['external_usage_daily', ['geoip_country_code']],
+    ['microdollar_usage_hourly', ['project_id', 'vercel_ip_country_id', 'vercel_ip_country']],
+    ['usage_daily', ['country_code']],
+  ] as const)('requires both scope columns and every query column for %s', (table, columns) => {
     const { adapters } = harness();
     for (const subject of ['user', 'organization'] as const) {
-      const columns =
-        warehouseRequirements(adapters, subject).find(item => item.table === 'system_prompt_prefix')
+      const required =
+        warehouseRequirements(adapters, subject).find(item => item.table === table)
           ?.requiredColumns ?? [];
-      expect(columns).toContain('kilo_user_id');
-      expect(columns).toContain('organization_id');
+      expect(required).toEqual(
+        expect.arrayContaining(['kilo_user_id', 'organization_id', ...columns])
+      );
+    }
+  });
+
+  it('derives every probe column from its source query definitions', () => {
+    const { adapters } = harness();
+    for (const subject of ['user', 'organization'] as const) {
+      const requirements = new Map(
+        warehouseRequirements(adapters, subject).map(
+          item => [item.table, item.requiredColumns] as const
+        )
+      );
+      for (const definition of Object.values(sourceQueryDefinitions)) {
+        const required = requirements.get(definition.table);
+        if (!required) continue;
+        expect(required).toEqual(expect.arrayContaining([...definition.columns]));
+      }
     }
   });
 
@@ -361,6 +392,7 @@ describe('warehouse availability probe', () => {
       'cli_sessions',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'user_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -430,6 +462,7 @@ describe('source adapters', () => {
       'cli_sessions',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'user_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -807,6 +840,70 @@ describe('source adapters', () => {
       },
     ]);
     expect(page?.nextCursor).toBeNull();
+  });
+
+  it('exports user feedback fields and serializes context JSON for the user subject', async () => {
+    const row = {
+      id: 'feedback-1',
+      feedback_text: 'Synthetic feedback canary',
+      feedback_for: 'cloud-agent',
+      feedback_batch: 'batch-1',
+      source: 'web',
+      context_json: { channel: 'synthetic context canary' },
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'user_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM user_feedback'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'Synthetic feedback canary',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_for',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_batch',
+        value: 'batch-1',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'source',
+        value: 'web',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'context_json',
+        value: '{"channel":"synthetic context canary"}',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('refuses an organization read of user feedback rather than returning nothing', async () => {
+    const { adapters } = harness();
+
+    await expect(
+      requireAdapter(adapters, 'user_feedback').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
   });
 
   it('scopes cloud agent feedback to the organization and pages on its id', async () => {
@@ -1191,6 +1288,14 @@ describe('source adapters', () => {
     const messages = requireAdapter(adapters, 'app_builder_messages').pageSize;
     expect(search).toBe(400);
     expect(search).toBeLessThan(messages ?? 0);
+  });
+
+  // Feedback text and context are unbounded per submission, so a page of rows is not
+  // bounded by any observed width. Sized down rather than left to the 4,000-row default.
+  it('bounds the user feedback page for arbitrary-length rows', () => {
+    const { adapters } = harness();
+
+    expect(requireAdapter(adapters, 'user_feedback').pageSize).toBe(250);
   });
 
   it('reads a non-string search value as absent rather than failing the export', async () => {

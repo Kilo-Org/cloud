@@ -10,6 +10,7 @@ import {
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
 import { assertInputMatchesSchema, callCatalogEndpoint, MAX_RESULT_BYTES } from './call';
 import {
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   UnknownToolFailure,
@@ -90,7 +91,6 @@ const environmentSetupOperationByName = new Map<
 const environmentSetupUpdateDraftToolSchema =
   environmentSetupAgentOperations.updateDraft.schema.omit({
     runId: true,
-    requiredHosts: true,
   });
 
 const environmentSetupToolSchemaCache = createToolSchemaCache({
@@ -157,7 +157,7 @@ export async function runEnvironmentSetupTool(options: {
   const row = catalog[path];
   if (!row)
     throw new JsonRpcFailure(
-      -32000,
+      JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
       'Environment setup operation is unavailable in the Kilo catalog.'
     );
   assertInputMatchesSchema({ ...row, inputSchema }, name, args);

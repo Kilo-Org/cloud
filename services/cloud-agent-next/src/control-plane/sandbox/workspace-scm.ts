@@ -4,6 +4,7 @@ import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import { issueCloudAgentGitHubSessionCapability } from '../../services/git-token-service-client.js';
 import type { SandboxPrepareSpec } from '../../shared/control-plane-protocol.js';
 import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
+import { isManagedRepositoryProvider } from '../../shared/sandbox-provider.js';
 import type { AgentSandboxProvider, Env } from '../../types.js';
 import type { AllocationState } from './allocation.js';
 import {
@@ -23,7 +24,6 @@ import {
   readOnlyRepositoryAuthority,
   readWorkspaceScmGrant,
   revokeWorkspaceScmGrant,
-  WORKSPACE_SCM_PROVIDERS,
   withoutCachedCapabilities,
   workspaceScmGrantCurrent,
   workspaceScmIssueFailure,
@@ -36,7 +36,6 @@ import {
   type WorkspaceScmGrant,
   type WorkspaceScmIssueFailure,
   type WorkspaceScmOwner,
-  type WorkspaceScmProvider,
   type WorkspaceScmTarget,
 } from './workspace-scm-grant.js';
 
@@ -186,7 +185,7 @@ export function createWorkspaceScm(
     deadlineAt: number
   ): Promise<WorkspaceScmOwner> {
     const provider = deps.provider();
-    if (!WORKSPACE_SCM_PROVIDERS.includes(provider as WorkspaceScmProvider))
+    if (!isManagedRepositoryProvider(provider))
       throw new WorkspaceScmRefusal('unsupported_repository_host');
     const outboundContainerId = deps.outboundContainerId();
     if (outboundContainerId === null) throw new Error('Credential containment is unavailable');
@@ -208,7 +207,7 @@ export function createWorkspaceScm(
       sandboxId,
       userId,
       ...(orgId === null ? {} : { orgId }),
-      provider: provider as WorkspaceScmProvider,
+      provider,
       outboundContainerId,
     };
   }

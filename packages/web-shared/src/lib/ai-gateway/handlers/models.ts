@@ -88,7 +88,7 @@ export async function handleModelsRequest(
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
   const bot = await authorizeBotCatalog(request, { kind: 'gateway' });
   if (bot.kind === 'refused') return withoutHeadBody(request, bot.response);
-  const bearer = bot.kind === 'bot' ? null : await resolveGatewayBearer(request.headers);
+  const bearer = bot.kind === 'bot' ? null : await resolveGatewayBearer(request.headers, 'catalog');
   const auth =
     bot.kind === 'bot'
       ? {

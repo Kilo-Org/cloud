@@ -6,7 +6,11 @@ import {
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   type AwsStackProxyGrant,
 } from '@kilocode/worker-utils/aws-stack-proxy';
-import { createVmEndpointServer } from './vm-endpoints.js';
+import {
+  createVmEndpointServer,
+  isPrivilegedSourcePort,
+  type UnprivilegedVmEndpointEvent,
+} from './vm-endpoints.js';
 
 const grant: AwsStackProxyGrant = {
   address: '127.0.0.1',
@@ -19,7 +23,13 @@ const grant: AwsStackProxyGrant = {
 };
 const handle = 'header.payload.signature';
 
-async function serve(granted: boolean, options: { now?: () => number } = {}) {
+async function serve(
+  granted: boolean,
+  options: {
+    now?: () => number;
+    onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
+  } = {}
+) {
   const launch = vi.fn(async (_grant: AwsStackProxyGrant) => Response.json({ argv: ['wrapper'] }));
   const stopped = vi.fn(async (_grant: AwsStackProxyGrant) => {});
   const gitSign = vi.fn(
@@ -37,6 +47,7 @@ async function serve(granted: boolean, options: { now?: () => number } = {}) {
   });
   const server = createVmEndpointServer({
     now: options.now,
+    onUnprivilegedPort: options.onUnprivilegedPort ?? (() => {}),
     lookup,
     certificateAuthority: () => '-----BEGIN CERTIFICATE-----\n',
     launch,
@@ -52,17 +63,29 @@ async function serve(granted: boolean, options: { now?: () => number } = {}) {
     method = 'GET',
     init: { body?: BodyInit; headers?: Record<string, string> } = {}
   ) => fetch(`http://127.0.0.1:${address.port}${path}`, { method, ...init });
-  const callFrom = (localAddress: string, path: string, method = 'GET') =>
+  const callFrom = (
+    localAddress: string,
+    path: string,
+    method = 'GET',
+    init: { body?: string; headers?: Record<string, string> } = {}
+  ) =>
     new Promise<number>((resolve, reject) => {
       const req = httpRequest(
-        { host: '127.0.0.1', port: address.port, path, method, localAddress },
+        {
+          host: '127.0.0.1',
+          port: address.port,
+          path,
+          method,
+          localAddress,
+          headers: init.headers,
+        },
         res => {
           res.resume();
           res.once('end', () => resolve(res.statusCode ?? 0));
         }
       );
       req.once('error', reject);
-      req.end();
+      req.end(init.body);
     });
   return { server, call, callFrom, port: address.port, launch, stopped, gitSign };
 }
@@ -163,6 +186,45 @@ describe('stack proxy VM endpoints', () => {
       });
       expect(response.status).toBe(413);
       expect(f.gitSign).not.toHaveBeenCalled();
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('rate-limits signing bursts per source before reading bodies and recovers as credit refills', async () => {
+    let current = 0;
+    const f = await serve(true, { now: () => current });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 20; i++) {
+        const response = await f.call('/git-sign', 'POST', {
+          headers: { authorization: `Bearer ${handle}` },
+          body: 'commit',
+        });
+        expect(response.status).toBe(200);
+      }
+      const limited = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('retry-after')).toBeTruthy();
+      expect(f.gitSign).toHaveBeenCalledTimes(20);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_git_sign_refused', reason: 'rate_limit' })
+      );
+      const otherSource = await f.callFrom('127.0.0.2', '/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(otherSource).toBe(200);
+      expect(f.gitSign).toHaveBeenCalledTimes(21);
+      current += 1_000;
+      const refilled = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(refilled.status).toBe(200);
     } finally {
       f.server.close();
     }
@@ -394,6 +456,37 @@ describe('stack proxy VM endpoints', () => {
         body: 'commit',
       });
       expect(denied.status).toBe(429);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('classifies privileged TCP source ports strictly within 1..1023', () => {
+    expect(isPrivilegedSourcePort(1)).toBe(true);
+    expect(isPrivilegedSourcePort(512)).toBe(true);
+    expect(isPrivilegedSourcePort(1023)).toBe(true);
+    expect(isPrivilegedSourcePort(0)).toBe(false);
+    expect(isPrivilegedSourcePort(1024)).toBe(false);
+    expect(isPrivilegedSourcePort(54321)).toBe(false);
+    expect(isPrivilegedSourcePort(-1)).toBe(false);
+    expect(isPrivilegedSourcePort(512.5)).toBe(false);
+    expect(isPrivilegedSourcePort(undefined)).toBe(false);
+  });
+
+  it('records telemetry on unprivileged /launch and /stopped while preserving expand compatibility', async () => {
+    const events: UnprivilegedVmEndpointEvent[] = [];
+    const f = await serve(true, { onUnprivilegedPort: event => events.push(event) });
+    try {
+      expect((await f.call('/ca.pem')).status).toBe(200);
+      expect((await f.call('/launch', 'POST')).status).toBe(405);
+      expect(events).toHaveLength(0);
+
+      expect((await f.call('/launch')).status).toBe(200);
+      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect(events.map(e => e.path)).toEqual(['/launch', '/stopped']);
+      expect(
+        events.every(e => e.grant.instanceId === grant.instanceId && (e.remotePort ?? 0) >= 1024)
+      ).toBe(true);
     } finally {
       f.server.close();
     }

@@ -291,7 +291,7 @@ describe('HttpTunnelStream', () => {
     expect(finished).toEqual([1]);
   });
 
-  it('answers a no-body status without a body and finishes on the end', async () => {
+  it('answers a no-body status without a body and finishes without waiting for an end', async () => {
     const { port, finished } = fakePort();
     const release = vi.fn();
     const stream = new HttpTunnelStream(1, port, 'GET');
@@ -299,12 +299,78 @@ describe('HttpTunnelStream', () => {
     stream.onFrame(head(304));
     const result = await stream.headResult();
     expect(result.ok && result.response.body).toBeNull();
+    expect(stream.finished).toBe(true);
     expect(stream.onFrame({ type: 'data', stream: 1, bytes: chunk })).toBe(
       'Preview tunnel data has no open body'
     );
-    expect(stream.onFrame({ type: 'end', stream: 1 })).toBeNull();
+    expect(stream.onFrame({ type: 'end', stream: 1 })).toBe('Preview tunnel end has no open body');
     expect(release).toHaveBeenCalledTimes(1);
     expect(finished).toEqual([1]);
+  });
+
+  it.each([
+    { method: 'HEAD', status: 200 },
+    { method: 'GET', status: 204 },
+    { method: 'POST', status: 205 },
+    { method: 'GET', status: 304 },
+  ])(
+    'releases bodyless $method $status streams immediately under a fault-injected tunnel that omits end frames',
+    async ({ method, status }) => {
+      vi.useFakeTimers();
+      const slots = new StreamSlots(() => ({ capacity: 3, maxWaiters: 0, waitMs: 1 }));
+      const { port, finished } = fakePort();
+      const releases = Array.from({ length: 6 }, () => vi.fn());
+      for (const [index, release] of releases.entries()) {
+        expect(await slots.acquire()).toBe(true);
+        const stream = new HttpTunnelStream(index + 1, port, method, {
+          expiresAtMs: Date.now() + 1_000,
+        });
+        stream.adoptSlot(() => {
+          release();
+          slots.release();
+        });
+        stream.onFrame({
+          type: 'head',
+          stream: index + 1,
+          head: { status, headers: [] },
+        });
+        const result = await stream.headResult();
+        expect(result.ok).toBe(true);
+        expect(result.ok && result.response.body).toBeNull();
+        expect(stream.finished).toBe(true);
+        stream.startHeadBackstop(1_000);
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(slots.inUse).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      }
+      expect(finished).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(slots.waiting).toBe(0);
+      expect(await slots.acquire()).toBe(true);
+      slots.release();
+    }
+  );
+
+  it('releases the slot synchronously when a bodyless head arrives before adoptSlot', async () => {
+    vi.useFakeTimers();
+    const { port, finished } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'HEAD');
+    stream.onFrame(head(200));
+    expect(stream.finished).toBe(true);
+    const release = vi.fn();
+    stream.adoptSlot(release);
+    stream.startHeadBackstop(1_000);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects end frames before a head or after a body has already ended', async () => {
+    const { port } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'GET');
+    expect(stream.onFrame({ type: 'end', stream: 1 })).toBe('Preview tunnel end has no open body');
+    stream.onFrame(head(200));
+    stream.onFrame({ type: 'end', stream: 1 });
+    expect(stream.onFrame({ type: 'end', stream: 1 })).toBe('Preview tunnel end has no open body');
   });
 
   it('cancels the request and answers timeout when no head comes before the backstop', async () => {
@@ -428,7 +494,6 @@ describe('HttpTunnelStream', () => {
     const { port, finished } = fakePort();
     const stream = new HttpTunnelStream(1, port, 'GET', { expiresAtMs: Date.now() + 1_000 });
     stream.onFrame(head(304));
-    stream.onFrame({ type: 'end', stream: 1 });
     expect(finished).toEqual([1]);
     expect(vi.getTimerCount()).toBe(0);
   });

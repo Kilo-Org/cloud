@@ -427,6 +427,54 @@ describe('BYOK-only candidates with OpenRouter enabled', () => {
       alias,
     ]);
   });
+
+  it('skips connection lookups for aliases whose target is neither OpenAI nor Claude', async () => {
+    const alias = '~openai/gpt-latest';
+    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValueOnce(IN_REGION);
+    jest
+      .mocked(getProviderSlugsForModels)
+      .mockResolvedValueOnce(new Map([[IN_REGION, new Set(['amazon-bedrock', 'virtual'])]]));
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: null }, async () => [alias])
+    ).resolves.toEqual([alias]);
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+    expect(tagClaudeBillingByokModels).not.toHaveBeenCalled();
+  });
+
+  it('does not read Claude billing for ineligible OpenAI candidates', async () => {
+    jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([GPT]));
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: null }, async () => [GPT])
+    ).resolves.toEqual([]);
+    expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledTimes(1);
+    expect(tagClaudeBillingByokModels).not.toHaveBeenCalled();
+  });
+
+  it('skips ChatGPT lookups for ineligible Claude aliases', async () => {
+    const alias = '~claude-latest';
+    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValueOnce(CLAUDE);
+    jest
+      .mocked(tagClaudeBillingByokModels)
+      .mockImplementationOnce(async (_owner, models) =>
+        models.map(model => ({ ...model, hasUserByokAvailable: true }))
+      );
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: null }, async () => [alias])
+    ).resolves.toEqual([]);
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+    expect(tagClaudeBillingByokModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps ChatGPT exemptions for ineligible OpenAI aliases', async () => {
+    const alias = '~openai/gpt-latest';
+    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValueOnce(GPT);
+    jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([alias]));
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: null }, async () => [alias])
+    ).resolves.toEqual([]);
+    expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledTimes(1);
+    expect(tagClaudeBillingByokModels).not.toHaveBeenCalled();
+  });
 });
 
 describe('gatewaySettingsIneligibleCandidates', () => {

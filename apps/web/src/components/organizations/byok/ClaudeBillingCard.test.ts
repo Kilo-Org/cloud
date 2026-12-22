@@ -40,7 +40,9 @@ function status(state: ClaudeBillingStatus['state']): ClaudeBillingStatus {
 
 function buttons(props: ClaudeBillingCardViewProps): HTMLButtonElement[] {
   const html = renderToStaticMarkup(React.createElement(ClaudeBillingCardView, props));
-  return Array.from(parseHTML(html).document.querySelectorAll('button'));
+  return Array.from(
+    parseHTML(html).document.querySelectorAll('button:not([aria-haspopup="dialog"])')
+  );
 }
 
 describe('ClaudeBillingCardView', () => {
@@ -131,7 +133,9 @@ describe('ClaudeBillingCardView', () => {
   });
 
   it('hides linking and removal controls from read-only members', () => {
-    expect(buttons({ status: { ...status('connected'), canManage: false } })).toHaveLength(0);
+    const props = { status: { ...status('connected'), canManage: false } };
+    expect(buttons(props)).toHaveLength(0);
+    expect(render(props)).toContain('View models');
   });
 
   function render(props: ClaudeBillingCardViewProps): string {
@@ -140,11 +144,11 @@ describe('ClaudeBillingCardView', () => {
 
   it.each([
     ['personal', 'your Claude usage in Kilo'],
-    ['organization', "both members' requests and Kilo services such as code review"],
+    ['organization', 'Claude requests from all members and shared services'],
   ] as const)('says what the %s connection bills', (scope, description) => {
     const text = parseHTML(render({ status: status('not_connected'), scope })).document
       .documentElement.textContent;
-    expect(text).toContain('Claude (linked billing)');
+    expect(text).toContain('Claude linked billing');
     expect(text).toContain(description);
   });
 
@@ -163,9 +167,7 @@ describe('ClaudeBillingCardView', () => {
       const details = document.querySelectorAll('details');
       expect(details).toHaveLength(1);
       expect(details[0].hasAttribute('open')).toBe(false);
-      expect(details[0].querySelector('summary')?.textContent).toBe(
-        'How Linked billing with Claude Platform works'
-      );
+      expect(details[0].querySelector('summary')?.textContent).toBe('How billing works');
       expect(details[0].textContent).toContain('unless "Fall back to Kilo credits" is turned on.');
       expect(details[0].textContent).toContain('owner, admin, or billing admin');
       expect(details[0].textContent).toContain('Claude API organizations only');
@@ -174,7 +176,9 @@ describe('ClaudeBillingCardView', () => {
       );
       expect(details[0].textContent).toContain('credits from Anthropic partner, VC, or startup');
       expect(details[0].textContent).toContain('and billing members when Kilo is linked');
+      expect(details[0].textContent).toContain('HIPAA-covered organizations are not supported');
       expect(details[0].textContent).toContain('data retention settings do not apply');
+      expect(details[0].textContent).toContain('Use a direct Anthropic API key instead');
     }
   );
 
@@ -217,7 +221,9 @@ describe('ClaudeBillingCardView', () => {
         onConnect: () => undefined,
       }).map(button => button.textContent)
     ).toEqual(['Link Claude billing again', 'Remove from Kilo']);
-    expect(document.querySelectorAll('button')).toHaveLength(2);
+    expect(document.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe(
+      'View models'
+    );
   });
 
   it('shows the link-again state to a member without the action', () => {
@@ -236,7 +242,7 @@ describe('ClaudeBillingCardView', () => {
       const { document } = parseHTML(render({ status: status(state) }));
       const links = Array.from(document.querySelectorAll('a'));
       expect(links).toHaveLength(1);
-      expect(links[0].textContent).toBe(
+      expect(links[0].getAttribute('aria-label')).toBe(
         'Set a spend limit or unlink under Linked platforms in Claude Console'
       );
       expect(links[0].getAttribute('href')).toBe('https://platform.claude.com/linked-platforms');

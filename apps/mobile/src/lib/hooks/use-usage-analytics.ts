@@ -1,6 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import {
+  toUsageAnalyticsFilterInput,
+  type UsageDimension,
+  type UsageFilters,
+} from '@/components/usage/usage-filters';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
@@ -104,14 +109,27 @@ export function useUsageNow(): Date {
  * is built yet) is likely missing from the totals; the daily series then leaves
  * the uncovered days out instead of filling them with zero.
  */
-export function useUsageAnalytics(scope: UsageScope, range: UsageRange, metric: UsageMetric) {
+// eslint-disable-next-line max-params -- the optional fourth activeFilters argument preserves the existing call contract
+export function useUsageAnalytics(
+  scope: UsageScope,
+  range: UsageRange,
+  metric: UsageMetric,
+  activeFilters?: UsageFilters
+) {
   const trpc = useTRPC();
   const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
   // window rebuilt on every render would change the query key and refetch
   // without end, while a window pinned at mount would keep yesterday as its end.
   const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
-  const filters = useMemo(() => scopeFilters(scope, window), [scope, window]);
+  const filterInput = useMemo(
+    () => (activeFilters === undefined ? {} : toUsageAnalyticsFilterInput(activeFilters)),
+    [activeFilters]
+  );
+  const filters = useMemo(
+    () => ({ ...scopeFilters(scope, window), ...filterInput }),
+    [scope, window, filterInput]
+  );
 
   const summary = useQuery({
     ...trpc.usageAnalytics.getSummary.queryOptions(filters),
@@ -181,6 +199,43 @@ export function useUsageAnalytics(scope: UsageScope, range: UsageRange, metric: 
       for (const query of queries) {
         void query.refetch();
       }
+    },
+  };
+}
+
+/**
+ * Suggestion values for one filter dimension, ranked by cost. The query runs
+ * only while the filter sheet is open and deliberately leaves the active
+ * dimension filters off the input so sibling values remain selectable.
+ */
+// eslint-disable-next-line max-params -- the scope, range, dimension and enabled flag are independent query inputs
+export function useUsageFilterSuggestions(
+  scope: UsageScope,
+  range: UsageRange,
+  dimension: UsageDimension,
+  enabled: boolean
+) {
+  const trpc = useTRPC();
+  const now = useUsageNow();
+  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
+  const filters = useMemo(() => scopeFilters(scope, window), [scope, window]);
+  const query = useQuery({
+    ...trpc.usageAnalytics.getBreakdown.queryOptions({
+      ...filters,
+      dimension,
+      metric: 'cost',
+      limit: 100,
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled,
+  });
+  return {
+    keys: query.data?.breakdown.filter(row => row.key.length > 0).map(row => row.key) ?? [],
+    isLoading: query.isPending,
+    isFetching: query.isFetching,
+    error: query.error ?? null,
+    refetch: () => {
+      void query.refetch();
     },
   };
 }

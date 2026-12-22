@@ -174,17 +174,18 @@ describe('getCodeReviewTerminalReasonCopy', () => {
   // drift apart.
   it('derives the missing-summary marker from the shared review contract', () => {
     jest.isolateModules(() => {
-      jest.doMock('@cloud-agent-shared/github-review-target', () => ({
-        GITHUB_REVIEW_SUMMARY_MISSING_MARKER: '<!-- drift-sentinel -->',
+      jest.doMock('@kilocode/app-shared/code-review', () => ({
+        REVIEW_SUMMARY_MARKER: '<!-- drift-review -->',
+        REVIEW_SUMMARY_MISSING_MARKER: '<!-- drift-sentinel -->',
       }));
       const isolated =
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         require('./terminal-reason-copy') as typeof TerminalReasonCopyModule;
       expect(isolated.REVIEW_SUMMARY_NOT_PUBLISHED_MARKER).toBe('<!-- drift-sentinel -->');
-      expect(
-        isolated.getCodeReviewTerminalReasonCopy('review_summary_not_published')?.summaryBody
-      ).toContain('<!-- drift-sentinel -->');
+      const copy = isolated.getCodeReviewTerminalReasonCopy('review_summary_not_published');
+      expect(copy?.summaryBody.startsWith('<!-- drift-review -->')).toBe(true);
+      expect(copy?.summaryBody).toContain('<!-- drift-sentinel -->');
     });
-    jest.dontMock('@cloud-agent-shared/github-review-target');
+    jest.dontMock('@kilocode/app-shared/code-review');
   });
 });

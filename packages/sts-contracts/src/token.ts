@@ -20,6 +20,13 @@ export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as 
 /** JWS `typ` of every access token (RFC 9068 section 2.1). */
 export const ACCESS_TOKEN_TYPE = 'at+jwt';
 
+/** RFC 9068 section 4: `at+jwt` or `application/at+jwt`, compared case-insensitively. */
+export function isAccessTokenType(typ: unknown): typ is string {
+  return (
+    typeof typ === 'string' && typ.toLowerCase().replace(/^application\//, '') === ACCESS_TOKEN_TYPE
+  );
+}
+
 /**
  * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at
  * most 8 tokens and appends one row, with no call out of the object, so 5 s covers a cold start of
@@ -42,8 +49,17 @@ export const MAX_SCOPE_LENGTH = 256;
 /** Path of the public key set under an issuer URL. */
 export const JWKS_PATH = '/.well-known/jwks.json';
 
+/** RFC 8414 Authorization Server Metadata path under the STS issuer URL. */
+export const STS_AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
+
+/** RFC 9728 Protected Resource Metadata path under the STS issuer URL. */
+export const STS_PROTECTED_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+
 /** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
 export const STS_TOKEN_HTTP_PATH = '/v1/token';
+
+/** RFC 8693 OAuth 2.0 Token Exchange facade alongside the batch `POST /v1/token` route. */
+export const STS_OAUTH_TOKEN_HTTP_PATH = '/oauth/token';
 
 /** Issuer prefix of a Vercel team token: `https://oidc.vercel.com/<team slug>`. */
 export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
@@ -137,20 +153,40 @@ export function scopeAudience(scope: string): string {
 /** Header of a signed access token. Other header parameters are tolerated. */
 export const AccessTokenHeaderSchema = z.looseObject({
   alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
-  typ: z.literal(ACCESS_TOKEN_TYPE),
+  typ: z.string().refine(isAccessTokenType, { message: 'Expected at+jwt or application/at+jwt' }),
   kid: z.string().min(1),
 });
 
 /** JWT NumericDate in whole seconds. */
-const NumericDateSchema = z.number().int().nonnegative();
+export const NumericDateSchema = z.number().int().nonnegative();
+
+/** Canonical RFC 7638 base64url SHA-256 JWK thumbprint (43 unpadded chars, zero trailing bits). */
+export const DpopJktSchema = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
+
+/**
+ * RFC 9449 section 6.1 `cnf` claim. Loose so future RFC 7800 confirmation members remain
+ * forward-compatible while strictly validating `jkt` whenever present.
+ */
+export const DpopConfirmationSchema = z.looseObject({ jkt: DpopJktSchema.optional() });
+export type DpopConfirmation = z.infer<typeof DpopConfirmationSchema>;
 
 /** RFC 8693 actor: one entry per delegation hop, the outermost entry is the current actor. */
 export type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
-export const ActorSchema: z.ZodType<Actor> = z.looseObject({
+const actorFields = {
   sub: z.string().min(1),
   client_id: z.string().min(1).optional(),
+};
+export const ActorSchema: z.ZodType<Actor> = z.looseObject({
+  ...actorFields,
   get act() {
     return ActorSchema.optional();
+  },
+});
+/** Same RFC 8693 actor chain as `ActorSchema`, refusing unknown members on every hop. */
+export const StrictActorSchema: z.ZodType<Actor> = z.strictObject({
+  ...actorFields,
+  get act() {
+    return StrictActorSchema.optional();
   },
 });
 
@@ -174,6 +210,7 @@ export const AccessTokenClaimsSchema = z.looseObject({
   sid: z.string().min(1).optional(),
   auth_time: NumericDateSchema.optional(),
   amr: z.array(z.string().min(1)).optional(),
+  cnf: DpopConfirmationSchema.optional(),
   env: StsEnvironmentSchema,
 });
 export type AccessTokenClaims = z.infer<typeof AccessTokenClaimsSchema>;
@@ -266,7 +303,11 @@ const MintTokensSchema = z
   );
 
 /** A mint call: 1..8 tokens, one per audience, each with exactly one scope of that audience. */
-export const MintRequestSchema = z.strictObject({ tokens: MintTokensSchema });
+export const MintRequestSchema = z.strictObject({
+  tokens: MintTokensSchema,
+  /** Optional RFC 9449 DPoP JWK thumbprint (`cnf.jkt`) for sender-constrained service tokens. */
+  dpopJkt: DpopJktSchema.optional(),
+});
 export type MintRequest = z.infer<typeof MintRequestSchema>;
 
 /** Why STS refused one requested token; the other entries of the call are unaffected. */

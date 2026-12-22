@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
@@ -10,8 +11,10 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-
-const MIN_BALANCE_DOLLARS = 1;
+import {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  meetsCloudAgentMinimumBalance,
+} from '@kilocode/app-shared/cloud-agent';
 
 /**
  * Result of balance validation - either success or failure with HTTP status.
@@ -26,6 +29,18 @@ const MIN_BALANCE_DOLLARS = 1;
 export type BalanceOnlyResult =
   | { success: true }
   | { success: false; status: 402 | 404 | 500 | 503; message: string };
+
+export const BALANCE_VALIDATION_TIMEOUT_MS = 5_000;
+
+function cancelUnreadResponseBody(response: Response): void {
+  try {
+    // Best-effort teardown that must not change the balance result or outlive the
+    // bounded call: start the cancel but never await a source whose cancel() never settles.
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // Body cancellation is best-effort teardown and must not change the balance result.
+  }
+}
 
 /**
  * Validates balance only, skipping JWT validation.
@@ -102,10 +117,15 @@ export async function validateBalanceOnly(
 
   let response: Response;
   try {
-    response = await fetch(`${backendUrl}${balancePath}`, {
-      method: 'GET',
-      headers,
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      `${backendUrl}${balancePath}`,
+      {
+        method: 'GET',
+        headers,
+      },
+      BALANCE_VALIDATION_TIMEOUT_MS
+    );
   } catch (error) {
     logger
       .withFields({ error: error instanceof Error ? error.message : String(error) })
@@ -113,25 +133,33 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Failed to verify balance' };
   }
 
-  if (!response.ok) {
-    logger
-      .withFields({ status: response.status, statusText: response.statusText })
-      .error('Balance API returned error');
-    return { success: false, status: 500, message: 'Failed to verify balance' };
-  }
-
-  let data: { balance: number; isDepleted: boolean };
   try {
-    data = await response.json();
-  } catch {
-    return { success: false, status: 500, message: 'Invalid balance response' };
-  }
+    if (!response.ok) {
+      logger
+        .withFields({ status: response.status, statusText: response.statusText })
+        .error('Balance API returned error');
+      return { success: false, status: 500, message: 'Failed to verify balance' };
+    }
 
-  if (data.isDepleted || typeof data.balance !== 'number' || data.balance < MIN_BALANCE_DOLLARS) {
-    return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
-  }
+    let data: { balance: number; isDepleted: boolean };
+    try {
+      data = await response.json();
+    } catch {
+      return { success: false, status: 500, message: 'Invalid balance response' };
+    }
 
-  return { success: true };
+    if (
+      data.isDepleted ||
+      typeof data.balance !== 'number' ||
+      !meetsCloudAgentMinimumBalance(data.balance)
+    ) {
+      return { success: false, status: 402, message: CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE };
+    }
+
+    return { success: true };
+  } finally {
+    cancelUnreadResponseBody(response);
+  }
 }
 
 /**

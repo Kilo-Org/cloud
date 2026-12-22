@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const findKiloUserPepper = vi.hoisted(() => vi.fn());
+const queryKiloUserPepperWithDeviceSession = vi.hoisted(() => vi.fn());
 
-vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper }));
+vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({
+  findKiloUserPepper,
+  queryKiloUserPepperWithDeviceSession,
+}));
 
-const { readKiloUserPepper } = await import('./kilo-user-pepper');
+const { readKiloUserAuthWithDeviceSession, readKiloUserPepper } =
+  await import('./kilo-user-pepper');
 
 const connectionString = 'postgres://test';
 const user = 'user-1';
@@ -21,6 +26,87 @@ function failedQuery(cause: unknown): Error {
 function loggedLines(spy: { mock: { calls: unknown[][] } }): Array<Record<string, unknown>> {
   return spy.mock.calls.map(call => call[0] as Record<string, unknown>);
 }
+
+describe('readKiloUserAuthWithDeviceSession', () => {
+  const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+  const combined = { ...account, deviceSessionActive: true };
+  let warn: ReturnType<typeof vi.spyOn>;
+  let error: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    queryKiloUserPepperWithDeviceSession.mockReset();
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([['ECONNRESET'], ['58000']])(
+    'repeats a %s transport failure once and admits the second answer',
+    async code => {
+      queryKiloUserPepperWithDeviceSession
+        .mockRejectedValueOnce(failedQuery({ code }))
+        .mockResolvedValueOnce(combined);
+
+      await expect(
+        readKiloUserAuthWithDeviceSession(connectionString, user, deviceSessionId)
+      ).resolves.toEqual(combined);
+
+      expect(queryKiloUserPepperWithDeviceSession).toHaveBeenCalledTimes(2);
+      expect(queryKiloUserPepperWithDeviceSession).toHaveBeenNthCalledWith(
+        2,
+        connectionString,
+        user,
+        deviceSessionId
+      );
+      expect(loggedLines(warn)).toEqual([
+        expect.objectContaining({
+          event: 'db_operation_retry',
+          operation: 'kilo_user_pepper_read',
+          attempt: 1,
+          errorClass: 'DrizzleQueryError',
+        }),
+      ]);
+      expect(error).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a failure that survives the repeat and reports it once without SQL or parameters', async () => {
+    const failure = failedQuery({ code: 'ECONNRESET' });
+    queryKiloUserPepperWithDeviceSession.mockRejectedValue(failure);
+
+    await expect(
+      readKiloUserAuthWithDeviceSession(connectionString, user, deviceSessionId)
+    ).rejects.toBe(failure);
+
+    expect(queryKiloUserPepperWithDeviceSession).toHaveBeenCalledTimes(2);
+    expect(loggedLines(error)).toEqual([
+      {
+        event: 'db_operation_failed',
+        operation: 'kilo_user_pepper_read',
+        attempt: 2,
+        errorClass: 'DrizzleQueryError',
+        sqlState: null,
+        reason: 'connection_lost',
+      },
+    ]);
+    expect(JSON.stringify([warn.mock.calls, error.mock.calls])).not.toContain(user);
+  });
+
+  it('returns a revoked device session unchanged, without a retry', async () => {
+    const revoked = { ...account, deviceSessionActive: false };
+    queryKiloUserPepperWithDeviceSession.mockResolvedValue(revoked);
+
+    await expect(
+      readKiloUserAuthWithDeviceSession(connectionString, user, deviceSessionId)
+    ).resolves.toEqual(revoked);
+
+    expect(queryKiloUserPepperWithDeviceSession).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
 
 describe('readKiloUserPepper', () => {
   let warn: ReturnType<typeof vi.spyOn>;

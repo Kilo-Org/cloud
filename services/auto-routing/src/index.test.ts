@@ -1310,6 +1310,28 @@ describe('auto routing worker', () => {
       });
     });
 
+    it('treats a thrown capability lookup as missing capability data', async () => {
+      getModelCapabilitiesMock.mockRejectedValueOnce(new Error('capabilities unavailable'));
+      const imageResponse = await decideRequest(
+        mirrorPayload({ constraints: { requiredInputModalities: ['image'] } })
+      );
+      expect(imageResponse.status).toBe(200);
+      await expect(imageResponse.json()).resolves.toMatchObject({
+        decision: null,
+        classifierResult: { classification: mockClassification },
+      });
+
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+      getModelCapabilitiesMock.mockRejectedValueOnce(new Error('capabilities unavailable'));
+      const estimateResponse = await decideRequest(
+        mirrorPayload({ constraints: { promptTokensEstimate: 1_000 } })
+      );
+      expect(estimateResponse.status).toBe(200);
+      await expect(estimateResponse.json()).resolves.toMatchObject({
+        decision: { model: 'google/gemini-2.5-flash-lite', sticky: false },
+      });
+    });
+
     it('enforces file modality the same way it enforces image', async () => {
       // 'file' is a first-class modality in the gateway's request-side
       // detector and is in ENFORCED_MODALITIES. A candidate without

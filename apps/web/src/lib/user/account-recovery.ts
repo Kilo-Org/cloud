@@ -32,6 +32,7 @@ import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
@@ -291,6 +292,8 @@ export async function resetAccountToMagicLink(
     : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
+
+  evictBotInferenceTokens({ subject: kiloUserId });
 
   for (const sessionId of outcome.revokedSessionIds) {
     invalidateDeviceSession(sessionId);

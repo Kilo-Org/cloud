@@ -146,10 +146,6 @@ describe('EnkryptReportSection scan card', () => {
     );
   });
 
-  it('labels the summed call latency as total call time', () => {
-    expect(scanCardText(report(timedOutScan))).toContain('Total call time 56.73 s');
-  });
-
   it('derives the calls not sent from an older report without call outcomes', () => {
     const { calls_cached: _cached, call_outcomes: _outcomes, ...older } = timedOutScan;
     const text = scanCardText(report(older));

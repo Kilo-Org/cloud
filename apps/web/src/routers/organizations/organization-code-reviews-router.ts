@@ -97,6 +97,10 @@ import {
   triggerManualBitbucketCodeReview,
 } from '@/lib/integrations/platforms/bitbucket/manual-code-review-trigger';
 import {
+  CODE_REVIEW_PLATFORMS,
+  CODE_REVIEW_PLATFORM_CAPABILITIES,
+  GATE_THRESHOLDS,
+  REVIEW_STYLES,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
   type CodeReviewStoredConfig,
@@ -109,7 +113,7 @@ import {
   storedExclusionFieldsForWrite,
 } from '@/lib/code-reviews/core/branch-exclusion-config';
 
-const PlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']).default('github');
+const PlatformSchema = z.enum(CODE_REVIEW_PLATFORMS).default('github');
 
 const ManuallyAddedRepositoryInputSchema = z.object({
   id: z.number(),
@@ -158,7 +162,7 @@ function rejectDuplicateRepositoryModelOverrides(
 
 const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
-  reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']),
+  reviewStyle: z.enum(REVIEW_STYLES),
   focusAreas: z.array(z.string()),
   customInstructions: z.string().optional(),
   modelSlug: z.string(),
@@ -179,7 +183,7 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   skipBotPullRequests: z.boolean().optional(),
   // Default off. Offered only on a platform whose adapter can prove ownership.
   autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   // Org-level council config (specialists + governance), shared by every council-enabled repo.
   // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
@@ -205,7 +209,7 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
 // partial update can't smuggle in values the full save would reject.
 const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
-  reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']).optional(),
+  reviewStyle: z.enum(REVIEW_STYLES).optional(),
   focusAreas: z.array(z.string()).optional(),
   customInstructions: z.string().optional(),
   modelSlug: z.string().optional(),
@@ -234,7 +238,7 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   skipBotPullRequests: z.boolean().optional(),
   // Default off. Omission preserves the stored value (field-merge).
   autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
   // Compute allocation this platform's reviews run on. `null` clears to the
@@ -662,8 +666,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       // GitLab has no 'all' repository mode either: the webhook handler reviews
       // only selected or manually added projects, so neither the stored value
       // nor the default may report 'all' for it.
+      const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
       const isBitbucket = platform === PLATFORM.BITBUCKET;
-      const isGitLab = platform === PLATFORM.GITLAB;
 
       if (!config) {
         return {
@@ -674,8 +678,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           modelSlug: PRIMARY_DEFAULT_MODEL,
           thinkingEffort: null satisfies string | null,
           gateThreshold: 'off' as const,
-          repositorySelectionMode:
-            isBitbucket || isGitLab ? ('selected' as const) : ('all' as const),
+          repositorySelectionMode: capabilities.selectionModePicker
+            ? ('all' as const)
+            : ('selected' as const),
           selectedRepositoryIds: [],
           manuallyAddedRepositories: [],
           repositoryModelOverrides: [],
@@ -708,9 +713,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         customInstructions: cfg.custom_instructions || null,
         modelSlug: cfg.model_slug || PRIMARY_DEFAULT_MODEL,
         thinkingEffort: cfg.thinking_effort ?? null,
-        gateThreshold: isBitbucket ? ('off' as const) : (cfg.gate_threshold ?? 'off'),
-        repositorySelectionMode:
-          isBitbucket || isGitLab ? ('selected' as const) : cfg.repository_selection_mode || 'all',
+        gateThreshold: capabilities.gateRow ? (cfg.gate_threshold ?? 'off') : ('off' as const),
+        repositorySelectionMode: capabilities.selectionModePicker
+          ? cfg.repository_selection_mode || 'all'
+          : ('selected' as const),
         selectedRepositoryIds,
         manuallyAddedRepositories: isBitbucket ? [] : cfg.manually_added_repositories || [],
         repositoryModelOverrides: (cfg.repository_model_overrides ?? [])
@@ -729,7 +735,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
           cfg.repository_excluded_base_branches
         ),
-        disableReviewMd: isBitbucket ? true : (cfg.disable_review_md ?? true),
+        disableReviewMd: capabilities.reviewMd ? (cfg.disable_review_md ?? true) : true,
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
         autoResolveFixedThreads: isBitbucket
@@ -750,14 +756,16 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       try {
         const platform = input.platform ?? 'github';
+        const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
         const isBitbucket = platform === PLATFORM.BITBUCKET;
 
-        // GitLab code review has no 'all' repository mode: the webhook handler
-        // reviews only selected or manually added projects. The same rule settles
-        // the stored mode and the GitLab hook-sync decision below.
-        const repositorySelectionMode = isBitbucket
-          ? 'selected'
-          : repositoryModeForPlatform(platform, input.repositorySelectionMode);
+        // Platforms without the all-vs-selected picker (GitLab/Bitbucket) have
+        // no 'all' repository mode: the webhook handler reviews only selected or
+        // manually added repositories. The same rule settles the stored mode and
+        // the GitLab hook-sync decision below.
+        const repositorySelectionMode = capabilities.selectionModePicker
+          ? repositoryModeForPlatform(platform, input.repositorySelectionMode)
+          : 'selected';
 
         const previousConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
         const previousConfigValues = previousConfig?.config as CodeReviewAgentConfig | undefined;
@@ -823,7 +831,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // Council config may only be SAVED by council-entitled orgs. This is the authoritative
         // save-time gate (the UI also hides the section); without it a non-entitled org could
         // persist an active council that the automated trigger would then honor.
-        const council = input.council ?? undefined;
+        const council = capabilities.council ? (input.council ?? undefined) : undefined;
         if (council && isCouncilActive(council)) {
           const entitled = await isCouncilEntitledForOrganization(input.organizationId);
           if (!entitled) {
@@ -858,17 +866,21 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             custom_instructions: input.customInstructions || null,
             model_slug: input.modelSlug,
             thinking_effort: input.thinkingEffort ?? null,
-            gate_threshold: isBitbucket ? 'off' : (input.gateThreshold ?? 'off'),
+            gate_threshold: capabilities.gateRow ? (input.gateThreshold ?? 'off') : 'off',
             repository_selection_mode: repositorySelectionMode,
             selected_repository_ids: selectedRepositoryIds,
             manually_added_repositories: isBitbucket ? [] : input.manuallyAddedRepositories || [],
             repository_model_overrides: repositoryModelOverrides,
             ...storedExclusionFieldsForWrite(input),
             council,
-            council_enabled_repository_ids: input.councilEnabledRepositoryIds ?? [],
-            disable_review_md: isBitbucket ? true : (input.disableReviewMd ?? true),
+            council_enabled_repository_ids: capabilities.council
+              ? (input.councilEnabledRepositoryIds ?? [])
+              : [],
+            disable_review_md: capabilities.reviewMd ? (input.disableReviewMd ?? true) : true,
             review_guideline_source_repositories: input.reviewGuidelineSourceRepositories ?? [],
-            skip_bot_pull_requests: input.skipBotPullRequests ?? true,
+            skip_bot_pull_requests: capabilities.skipBotPullRequests
+              ? (input.skipBotPullRequests ?? true)
+              : true,
             // A client that does not know this setting must not reset it. The
             // upsert preserves the stored value when the key is absent.
             ...(input.autoResolveFixedThreads !== undefined
@@ -1090,6 +1102,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       try {
         const platform = input.platform;
+        const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
         const isBitbucket = platform === PLATFORM.BITBUCKET;
         const isGitLab = platform === PLATFORM.GITLAB;
 
@@ -1140,10 +1153,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           customInstructions: prevCfg.custom_instructions ?? null,
           modelSlug: prevCfg.model_slug || PRIMARY_DEFAULT_MODEL,
           thinkingEffort: prevCfg.thinking_effort ?? null,
-          gateThreshold: isBitbucket ? 'off' : (prevCfg.gate_threshold ?? 'off'),
-          repositorySelectionMode: isBitbucket
-            ? 'selected'
-            : prevCfg.repository_selection_mode || 'all',
+          gateThreshold: capabilities.gateRow ? (prevCfg.gate_threshold ?? 'off') : 'off',
+          repositorySelectionMode: capabilities.selectionModePicker
+            ? prevCfg.repository_selection_mode || 'all'
+            : 'selected',
           selectedRepositoryIds: prevCfg.selected_repository_ids ?? [],
           repositoryModelOverrides: (prevCfg.repository_model_overrides ?? []).map(o => ({
             repositoryId: o.repository_id,
@@ -1151,20 +1164,22 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             modelSlug: o.model_slug,
             thinkingEffort: o.thinking_effort ?? null,
           })),
-          disableReviewMd: isBitbucket ? true : (prevCfg.disable_review_md ?? true),
+          disableReviewMd: capabilities.reviewMd ? (prevCfg.disable_review_md ?? true) : true,
           reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
-          skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
+          skipBotPullRequests: capabilities.skipBotPullRequests
+            ? (prevCfg.skip_bot_pull_requests ?? true)
+            : true,
           autoResolveFixedThreads: prevCfg.auto_resolve_fixed_threads ?? false,
           manuallyAddedRepositories: isBitbucket ? [] : prevCfg.manually_added_repositories || [],
-          // Council is org-only and Bitbucket never carries one; preserve as-is
-          // otherwise. The patch input accepts `null` to clear and an object
-          // to replace — both are handled by the merge helper.
-          council: isBitbucket
-            ? null
-            : ((prevCfg.council ?? null) as CodeReviewCouncilConfig | null),
-          councilEnabledRepositoryIds: isBitbucket
-            ? []
-            : (prevCfg.council_enabled_repository_ids ?? []),
+          // Council is org-only and unsupported platforms (Bitbucket) never carry
+          // one; preserve as-is otherwise. The patch input accepts `null` to clear
+          // and an object to replace — both are handled by the merge helper.
+          council: capabilities.council
+            ? ((prevCfg.council ?? null) as CodeReviewCouncilConfig | null)
+            : null,
+          councilEnabledRepositoryIds: capabilities.council
+            ? (prevCfg.council_enabled_repository_ids ?? [])
+            : [],
           sandboxAllocation: prevCfg.sandbox_allocation ?? null,
         };
 
@@ -1203,6 +1218,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // (including `null`) from a missing one, which `Object.keys` already
         // filters but we re-check explicitly for the gate decision.
         if (
+          capabilities.council &&
           Object.prototype.hasOwnProperty.call(patch, 'council') &&
           patch.council &&
           isCouncilActive(patch.council as CodeReviewCouncilConfig | null)
@@ -1223,12 +1239,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         //     disableReviewMd=true + manuallyAddedRepositories=[]
         // repositoryModelOverrides are pruned to the platform's id type, same
         // as the full save.
-        const repositorySelectionMode: 'all' | 'selected' =
-          isBitbucket || isGitLab ? 'selected' : (merged.repositorySelectionMode ?? 'all');
-        const gateThreshold: 'off' | 'all' | 'warning' | 'critical' = isBitbucket
-          ? 'off'
-          : (merged.gateThreshold ?? 'off');
-        const disableReviewMd = isBitbucket ? true : (merged.disableReviewMd ?? true);
+        const repositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
+          ? (merged.repositorySelectionMode ?? 'all')
+          : 'selected';
+        const gateThreshold = capabilities.gateRow ? (merged.gateThreshold ?? 'off') : 'off';
+        const disableReviewMd = capabilities.reviewMd ? (merged.disableReviewMd ?? true) : true;
+        const skipBotPullRequests = capabilities.skipBotPullRequests
+          ? (merged.skipBotPullRequests ?? true)
+          : true;
         const manuallyAddedRepositories: typeof merged.manuallyAddedRepositories = isBitbucket
           ? []
           : (merged.manuallyAddedRepositories ?? []);
@@ -1240,14 +1258,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // `CodeReviewCouncilConfigSchema` at the route boundary, so the
         // merge helper can only ever produce the strict shape. Cast to
         // satisfy `upsertAgentConfig`'s strict config type.
-        const council = isBitbucket
-          ? undefined
-          : Object.prototype.hasOwnProperty.call(patch, 'council')
+        const council = capabilities.council
+          ? Object.prototype.hasOwnProperty.call(patch, 'council')
             ? ((patch.council as CodeReviewCouncilConfig | null) ?? undefined)
-            : ((merged.council as CodeReviewCouncilConfig | null | undefined) ?? undefined);
-        const councilEnabledRepositoryIds: Array<number | string> = isBitbucket
-          ? []
-          : (merged.councilEnabledRepositoryIds ?? []);
+            : ((merged.council as CodeReviewCouncilConfig | null | undefined) ?? undefined)
+          : undefined;
+        const councilEnabledRepositoryIds: Array<number | string> = capabilities.council
+          ? (merged.councilEnabledRepositoryIds ?? [])
+          : [];
 
         const repositoryModelOverrides: RepositoryModelOverride[] = (
           merged.repositoryModelOverrides ?? []
@@ -1314,10 +1332,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             council_enabled_repository_ids: councilEnabledRepositoryIds,
             disable_review_md: disableReviewMd,
             review_guideline_source_repositories: merged.reviewGuidelineSourceRepositories ?? [],
-            // `skipBotPullRequests` is GitHub-only. Mobile exposes it, so the
-            // patch schema now accepts it; a patch that omits it keeps the
-            // stored value (field-merge), never the bare default.
-            skip_bot_pull_requests: merged.skipBotPullRequests ?? true,
+            // `skipBotPullRequests` is GitHub-only; capability normalization
+            // above forces unsupported platforms to the default.
+            skip_bot_pull_requests: skipBotPullRequests,
             // Omission preserves the stored value atomically in the upsert, so a
             // PATCH built from an earlier read cannot turn the setting back on.
             ...(input.autoResolveFixedThreads !== undefined

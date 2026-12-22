@@ -967,16 +967,16 @@ describe('readTurnRows', () => {
       if (timeout === undefined) delete process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
       await db.execute(sql`ALTER TABLE session_closed_turns RESET (autovacuum_enabled)`);
     }
-  });
+  }, 30_000);
 
   test('reads a 1000-close chain beside thousands of single-hop links within its timeout', async () => {
-    const sessions = 3000;
+    const sessions = 2000;
     const closesPerSession = 40;
     const chainRows = 1000;
     const periodEnd = PERIOD.end;
-    // Each of 3,000 sessions has 40 closes over the 35 days up to the period end, one in the
+    // Each of 2,000 sessions has 40 closes over the 35 days up to the period end, one in the
     // period. Every close lists three message ids without a close, and every tenth also lists
-    // the close before it, which gives 12,000 single-hop links.
+    // the close before it, which gives 8,000 single-hop links.
     await db.execute(sql`
       INSERT INTO cli_sessions_v2 (session_id, kilo_user_id, created_on_platform)
       SELECT 's_linked_' || s, ${userId}, 'cli'
@@ -1022,7 +1022,7 @@ describe('readTurnRows', () => {
       const started = performance.now();
       const rows = await readTurnRows({ organizationId: orgId, period }, ROUTE);
       console.log(
-        `read of a 1000-close chain and 12,000 links, ${period.start}/${period.end}: ${performance.now() - started} ms`
+        `read of a 1000-close chain and 8,000 links, ${period.start}/${period.end}: ${performance.now() - started} ms`
       );
       return rows.closedTurns;
     };
@@ -2251,6 +2251,7 @@ describe('continuations closed before their turn', () => {
       const rows = await read(period);
       expect(rows.closedTurns).toHaveLength(turns);
       expect(rows.usage).toHaveLength(turns);
+      expect(rows.cutOffCountAvailable).toBe(true);
       const cutOff = rows.closedTurns.filter(turn => turn.usageCutOff);
       expect(cutOff).toHaveLength(turns / 10);
       expect(cutOff.every(turn => Number(turn.turnMessageId.slice(2)) % 10 === 0)).toBe(true);

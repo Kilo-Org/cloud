@@ -80,6 +80,81 @@ describe('handleSecureProxyRequest', () => {
     });
   });
 
+  it('forwards validated incoming trace context and ignores trace headers in the body config', async () => {
+    const fetchMock = mockUpstream(new Response('{"ok":true}', { status: 200 }));
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+    await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions',
+            headers: {
+              authorization: 'Bearer upstream-key',
+              traceparent: '00-00000000000000000000000000000000-00f067aa0ba902b7-01',
+              tracestate: 'b'.repeat(513),
+            },
+          },
+        },
+        { traceparent, tracestate: 'congo=t61rcWkgMzE' }
+      )
+    );
+
+    const { headers } = onlyFetchCall(fetchMock);
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe('congo=t61rcWkgMzE');
+    expect(headers.get('authorization')).toBe('Bearer upstream-key');
+  });
+
+  it('drops trace headers entirely when the incoming traceparent is malformed', async () => {
+    const fetchMock = mockUpstream(new Response('{"ok":true}', { status: 200 }));
+
+    await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions',
+            headers: {
+              traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+              tracestate: 'congo=t61rcWkgMzE',
+            },
+          },
+        },
+        { traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' }
+      )
+    );
+
+    const { headers } = onlyFetchCall(fetchMock);
+    expect(headers.get('traceparent')).toBeNull();
+    expect(headers.get('tracestate')).toBeNull();
+  });
+
+  it('logs only the trace id for a traced request without credentials', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    mockUpstream(new Response('{"ok":true}', { status: 200 }));
+
+    await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions?key=query-secret',
+            headers: { authorization: 'Bearer upstream-key' },
+          },
+        },
+        { traceparent }
+      )
+    );
+
+    expect(console.log).toHaveBeenCalledWith(
+      '[secure-proxy] Upstream responded',
+      expect.objectContaining({ traceId: '4bf92f3577b34da6a3ce929d0e0e4736' })
+    );
+    const logged = JSON.stringify(vi.mocked(console.log).mock.calls);
+    expect(logged).not.toContain('query-secret');
+    expect(logged).not.toContain('upstream-key');
+    expect(logged).not.toContain(traceparent);
+  });
+
   it('returns the upstream body and status with only safe response headers', async () => {
     mockUpstream(
       new Response('data: hello\n\n', {

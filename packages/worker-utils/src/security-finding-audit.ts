@@ -1,12 +1,40 @@
+import {
+  DEPENDABOT_ALERT_STATES,
+  SECURITY_DISMISSAL_REASONS,
+  SECURITY_FINDING_DB_STATUSES,
+  SECURITY_FINDING_STATUSES,
+  SECURITY_SEVERITIES,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
+  SecurityFindingStatus,
+  buildSecurityFindingSupersededReason,
+  hasSupersededFindingIgnoredReason,
+  mapDependabotAlertStateToFindingStatus,
+  parseSupersededFindingId,
+} from '@kilocode/app-shared/security-agent';
 import { security_audit_log } from '@kilocode/db/schema';
 import type { SecurityAuditLogEntry } from '@kilocode/db/schema';
 import {
   SecurityAuditLogAction,
   SecurityAuditLogActorType,
   SecurityFindingAuditSourceContext,
-  SecuritySeverity,
 } from '@kilocode/db/schema-types';
 import * as z from 'zod';
+
+export {
+  DEPENDABOT_ALERT_STATES,
+  SECURITY_DISMISSAL_REASONS,
+  SECURITY_FINDING_DB_STATUSES,
+  SECURITY_FINDING_STATUSES,
+  SECURITY_SEVERITIES,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
+  SecurityFindingStatus,
+  buildSecurityFindingSupersededReason,
+  hasSupersededFindingIgnoredReason,
+  mapDependabotAlertStateToFindingStatus,
+  parseSupersededFindingId,
+};
 
 export const SECURITY_FINDING_AUDIT_SCHEMA_VERSION = 1;
 export const SECURITY_FINDING_AUDIT_EVENT_KEY_PREFIX = 'security_finding_audit:v1';
@@ -49,6 +77,39 @@ export const SecurityFindingAuditOwnerSchema = z.discriminatedUnion('type', [
 ]);
 
 export type SecurityFindingAuditOwner = z.infer<typeof SecurityFindingAuditOwnerSchema>;
+
+export const SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE =
+  'Security finding audit owner requires either an organization or user';
+
+/**
+ * Any shape that identifies the owning organization or user: a scope owner,
+ * a finding row, or an already-derived audit owner. Organization wins whenever
+ * both columns are present, matching the database ownership invariant.
+ */
+export type SecurityFindingAuditOwnerSource = {
+  organizationId?: string | null;
+  userId?: string | null;
+  owned_by_organization_id?: string | null;
+  owned_by_user_id?: string | null;
+};
+
+export function toSecurityFindingAuditOwner(
+  source: SecurityFindingAuditOwnerSource
+): SecurityFindingAuditOwner {
+  const organizationId = source.organizationId ?? source.owned_by_organization_id ?? null;
+  if (organizationId) return { type: 'organization', organizationId };
+  const userId = source.userId ?? source.owned_by_user_id ?? null;
+  if (userId) return { type: 'user', userId };
+  throw new Error(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+}
+
+/** Canonical `organization:<id>` / `user:<id>` prefix for audit event keys. */
+export function securityFindingAuditOwnerKeyPart(source: SecurityFindingAuditOwnerSource): string {
+  const owner = toSecurityFindingAuditOwner(source);
+  return owner.type === 'organization'
+    ? `organization:${owner.organizationId}`
+    : `user:${owner.userId}`;
+}
 
 const SecurityFindingAuditCustomerActorSchema = z
   .object({
@@ -138,12 +199,7 @@ export const SecurityFindingAuditSnapshotSchema = z
     source_id: NonEmptyStringSchema,
     repo_full_name: NonEmptyStringSchema,
     title: NonEmptyStringSchema,
-    severity: z.enum([
-      SecuritySeverity.CRITICAL,
-      SecuritySeverity.HIGH,
-      SecuritySeverity.MEDIUM,
-      SecuritySeverity.LOW,
-    ]),
+    severity: z.enum(SECURITY_SEVERITIES),
     status: NonEmptyStringSchema,
     package_name: NonEmptyStringSchema.optional(),
     package_ecosystem: NonEmptyStringSchema.optional(),

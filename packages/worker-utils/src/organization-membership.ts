@@ -366,7 +366,7 @@ export async function findEffectiveOrganizationMemberRole(
  *   requires a direct membership in the organization, whatever its role. The
  *   Discord bot session surface in
  *   `apps/web/src/lib/discord-bot/discord-session-authorization.ts` also
- *   accepts an inherited parent `owner` or `admin`.
+ *   requires a direct membership, matching the balance it spends.
  * - Runtime delegation: a direct membership whose role is `owner`, `admin` or
  *   `member`, the enum beside `membershipRole` in `./runtime-authorization.ts`.
  */

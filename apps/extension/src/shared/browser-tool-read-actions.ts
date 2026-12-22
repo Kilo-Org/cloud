@@ -8,7 +8,6 @@ import {
   caughtMessage,
   describeUnsupportedFilename,
   readPageBoolean,
-  readPageTimeOrigin,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
 } from './browser-tool-snapshot';
@@ -18,7 +17,7 @@ import type {
   BrowserSnapshotCaptureOptions,
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
-import { ambiguousSelectorError } from './browser-agent-checks';
+import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { EvalTabResult } from './tab-debugger';
 import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
@@ -34,6 +33,8 @@ import {
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
+  mainFrameOf,
+  readAgentFrames,
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
@@ -319,47 +320,22 @@ const normalizeConsoleLevel = (raw: string): ConsoleLevel => {
   return 'debug';
 };
 
-/** The current document's navigation start, or undefined when the page cannot report it. */
-const readNavigationTimeOrigin = async (
-  session: BrowserToolPageSession
-): Promise<number | undefined> => {
-  try {
-    return await readPageTimeOrigin(session);
-  } catch {
-    // The page kept no navigation timing; fall back to the whole buffer rather than failing the read.
-    return undefined;
-  }
-};
-
 /**
- * Console messages since the last navigation by default. `Runtime.Timestamp` is
- * milliseconds since the epoch, and `performance.timeOrigin` is the current
- * document's navigation start on the same clock, so messages older than the
- * current document are dropped. A message without a timestamp is kept rather
- * than silently lost.
+ * Console messages buffered since the last top-level navigation, filtered by
+ * severity. The session clears its buffer when the document is replaced, so
+ * no in-page timing value is needed to scope messages to the current document.
  */
-const filterConsoleMessages = async (
-  session: BrowserToolPageSession,
+const filterConsoleMessages = (
   messages: readonly BrowserConsoleMessage[],
   options: {
-    readonly all: boolean;
     readonly level: ConsoleLevel;
   }
-): Promise<BrowserConsoleMessage[]> => {
+): BrowserConsoleMessage[] => {
   const minimumRank = CONSOLE_LEVEL_RANK[options.level];
-  const timeOrigin = options.all ? undefined : await readNavigationTimeOrigin(session);
 
-  return messages.filter(message => {
-    if (CONSOLE_LEVEL_RANK[normalizeConsoleLevel(message.level)] < minimumRank) {
-      return false;
-    }
-
-    if (timeOrigin === undefined || message.timestamp === undefined) {
-      return true;
-    }
-
-    return message.timestamp >= timeOrigin;
-  });
+  return messages.filter(
+    message => CONSOLE_LEVEL_RANK[normalizeConsoleLevel(message.level)] >= minimumRank
+  );
 };
 
 const formatConsoleMessage = (message: BrowserConsoleMessage): string => {
@@ -711,31 +687,51 @@ interface AgentMaskBoxes {
   readonly boxes: readonly ScreenshotBox[];
 }
 
+const FRAME_LIST_UNREADABLE_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+const MAIN_FRAME_UNREADABLE_ERROR =
+  'The tab’s page is not one this agent may read, so no screenshot was returned.';
+const MAIN_FRAME_CHANGED_ERROR =
+  'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.';
+
+interface MaskProbeOptions {
+  /** Whether the image includes the tab’s own document, which no withheld-frame box covers. */
+  readonly requireReadableMainFrame: boolean;
+}
+
 /**
- * Probes the withheld frames and sensitive fields for an agent capture while
- * the screenshot itself is still being captured. The boxes are viewport-relative
+ * The boxes to mask for one frame inventory: the withheld frames and the
+ * readable frames' sensitive fields. The boxes are viewport-relative
  * (`DOM.getBoxModel` quads); the capture translates them into its coordinate
  * space once its geometry is known.
  */
-const readAgentMaskBoxes = async (
-  deps: BrowserReadActionDeps
+const maskBoxesForInventory = async (
+  deps: BrowserReadActionDeps,
+  inventory: AgentFrameInventory,
+  options: MaskProbeOptions
 ): Promise<AgentMaskBoxes | { readonly error: string }> => {
   if (deps.agentScope === undefined) {
     return { boxes: [] };
   }
 
-  const readFrames = frameReaderFor(deps);
-  const inventory = await readFrames();
-
   if (!inventory.complete) {
     // An unread frame list cannot be masked: blacking out nothing would ship the very pixels scoping exists to hide.
-    return {
-      error:
-        'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-    };
+    return { error: FRAME_LIST_UNREADABLE_ERROR };
   }
 
   const { frames } = inventory;
+
+  if (options.requireReadableMainFrame) {
+    const main = mainFrameOf(frames);
+
+    if (
+      main === undefined ||
+      !deps.agentScope.readableOrigins.some(pattern => originPatternMatches(pattern, main.origin))
+    ) {
+      return { error: MAIN_FRAME_UNREADABLE_ERROR };
+    }
+  }
+
   const withheld = withheldFramesOf(frames, deps.agentScope.readableOrigins);
   const [maskedRegions, fields] = await Promise.all([
     readWithheldFrameBoxes(deps.session, frames, withheld),
@@ -753,6 +749,50 @@ const readAgentMaskBoxes = async (
   }
 
   return { boxes: [...maskedRegions.boxes, ...fields.boxes] };
+};
+
+interface AgentMaskProbe {
+  readonly inventory: AgentFrameInventory;
+  readonly probes: AgentMaskBoxes | { readonly error: string };
+}
+
+const readAgentMaskProbe = async (
+  deps: BrowserReadActionDeps,
+  options: MaskProbeOptions
+): Promise<AgentMaskProbe> => {
+  const inventory = await readAgentFrames(deps.session);
+
+  return { inventory, probes: await maskBoxesForInventory(deps, inventory, options) };
+};
+
+/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
+const mergeMaskBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  if (first.length === 0) {
+    return second;
+  }
+
+  if (second.length === 0) {
+    return first;
+  }
+
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
+    }
+  }
+
+  return merged;
 };
 
 const maskAgentScreenshot = async (
@@ -1083,6 +1123,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
 
   const { filename, fullPage, scale, target } = parsed.data;
   const type = inferScreenshotType(parsed.data.type, filename);
+  const requireReadableMainFrame = target === undefined || target === '';
 
   if (fullPage === true && target !== undefined && target !== '') {
     return fail(
@@ -1090,17 +1131,22 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     );
   }
 
+  const probeMaskBoxes = async (): Promise<
+    | { readonly ok: true; readonly probe: AgentMaskProbe }
+    | { readonly error: unknown; readonly ok: false }
+  > => {
+    try {
+      return {
+        ok: true,
+        probe: await readAgentMaskProbe(deps, { requireReadableMainFrame }),
+      };
+    } catch (error: unknown) {
+      return { error, ok: false };
+    }
+  };
+
   // The mask-box probes do not depend on the captured pixels; start them alongside capture instead of after it.
-  const probesPromise =
-    deps.agentScope === undefined
-      ? Promise.resolve()
-      : (async () => {
-          try {
-            return { ok: true as const, probes: await readAgentMaskBoxes(deps) };
-          } catch (error: unknown) {
-            return { error, ok: false as const };
-          }
-        })();
+  const probesPromise = deps.agentScope === undefined ? Promise.resolve() : probeMaskBoxes();
 
   const capturePromise = (async () => {
     const measured =
@@ -1131,18 +1177,69 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     return { clip, clipScale, data, geometry, requestedScale };
   })();
 
-  const [capture, probeSettled] = await Promise.all([capturePromise, probesPromise]);
+  // A frame or a field can appear, move, or navigate while the capture is in flight. Re-read the
+  // Frame list and re-measure the mask once the pixels exist, whatever the frame metadata says.
+  const verificationPromise =
+    deps.agentScope === undefined
+      ? Promise.resolve()
+      : (async () => {
+          await capturePromise;
+
+          return probeMaskBoxes();
+        })();
+
+  const [capture, probeSettled, verified] = await Promise.all([
+    capturePromise,
+    probesPromise,
+    verificationPromise,
+  ]);
   const { clip, clipScale, data, geometry, requestedScale } = capture;
 
   if (data === undefined) {
     return fail('The browser did not return screenshot data.');
   }
 
+  if (verified !== undefined && !verified.ok) {
+    throw verified.error;
+  }
+
   if (probeSettled !== undefined && !probeSettled.ok) {
     throw probeSettled.error;
   }
 
-  const probes = probeSettled === undefined ? { boxes: [] } : probeSettled.probes;
+  let probes: AgentMaskBoxes | { readonly error: string } = { boxes: [] };
+
+  if (probeSettled !== undefined) {
+    const { probe: preProbe } = probeSettled;
+    const { probes: preProbeBoxes } = preProbe;
+
+    if ('error' in preProbeBoxes) {
+      probes = preProbeBoxes;
+    } else if (verified !== undefined && verified.ok) {
+      const { probe: postProbe } = verified;
+      const { probes: postProbeBoxes } = postProbe;
+
+      if ('error' in postProbeBoxes) {
+        return fail(postProbeBoxes.error);
+      }
+
+      const preMain = mainFrameOf(preProbe.inventory.frames);
+      const postMain = mainFrameOf(postProbe.inventory.frames);
+
+      if (
+        preMain === undefined ||
+        postMain === undefined ||
+        preMain.id !== postMain.id ||
+        preMain.origin !== postMain.origin
+      ) {
+        return fail(MAIN_FRAME_CHANGED_ERROR);
+      }
+
+      probes = { boxes: mergeMaskBoxes(preProbeBoxes.boxes, postProbeBoxes.boxes) };
+    } else {
+      probes = preProbeBoxes;
+    }
+  }
 
   const mediaType = screenshotMediaType(type);
   const masked = await maskAgentScreenshot(deps, {
@@ -1264,8 +1361,7 @@ const browserConsoleMessagesHandler: BrowserReadActionHandler = async (arguments
   }
 
   const messages = filterAgentConsoleMessages(
-    await filterConsoleMessages(deps.session, deps.session.consoleMessages(), {
-      all: parsed.data.all === true,
+    filterConsoleMessages(deps.session.consoleMessages({ all: parsed.data.all === true }), {
       level: parsed.data.level ?? 'info',
     }),
     await withheldFramesFor(deps)

@@ -300,6 +300,21 @@ describe('environment build run', () => {
     expect(h.lines).toContain(`Default branch main at ${tip}`);
   });
 
+  it('creates the XDG runtime directory with mode 0700 before setup commands run', async () => {
+    const h = harness();
+    const result = await h.run(
+      buildInput({
+        commands: ['printf ready > "$XDG_RUNTIME_DIR/probe"'],
+      })
+    );
+
+    expect(result).toMatchObject({ outcome: 'ready' });
+    const home = directoryHome(directory, homeRoot);
+    const runtimeDirectory = path.join(home, '.run');
+    expect(await fs.readFile(path.join(runtimeDirectory, 'probe'), 'utf8')).toBe('ready');
+    expect((await fs.stat(runtimeDirectory)).mode & 0o777).toBe(0o700);
+  });
+
   it('clones every repository of a V2 build, runs setup once at the cwd and stamps each root', async () => {
     const second = await secondOrigin();
     const input = v2Input(
@@ -985,5 +1000,56 @@ describe('build reporter', () => {
     });
     await reporter.flush();
     expect(canceled).toBe(true);
+  });
+});
+
+describe('environment build LFS filter disablement', () => {
+  const LFS_POINTER = [
+    'version https://git-lfs.github.com/spec/v1',
+    'oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393',
+    'size 12345',
+    '',
+  ].join('\n');
+
+  it('clones an untrusted LFS repository without running system filters', async () => {
+    const lfsOrigin = path.join(root, 'lfs-origin.git');
+    const author = path.join(root, 'lfs-author');
+    const marker = path.join(root, 'lfs-filter-ran');
+    const script = path.join(root, 'lfs-filter.sh');
+    await fs.writeFile(script, `#!/bin/sh\nprintf ran > '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const systemConfig = path.join(root, 'system.gitconfig');
+    await fs.writeFile(
+      systemConfig,
+      `[filter "lfs"]\n\tsmudge = '${script}'\n\tclean = '${script}'\n\trequired = true\n`
+    );
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', lfsOrigin], { env: GIT_ENV });
+    execFileSync('git', ['clone', '-q', lfsOrigin, author], { env: GIT_ENV, stdio: 'ignore' });
+    await fs.writeFile(path.join(author, '.gitattributes'), '*.bin filter=lfs\n');
+    await fs.writeFile(
+      path.join(author, '.lfsconfig'),
+      '[lfs]\n\turl = https://example.test/lfs-should-not-contact\n'
+    );
+    await fs.writeFile(path.join(author, 'asset.bin'), LFS_POINTER);
+    gitIn(author, 'add', '.gitattributes', '.lfsconfig', 'asset.bin');
+    gitIn(author, 'commit', '-q', '-m', 'add lfs pointer');
+    gitIn(author, 'push', '-q', 'origin', 'HEAD:main');
+
+    const h = harness({
+      runGit: (args, options) =>
+        git(args, {
+          ...options,
+          env: {
+            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+            ...options?.env,
+            GIT_CONFIG_SYSTEM: systemConfig,
+          },
+          inheritEnv: false,
+        }),
+    });
+    const result = await h.run(buildInput({ git: { url: pathToFileURL(lfsOrigin).toString() } }));
+
+    expect(result).toMatchObject({ outcome: 'ready' });
+    expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
+    expect(await fs.stat(marker).catch(() => undefined)).toBeUndefined();
   });
 });

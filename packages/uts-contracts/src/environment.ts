@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
 
 export {
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -6,8 +6,8 @@ export {
   UTS_JWKS_OLDEST_READ_AT_HEADER,
 } from '@kilocode/sts-contracts/service-names';
 
-export const UtsEnvironmentSchema = z.enum(['production', 'development']);
-export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;
+export const UtsEnvironmentSchema = StsEnvironmentSchema;
+export type UtsEnvironment = StsEnvironment;
 
 /**
  * The mint Worker's deployed name in each environment: the `props.caller` its service bindings

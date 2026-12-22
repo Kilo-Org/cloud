@@ -1,8 +1,8 @@
 import { KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MobileUtsError } from './uts-error';
-import { requestUtsTokens } from './uts-protocol';
+import { requestUtsTicket, requestUtsTokens } from './uts-protocol';
 
 const mocks = vi.hoisted(() => ({
   issuer: '',
@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   appUtsTokenProof: vi.fn((_key: string, _environment: string, nonce?: string) =>
     Promise.resolve(`native.${nonce ?? ''}`)
   ),
+  appUtsTicketProof: vi.fn((_key: string, _environment: string, nonce?: string) =>
+    Promise.resolve(`native-ticket.${nonce ?? ''}`)
+  ),
 }));
 
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
@@ -18,7 +21,10 @@ vi.mock('./uts-config', () => ({
   mobileUtsConfig: () => ({ environment: 'development', issuer: mocks.issuer }),
 }));
 vi.mock('./uts-dpop', () => ({ dpopProof: mocks.dpopProof }));
-vi.mock('./uts-widget-key', () => ({ appUtsTokenProof: mocks.appUtsTokenProof }));
+vi.mock('./uts-widget-key', () => ({
+  appUtsTicketProof: mocks.appUtsTicketProof,
+  appUtsTokenProof: mocks.appUtsTokenProof,
+}));
 
 const JS_KEY = 'a'.repeat(64);
 const NATIVE_KEY = 'native:development:0b6f3c2e-8d4a-4f1b-9c7e-2a5d6e8f0b1c';
@@ -52,6 +58,72 @@ beforeEach(() => {
   mocks.fetch.mockReset();
   mocks.dpopProof.mockClear();
   mocks.appUtsTokenProof.mockClear();
+  mocks.appUtsTicketProof.mockClear();
+});
+
+describe('requestUtsTicket', () => {
+  const ticket = {
+    ticket: 'one-time-ticket',
+    expires_in: 60,
+    purpose: 'terminal',
+    audience: 'cloud-agent-terminal',
+  };
+  const ticketForm = () =>
+    new URLSearchParams({
+      refresh_token: 'refresh-grant',
+      purpose: 'terminal',
+      resource: 'urn:kilo:service:cloud-agent-terminal',
+      resource_id: 'terminal:session-1:pty_1',
+    });
+
+  it('posts the form to the tickets endpoint with a proof for that URL, answering a nonce refusal once', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(nonceChallenge('nonce-1'))
+      .mockResolvedValueOnce(Response.json(ticket));
+
+    await expect(requestUtsTicket(JS_KEY, ticketForm())).resolves.toStrictEqual(ticket);
+
+    expect(mocks.fetch.mock.calls.map(call => call[0])).toStrictEqual([
+      `${mocks.issuer}/tickets`,
+      `${mocks.issuer}/tickets`,
+    ]);
+    expect(mocks.dpopProof.mock.calls).toStrictEqual([
+      [JS_KEY, `${mocks.issuer}/tickets`, undefined],
+      [JS_KEY, `${mocks.issuer}/tickets`, 'nonce-1'],
+    ]);
+    const sent = ticketForm();
+    sent.set('client_id', 'kilo-mobile');
+    expect(mocks.fetch.mock.calls[1]?.[1].body).toBe(sent.toString());
+    expect(mocks.fetch.mock.calls[1]?.[1].headers).toMatchObject({ DPoP: 'proof.nonce-1' });
+  });
+
+  it('proves a device-bound grant with the native ticket signer, never the token signer', async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json(ticket));
+
+    await requestUtsTicket(NATIVE_KEY, ticketForm());
+
+    expect(mocks.appUtsTicketProof).toHaveBeenCalledWith(NATIVE_KEY, 'development', undefined);
+    expect(mocks.appUtsTokenProof).not.toHaveBeenCalled();
+    expect(mocks.dpopProof).not.toHaveBeenCalled();
+    expect(mocks.fetch.mock.calls[0]?.[1].headers).toMatchObject({ DPoP: 'native-ticket.' });
+  });
+
+  it.each(['access_denied', 'invalid_target', 'invalid_grant'])(
+    'rejects a %s refusal with its code',
+    async code => {
+      mocks.fetch.mockResolvedValueOnce(Response.json({ error: code }, { status: 400 }));
+
+      await expect(requestUtsTicket(JS_KEY, ticketForm())).rejects.toMatchObject({ code });
+    }
+  );
+
+  it('rejects an OK answer that is not a ticket as an invalid_response', async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({ ...ticket, extra: true }));
+    const request = requestUtsTicket(JS_KEY, ticketForm());
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+  });
 });
 
 it('answers a use_dpop_nonce refusal once with its nonce and proves the next request with the latest one', async () => {

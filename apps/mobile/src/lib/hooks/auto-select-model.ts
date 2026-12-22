@@ -1,3 +1,4 @@
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import {
   contextKey,
   resolveModelForContext,
@@ -5,7 +6,7 @@ import {
 } from '@/lib/hooks/agent-model-preference';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 
-const DEV_DEFAULT_MODEL_ID = 'kilo-auto/efficient';
+const DEV_DEFAULT_MODEL_ID = KILO_AUTO_MODEL_TIERS.efficient.id;
 
 function pickVariant(model: ModelOption, preferredVariant: string | undefined): string {
   if (preferredVariant && model.variants.includes(preferredVariant)) {

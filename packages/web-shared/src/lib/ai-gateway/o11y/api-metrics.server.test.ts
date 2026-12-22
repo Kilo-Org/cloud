@@ -588,14 +588,14 @@ describe('emitApiMetricsForResponse', () => {
     expect(body).not.toHaveProperty('streamOutcome');
   });
 
-  test('emits metrics for a missing body without a provider', async () => {
+  test('emits metrics for a missing body with the schema-defaulted provider', async () => {
     emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
     await jest.mocked(after).mock.calls[0]?.[0];
 
     expect(mockedFetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).not.toHaveProperty(
-      'inferenceProvider'
-    );
+    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).toMatchObject({
+      inferenceProvider: '',
+    });
   });
 
   test('emits metrics without a provider when usage parsing fails', async () => {
@@ -609,8 +609,12 @@ describe('emitApiMetricsForResponse', () => {
 
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const body = JSON.parse(mockedFetch.mock.calls[0][1]?.body as string);
-    expect(body).toMatchObject({ statusCode: 200, ttfbMs: 10, completeRequestMs: 300 });
-    expect(body).not.toHaveProperty('inferenceProvider');
+    expect(body).toMatchObject({
+      statusCode: 200,
+      ttfbMs: 10,
+      completeRequestMs: 300,
+      inferenceProvider: '',
+    });
   });
 
   test('sends nothing for an endpoint that is not https or loopback', async () => {

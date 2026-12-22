@@ -35,6 +35,7 @@ export type {
 };
 export {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
   MANUAL_ANALYSIS_START_SCHEMA_VERSION,
   ManualAnalysisStartCommandSchema,
   ManualAnalysisStartRequestSchema,
@@ -45,6 +46,21 @@ export type {
   ManualAnalysisStartRequest,
   ManualAnalysisStartSuccessResponse,
 } from './security-auto-analysis-contracts';
+export {
+  SUBMIT_TRIAGE_TOOL,
+  TRIAGE_SERVICE_USER_AGENT,
+  TRIAGE_SERVICE_VERSION,
+  TRIAGE_SYSTEM_PROMPT,
+  TRIAGE_TOOL_NAME,
+  TriagedResultSchema,
+  buildTriagePrompt,
+  createFallbackTriage,
+  enforceTriageGuardrails,
+  finalizeTriageResult,
+  parseAndFinalizeTriageResult,
+  parseTriageResult,
+} from './security-finding-triage';
+export type { TriageDecision, TriageFindingInput } from './security-finding-triage';
 
 export type AutoAnalysisSeverityRank = SecuritySeverityRank;
 

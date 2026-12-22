@@ -1,5 +1,11 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import {
+  HOSTED_DELETE_INTENT,
+  OPERATION_NON_TERMINAL_STATUSES,
+  hostedDeleteOperationKey,
+  parseHostedDeleteOperationKey,
+} from '@kilocode/db/operation-ledger';
 import { operation_ledgers } from '@kilocode/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Env } from '../env';
@@ -11,7 +17,7 @@ import { tombstoneSessionSyncSession } from './session-sync-hosted-lifecycle';
  * records the exact binding in the same transaction as the row removal, so the tombstone can run
  * after the authorization and final-root checks, and a retry with no rows still knows the tenant.
  */
-export const HOSTED_DELETE_INTENT = 'delete_hosted_session';
+export { HOSTED_DELETE_INTENT, hostedDeleteOperationKey } from '@kilocode/db/operation-ledger';
 const HOSTED_DELETE_LEASE_SECONDS = 120;
 const HOSTED_DELETE_BATCH = 8;
 
@@ -24,11 +30,6 @@ export type HostedDeleteBinding = {
 export type HostedDeleteIdentity = { kiloUserId: string; sessionId: string };
 
 type HostedDeleteTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
-
-/** The operation key names the deleted chat; it never collides with a create or managed erase. */
-export function hostedDeleteOperationKey(sessionId: string): string {
-  return `delete_hosted:${sessionId}`;
-}
 
 export function readHostedBindings(
   canonical: Record<string, unknown> | null
@@ -137,7 +138,7 @@ async function settleHostedDelete(db: WorkerDb, identity: HostedDeleteIdentity):
         eq(operation_ledgers.domain, 'session'),
         eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
         eq(operation_ledgers.operation_key, hostedDeleteOperationKey(identity.sessionId)),
-        inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
+        inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)
       )
     );
 }
@@ -233,7 +234,7 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
           and(
             eq(operation_ledgers.domain, 'session'),
             eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
-            inArray(operation_ledgers.status, ['admitted', 'reconcile_pending']),
+            inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
             sql`${operation_ledgers.lease_expires_at} < now()`
           )
         )
@@ -244,9 +245,7 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
       for (const row of pending) {
         attempted.add(`${row.kiloUserId}\n${row.operationKey}`);
         try {
-          const sessionId = row.operationKey.startsWith('delete_hosted:')
-            ? row.operationKey.slice('delete_hosted:'.length)
-            : row.operationKey;
+          const sessionId = parseHostedDeleteOperationKey(row.operationKey);
           await db
             .update(operation_ledgers)
             .set({
@@ -259,7 +258,7 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
                 eq(operation_ledgers.domain, 'session'),
                 eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
                 eq(operation_ledgers.operation_key, row.operationKey),
-                inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
+                inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)
               )
             );
           await tombstoneHostedDeleteRecord(db, env, undefined, {

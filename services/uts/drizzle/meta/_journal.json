@@ -1051,6 +1051,83 @@
       "when": 1797635600000,
       "tag": "0149_third_party_client_cache_seconds",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1797636000000,
+      "tag": "0150_device_codes_resources_and_rar",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1797636400000,
+      "tag": "0151_device_codes_resources_and_rar_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1797884654699,
+      "tag": "0152_pushed_authorization_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1797884657084,
+      "tag": "0153_pushed_authorization_requests_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1800000000000,
+      "tag": "0154_ssf_signal_revocation_cutoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1800000400000,
+      "tag": "0155_third_party_family_issuer_session",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1800000800000,
+      "tag": "0156_third_party_family_issuer_session_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1800001200000,
+      "tag": "0157_third_party_family_issuer_session_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1800001600000,
+      "tag": "0158_backchannel_logout_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1800002000000,
+      "tag": "0159_backchannel_logout_outbox_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1800002400000,
+      "tag": "0160_oidc_trust_policies_cap_and_creator_idx",
+      "breakpoints": true
     }
   ]
 }

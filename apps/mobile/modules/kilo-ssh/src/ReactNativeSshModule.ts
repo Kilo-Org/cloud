@@ -1,6 +1,7 @@
 import { type NativeModule, requireNativeModule } from 'expo';
 
 import {
+  type ForwardInfo,
   type GeneratedKey,
   type NativeConnectConfig,
   type NativeExecOutput,
@@ -8,6 +9,7 @@ import {
   type NativeForwardStart,
   type NativeShellOptions,
   type ParsedKey,
+  type SessionInfo,
   type SftpEntry,
   type SshEvents,
 } from './ReactNativeSsh.types';
@@ -36,6 +38,10 @@ declare class ReactNativeSshModule extends NativeModule<SshEvents> {
   notifyWhenIdle(shellId: string, quietMs: number, title: string, body: string | null): boolean;
   answerHostKey(requestId: string, accept: boolean): boolean;
   answerPrompts(requestId: string, answers: string[] | null): boolean;
+  /** Every session still open in the native registry. */
+  listSessions(): SessionInfo[];
+  /** Every forward still listening in the native registry. */
+  listForwards(): ForwardInfo[];
   isRetryableCode(code: string): boolean;
 
   openSftp(sessionId: string): Promise<string>;

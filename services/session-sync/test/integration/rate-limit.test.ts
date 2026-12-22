@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { app } from '../../src/app';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import type { Env } from '../../src/env';
-import { batch, client, grant, newSessionID, personal, testEnv } from '../helpers';
+import { batch, client, grant, member, newSessionID, personal, testEnv } from '../helpers';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -130,6 +130,113 @@ it('calls the user block binding once per ten admitted batch requests', async ()
     expect(exposed.chargedBlocks).toBe(3);
   });
 });
+
+it('fails fast when the data block limiter hangs, releases reserved batch capacity, and recovers', async () => {
+  const principal = personal(`hung-data-limit-${crypto.randomUUID()}`);
+  const id = newSessionID();
+  const sourceID = crypto.randomUUID();
+  const api = client(principal);
+  expect((await api.register(id, sourceID)).status).toBe(201);
+  const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: id });
+  const hung = vi.fn<RateLimit['limit']>(() => new Promise<never>(() => {}));
+  await runInDurableObject(stub, instance => {
+    const exposed = instance as unknown as { env: Env };
+    exposed.env = { ...exposed.env, USER_DATA_BLOCK_LIMITER: { limit: hung } };
+  });
+  const responses = await Promise.all(
+    Array.from({ length: 3 }, (_, index) =>
+      api.apply(
+        id,
+        batch(sourceID, index, index + 1, [
+          { op: 'put', kind: 'message', id: `m${index}`, value: index },
+        ])
+      )
+    )
+  );
+  expect(hung).toHaveBeenCalledTimes(1);
+  for (const response of responses) {
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('3');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'service_overloaded' },
+    });
+  }
+  await runInDurableObject(stub, instance => {
+    const exposed = instance as unknown as { pendingBatchBytes: number; pendingBatches: number };
+    expect(exposed.pendingBatchBytes).toBe(0);
+    expect(exposed.pendingBatches).toBe(0);
+  });
+  await runInDurableObject(stub, instance => {
+    const exposed = instance as unknown as { env: Env };
+    exposed.env = {
+      ...exposed.env,
+      USER_DATA_BLOCK_LIMITER: { limit: async () => ({ success: true }) },
+    };
+  });
+  const recovered = await api.apply(
+    id,
+    batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'recovered', value: 0 }])
+  );
+  expect(recovered.status).toBe(200);
+}, 8_000);
+
+it('keeps another user with prepaid credits unblocked while a purchase hangs', async () => {
+  const organizationID = crypto.randomUUID();
+  const owner = member(`owner-${crypto.randomUUID()}`, organizationID);
+  const other = member(`other-${crypto.randomUUID()}`, organizationID);
+  const id = newSessionID();
+  const api = client(owner);
+  expect((await api.register(id, crypto.randomUUID())).status).toBe(201);
+  const stub = getSessionSyncDOStub(testEnv, { tenant: owner.tenant, sessionID: id });
+  const outcomes = await runInDurableObject(stub, async instance => {
+    const started = Promise.withResolvers<void>();
+    let calls = 0;
+    const exposed = instance as unknown as {
+      env: Env;
+      dataRateLimit: {
+        credits: Map<string, number>;
+        windowEnd: number;
+        tokens: number;
+        updatedAt: number;
+      };
+    };
+    exposed.env = {
+      ...exposed.env,
+      USER_DATA_BLOCK_LIMITER: {
+        limit: () => {
+          calls++;
+          started.resolve();
+          return new Promise<never>(() => {});
+        },
+      },
+    };
+    exposed.dataRateLimit.credits.set(owner.userID, 5);
+    exposed.dataRateLimit.windowEnd = Date.now() + 600_000;
+    exposed.dataRateLimit.tokens = 1200;
+    exposed.dataRateLimit.updatedAt = Date.now();
+    let hungSettled = false;
+    const hungRequest = instance.getState({ principal: other, sessionID: id });
+    void hungRequest.then(
+      () => {
+        hungSettled = true;
+      },
+      () => {
+        hungSettled = true;
+      }
+    );
+    await started.promise;
+    const ownerState = await instance.getState({ principal: owner, sessionID: id });
+    expect(hungSettled).toBe(false);
+    const hungState = await hungRequest;
+    return { calls, ownerState, hungState };
+  });
+  expect(outcomes.ownerState.ok).toBe(true);
+  expect(outcomes.calls).toBe(1);
+  expect(outcomes.hungState).toMatchObject({
+    ok: false,
+    error: { code: 'service_overloaded', details: { retryAt: expect.any(Number) } },
+  });
+}, 8_000);
 
 it('keeps one user within its aggregate prepaid ceiling across many session objects', async () => {
   const principal = personal(`aggregate-limit-${crypto.randomUUID()}`);

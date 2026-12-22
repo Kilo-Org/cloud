@@ -1,4 +1,4 @@
-export { default as classifierTaxonomy } from './taxonomy.json';
+export { classifierTaxonomy } from './taxonomy';
 export type { ClassifierOutput } from '../index';
 export {
   buildClassifierRequest,

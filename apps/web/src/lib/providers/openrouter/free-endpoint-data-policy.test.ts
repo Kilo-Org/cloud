@@ -150,6 +150,24 @@ describe('applyFreeEndpointDataPolicy', () => {
     expect(model.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
   });
 
+  test('gates a family free endpoint when a bare unavailable entry covers it', async () => {
+    const freeVariant = offering('example/region-restricted:free', true);
+    const model = offering('example/region-restricted');
+    const providerModelData = [{ provider: { slug: 'darkbloom' }, models: [freeVariant, model] }];
+    const unavailableModelIds = new Set(['example/region-restricted']);
+
+    await applyFreeEndpointDataPolicy({
+      storedModels: {},
+      unavailableModelIds,
+      providerModelData,
+      openRouterFreeEndpoints: getOpenRouterFreeEndpoints(providerModelData, unavailableModelIds),
+    });
+
+    expect(getOpenRouterFreeEndpoints(providerModelData, unavailableModelIds)).toEqual([]);
+    expect(freeVariant.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+    expect(model.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+  });
+
   test('does not collect free keys from offerings injected later', async () => {
     const model = offering('example/model');
     const providerModelData = [{ provider: { slug: 'novita' }, models: [model] }];

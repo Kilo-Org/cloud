@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { UtsEnvironment } from './environment';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 import { KILO_WEB_CLIENT_ID } from './clients';
+import { productBotUserId } from './bot-identities';
 import {
   BFF_RESOURCE_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
@@ -126,10 +127,8 @@ export const BitbucketCodeReviewGrantRevokeRequestSchema = z.strictObject({
   org: z.uuid(),
 });
 
-export const CODE_REVIEWER_SUBJECT_PREFIX = 'bot-code-review';
-
 export function bitbucketCodeReviewerSubject(organizationId: string): string {
-  return `${CODE_REVIEWER_SUBJECT_PREFIX}-${organizationId}`;
+  return productBotUserId(organizationId, 'code-review');
 }
 
 /** The STS scope (audience `uts`) a caller's service token must carry to mint. */
@@ -314,6 +313,12 @@ export const UTS_WORKFLOW_PURPOSES = {
 } as const;
 export type UtsWorkflowPurpose = keyof typeof UTS_WORKFLOW_PURPOSES;
 
+/** Canonical purpose and workload constants derived from `UTS_WORKFLOW_PURPOSES`. */
+export const UTS_FACTORY_WORKFLOW_PURPOSE = 'factory-workflow' as const;
+export const UTS_FACTORY_WORKFLOW_WORKLOAD = UTS_WORKFLOW_PURPOSES[UTS_FACTORY_WORKFLOW_PURPOSE];
+export const UTS_GIT_FORGE_PURPOSE = 'git-forge' as const;
+export const UTS_GIT_FORGE_WORKLOAD = UTS_WORKFLOW_PURPOSES[UTS_GIT_FORGE_PURPOSE];
+
 export const UtsWorkflowPurposeSchema = z.enum(
   Object.keys(UTS_WORKFLOW_PURPOSES) as [UtsWorkflowPurpose, ...UtsWorkflowPurpose[]]
 );
@@ -321,7 +326,7 @@ export const UtsWorkflowPurposeSchema = z.enum(
 /** The grant the BFF asks for: the automation's purpose, its exact scopes and its organization. */
 export const WorkflowGrantRequestSchema = z.discriminatedUnion('purpose', [
   z.strictObject({
-    purpose: UtsWorkflowPurposeSchema.exclude(['factory-workflow']),
+    purpose: UtsWorkflowPurposeSchema.exclude([UTS_FACTORY_WORKFLOW_PURPOSE]),
     scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
     org: z.uuid().optional(),
     target: UtsWorkGrantTargetSchema.optional(),
@@ -329,7 +334,7 @@ export const WorkflowGrantRequestSchema = z.discriminatedUnion('purpose', [
     idempotency_key: z.never().optional(),
   }),
   z.strictObject({
-    purpose: z.literal('factory-workflow'),
+    purpose: z.literal(UTS_FACTORY_WORKFLOW_PURPOSE),
     scopes: z.tuple([z.literal(SANDBOX_V1_SCOPES.use)]),
     org: canonicalUuid,
     target: z.never().optional(),

@@ -38,7 +38,12 @@ import {
   getBalanceForOrganizationUser,
   ingestOrganizationTokenUsage,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { removeUserFromOrganization } from './organization-member-removal';
+import {
+  cleanupDestroyedOrganizationInstances,
+  invalidateOrganizationSessionAccessForUsers,
+  OrganizationMembershipRemovalLimitError,
+  removeUserFromOrganization,
+} from './organization-member-removal';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -126,6 +131,19 @@ async function membershipOf(organizationId: string, userId: string) {
         eq(organization_memberships.kilo_user_id, userId)
       )
     );
+}
+
+function byId(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+async function createChild(name: string, parentId: string, ownerId: string) {
+  const child = await createOrganization(name, ownerId);
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: parentId })
+    .where(eq(organizations.id, child.id));
+  return child;
 }
 
 describe('removeUserFromOrganization', () => {
@@ -298,9 +316,70 @@ describe('removeUserFromOrganization', () => {
     expect(destroyedAt.get(otherOrgInstance.id)).toBeNull();
 
     expect(mockDestroy).toHaveBeenCalledTimes(1);
-    expect(mockDestroy).toHaveBeenCalledWith(member.id, orgInstance.id, {
-      reason: 'org_member_cleanup',
+    expect(mockDestroy).toHaveBeenCalledWith(
+      member.id,
+      orgInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
+  });
+
+  test('bounds session invalidation by the caller budget', async () => {
+    let now = 0;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    jest.mocked(invalidateOrganizationSessionAccess).mockImplementation(async () => {
+      now += 6;
     });
+    try {
+      await invalidateOrganizationSessionAccessForUsers(
+        'org-budget',
+        Array.from({ length: 25 }, (_, index) => `user-${index}`),
+        { budgetMs: 10 }
+      );
+    } finally {
+      nowSpy.mockRestore();
+      jest.mocked(invalidateOrganizationSessionAccess).mockImplementation(async () => undefined);
+    }
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(10);
+  });
+
+  test('destroys organization instances in bounded waves with a request signal', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const instances = Array.from({ length: 20 }, (_, index) => ({
+      memberId: `member-${index}`,
+      instanceId: `instance-${index}`,
+      sandboxId: `sandbox-${index}`,
+    }));
+    mockDestroy.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      active -= 1;
+      return { ok: true };
+    });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await cleanupDestroyedOrganizationInstances(['org-cleanup'], instances);
+    } finally {
+      warnSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+
+    expect(mockDestroy).toHaveBeenCalledTimes(20);
+    expect(maxActive).toBeLessThanOrEqual(8);
+    for (const [, , options] of mockDestroy.mock.calls) {
+      expect(options).toEqual(
+        expect.objectContaining({
+          reason: 'org_member_cleanup',
+          signal: expect.any(AbortSignal),
+        })
+      );
+    }
   });
 
   test('keeps KiloClaw instances soft-deleted when worker teardown fails', async () => {
@@ -386,9 +465,515 @@ describe('removeUserFromOrganization', () => {
       .from(kiloclaw_instances)
       .where(eq(kiloclaw_instances.id, instance.id));
     expect(afterRetry?.destroyedAt).not.toBeNull();
-    expect(mockDestroy).toHaveBeenCalledWith(member.id, instance.id, {
-      reason: 'org_member_cleanup',
+    expect(mockDestroy).toHaveBeenCalledWith(
+      member.id,
+      instance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
+  });
+
+  test('revokes inherited child organization instances, shares, and streams when removing a parent admin', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Inherited revoke parent', owner.id);
+    const childA = await createChild('Inherited child A', parent.id, owner.id);
+    const childB = await createChild('Inherited child B', parent.id, owner.id);
+    const deletedChild = await createChild('Deleted inherited child', parent.id, owner.id);
+    await db
+      .update(organizations)
+      .set({ deleted_at: sql`now()` })
+      .where(eq(organizations.id, deletedChild.id));
+    await addUserToOrganization(parent.id, member.id, 'admin');
+
+    const [parentInstance, childAInstance, childBInstance, deletedInstance, personalInstance] =
+      await db
+        .insert(kiloclaw_instances)
+        .values([
+          {
+            user_id: member.id,
+            sandbox_id: `parent-${crypto.randomUUID()}`,
+            organization_id: parent.id,
+          },
+          {
+            user_id: member.id,
+            sandbox_id: `child-a-${crypto.randomUUID()}`,
+            organization_id: childA.id,
+          },
+          {
+            user_id: member.id,
+            sandbox_id: `child-b-${crypto.randomUUID()}`,
+            organization_id: childB.id,
+          },
+          {
+            user_id: member.id,
+            sandbox_id: `deleted-${crypto.randomUUID()}`,
+            organization_id: deletedChild.id,
+          },
+          { user_id: member.id, sandbox_id: `personal-${crypto.randomUUID()}` },
+        ])
+        .returning({ id: kiloclaw_instances.id });
+
+    const sessionIds = {
+      parent: `ses_${crypto.randomUUID()}`,
+      childA: `ses_${crypto.randomUUID()}`,
+      childB: `ses_${crypto.randomUUID()}`,
+      deleted: `ses_${crypto.randomUUID()}`,
+    };
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: sessionIds.parent,
+        kilo_user_id: member.id,
+        organization_id: parent.id,
+        public_id: crypto.randomUUID(),
+      },
+      {
+        session_id: sessionIds.childA,
+        kilo_user_id: member.id,
+        organization_id: childA.id,
+        public_id: crypto.randomUUID(),
+      },
+      {
+        session_id: sessionIds.childB,
+        kilo_user_id: member.id,
+        organization_id: childB.id,
+        public_id: crypto.randomUUID(),
+      },
+      {
+        session_id: sessionIds.deleted,
+        kilo_user_id: member.id,
+        organization_id: deletedChild.id,
+        public_id: crypto.randomUUID(),
+      },
+    ]);
+    const shareIds = {
+      parent: crypto.randomUUID(),
+      childA: crypto.randomUUID(),
+      childB: crypto.randomUUID(),
+      deleted: crypto.randomUUID(),
+    };
+    await db.insert(shared_cloud_agent_sessions).values([
+      {
+        public_id: shareIds.parent,
+        kilo_user_id: member.id,
+        organization_id: parent.id,
+        session_id: sessionIds.parent,
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      },
+      {
+        public_id: shareIds.childA,
+        kilo_user_id: member.id,
+        organization_id: childA.id,
+        session_id: sessionIds.childA,
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      },
+      {
+        public_id: shareIds.childB,
+        kilo_user_id: member.id,
+        organization_id: childB.id,
+        session_id: sessionIds.childB,
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      },
+      {
+        public_id: shareIds.deleted,
+        kilo_user_id: member.id,
+        organization_id: deletedChild.id,
+        session_id: sessionIds.deleted,
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      },
+    ]);
+
+    await withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id));
+
+    const instanceRows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [
+          parentInstance.id,
+          childAInstance.id,
+          childBInstance.id,
+          deletedInstance.id,
+          personalInstance.id,
+        ])
+      );
+    const destroyedAt = new Map(instanceRows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(parentInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(childAInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(childBInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(deletedInstance.id)).toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+    expect(mockDestroy).toHaveBeenCalledTimes(3);
+    for (const instanceId of [parentInstance.id, childAInstance.id, childBInstance.id]) {
+      expect(mockDestroy).toHaveBeenCalledWith(
+        member.id,
+        instanceId,
+        expect.objectContaining({
+          reason: 'org_member_cleanup',
+          signal: expect.any(AbortSignal),
+        })
+      );
+    }
+
+    const sessions = await db
+      .select({ sessionId: cli_sessions_v2.session_id, publicId: cli_sessions_v2.public_id })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.kilo_user_id, member.id));
+    const publicIdBySession = new Map(sessions.map(row => [row.sessionId, row.publicId]));
+    expect(publicIdBySession.get(sessionIds.parent)).toBeNull();
+    expect(publicIdBySession.get(sessionIds.childA)).toBeNull();
+    expect(publicIdBySession.get(sessionIds.childB)).toBeNull();
+    expect(publicIdBySession.get(sessionIds.deleted)).not.toBeNull();
+
+    const shares = await db
+      .select({
+        publicId: shared_cloud_agent_sessions.public_id,
+        revokedAt: shared_cloud_agent_sessions.revoked_at,
+      })
+      .from(shared_cloud_agent_sessions)
+      .where(eq(shared_cloud_agent_sessions.kilo_user_id, member.id));
+    const revokedAtByShare = new Map(shares.map(row => [row.publicId, row.revokedAt]));
+    expect(revokedAtByShare.get(shareIds.parent)).not.toBeNull();
+    expect(revokedAtByShare.get(shareIds.childA)).not.toBeNull();
+    expect(revokedAtByShare.get(shareIds.childB)).not.toBeNull();
+    expect(revokedAtByShare.get(shareIds.deleted)).toBeNull();
+
+    const revokedChildIds = [childA.id, childB.id].sort(byId);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(member.id, parent.id);
+    for (const childId of revokedChildIds) {
+      expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(member.id, childId);
+    }
+    expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(member.id, deletedChild.id);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, parent.id, {
+      allSessions: true,
     });
+
+    await expect(authorityRows(member.id)).resolves.toEqual(
+      [parent.id, ...revokedChildIds].map(orgId => ({
+        stream: 'user',
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: orgId,
+          change: 'removed',
+          notify: [owner.id],
+        },
+      }))
+    );
+  });
+
+  test('keeps a retained child membership and records a demotion when a managing parent role is removed', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Demotion parent', owner.id);
+    const retainedChild = await createChild('Retained child', parent.id, owner.id);
+    const retainedManagerChild = await createChild('Retained manager child', parent.id, owner.id);
+    await addUserToOrganization(parent.id, member.id, 'admin');
+    await addUserToOrganization(retainedChild.id, member.id, 'member');
+    await addUserToOrganization(retainedManagerChild.id, member.id, 'admin');
+
+    const [childInstance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: member.id,
+        sandbox_id: `retained-${crypto.randomUUID()}`,
+        organization_id: retainedChild.id,
+      })
+      .returning({ id: kiloclaw_instances.id });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const publicId = crypto.randomUUID();
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: member.id,
+      organization_id: retainedChild.id,
+      public_id: publicId,
+    });
+    const shareId = crypto.randomUUID();
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: shareId,
+      kilo_user_id: member.id,
+      organization_id: retainedChild.id,
+      session_id: sessionId,
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+    });
+
+    await withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id));
+
+    await expect(membershipOf(retainedChild.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+    const [instance] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, childInstance.id));
+    expect(instance?.destroyedAt).toBeNull();
+    const [session] = await db
+      .select({ publicId: cli_sessions_v2.public_id })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, sessionId));
+    expect(session?.publicId).toBe(publicId);
+    const [share] = await db
+      .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+      .from(shared_cloud_agent_sessions)
+      .where(eq(shared_cloud_agent_sessions.public_id, shareId));
+    expect(share?.revokedAt).toBeNull();
+    expect(mockDestroy).not.toHaveBeenCalled();
+    expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(member.id, retainedChild.id);
+    await expect(authorityRows(member.id)).resolves.toEqual([
+      {
+        stream: 'user',
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: parent.id,
+          change: 'removed',
+          notify: [owner.id],
+        },
+      },
+      {
+        stream: 'user',
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: retainedChild.id,
+          change: 'demoted',
+          notify: [owner.id],
+        },
+      },
+    ]);
+  });
+
+  test('does not revoke inherited child resources when removing a plain parent member', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Plain parent member', owner.id);
+    const child = await createChild('Plain parent child', parent.id, owner.id);
+    await addUserToOrganization(parent.id, member.id, 'member');
+
+    const [childInstance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: member.id,
+        sandbox_id: `plain-child-${crypto.randomUUID()}`,
+        organization_id: child.id,
+      })
+      .returning({ id: kiloclaw_instances.id });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const publicId = crypto.randomUUID();
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: member.id,
+      organization_id: child.id,
+      public_id: publicId,
+    });
+    const shareId = crypto.randomUUID();
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: shareId,
+      kilo_user_id: member.id,
+      organization_id: child.id,
+      session_id: sessionId,
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+    });
+
+    await withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id));
+
+    const [instance] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, childInstance.id));
+    expect(instance?.destroyedAt).toBeNull();
+    const [session] = await db
+      .select({ publicId: cli_sessions_v2.public_id })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, sessionId));
+    expect(session?.publicId).toBe(publicId);
+    const [share] = await db
+      .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+      .from(shared_cloud_agent_sessions)
+      .where(eq(shared_cloud_agent_sessions.public_id, shareId));
+    expect(share?.revokedAt).toBeNull();
+    expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(member.id, child.id);
+    await expect(authorityRows(member.id)).resolves.toEqual([
+      {
+        stream: 'user',
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: parent.id,
+          change: 'removed',
+          notify: [owner.id],
+        },
+      },
+    ]);
+  });
+
+  test('closes remaining inherited child streams when one org stream close fails', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const parent = await createOrganization('Stream failure parent', owner.id);
+    const childA = await createChild('Stream failure child A', parent.id, owner.id);
+    const childB = await createChild('Stream failure child B', parent.id, owner.id);
+    await addUserToOrganization(parent.id, member.id, 'admin');
+    const sortedChildIds = [childA.id, childB.id].sort(byId);
+    jest
+      .mocked(closeCloudAgentOrgStreams)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('child stream close unavailable'));
+
+    await expect(removeUserFromOrganization(parent.id, member.id, owner.id)).resolves.toMatchObject(
+      { rowCount: 1 }
+    );
+
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(member.id, parent.id);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(member.id, sortedChildIds[0]);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(member.id, sortedChildIds[1]);
+  });
+
+  test('plans and applies inherited child membership events in deterministic order under a hold', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Held inherited parent', owner.id);
+    const childA = await createChild('Held inherited child A', parent.id, owner.id);
+    const childB = await createChild('Held inherited child B', parent.id, owner.id);
+    const retainedChild = await createChild('Held retained child', parent.id, owner.id);
+    await addUserToOrganization(parent.id, member.id, 'admin');
+    await addUserToOrganization(retainedChild.id, member.id, 'member');
+    await enrollHeldSubject(member.id);
+
+    const [childInstance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: member.id,
+        sandbox_id: `held-inherited-${crypto.randomUUID()}`,
+        organization_id: childA.id,
+      })
+      .returning({ id: kiloclaw_instances.id });
+
+    await withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id));
+
+    expect(mockDestroy).toHaveBeenCalledWith(
+      member.id,
+      childInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
+    await expect(membershipOf(retainedChild.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+    await expect(authorityRows(member.id)).resolves.toEqual([]);
+    const [version] = await db
+      .select({ source_version: uts_web_authority_versions.source_version })
+      .from(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, member.id));
+    expect(version?.source_version).toBe(44);
+    const [intent] = await db
+      .select({
+        phase: uts_web_authority_intents.phase,
+        request: uts_web_authority_intents.request,
+      })
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, member.id));
+    expect(intent?.phase).toBe('committed');
+    const inherited = [
+      { id: childA.id, change: 'removed' },
+      { id: childB.id, change: 'removed' },
+      { id: retainedChild.id, change: 'demoted' },
+    ].sort((a, b) => byId(a.id, b.id));
+    expect(intent?.request).toMatchObject({
+      subject: member.id,
+      predecessor_version: 40,
+      effects: [{ id: parent.id, change: 'removed' }, ...inherited].map((removal, index) => ({
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: removal.id,
+          change: removal.change,
+          notify: [owner.id],
+          subject: member.id,
+          source_version: 41 + index,
+        },
+      })),
+    });
+  });
+
+  test('held plan and apply both exclude supplied child organizations', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Held exclusion parent', owner.id);
+    const excludedChild = await createChild('Held excluded child', parent.id, owner.id);
+    const revokedChild = await createChild('Held revoked child', parent.id, owner.id);
+    await addUserToOrganization(parent.id, member.id, 'admin');
+    await enrollHeldSubject(member.id);
+
+    await expect(
+      withAuthority(() =>
+        removeUserFromOrganization(parent.id, member.id, owner.id, undefined, false, {
+          excludeChildOrganizationIds: [excludedChild.id],
+        })
+      )
+    ).resolves.toMatchObject({ rowCount: 1 });
+
+    await expect(membershipOf(parent.id, member.id)).resolves.toEqual([]);
+    const [intent] = await db
+      .select({
+        phase: uts_web_authority_intents.phase,
+        request: uts_web_authority_intents.request,
+      })
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, member.id));
+    expect(intent?.phase).toBe('committed');
+    expect(intent?.request).toMatchObject({
+      subject: member.id,
+      predecessor_version: 40,
+      effects: [parent.id, revokedChild.id].map((organizationId, index) => ({
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: organizationId,
+          change: 'removed',
+          notify: [owner.id],
+          subject: member.id,
+          source_version: 41 + index,
+        },
+      })),
+    });
+  });
+
+  test('rejects a held removal when inherited children exceed the effect chunk size', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Held limit parent', owner.id);
+    const children = await db
+      .insert(organizations)
+      .values(
+        Array.from({ length: 64 }, (_, index) => ({
+          name: `Held limit child ${index}`,
+          parent_organization_id: parent.id,
+        }))
+      )
+      .returning({ id: organizations.id });
+    expect(children).toHaveLength(64);
+    await addUserToOrganization(parent.id, member.id, 'admin');
+    await enrollHeldSubject(member.id);
+
+    await expect(
+      withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id))
+    ).rejects.toBeInstanceOf(OrganizationMembershipRemovalLimitError);
+
+    await expect(membershipOf(parent.id, member.id)).resolves.toEqual([{ role: 'admin' }]);
+    await expect(authorityRows(member.id)).resolves.toEqual([]);
+    await expect(
+      db
+        .select({ id: uts_web_authority_intents.intent_id })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, member.id))
+    ).resolves.toEqual([]);
   });
 
   describe('membership-removed authority event', () => {

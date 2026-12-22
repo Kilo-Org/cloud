@@ -6,6 +6,9 @@ import {
 import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
+  cloudAgentScopedProcedure,
+  cloudAgentScopedProcedureNames,
+  isCloudAgentFolderProcedure,
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
@@ -15,6 +18,7 @@ import {
   MAX_RESULT_BYTES,
 } from './call';
 import {
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   UnknownToolFailure,
@@ -29,153 +33,153 @@ const childOperations = [
   {
     name: 'get_session_messages',
     title: 'Get Child Session Messages',
-    procedure: 'getSessionMessagesPage',
+    procedure: cloudAgentScopedProcedureNames.childOperations.getSessionMessagesPage,
     description:
       'Read a child transcript. Results are capped at 16 KiB; use a small limit, toolDisplay: "preview", and the returned cursor for older messages.',
   },
   {
     name: 'get_tool_part_detail',
     title: 'Get Child Tool Call Detail',
-    procedure: 'getSessionToolPartDetail',
+    procedure: cloudAgentScopedProcedureNames.childOperations.getSessionToolPartDetail,
     description: 'Read one tool call from the child transcript. Results are capped at 16 KiB.',
   },
   {
     name: 'get_pending_questions',
     title: 'Get Pending Child Questions',
-    procedure: 'getPendingInteractions',
+    procedure: cloudAgentScopedProcedureNames.childOperations.getPendingInteractions,
     description: 'List the questions this child is waiting on.',
   },
   {
     name: 'answer_question',
     title: 'Answer Child Question',
-    procedure: 'answerQuestion',
+    procedure: cloudAgentScopedProcedureNames.childOperations.answerQuestion,
     description:
       'Answer a pending child question. Supply an array of selected answers for each question, in order.',
   },
   {
     name: 'reject_question',
     title: 'Dismiss Child Question',
-    procedure: 'rejectQuestion',
+    procedure: cloudAgentScopedProcedureNames.childOperations.rejectQuestion,
     description: 'Dismiss a pending child question without answering it.',
   },
   {
     name: 'list_child_artifacts',
     title: 'List Child Workspace Artifacts',
-    procedure: 'listWorkspaceArtifacts',
+    procedure: cloudAgentScopedProcedureNames.childOperations.listWorkspaceArtifacts,
     description: 'List files in the child workspace’s artifact store, shared by its chats.',
   },
   {
     name: 'get_child_artifact_url',
     title: 'Get Child Artifact Download URL',
-    procedure: 'getWorkspaceArtifactDownloadUrl',
+    procedure: cloudAgentScopedProcedureNames.childOperations.getWorkspaceArtifactDownloadUrl,
     description:
       'Get a five-minute download URL for a child artifact. Download it from your sandbox.',
   },
   {
     name: 'cancel_queued_message',
     title: 'Cancel Queued Child Message',
-    procedure: 'cancelQueuedMessage',
+    procedure: cloudAgentScopedProcedureNames.childOperations.cancelQueuedMessage,
     description:
       'Cancel a queued message by its submitted ID. An active or already settled message returns dropped: false.',
   },
   {
     name: 'create_child_chat',
     title: 'Create Child Workspace Chat',
-    procedure: 'createWorktreeChat',
+    procedure: cloudAgentScopedProcedureNames.childOperations.createWorktreeChat,
     description:
       'Create a manageable child chat in an existing child workspace. It starts no turn; use send_message.',
   },
   {
     name: 'sync_child_branch',
     title: 'Sync Child Branch',
-    procedure: 'syncWorktreeBranch',
+    procedure: cloudAgentScopedProcedureNames.childOperations.syncWorktreeBranch,
     description:
       'Sync the child branch with its remote. If worktree_operation_outcome_unknown occurs, check the branch before retrying.',
   },
   {
     name: 'restack_child_branch',
     title: 'Restack Child Branch',
-    procedure: 'restackWorktreeBranch',
+    procedure: cloudAgentScopedProcedureNames.childOperations.restackWorktreeBranch,
     description:
       'Rebase and push the child branch onto its server-resolved base. Do not retry worktree_operation_outcome_unknown without checking the branch.',
   },
   {
     name: 'list_branches',
     title: 'List Repository Branches',
-    procedure: 'listRepositoryBranches',
+    procedure: cloudAgentScopedProcedureNames.childOperations.listRepositoryBranches,
     description: 'List branches of a repository in the current account scope.',
   },
   {
     name: 'create_attachment_upload',
     title: 'Create Attachment Upload URL',
-    procedure: 'getAttachmentUploadUrl',
+    procedure: cloudAgentScopedProcedureNames.childOperations.getAttachmentUploadUrl,
     description:
       'Reserve a file and get a signed URL. PUT the bytes with the same content type and length, then pass the returned attachments to spawn_session or send_message.',
   },
   {
     name: 'release_pending_uploads',
     title: 'Release Pending Uploads',
-    procedure: 'releasePendingUploads',
+    procedure: cloudAgentScopedProcedureNames.childOperations.releasePendingUploads,
     description: 'Release abandoned pending uploads by their returned object keys.',
   },
   {
     name: 'list_environments',
     title: 'List Cloud Environments',
-    procedure: 'cloudEnvironments.list',
+    procedure: cloudAgentScopedProcedureNames.cloudEnvironmentsList,
     description:
       'List environments for one repository. Use a returned ID as requestedEnvironment.id.',
   },
   {
     name: 'spawn_session',
     title: 'Spawn Child Workspace Session',
-    procedure: 'prepareSession',
+    procedure: cloudAgentScopedProcedureNames.childOperations.prepareSession,
     description:
       'Create and start an independent child workspace from exactly one repository source or stack target. Supply a self-contained task with constraints, verification, and Git instructions.',
   },
   {
     name: 'list_child_sessions',
     title: 'List Child Sessions',
-    procedure: 'listChildSessions',
+    procedure: cloudAgentScopedProcedureNames.childOperations.listChildSessions,
     description:
       'Recover child session, worktree, and initial message IDs. Use nextCursor to read another page.',
   },
   {
     name: 'get_session',
     title: 'Get Child Session State',
-    procedure: 'getSession',
+    procedure: cloudAgentScopedProcedureNames.childOperations.getSession,
     description: 'Inspect a child session and its current work without waiting.',
   },
   {
     name: 'get_message_result',
     title: 'Get Child Message Result',
-    procedure: 'getMessageResult',
+    procedure: cloudAgentScopedProcedureNames.childOperations.getMessageResult,
     description:
       'Read one message outcome and any retained result. Use the initialMessageId or the submitted follow-up ID.',
   },
   {
     name: 'send_message',
     title: 'Send Child Session Message',
-    procedure: 'sendMessage',
+    procedure: cloudAgentScopedProcedureNames.childOperations.sendMessage,
     description:
       'Send a follow-up prompt. Generate its ID with generate_message_id before submission.',
   },
   {
     name: 'interrupt_session',
     title: 'Interrupt Child Session',
-    procedure: 'interruptSession',
+    procedure: cloudAgentScopedProcedureNames.childOperations.interruptSession,
     description: 'Stop work in a child session without deleting the session or workspace.',
   },
   {
     name: 'list_folders',
     title: 'List Workspace Folders',
-    procedure: 'workspaceFolders.list',
+    procedure: cloudAgentScopedProcedureNames.workspaceFolders.list,
     description:
       'List existing folders in this account scope. This does not list folder membership.',
   },
   {
     name: 'assign_workspace_to_folder',
     title: 'Assign Workspace to Folder',
-    procedure: 'workspaceFolders.moveWorktree',
+    procedure: cloudAgentScopedProcedureNames.workspaceFolders.moveWorktree,
     description:
       'Assign a child workspace and its chats to an existing folder, or use folderId: null to unfile it.',
   },
@@ -247,12 +251,7 @@ export function clearChildSessionToolSchemaCache(): void {
 }
 
 function childOperationPath(authority: CloudAgentAuthority, operation: ChildOperation): string {
-  const prefix =
-    authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
-  return operation.procedure === 'cloudEnvironments.list' ||
-    operation.procedure.startsWith('workspaceFolders.')
-    ? operation.procedure
-    : `${prefix}.${operation.procedure}`;
+  return cloudAgentScopedProcedure(authority, operation.procedure);
 }
 
 function buildChildOperationInputSchema(
@@ -392,9 +391,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
 
 /** The tools whose procedure needs a live workspace sidebar grant. */
 const SIDEBAR_TOOL_NAMES: ReadonlySet<string> = new Set(
-  childOperations
-    .filter(tool => tool.procedure.startsWith('workspaceFolders.'))
-    .map(tool => tool.name)
+  childOperations.filter(tool => isCloudAgentFolderProcedure(tool.procedure)).map(tool => tool.name)
 );
 
 /**
@@ -531,7 +528,10 @@ export async function workspaceFolderToolsVisible(options: {
     const result = await Promise.race([
       callCatalogEndpoint({
         ...options,
-        path: 'workspaceFolders.grantStatus',
+        path: cloudAgentScopedProcedure(
+          authority,
+          cloudAgentScopedProcedureNames.workspaceFolders.grantStatus
+        ),
         input: { organizationId: authority.organizationId },
         signal: controller.signal,
       }),
@@ -607,12 +607,6 @@ export function clearModelCatalogCache(): void {
   modelCatalogCache.clear();
 }
 
-const repositoryListProcedures = {
-  github: 'listGitHubRepositories',
-  gitlab: 'listGitLabRepositories',
-  bitbucket: 'listBitbucketRepositories',
-} as const;
-
 function repositoryListArgs(authority: CloudAgentAuthority) {
   return z
     .object({
@@ -646,7 +640,10 @@ export async function runChildSessionTool(options: {
   }
   if (name === 'generate_message_id') {
     if (!generateMessageIdArgs.safeParse(args).success) {
-      throw new JsonRpcFailure(-32602, 'Invalid generate_message_id arguments: pass an empty {}.');
+      throw new JsonRpcFailure(
+        JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+        'Invalid generate_message_id arguments: pass an empty {}.'
+      );
     }
     const messageId = buildMessageId(
       Date.now(),
@@ -659,14 +656,15 @@ export async function runChildSessionTool(options: {
     const parsed = repositoryListArgs(authority).safeParse(args);
     if (!parsed.success)
       throw new JsonRpcFailure(
-        -32602,
+        JSON_RPC_ERROR_CODES.INVALID_PARAMS,
         'Choose a repository provider available in this account scope.'
       );
-    const prefix =
-      authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
     return callCatalogEndpoint({
       ...options,
-      path: `${prefix}.${repositoryListProcedures[parsed.data.platform]}`,
+      path: cloudAgentScopedProcedure(
+        authority,
+        cloudAgentScopedProcedureNames.repositoryList[parsed.data.platform]
+      ),
       input: {
         forceRefresh: parsed.data.forceRefresh ?? false,
         ...(authority.organizationId === null ? {} : { organizationId: authority.organizationId }),
@@ -677,12 +675,15 @@ export async function runChildSessionTool(options: {
     const parsedArgs = searchModelsArgs.safeParse(args);
     if (!parsedArgs.success)
       throw new JsonRpcFailure(
-        -32602,
+        JSON_RPC_ERROR_CODES.INVALID_PARAMS,
         'Invalid search_models arguments: use an optional query and a limit from 1 to 20.'
       );
     const row = catalog['models.list'];
     if (!row || row.kind !== 'query' || row.admin || row.debug) {
-      throw new JsonRpcFailure(-32000, 'Model discovery is unavailable in the Kilo catalog.');
+      throw new JsonRpcFailure(
+        JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+        'Model discovery is unavailable in the Kilo catalog.'
+      );
     }
     const cacheKey = modelCatalogCacheKey(options);
     const now = Date.now();
@@ -703,7 +704,10 @@ export async function runChildSessionTool(options: {
       const data = await fetchCatalogCall({ ...options, row, input: undefined });
       const parsedModels = z.array(modelSchema).safeParse(data);
       if (!parsedModels.success)
-        throw new JsonRpcFailure(-32000, 'The Kilo API returned an invalid model catalog.');
+        throw new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+          'The Kilo API returned an invalid model catalog.'
+        );
       catalogModels = parsedModels.data;
       if (cacheKey !== null) {
         const expiresAt = Math.min(now + MODEL_CATALOG_CACHE_TTL_MS, authority.expiresAt * 1000);
@@ -756,12 +760,17 @@ export async function runChildSessionTool(options: {
     };
   }
   const operation = childOperationByName.get(name);
-  if (!operation) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');
-  const folderOperation = operation.procedure.startsWith('workspaceFolders.');
+  if (!operation)
+    throw new JsonRpcFailure(JSON_RPC_ERROR_CODES.INVALID_PARAMS, 'Unknown child session tool.');
+  const folderOperation = isCloudAgentFolderProcedure(operation.procedure);
   const path = childOperationPath(authority, operation);
   const row = catalog[path];
   if (!row)
-    throw new JsonRpcFailure(-32000, 'Child session operation is unavailable in the Kilo catalog.');
+    throw new JsonRpcFailure(
+      JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+      'Child session operation is unavailable in the Kilo catalog.'
+    );
+
   const inputSchema = childOperationInputSchema(authority, operation);
   assertInputMatchesSchema({ ...row, inputSchema }, name, args);
   let result: { text: string; truncated: boolean };

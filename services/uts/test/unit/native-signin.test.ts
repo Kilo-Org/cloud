@@ -23,6 +23,7 @@ import {
   standInAppAttestCa,
   standInAppAttestDevice,
 } from '../../scripts/attest-standins';
+import { authorityUnavailable } from '../../src/signin/identity-settlement';
 import { handleNativeSignInRequest, type NativeSignInDeps } from '../../src/signin/native/routes';
 import type { EmailNetworkStartCount } from '../../src/signin/rate-store';
 import type { SignInStore } from '../../src/signin/store';
@@ -33,6 +34,7 @@ import type {
 } from '../../src/signin/providers/store';
 import type { SignInMailer } from '../../src/signin/email/mailer';
 import type { SignInMethods } from '../../src/signin/flows';
+import { ssoAuthorityForDomain, type SsoAuthority } from '../../src/sso-authority/ports';
 import { sha256 } from '../../src/token/credentials';
 import { exemptOnlyStore, fakeGrants, storeFailure, testScopes } from '../runtime/oauth-support';
 import { fakeSignIn } from '../runtime/signin-support';
@@ -183,7 +185,11 @@ const PACKAGE = 'com.example.kilo';
 const DIGEST = new Uint8Array(32).fill(0x5a);
 
 /** A verified attestation service with the stand-in App Attest root and a Play Integrity decode. */
-async function verifiedAttestation(store: AttestationAccess, decode: PlayDecode) {
+async function verifiedAttestation(
+  store: AttestationAccess,
+  decode: PlayDecode,
+  releaseStore?: () => void
+) {
   const ca = await standInAppAttestCa();
   const settings: AttestationSettings = {
     appAttest: { appId: APP_ID, rootCertificate: ca.root, environments: ['production'] },
@@ -202,6 +208,7 @@ async function verifiedAttestation(store: AttestationAccess, decode: PlayDecode)
     settings,
     decode,
     store,
+    ...(releaseStore === undefined ? {} : { releaseStore }),
     inFlight: new Set(),
     now: Date.now,
   };
@@ -375,6 +382,91 @@ function tokenBody(method: unknown, scopes: readonly string[] = ['kilo-api:profi
     scope: scopes,
     ...(typeof method === 'object' && method !== null ? method : {}),
   };
+}
+
+const SETTLED_EMAIL = {
+  outcome: 'signed_in' as const,
+  returnTo: '/signin/done',
+  signedIn: {
+    sessionId: 'session-1',
+    accountId: 'account-1',
+    accountCreated: false,
+    methodLinked: false,
+    authTime: new Date('2026-02-02T00:00:00Z'),
+    amr: ['email_code'] as const,
+  },
+};
+
+/**
+ * A local SSO policy stub: while the fault is injected it answers as Web does when its resolve
+ * endpoint returns 502 (`retry`), and clearing the fault answers `not_found`.
+ */
+function faultInjectingSsoStub() {
+  let fault: '502' | 'clear' = 'clear';
+  const calls: Array<Parameters<SsoAuthority>[0]> = [];
+  const sso: SsoAuthority = async input => {
+    calls.push(input);
+    return fault === '502' ? { outcome: 'retry' } : { outcome: 'not_found' };
+  };
+  return {
+    sso,
+    calls,
+    inject502: () => {
+      fault = '502';
+    },
+    clear: () => {
+      fault = 'clear';
+    },
+  };
+}
+
+/** A single-use OTP stand-in: each hashed code redeems once, then answers invalid_code. */
+function singleUseEmailCodes() {
+  const consumed = new Set<string>();
+  const verifyEmailCode: ProviderSignInStore['verifyEmailCode'] = async input => {
+    const key = Buffer.from(input.codeHash).toString('base64');
+    if (consumed.has(key)) {
+      return { outcome: 'invalid_code', entriesLeft: 0, bound: true, returnTo: '/signin/done' };
+    }
+    consumed.add(key);
+    return {
+      outcome: 'redeemed_email',
+      turnstilePassed: false,
+      bound: true,
+      email: EMAIL,
+      returnTo: '/signin/done',
+    };
+  };
+  return { verifyEmailCode, consumed };
+}
+
+/** Dependencies of an email OTP settlement that reads a local SSO policy stub after redemption. */
+function emailOtpFaultDeps(options: {
+  sso: SsoAuthority;
+  verifyEmailCode: ProviderSignInStore['verifyEmailCode'];
+  localSignInOwner?: ProviderSignInStore['localSignInOwner'];
+  finishResolvedEmail?: ProviderSignInStore['finishResolvedEmail'];
+  resolve?: SignInMethods['resolve'];
+}) {
+  const provider = fakeProviderStore({
+    localSignInOwner: options.localSignInOwner ?? (async () => 'account-1'),
+    verifyEmailCode: options.verifyEmailCode,
+    finishResolvedEmail:
+      options.finishResolvedEmail ??
+      (async () => {
+        const authority = await ssoAuthorityForDomain(options.sso, 'example.com');
+        if (authority.kind === 'unavailable') throw authorityUnavailable();
+        return SETTLED_EMAIL;
+      }),
+  });
+  const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+  const deps = nativeDeps({
+    grants,
+    providerStore: provider.store,
+    email: EMAIL_METHOD,
+    ...(options.resolve === undefined ? {} : { methods: { resolve: options.resolve } }),
+  });
+  return { deps, grants, provider };
 }
 
 /** The fakes of a token call whose email code settles an existing account. */
@@ -1471,7 +1563,7 @@ describe('native sign-in token', () => {
     expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
   });
 
-  it('asks for the browser sign-in instead of account_blocked when an unverified email account needs OAuth step-up', async () => {
+  it('reports an existing unverified-email account as email_unverified instead of link_required', async () => {
     const provider = fakeProviderStore({
       localSignInOwner: async () => undefined,
       verifyEmailCode: async () => ({
@@ -1482,13 +1574,19 @@ describe('native sign-in token', () => {
         returnTo: '/signin/done',
       }),
     });
+    const grants = fakeGrants();
     const resolve = vi.fn(async () => ({
       outcome: 'mailbox_step_up' as const,
       accountId: 'acct-step-up',
       providers: ['gitlab'],
     }));
     const result = await call(
-      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, methods: { resolve } }),
+      nativeDeps({
+        grants,
+        providerStore: provider.store,
+        email: EMAIL_METHOD,
+        methods: { resolve },
+      }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
     );
@@ -1496,7 +1594,40 @@ describe('native sign-in token', () => {
       { provider: 'email', subject: EMAIL },
       expect.objectContaining({ oauthStepUp: true })
     );
-    expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
+    expect(result).toMatchObject({ status: 403, body: { error: 'email_unverified' } });
+    expect(provider.calls.map(call => call.method)).not.toContain('finishResolvedEmail');
+    expect(grants.calls).toHaveLength(0);
+  });
+
+  it('reports an email collision with another account method as method_in_use instead of link_required', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+    });
+    const grants = fakeGrants();
+    const resolve = vi.fn(async () => ({
+      outcome: 'email_in_use' as const,
+      providers: ['github'],
+    }));
+    const result = await call(
+      nativeDeps({
+        grants,
+        providerStore: provider.store,
+        email: EMAIL_METHOD,
+        methods: { resolve },
+      }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result).toMatchObject({ status: 409, body: { error: 'method_in_use' } });
+    expect(provider.calls.map(call => call.method)).not.toContain('finishResolvedEmail');
+    expect(grants.calls).toHaveLength(0);
   });
 
   it('still returns account_blocked when email lazy import refuses the account', async () => {
@@ -1588,6 +1719,171 @@ describe('native sign-in token', () => {
     const result = await call(nativeDeps({}), UTS_NATIVE_SIGNIN_TOKEN_PATH, {}, 'GET');
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
   });
+});
+
+describe('native email OTP fault injection', () => {
+  it('returns invalid_code without Retry-After when the SSO policy stub answers 502 after OTP redemption, then recovers with a fresh OTP', async () => {
+    const sso = faultInjectingSsoStub();
+    sso.inject502();
+    const codes = singleUseEmailCodes();
+    const { deps, grants, provider } = emailOtpFaultDeps({
+      sso: sso.sso,
+      verifyEmailCode: codes.verifyEmailCode,
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const first = await handleNativeSignInRequest(
+        jsonRequest(
+          UTS_NATIVE_SIGNIN_TOKEN_PATH,
+          tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+        ),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        deps
+      );
+      if (first === null) throw new Error('no native token handler');
+      expect(first.status).toBe(400);
+      expect(first.headers.get('Retry-After')).toBeNull();
+      expect(await first.json()).toMatchObject({ error: 'invalid_code' });
+      expect(provider.calls.filter(call => call.method === 'verifyEmailCode')).toHaveLength(1);
+      expect(sso.calls).toHaveLength(1);
+      expect(grants.calls).toHaveLength(0);
+      const events = errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as JsonBody);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: 'uts.oauth.store_failed',
+          endpoint: 'native_sign_in',
+          failure: 'retryable',
+          sqlState: '40001',
+        })
+      );
+
+      // The consumed OTP stays unusable once the fault clears; a fresh OTP succeeds.
+      sso.clear();
+      const stale = await call(
+        deps,
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+      );
+      expect(stale).toMatchObject({ status: 400, body: { error: 'invalid_code' } });
+      expect(sso.calls).toHaveLength(1);
+      const fresh = await call(
+        deps,
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({ method: 'email_otp', email: EMAIL, code: '654321' })
+      );
+      expect(fresh.status).toBe(200);
+      expect(sso.calls).toHaveLength(2);
+      expect(grants.calls.filter(call => call.method === 'issueCode')).toHaveLength(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('returns invalid_code without Retry-After when resolvedAccount throws after OTP redemption', async () => {
+    const sso = faultInjectingSsoStub();
+    const codes = singleUseEmailCodes();
+    const resolve = vi.fn(async () => {
+      throw authorityUnavailable();
+    });
+    const { deps, grants, provider } = emailOtpFaultDeps({
+      sso: sso.sso,
+      verifyEmailCode: codes.verifyEmailCode,
+      localSignInOwner: async () => undefined,
+      resolve,
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await handleNativeSignInRequest(
+        jsonRequest(
+          UTS_NATIVE_SIGNIN_TOKEN_PATH,
+          tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+        ),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        deps
+      );
+      if (response === null) throw new Error('no native token handler');
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Retry-After')).toBeNull();
+      expect(await response.json()).toMatchObject({ error: 'invalid_code' });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(provider.calls.map(call => call.method)).toEqual([
+        'verifyEmailCode',
+        'localSignInOwner',
+      ]);
+      expect(grants.calls).toHaveLength(0);
+      const events = errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as JsonBody);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: 'uts.oauth.store_failed',
+          endpoint: 'native_sign_in',
+          failure: 'retryable',
+          sqlState: '40001',
+        })
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('keeps the retryable 503 with Retry-After when verifyEmailCode fails before OTP redemption', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => 'account-1',
+      verifyEmailCode: async () => {
+        throw storeFailure('retryable');
+      },
+      finishResolvedEmail: async () => {
+        throw new Error('unexpected finish');
+      },
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'account-1' }));
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = nativeDeps({
+      grants,
+      providerStore: provider.store,
+      email: EMAIL_METHOD,
+      methods: { resolve },
+    });
+    const response = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+      ),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      deps
+    );
+    if (response === null) throw new Error('no native token handler');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).not.toBeNull();
+    expect(await response.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(provider.calls.map(call => call.method)).toEqual(['verifyEmailCode']);
+    expect(grants.calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['sso_required', 403, { outcome: 'sso_required', returnTo: '/signin/done' }],
+    ['account_blocked', 403, { outcome: 'account_blocked', returnTo: '/signin/done' }],
+    ['email_unverified', 403, { outcome: 'email_unverified', returnTo: '/signin/done' }],
+    ['link_required', 400, { outcome: 'link_required', returnTo: '/signin/done' }],
+  ] as const)(
+    'keeps the terminal %s refusal from finishResolvedEmail after OTP redemption',
+    async (error, status, settled) => {
+      const sso = faultInjectingSsoStub();
+      const codes = singleUseEmailCodes();
+      const { deps, grants } = emailOtpFaultDeps({
+        sso: sso.sso,
+        verifyEmailCode: codes.verifyEmailCode,
+        finishResolvedEmail: async () => settled,
+      });
+      const result = await call(
+        deps,
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+      );
+      expect(result).toMatchObject({ status, body: { error } });
+      expect(grants.calls).toHaveLength(0);
+    }
+  );
 });
 
 /** A store that recognises the assertion this test generated and signs its account in. */
@@ -1724,5 +2020,367 @@ describe('native passkey sign-in', () => {
       tokenBody({ method: 'passkey', response: assertion.response })
     );
     expect(wrongOrigin).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+  });
+});
+
+/** Records one native request's identity-store scope, release, and DB/external ordering. */
+function trackStoreScope(deps: NativeSignInDeps) {
+  const state = {
+    held: false,
+    scopeCalls: 0,
+    releases: 0,
+    events: [] as string[],
+  };
+  deps.withStoreScope = async work => {
+    state.scopeCalls++;
+    state.events.push('scope:start');
+    try {
+      return await work();
+    } finally {
+      state.events.push('scope:end');
+    }
+  };
+  const release = () => {
+    state.releases++;
+    state.held = false;
+    state.events.push('release');
+  };
+  deps.releaseStore = release;
+  return {
+    state,
+    release,
+    markDb(label: string) {
+      state.held = true;
+      state.events.push(`db:${label}`);
+    },
+    heldDuring(label: string) {
+      state.events.push(`external:${label}:held=${state.held}`);
+      return state.held;
+    },
+  };
+}
+
+describe('native sign-in identity-store connection scope', () => {
+  it('wraps email start once and releases before the decode and mail delivery', async () => {
+    const store = keyStore();
+    let target: string | null = null;
+    // eslint-disable-next-line prefer-const -- assigned after the attestation callbacks close over it
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    let heldDuringDecode: boolean | undefined;
+    let heldDuringMail: boolean | undefined;
+    const service = await verifiedAttestation(
+      store.access,
+      async () => {
+        if (target === null) throw new Error('no challenge target');
+        heldDuringDecode = tracker?.heldDuring('decode');
+        return {
+          status: 'decoded',
+          verdict: {
+            ...playVerdict({
+              requestHash: target,
+              packageName: PACKAGE,
+              certificateDigest: Buffer.from(DIGEST).toString('base64url'),
+            }),
+            requestDetails: {
+              requestPackageName: PACKAGE,
+              requestHash: target,
+              timestampMillis: Date.now(),
+            },
+          },
+        };
+      },
+      () => tracker?.release()
+    );
+    const { deps } = emailStartDeps({
+      attestation: service.attestation,
+      mailer: async () => {
+        heldDuringMail = tracker?.heldDuring('mail');
+        return 'sent';
+      },
+    });
+    const challenge = await issueEmailChallenge(deps);
+    target = (await emailProofTarget(challenge.challenge)).requestHash;
+    tracker = trackStoreScope(deps);
+    const originalSignIn = deps.signIn;
+    deps.signIn = work => {
+      tracker?.markDb('signIn');
+      return originalSignIn(work);
+    };
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker?.markDb('provider');
+      return originalProvider(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody(challenge, {
+        type: 'play_integrity',
+        proof: playIntegrityToken(),
+      })
+    );
+    expect(result.status).toBe(200);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(2);
+    expect(heldDuringDecode).toBe(false);
+    expect(heldDuringMail).toBe(false);
+    const events = tracker.state.events;
+    expect(events[0]).toBe('scope:start');
+    expect(events.at(-1)).toBe('scope:end');
+    expect(events.indexOf('release')).toBeLessThan(events.indexOf('external:decode:held=false'));
+    expect(events.lastIndexOf('release')).toBeLessThan(events.indexOf('external:mail:held=false'));
+  });
+
+  it('keeps one connection through an App Attest email start until mail delivery', async () => {
+    const store = keyStore();
+    // eslint-disable-next-line prefer-const -- assigned after the attestation callbacks close over it
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    const access: AttestationAccess = work => {
+      tracker?.markDb('attestation');
+      return store.access(work);
+    };
+    const service = await verifiedAttestation(access, unexpectedDecode, () => tracker?.release());
+    let heldDuringMail: boolean | undefined;
+    const { deps } = emailStartDeps({
+      attestation: service.attestation,
+      mailer: async () => {
+        heldDuringMail = tracker?.heldDuring('mail');
+        return 'sent';
+      },
+    });
+    const challenge = await issueEmailChallenge(deps);
+    const device = await standInAppAttestDevice(service.ca, APP_ID);
+    const { clientDataHash } = await emailProofTarget(challenge.challenge);
+    tracker = trackStoreScope(deps);
+    const originalSignIn = deps.signIn;
+    deps.signIn = work => {
+      tracker?.markDb('signIn');
+      return originalSignIn(work);
+    };
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker?.markDb('provider');
+      return originalProvider(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody(challenge, {
+        type: 'app_attest_key',
+        proof: await device.attest(clientDataHash),
+        key_id: device.keyId,
+      })
+    );
+    expect(result.status).toBe(200);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(1);
+    expect(heldDuringMail).toBe(false);
+    const events = tracker.state.events;
+    expect(events[0]).toBe('scope:start');
+    expect(events.at(-1)).toBe('scope:end');
+    const releaseAt = events.indexOf('release');
+    expect(releaseAt).toBeGreaterThan(events.indexOf('db:attestation'));
+    expect(releaseAt).toBeGreaterThan(events.indexOf('db:provider'));
+    expect(releaseAt).toBeLessThan(events.indexOf('external:mail:held=false'));
+  });
+
+  it('releases before Web account resolution in native token and reacquires for settlement', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+      finishResolvedEmail: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date(),
+          amr: ['email_code'] as const,
+        },
+      }),
+    });
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['email_code'],
+      }),
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    // eslint-disable-next-line prefer-const -- assigned after the resolve callback closes over it
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    let heldDuringResolve: boolean | undefined;
+    const resolve = vi.fn(async () => {
+      heldDuringResolve = tracker?.heldDuring('resolve');
+      return { outcome: 'ready' as const, accountId: 'account-1' };
+    });
+    const deps = nativeDeps({
+      grants,
+      signIn,
+      providerStore: provider.store,
+      email: EMAIL_METHOD,
+      methods: { resolve },
+    });
+    tracker = trackStoreScope(deps);
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker?.markDb('provider');
+      return originalProvider(work);
+    };
+    const originalGrants = deps.grants;
+    deps.grants = work => {
+      tracker?.markDb('grants');
+      return originalGrants(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result.status).toBe(200);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(heldDuringResolve).toBe(false);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(1);
+    const events = tracker.state.events;
+    expect(events[0]).toBe('scope:start');
+    expect(events.at(-1)).toBe('scope:end');
+    expect(events.indexOf('release')).toBeLessThan(events.indexOf('external:resolve:held=false'));
+    expect(events.indexOf('external:resolve:held=false')).toBeLessThan(
+      events.lastIndexOf('db:provider')
+    );
+  });
+
+  it('reuses one scoped connection across sequential token DB calls without external lookups', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => 'account-1',
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+      finishResolvedEmail: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date(),
+          amr: ['email_code'] as const,
+        },
+      }),
+    });
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['email_code'],
+      }),
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = nativeDeps({
+      grants,
+      signIn,
+      providerStore: provider.store,
+      email: EMAIL_METHOD,
+    });
+    const tracker = trackStoreScope(deps);
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker.markDb('provider');
+      return originalProvider(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result.status).toBe(200);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(0);
+    expect(
+      tracker.state.events.filter(event => event === 'db:provider').length
+    ).toBeGreaterThanOrEqual(3);
+    expect(tracker.state.events[0]).toBe('scope:start');
+    expect(tracker.state.events.at(-1)).toBe('scope:end');
+  });
+
+  it('releases before the provider JWKS fetch in native Apple/Google sign-in', async () => {
+    const googleSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+      }),
+      config
+    );
+    const provider = fakeProviderStore({
+      readFlow: async () => ({}) as never,
+    });
+    const deps = nativeDeps({
+      settings: googleSettings,
+      providerStore: provider.store,
+    });
+    // eslint-disable-next-line prefer-const -- assigned after the provider store wrapper closes over it
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    let heldDuringFetch: boolean | undefined;
+    let fetches = 0;
+    deps.methods.store = (work => {
+      tracker?.markDb('provider');
+      return provider.store(work);
+    }) as SignInMethods['store'];
+    tracker = trackStoreScope(deps);
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = `${Buffer.from(
+      JSON.stringify({ alg: 'RS256', kid: 'k1', typ: 'JWT' })
+    ).toString('base64url')}.${Buffer.from(
+      JSON.stringify({
+        iss: 'https://accounts.google.com',
+        sub: 'user-1',
+        aud: 'google-client',
+        iat: now,
+        exp: now + 300,
+      })
+    ).toString('base64url')}.sig`;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      fetches++;
+      heldDuringFetch = tracker?.heldDuring('jwks');
+      throw new Error('network down');
+    }) as typeof fetch;
+    try {
+      const result = await call(
+        deps,
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: idToken,
+          challenge_id: 'A'.repeat(43),
+          challenge: 'B'.repeat(43),
+        })
+      );
+      expect(result.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(fetches).toBeGreaterThan(0);
+    expect(heldDuringFetch).toBe(false);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(1);
+    expect(tracker.state.events[0]).toBe('scope:start');
+    expect(tracker.state.events.at(-1)).toBe('scope:end');
   });
 });

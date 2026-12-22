@@ -24,6 +24,7 @@ import {
   resolveWorkflowStartUrl,
 } from './agent-workflow-tool-runtime';
 import { MAX_WORKFLOW_DESCRIPTION_LENGTH } from '@/src/shared/agent-workflows';
+import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-workflow-runner', () => ({
@@ -772,7 +773,7 @@ describe('save_workflow', () => {
 
     const ctx = createBaseCtx({
       requestApproval: (kind, draft) =>
-        realRequestApproval(storage, kind, draft, controller.signal),
+        realRequestApproval(storage, kind, draft, controller.signal, { mode: 'dangerous' }),
       storage,
     });
 
@@ -829,6 +830,70 @@ describe('save_workflow', () => {
       atom: atomStore.get(pendingApprovalAtom),
       lock: atomStore.get(pendingLockAtom),
     }).toStrictEqual({ atom: undefined, lock: false });
+  });
+
+  it('safe mode save_workflow requires the approval card even when auto-approve is enabled', async () => {
+    const controller = new AbortController();
+    const values = new Map<string, unknown>([
+      [AGENT_WORKFLOWS_STORAGE_KEY, []],
+      [WORKFLOW_SETTINGS_STORAGE_KEY, { autoApproveWorkflowChanges: true }],
+    ]);
+    const storage = {
+      getItem: (key: string): Promise<unknown> => Promise.resolve(values.get(key)),
+      removeItem: (key: string): Promise<void> => {
+        values.delete(key);
+        return Promise.resolve(undefined);
+      },
+      setItem: (key: string, value: unknown): Promise<void> => {
+        values.set(key, value);
+        return Promise.resolve(undefined);
+      },
+    };
+
+    const ctx = createBaseCtx({
+      mode: 'safe',
+      requestApproval: (kind, draft) =>
+        realRequestApproval(storage, kind, draft, controller.signal, { mode: 'safe' }),
+      storage,
+    });
+
+    const resultPromise = executeWorkflowToolCall(
+      createToolCall('save_workflow', {
+        description: 'desc',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return 1;',
+      }),
+      ctx
+    );
+
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry.kind).toBe('workflow');
+    expect(values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY)).toBe(true);
+    expect(values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toStrictEqual([]);
+
+    const outcome = await applyApprovalDecision(storage, 'workflow', entry.draft, true);
+    if (outcome.status !== 'approved') {
+      throw new Error('expected an approved outcome');
+    }
+    entry.settle(outcome);
+
+    const result = await resultPromise;
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        autoApproved: false,
+        nextStep:
+          'Verify with run_workflow dryRun: true, then ask the user to start the first real run from Workflows in settings.',
+        saved: true,
+        workflowId: outcome.savedId,
+      },
+    });
+    expect({
+      draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
+      workflows: (values.get(AGENT_WORKFLOWS_STORAGE_KEY) as unknown[]).length,
+    }).toStrictEqual({ draftCleared: true, workflows: 1 });
   });
 
   it('approved save reports autoApproved true when the outcome was auto-approved', async () => {
@@ -987,6 +1052,38 @@ describe('run_workflow', () => {
     );
 
     expect(result).toStrictEqual({ error: 'Run stopped.', ok: false });
+  });
+
+  it('forwards the workflow scope origin through the run evalInTab dependency', async () => {
+    const mockedRunWorkflow = runWorkflow as ReturnType<typeof vi.fn>;
+    mockedRunWorkflow.mockClear();
+    mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });
+
+    const ctx = createBaseCtx({ mode: 'dangerous' });
+    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        approvedScriptHash: 'hash',
+        createdAt: 100,
+        description: 'desc',
+        id: 'wf-1',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return { done: true, result: 1 };',
+        updatedAt: 200,
+      },
+    ]);
+
+    await executeWorkflowToolCall(createToolCall('run_workflow', { workflowId: 'wf-1' }), ctx);
+    const runDeps = mockedRunWorkflow.mock.calls.at(-1)?.[0] as {
+      readonly evalInTab: (tabId: number, code: string, expectedOrigin: string) => Promise<unknown>;
+    };
+
+    await runDeps.evalInTab(1, 'return 1;', 'https://example.com');
+
+    expect(ctx.evalInTab).toHaveBeenCalledWith(1, 'return 1;', {
+      caller: expect.objectContaining({ kind: 'workflow' }),
+      expectedOrigin: 'https://example.com',
+    });
   });
 
   it('runs in dangerous mode when workflow is found', async () => {
@@ -1266,6 +1363,47 @@ describe('save_memory', () => {
       ctx
     );
     expect(result.ok).toBe(false);
+  });
+
+  it('sanitizes the tab title and URL in the approval draft', async () => {
+    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-1', status: 'approved' });
+    const rawTitle = `  Evil\u202E\u0007\nTitle ${'x'.repeat(250)}`;
+    const ctx = createBaseCtx({
+      requestApproval,
+      selectedTabTitle: rawTitle,
+      selectedTabUrl: 'https://example.com/page?secret=1#hash',
+    });
+
+    await executeWorkflowToolCall(createToolCall('save_memory', { text: 'text' }), ctx);
+
+    expect(requestApproval).toHaveBeenCalledWith(
+      'memory',
+      expect.objectContaining({
+        pageTitle: sanitizeMemoryPageTitle(rawTitle),
+        pageUrl: 'https://example.com/page',
+      })
+    );
+    expect(sanitizeMemoryPageTitle(rawTitle)).toHaveLength(200);
+  });
+
+  it('strips URL details from an untitled tab fallback title in the approval draft', async () => {
+    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-1', status: 'approved' });
+    const fallbackUrl = 'https://example.com/page?secret=1#hash';
+    const ctx = createBaseCtx({
+      requestApproval,
+      selectedTabTitle: fallbackUrl,
+      selectedTabUrl: fallbackUrl,
+    });
+
+    await executeWorkflowToolCall(createToolCall('save_memory', { text: 'text' }), ctx);
+
+    expect(requestApproval).toHaveBeenCalledWith(
+      'memory',
+      expect.objectContaining({
+        pageTitle: 'https://example.com/page',
+        pageUrl: 'https://example.com/page',
+      })
+    );
   });
 
   it('passes note to the draft', async () => {

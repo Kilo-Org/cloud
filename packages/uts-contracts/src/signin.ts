@@ -1,6 +1,63 @@
 import { z } from 'zod';
 import { UTS_PREVIEW_TICKET_AUDIENCE, UTS_PREVIEW_TICKET_SCOPE } from './preview-session';
+import {
+  CLOUD_AGENT_STREAM_TICKET_SCOPE,
+  CLOUD_AGENT_TERMINAL_TICKET_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+} from './scopes';
 import { UtsAudienceSchema } from './token';
+
+/** The admin secrets destination a sign-in or step-up returns to. */
+export const ADMIN_SECRETS_PATH = '/admin/secrets';
+/** The admin secrets production tab destination UTS recovery links return to. */
+export const ADMIN_SECRETS_PRODUCTION_PATH = '/admin/secrets?tab=production';
+/** The admin signing-keys page destination a sign-in or step-up returns to. */
+export const ADMIN_SIGNING_KEYS_PATH = '/admin/signing-keys';
+/** The admin read-proxy page, a step-up-gated staff surface. */
+export const ADMIN_READ_PROXY_PATH = '/admin/read-proxy';
+
+/**
+ * The exact admin destinations a sign-in callback may return to. Web's callback allowlist
+ * matches these exact spellings; any other `/admin/*` path is not a sign-in destination.
+ */
+export const ADMIN_SIGN_IN_CALLBACK_PATHS = [
+  ADMIN_SECRETS_PATH,
+  ADMIN_SECRETS_PRODUCTION_PATH,
+  ADMIN_SIGNING_KEYS_PATH,
+] as const;
+
+/** The admin path prefixes that mint step-up-gated staff tokens. */
+export const ADMIN_STEP_UP_PATHS = [
+  ADMIN_SECRETS_PATH,
+  ADMIN_READ_PROXY_PATH,
+  ADMIN_SIGNING_KEYS_PATH,
+] as const;
+
+/** The query parameter an external recovery surface sets to require re-authentication. */
+export const REAUTH_REQUIRED_PARAM = 'reauth_required';
+/** The only query value that means re-authentication is required. */
+export const REAUTH_REQUIRED_VALUE = '1';
+/** The admin secrets production-tab recovery path with the re-auth flag set. */
+export const PRODUCTION_SECRETS_REAUTH_PATH = `${ADMIN_SECRETS_PRODUCTION_PATH}&${REAUTH_REQUIRED_PARAM}=${REAUTH_REQUIRED_VALUE}`;
+
+/** Whether the search string carries the re-authentication recovery flag. */
+export function reauthRequiredFromSearch(search: string): boolean {
+  return new URLSearchParams(search).get(REAUTH_REQUIRED_PARAM) === REAUTH_REQUIRED_VALUE;
+}
+
+/** Sets the re-authentication recovery flag on an admin return URL. */
+export function markReauthRequired(url: URL): URL {
+  url.searchParams.set(REAUTH_REQUIRED_PARAM, REAUTH_REQUIRED_VALUE);
+  return url;
+}
+
+/** `search` without the reauth flag, keeping every other parameter and the fragment. */
+export function scrubbedReauthUrl(pathname: string, search: string, hash: string): string {
+  const params = new URLSearchParams(search);
+  params.delete(REAUTH_REQUIRED_PARAM);
+  const rest = params.toString();
+  return `${pathname}${rest === '' ? '' : `?${rest}`}${hash}`;
+}
 
 /**
  * The sign-in surface of the mint Worker on the issuer origin (design 5.1, 5.4, 5.14): the passkey
@@ -123,19 +180,21 @@ export type UtsTicketScopeMapping = {
  * `cloud-agent-next:stream` scope mints a `cloud-agent-stream` ticket. These scopes are not in
  * `UTS_SCOPE_REGISTRY`, so no bearer token ever carries them; a scope that is not listed here
  * mints no ticket. The mobile app's grant mints a stream ticket while it holds the session read
- * scope it reads that session with.
+ * scope it reads that session with, and a terminal ticket while it holds the session write scope
+ * it creates that terminal with.
  */
 export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMapping>> = {
-  'cloud-agent-next:stream': {
+  [CLOUD_AGENT_STREAM_TICKET_SCOPE]: {
     purpose: 'stream',
     audience: 'cloud-agent-stream',
     service: 'cloud-agent-next',
-    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.read' },
+    grant: { clients: ['kilo-mobile'], scope: KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE },
   },
-  'cloud-agent-next:terminal': {
+  [CLOUD_AGENT_TERMINAL_TICKET_SCOPE]: {
     purpose: 'terminal',
     audience: 'cloud-agent-terminal',
     service: 'cloud-agent-next',
+    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.write' },
   },
   [UTS_PREVIEW_TICKET_SCOPE]: {
     purpose: 'preview',
@@ -150,6 +209,22 @@ export function ticketMappingOfScope(scope: string): UtsTicketScopeMapping | nul
     ? (UTS_TICKET_SCOPE_MAPPING[scope] ?? null)
     : null;
 }
+
+function ticketAudienceOfScope(scope: string): string {
+  const mapping = ticketMappingOfScope(scope);
+  if (mapping === null) throw new Error(`No ticket mapping for ${scope}`);
+  return mapping.audience;
+}
+
+/** The Cloud Agent stream entry-ticket audience, derived from the canonical scope mapping. */
+export const CLOUD_AGENT_STREAM_TICKET_AUDIENCE = ticketAudienceOfScope(
+  CLOUD_AGENT_STREAM_TICKET_SCOPE
+);
+
+/** The Cloud Agent terminal entry-ticket audience, derived from the canonical scope mapping. */
+export const CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE = ticketAudienceOfScope(
+  CLOUD_AGENT_TERMINAL_TICKET_SCOPE
+);
 
 /** The mapping whose tickets open `audience`, or null when no mapping names it. */
 export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping | null {
@@ -166,10 +241,9 @@ export type CloudAgentEntryTicketTarget =
 export function cloudAgentEntryTicketScopeAndAudience(
   purpose: CloudAgentEntryTicketTarget['purpose']
 ): { scope: string; audience: string } {
-  const scope = `cloud-agent-next:${purpose}`;
-  const mapping = ticketMappingOfScope(scope);
-  if (mapping === null) throw new Error(`No ticket mapping for ${scope}`);
-  return { scope, audience: mapping.audience };
+  const scope =
+    purpose === 'stream' ? CLOUD_AGENT_STREAM_TICKET_SCOPE : CLOUD_AGENT_TERMINAL_TICKET_SCOPE;
+  return { scope, audience: ticketAudienceOfScope(scope) };
 }
 
 /** The exact Cloud Agent object an entry ticket opens: one session stream, or one PTY of it. */

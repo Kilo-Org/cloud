@@ -1,3 +1,7 @@
+import {
+  hostedWorkspacePullRequestRefreshRequestSchema,
+  hostedWorkspacePullRequestRefreshResultSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { MintRequest } from '@kilocode/sts-contracts';
 import * as stsSender from '@kilocode/worker-utils/sts-sender';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -428,5 +432,35 @@ describe('refreshHostedWorkspacePullRequest', () => {
       test.caller.refreshHostedWorkspacePullRequest({ workspaceId: 'not-a-workspace' } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the shared strict refresh request and result contracts', () => {
+    expect(
+      hostedWorkspacePullRequestRefreshRequestSchema.safeParse({
+        workspaceId,
+        userId,
+        organizationId: null,
+      }).success
+    ).toBe(true);
+    expect(
+      hostedWorkspacePullRequestRefreshRequestSchema.safeParse({
+        workspaceId,
+        userId,
+        organizationId: null,
+        extra: true,
+      }).success
+    ).toBe(false);
+    expect(
+      hostedWorkspacePullRequestRefreshResultSchema.safeParse({
+        status: 'no_integration',
+        retryAt: null,
+      }).success
+    ).toBe(true);
+    expect(
+      hostedWorkspacePullRequestRefreshResultSchema.safeParse({
+        status: 'no_integration',
+        retryAt: '',
+      }).success
+    ).toBe(false);
   });
 });

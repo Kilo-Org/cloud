@@ -5,6 +5,7 @@ import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encrypti
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import {
   cancelCodingPlanSubscription,
+  getAvailableCodingPlanIds,
   getKeyInventoryCounts,
   requestCodingPlanAvailabilityNotification,
   subscribeToCodingPlan,
@@ -13,6 +14,7 @@ import {
 } from '@/lib/coding-plans';
 import {
   CODING_PLAN_CATALOG,
+  CODING_PLAN_IDS,
   isCodingPlanDisabledForNewSignups,
   type CodingPlanId,
 } from '@/lib/coding-plans/pricing';
@@ -23,7 +25,7 @@ import {
   requeueManualCredentialRevocation,
   replaceManualCredentialRevocation,
 } from '@/lib/coding-plans/revocation';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import {
   TEST_BYOK_DATA_KEY,
@@ -32,7 +34,11 @@ import {
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
+import {
+  gateConcurrentKms,
+  gateDecryptForDataKeyRefusal,
+  sealedInventoryColumns,
+} from '@/tests/helpers/coding-plan-inventory.helper';
 import {
   byok_api_keys,
   coding_plan_availability_intents,
@@ -106,6 +112,92 @@ async function createUserWithBalance(microdollars: number) {
 }
 
 const kms = useFakeByokKms();
+
+type CapturedQuery = { text: string; values: unknown[] };
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  'Actual Rows'?: number;
+  Plans?: PlanNode[];
+};
+
+function captureQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
+    const [config, values] = args;
+    if (typeof config === 'string') {
+      queries.push({ text: config, values: Array.isArray(values) ? values : [] });
+    } else if (config && typeof config === 'object') {
+      const queryConfig = config as { text?: string; values?: unknown[] };
+      if (typeof queryConfig.text === 'string') {
+        queries.push({
+          text: queryConfig.text,
+          values: Array.isArray(values) ? values : (queryConfig.values ?? []),
+        });
+      }
+    }
+    return original.apply(this, args);
+  };
+  const spy = jest
+    .spyOn(Client.prototype, 'query')
+    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+async function explainAnalyzeNodes(query: CapturedQuery) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL enable_seqscan = off');
+    await client.query('SET LOCAL enable_bitmapscan = off');
+    const result = await client.query({
+      text: `EXPLAIN (ANALYZE, FORMAT JSON) ${query.text}`,
+      values: query.values,
+    });
+    const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+    const nodes: PlanNode[] = [];
+    const visit = (node: PlanNode) => {
+      nodes.push(node);
+      node.Plans?.forEach(visit);
+    };
+    visit(root);
+    return nodes;
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+}
+
+function inventoryValues(overrides: Partial<typeof coding_plan_key_inventory.$inferInsert> = {}) {
+  return {
+    plan_id: PLAN_ID,
+    provider_id: PROVIDER_ID,
+    upstream_plan_id: `upstream-plan-${crypto.randomUUID()}`,
+    upstream_usage_id: `usage-${crypto.randomUUID()}`,
+    ...sealedInventoryColumns(`secret-${crypto.randomUUID()}`),
+    credential_fingerprint: crypto.randomUUID(),
+    status: 'available' as const,
+    ...overrides,
+  };
+}
+
+async function insertInventory(
+  overrides: Partial<typeof coding_plan_key_inventory.$inferInsert> = {}
+) {
+  const [row] = await db
+    .insert(coding_plan_key_inventory)
+    .values(inventoryValues(overrides))
+    .returning();
+  return row;
+}
 
 afterEach(async () => {
   await db.delete(coding_plan_availability_intents);
@@ -182,6 +274,62 @@ describe('coding plans', () => {
         'Approximately 9,500 requests every 5 hours, 60,000 requests per week, and 120,000 requests per 30-day subscription period.',
       ]),
     });
+  });
+
+  it('reports only catalog plans with sealed available inventory', async () => {
+    await insertInventory({
+      plan_id: PLAN_ID,
+      encrypted_api_key_envelope: null,
+    });
+    await insertInventory({
+      plan_id: BYTEPLUS_PLAN_ID,
+      status: 'assigned',
+    });
+    await insertInventory({ plan_id: 'non-catalog-plan' });
+    await insertInventory({ plan_id: MAX_PLAN_ID });
+    await insertInventory({ plan_id: MAX_PLAN_ID });
+    await insertInventory({ plan_id: BYTEPLUS_PRO_PLAN_ID });
+
+    await expect(getAvailableCodingPlanIds()).resolves.toEqual([MAX_PLAN_ID, BYTEPLUS_PRO_PLAN_ID]);
+  });
+
+  it('probes available inventory per catalog plan with bounded lateral index scans', async () => {
+    await db
+      .insert(coding_plan_key_inventory)
+      .values(
+        CODING_PLAN_IDS.flatMap(planId =>
+          Array.from({ length: 100 }, () => inventoryValues({ plan_id: planId }))
+        )
+      );
+    await pool.query('ANALYZE coding_plan_key_inventory');
+
+    const capture = captureQueries();
+    let available: string[];
+    try {
+      available = await getAvailableCodingPlanIds();
+    } finally {
+      capture.restore();
+    }
+
+    expect(available).toEqual([...CODING_PLAN_IDS]);
+    expect(capture.queries).toHaveLength(1);
+    const query = capture.queries[0]!;
+    expect(query.text).toMatch(/CROSS JOIN LATERAL/i);
+
+    const nodes = await explainAnalyzeNodes(query);
+    const inventoryScans = nodes.filter(
+      node =>
+        node['Relation Name'] === 'coding_plan_key_inventory' && node['Node Type'].includes('Scan')
+    );
+    expect(inventoryScans.length).toBeGreaterThan(0);
+    expect(
+      inventoryScans.every(node => node['Index Name'] === 'IDX_coding_plan_key_inv_available')
+    ).toBe(true);
+    const rowsExamined = inventoryScans.reduce(
+      (total, node) => total + (node['Actual Rows'] ?? 0),
+      0
+    );
+    expect(rowsExamined).toBeLessThanOrEqual(CODING_PLAN_IDS.length);
   });
 
   it('flags exactly the three MiniMax token plans as closed to new signups', () => {
@@ -351,27 +499,31 @@ describe('coding plans', () => {
     expect(
       decryptApiKey(managedKey.encrypted_api_key_envelope!.encrypted_data, TEST_BYOK_DATA_KEY)
     ).toBe('kms-key');
-    // The claimed inventory row is opened through KMS, then the installed key is sealed.
-    expect(kms.requests).toEqual([
-      {
-        path: '/data-key',
-        body: {
-          key_id: managedKey.id,
-          actor_user_id: user.id,
-          owner_type: 'user',
-          owner_id: user.id,
-          provider_id: BYTEPLUS_PROVIDER_ID,
+    // The installed key is sealed and the claimed inventory row is opened through KMS;
+    // both requests run concurrently, so assert on the set rather than their order.
+    expect(kms.requests).toHaveLength(2);
+    expect(kms.requests).toEqual(
+      expect.arrayContaining([
+        {
+          path: '/data-key',
+          body: {
+            key_id: managedKey.id,
+            actor_user_id: user.id,
+            owner_type: 'user',
+            owner_id: user.id,
+            provider_id: BYTEPLUS_PROVIDER_ID,
+          },
         },
-      },
-      {
-        path: '/decrypt',
-        body: expect.objectContaining({
-          key_id: inventoryRow.id,
-          owner_type: 'organization',
-          provider_id: 'coding-plan-inventory',
-        }),
-      },
-    ]);
+        {
+          path: '/decrypt',
+          body: expect.objectContaining({
+            key_id: inventoryRow.id,
+            owner_type: 'organization',
+            provider_id: 'coding-plan-inventory',
+          }),
+        },
+      ])
+    );
   });
 
   it('makes both KMS requests before locking the user row on the uncontended purchase path', async () => {
@@ -404,7 +556,55 @@ describe('coding plans', () => {
     }
 
     expect(probeErrors).toEqual([]);
-    expect(checkedRequests).toEqual(['/data-key', '/decrypt']);
+    expect([...checkedRequests].sort()).toEqual(['/data-key', '/decrypt']);
+  });
+
+  it('starts data-key creation and inventory decrypt concurrently before the transaction', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('overlap-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    const gate = gateConcurrentKms();
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'overlap-subscribe');
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
+    expect(gate.started).toHaveLength(2);
+  });
+
+  it('rejects a purchase promptly when the data key is refused while a decrypt is in flight', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('refused-data-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    const gate = gateDecryptForDataKeyRefusal();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const purchase = subscribeToCodingPlan(
+        user.id,
+        BYTEPLUS_PLAN_ID,
+        'refused-data-key-subscribe'
+      ).then(
+        () => 'resolved',
+        (error: unknown) => error
+      );
+      // Arm the deadlock guard only after the refusal, so the preflight queries and the
+      // start of the decrypt are not counted against the error-path budget.
+      await gate.dataKeyRefused;
+      const outcome = await Promise.race([
+        purchase,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('timed out waiting for the data-key refusal')),
+            1_000
+          );
+        }),
+      ]);
+      expect(String(outcome)).toContain('BYOK KMS /data-key failed with status 403');
+    } finally {
+      clearTimeout(timer);
+      gate.release();
+      gate.restore();
+    }
   });
 
   it('fails the purchase before charging or claiming credentials when KMS is unavailable', async () => {

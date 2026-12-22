@@ -30,6 +30,7 @@ const FAILURE_KEYS = {
   'invalid-ticket': 'profile.passkeyVerifyPasskeyFailed',
   'in-progress': 'profile.passkeyVerifyInProgress',
   'too-many-attempts': 'profile.passkeyVerifyTooManyAttempts',
+  'rate-limited': 'authErrors.tooManySignInAttempts',
   'sso-required': 'profile.passkeyVerifySsoRequired',
   'session-ended': 'login.sessionEnded',
   'admission-required': 'profile.passkeyVerifyAdmissionRequired',

@@ -3,6 +3,7 @@ import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import {
   GLANCEABLE_STATUS_KINDS,
   GLANCEABLE_TITLE_LIMIT,
+  SESSION_LIVE_ACTIVITY_NAME,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   SESSION_LIVE_COMMAND_LIMIT,
@@ -30,6 +31,8 @@ import { nonEmptyStringSchema } from './non-empty-string';
  * trimmed to a single short line by the producer. Free-form assistant text
  * never appears here.
  */
+
+export { SESSION_LIVE_ACTIVITY_NAME };
 
 /**
  * The card's status kinds: the shared glanceable vocabulary plus a turn that

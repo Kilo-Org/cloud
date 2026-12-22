@@ -2991,6 +2991,100 @@ describe('GitLab encrypted credential persistence', () => {
     );
   });
 
+  it('fences unattended work grants on disconnect without affecting other integrations', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const otherConnected = await connectWithPAT(
+      { type: 'user', id: otherUser.id },
+      'glpat-other-token',
+      'https://gitlab.com',
+      otherUser.id
+    );
+    const root = `review-installation:${connected.integration.id}`;
+    const otherRoot = `review-installation:${otherConnected.integration.id}`;
+    const grant = randomUUID();
+    const otherGrant = randomUUID();
+    const [config] = await db
+      .insert(agent_configs)
+      .values({
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        owned_by_user_id: user.id,
+        created_by: user.id,
+        runtime_state: {
+          uts_work_grants: { [root]: grant },
+          uts_work_grant_integrations: { [root]: connected.integration.id },
+        },
+      })
+      .returning();
+    const [otherConfig] = await db
+      .insert(agent_configs)
+      .values({
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        owned_by_user_id: otherUser.id,
+        created_by: otherUser.id,
+        runtime_state: {
+          uts_work_grants: { [otherRoot]: otherGrant },
+          uts_work_grant_integrations: { [otherRoot]: otherConnected.integration.id },
+        },
+      })
+      .returning();
+
+    try {
+      await disconnectGitLabIntegration({ type: 'user', id: user.id }, user.id);
+
+      const [fenced] = await db
+        .select({ state: agent_configs.runtime_state })
+        .from(agent_configs)
+        .where(eq(agent_configs.id, config.id));
+      expect(fenced?.state?.uts_work_grants).toEqual({});
+      expect(fenced?.state?.uts_work_grant_integrations).toEqual({});
+      const retirements = await db
+        .select()
+        .from(work_grant_root_retirements)
+        .where(eq(work_grant_root_retirements.grant_id, grant));
+      expect(retirements).toEqual([expect.objectContaining({ grant_id: grant, target: root })]);
+
+      const [stillActive] = await db
+        .select({ state: agent_configs.runtime_state })
+        .from(agent_configs)
+        .where(eq(agent_configs.id, otherConfig.id));
+      expect(stillActive?.state?.uts_work_grants).toEqual({ [otherRoot]: otherGrant });
+      expect(
+        await db
+          .select()
+          .from(work_grant_root_retirements)
+          .where(eq(work_grant_root_retirements.grant_id, otherGrant))
+      ).toEqual([]);
+
+      const reconnected = await connectWithPAT(
+        { type: 'user', id: user.id },
+        'glpat-reconnect-token',
+        'https://gitlab.com',
+        user.id
+      );
+      expect(reconnected.integration.id).toBe(connected.integration.id);
+      const [afterReconnect] = await db
+        .select({ state: agent_configs.runtime_state })
+        .from(agent_configs)
+        .where(eq(agent_configs.id, config.id));
+      expect(afterReconnect?.state?.uts_work_grants).toEqual({});
+    } finally {
+      await db
+        .delete(work_grant_root_retirements)
+        .where(eq(work_grant_root_retirements.grant_id, grant));
+      await db.delete(agent_configs).where(eq(agent_configs.id, config.id));
+      await db.delete(agent_configs).where(eq(agent_configs.id, otherConfig.id));
+    }
+  });
+
   it('keeps a project token whose revocation GitLab refuses', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(
@@ -3287,6 +3381,50 @@ describe('GitLab encrypted credential persistence', () => {
       'Ask Kilo support to repair the stored integration record, then reconnect.'
     );
     expect(refusalMessage).not.toContain('Try again in a moment');
+  });
+
+  it('reports a transient credential reload failure as retryable instead of unreadable', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    mockRevokeProjectAccessToken.mockRejectedValueOnce(
+      new GitLabProjectAccessTokenRevocationError(42, 503, 'GitLab responded with HTTP 503.')
+    );
+
+    const originalSelect = db.select.bind(db) as (...args: unknown[]) => unknown;
+    let settlementSelects = 0;
+    const selectImpl = (...args: unknown[]) => {
+      settlementSelects += 1;
+      if (settlementSelects === 2 || settlementSelects === 3) {
+        throw new Error('connection terminated unexpectedly');
+      }
+      return originalSelect(...args);
+    };
+    const selectSpy = jest
+      .spyOn(db, 'select')
+      .mockImplementation(selectImpl as unknown as typeof db.select);
+    try {
+      await expect(settleStoredProjectTokens(integration, 'glpat-primary-token')).resolves.toEqual({
+        revoked: 0,
+        scrubbed: 0,
+        retained: 1,
+        unattempted: 0,
+        blocking: [{ projectId: '42', reason: 'provider_unconfirmed' }],
+      });
+    } finally {
+      selectSpy.mockRestore();
+    }
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledTimes(1);
   });
 
   it('reports an unreadable stored credential row without a resolved credential as the permanent cause', async () => {
@@ -4825,6 +4963,74 @@ describe('GitLab encrypted credential persistence', () => {
         project_tokens: { '99': expect.objectContaining({ token_id: 999 }) },
       })
     );
+  });
+
+  it('rotates the webhook secret and clears configured webhooks when the connected account changes', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const existingMetadata = integration.metadata as Record<string, unknown>;
+    const initialWebhookSecret = existingMetadata.webhook_secret;
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          ...existingMetadata,
+          configured_webhooks: {
+            '42': { hook_id: 77, created_at: '2026-07-13T00:00:00.000Z' },
+          },
+        },
+      })
+      .where(eq(platform_integrations.id, connected.integration.id));
+
+    await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-same-account-token',
+      'https://gitlab.com',
+      user.id
+    );
+
+    const [sameAccount] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    expect(sameAccount.metadata).toEqual(
+      expect.objectContaining({
+        webhook_secret: initialWebhookSecret,
+        configured_webhooks: {
+          '42': { hook_id: 77, created_at: '2026-07-13T00:00:00.000Z' },
+        },
+      })
+    );
+
+    mockValidatePersonalAccessToken.mockResolvedValueOnce({
+      ...validationResult,
+      user: { ...validationResult.user, id: 456, username: 'other-user' },
+    });
+    const result = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-second-token',
+      'https://gitlab.com',
+      user.id
+    );
+
+    const [accountChanged] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const updatedMetadata = accountChanged.metadata as Record<string, unknown>;
+    expect(result.success).toBe(true);
+    expect(updatedMetadata.webhook_secret).toEqual(expect.any(String));
+    expect(updatedMetadata.webhook_secret).not.toBe(initialWebhookSecret);
+    expect(updatedMetadata).not.toHaveProperty('configured_webhooks');
   });
 
   it('refuses an unenrolled runtime creation when an enrollment lands before persistence', async () => {

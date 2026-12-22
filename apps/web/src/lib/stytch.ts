@@ -2,10 +2,10 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client, envs } from 'stytch';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db/schema';
-import { stytch_fingerprints } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { kilocode_users, stytch_fingerprints } from '@kilocode/db/schema';
+import { eq, sql } from 'drizzle-orm';
 import { blockUser } from '@/lib/user/block';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { captureException } from '@sentry/nextjs';
@@ -34,13 +34,20 @@ async function getStytchClient(): Promise<Client> {
   return client;
 }
 
+export type StytchStatusResult = {
+  status: boolean | null;
+  isFirstValidation: boolean;
+};
+
 export const getStytchStatus = async (
   user: User,
   telemetryId: string | null,
   headers: Headers
-): Promise<boolean | null> => {
-  if (user.has_validation_stytch !== null) return user.has_validation_stytch;
-  if (!telemetryId) return null;
+): Promise<StytchStatusResult> => {
+  if (user.has_validation_stytch !== null) {
+    return { status: user.has_validation_stytch, isFirstValidation: false };
+  }
+  if (!telemetryId) return { status: null, isFirstValidation: false };
 
   const fingerprintData = await (
     await getStytchClient()
@@ -60,11 +67,23 @@ export const getStytchStatus = async (
       return null;
     });
   if (!fingerprintData) {
-    return null; //404
+    return { status: null, isFirstValidation: false }; //404
   }
-  const { kilo_free_tier_allowed } = await saveFingerprints(user, fingerprintData, headers);
+  const { kilo_free_tier_allowed, updatedValidation } = await saveFingerprints(
+    user,
+    fingerprintData,
+    headers
+  );
 
-  return kilo_free_tier_allowed;
+  if (updatedValidation) {
+    return { status: kilo_free_tier_allowed, isFirstValidation: true };
+  }
+
+  const persistedUser = await db.query.kilocode_users.findFirst({
+    where: eq(kilocode_users.id, user.id),
+    columns: { has_validation_stytch: true },
+  });
+  return { status: persistedUser?.has_validation_stytch ?? null, isFirstValidation: false };
 };
 
 export async function getStoredFingerprint(kiloUserId: string) {
@@ -75,9 +94,10 @@ export async function getStoredFingerprint(kiloUserId: string) {
 
 export async function isKnownFingerprintOfOtherUser(
   kiloUserId: string,
-  visitorFingerprint: string
+  visitorFingerprint: string,
+  connection: DrizzleConnection = db
 ): Promise<boolean> {
-  const existingFingerprints = await db.query.stytch_fingerprints.findMany({
+  const existingFingerprints = await connection.query.stytch_fingerprints.findMany({
     where: eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
     columns: { kilo_user_id: true },
   });
@@ -131,32 +151,48 @@ export async function saveFingerprints(
     );
   }
 
-  const kilo_free_tier_allowed = inDevModeAndStytchFailEmail
-    ? false
-    : inDevModeAndStytchPassEmail ||
-      (verdict.action === 'ALLOW' &&
-        !emailLocalPartHasTooManyDigits(user.google_user_email) &&
-        !(await isKnownFingerprintOfOtherUser(user.id, fingerprints.visitor_fingerprint)) &&
-        !(await domainIsRestrictedFromStytchFreeCredits(user)));
+  // Evaluate non-fingerprint eligibility rules before taking the advisory
+  // lock so it guards only the visitor-fingerprint check and insert.
+  const nonFingerprintChecksPassed =
+    !inDevModeAndStytchFailEmail &&
+    !inDevModeAndStytchPassEmail &&
+    verdict.action === 'ALLOW' &&
+    !emailLocalPartHasTooManyDigits(user.google_user_email) &&
+    !(await domainIsRestrictedFromStytchFreeCredits(user));
 
-  const stytchFingerprint = {
-    ...fraudDetectionHeaders,
-    ...fingerprints,
-    kilo_user_id: user.id,
-    verdict_action: verdict.action,
-    detected_device_type: verdict.detected_device_type,
-    is_authentic_device: verdict.is_authentic_device,
-    reasons: verdict.reasons,
-    created_at: new Date(fingerprintData.created_at).toISOString(),
-    status_code: fingerprintData.status_code,
-    fingerprint_data: fingerprintData,
-    kilo_free_tier_allowed,
-  };
-  if (process.env.NODE_ENV !== 'test')
-    console.log('SECURITY: saving fingerprint:', stytchFingerprint);
-  await db.insert(stytch_fingerprints).values(stytchFingerprint);
+  const visitorFingerprintLockKey = `stytch-visitor-fingerprint:${fingerprints.visitor_fingerprint}`;
+  const { kilo_free_tier_allowed, stytchFingerprint } = await db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${visitorFingerprintLockKey}, 0))`
+    );
 
-  await updateStytchValidation(user, {
+    const kilo_free_tier_allowed = inDevModeAndStytchFailEmail
+      ? false
+      : inDevModeAndStytchPassEmail ||
+        (nonFingerprintChecksPassed &&
+          !(await isKnownFingerprintOfOtherUser(user.id, fingerprints.visitor_fingerprint, tx)));
+
+    const stytchFingerprint = {
+      ...fraudDetectionHeaders,
+      ...fingerprints,
+      kilo_user_id: user.id,
+      verdict_action: verdict.action,
+      detected_device_type: verdict.detected_device_type,
+      is_authentic_device: verdict.is_authentic_device,
+      reasons: verdict.reasons,
+      created_at: new Date(fingerprintData.created_at).toISOString(),
+      status_code: fingerprintData.status_code,
+      fingerprint_data: fingerprintData,
+      kilo_free_tier_allowed,
+    };
+    if (process.env.NODE_ENV !== 'test')
+      console.log('SECURITY: saving fingerprint:', stytchFingerprint);
+    await tx.insert(stytch_fingerprints).values(stytchFingerprint);
+
+    return { kilo_free_tier_allowed, stytchFingerprint };
+  });
+
+  const updatedValidation = await updateStytchValidation(user, {
     ...user,
     has_validation_stytch: kilo_free_tier_allowed,
   });
@@ -204,7 +240,7 @@ export async function saveFingerprints(
     });
   }
 
-  return { kilo_free_tier_allowed };
+  return { kilo_free_tier_allowed, updatedValidation };
 }
 
 /**

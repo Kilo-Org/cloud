@@ -14,6 +14,7 @@ identity:
   jobWorkflowRefs: [Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main]
   events: [push, workflow_dispatch]
   directWorkflow: true
+  requireRefProtected: true
 secrets: []
 dynamic:
   - grant: cloudflare-deploy

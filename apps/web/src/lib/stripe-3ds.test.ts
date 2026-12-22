@@ -10,6 +10,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     },
     invoices: {
       retrieve: jest.fn(),
+      list: jest.fn(),
       pay: jest.fn(),
     },
   };
@@ -38,9 +39,13 @@ const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/li
 // Get references to the mocked functions after import
 const mockSubscriptionsRetrieve = client.subscriptions.retrieve as jest.Mock;
 const mockSubscriptionsUpdate = client.subscriptions.update as jest.Mock;
+const mockInvoicesList = client.invoices.list as jest.Mock;
 const mockInvoicesPay = client.invoices.pay as jest.Mock;
 const mockHandleOrganizationKiloPassInvoicePaid =
   handleOrganizationKiloPassInvoicePaid as jest.Mock;
+const mockHandleSubscriptionEvent = jest.requireMock<{
+  handleSubscriptionEvent: jest.Mock;
+}>('@/lib/organizations/organization-seats').handleSubscriptionEvent;
 
 describe('handleUpdateSeatCount with 3DS', () => {
   const mockSubscriptionId = 'sub_test_123';
@@ -49,6 +54,12 @@ describe('handleUpdateSeatCount with 3DS', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     KNOWN_SEAT_PRICE_IDS.add('price_test_seat');
+    mockInvoicesList.mockResolvedValue({
+      object: 'list',
+      data: [],
+      has_more: false,
+      url: '/v1/invoices',
+    });
   });
 
   afterEach(() => {
@@ -58,6 +69,7 @@ describe('handleUpdateSeatCount with 3DS', () => {
   it('returns success when seat update completes without 3DS', async () => {
     const mockSubscription = {
       id: mockSubscriptionId,
+      status: 'active',
       items: {
         data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }],
       },
@@ -68,6 +80,13 @@ describe('handleUpdateSeatCount with 3DS', () => {
     mockSubscriptionsUpdate.mockResolvedValue({
       ...mockSubscription,
       items: { data: [{ id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } }] },
+      latest_invoice: {
+        id: 'inv_test_789',
+        status: 'paid',
+        amount_paid: 1000,
+        parent: { subscription_details: { subscription: mockSubscriptionId } },
+        lines: { data: [] },
+      },
     });
 
     const result = await handleUpdateSeatCount(mockSubscriptionId, 10, 5);
@@ -83,6 +102,7 @@ describe('handleUpdateSeatCount with 3DS', () => {
   it('returns requiresAction when 3DS authentication is needed', async () => {
     const mockSubscription = {
       id: mockSubscriptionId,
+      status: 'active',
       items: {
         data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }],
       },
@@ -131,6 +151,7 @@ describe('handleUpdateSeatCount with 3DS', () => {
   it('throws other Stripe errors', async () => {
     const mockSubscription = {
       id: mockSubscriptionId,
+      status: 'active',
       items: {
         data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }],
       },
@@ -188,6 +209,7 @@ describe('handleUpdateSeatCount with 3DS', () => {
   it('invokes proration behavior for seat increases', async () => {
     const mockSubscription = {
       id: mockSubscriptionId,
+      status: 'active',
       items: {
         data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }],
       },
@@ -198,17 +220,24 @@ describe('handleUpdateSeatCount with 3DS', () => {
     mockSubscriptionsUpdate.mockResolvedValue({
       ...mockSubscription,
       items: { data: [{ id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } }] },
+      latest_invoice: {
+        id: 'inv_test_789',
+        status: 'paid',
+        amount_paid: 1000,
+        parent: { subscription_details: { subscription: mockSubscriptionId } },
+        lines: { data: [] },
+      },
     });
 
     await handleUpdateSeatCount(mockSubscriptionId, 10, 5);
 
     // Verify the update was called with proration_behavior: 'always_invoice'
-    // and payment_behavior: 'allow_incomplete' for increases
+    // and payment_behavior: 'pending_if_incomplete' for increases
     expect(mockSubscriptionsUpdate).toHaveBeenCalledWith(
       mockSubscriptionId,
       expect.objectContaining({
         proration_behavior: 'always_invoice',
-        payment_behavior: 'allow_incomplete',
+        payment_behavior: 'pending_if_incomplete',
       }),
       expect.any(Object)
     );
@@ -218,11 +247,13 @@ describe('handleUpdateSeatCount with 3DS', () => {
     const paidInvoice = {
       id: 'inv_paid_increase',
       status: 'paid',
+      amount_paid: 2900,
       parent: { subscription_details: { subscription: mockSubscriptionId } },
       lines: { data: [] },
     };
     const mockSubscription = {
       id: mockSubscriptionId,
+      status: 'active',
       metadata: { type: 'kilo-pass-org' },
       items: {
         data: [
@@ -262,6 +293,7 @@ describe('handleUpdateSeatCount with 3DS', () => {
   it('does not eagerly reconcile an organization Kilo Pass seat decrease', async () => {
     const mockSubscription = {
       id: mockSubscriptionId,
+      status: 'active',
       metadata: { type: 'kilo-pass-org' },
       items: {
         data: [
@@ -287,6 +319,7 @@ describe('handleUpdateSeatCount with 3DS', () => {
   it('ignores non-seat add-ons when preserving free seat items', async () => {
     const mockSubscription = {
       id: mockSubscriptionId,
+      status: 'active',
       items: {
         data: [
           {
@@ -316,6 +349,13 @@ describe('handleUpdateSeatCount with 3DS', () => {
     mockSubscriptionsUpdate.mockResolvedValue({
       ...mockSubscription,
       items: { data: [{ id: mockItemId, quantity: 6, price: { id: 'price_test_seat' } }] },
+      latest_invoice: {
+        id: 'inv_test_789',
+        status: 'paid',
+        amount_paid: 1000,
+        parent: { subscription_details: { subscription: mockSubscriptionId } },
+        lines: { data: [] },
+      },
     });
 
     await handleUpdateSeatCount(mockSubscriptionId, 8, 7);
@@ -327,6 +367,184 @@ describe('handleUpdateSeatCount with 3DS', () => {
       }),
       expect.any(Object)
     );
+  });
+
+  it('rejects seat increases when the subscription is not active', async () => {
+    mockSubscriptionsRetrieve.mockResolvedValue({
+      id: mockSubscriptionId,
+      status: 'past_due',
+      items: { data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }] },
+    });
+
+    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).rejects.toThrow(/not active/);
+    expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
+    expect(mockHandleSubscriptionEvent).not.toHaveBeenCalled();
+  });
+
+  it('rejects seat increases when the subscription has a pending update', async () => {
+    mockSubscriptionsRetrieve.mockResolvedValue({
+      id: mockSubscriptionId,
+      status: 'active',
+      pending_update: { expires_at: 1_800_000_000, subscription_items: [] },
+      items: { data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }] },
+    });
+
+    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).rejects.toThrow(
+      /pending update/
+    );
+    expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
+    expect(mockHandleSubscriptionEvent).not.toHaveBeenCalled();
+  });
+
+  it('rejects seat increases when the subscription has an open unpaid invoice', async () => {
+    mockSubscriptionsRetrieve.mockResolvedValue({
+      id: mockSubscriptionId,
+      status: 'active',
+      items: { data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }] },
+    });
+    mockInvoicesList.mockResolvedValue({
+      object: 'list',
+      data: [{ id: 'inv_open', status: 'open', amount_due: 500, amount_paid: 0 }],
+      has_more: false,
+      url: '/v1/invoices',
+    });
+
+    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).rejects.toThrow(
+      /open unpaid invoice/
+    );
+    expect(mockInvoicesList).toHaveBeenCalledWith({
+      subscription: mockSubscriptionId,
+      status: 'open',
+      limit: 1,
+    });
+    expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
+    expect(mockHandleSubscriptionEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not sync seats when the proration invoice remains unpaid', async () => {
+    const mockSubscription = {
+      id: mockSubscriptionId,
+      status: 'active',
+      items: { data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }] },
+      latest_invoice: 'inv_test_789',
+    };
+    mockSubscriptionsRetrieve.mockResolvedValue(mockSubscription);
+    mockSubscriptionsUpdate.mockResolvedValue({
+      ...mockSubscription,
+      items: { data: [{ id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } }] },
+      latest_invoice: { id: 'inv_open', status: 'open', amount_paid: 0 },
+    });
+    mockInvoicesPay.mockResolvedValue({
+      id: 'inv_open',
+      status: 'open',
+      amount_paid: 0,
+      payment_intent: null,
+    });
+
+    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).rejects.toThrow(
+      /payment was not completed/
+    );
+    expect(mockHandleSubscriptionEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not sync seats when a paid invoice still leaves a pending update', async () => {
+    const mockSubscription = {
+      id: mockSubscriptionId,
+      status: 'active',
+      items: { data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }] },
+      latest_invoice: 'inv_test_789',
+    };
+    mockSubscriptionsRetrieve.mockResolvedValueOnce(mockSubscription).mockResolvedValueOnce({
+      ...mockSubscription,
+      pending_update: { expires_at: 1_800_000_000, subscription_items: [] },
+    });
+    mockSubscriptionsUpdate.mockResolvedValue({
+      ...mockSubscription,
+      pending_update: { expires_at: 1_800_000_000, subscription_items: [] },
+      latest_invoice: { id: 'inv_paid', status: 'paid', amount_paid: 1000 },
+    });
+
+    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).rejects.toThrow(
+      /still pending payment/
+    );
+    expect(mockHandleSubscriptionEvent).not.toHaveBeenCalled();
+  });
+
+  it('re-fetches the subscription after a pending update settles via invoice payment', async () => {
+    const mockSubscription = {
+      id: mockSubscriptionId,
+      status: 'active',
+      items: { data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }] },
+      latest_invoice: 'inv_test_789',
+    };
+    const settledSubscription = {
+      ...mockSubscription,
+      items: { data: [{ id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } }] },
+      latest_invoice: { id: 'inv_paid', status: 'paid', amount_paid: 1000 },
+    };
+    mockSubscriptionsRetrieve
+      .mockResolvedValueOnce(mockSubscription)
+      .mockResolvedValueOnce(settledSubscription);
+    mockSubscriptionsUpdate.mockResolvedValue({
+      ...mockSubscription,
+      pending_update: { expires_at: 1_800_000_000, subscription_items: [] },
+      latest_invoice: { id: 'inv_paid', status: 'open', amount_paid: 0 },
+    });
+    mockInvoicesPay.mockResolvedValue({
+      id: 'inv_paid',
+      status: 'paid',
+      amount_paid: 1000,
+      payment_intent: null,
+    });
+
+    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(2);
+    expect(mockSubscriptionsRetrieve).toHaveBeenLastCalledWith(mockSubscriptionId, {
+      expand: ['latest_invoice.lines'],
+    });
+    expect(mockHandleSubscriptionEvent).toHaveBeenCalledWith(
+      settledSubscription,
+      expect.any(String)
+    );
+  });
+
+  it('does not eagerly reconcile Kilo Pass for a $0 proration invoice', async () => {
+    const mockSubscription = {
+      id: mockSubscriptionId,
+      status: 'active',
+      metadata: { type: 'kilo-pass-org' },
+      items: {
+        data: [
+          { id: mockItemId, quantity: 6, price: { id: 'price_test_seat' } },
+          { id: 'si_kilo_pass', quantity: 6, price: { id: 'price_kilo_pass' } },
+        ],
+      },
+      latest_invoice: 'inv_previous',
+    };
+    mockSubscriptionsRetrieve.mockResolvedValue(mockSubscription);
+    mockSubscriptionsUpdate.mockResolvedValue({
+      ...mockSubscription,
+      items: {
+        data: [
+          { id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } },
+          { id: 'si_kilo_pass', quantity: 10, price: { id: 'price_kilo_pass' } },
+        ],
+      },
+      latest_invoice: {
+        id: 'inv_zero_proration',
+        status: 'paid',
+        amount_paid: 0,
+        parent: { subscription_details: { subscription: mockSubscriptionId } },
+        lines: { data: [] },
+      },
+    });
+
+    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 6)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(mockHandleOrganizationKiloPassInvoicePaid).not.toHaveBeenCalled();
   });
 
   it('throws when subscription has no items', async () => {

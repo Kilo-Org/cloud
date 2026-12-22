@@ -35,8 +35,21 @@ describe('decodeBase64UrlJsonSegment', () => {
 describe('isUtsProtectedHeader', () => {
   it('matches supported at+jwt headers', () => {
     expect(isUtsProtectedHeader(UTS_HEADER)).toBe(true);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: 'application/at+jwt' })).toBe(true);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: 'AT+JWT' })).toBe(true);
     expect(isUtsProtectedHeader({ alg: 'ML-DSA-87', typ: 'at+jwt' })).toBe(true);
+    expect(isUtsProtectedHeader({ alg: 'ML-DSA-87', typ: 'Application/At+Jwt' })).toBe(true);
     expect(isUtsProtectedHeader({ alg: 'ML-DSA-87', typ: 'JWT' })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: 'text/at+jwt' })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: 'application/application/at+jwt' })).toBe(
+      false
+    );
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: 'applicationtext/at+jwt' })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: ['at+jwt'] })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: { toString: () => 'at+jwt' } })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: 42 })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: null })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: true })).toBe(false);
     expect(isUtsProtectedHeader(LEGACY_HEADER)).toBe(false);
     expect(isUtsProtectedHeader({ alg: 'EdDSA' })).toBe(false);
     expect(isUtsProtectedHeader({ typ: 'at+jwt' })).toBe(false);
@@ -57,6 +70,12 @@ describe('classifyBearerFamily', () => {
     expect(classifyBearerFamily(`${UTS_HEADER_SEGMENT}.e30.c2ln`)).toBe('uts');
     expect(classifyBearerFamily(`${encode(LEGACY_HEADER)}.e30.c2ln`)).toBe('legacy');
     expect(classifyBearerFamily(`${encode({ alg: 'EdDSA', typ: 'JWT' })}.e30.c2ln`)).toBe('legacy');
+    expect(classifyBearerFamily(`${encode({ alg: 'EdDSA', typ: 'text/at+jwt' })}.e30.c2ln`)).toBe(
+      'legacy'
+    );
+    expect(classifyBearerFamily(`${encode({ alg: 'EdDSA', typ: ['at+jwt'] })}.e30.c2ln`)).toBe(
+      'legacy'
+    );
     expect(classifyBearerFamily('opaque-token')).toBe('legacy');
     expect(classifyBearerFamily('')).toBe('legacy');
   });

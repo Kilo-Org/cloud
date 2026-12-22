@@ -4,6 +4,23 @@ export const STS_ENVIRONMENTS = ['development', 'production'] as const;
 export const StsEnvironmentSchema = z.enum(STS_ENVIRONMENTS);
 export type StsEnvironment = z.infer<typeof StsEnvironmentSchema>;
 
+export const WORKER_ENV_ERROR_MESSAGE = 'WORKER_ENV must be either "production" or "development"';
+
+/**
+ * Classifies a Worker's deployment selector. Only the two exact values name an environment; any
+ * other value, an absent one included, fails closed as `undefined`.
+ */
+export function parseWorkerEnvironment(value: string | undefined): StsEnvironment | undefined {
+  return value === 'production' || value === 'development' ? value : undefined;
+}
+
+/** Classifies a Worker's deployment selector, refusing anything but production or development. */
+export function requireWorkerEnvironment(value: string | undefined): StsEnvironment {
+  const environment = parseWorkerEnvironment(value);
+  if (environment === undefined) throw new Error(WORKER_ENV_ERROR_MESSAGE);
+  return environment;
+}
+
 /** A workload name equals the Worker name or the policy file name. */
 export const WorkloadNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 export type WorkloadName = z.infer<typeof WorkloadNameSchema>;

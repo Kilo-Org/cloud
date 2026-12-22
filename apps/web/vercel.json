@@ -97,6 +97,11 @@
       "path": "/api/cron/cleanup-admin-action-audit-logs",
       "requestMethod": "GET"
     },
+    "cleanup-user-feedback": {
+      "schedule": "35 3 * * *",
+      "path": "/api/cron/cleanup-user-feedback",
+      "requestMethod": "GET"
+    },
     "cleanup-auth-audit-logs": {
       "schedule": "40 3 * * *",
       "path": "/api/cron/cleanup-auth-audit-logs",
@@ -270,6 +275,11 @@
     "maintenance-notices": {
       "schedule": "*/15 * * * *",
       "path": "/api/cron/maintenance-notices",
+      "requestMethod": "GET"
+    },
+    "microdollar-usage-backfill": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/microdollar-usage-backfill",
       "requestMethod": "GET"
     },
     "usage-hourly-rollup": {

@@ -16,6 +16,7 @@ const mockGetOAuthDisplayNames = jest.fn();
 const mockGetContributorChampionProfileBadgeForUser = jest.fn();
 const mockCreditPurchaseOptions = jest.fn(() => null);
 const mockSurveyCredits = jest.fn(() => null);
+const mockProfileKiloPassSection = jest.fn(() => null);
 
 function collectPropsByType(node: React.ReactNode, type: unknown, out: unknown[] = []): unknown[] {
   if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return out;
@@ -81,7 +82,7 @@ jest.mock('@/components/profile/ProfileOrganizationsSection', () => ({
   ProfileOrganizationsSection: () => null,
 }));
 jest.mock('@/components/profile/ProfileKiloPassSection', () => ({
-  ProfileKiloPassSection: () => null,
+  ProfileKiloPassSection: mockProfileKiloPassSection,
 }));
 jest.mock('@/components/dev/CreateKilocodeOrgButton', () => ({
   CreateKilocodeOrgButton: () => null,
@@ -104,9 +105,6 @@ jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: mockGetOAuthDisplayNames 
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   getUserOrganizationsWithSeats: mockGetUserOrganizationsWithSeats,
 }));
-jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
-  isFeatureFlagEnabled: jest.fn(() => false),
-}));
 jest.mock('@/lib/contributor-champions/service', () => ({
   getContributorChampionProfileBadgeForUser: mockGetContributorChampionProfileBadgeForUser,
 }));
@@ -115,10 +113,8 @@ describe('ProfilePage', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const { cookies, headers } = await import('next/headers');
-    const { isFeatureFlagEnabled } = await import('@kilocode/web-shared/lib/posthog-feature-flags');
     jest.mocked(cookies).mockResolvedValue({ get: jest.fn() } as never);
     jest.mocked(headers).mockResolvedValue(new Headers());
-    jest.mocked(isFeatureFlagEnabled).mockResolvedValue(false);
     mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
     mockSummarizeUserPayments.mockResolvedValue({
       payments_count: 0,
@@ -168,6 +164,7 @@ describe('ProfilePage', () => {
     collect(page);
 
     expect(dangerZones).toHaveLength(1);
+    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
     expect(subscriptionLinks).toHaveLength(1);
     const linkText = React.Children.toArray(subscriptionLinks[0].props.children).join('');
     expect(linkText).toBe('review and cancel your subscriptions');
@@ -228,8 +225,6 @@ describe('ProfilePage', () => {
     expect(mockGetUserOrganizationsWithSeats).not.toHaveBeenCalled();
     expect(mockGetOAuthDisplayNames).not.toHaveBeenCalled();
     expect(mockGetContributorChampionProfileBadgeForUser).not.toHaveBeenCalled();
-    const { isFeatureFlagEnabled } = await import('@kilocode/web-shared/lib/posthog-feature-flags');
-    expect(isFeatureFlagEnabled).not.toHaveBeenCalled();
   });
 
   it('reads cookies and headers before async I/O when the request enters the after() phase', async () => {

@@ -13,6 +13,7 @@ import {
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { createEgressDiagnostics } from './egress-diagnostics.js';
+import { ControlPlaneUnavailable } from './egress-lease.js';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
 import {
   createStackLink,
@@ -135,6 +136,8 @@ class FakeSocket implements LinkSocket {
   sent: AwsStackProxyMessage[] = [];
   readyState = 1;
   closed?: number;
+  /** Drops the peer's close handshake, as a half-open WebSocket can. */
+  dropCloseHandshake = false;
   private listeners = new Map<string, Array<(event: FakeSocketEvent) => void>>();
   constructor(readonly url: string) {}
   send(data: string) {
@@ -146,6 +149,13 @@ class FakeSocket implements LinkSocket {
     if (this.closed !== undefined) return;
     this.readyState = 3;
     this.closed = code;
+    if (!this.dropCloseHandshake) this.emitClose(code);
+  }
+  emitOpen() {
+    this.readyState = 1;
+    for (const listener of this.listeners.get('open') ?? []) listener({ data: undefined });
+  }
+  emitClose(code = this.closed ?? 1000) {
     for (const listener of this.listeners.get('close') ?? [])
       listener({ data: undefined, code, reason: '' });
   }
@@ -159,6 +169,29 @@ class FakeSocket implements LinkSocket {
     const data = typeof message === 'string' ? message : JSON.stringify(message);
     for (const listener of this.listeners.get('message') ?? []) listener({ data });
   }
+}
+
+async function flushMicrotasks() {
+  for (let index = 0; index < 16; index += 1) await Promise.resolve();
+}
+
+/** Deterministic shuffle so the seeded fault-injection subset order is reproducible. */
+function seededOrder<T>(items: readonly T[], seed: number): T[] {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 0x1_0000_0000;
+  };
+  const ordered = [...items];
+  for (let index = ordered.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(next() * (index + 1));
+    const current = ordered[index];
+    const swap = ordered[swapIndex];
+    if (current === undefined || swap === undefined) continue;
+    ordered[index] = swap;
+    ordered[swapIndex] = current;
+  }
+  return ordered;
 }
 
 type FailureLog = {
@@ -210,9 +243,9 @@ function link(overrides: Partial<Parameters<typeof createStackLink>[0]> = {}) {
 
 async function handshake(socket: FakeSocket, grants: AwsStackProxyGrant[] = [grant]) {
   socket.receive({ type: 'challenge', nonce });
-  await vi.waitFor(() =>
-    expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'proof' }))
-  );
+  // Wait on microtasks only: vi.waitFor advances fake timers by 50 ms per poll.
+  await flushMicrotasks();
+  expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
   socket.receive({ type: 'snapshot', grants, freshForMs: 30_000 });
 }
 
@@ -583,6 +616,60 @@ describe('stack proxy link', () => {
     await expect(lease.audit(row(), new AbortController().signal)).rejects.toThrow();
     lease.release();
     await f.stop();
+  });
+
+  it('bounds pending RPCs per sandbox without starving co-located sandboxes or leaking slots', async () => {
+    const other = grantFor(1);
+    const f = link({ maxPendingRequests: 4, maxPendingRequestsPerSandbox: 2 });
+    const [socket] = f.sockets;
+    await handshake(socket, [grant, other]);
+    const leaseA = await f.stack.grants.acquire(
+      grant.address,
+      'example.com',
+      () => {},
+      new AbortController().signal
+    );
+    const leaseB = await f.stack.grants.acquire(
+      other.address,
+      'example.com',
+      () => {},
+      new AbortController().signal
+    );
+    const audits = () => socket.sent.filter(message => message.type === 'audit');
+    try {
+      const first = leaseA.audit(row(), new AbortController().signal);
+      const second = leaseA.audit(row(), new AbortController().signal);
+      await vi.waitFor(() => expect(audits()).toHaveLength(2));
+      const controller = new AbortController();
+      const excess = leaseA.audit(row(), controller.signal);
+      const refused = excess.then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await flushMicrotasks();
+      controller.abort();
+      expect(await refused).toBeInstanceOf(ControlPlaneUnavailable);
+      expect(audits()).toHaveLength(2);
+
+      const fromB = leaseB.audit(row(), new AbortController().signal);
+      await vi.waitFor(() => expect(audits()).toHaveLength(3));
+      for (const message of audits()) {
+        socket.receive({ type: 'audit_result', id: message.id, accepted: true });
+      }
+      await Promise.all([first, second]);
+      await fromB;
+
+      const afterRelease = leaseA.audit(row(), new AbortController().signal);
+      await vi.waitFor(() => expect(audits()).toHaveLength(4));
+      const last = audits().at(-1);
+      if (!last) throw new Error('Missing audit message');
+      socket.receive({ type: 'audit_result', id: last.id, accepted: true });
+      await afterRelease;
+    } finally {
+      leaseA.release();
+      leaseB.release();
+      await f.stop();
+    }
   });
 
   it('asks the Worker for SCM credentials per request and sends it from the proxy', async () => {
@@ -1586,6 +1673,518 @@ describe('stack proxy link', () => {
     expect(f.stack.grants.lookup('10.0.1.20')).toBeUndefined();
     expect(socket.closed).toBe(4408);
     await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    await f.stop();
+  });
+});
+
+describe('stack proxy link fault injection', () => {
+  // Seeded, isolated, and local: every fault is injected through an in-process LinkSocket stub.
+  const FAULT_SEED = 0x5eed_2026;
+
+  for (const phase of seededOrder(
+    ['connecting', 'challenge', 'proving', 'snapshot'] as const,
+    FAULT_SEED
+  )) {
+    it(`bounds a handshake stalled in ${phase}, closes with 4408 and reconnects`, async () => {
+      vi.useFakeTimers();
+      const lines: string[] = [];
+      const onReady = vi.fn();
+      const sockets: FakeSocket[] = [];
+      let proveSignal: AbortSignal | undefined;
+      const f = link({
+        log: line => lines.push(line),
+        onReady,
+        ...(phase === 'proving'
+          ? {
+              prove: vi.fn((_nonce: string, signal: AbortSignal) => {
+                proveSignal = signal;
+                return new Promise<typeof proof>((_resolve, reject) => {
+                  signal.addEventListener('abort', () => reject(new Error('prove aborted')), {
+                    once: true,
+                  });
+                });
+              }),
+            }
+          : {}),
+        connect: url => {
+          const socket = new FakeSocket(url);
+          if (phase === 'connecting' || phase === 'challenge') socket.readyState = 0;
+          sockets.push(socket);
+          return socket;
+        },
+      });
+      const [socket] = sockets;
+      if (!socket) throw new Error('Missing socket');
+      if (phase === 'challenge') {
+        await vi.advanceTimersByTimeAsync(5_000);
+        socket.emitOpen();
+        await vi.advanceTimersByTimeAsync(10_000);
+      } else {
+        if (phase === 'proving' || phase === 'snapshot') {
+          socket.receive({ type: 'challenge', nonce });
+          if (phase === 'snapshot') {
+            await vi.waitFor(() =>
+              expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'proof' }))
+            );
+          }
+        }
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      expect(socket.closed).toBe(4408);
+      expect(parseFailureLog(lines[0])).toMatchObject({
+        reason: 'handshake_timeout',
+        detail: phase,
+        suppressed: 0,
+      });
+      if (phase === 'proving') expect(proveSignal?.aborted).toBe(true);
+      expect(onReady).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      socket.receive({ type: 'challenge', nonce });
+      socket.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+      expect(onReady).not.toHaveBeenCalled();
+      expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+      await f.stop();
+    });
+  }
+
+  it('resolves a timed-out handshake when the peer drops the close handshake and ignores late events', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const onReady = vi.fn();
+    const sockets: FakeSocket[] = [];
+    const f = link({
+      log: line => lines.push(line),
+      onReady,
+      connect: url => {
+        const socket = new FakeSocket(url);
+        socket.dropCloseHandshake = sockets.length === 0;
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const [first] = sockets;
+    if (!first) throw new Error('Missing socket');
+    first.receive({ type: 'challenge', nonce });
+    await vi.waitFor(() =>
+      expect(first.sent).toContainEqual(expect.objectContaining({ type: 'proof' }))
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(first.closed).toBe(4408);
+    expect(parseFailureLog(lines[0])).toMatchObject({
+      reason: 'handshake_timeout',
+      detail: 'snapshot',
+    });
+    // The remote peer never completes the close handshake; the session must still resolve.
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    const second = sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    first.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    await handshake(second);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(f.stack.grants.lookup(grant.address)).toBeDefined();
+    await f.stop();
+  });
+
+  it('ignores a prove resolution that arrives after the handshake timeout', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    let resolveProof = (_value: typeof proof) => {};
+    const f = link({
+      log: line => lines.push(line),
+      prove: () =>
+        new Promise<typeof proof>(resolve => {
+          resolveProof = resolve;
+        }),
+    });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    socket.receive({ type: 'challenge', nonce });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(socket.closed).toBe(4408);
+    resolveProof(proof);
+    await flushMicrotasks();
+    expect(socket.sent.some(message => message.type === 'proof')).toBe(false);
+    expect(lines).toHaveLength(1);
+    expect(parseFailureLog(lines[0])).toMatchObject({
+      reason: 'handshake_timeout',
+      detail: 'proving',
+    });
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    await f.stop();
+  });
+
+  it('rejects already-aborted RPCs without sending a frame or holding a slot', async () => {
+    vi.useFakeTimers();
+    const f = link({ maxPendingRequests: 1 });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    authorizeScmAndSign(socket);
+    const lease = await f.stack.grants.acquire(
+      grant.address,
+      'github.com',
+      () => {},
+      new AbortController().signal
+    );
+    try {
+      const controller = new AbortController();
+      controller.abort();
+      await expect(
+        f.stack.gitSign(
+          grant,
+          'handle-token',
+          new TextEncoder().encode('commit'),
+          controller.signal
+        )
+      ).rejects.toBeInstanceOf(ControlPlaneUnavailable);
+      expect(socket.sent.some(message => message.type === 'git_sign')).toBe(false);
+      const next = await f.stack.gitSign(
+        grant,
+        'handle-token',
+        new TextEncoder().encode('commit'),
+        new AbortController().signal
+      );
+      expect(next.status).toBe(200);
+      expect(socket.sent.filter(message => message.type === 'git_sign')).toHaveLength(1);
+    } finally {
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('rejects RPCs on a closing or closed socket without sending or holding a slot', async () => {
+    vi.useFakeTimers();
+    const f = link({ maxPendingRequests: 1 });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    authorizeScmAndSign(socket);
+    const lease = await f.stack.grants.acquire(
+      grant.address,
+      'github.com',
+      () => {},
+      new AbortController().signal
+    );
+    try {
+      for (const readyState of [2, 3]) {
+        socket.readyState = readyState;
+        await expect(
+          f.stack.gitSign(
+            grant,
+            'handle-token',
+            new TextEncoder().encode('commit'),
+            new AbortController().signal
+          )
+        ).rejects.toBeInstanceOf(ControlPlaneUnavailable);
+      }
+      expect(socket.sent.some(message => message.type === 'git_sign')).toBe(false);
+      socket.readyState = 1;
+      const next = await f.stack.gitSign(
+        grant,
+        'handle-token',
+        new TextEncoder().encode('commit'),
+        new AbortController().signal
+      );
+      expect(next.status).toBe(200);
+      expect(socket.sent.filter(message => message.type === 'git_sign')).toHaveLength(1);
+    } finally {
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('maps synchronous socket send failures to ControlPlaneUnavailable and frees slots', async () => {
+    vi.useFakeTimers();
+    const f = link({ maxPendingRequests: 1 });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    authorizeScmAndSign(socket);
+    const lease = await f.stack.grants.acquire(
+      grant.address,
+      'github.com',
+      () => {},
+      new AbortController().signal
+    );
+    try {
+      const send = socket.send.bind(socket);
+      socket.send = () => {
+        throw new Error('send failed');
+      };
+      await expect(
+        f.stack.gitSign(
+          grant,
+          'handle-token',
+          new TextEncoder().encode('commit'),
+          new AbortController().signal
+        )
+      ).rejects.toBeInstanceOf(ControlPlaneUnavailable);
+      expect(socket.sent.some(message => message.type === 'git_sign')).toBe(false);
+      socket.send = send;
+      const next = await f.stack.gitSign(
+        grant,
+        'handle-token',
+        new TextEncoder().encode('commit'),
+        new AbortController().signal
+      );
+      expect(next.status).toBe(200);
+      expect(socket.sent.filter(message => message.type === 'git_sign')).toHaveLength(1);
+    } finally {
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  for (const scenario of seededOrder(
+    [
+      { freshForMs: 30_000, halfOpen: true },
+      { freshForMs: 12_000, halfOpen: false },
+    ],
+    FAULT_SEED
+  )) {
+    const { freshForMs, halfOpen } = scenario;
+    it(`closes stale link on delayed renewal after expiry for freshForMs=${freshForMs} and restores grants on reconnect`, async () => {
+      vi.useFakeTimers();
+      const lines: string[] = [];
+      const onReady = vi.fn();
+      const onDisconnected = vi.fn();
+      const sockets: FakeSocket[] = [];
+      const f = link({
+        log: line => lines.push(line),
+        onReady,
+        onDisconnected,
+        connect: url => {
+          const socket = new FakeSocket(url);
+          socket.dropCloseHandshake = halfOpen && sockets.length === 0;
+          sockets.push(socket);
+          return socket;
+        },
+      });
+      const first = sockets[0];
+      if (!first) throw new Error('Missing socket');
+      first.receive({ type: 'challenge', nonce });
+      await flushMicrotasks();
+      expect(first.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+      first.receive({ type: 'snapshot', grants: [grant], freshForMs });
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(f.stack.grants.fresh()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(freshForMs);
+      expect(f.stack.grants.fresh()).toBe(false);
+      expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+      expect(first.closed).toBe(4408);
+      expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link' });
+      expect(onDisconnected).toHaveBeenCalledTimes(1);
+
+      // A delayed renewal on the stale socket never resurrects the wiped grants.
+      first.receive({ type: 'renew', freshForMs });
+      await flushMicrotasks();
+      expect(f.stack.grants.fresh()).toBe(false);
+      expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+      expect(first.closed).toBe(4408);
+
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      const second = sockets[1];
+      if (!second) throw new Error('Missing reconnected socket');
+      second.receive({ type: 'challenge', nonce });
+      await flushMicrotasks();
+      expect(second.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+      second.receive({ type: 'snapshot', grants: [grant], freshForMs });
+      expect(f.stack.grants.fresh()).toBe(true);
+      expect(f.stack.grants.lookup(grant.address)?.sandboxId).toBe(grant.sandboxId);
+      expect(onReady).toHaveBeenCalledTimes(2);
+      await f.stop();
+    });
+  }
+
+  it('closes a half-open link when a same-tick renewal lands on the grant expiry boundary', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const lines: string[] = [];
+    const onReady = vi.fn();
+    const onDisconnected = vi.fn();
+    const sockets: FakeSocket[] = [];
+    const f = link({
+      log: line => lines.push(line),
+      onReady,
+      onDisconnected,
+      connect: url => {
+        const socket = new FakeSocket(url);
+        socket.dropCloseHandshake = sockets.length === 0;
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const first = sockets[0];
+    if (!first) throw new Error('Missing socket');
+    first.receive({ type: 'challenge', nonce });
+    await flushMicrotasks();
+    first.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    expect(onReady).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(start + 30_000);
+    first.receive({ type: 'renew', freshForMs: 30_000 });
+    await flushMicrotasks();
+    expect(first.closed).toBe(4408);
+    expect(f.stack.grants.fresh()).toBe(false);
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link' });
+
+    // The session finishes despite the dropped close handshake and reconnects for a fresh snapshot.
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    const second = sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    second.receive({ type: 'challenge', nonce });
+    await flushMicrotasks();
+    second.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    expect(f.stack.grants.fresh()).toBe(true);
+    expect(f.stack.grants.lookup(grant.address)?.sandboxId).toBe(grant.sandboxId);
+    expect(onReady).toHaveBeenCalledTimes(2);
+    await f.stop();
+  });
+
+  for (const delayMs of seededOrder([10_000, 19_000], FAULT_SEED)) {
+    it(`anchors a delayed snapshot to proof send time for ${delayMs}ms transit`, async () => {
+      vi.useFakeTimers();
+      const onReady = vi.fn();
+      const f = link({ handshakeTimeoutMs: 60_000, onReady });
+      const [socket] = f.sockets;
+      if (!socket) throw new Error('Missing socket');
+      socket.receive({ type: 'challenge', nonce });
+      await flushMicrotasks();
+      expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+      await vi.advanceTimersByTimeAsync(delayMs);
+      socket.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(f.stack.grants.fresh()).toBe(true);
+      await vi.advanceTimersByTimeAsync(30_000 - delayMs - 1);
+      expect(f.stack.grants.fresh()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.stack.grants.fresh()).toBe(false);
+      expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+      expect(socket.closed).toBe(4408);
+      await f.stop();
+    });
+  }
+
+  it('fails closed on an expired snapshot and restores grants after reconnecting', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const onReady = vi.fn();
+    const sockets: FakeSocket[] = [];
+    const f = link({
+      handshakeTimeoutMs: 60_000,
+      log: line => lines.push(line),
+      onReady,
+      connect: url => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const first = sockets[0];
+    if (!first) throw new Error('Missing socket');
+    first.receive({ type: 'challenge', nonce });
+    await flushMicrotasks();
+    expect(first.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    first.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    await flushMicrotasks();
+    expect(first.closed).toBe(4408);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(f.stack.grants.fresh()).toBe(false);
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link' });
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    const second = sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    second.receive({ type: 'challenge', nonce });
+    await flushMicrotasks();
+    expect(second.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+    second.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(f.stack.grants.fresh()).toBe(true);
+    expect(f.stack.grants.lookup(grant.address)?.sandboxId).toBe(grant.sandboxId);
+    await f.stop();
+  });
+
+  it('anchors a delayed renewal to heartbeat send time so grants cannot outlive the DO deadline', async () => {
+    vi.useFakeTimers();
+    const f = link();
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket.sent.at(-1)).toEqual({ type: 'heartbeat' });
+    await vi.advanceTimersByTimeAsync(19_000);
+    socket.receive({ type: 'renew', freshForMs: 30_000 });
+    expect(f.stack.grants.fresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_999);
+    expect(f.stack.grants.fresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.stack.grants.fresh()).toBe(false);
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    expect(socket.closed).toBe(4408);
+    await f.stop();
+  });
+
+  it('anchors pipelined renewals FIFO to their matching heartbeat send times', async () => {
+    vi.useFakeTimers();
+    const f = link();
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    await vi.advanceTimersByTimeAsync(25_000);
+    socket.receive({ type: 'renew', freshForMs: 30_000 });
+    socket.receive({ type: 'renew', freshForMs: 30_000 });
+    expect(f.stack.grants.fresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(f.stack.grants.fresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.stack.grants.fresh()).toBe(false);
+    expect(socket.closed).toBe(4408);
+    await f.stop();
+  });
+
+  it('expires immediately when a renewal arrives after its heartbeat anchor deadline', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const onDisconnected = vi.fn();
+    const f = link({ log: line => lines.push(line), onDisconnected });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    await vi.advanceTimersByTimeAsync(25_000);
+    socket.receive({ type: 'renew', freshForMs: 12_000 });
+    await flushMicrotasks();
+    expect(f.stack.grants.fresh()).toBe(false);
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    expect(socket.closed).toBe(4408);
+    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link' });
+    await f.stop();
+  });
+
+  it('closes an unsolicited renewal as stale without extending grant freshness', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const f = link({ handshakeTimeoutMs: 60_000, log: line => lines.push(line) });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    await vi.advanceTimersByTimeAsync(5_000);
+    socket.receive({ type: 'renew', freshForMs: 30_000 });
+    await flushMicrotasks();
+    expect(socket.closed).toBe(4408);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link' });
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(f.stack.grants.fresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.stack.grants.fresh()).toBe(false);
     await f.stop();
   });
 });

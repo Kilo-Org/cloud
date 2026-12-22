@@ -33,6 +33,7 @@ import {
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
+import { SECURITY_CALLBACK_TOKEN_HEADER } from '@kilocode/worker-utils/security-callback-binding';
 import {
   createVerifier,
   httpJwksSource,
@@ -355,7 +356,7 @@ function isStsServiceTokenCandidate(token: string | null): boolean {
  */
 const LEGACY_CREDENTIAL_HEADERS = [
   ...SECRET_HEADERS,
-  'x-callback-token',
+  SECURITY_CALLBACK_TOKEN_HEADER,
   'x-bot-callback-token',
 ] as const;
 
@@ -369,7 +370,7 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   security_analysis_callback: {
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER],
     grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   code_review_status: {

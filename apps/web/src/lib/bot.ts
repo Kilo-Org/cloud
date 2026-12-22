@@ -14,6 +14,7 @@ import {
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { getBotState } from '@/lib/bot/state';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-authorization';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
 import { verifyStandardAppDelivery } from '@/lib/bot/github-adapter';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
@@ -55,6 +56,15 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     }
 
     if (!kiloUserId) {
+      const authorization = await botPlatform.authorizeBotActions?.({
+        thread,
+        message,
+        platformIntegration,
+        requireActorWriteAccess: true,
+      });
+      if (authorization && !authorization.allowed) {
+        return;
+      }
       await botPlatform.promptLinkAccount({
         thread,
         message,
@@ -92,8 +102,23 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
           providerAccountId: identity.userId,
           subject: kiloUserId,
         });
+        evictBotInferenceTokens({
+          platform: identity.platform,
+          integrationId: platformIntegration.id,
+          providerAccountId: identity.userId,
+          subject: kiloUserId,
+        });
       }
       await unlinkKiloUser(chatBot.getState(), identity);
+      const authorization = await botPlatform.authorizeBotActions?.({
+        thread,
+        message,
+        platformIntegration,
+        requireActorWriteAccess: true,
+      });
+      if (authorization && !authorization.allowed) {
+        return;
+      }
       await botPlatform.promptLinkAccount({
         thread,
         message,

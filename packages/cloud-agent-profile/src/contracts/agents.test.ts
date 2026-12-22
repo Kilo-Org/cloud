@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { isReservedAgentSlug, RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
+import {
+  MAX_AGENT_OPTIONS_NESTING_DEPTH,
+  MAX_PERMISSION_TOOL_ENTRIES,
+} from '@kilocode/db/schema-types';
 import { agentCreateInputSchema, agentUpdateInputSchema, BUILTIN_AGENT_SLUGS } from './agents';
 
 describe('agentCreateInputSchema slug', () => {
@@ -19,6 +23,48 @@ describe('agentCreateInputSchema slug', () => {
       name: 'Reviewer',
       config: { prompt: 'You review' },
     });
+  });
+});
+
+describe('agentCreateInputSchema config bounds', () => {
+  test('accepts bounded permission maps and options', () => {
+    const parsed = agentCreateInputSchema.safeParse({
+      slug: 'reviewer',
+      name: 'Reviewer',
+      config: {
+        permission: { edit: 'deny', bash: { 'git *': 'allow', '*': 'ask' } },
+        options: { custom: { nested: ['value', 1, true, null] } },
+      },
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  test('rejects oversized permission tool maps and deeply nested options', () => {
+    const tools = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOL_ENTRIES + 1 }, (_, index) => [
+        `tool_${index}`,
+        'allow',
+      ])
+    );
+    expect(
+      agentCreateInputSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: { permission: tools },
+      }).success
+    ).toBe(false);
+
+    let deep: unknown = 'leaf';
+    for (let index = 0; index < MAX_AGENT_OPTIONS_NESTING_DEPTH + 2; index += 1) {
+      deep = { nested: deep };
+    }
+    expect(
+      agentCreateInputSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: { options: { deep } },
+      }).success
+    ).toBe(false);
   });
 });
 

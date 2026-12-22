@@ -1,5 +1,5 @@
+import type { SessionMessageCompletionSource } from '../shared/session-message-state.js';
 import type {
-  SessionMessageCompletionSource,
   SessionMessageFailureCode,
   SessionMessageFailureStage,
 } from './session-message-state.js';

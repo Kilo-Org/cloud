@@ -31,6 +31,14 @@ describe('auto-commit metadata contracts', () => {
     );
   });
 
+  it('preserves the optional bounded repository', () => {
+    expect(autoCommitRecordSchema.parse(record)).toEqual(record);
+    const withRepository = { ...record, repository: 'owner/repo' };
+    expect(autoCommitRecordSchema.parse(withRepository)).toEqual(withRepository);
+    for (const repository of ['', 'a'.repeat(501)])
+      expect(autoCommitRecordSchema.safeParse({ ...record, repository }).success).toBe(false);
+  });
+
   it('limits messages by UTF-8 bytes', () => {
     expect(
       autoCommitRecordSchema.safeParse({

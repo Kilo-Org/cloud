@@ -3,9 +3,12 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  isMcpDelegatedReadPath,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
+  MCP_ORG_PENDING_INTERACTIONS_PATH,
 } from '@kilocode/uts-contracts';
 import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
@@ -45,11 +48,6 @@ import {
   MAX_RESULT_BYTES,
   requestProtectedCall,
 } from './call';
-import {
-  isMcpDelegatedReadPath,
-  MCP_DELEGATED_READ_PATHS,
-  MCP_ORG_PENDING_INTERACTIONS_PATH,
-} from './uts/paths';
 import { resourceMetadataUrlOf } from './uts/reader';
 import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
 import { discoveryRoute } from './discovery';
@@ -146,7 +144,9 @@ import {
   FEEDBACK_CATEGORIES,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
+  MAX_FEEDBACK_PATH_LENGTH,
   MAX_FEEDBACK_TEXT_LENGTH,
+  MAX_FEEDBACK_TOOL_LENGTH,
   searchArgsSchema,
   sendFeedbackArgsSchema,
   submitOtpArgsSchema,
@@ -174,6 +174,7 @@ import {
 import { DelegationRefused } from './uts/delegation';
 import {
   InsufficientScopeError,
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   UnknownToolFailure,
@@ -217,36 +218,28 @@ for (const [path, row] of Object.entries(catalog)) {
 }
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
-const PARSE_ERROR = -32700;
-const INVALID_REQUEST = -32600;
-const METHOD_NOT_FOUND = -32601;
-const INVALID_PARAMS = -32602;
-/** A local or upstream failure that is not the caller's fault (retryable when marked so). */
-const INTERNAL_ERROR = -32000;
-/** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
-const UNAUTHORIZED = -32001;
-/** Legacy (2025-11-25 and earlier) resource-not-found code; 2026-07-28 uses INVALID_PARAMS (-32602). */
-const LEGACY_RESOURCE_NOT_FOUND = -32002;
+const PARSE_ERROR = JSON_RPC_ERROR_CODES.PARSE_ERROR;
+const INVALID_REQUEST = JSON_RPC_ERROR_CODES.INVALID_REQUEST;
+const METHOD_NOT_FOUND = JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND;
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
+const UNAUTHORIZED = JSON_RPC_ERROR_CODES.UNAUTHORIZED;
+const LEGACY_RESOURCE_NOT_FOUND = JSON_RPC_ERROR_CODES.LEGACY_RESOURCE_NOT_FOUND;
 
-const LEGACY_PROTOCOL_VERSION = '2025-11-25';
+const LEGACY_PROTOCOL_VERSIONS_ORDERED = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
+const LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS_ORDERED[0];
+const OLDEST_LEGACY_PROTOCOL_VERSION =
+  LEGACY_PROTOCOL_VERSIONS_ORDERED[LEGACY_PROTOCOL_VERSIONS_ORDERED.length - 1];
 export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [
   MODERN_PROTOCOL_VERSION,
-  '2025-11-25',
-  '2025-06-18',
-  '2025-03-26',
+  ...LEGACY_PROTOCOL_VERSIONS_ORDERED,
 ] as const;
 const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
   SUPPORTED_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
 );
-const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
-  '2025-03-26': true,
-  '2025-06-18': true,
-  '2025-11-25': true,
-};
-const TOOLS_WITH_PATH_HEADER: Readonly<Record<string, true>> = {
-  call: true,
-  call_protected: true,
-};
+const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
+  LEGACY_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
+);
 export const SERVER_INFO = {
   name: 'kilo-mcp',
   title: 'Kilo MCP',
@@ -481,12 +474,12 @@ const SEND_FEEDBACK_TOOL = {
       },
       tool: {
         type: 'string',
-        maxLength: 128,
+        maxLength: MAX_FEEDBACK_TOOL_LENGTH,
         description: 'Optional MCP tool name involved (for example "search" or "call").',
       },
       path: {
         type: 'string',
-        maxLength: 256,
+        maxLength: MAX_FEEDBACK_PATH_LENGTH,
         description: 'Optional catalog endpoint path involved (for example "organizations.list").',
       },
     },
@@ -566,6 +559,34 @@ const PROTECTED_TOOLS = [
     },
   },
 ] as const;
+
+/** Tool names whose published input schema declares `x-mcp-header: 'Path'`. */
+export function deriveToolsWithPathHeader(
+  tools: ReadonlyArray<{
+    name: string;
+    inputSchema: { properties: Record<string, unknown> };
+  }>
+): Readonly<Record<string, true>> {
+  const result: Record<string, true> = {};
+  for (const tool of tools) {
+    const declaresPathHeader = Object.values(tool.inputSchema.properties).some(
+      property =>
+        typeof property === 'object' &&
+        property !== null &&
+        (property as Record<string, unknown>)['x-mcp-header'] === 'Path'
+    );
+    if (declaresPathHeader) {
+      result[tool.name] = true;
+    }
+  }
+  return result;
+}
+
+const TOOLS_WITH_PATH_HEADER = deriveToolsWithPathHeader([
+  ...TOOLS,
+  SEND_FEEDBACK_TOOL,
+  ...PROTECTED_TOOLS,
+]);
 
 /**
  * Whether this grant may use the OTP-protected admin and debug tools. Fail-closed
@@ -1354,7 +1375,7 @@ async function handleRpcMessage(
   const trace = extractTraceContext(message.params, request);
   const effectiveProtocolVersion = isModern
     ? MODERN_PROTOCOL_VERSION
-    : (headerProtocolVersion ?? '2025-03-26');
+    : (headerProtocolVersion ?? OLDEST_LEGACY_PROTOCOL_VERSION);
 
   // Notifications carry no id and get no JSON-RPC response body.
   if (id === undefined && method.startsWith('notifications/')) {

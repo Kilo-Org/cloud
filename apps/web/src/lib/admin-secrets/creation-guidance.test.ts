@@ -1,5 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
+} from '@/lib/admin/admin-error-codes';
+import {
   ADDITIONAL_INFISICAL_AUTOMATED_ROTATION,
   ADDITIONAL_INFISICAL_DYNAMIC_SECRETS,
   LIVE_INFISICAL_FEATURES,
@@ -304,6 +308,14 @@ describe('formatSecretCrudRefusal', () => {
     const message = formatSecretCrudRefusal('uts_step_up_required', '/workloads/web');
     expect(message).toContain('Sign in again in this browser');
     expect(message.toLowerCase()).not.toContain('passkey');
+  });
+
+  it('pins the shared admin wire codes that drive refusal guidance', () => {
+    expect(STEP_UP_REQUIRED_ERROR).toBe('uts_step_up_required');
+    expect(APPROVAL_CONFIRMATION_EXPIRED_ERROR).toBe('approval_confirmation_expired');
+    expect(formatSecretCrudRefusal(STEP_UP_REQUIRED_ERROR, '/workloads/web')).toContain(
+      'fresh Kilo sign-in'
+    );
   });
 
   it('explains self-approval and settled-request refusals in plain English', () => {

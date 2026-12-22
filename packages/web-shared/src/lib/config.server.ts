@@ -1,6 +1,7 @@
+import { AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN } from '@kilocode/auto-routing-contracts';
 import { APP_URL, DEFAULT_APPLE_APP_BUNDLE_ID } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
@@ -370,8 +371,7 @@ export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
 );
 
 // Auto routing benchmark worker
-export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN =
-  'https://auto-routing-benchmark.kiloapps.io';
+export { AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN };
 export const AUTO_ROUTING_BENCHMARK_WORKER_URL = resolveProductionDefaultedUrl(
   getEnvVariable('AUTO_ROUTING_BENCHMARK_WORKER_URL'),
   AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,

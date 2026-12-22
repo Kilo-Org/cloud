@@ -13,12 +13,17 @@ import {
 import type { IdentityStore } from '../db/client';
 import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
+import { classifyFailure } from '../oauth/errors';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
-import { type JwksDocument, fetchIssuerJwks } from './ssrf-jwks';
+import { type IssuerJwksResult, fetchIssuerJwksWithStatus } from './ssrf-jwks';
 import {
   type StoredOidcTrustPolicy,
+  type WorkloadGrantType,
+  claimWorkloadDeniedAudit,
   listActiveOidcPoliciesForBot,
+  recordWorkloadTokenDenied,
+  recordWorkloadTokenIssued,
   touchOidcPolicyAndConsumeReplay,
 } from './store';
 import {
@@ -135,18 +140,26 @@ export interface WorkloadOidcMintError {
     | 'invalid_scope'
     | 'invalid_target'
     | 'invalid_dpop_proof'
+    | 'server_error'
     | 'temporarily_unavailable';
   description: string;
 }
 
+/** `unavailable`: a later mint can succeed. `misconfigured`: no retry fixes it. */
+export type WorkloadSignOutcome =
+  | { status: 'signed'; token: string }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason?: string };
+
 export type SignWorkloadInferenceToken = (claims: {
+  jti: string;
   sub: string;
   org: string;
   aud: string;
   scope: string;
   expiresInSeconds: number;
   sid?: string;
-}) => Promise<string>;
+}) => Promise<WorkloadSignOutcome>;
 
 export type ServiceAccountActiveStatus = 'active' | 'inactive' | 'unavailable';
 
@@ -159,16 +172,35 @@ export type IsServiceAccountActive = (
   botUserId: string
 ) => Promise<ServiceAccountActiveAnswer>;
 
-export async function exchangeWorkloadOidcToken(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  request: WorkloadOidcExchangeRequest;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } =
-    params;
+/** Runs one database phase of a grant on a request-scoped identity-store connection. */
+export type WorkloadStoreAccess = <Result>(
+  work: (store: IdentityStore) => Promise<Result>
+) => Promise<Result>;
+
+/** The store access a grant was given: a request session, or one direct store. */
+export type WorkloadStoreAccessSource =
+  | { store: IdentityStore; withStore?: WorkloadStoreAccess }
+  | { store?: undefined; withStore: WorkloadStoreAccess };
+
+/** Resolves the store access a grant was given: a request session, or one direct store. */
+export function storeAccessOf(params: WorkloadStoreAccessSource): WorkloadStoreAccess {
+  if (params.withStore !== undefined) return params.withStore;
+  if (params.store === undefined) throw new Error('identity store access is required');
+  const store = params.store;
+  return work => work(store);
+}
+
+export async function exchangeWorkloadOidcToken(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    environment: UtsEnvironment;
+    request: WorkloadOidcExchangeRequest;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } = params;
 
   if (
     request.subjectTokenType !== UTS_ID_TOKEN_TYPE_URN &&
@@ -234,10 +266,15 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
-  const allPolicies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
+  const access = storeAccessOf(params);
+  const allPolicies = await access(store =>
+    listActiveOidcPoliciesForBot(store, request.serviceAccountId)
+  );
   return await mintForTrustPolicies({
-    store,
+    withStore: access,
     utsIssuer,
+    environment: params.environment,
+    grantType: 'token_exchange',
     token: request.subjectToken,
     serviceAccountId: request.serviceAccountId,
     policies: allPolicies.filter(p => p.issuer === unverifiedIssuer),
@@ -247,6 +284,12 @@ export async function exchangeWorkloadOidcToken(params: {
     isServiceAccountActive,
     fetchImpl,
   });
+}
+
+/** The external token's `jti`; `jwtVerify` checks no type for it, and a plain JWT may omit it. */
+function externalTokenId(payload: VerifiedOidcJwt['payload']): string | undefined {
+  const jti: unknown = payload.jti;
+  return typeof jti === 'string' ? jti : undefined;
 }
 
 /** Whether `value` is a complete single-use assertion replay marker. */
@@ -267,40 +310,41 @@ function isReplayMarker(value: unknown): value is JtiUse {
  * Verifies `token` against each active trust policy of one managed service account for the
  * token's issuer, then mints that account's gateway inference token for the first policy whose
  * subject pattern and extra claims match and whose `accepts` holds for the verified payload.
- * Shared by the RFC 8693 workload exchange and the ID-JAG grant (src/oidc-exchange/id-jag.ts).
+ * Shared by the RFC 8693 workload exchange, the ID-JAG grant (src/oidc-exchange/id-jag.ts) and
+ * client_credentials (src/oidc-exchange/client-credentials.ts).
+ *
+ * The `token.issued` row is written only after the signer returned a token, and before the token
+ * leaves UTS, so every row names a signed token and every delivered token has a row. A token whose
+ * signature verified and that is then refused leaves a rate-limited `token.denied` row.
  */
-export async function mintForTrustPolicies(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  token: string;
-  serviceAccountId: string;
-  policies: readonly StoredOidcTrustPolicy[];
-  verify: { requireIat: boolean; typ?: string };
-  accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
-  /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
-  dpopProof?: DpopProof;
-  /**
-   * Optional single-use assertion replay marker derived from the verified JWT payload and recorded
-   * in `uts.dpop_proofs` with an expiry that outlives `exp + clockTolerance`.
-   */
-  assertionReplay?: (verified: VerifiedOidcJwt['payload']) => Promise<JtiUse>;
-  /** OAuth error code & HTTP status used when JWT verification or policy matching fails. */
-  authFailure?: { status: number; error: 'invalid_grant' | 'invalid_client' };
-  targetScope?: WorkloadExtAuthScope;
-  expiresIn?: number;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const {
-    store,
-    utsIssuer,
-    token,
-    policies,
-    signInferenceToken,
-    isServiceAccountActive,
-    fetchImpl,
-  } = params;
+export async function mintForTrustPolicies(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    environment: UtsEnvironment;
+    grantType: WorkloadGrantType;
+    token: string;
+    serviceAccountId: string;
+    policies: readonly StoredOidcTrustPolicy[];
+    verify: { requireIat: boolean; typ?: string };
+    accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
+    /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
+    dpopProof?: DpopProof;
+    /**
+     * Optional single-use assertion replay marker derived from the verified JWT payload and recorded
+     * in `uts.dpop_proofs` with an expiry that outlives `exp + clockTolerance`.
+     */
+    assertionReplay?: (verified: VerifiedOidcJwt['payload']) => Promise<JtiUse>;
+    /** OAuth error code & HTTP status used when JWT verification or policy matching fails. */
+    authFailure?: { status: number; error: 'invalid_grant' | 'invalid_client' };
+    targetScope?: WorkloadExtAuthScope;
+    expiresIn?: number;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, token, policies, signInferenceToken, isServiceAccountActive, fetchImpl } =
+    params;
   const targetScope = params.targetScope ?? WORKLOAD_OIDC_ALLOWED_SCOPE;
   const authFailure = params.authFailure ?? { status: 400, error: 'invalid_grant' as const };
   const firstPolicy = policies[0];
@@ -313,51 +357,95 @@ export async function mintForTrustPolicies(params: {
     };
   }
 
+  const access = storeAccessOf(params);
+  /** Audits the refusal of a verified external token; a failed write never changes the answer. */
+  const auditDenied = async (
+    policy: StoredOidcTrustPolicy,
+    payload: VerifiedOidcJwt['payload'],
+    reason: string
+  ): Promise<void> => {
+    if (!claimWorkloadDeniedAudit(policy.id, `${params.grantType}:${reason}`)) return;
+    try {
+      await access(store =>
+        recordWorkloadTokenDenied(store, {
+          environment: params.environment,
+          grantType: params.grantType,
+          policy,
+          subject: payload.sub,
+          externalTokenId: externalTokenId(payload),
+          scope: targetScope,
+          reason,
+        })
+      );
+    } catch (error) {
+      classifyFailure(error, 'workload_token_denied');
+    }
+  };
+
   // Always verify strictly against each stored policy's trusted issuer URL.
   let matchedPolicy: StoredOidcTrustPolicy | null = null;
   let matchedPayload: VerifiedOidcJwt['payload'] | null = null;
+  // The first policy that refused the token after its signature verified.
+  let verifiedRefusal: {
+    policy: StoredOidcTrustPolicy;
+    payload: VerifiedOidcJwt['payload'];
+    reason: string;
+  } | null = null;
   let issuerUnavailable = false;
   let refreshedThisRequest = false;
   // Request-scoped memoization: JWKS results are keyed by issuer (null = unavailable) and
   // verification outcomes by (issuer, expectedAudience) so multiple trust policies sharing an
   // issuer/audience do not repeat JWKS lookups or asymmetric signature verifications.
-  const jwksByIssuer = new Map<string, JwksDocument | null>();
+  const jwksByIssuer = new Map<string, IssuerJwksResult | null>();
   const outcomesByIssuer = new Map<string, Map<string, VerifyOidcJwtOutcome>>();
   for (const policy of policies) {
-    if (!policyAllowsWorkloadScope(policy, targetScope)) {
-      continue;
-    }
+    // The scope opt-in is decided after verification, so a verified token that asks for a scope its
+    // policy does not allow is audited.
+    const scopeAllowed = policyAllowsWorkloadScope(policy, targetScope);
     const expectedAudience = policy.audience ?? utsIssuer;
     const outcomesForIssuer = outcomesByIssuer.get(policy.issuer);
     let outcome = outcomesForIssuer?.get(expectedAudience);
     if (outcome === undefined) {
-      let jwks = jwksByIssuer.get(policy.issuer);
-      if (jwks === undefined) {
+      let keys = jwksByIssuer.get(policy.issuer);
+      if (keys === undefined) {
         try {
-          jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
-        } catch {
-          jwks = null;
+          keys = await fetchIssuerJwksWithStatus(policy.issuer, { fetcher: fetchImpl });
+        } catch (error) {
+          keys = null;
+          console.warn(
+            JSON.stringify({
+              event: 'uts.oidc.issuer_unavailable',
+              issuer: policy.issuer,
+              error: String(error),
+            })
+          );
         }
-        jwksByIssuer.set(policy.issuer, jwks);
+        jwksByIssuer.set(policy.issuer, keys);
       }
-      if (jwks === null) {
-        issuerUnavailable = true;
+      if (keys === null) {
+        if (scopeAllowed) issuerUnavailable = true;
         continue;
       }
 
       const expected = { ...params.verify, issuer: policy.issuer, audience: expectedAudience };
-      outcome = await verifyExternalOidcJwtDetailed(token, jwks, expected);
+      outcome = await verifyExternalOidcJwtDetailed(token, keys.jwks, {
+        ...expected,
+        declaredIssuer: keys.issuer,
+      });
       if (!outcome.ok && outcome.refreshable && !refreshedThisRequest) {
         // Retry at most once per request with cooldown-throttled forceRefresh ONLY when jose
         // reports a key mismatch or signature verification failure (possible JWKS rotation).
         refreshedThisRequest = true;
         try {
-          const refreshedJwks = await fetchIssuerJwks(policy.issuer, {
+          const refreshed = await fetchIssuerJwksWithStatus(policy.issuer, {
             fetcher: fetchImpl,
             forceRefresh: true,
           });
-          jwksByIssuer.set(policy.issuer, refreshedJwks);
-          outcome = await verifyExternalOidcJwtDetailed(token, refreshedJwks, expected);
+          jwksByIssuer.set(policy.issuer, refreshed);
+          outcome = await verifyExternalOidcJwtDetailed(token, refreshed.jwks, {
+            ...expected,
+            declaredIssuer: refreshed.issuer,
+          });
         } catch {
           // Do not convert a definitive token failure into 503 if forceRefresh fails.
         }
@@ -373,7 +461,13 @@ export async function mintForTrustPolicies(params: {
       continue;
     }
 
-    if (!matchOidcSubject(policy.subjectPattern, outcome.jwt.payload.sub)) {
+    const { payload } = outcome.jwt;
+    if (!scopeAllowed) {
+      verifiedRefusal ??= { policy, payload, reason: 'scope_not_allowed' };
+      continue;
+    }
+    if (!matchOidcSubject(policy.subjectPattern, payload.sub)) {
+      verifiedRefusal ??= { policy, payload, reason: 'subject_mismatch' };
       continue;
     }
     // A policy whose `extraClaims.scope` names any Kilo workload/MCP scope treats it as a
@@ -387,36 +481,46 @@ export async function mintForTrustPolicies(params: {
     if (pinsKiloScope) {
       const strictExtraClaims = { ...policy.extraClaims };
       delete strictExtraClaims['scope'];
-      if (!matchOidcExtraClaims(strictExtraClaims, outcome.jwt.payload)) {
+      if (!matchOidcExtraClaims(strictExtraClaims, payload)) {
+        verifiedRefusal ??= { policy, payload, reason: 'claims_mismatch' };
         continue;
       }
-      const rawScope = outcome.jwt.payload['scope'];
+      const rawScope = payload['scope'];
       const tokenScopes =
         typeof rawScope === 'string'
           ? rawScope.trim().split(/\s+/).filter(Boolean)
           : Array.isArray(rawScope)
             ? rawScope.filter((entry): entry is string => typeof entry === 'string')
             : [];
-      if (!tokenScopes.includes(targetScope)) continue;
-    } else if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
+      if (!tokenScopes.includes(targetScope)) {
+        verifiedRefusal ??= { policy, payload, reason: 'scope_not_granted' };
+        continue;
+      }
+    } else if (!matchOidcExtraClaims(policy.extraClaims, payload)) {
+      verifiedRefusal ??= { policy, payload, reason: 'claims_mismatch' };
       continue;
     }
-    if (params.accepts && !params.accepts(outcome.jwt.payload)) {
+    if (params.accepts && !params.accepts(payload)) {
+      verifiedRefusal ??= { policy, payload, reason: 'assertion_not_acceptable' };
       continue;
     }
 
     matchedPolicy = policy;
-    matchedPayload = outcome.jwt.payload;
+    matchedPayload = payload;
     break;
   }
 
   if (!matchedPolicy || !matchedPayload) {
+    if (verifiedRefusal) {
+      await auditDenied(verifiedRefusal.policy, verifiedRefusal.payload, verifiedRefusal.reason);
+    }
     if (issuerUnavailable) {
       return {
         ok: false,
         status: 503,
         error: 'temporarily_unavailable',
-        description: 'OIDC issuer JWKS temporarily unavailable',
+        description:
+          'OIDC issuer metadata or JWKS is unavailable, or its metadata does not name the trusted issuer',
       };
     }
     return {
@@ -455,6 +559,7 @@ export async function mintForTrustPolicies(params: {
     };
   }
   if (accountStatus !== 'active') {
+    await auditDenied(matchedPolicy, matchedPayload, 'service_account_inactive');
     return {
       ok: false,
       status: authFailure.status,
@@ -477,13 +582,15 @@ export async function mintForTrustPolicies(params: {
     }
     jtiUse = resolved;
   }
-  const replay = await touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
-    botUserId: matchedPolicy.botUserId,
-    authorityVersion,
-    lastUsedAt: matchedPolicy.lastUsedAt,
-    dpopProof,
-    jtiUse,
-  });
+  const replay = await access(store =>
+    touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
+      botUserId: matchedPolicy.botUserId,
+      authorityVersion,
+      lastUsedAt: matchedPolicy.lastUsedAt,
+      dpopProof,
+      jtiUse,
+    })
+  );
   if (replay.authorityFenced) {
     return {
       ok: false,
@@ -493,6 +600,7 @@ export async function mintForTrustPolicies(params: {
     };
   }
   if (replay.subjectRevoked) {
+    await auditDenied(matchedPolicy, matchedPayload, 'service_account_revoked');
     return {
       ok: false,
       status: authFailure.status,
@@ -501,6 +609,7 @@ export async function mintForTrustPolicies(params: {
     };
   }
   if (!replay.active) {
+    await auditDenied(matchedPolicy, matchedPayload, 'policy_revoked');
     return {
       ok: false,
       status: authFailure.status,
@@ -509,6 +618,7 @@ export async function mintForTrustPolicies(params: {
     };
   }
   if (dpopProof && !replay.dpopConsumed) {
+    await auditDenied(matchedPolicy, matchedPayload, 'dpop_replay');
     return {
       ok: false,
       status: 400,
@@ -517,16 +627,19 @@ export async function mintForTrustPolicies(params: {
     };
   }
   if (assertionReplay && !replay.assertionConsumed) {
+    await auditDenied(matchedPolicy, matchedPayload, 'assertion_replay');
     return {
       ok: false,
-      status: 401,
-      error: 'invalid_client',
-      description: 'the client assertion jti was used before',
+      status: authFailure.status,
+      error: authFailure.error,
+      description: 'the assertion jti was used before',
     };
   }
 
   const targetAudience = audienceOfScope(targetScope);
-  const accessToken = await signInferenceToken({
+  const tokenId = crypto.randomUUID();
+  const signed = await signInferenceToken({
+    jti: tokenId,
     sub: matchedPolicy.botUserId,
     org: matchedPolicy.orgId,
     aud: targetAudience,
@@ -534,10 +647,50 @@ export async function mintForTrustPolicies(params: {
     expiresInSeconds: ttl,
     sid: matchedPolicy.id,
   });
+  if (signed.status !== 'signed') {
+    console.error(
+      JSON.stringify({
+        event: 'uts.oidc.sign_failed',
+        status: signed.status,
+        ...(signed.status === 'misconfigured' ? { reason: signed.reason } : {}),
+        grantType: params.grantType,
+        policyId: matchedPolicy.id,
+      })
+    );
+    if (signed.status === 'misconfigured') {
+      return {
+        ok: false,
+        status: 500,
+        error: 'server_error',
+        description: 'Token signing is misconfigured',
+      };
+    }
+    return {
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: jtiUse
+        ? 'Token signing is temporarily unavailable; the single-use assertion was consumed, so generate a new one before retrying'
+        : 'Token signing is temporarily unavailable; retry the request',
+    };
+  }
+  await access(store =>
+    recordWorkloadTokenIssued(store, {
+      environment: params.environment,
+      grantType: params.grantType,
+      policy: matchedPolicy,
+      subject: matchedPayload.sub,
+      externalTokenId: externalTokenId(matchedPayload),
+      scope: targetScope,
+      tokenId,
+      audience: targetAudience,
+      lifetimeSeconds: ttl,
+    })
+  );
 
   return {
     ok: true,
-    accessToken,
+    accessToken: signed.token,
     expiresIn: ttl,
     scope: targetScope,
     orgId: matchedPolicy.orgId,

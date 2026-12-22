@@ -1,7 +1,5 @@
 import {
-  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_API_MCP_READ_SCOPE,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   KILO_MCP_AUDIENCE,
@@ -10,6 +8,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   THIRD_PARTY_CLIENTS,
   WORKLOAD_OIDC_CLIENT_ID,
+  isServiceAccountUserId,
   type UtsEnvironment,
   type UtsScopeEntry,
   utsVerifierScopeRegistry,
@@ -28,7 +27,7 @@ import { ORGANIZATION_ID_HEADER } from '../auth';
 import { AUTH_PATHS } from '../auth/http';
 import type { UtsForwardedAuth, UtsGrantProps } from '../types';
 import { utsTokenScope } from './bearer';
-import { createKiloApiAuthorizer, type KiloApiDelegation } from './delegation';
+import { createKiloApiAuthorizer, delegatedApiScope, type KiloApiDelegation } from './delegation';
 
 /** RFC 9728 metadata URL of a resource with a path (`/.well-known/...` inserted before it). */
 export function resourceMetadataUrlOf(resource: string): string {
@@ -233,7 +232,7 @@ export function createKiloMcpUts(): KiloMcpUts {
       if (entry.privileged || entry.patEligible) return misconfigured('scope_contract');
       const isWorkloadServiceAccount =
         caller.clientId === WORKLOAD_OIDC_CLIENT_ID &&
-        caller.subject.startsWith('bot-sa-') &&
+        isServiceAccountUserId(caller.subject) &&
         caller.org !== null &&
         (catalogScope === KILO_MCP_CATALOG_READ_SCOPE ||
           catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE);
@@ -279,19 +278,16 @@ export function createKiloMcpUts(): KiloMcpUts {
               ) {
                 return { status: 'failed' };
               }
-              const orgPending = props.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+              const dedicatedScope =
+                props.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+                  ? KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+                  : undefined;
+              const scope = delegatedApiScope(target, dedicatedScope);
               const exchanged = await deployment.delegation(
-                orgPending
-                  ? { ...request, scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE }
-                  : request
+                dedicatedScope === undefined ? request : { ...request, scope: dedicatedScope }
               );
               if (exchanged.status !== 'issued') return exchanged;
               request.signal.throwIfAborted();
-              const scope = orgPending
-                ? KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
-                : target === undefined
-                  ? KILO_API_MCP_READ_SCOPE
-                  : KILO_API_MCP_CALL_SCOPE;
               const verified = await verifierFor(deployment, 'kilo-api', resource).verify(
                 `Bearer ${exchanged.accessToken}`,
                 { issuer: 'uts', scope, requiresSession: true },

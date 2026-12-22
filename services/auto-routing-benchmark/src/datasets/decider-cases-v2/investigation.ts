@@ -1,9 +1,5 @@
+import { CODE_SYS, SYS_SYS } from '../decider-system-prompts';
 import type { DeciderCase } from '../decider-cases';
-
-const CODE_SYS =
-  'You are a precise coding assistant. Answer with only what is asked, no explanations.';
-const SYS_SYS =
-  'You are a precise systems engineer. Answer with only what is asked, no explanations.';
 
 export const INVESTIGATION_V2_CASES: readonly DeciderCase[] = [
   {

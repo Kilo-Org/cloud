@@ -17,8 +17,14 @@
 
 const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 
-const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
-  'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+const INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
+
+const ACCOUNT_OVERLOADED_MESSAGE =
+  'Your account is generating too much load on Durable Objects. Please back off and try again later.';
+
+const OVERLOADED_PREFIX = 'Durable Object is overloaded.';
+
+const RESET_PLATFORM_MESSAGES: readonly string[] = [
   "Durable Object's isolate exceeded its memory limit and was reset.",
   'Internal error while starting up Durable Object storage caused object to be reset',
   'Internal error in Durable Object storage caused object to be reset',
@@ -28,16 +34,49 @@ const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
   'Durable Object storage operation exceeded timeout which caused object to be reset',
   'Durable Object exceeded its CPU time limit and was reset.',
   'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
-  'internal error; reference = ',
   'Durable Object reset because its code was updated.',
   'Durable Object reset because its code was updated',
   "The Durable Object's code has been updated",
+];
+
+const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
+  ACCOUNT_OVERLOADED_MESSAGE,
+  ...RESET_PLATFORM_MESSAGES,
+  INTERNAL_ERROR_PREFIX,
   NETWORK_CONNECTION_LOST_MESSAGE,
 ];
 
-const OVERLOADED_PREFIX = 'Durable Object is overloaded.';
-
 const BROKEN_PLATFORM_MESSAGE = /^(?:(?:The )?Durable Object (?:is )?)?broken(?:[.:]|$)/;
+
+/**
+ * Bounded platform-failure reasons shared by callers that report diagnostics.
+ * The overload detail kinds preserve the exact platform text families without
+ * retaining the text itself.
+ */
+export type DurableObjectFailureKind =
+  | 'deadline_exceeded'
+  | 'internal_error'
+  | 'overloaded'
+  | 'overloaded_queued_requests'
+  | 'overloaded_queued_bytes'
+  | 'overloaded_queue_timeout'
+  | 'overloaded_object_rate'
+  | 'overloaded_account_rate'
+  | 'connection_lost'
+  | 'reset'
+  | 'broken'
+  | 'retryable';
+
+const OVERLOAD_DETAIL_KINDS: ReadonlyMap<string, DurableObjectFailureKind> = new Map([
+  ['Durable Object is overloaded. Too many requests queued.', 'overloaded_queued_requests'],
+  ['Durable Object is overloaded. Too much data queued.', 'overloaded_queued_bytes'],
+  ['Durable Object is overloaded. Requests queued for too long.', 'overloaded_queue_timeout'],
+  [
+    'Durable Object is overloaded. Too many requests for the same object within a 10 second window.',
+    'overloaded_object_rate',
+  ],
+  [ACCOUNT_OVERLOADED_MESSAGE, 'overloaded_account_rate'],
+]);
 
 const TRANSIENT_R2_ERROR_CODE = 10001;
 const R2_ERROR_CODE_SUFFIX = /\((\d{3,6})\)$/;
@@ -62,6 +101,57 @@ export function isTransientDurableObjectFailure(error: unknown): boolean {
     BROKEN_PLATFORM_MESSAGE.test(message) ||
     TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
   );
+}
+
+/**
+ * True only when `error` is a Durable Object overload: the platform's
+ * `overloaded` flag (when it survives the RPC boundary) or the documented
+ * overload texts. Transient resets and dropped connections are intentionally
+ * excluded so callers can distinguish backpressure from other failures.
+ */
+export function isDurableObjectOverloaded(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  if ('overloaded' in error && error.overloaded === true) return true;
+  if (!('message' in error) || typeof error.message !== 'string') return false;
+  return (
+    error.message.startsWith(OVERLOADED_PREFIX) || error.message === ACCOUNT_OVERLOADED_MESSAGE
+  );
+}
+
+/**
+ * Classify a Durable Object platform failure into a bounded reason, or
+ * `undefined` when the error is not a recognized platform failure. Recognized
+ * message families take precedence over the call-scope deadline and platform
+ * flags where they disagree so a specific overload kind is never lost when the
+ * RPC boundary preserves both.
+ */
+export function classifyDurableObjectFailure(error: unknown): DurableObjectFailureKind | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  const message =
+    'message' in error && typeof error.message === 'string' ? error.message : undefined;
+  if (message !== undefined) {
+    if (message.startsWith(INTERNAL_ERROR_PREFIX)) return 'internal_error';
+    const detailKind = OVERLOAD_DETAIL_KINDS.get(message);
+    if (detailKind !== undefined) return detailKind;
+  }
+  if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
+  if ('overloaded' in error && error.overloaded === true) return 'overloaded';
+  if (message !== undefined) {
+    if (message.startsWith(OVERLOADED_PREFIX)) return 'overloaded';
+    if (message === NETWORK_CONNECTION_LOST_MESSAGE) return 'connection_lost';
+    if (RESET_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))) {
+      return 'reset';
+    }
+    if (BROKEN_PLATFORM_MESSAGE.test(message)) return 'broken';
+  }
+  if ('retryable' in error && error.retryable === true) return 'retryable';
+  if (
+    message !== undefined &&
+    TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
+  ) {
+    return 'retryable';
+  }
+  return undefined;
 }
 
 /**

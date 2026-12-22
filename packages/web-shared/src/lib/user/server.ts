@@ -395,7 +395,12 @@ function browserSignedOut(
  * own status and flags, and is never cached. Its logs name no account. Only a session the app
  * authorized for an unblocked account moves its idle clock.
  */
-type UtsBrowserSessionReadOptions = { freshIssuerRead?: boolean; touch?: false };
+type UtsBrowserSessionReadOptions = {
+  freshIssuerRead?: boolean;
+  touch?: false;
+  /** Reuse an authority snapshot the caller already read for this exact cookie header. */
+  authorityRead?: BrowserAuthorityRead;
+};
 
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
@@ -644,7 +649,10 @@ const SAFE_DRIVER_CODE = /^[A-Z0-9_]{1,32}$/;
  * statement and its parameters (the subject id among them) never reach a log, Sentry or the
  * response.
  */
-function reportAccountCheckFailure(path: 'bearer' | 'browser_session', failure: Error): void {
+function reportAccountCheckFailure(
+  path: 'bearer' | 'browser_session' | 'legacy_bearer',
+  failure: Error
+): void {
   const cause: unknown = failure.cause;
   const code =
     typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
@@ -691,13 +699,15 @@ async function resolveScopedBrowserSession(
     return null;
   }
   const canReusePreloadedUser =
+    options.authorityRead === undefined &&
     !options.freshIssuerRead &&
     hasWarmScopedUtsSessionReadFn !== null &&
     hasWarmScopedUtsSessionReadFn(cookieHeader);
   const preloaded = canReusePreloadedUser
     ? await readBrowserAuthorityWithUser(cookieHeader, secure)
     : undefined;
-  const authority = preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
+  const authority =
+    options.authorityRead ?? preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
   if (authority.kind === 'initial' || authority.kind === 'unbound' || authority.kind === 'stale') {
     // An unused binding alone must not outrank a switch-off legacy session.
     return tagged ? { ...browserSignedOut(), authorityRead: authority } : null;
@@ -845,8 +855,17 @@ export type BrowserSessionState =
   | (ActiveBrowserSession<string> & { isNewUser: boolean })
   | BrowserSessionFailure;
 
-export async function getBrowserSessionState(): Promise<BrowserSessionState> {
-  return (await getBrowserSessionStateWithAuthority()).state;
+export type BrowserSessionStateReadOptions = {
+  /** Reuse a browser-authority snapshot already read for the same request. */
+  authorityRead?: BrowserAuthorityRead;
+  /** Request headers captured before async I/O, so the caller's cookie header is read once. */
+  requestHeaders?: Headers;
+};
+
+export async function getBrowserSessionState(
+  options?: BrowserSessionStateReadOptions
+): Promise<BrowserSessionState> {
+  return (await getBrowserSessionStateWithAuthority(options)).state;
 }
 
 /**
@@ -855,14 +874,17 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
  * route) reuses the row instead of reading it a second time; every downstream lock and CAS
  * still decides. Undefined on the unscoped UTS and legacy paths, which read no authority row.
  */
-export async function getBrowserSessionStateWithAuthority(): Promise<{
+export async function getBrowserSessionStateWithAuthority(
+  options: BrowserSessionStateReadOptions = {}
+): Promise<{
   state: BrowserSessionState;
   authorityRead?: BrowserAuthorityRead;
 }> {
-  const requestHeaders = await headers();
+  const requestHeaders = options.requestHeaders ?? (await headers());
   const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
     includeVerifiedExpiry: true,
     requestHeaders,
+    authorityRead: options.authorityRead,
   });
   if (result === null) return { state: { status: 'signed_out' } };
   const { status, authorityRead } = result;
@@ -1007,8 +1029,9 @@ export type GetAuthResponse =
       authTimeFromStepUp?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
-       * Set when the request's browser session could not be checked: the request is neither
-       * signed in nor signed out, and the answer is a retryable 503.
+       * Set when the request's presented credential could not be checked (a browser session, a
+       * legacy or account bearer, or a credential exchange): the request is neither signed in nor
+       * signed out, and the answer is a retryable 503.
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
@@ -1261,6 +1284,8 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
 type SessionReadOptions = {
   includeVerifiedExpiry?: true;
   requestHeaders?: Headers;
+  /** Reuse an authority snapshot already read for this request instead of querying it again. */
+  authorityRead?: BrowserAuthorityRead;
   /**
    * Ask UTS for the session instead of reusing this instance's read. Credential issuance and staff
    * step-up need the issuer's current answer, or a session the issuer ended elsewhere could act for
@@ -1714,46 +1739,48 @@ export async function getUserFromBearerForCredentialExchange(
   policy: KiloCredentialExchangeEligibilityPolicy
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
+  if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   if (auth.claims.env !== process.env.NODE_ENV) {
     return authError(401, 'Unauthorized', auth.userId);
   }
 
-  const user = await findUserById(auth.userId, db);
-  if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-
-  const result = await validateUserAuthorization({
-    kiloUserId: auth.userId,
-    user,
-    opts: { adminOnly: false },
-    isNewUser: false,
-  });
-  if (!result.user) return result;
-  if (!isKiloCredentialExchangeEligible(auth, policy)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-  // A credential exchange mints a fresh credential, so its device-session
-  // check reads the primary like `getUserFromAccountBearer`: a session
-  // revoked on another instance must not exchange inside the per-instance
-  // cache window and extend the revoked access by the new credential's life.
-  const { deviceSessionId } = auth.claims;
-  if (deviceSessionId !== undefined) {
-    const session = await checkDeviceSession(deviceSessionId, auth.userId, {
-      read: 'primary',
-      refusal: 'rejected-credential',
-    });
-    if (!session.accepted) {
-      return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
-        credentialsRejected: session.credentialsRejected,
-      });
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(auth.userId, db);
+    if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
+      return authError(401, 'Unauthorized', auth.userId);
     }
-    return { ...result, deviceSessionId };
-  }
-  return result;
+
+    const result = await validateUserAuthorization({
+      kiloUserId: auth.userId,
+      user,
+      opts: { adminOnly: false },
+      isNewUser: false,
+    });
+    if (!result.user) return result;
+    if (!isKiloCredentialExchangeEligible(auth, policy)) {
+      return authError(401, 'Unauthorized', auth.userId);
+    }
+    // A credential exchange mints a fresh credential, so its device-session
+    // check reads the primary like `getUserFromAccountBearer`: a session
+    // revoked on another instance must not exchange inside the per-instance
+    // cache window and extend the revoked access by the new credential's life.
+    const { deviceSessionId } = auth.claims;
+    if (deviceSessionId !== undefined) {
+      const session = await checkDeviceSession(deviceSessionId, auth.userId, {
+        read: 'primary',
+        refusal: 'rejected-credential',
+      });
+      if (!session.accepted) {
+        return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
+          credentialsRejected: session.credentialsRejected,
+        });
+      }
+      return { ...result, deviceSessionId };
+    }
+    return result;
+  });
 }
 
 // Spreading the shared `ReadonlySet<string>` widens the literal array to `string[]`, so the
@@ -1774,7 +1801,7 @@ export async function getUserFromAccountBearer(
   options?: { organizationHeader?: string | null }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
+  if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   const { userId, claims, claimNames } = auth;
@@ -1791,46 +1818,48 @@ export async function getUserFromAccountBearer(
   ) {
     return authError(401, 'Unauthorized', userId);
   }
-  const user = await findUserById(userId, db);
-  if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
-    return authError(401, 'Unauthorized', userId);
-  }
-  const organizationHeader = options?.organizationHeader;
-  const organizationId =
-    organizationHeader === undefined
-      ? claims.organizationId
-      : requestOrganizationId(claims.organizationId, organizationHeader);
-  const result = await validateUserAuthorization({
-    kiloUserId: userId,
-    user,
-    opts: { adminOnly: false },
-    organizationId: organizationHeader === undefined ? undefined : organizationId,
-  });
-  if (!result.user) return result;
-
-  if (deviceSessionId !== undefined) {
-    // This path answers immediately, so it reads the primary instead of the
-    // cached answer: a session created moments ago must authenticate its first
-    // request, and a revocation must not wait out the cache window. Its refusal
-    // is plain — the rejected-credential flag is deliberately not set here —
-    // because this path reports only that the account binding no longer works.
-    const session = await checkDeviceSession(deviceSessionId, userId, {
-      read: 'primary',
-      refusal: 'plain',
-    });
-    if (!session.accepted) {
-      return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, userId);
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(userId, db);
+    if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+      return authError(401, 'Unauthorized', userId);
     }
-  }
+    const organizationHeader = options?.organizationHeader;
+    const organizationId =
+      organizationHeader === undefined
+        ? claims.organizationId
+        : requestOrganizationId(claims.organizationId, organizationHeader);
+    const result = await validateUserAuthorization({
+      kiloUserId: userId,
+      user,
+      opts: { adminOnly: false },
+      organizationId: organizationHeader === undefined ? undefined : organizationId,
+    });
+    if (!result.user) return result;
 
-  // Without a profile scope the caller authorizes the route against the signed binding.
-  return {
-    ...result,
-    organizationId,
-    ...(claims.organizationId !== undefined && {
-      signedOrganizationId: claims.organizationId.toLowerCase(),
-    }),
-  };
+    if (deviceSessionId !== undefined) {
+      // This path answers immediately, so it reads the primary instead of the
+      // cached answer: a session created moments ago must authenticate its first
+      // request, and a revocation must not wait out the cache window. Its refusal
+      // is plain — the rejected-credential flag is deliberately not set here —
+      // because this path reports only that the account binding no longer works.
+      const session = await checkDeviceSession(deviceSessionId, userId, {
+        read: 'primary',
+        refusal: 'plain',
+      });
+      if (!session.accepted) {
+        return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, userId);
+      }
+    }
+
+    // Without a profile scope the caller authorizes the route against the signed binding.
+    return {
+      ...result,
+      organizationId,
+      ...(claims.organizationId !== undefined && {
+        signedOrganizationId: claims.organizationId.toLowerCase(),
+      }),
+    };
+  });
 }
 
 export async function getUserFromAccountBearerOrUts(
@@ -1874,6 +1903,31 @@ const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false
  * its verifier, browser signer or browser-session setup is unavailable, or the account read failed.
  */
 const UTS_RETRY_AFTER_SECONDS = 60;
+
+/**
+ * A presented credential that could not be checked (its verifier or the account read is
+ * unavailable): a retryable 503 that never downgrades to anonymous, never rejects the credential,
+ * and carries no sign-out hint.
+ */
+function credentialCheckUnavailable(error: string): GetAuthResponse {
+  return authError(503, error, '?', {
+    authorizationRefused: true,
+    sessionCheckUnavailable: { retryAfterSeconds: UTS_RETRY_AFTER_SECONDS },
+  });
+}
+
+async function withLegacyAccountCheck(
+  read: () => Promise<GetAuthResponse>
+): Promise<GetAuthResponse> {
+  try {
+    return await read();
+  } catch (error) {
+    const failure = findDatabaseQueryError(error);
+    if (failure === null) throw error;
+    reportAccountCheckFailure('legacy_bearer', failure);
+    return credentialCheckUnavailable('Account check unavailable');
+  }
+}
 
 /**
  * An answer of the `kilo-api` bearer gate. `utsRefusal` types it: routes and the tRPC context send
@@ -2309,7 +2363,7 @@ async function resolveUserFromAuth(
     try {
       signingSecret = await readKiloBearerSecret(bearer);
     } catch {
-      return authError(503, 'Token verification unavailable', '?', { authorizationRefused: true });
+      return credentialCheckUnavailable('Token verification unavailable');
     }
     const decodedPayload = decoded !== null && typeof decoded !== 'string' ? decoded : null;
     const decodedRuntimeAuthorization: unknown = decodedPayload?.runtimeAuthorization;
@@ -2367,95 +2421,97 @@ async function resolveUserFromAuth(
       !cloudAgentRuntimeProxied &&
       (opts.requestPathname === '/api/user' ||
         opts.requestPathname === '/api/upload-cli-session-blob-v2');
-    let user = await findUserById(kiloUserId, scope || primaryProfile ? db : readDb);
-    let deletedOnPrimary = false;
-    if (primaryProfile && !user) {
-      // A replica-only account rejects the credential; an unknown account is "User not found".
-      const replica = await readDb.query.kilocode_users.findFirst({
-        where: eq(kilocode_users.id, kiloUserId),
-        columns: { id: true },
-      });
-      deletedOnPrimary = replica !== undefined;
-    } else if (webAdmission && !primaryProfile && user) {
-      const admission = await db.query.kilocode_users.findFirst({
-        where: eq(kilocode_users.id, user.id),
-        columns: {
-          id: true,
-          api_token_pepper: true,
-          blocked_at: true,
-          blocked_reason: true,
-          is_admin: true,
-          is_super_admin: true,
-          can_view_sessions: true,
-          can_manage_credits: true,
-          can_export_api_request_logs: true,
-          can_use_internal_read_proxy: true,
-          can_access_factory: true,
-        },
-      });
-      if (admission) user = { ...user, ...admission };
-      else deletedOnPrimary = true;
-    }
+    return withLegacyAccountCheck(async () => {
+      let user = await findUserById(kiloUserId, scope || primaryProfile ? db : readDb);
+      let deletedOnPrimary = false;
+      if (primaryProfile && !user) {
+        // A replica-only account rejects the credential; an unknown account is "User not found".
+        const replica = await readDb.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, kiloUserId),
+          columns: { id: true },
+        });
+        deletedOnPrimary = replica !== undefined;
+      } else if (webAdmission && !primaryProfile && user) {
+        const admission = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: {
+            id: true,
+            api_token_pepper: true,
+            blocked_at: true,
+            blocked_reason: true,
+            is_admin: true,
+            is_super_admin: true,
+            can_view_sessions: true,
+            can_manage_credits: true,
+            can_export_api_request_logs: true,
+            can_use_internal_read_proxy: true,
+            can_access_factory: true,
+          },
+        });
+        if (admission) user = { ...user, ...admission };
+        else deletedOnPrimary = true;
+      }
 
-    if (
-      deletedOnPrimary ||
-      (user &&
-        !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper))
-    ) {
-      return authError(401, 'Invalid API token', kiloUserId, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    // A token-bound organization is signed; the request header is mutable.
-    // Legacy and personal tokens intentionally continue to use the header.
-    const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
-    if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
-      return authError(403, 'Scoped organization mismatch', scope.ownerId, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    const organizationId = scope
-      ? (scope.organizationId ?? undefined)
-      : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
-    // The token's own organization is signed, unlike the request header: it is what a procedure
-    // naming another organization must be refused against.
-    const signedOrganizationId = (
-      scope ? scope.organizationId : authorizationValidationResult.organizationId
-    )?.toLowerCase();
-    const botId = authorizationValidationResult.botId;
-    const deviceSessionId = authorizationValidationResult.deviceSessionId;
+      if (
+        deletedOnPrimary ||
+        (user &&
+          !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper))
+      ) {
+        return authError(401, 'Invalid API token', kiloUserId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      // A token-bound organization is signed; the request header is mutable.
+      // Legacy and personal tokens intentionally continue to use the header.
+      const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
+      if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
+        return authError(403, 'Scoped organization mismatch', scope.ownerId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      const organizationId = scope
+        ? (scope.organizationId ?? undefined)
+        : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
+      // The token's own organization is signed, unlike the request header: it is what a procedure
+      // naming another organization must be refused against.
+      const signedOrganizationId = (
+        scope ? scope.organizationId : authorizationValidationResult.organizationId
+      )?.toLowerCase();
+      const botId = authorizationValidationResult.botId;
+      const deviceSessionId = authorizationValidationResult.deviceSessionId;
 
-    const result = await validateUserAuthorization({
-      kiloUserId,
-      user,
-      opts,
-      isNewUser: false,
-      organizationId,
-      internalApiUse,
-      fromDb: scope ? db : readDb,
-      blacklistDb: webAdmission ? db : undefined,
-      botId,
-      tokenSource,
-      deviceSessionId,
-      cloudAgentAuthority: scope,
-      cloudAgentRuntimeProxied,
+      const result = await validateUserAuthorization({
+        kiloUserId,
+        user,
+        opts,
+        isNewUser: false,
+        organizationId,
+        internalApiUse,
+        fromDb: scope ? db : readDb,
+        blacklistDb: webAdmission ? db : undefined,
+        botId,
+        tokenSource,
+        deviceSessionId,
+        cloudAgentAuthority: scope,
+        cloudAgentRuntimeProxied,
+      });
+      if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
+        return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      if (signedOrganizationId === undefined || !result.user) return result;
+      return { ...result, signedOrganizationId };
     });
-    if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
-      return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    if (signedOrganizationId === undefined || !result.user) return result;
-    return { ...result, signedOrganizationId };
   }
 
   // Administrative requests start on primary; verified sessions may retry only their account read.
@@ -2582,11 +2638,17 @@ async function resolveUserFromSession(
 async function resolveBrowserSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
-  { includeVerifiedExpiry, requestHeaders, freshIssuerRead }: CapturedSessionReadOptions
+  {
+    includeVerifiedExpiry,
+    requestHeaders,
+    freshIssuerRead,
+    authorityRead,
+  }: CapturedSessionReadOptions
 ): Promise<BrowserSessionResolution | null> {
   try {
     const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {
       freshIssuerRead,
+      authorityRead,
     });
     if (scoped !== null) return scoped;
     const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, { freshIssuerRead });

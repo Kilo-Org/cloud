@@ -249,6 +249,39 @@ describe.skipIf(!PG15_SUPER_URL)(
             )
           `);
         await admin.query(`
+            CREATE TABLE public.user_push_tokens (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              user_id text NOT NULL REFERENCES public.kilocode_users(id) ON DELETE CASCADE,
+              token text NOT NULL,
+              platform text NOT NULL,
+              app_version text,
+              locale text,
+              uts_sid text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now()
+            )
+          `);
+        await admin.query(`
+            CREATE TABLE public.user_activity_tokens (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              user_id text NOT NULL REFERENCES public.kilocode_users(id) ON DELETE CASCADE,
+              token text NOT NULL,
+              kind text NOT NULL,
+              platform text NOT NULL,
+              organization_id text,
+              session_id text,
+              grant_id text,
+              grant_revision bigint,
+              grant_expires_at timestamptz,
+              retired_at timestamptz,
+              operation_sequence bigint NOT NULL DEFAULT 0,
+              uts_sid text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now(),
+              superseded_at timestamptz
+            )
+          `);
+        await admin.query(`
             CREATE TABLE public.device_session_realtime_closes (
               id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
               kilo_user_id text NOT NULL,
@@ -329,6 +362,21 @@ describe.skipIf(!PG15_SUPER_URL)(
              VALUES ('hash-pre', $1, '2027-01-01T00:00:00Z', $2)`,
           [preSession, PRE_CUTOFF]
         );
+        await admin.query(`
+          INSERT INTO public.user_push_tokens (user_id, token, platform, uts_sid) VALUES
+            ('user-legacy', 'legacy-push', 'ios', NULL),
+            ('user-legacy', 'grant-push', 'ios', 'sid-grant'),
+            ('user-removed', 'bystander-push', 'ios', NULL)
+        `);
+        await admin.query(`
+          INSERT INTO public.user_activity_tokens
+            (user_id, token, kind, platform, grant_id, retired_at, operation_sequence, uts_sid)
+             VALUES
+            ('user-legacy', 'legacy-activity', 'ios_activity', 'ios', NULL, NULL, 0, NULL),
+            ('user-legacy', 'retired-widget', 'ios_widget', 'ios', NULL, '2026-11-01T00:00:00Z', 2, NULL),
+            ('user-legacy', 'grant-widget', 'ios_widget', 'ios', 'grant-1', NULL, 0, NULL),
+            ('user-legacy', 'grant-activity', 'ios_push_to_start', 'ios', NULL, NULL, 0, 'sid-grant')
+        `);
         await admin.query('RESET ROLE');
       });
 
@@ -518,12 +566,30 @@ describe.skipIf(!PG15_SUPER_URL)(
           deviceAuthSessionsBefore: 0,
         });
 
-        const beforeApply = await withClient(appPgUrl, admin =>
-          admin.query<{ revoked: string }>(
+        await withClient(appPgUrl, async admin => {
+          const sessions = await admin.query<{ revoked: string }>(
             `SELECT count(*)::text AS revoked FROM public.device_sessions WHERE revoked_at IS NOT NULL`
-          )
-        );
-        expect(beforeApply.rows[0]?.revoked).toBe('0');
+          );
+          expect(sessions.rows[0]?.revoked).toBe('0');
+          // The read-lane dry run must leave every legacy delivery row in place.
+          const pushes = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_push_tokens ORDER BY token'
+          );
+          expect(pushes.rows.map(row => row.token)).toEqual([
+            'bystander-push',
+            'grant-push',
+            'legacy-push',
+          ]);
+          const activities = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_activity_tokens ORDER BY token'
+          );
+          expect(activities.rows.map(row => row.token)).toEqual([
+            'grant-activity',
+            'grant-widget',
+            'legacy-activity',
+            'retired-widget',
+          ]);
+        });
 
         const revokeApply = runOperator(revokeArgs('apply', 'write'), leaseEnv(writeLease, 900));
         expect(revokeApply.status, revokeApply.stderr).toBe(0);
@@ -561,6 +627,18 @@ describe.skipIf(!PG15_SUPER_URL)(
           expect(closes.rows).toEqual([
             { receiver: 'event-service', status: 'pending' },
             { receiver: 'session-ingest', status: 'pending' },
+          ]);
+          const pushes = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_push_tokens ORDER BY token'
+          );
+          expect(pushes.rows.map(row => row.token)).toEqual(['bystander-push', 'grant-push']);
+          const activities = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_activity_tokens ORDER BY token'
+          );
+          expect(activities.rows.map(row => row.token)).toEqual([
+            'grant-activity',
+            'grant-widget',
+            'retired-widget',
           ]);
         });
 

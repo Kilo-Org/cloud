@@ -11,6 +11,9 @@ import type { Env } from '../env';
  */
 export const PAT_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 
+/** The shared SQL cutoff, derived from the in-memory cadence so both halves cannot drift. */
+const LAST_USED_CUTOFF = sql`now() - make_interval(secs => ${PAT_TOUCH_INTERVAL_MS / 1000})`;
+
 /** The most PAT ids one isolate remembers; the least recently used leaves first. */
 export const PAT_TOUCH_MEMORY = 4_096;
 
@@ -229,7 +232,7 @@ export async function touchPatLastUsed(
             inArray(personalAccessTokens.id, ids),
             eq(personalAccessTokens.status, 'active'),
             sql`(${personalAccessTokens.lastUsedAt} is null
-                 or ${personalAccessTokens.lastUsedAt} < now() - interval '1 hour')`
+                 or ${personalAccessTokens.lastUsedAt} < ${LAST_USED_CUTOFF})`
           )
         )
     )
@@ -349,7 +352,7 @@ export async function touchBotKeyLastUsed(
             inArray(orgBotKeys.id, ids),
             inArray(orgBotKeys.status, ['active', 'kept', 'flagged']),
             sql`(${orgBotKeys.lastUsedAt} is null
-                 or ${orgBotKeys.lastUsedAt} < now() - interval '1 hour')`
+                 or ${orgBotKeys.lastUsedAt} < ${LAST_USED_CUTOFF})`
           )
         )
     )

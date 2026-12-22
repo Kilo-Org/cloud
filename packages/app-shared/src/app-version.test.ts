@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
 
-import { compareAppVersions, isAppVersionAtLeast, isVersionBelow } from './app-version';
+import {
+  APP_CLIENT_HEADER,
+  APP_PLATFORM_HEADER,
+  APP_VERSION_HEADER,
+  APP_VERSION_MAX_LENGTH,
+  APP_VERSION_PATTERN,
+  KNOWN_PLATFORMS,
+  MOBILE_CLIENT,
+  appPlatformForOs,
+  compareAppVersions,
+  isAppVersion,
+  isAppVersionAtLeast,
+  isKnownPlatform,
+  isMobileClient,
+  isVersionBelow,
+} from './app-version';
 
 describe('isVersionBelow', () => {
   it('returns true when current is below minimum', () => {
@@ -62,5 +77,36 @@ describe('isAppVersionAtLeast', () => {
     expect(isAppVersionAtLeast(null, '1.0.6')).toBe(false);
     expect(isAppVersionAtLeast(undefined, '1.0.6')).toBe(false);
     expect(isAppVersionAtLeast('', '1.0.6')).toBe(false);
+  });
+});
+
+describe('mobile app metadata contract', () => {
+  it('owns the wire header names and mobile client value', () => {
+    expect(APP_CLIENT_HEADER).toBe('x-kilo-client');
+    expect(APP_PLATFORM_HEADER).toBe('x-kilo-app-platform');
+    expect(APP_VERSION_HEADER).toBe('x-kilo-app-version');
+    expect(MOBILE_CLIENT).toBe('mobile');
+    expect(isMobileClient('mobile')).toBe(true);
+    expect(isMobileClient('web')).toBe(false);
+  });
+
+  it('allowlists exactly ios and android and maps mobile OS names', () => {
+    expect(KNOWN_PLATFORMS).toEqual(['ios', 'android']);
+    expect(isKnownPlatform('ios')).toBe(true);
+    expect(isKnownPlatform('android')).toBe(true);
+    expect(isKnownPlatform('web')).toBe(false);
+    expect(isKnownPlatform(null)).toBe(false);
+    expect(appPlatformForOs('ios')).toBe('ios');
+    expect(appPlatformForOs('android')).toBe('android');
+    expect(appPlatformForOs('web')).toBe('android');
+  });
+
+  it('owns the version shape and 32-character cap', () => {
+    expect(APP_VERSION_MAX_LENGTH).toBe(32);
+    expect(APP_VERSION_PATTERN.test('1.0.13')).toBe(true);
+    expect(isAppVersion('1.0.13')).toBe(true);
+    expect(isAppVersion('1.0.13-beta')).toBe(false);
+    expect(isAppVersion('')).toBe(false);
+    expect(isAppVersion(null)).toBe(false);
   });
 });

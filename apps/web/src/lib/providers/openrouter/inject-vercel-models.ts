@@ -20,6 +20,7 @@ import {
   maxEndpointPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
+import { vercelProviderIcon } from '@/lib/providers/vercel-provider-logos';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
 export type ProviderModelData = Array<{
@@ -87,7 +88,7 @@ const vercelOnlyProviderMetadata = new Map<string, VercelOnlyProviderMetadata>(
   })
 );
 
-function createVercelOnlyProvider(providerId: string): OpenRouterProvider {
+function createVercelOnlyProvider(providerId: string, logoUrl?: string): OpenRouterProvider {
   const metadata = vercelOnlyProviderMetadata.get(providerId);
   const displayName = normalizePublicInferenceProvider(providerId).name;
   return {
@@ -103,10 +104,7 @@ function createVercelOnlyProvider(providerId: string): OpenRouterProvider {
         privacyPolicyURL: metadata.privacyPolicyURL,
       }),
     },
-    icon: {
-      url: `https://placehold.co/100?text=${providerId.slice(0, 2).toUpperCase()}&font=roboto`,
-      className: 'rounded-sm',
-    },
+    icon: vercelProviderIcon(providerId, logoUrl),
   };
 }
 
@@ -363,6 +361,7 @@ async function getVercelOnlyOfferings(
  */
 export async function injectVercelModels({
   vercelModels,
+  vercelProviderLogos,
   openRouterCatalogModels,
   openRouterModelIds,
   providerModelData,
@@ -370,6 +369,7 @@ export async function injectVercelModels({
   updatedAt,
 }: {
   vercelModels: GatewayModelMap;
+  vercelProviderLogos?: ReadonlyMap<string, string>;
   openRouterCatalogModels: readonly { id: string; name: string }[];
   openRouterModelIds: Iterable<string>;
   providerModelData: ProviderModelData;
@@ -440,7 +440,7 @@ export async function injectVercelModels({
           continue;
         }
         const providerData: ProviderData = {
-          provider: createVercelOnlyProvider(providerId),
+          provider: createVercelOnlyProvider(providerId, vercelProviderLogos?.get(providerId)),
           models: [],
           trainingPolicySource: 'endpoints',
         };

@@ -5,6 +5,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { z } from 'zod';
+import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import {
   AlertTriangle,
   Bot,
@@ -262,7 +263,7 @@ export function mapActiveSessionRow(params: {
   return {
     gitBranch: params.gitBranch ?? null,
     id: params.id,
-    isCloudAgent: params.connectionId === 'cloud-agent',
+    isCloudAgent: params.connectionId === CLOUD_AGENT_CONNECTION_ID,
     repository: params.gitUrl ?? null,
     status: params.status,
     title: params.title ?? null,

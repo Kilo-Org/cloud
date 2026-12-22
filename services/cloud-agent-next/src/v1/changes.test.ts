@@ -186,6 +186,91 @@ describe('the captured change file read', () => {
     expect(await response.text()).toBe('export const a = 1;\n');
   });
 
+  it('answers a matching If-None-Match with 304, the strong ETag and no body', async () => {
+    for (const header of ['"9"', '"8", "9"', 'W/"9"', '*']) {
+      const control = controlStub({ file: result });
+
+      const response = await readChangeFile(
+        env,
+        auth,
+        control,
+        worktreeId,
+        repositoryWorkspace,
+        { path: 'src/a.ts', scope: 'uncommitted', revision: 9 },
+        header
+      );
+
+      expect(response.status, header).toBe(304);
+      expect(response.headers.get('etag'), header).toBe('"9"');
+      expect(response.headers.get('cache-control'), header).toBe('no-store');
+      expect(await response.text(), header).toBe('');
+      expect(control.getSavedWorktreeFile).toHaveBeenCalledExactlyOnceWith(worktreeId, {
+        path: 'src/a.ts',
+        scope: 'uncommitted',
+        expectedRevision: 9,
+      });
+    }
+  });
+
+  it('keeps the 200 representation for non-matching or malformed If-None-Match', async () => {
+    for (const header of ['"8"', 'W/"8"', 'w/"9"', '"9', '9', '"9", bad', '"9",', '*, "9"', '']) {
+      const control = controlStub({ file: result });
+
+      const response = await readChangeFile(
+        env,
+        auth,
+        control,
+        worktreeId,
+        repositoryWorkspace,
+        { path: 'src/a.ts', scope: 'uncommitted', revision: 9 },
+        header
+      );
+
+      expect(response.status, header).toBe(200);
+      expect(response.headers.get('etag'), header).toBe('"9"');
+      expect(response.headers.get('cache-control'), header).toBe('no-store');
+      expect(response.headers.get('content-type'), header).toBe('application/octet-stream');
+      expect(response.headers.get('content-length'), header).toBe('20');
+      expect(await response.text(), header).toBe('export const a = 1;\n');
+    }
+  });
+
+  it('keeps error responses ahead of If-None-Match evaluation', async () => {
+    const stale = controlStub({ file: { status: 'stale', currentRevision: 12 } });
+    await expect(
+      readChangeFile(
+        env,
+        auth,
+        stale,
+        worktreeId,
+        repositoryWorkspace,
+        { path: 'src/a.ts', revision: 9 },
+        '"9"'
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'revision_mismatch' });
+
+    const unavailable = controlStub({
+      file: {
+        ...result,
+        file: {
+          ...file,
+          content: { status: 'unavailable', reason: 'too_large' },
+        },
+      },
+    });
+    await expect(
+      readChangeFile(
+        env,
+        auth,
+        unavailable,
+        worktreeId,
+        repositoryWorkspace,
+        { path: 'src/a.ts', revision: 9 },
+        '*'
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'content_unavailable' });
+  });
+
   it('answers a stale tuple with 409 revision_mismatch and the current revision', async () => {
     const control = controlStub({ file: { status: 'stale', currentRevision: 12 } });
 

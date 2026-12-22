@@ -12,6 +12,7 @@ import {
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from './internal-read-proxy';
 import {
+  AI_ATTRIBUTION_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_SCOPES,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
@@ -68,6 +69,8 @@ import {
   STS_WEB_UTS_SIGN_IN_RESOLVE,
   STS_WEB_UTS_SSO_RESOLVE,
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
   USAGE_INGEST_CANARY_TOKEN,
   WEB_CANARY_TOKEN,
   stsScope,
@@ -129,6 +132,8 @@ export {
   STS_WEB_UTS_SIGN_IN_RESOLVE,
   STS_WEB_UTS_SSO_RESOLVE,
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
 };
 
 /**
@@ -183,18 +188,29 @@ export const STS_O11Y_ALERTING_READ = stsScope('o11y', 'alerting.read');
 export const STS_O11Y_ALERTING_WRITE = stsScope('o11y', 'alerting.write');
 
 /**
+ * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
+ * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
+ * other workload is refused, and a receiver checks the same list as defense in depth.
+ */
+export const STS_SCOPE_WORKLOADS = {
+  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
+  [STS_O11Y_ALERTING_READ.scope]: ['web'],
+  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+/**
  * The web app's AI attribution debug page reads one file's attribution events and debug data
  * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
  * (`apps/web/src/lib/ai-attribution-service.ts`). The Worker's `GET /admin/health` and
  * `GET /admin/attributions` take the same scope. Only the `web` workload may send it.
  */
-export const STS_AI_ATTRIBUTION_ADMIN_READ = stsScope('ai-attribution', 'admin.read');
+export const STS_AI_ATTRIBUTION_ADMIN_READ = stsScope(AI_ATTRIBUTION_AUDIENCE, 'admin.read');
 
 /**
  * The same debug page deletes one attribution and its line records
  * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
  */
-export const STS_AI_ATTRIBUTION_ADMIN_WRITE = stsScope('ai-attribution', 'admin.write');
+export const STS_AI_ATTRIBUTION_ADMIN_WRITE = stsScope(AI_ATTRIBUTION_AUDIENCE, 'admin.write');
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = stsScope('security-sync', 'manual-sync.enqueue');
@@ -446,12 +462,6 @@ export const STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE = stsScope(
   'kiloclaw.scheduled-actions.write'
 );
 
-/** The web app dispatches a user data export; the user assertion is verified separately. */
-export const STS_USER_DATA_EXPORT_DISPATCH = stsScope('user-data-export', 'internal.dispatch');
-
-/** The web app requests a download URL for a user data export. */
-export const STS_USER_DATA_EXPORT_DOWNLOAD = stsScope('user-data-export', 'internal.download');
-
 /** These scopes authenticate Web as the caller, not the user or organization it acts for. */
 export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
 
@@ -588,6 +598,7 @@ export const STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE = stsScope(
 export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
+export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes. The Cloud Agent

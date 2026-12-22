@@ -3,6 +3,7 @@ import {
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   InternalReadProxyServiceErrorSchema,
 } from './internal-read-proxy';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 
 /** The internal-auth counter dataset written by workers and relayed to Axiom by o11y. */
 export const INTERNAL_AUTH_ANALYTICS_DATASET = 'kilo_internal_auth';
@@ -18,12 +19,27 @@ export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
 ] as const;
 
 export const InternalReadProxyAeSqlRequestSchema = z.strictObject({
-  sql: z.string().trim().min(1).max(16_384),
-  maxRows: z.number().int().min(1).max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS).optional(),
-  timeoutMs: z.number().int().min(1_000).max(30_000).optional(),
+  sql: z
+    .string()
+    .trim()
+    .min(1)
+    .max(internalReadProxyCliContract.bounds.analyticsEngine.maxSqlChars),
+  maxRows: z
+    .number()
+    .int()
+    .min(internalReadProxyCliContract.bounds.analyticsEngine.minMaxRows)
+    .max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS)
+    .optional(),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(internalReadProxyCliContract.bounds.analyticsEngine.minTimeoutMs)
+    .max(internalReadProxyCliContract.bounds.analyticsEngine.maxTimeoutMs)
+    .optional(),
 });
 
-export const INTERNAL_READ_PROXY_AE_MAX_COLUMNS = 200;
+export const INTERNAL_READ_PROXY_AE_MAX_COLUMNS =
+  internalReadProxyCliContract.bounds.maxResultColumns;
 
 export const InternalReadProxyAeColumnSchema = z.strictObject({
   name: z.string(),

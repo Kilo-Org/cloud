@@ -3,18 +3,34 @@
  * mounted can only ever write its own account's keys: a stale document or a stale result cannot
  * put data back under another account's key, and a cleanup deletes exactly one account's key set.
  */
-export const AGENT_CONVERSATION_ITEM_STORE_KEY = 'local:kiloAgentConversationItem' as const;
-
-export const ACCOUNT_SCOPED_STORE_KEYS = [
-  'local:kiloAgentConversation',
-  'local:kiloAgentConversations',
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  'local:kiloAgentDrafts',
-  'local:kiloRemoteMcpServers',
-  'local:kiloRemoteMcpTools',
-] as const;
-
-export type AccountScopedStoreKey = (typeof ACCOUNT_SCOPED_STORE_KEYS)[number];
+export const ACCOUNT_STORE_KEYS = {
+  agentConversation: 'local:kiloAgentConversation',
+  agentConversationItem: 'local:kiloAgentConversationItem',
+  agentConversations: 'local:kiloAgentConversations',
+  agentDrafts: 'local:kiloAgentDrafts',
+  agentWorkflows: 'local:kiloAgentWorkflows',
+  agentWorkflowsIndex: 'local:kiloAgentWorkflowsIndex',
+  agentWorkflowsIndexRevision: 'local:kiloAgentWorkflowsIndexRevision',
+  pendingWorkflowSave: 'local:kiloPendingWorkflowSave',
+  remoteMcpServers: 'local:kiloRemoteMcpServers',
+  remoteMcpTools: 'local:kiloRemoteMcpTools',
+  workflowSettings: 'local:kiloWorkflowSettings',
+} as const;
+export type AccountScopedStoreKey = (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACCOUNT_STORE_KEYS];
+export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze([
+  ACCOUNT_STORE_KEYS.agentConversation,
+  ACCOUNT_STORE_KEYS.agentConversations,
+  ACCOUNT_STORE_KEYS.agentConversationItem,
+  ACCOUNT_STORE_KEYS.agentDrafts,
+  ACCOUNT_STORE_KEYS.agentWorkflows,
+  ACCOUNT_STORE_KEYS.agentWorkflowsIndex,
+  ACCOUNT_STORE_KEYS.agentWorkflowsIndexRevision,
+  ACCOUNT_STORE_KEYS.pendingWorkflowSave,
+  ACCOUNT_STORE_KEYS.remoteMcpServers,
+  ACCOUNT_STORE_KEYS.remoteMcpTools,
+  ACCOUNT_STORE_KEYS.workflowSettings,
+] as const);
+export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
 
 /** One account's per-conversation events key; unscoped keys use an empty account slot. */
 export const conversationItemStoreKey = (

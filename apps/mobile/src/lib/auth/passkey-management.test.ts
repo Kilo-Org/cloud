@@ -111,10 +111,13 @@ describe('management proof refusals', () => {
       challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f',
     });
 
-    expect(postAuthMock).toHaveBeenCalledWith('/api/auth/native/otp', {
-      email: 'person@example.com',
-      admission: ADMISSION,
-    });
+    expect(postAuthMock).toHaveBeenCalledWith(
+      '/api/auth/passkey/management/email-code',
+      {
+        admission: ADMISSION,
+      },
+      {}
+    );
   });
 
   it('sends no proofless OTP request when the device cannot attest', async () => {
@@ -146,6 +149,32 @@ describe('management proof refusals', () => {
       failure: 'admission-required',
     });
     expect(postAuthMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps send RATE_LIMITED, UNAUTHORIZED, and device-unsupported refusals to distinct failures', async () => {
+    postAuthMock.mockResolvedValueOnce(refusal('RATE_LIMITED', 429));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'rate-limited',
+    });
+
+    postAuthMock.mockResolvedValueOnce(refusal('UNAUTHORIZED', 401));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'session-ended',
+    });
+
+    postAuthMock.mockResolvedValueOnce(refusal('invalid_token', 401));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'session-ended',
+    });
+
+    postAuthMock.mockResolvedValueOnce(refusal('PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED', 403));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'device-unsupported',
+    });
   });
 
   it('keeps a failed unknown-key recovery retryable rather than terminal', async () => {

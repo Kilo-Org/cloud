@@ -46,11 +46,16 @@ function sameAllocation(a: AwsStackProxyGrant, b: AwsStackProxyGrant) {
  * Every grant drops when the link stops renewing them, and each affected connection closes.
  */
 export function createGrantRegistry(
-  input: GrantAuthority & { now?: () => number; maxConnectionsPerAllocation?: number }
+  input: GrantAuthority & {
+    now?: () => number;
+    maxConnectionsPerAllocation?: number;
+    onExpired?: () => void;
+  }
 ) {
   const entries = new Map<string, Entry>();
   const now = input.now ?? Date.now;
   const maxConnections = input.maxConnectionsPerAllocation ?? 32;
+  let valid = false;
   let freshUntil = 0;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
@@ -76,25 +81,59 @@ export function createGrantRegistry(
     if (entries.size >= AWS_STACK_PROXY_MAX_GRANTS) throw new Error('Too many stack proxy grants');
     entries.set(grant.address, { grant, connections: new Set() });
   }
-  function renew(freshForMs: number) {
-    freshUntil = now() + freshForMs;
+  function expire() {
     clearTimeout(expiry);
-    expiry = setTimeout(dropAll, freshForMs);
+    expiry = undefined;
+    const wasValid = valid;
+    valid = false;
+    freshUntil = 0;
+    dropAll();
+    if (wasValid) input.onExpired?.();
+  }
+  function extend(freshForMs: number, sentAt?: number) {
+    const receivedAt = now();
+    const anchoredAt = sentAt === undefined ? receivedAt : Math.min(sentAt, receivedAt);
+    const deadline = anchoredAt + freshForMs;
+    const remainingMs = deadline - receivedAt;
+    if (remainingMs <= 0) return false;
+    clearTimeout(expiry);
+    freshUntil = deadline;
+    expiry = setTimeout(expire, remainingMs);
+    return true;
+  }
+  function renew(freshForMs: number, sentAt?: number) {
+    if (!valid || freshUntil <= now()) {
+      if (valid || expiry !== undefined) expire();
+      return false;
+    }
+    if (!extend(freshForMs, sentAt)) {
+      expire();
+      return false;
+    }
+    return true;
   }
   function fresh() {
-    return freshUntil > now();
+    return valid && freshUntil > now();
   }
 
   return {
-    /** The first message on each link. It replaces every grant, or changes nothing if invalid. */
-    replace(grants: readonly AwsStackProxyGrant[], freshForMs: number) {
+    /**
+     * The first message on each link. It replaces every grant, or changes nothing if invalid.
+     * A snapshot whose anchored freshness already elapsed fails closed without activating grants.
+     */
+    replace(grants: readonly AwsStackProxyGrant[], freshForMs: number, sentAt?: number) {
       const addresses = new Set(grants.map(grant => grant.address));
       if (addresses.size !== grants.length || grants.length > AWS_STACK_PROXY_MAX_GRANTS)
         throw new Error('Invalid stack proxy grant snapshot');
+      if (!extend(freshForMs, sentAt)) {
+        expire();
+        return false;
+      }
       for (const [address, entry] of [...entries])
         if (!addresses.has(address)) drop(address, entry);
       for (const grant of grants) put(grant);
-      renew(freshForMs);
+      valid = true;
+      return true;
     },
     put,
     /** Removes the grant only while it still belongs to the named allocation. */
@@ -103,6 +142,8 @@ export function createGrantRegistry(
       if (entry?.grant.allocationId === allocationId) drop(address, entry);
     },
     renew,
+    /** Whether the registry still holds an unexpired snapshot. */
+    fresh,
     /** The current grant of a client address, for the sandbox VM endpoints. */
     lookup(source: string | undefined): AwsStackProxyGrant | undefined {
       const address = sourceAddress(source);
@@ -153,6 +194,8 @@ export function createGrantRegistry(
     },
     close() {
       clearTimeout(expiry);
+      expiry = undefined;
+      valid = false;
       freshUntil = 0;
       dropAll();
     },

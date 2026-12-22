@@ -139,4 +139,152 @@ describe('stack proxy grants by source address', () => {
     (await grants.acquire('10.0.1.20', 'example.com', () => {}, signal())).release();
     grants.close();
   });
+
+  it('refuses renewals after expiry and requires a fresh snapshot to restore grants', async () => {
+    vi.useFakeTimers();
+    const onExpired = vi.fn();
+    const grants = createGrantRegistry({ ...registry().authority, onExpired });
+    grants.replace([grant()], 30_000);
+    const close = vi.fn();
+    const lease = await grants.acquire('10.0.1.20', 'example.com', close, signal());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(close).toHaveBeenCalledOnce();
+    expect(grants.fresh()).toBe(false);
+    expect(grants.renew(30_000)).toBe(false);
+    expect(onExpired).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(grants.renew(30_000)).toBe(false);
+    expect(onExpired).toHaveBeenCalledOnce();
+    expect(() => lease.policy()).toThrow();
+
+    grants.replace([grant()], 12_000);
+    expect(grants.fresh()).toBe(true);
+    expect(grants.lookup('10.0.1.20')?.sandboxId).toBe('sbx_test');
+    expect(grants.renew(12_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(grants.lookup('10.0.1.20')).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(onExpired).toHaveBeenCalledTimes(2);
+    grants.close();
+  });
+
+  it('rejects a renewal that lands on the exact expiry boundary before the timer callback', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const onExpired = vi.fn();
+    const grants = createGrantRegistry({ ...registry().authority, onExpired });
+    grants.replace([grant()], 30_000);
+    vi.setSystemTime(start + 30_000);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.renew(30_000)).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(onExpired).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(grants.renew(30_000)).toBe(false);
+    expect(onExpired).toHaveBeenCalledOnce();
+    grants.close();
+  });
+});
+
+describe('stack proxy grant freshness anchored to send time', () => {
+  it('deducts snapshot transit delay from freshness so grants expire at sentAt + freshForMs', async () => {
+    vi.useFakeTimers();
+    const sentAt = Date.now();
+    const { grants } = registry();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(grants.replace([grant()], 30_000, sentAt)).toBe(true);
+    const close = vi.fn();
+    await grants.acquire('10.0.1.20', 'example.com', close, signal());
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(grants.fresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(close).toHaveBeenCalledOnce();
+    grants.close();
+  });
+
+  it('fails closed on a stale snapshot without activating its grants or keeping old ones', async () => {
+    vi.useFakeTimers();
+    const sentAt = Date.now();
+    const authority = registry().authority;
+    const onExpired = vi.fn();
+    const grants = createGrantRegistry({ ...authority, onExpired });
+    grants.replace([grant()], 30_000, sentAt);
+    const close = vi.fn();
+    const lease = await grants.acquire('10.0.1.20', 'example.com', close, signal());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(grants.replace([grant(next)], 10_000, sentAt)).toBe(false);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(close).toHaveBeenCalledOnce();
+    expect(onExpired).toHaveBeenCalledOnce();
+    expect(() => lease.policy()).toThrow();
+
+    const emptyExpired = vi.fn();
+    const empty = createGrantRegistry({ ...authority, onExpired: emptyExpired });
+    expect(empty.replace([grant(next)], 10_000, sentAt)).toBe(false);
+    expect(empty.fresh()).toBe(false);
+    expect(empty.lookup('10.0.1.20')).toBeUndefined();
+    expect(emptyExpired).not.toHaveBeenCalled();
+    grants.close();
+    empty.close();
+  });
+
+  it('anchors a delayed renewal to heartbeat send time instead of receipt time', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const { grants } = registry();
+    grants.replace([grant()], 30_000, start);
+    const close = vi.fn();
+    await grants.acquire('10.0.1.20', 'example.com', close, signal());
+    await vi.advanceTimersByTimeAsync(10_000);
+    const heartbeatSentAt = Date.now();
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(grants.renew(30_000, heartbeatSentAt)).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_999);
+    expect(grants.fresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(close).toHaveBeenCalledOnce();
+    grants.close();
+  });
+
+  it('expires immediately when a delayed renewal arrives after its anchored deadline', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const authority = registry().authority;
+    const onExpired = vi.fn();
+    const grants = createGrantRegistry({ ...authority, onExpired });
+    grants.replace([grant()], 30_000, start);
+    const close = vi.fn();
+    await grants.acquire('10.0.1.20', 'example.com', close, signal());
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(grants.renew(5_000, start)).toBe(false);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(close).toHaveBeenCalledOnce();
+    expect(onExpired).toHaveBeenCalledOnce();
+    grants.close();
+  });
+
+  it('clamps a send timestamp ahead of local now after a backward clock step', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const { grants } = registry();
+    grants.replace([grant()], 30_000, start);
+    vi.setSystemTime(start + 10_000);
+    const heartbeatSentAt = start + 10_000;
+    vi.setSystemTime(start + 2_000);
+    expect(grants.renew(30_000, heartbeatSentAt)).toBe(true);
+    vi.setSystemTime(start + 31_999);
+    expect(grants.fresh()).toBe(true);
+    vi.setSystemTime(start + 32_000);
+    expect(grants.fresh()).toBe(false);
+    grants.close();
+  });
 });

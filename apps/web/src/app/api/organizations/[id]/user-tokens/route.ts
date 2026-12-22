@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import type { BrowserInheritedMembership } from '@kilocode/uts-contracts';
+import { AI_ATTRIBUTION_AUDIENCE, type BrowserInheritedMembership } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -60,7 +60,7 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
   if (
     (inherited && inheritedMembership === undefined) ||
     role === 'billing_manager' ||
-    (scope.startsWith('ai-attribution:') && role === 'admin')
+    (scope.startsWith(`${AI_ATTRIBUTION_AUDIENCE}:`) && role === 'admin')
   ) {
     return NextResponse.json(
       { error: 'Organization role cannot issue this resource token' },

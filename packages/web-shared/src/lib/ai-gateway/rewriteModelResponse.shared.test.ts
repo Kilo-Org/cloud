@@ -1,12 +1,18 @@
 import { beforeEach, describe, test, expect, jest } from '@jest/globals';
 import {
+  FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS,
+  KEEP_ALIVE_COMMENT,
+  MAX_CAPTURED_RESPONSE_BYTES,
   forwardErrorResponse,
   rewriteErrorBodyIds,
   rewriteJsonResponse,
   rewriteResponseMetadata,
+  rewriteSseStream,
+  startFirstByteKeepAlive,
   type RequestLogCapture,
   type ResponseUsageContext,
   type ResponseMetadata,
+  type StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 
 function params(response: Response, mutate: (body: { value?: number }) => void) {
@@ -37,7 +43,95 @@ function jsonResponse(text: string, init: ResponseInit = {}) {
   });
 }
 
+function sseResponse(body: ReadableStream<Uint8Array>): Response {
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+function rewriteTestSse(
+  response: Response,
+  options: {
+    capture?: RequestLogCapture;
+    streamObserver?: StreamObserver;
+    onEvent?: (
+      event: unknown,
+      writer: { send: (data: unknown, eventName?: string) => void },
+      json: unknown
+    ) => string | undefined;
+  } = {}
+) {
+  return rewriteSseStream({
+    responseParams: {
+      response,
+      vercelRequestId: null,
+      capture: options.capture ?? null,
+      reasoningEffort: null,
+      usageContext: {
+        requested_model: 'upstream-model',
+        provider: 'openrouter',
+        is_free: true,
+        pricing: null,
+        user_byok: false,
+        api_kind: 'chat_completions',
+      },
+      responseIds: {
+        usageId: '00000000-0000-7000-8000-000000000001',
+        onUpstreamId: () => {},
+      },
+      ...(options.streamObserver ? { streamObserver: options.streamObserver } : {}),
+    },
+    headers: new Headers({ 'content-type': 'text/event-stream' }),
+    kind: 'chat_completions',
+    acceptsDone: false,
+    onEvent:
+      options.onEvent ??
+      ((
+        _event: unknown,
+        writer: { send: (data: unknown, eventName?: string) => void },
+        json: unknown
+      ) => {
+        writer.send(json);
+        return undefined;
+      }),
+    makeReadError: ({ message, errorType }) => ({ error: { message, error_type: errorType } }),
+  });
+}
+
+function makeStreamObserver(): StreamObserver {
+  return { onError: jest.fn(), onReadError: jest.fn(), onCancel: jest.fn() };
+}
+
+async function readOutput(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let out = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+  }
+  out += decoder.decode();
+  return out;
+}
+
 describe('rewriteJsonResponse', () => {
+  test('rewrites the full JSON body even when its UTF-8 log prefix ends mid-character', async () => {
+    const prefix = '{"padding":"';
+    const padding = 'a'.repeat(MAX_CAPTURED_RESPONSE_BYTES - prefix.length - 1);
+    const { args, capture } = params(jsonResponse(`${prefix}${padding}🌍","value":1}`), body => {
+      body.value = 2;
+    });
+    capture.onTruncated = jest.fn();
+    const result = await rewriteJsonResponse(args);
+    expect(result.status).toBe(201);
+    expect((await result.text()).endsWith('🌍","value":2}')).toBe(true);
+    expect(capture.onTruncated).toHaveBeenCalledTimes(1);
+    expect(capture.setReadError).not.toHaveBeenCalled();
+    const logged = jest.mocked(capture.setBody).mock.calls[0][0];
+    expect(logged.length).toBe(MAX_CAPTURED_RESPONSE_BYTES - 1);
+    expect(logged.endsWith('a')).toBe(true);
+  }, 20_000);
+
   test('returns the mutated body with the upstream status and the given headers', async () => {
     const { args, capture } = params(jsonResponse('{"value":1}'), body => {
       body.value = 2;
@@ -112,6 +206,382 @@ describe('rewriteJsonResponse', () => {
     expect(capture.setReadError).toHaveBeenCalledWith(error);
     expect(capture.setBody).not.toHaveBeenCalled();
     expect(mutate).not.toHaveBeenCalled();
+  });
+});
+
+describe('rewriteSseStream', () => {
+  test('does not wait for a pending upstream cancellation after a terminal event', async () => {
+    const encoder = new TextEncoder();
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"terminal":true}\n\n'));
+      },
+      cancel: upstreamCancel,
+    });
+    const capture = params(jsonResponse(''), () => {}).capture;
+
+    const result = rewriteTestSse(sseResponse(body), {
+      capture,
+      onEvent: (_event, writer, json) => {
+        writer.send(json);
+        return 'terminal';
+      },
+    });
+    await Promise.race([
+      readOutput(result),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('stream waited for upstream cancellation')), 1000);
+      }),
+    ]);
+
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+    expect(capture.setBody).toHaveBeenCalledTimes(1);
+  });
+
+  test('cancels upstream when an unexpected stream error ends the rewrite', async () => {
+    const encoder = new TextEncoder();
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {not-json}\n\n'));
+      },
+      cancel: upstreamCancel,
+    });
+
+    const result = rewriteTestSse(sseResponse(body));
+    const reader = result.body!.getReader();
+    await Promise.race([
+      expect(reader.read()).rejects.toBeInstanceOf(SyntaxError),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('stream waited for upstream cancellation')), 1000);
+      }),
+    ]);
+
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  test('does not decode an unbounded terminal-event tail', async () => {
+    const encoder = new TextEncoder();
+    const terminal = encoder.encode('data: {"terminal":true}\n\n');
+    const tailLength = 4 * 1024 * 1024;
+    const chunk = new Uint8Array(terminal.byteLength + tailLength);
+    chunk.set(terminal);
+    chunk.fill(0x78, terminal.byteLength);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const decodeSpy = jest.spyOn(TextDecoder.prototype, 'decode');
+    try {
+      const result = rewriteTestSse(sseResponse(body), {
+        onEvent: () => 'stop',
+      });
+      await readOutput(result);
+      const largestDecode = decodeSpy.mock.calls.reduce((largest, [input]) => {
+        const size = input instanceof Uint8Array ? input.byteLength : 0;
+        return Math.max(largest, size);
+      }, 0);
+      expect(largestDecode).toBeLessThan(1024 * 1024);
+    } finally {
+      decodeSpy.mockRestore();
+    }
+  });
+
+  test('only reads upstream while the client has demand', async () => {
+    const encoder = new TextEncoder();
+    const totalChunks = 10;
+    let upstreamPulls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const index = upstreamPulls++;
+        if (index >= totalChunks) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(encoder.encode(`data: {"index":${index}}\n\n`));
+      },
+    });
+
+    const result = rewriteTestSse(sseResponse(body));
+    const reader = result.body!.getReader();
+    const decoder = new TextDecoder();
+    let output = '';
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(upstreamPulls).toBeLessThan(totalChunks);
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        output += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+      }
+      output += decoder.decode();
+
+      expect(output).toContain('"index":0');
+      expect(output).toContain(`"index":${totalChunks - 1}`);
+      expect(upstreamPulls).toBeGreaterThanOrEqual(totalChunks);
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  });
+
+  test('pauses a large upstream chunk when demand is exhausted and resumes without data loss', async () => {
+    const encoder = new TextEncoder();
+    const count = 600;
+    const payload = Array.from(
+      { length: count },
+      (_value, index) => `data: {"i":${index},"pad":"${'x'.repeat(100)}"}\n\n`
+    ).join('');
+    const bytes = encoder.encode(payload);
+    expect(bytes.byteLength).toBeGreaterThanOrEqual(64 * 1024);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    });
+    const processed: number[] = [];
+
+    const result = rewriteTestSse(sseResponse(body), {
+      onEvent: (_event, writer, json) => {
+        const { i } = json as { i: number };
+        processed.push(i);
+        writer.send({ i });
+        return undefined;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(processed).toEqual([0]);
+
+    const output = await readOutput(result);
+    expect(processed).toEqual(Array.from({ length: count }, (_value, index) => index));
+    const delivered = output
+      .trim()
+      .split('\n\n')
+      .map(block => JSON.parse(block.slice('data: '.length)).i);
+    expect(delivered).toEqual(Array.from({ length: count }, (_value, index) => index));
+  });
+
+  test('cancels upstream and settles capture once when the client cancels', async () => {
+    const encoder = new TextEncoder();
+    const upstreamCancel = jest.fn(() => {});
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"id":"gen-1"}\n\n'));
+      },
+      cancel: upstreamCancel,
+    });
+    const capture = params(jsonResponse(''), () => {}).capture;
+    const streamObserver = makeStreamObserver();
+
+    const result = rewriteTestSse(sseResponse(body), { capture, streamObserver });
+    const reader = result.body!.getReader();
+    await reader.read();
+    await reader.cancel('client gone');
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(streamObserver.onCancel).toHaveBeenCalledTimes(1);
+    expect(streamObserver.onReadError).not.toHaveBeenCalled();
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+    expect(capture.setReadError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'data: {"id":"gen-1"}\n\n'
+    );
+    expect(capture.setBody).not.toHaveBeenCalled();
+  });
+
+  test('does not wait for a pending upstream cancellation when the client cancels', async () => {
+    const encoder = new TextEncoder();
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"id":"gen-1"}\n\n'));
+      },
+      cancel: upstreamCancel,
+    });
+    const capture = params(jsonResponse(''), () => {}).capture;
+
+    const result = rewriteTestSse(sseResponse(body), { capture });
+    const reader = result.body!.getReader();
+    await reader.read();
+    await Promise.race([
+      reader.cancel(),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('client cancel waited for upstream cancellation')), 1000);
+      }),
+    ]);
+
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+  });
+
+  test('bounds the captured stream body while continuing to process events', async () => {
+    const encoder = new TextEncoder();
+    const fill = 'a'.repeat(1024 * 1024);
+    const event = encoder.encode(`data: {"x":"${fill}"}\n\n`);
+    const finalEvent = encoder.encode(`data: {"x":"${fill}","final":true}\n\n`);
+    const eventCount = Math.ceil(MAX_CAPTURED_RESPONSE_BYTES / event.byteLength) + 1;
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= eventCount) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(sent++ === eventCount - 1 ? finalEvent : event);
+      },
+    });
+    const setBody = jest.fn();
+    const capture = {
+      ...params(jsonResponse(''), () => {}).capture,
+      setBody,
+      onTruncated: jest.fn(),
+    };
+    let processed = 0;
+
+    const result = rewriteTestSse(sseResponse(body), {
+      capture,
+      onEvent: (_event, writer, json) => {
+        processed += 1;
+        if ((json as { final?: boolean }).final) writer.send(json as object);
+        return undefined;
+      },
+    });
+    const output = await readOutput(result);
+
+    expect(capture.setReadError).not.toHaveBeenCalled();
+    expect(processed).toBe(eventCount);
+    expect(output).toContain('"final":true');
+    expect(setBody).toHaveBeenCalledTimes(1);
+    const captured = setBody.mock.calls[0]?.[0] as string;
+    expect(captured.length).toBe(MAX_CAPTURED_RESPONSE_BYTES);
+    expect(capture.onTruncated).toHaveBeenCalledTimes(1);
+  }, 20_000);
+});
+
+describe('startFirstByteKeepAlive', () => {
+  test('does not start when the cancellation signal is already aborted', () => {
+    let controller!: ReadableStreamDefaultController<string>;
+    const reader = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+    }).getReader();
+    const abort = new AbortController();
+    abort.abort();
+    try {
+      expect(
+        startFirstByteKeepAlive(controller, {
+          enabled: true,
+          response: new Response(''),
+          signal: abort.signal,
+        })
+      ).toBeNull();
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  });
+
+  test('requires a cancellation signal to start', () => {
+    let controller!: ReadableStreamDefaultController<string>;
+    const reader = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+    }).getReader();
+    const options = {
+      enabled: true,
+      response: new Response(''),
+    } as unknown as Parameters<typeof startFirstByteKeepAlive>[1];
+    try {
+      expect(() => startFirstByteKeepAlive(controller, options)).toThrow(TypeError);
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  });
+
+  test('stops its timer when the cancellation signal fires', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+    const setIntervalSpy = jest.spyOn(globalThis, 'setInterval');
+    const clearIntervalSpy = jest.spyOn(globalThis, 'clearInterval');
+    try {
+      let controller!: ReadableStreamDefaultController<string>;
+      const reader = new ReadableStream<string>({
+        start(c) {
+          controller = c;
+        },
+      }).getReader();
+      const abort = new AbortController();
+      const keepAlive = startFirstByteKeepAlive(controller, {
+        enabled: true,
+        response: new Response(''),
+        signal: abort.signal,
+      });
+      const timer = setIntervalSpy.mock.results[0]?.value as
+        | ReturnType<typeof setInterval>
+        | undefined;
+      await expect(reader.read()).resolves.toEqual({
+        done: false,
+        value: KEEP_ALIVE_COMMENT,
+      });
+      // A cancelled stream's controller reports desiredSize 0; the abort signal
+      // must still stop the interval instead of leaving it running forever.
+      abort.abort();
+      expect(clearIntervalSpy).toHaveBeenCalledWith(timer);
+      controller.close();
+      keepAlive?.stop();
+      await reader.cancel().catch(() => {});
+    } finally {
+      jest.restoreAllMocks();
+      jest.useRealTimers();
+    }
+  });
+
+  test('skips a tick under backpressure and resumes after the client drains', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+    let controller!: ReadableStreamDefaultController<string>;
+    const reader = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+    }).getReader();
+    const abort = new AbortController();
+    const keepAlive = startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+      signal: abort.signal,
+    });
+    try {
+      expect(controller.desiredSize).toBe(0);
+
+      // The queue is full: the skipped tick must not permanently stop the timer.
+      jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+      expect(controller.desiredSize).toBe(0);
+
+      await expect(reader.read()).resolves.toEqual({
+        done: false,
+        value: KEEP_ALIVE_COMMENT,
+      });
+      expect(controller.desiredSize).toBe(1);
+
+      jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+      expect(controller.desiredSize).toBe(0);
+      await expect(reader.read()).resolves.toEqual({
+        done: false,
+        value: KEEP_ALIVE_COMMENT,
+      });
+    } finally {
+      keepAlive?.stop();
+      jest.useRealTimers();
+      await reader.cancel().catch(() => {});
+    }
   });
 });
 
@@ -247,5 +717,11 @@ describe('rewriteResponseMetadata', () => {
     rewriteResponseMetadata(value, { ...context, requested_model: 'openrouter/auto' });
 
     expect(value).toEqual({ model: 'upstream/model' });
+  });
+
+  test('leaves a missing model absent on a routed response', () => {
+    const missing = {};
+    rewriteResponseMetadata(missing, { ...context, requested_model: 'openrouter/auto' });
+    expect(missing).not.toHaveProperty('model');
   });
 });

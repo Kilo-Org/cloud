@@ -13,6 +13,7 @@ import {
   ToolMissingError,
   type Turn,
 } from '@kilocode/harness-sdk';
+import { promptedOf } from '@kilocode/harness-sdk/core';
 import { type Part } from '@kilocode/cloud-agent-sdk';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
@@ -1153,10 +1154,7 @@ async function countCall(
     record: {
       ...record,
       usage,
-      prompted:
-        last === undefined
-          ? record.prompted
-          : last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens + last.outputTokens,
+      prompted: last === undefined ? record.prompted : promptedOf(last),
     },
   });
   try {

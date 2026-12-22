@@ -78,9 +78,11 @@ export function replaceReasoningObjectWithReasoningEffort(
   if (request.kind !== 'chat_completions') {
     return;
   }
+  // Client conflicts have already been resolved. Keep the upstream's configured flat field.
+  const reasoning = request.body.reasoning;
   const reasoningEffort =
-    getChatReasoningEffort(request.body) ??
-    (disableWithNoneEffort && request.body.reasoning?.enabled === false ? 'none' : undefined);
+    reasoning?.effort ??
+    (disableWithNoneEffort && reasoning?.enabled === false ? 'none' : undefined);
   if (reasoningEffort) {
     request.body.reasoning_effort ??= reasoningEffort;
   }

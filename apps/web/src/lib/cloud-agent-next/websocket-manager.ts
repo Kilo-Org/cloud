@@ -227,7 +227,11 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
         });
       }
 
-      config.onEvent(event);
+      try {
+        config.onEvent(event);
+      } catch (error) {
+        console.error('[WebSocketManager] Error in onEvent handler:', error);
+      }
     };
 
     newWs.onerror = (errorEvent: Event) => {

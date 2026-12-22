@@ -27,15 +27,15 @@ import type {
 } from '../shared/protocol.js';
 import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
-import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
+import type { CloudMessageFailedPayload } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,
+  utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketRecheckDue,
   utsSocketUncheckedGap,
   UTS_SOCKET_RETRY_CLOSE_CODE,
-  utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
 } from '../uts-socket-revocation.js';
 
@@ -213,6 +213,9 @@ export function createStreamHandler(
       if (upgradeHeader !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 426 });
       }
+      const utsHeaders = utsSocketHeaderState(request.headers);
+      if (utsHeaders.kind === 'invalid') return new Response('Unauthorized', { status: 401 });
+      const utsSocket = utsHeaders.kind === 'valid' ? utsHeaders.record : null;
 
       const url = new URL(request.url);
       let filters: StreamFilters;
@@ -239,7 +242,6 @@ export function createStreamHandler(
         const skipReplay = url.searchParams.get('replay') === 'false';
         const bootstrap = url.searchParams.get('bootstrap') === 'true';
 
-        const utsSocket = utsSocketRecordFromHeaders(request.headers);
         const attachment: StreamAttachment = {
           filters,
           connectedAt: Date.now(),

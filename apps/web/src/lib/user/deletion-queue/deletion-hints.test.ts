@@ -43,6 +43,11 @@ describe('deletionAttentionHint', () => {
     });
     expect(deletionAttentionHint('http_404')?.title).toBe('Provider returned HTTP 404');
     expect(deletionAttentionHint('posthog_ambiguous')?.action).toMatch(/Mark done/);
+    expect(deletionAttentionHint('posthog_shared_identity')).toEqual({
+      title: 'PostHog person is shared with another Kilo user',
+      action:
+        'Do not delete this PostHog person from this request. Split the shared person, then Retry or Mark done with evidence.',
+    });
     expect(deletionAttentionHint('already_active')?.title).toMatch(/already in the queue/);
     expect(deletionAttentionHint('usage_prefix_progress_invalid')?.action).not.toMatch(/Mark done/);
     expect(deletionAttentionHint('delete_ready_missing')?.action).toMatch(/delete-ready/);

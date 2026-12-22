@@ -34,6 +34,111 @@ export function isReservedAgentSlug(slug: string): boolean {
   return RESERVED_AGENT_SLUG_SET.has(slug);
 }
 
+/** Built-in agent mode slugs shown in the web and mobile pickers, in picker order. */
+export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
+
+export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
+
+const BUILTIN_AGENT_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_AGENT_MODES);
+
+/** True when `value` is one of the canonical built-in agent mode slugs. */
+export function isBuiltinAgentMode(value: string): value is BuiltinAgentMode {
+  return BUILTIN_AGENT_MODE_SET.has(value);
+}
+
+/** Legacy client mode aliases mapped to their canonical picker slug. */
+export const LEGACY_AGENT_MODE_ALIASES = {
+  build: 'code',
+  architect: 'plan',
+} as const satisfies Record<string, BuiltinAgentMode>;
+
+const LEGACY_AGENT_MODE_SLUGS = Object.keys(LEGACY_AGENT_MODE_ALIASES) as Array<
+  keyof typeof LEGACY_AGENT_MODE_ALIASES
+>;
+
+/** Accepted Cloud Agent mode slugs except `custom`, including the legacy aliases. */
+export const DIRECT_CLOUD_AGENT_MODES = [
+  ...BUILTIN_AGENT_MODES,
+  ...LEGACY_AGENT_MODE_SLUGS,
+] as const;
+
+export type DirectCloudAgentMode = (typeof DIRECT_CLOUD_AGENT_MODES)[number];
+
+/** Accepted Cloud Agent mode slugs, including the legacy aliases. */
+export const CLOUD_AGENT_MODES = [...DIRECT_CLOUD_AGENT_MODES, 'custom'] as const;
+
+export type CloudAgentMode = (typeof CLOUD_AGENT_MODES)[number];
+
+/** Cloud Agent session modes stored or dispatched internally, including `custom`. */
+export const INTERNAL_CLOUD_AGENT_MODES = [...BUILTIN_AGENT_MODES, 'custom'] as const;
+
+export type InternalCloudAgentMode = (typeof INTERNAL_CLOUD_AGENT_MODES)[number];
+
+/**
+ * Map a legacy mode alias to its canonical built-in slug. Every other value
+ * passes through unchanged; empty and nullish values stay empty.
+ */
+export function normalizeLegacyAgentMode(mode: string | null | undefined): string {
+  if (mode === null || mode === undefined) return '';
+  return Object.prototype.hasOwnProperty.call(LEGACY_AGENT_MODE_ALIASES, mode)
+    ? LEGACY_AGENT_MODE_ALIASES[mode as keyof typeof LEGACY_AGENT_MODE_ALIASES]
+    : mode;
+}
+
+/** Minimal picker-option shape shared by the web and mobile clients. */
+export type AgentModePickerOption<T extends string = string> = {
+  value: T;
+  label: string;
+  description: string;
+};
+
+/**
+ * Drop custom-mode options that have an empty slug, collide with a built-in
+ * slug (or any extra reserved slug), or repeat an earlier value. The first
+ * occurrence wins.
+ */
+export function dedupeCustomModeOptions<T extends AgentModePickerOption>(
+  options: readonly T[],
+  reservedValues: readonly string[] = BUILTIN_AGENT_MODES
+): T[] {
+  const reserved = new Set(reservedValues);
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const option of options) {
+    if (
+      option.value === '' ||
+      isBuiltinAgentMode(option.value) ||
+      reserved.has(option.value) ||
+      seen.has(option.value)
+    ) {
+      continue;
+    }
+    seen.add(option.value);
+    result.push(option);
+  }
+  return result;
+}
+
+/**
+ * Append the selected custom slug once when it is neither a built-in nor
+ * already listed. Callers supply the row shape so web can label it by slug
+ * while mobile leaves the label empty for its translated fallback.
+ */
+export function ensureSelectedCustomModeOption<T extends AgentModePickerOption>(
+  custom: T[],
+  selected: string,
+  createOption: (value: string) => T
+): T[] {
+  if (
+    !selected ||
+    isBuiltinAgentMode(selected) ||
+    custom.some(option => option.value === selected)
+  ) {
+    return custom;
+  }
+  return [...custom, createOption(selected)];
+}
+
 /**
  * Lowercase words of an agent name or slug, joined by single spaces.
  *
@@ -70,6 +175,97 @@ export const AGENT_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 export const MAX_AGENT_SLUG_LENGTH = 50;
 export const MAX_AGENT_NAME_LENGTH = 100;
 export const MAX_AGENT_DESCRIPTION_LENGTH = 2000;
+
+/** Per-profile collection caps shared by profile storage, import, and clients. */
+export const MAX_PROFILE_AGENTS = 20;
+export const MAX_PROFILE_MCP_SERVERS = 20;
+export const MAX_PROFILE_SKILLS = 50;
+export const MAX_PROFILE_KILO_COMMANDS = 50;
+export const MAX_PROFILE_COMMANDS = 20;
+export const MAX_PROFILE_COMMAND_LENGTH = 500;
+export const MAX_PROFILE_VARS = 50;
+
+/** Profile metadata bounds shared by server contracts and client editors. */
+export const MAX_PROFILE_NAME_LENGTH = 100;
+export const MAX_PROFILE_DESCRIPTION_LENGTH = 500;
+
+/** Environment variable key and prepare-session value bounds shared by contracts and clients. */
+export const MAX_ENVIRONMENT_KEY_LENGTH = 128;
+export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;
+
+/** Kilo command limits shared by server contracts and client editors. */
+export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
+export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
+export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
+
+/** Skill name limits shared by server contracts and client editors. */
+export const MAX_SKILL_NAME_LENGTH = 100;
+
+/** Profile command name shape shared by server validation and client editors. */
+export const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+
+/** Profile skill name shape shared by server validation and client editors. */
+export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/** Command names the CLI reserves as built-ins. */
+export const BUILTIN_COMMAND_NAMES: Set<string> = new Set([
+  'init',
+  'review',
+  'local-review',
+  'local-review-uncommitted',
+]);
+
+/** Cloud Agent instruction limits shared by profile storage, import, and clients. */
+export const MAX_INSTRUCTION_COUNT = 50;
+export const MAX_INSTRUCTION_NAME_LENGTH = 100;
+export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
+
+/** Instruction names the Cloud-Agent-owned rules file reserves. */
+export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
+
+/**
+ * Environment keys the sandbox runtime owns, mirrored from
+ * `RESERVED_ENV_VARS` and `CONTROL_RUNTIME_RESERVED_ENV_VARS` in the Cloud Agent
+ * runtime environment module. Matching is case-sensitive; callers that
+ * normalize keys before checking (for example the mobile form) apply their own
+ * normalization first.
+ */
+export const RESERVED_ENVIRONMENT_KEY_NAMES = [
+  'HOME',
+  'SESSION_ID',
+  'SESSION_HOME',
+  'pnpm_config_store_dir',
+  'SANDBOX_CONTROL_CREDENTIAL',
+  'SANDBOX_CONTROL_URL',
+  'PROVIDER_INSTANCE_ID',
+  'CONTROL_LOG_UPLOAD_URL',
+  'CONTROL_LOG_UPLOAD_GRANT',
+  'CONTROL_WRAPPER_INSTANCE_ID',
+  'CLOUD_AGENT_SENTRY_DSN',
+  'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+  'SANDBOX_TRANSFER_URL',
+  'SANDBOX_TRANSFER_GRANT',
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+] as const;
+
+export const RESERVED_ENVIRONMENT_KEY_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+
+const RESERVED_ENVIRONMENT_KEY_NAME_SET: ReadonlySet<string> = new Set(
+  RESERVED_ENVIRONMENT_KEY_NAMES
+);
+
+/** Whether the sandbox runtime owns this environment variable key. */
+export function isReservedEnvironmentKey(key: string): boolean {
+  return (
+    RESERVED_ENVIRONMENT_KEY_NAME_SET.has(key) ||
+    RESERVED_ENVIRONMENT_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
+  );
+}
+
+/** Profile config import categories, in display order. */
+export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;
+
+export type ImportCategory = (typeof IMPORT_CATEGORIES)[number];
 
 /** Tools the editors expose as disableable per agent. */
 export const PERMISSION_TOOLS = [
@@ -172,4 +368,119 @@ export function mergePermissions(
     }
   }
   return Object.keys(base).length > 0 ? base : undefined;
+}
+
+export type ProfileConfigIndicatorKind =
+  | 'profile-active'
+  | 'profiles-active'
+  | 'custom-config-active'
+  | 'config-needs-attention';
+
+export type ProfileConfigIndicatorLayer =
+  | { kind: 'repo-profile'; profileName: string }
+  | { kind: 'selected-profile'; profileName: string }
+  | { kind: 'manual-overrides'; hasManualEnvVars: boolean; hasManualSetupCommands: boolean }
+  | { kind: 'repo-profile-attention' }
+  | { kind: 'profile-selection-attention' };
+
+export type ProfileConfigIndicatorState = {
+  kind: ProfileConfigIndicatorKind;
+  layers: ProfileConfigIndicatorLayer[];
+  needsAttention: boolean;
+};
+
+export type BuildProfileConfigIndicatorStateInput = {
+  selectedProfileName?: string | null;
+  repoBoundProfileName?: string | null;
+  hasManualEnvVars: boolean;
+  hasManualSetupCommands: boolean;
+  hasSelectedProfileId: boolean;
+  isProfilesLoading?: boolean;
+  hasProfileError?: boolean;
+  hasRepoBindingError?: boolean;
+};
+
+export {
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  locateFrontmatterBlock,
+  parseSkillFrontmatter,
+  skillCompanionFileSegments,
+  acceptedSkillCompanionFiles,
+  skillCompanionFileIssues,
+  type FrontmatterDelimiter,
+  type FrontmatterBlock,
+  type SkillCompanionFileSpec,
+} from './skill-contract';
+
+/**
+ * Copy-agnostic precedence state machine for the profile configuration
+ * indicator shared by web and mobile. Layer ordering, unique profile-name
+ * counting, attention precedence, profiles-loading suppression, and active-kind
+ * selection live here; each surface maps the semantic kinds and layers to its
+ * own labels and translation keys.
+ */
+export function buildProfileConfigIndicatorState({
+  selectedProfileName,
+  repoBoundProfileName,
+  hasManualEnvVars,
+  hasManualSetupCommands,
+  hasSelectedProfileId,
+  isProfilesLoading = false,
+  hasProfileError = false,
+  hasRepoBindingError = false,
+}: BuildProfileConfigIndicatorStateInput): ProfileConfigIndicatorState | null {
+  const hasManualConfig = hasManualEnvVars || hasManualSetupCommands;
+  const layers: ProfileConfigIndicatorLayer[] = [];
+
+  if (repoBoundProfileName) {
+    layers.push({ kind: 'repo-profile', profileName: repoBoundProfileName });
+  }
+  if (selectedProfileName) {
+    layers.push({ kind: 'selected-profile', profileName: selectedProfileName });
+  }
+  if (hasManualConfig) {
+    layers.push({ kind: 'manual-overrides', hasManualEnvVars, hasManualSetupCommands });
+  }
+
+  const selectedProfileNeedsAttention =
+    hasSelectedProfileId && !selectedProfileName && !isProfilesLoading;
+  const profileNames = new Set<string>();
+  if (repoBoundProfileName) profileNames.add(repoBoundProfileName);
+  if (selectedProfileName) profileNames.add(selectedProfileName);
+  const profileLayerCount = profileNames.size;
+  const hasKnownProfileOrSelection = profileLayerCount > 0 || hasSelectedProfileId;
+  const profileErrorNeedsAttention = hasProfileError && hasKnownProfileOrSelection;
+  const repoBindingNeedsAttention = hasRepoBindingError && !repoBoundProfileName;
+  const fallbackAttentionLayer: ProfileConfigIndicatorLayer = repoBindingNeedsAttention
+    ? { kind: 'repo-profile-attention' }
+    : { kind: 'profile-selection-attention' };
+
+  if (profileErrorNeedsAttention || repoBindingNeedsAttention || selectedProfileNeedsAttention) {
+    return {
+      kind: 'config-needs-attention',
+      layers: layers.length > 0 ? layers : [fallbackAttentionLayer],
+      needsAttention: true,
+    };
+  }
+
+  if (layers.length === 0) {
+    return null;
+  }
+  if (isProfilesLoading && !hasManualConfig) {
+    return null;
+  }
+
+  const kind: ProfileConfigIndicatorKind =
+    profileLayerCount > 1
+      ? 'profiles-active'
+      : profileLayerCount === 1 && !hasManualConfig
+        ? 'profile-active'
+        : 'custom-config-active';
+
+  return { kind, layers, needsAttention: false };
 }

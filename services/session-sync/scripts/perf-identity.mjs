@@ -23,6 +23,15 @@ export function identityHash(value) {
     .digest('hex');
 }
 export const approvedAccountID = 'e115e769bcdd4c3d66af59d3332cb394';
+export const forbiddenHyperdriveIDs = Object.freeze([
+  '624ec80650dd414199349f4e217ddb10',
+  '2dd5d842a72e432c96b83f8757585ddc',
+]);
+export const requiredStagingSecretBindings = Object.freeze([
+  'INTERNAL_API_SECRET_PROD',
+  'NEXTAUTH_SECRET',
+  'SESSION_SYNC_SECRET',
+]);
 const resourceID = /^[a-f0-9]{32}$/;
 const atom = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 export function assertManifestIdentity(manifest, deployed = false) {
@@ -42,6 +51,24 @@ export function assertManifestIdentity(manifest, deployed = false) {
   }
   for (const name of manifest.secretNames ?? [])
     assert(/^[A-Z0-9_]+_STAGING_LOADTEST$/.test(name), 'secret name');
+}
+export function assertDedicatedResources(manifest) {
+  assert.equal(manifest.syntheticDatabase, true);
+  assert.equal(manifest.independentSigningSecrets, true);
+  assert.equal(manifest.hyperdriveCaching, false);
+  assert(resourceID.test(manifest.hyperdriveID), 'hyperdriveID');
+  assert(resourceID.test(manifest.secretsStoreID), 'secretsStoreID');
+  assert(
+    !forbiddenHyperdriveIDs.includes(manifest.hyperdriveID),
+    'Forbidden production Hyperdrive'
+  );
+}
+export function assertRequiredStagingSecretBindings(bindings) {
+  assert.deepEqual(
+    [...bindings].sort(),
+    [...requiredStagingSecretBindings].sort(),
+    'Required staging secret bindings'
+  );
 }
 export function assertGenerator(node) {
   assert(/^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(node.host), 'Reviewed SSH host');

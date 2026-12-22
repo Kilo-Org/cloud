@@ -1,6 +1,9 @@
 import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   BENCHMARK_ALIAS_PROMOTION_PATH,
   BENCHMARK_CASE_ADMIT_PATH,
+  BENCHMARK_CLASSIFIER_WINNER_PATH,
+  BENCHMARK_ROUTING_TABLE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
@@ -116,56 +119,122 @@ const RECEIVER_ROUTES = {
   },
 } as const satisfies Record<RouteFamily, InternalRouteContract>;
 
-const CLIENT_EVAL_PATHS: readonly string[] = [
-  CUSTOM_ROUTER_EVAL_PLAN_PATH,
-  CUSTOM_ROUTER_EVAL_CASE_PATH,
-  CUSTOM_ROUTER_EVAL_RESULT_PATH,
-];
-
 /**
- * Every STS-governed route, exactly as its handler registers it. A `:name` segment matches one
- * path segment.
+ * The one canonical manifest of STS-governed routes. Handlers register from these entries and
+ * `GOVERNED_ROUTES` / `routeFamily` classify requests from the same entries, so a route cannot
+ * be registered without being governed or governed without being registered. A `:name` segment
+ * matches one path segment.
  */
-export const GOVERNED_ROUTES: readonly { method: string; path: string; family: RouteFamily }[] = [
-  { method: 'GET', path: '/admin/routing-table', family: 'routingTablesRead' },
-  { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
-  { method: 'POST', path: CUSTOM_ROUTER_TABLE_PATH, family: 'routingTablesRead' },
-  { method: 'POST', path: CUSTOM_ROUTER_TABLE_VERSION_PATH, family: 'routingTablesRead' },
-  { method: 'POST', path: CUSTOM_ROUTER_EPOCH_PATH, family: 'routingTablesRead' },
+export const GOVERNED_ROUTE_TABLE = {
+  routingTableGet: {
+    method: 'GET',
+    path: BENCHMARK_ROUTING_TABLE_PATH,
+    family: 'routingTablesRead',
+  },
+  classifierWinnerGet: {
+    method: 'GET',
+    path: BENCHMARK_CLASSIFIER_WINNER_PATH,
+    family: 'routingTablesRead',
+  },
+  customRouterTablePost: {
+    method: 'POST',
+    path: CUSTOM_ROUTER_TABLE_PATH,
+    family: 'routingTablesRead',
+  },
+  customRouterTableVersionPost: {
+    method: 'POST',
+    path: CUSTOM_ROUTER_TABLE_VERSION_PATH,
+    family: 'routingTablesRead',
+  },
+  customRouterEpochPost: {
+    method: 'POST',
+    path: CUSTOM_ROUTER_EPOCH_PATH,
+    family: 'routingTablesRead',
+  },
 
-  { method: 'GET', path: '/admin/config', family: 'adminRead' },
-  { method: 'GET', path: PLATFORM_MEASUREMENTS_PATH, family: 'adminRead' },
-  { method: 'GET', path: '/admin/scheduler-config', family: 'adminRead' },
-  { method: 'GET', path: '/admin/runs', family: 'adminRead' },
-  { method: 'GET', path: '/admin/runs/:runId/summaries', family: 'adminRead' },
-  { method: 'GET', path: '/admin/registry', family: 'adminRead' },
-  { method: 'GET', path: PAID_BENCHMARK_ADMIN_PATH, family: 'adminRead' },
-  { method: 'GET', path: PAID_BENCHMARK_ADMIN_PROGRESS_PATH, family: 'adminRead' },
-  { method: 'POST', path: CUSTOM_ROUTER_STATUS_PATH, family: 'adminRead' },
-  { method: 'POST', path: CUSTOM_ROUTER_STATUS_BATCH_PATH, family: 'adminRead' },
-  { method: 'POST', path: CUSTOM_ROUTER_BLOCKED_MODELS_PATH, family: 'adminRead' },
-  { method: 'POST', path: PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH, family: 'adminRead' },
-  { method: 'POST', path: '/admin/profiles/status', family: 'adminRead' },
-  { method: 'POST', path: '/admin/custom-routing-table', family: 'adminRead' },
+  adminConfigGet: { method: 'GET', path: '/admin/config', family: 'adminRead' },
+  platformMeasurementsGet: { method: 'GET', path: PLATFORM_MEASUREMENTS_PATH, family: 'adminRead' },
+  schedulerConfigGet: { method: 'GET', path: '/admin/scheduler-config', family: 'adminRead' },
+  runsGet: { method: 'GET', path: '/admin/runs', family: 'adminRead' },
+  runSummariesGet: { method: 'GET', path: '/admin/runs/:runId/summaries', family: 'adminRead' },
+  registryGet: { method: 'GET', path: '/admin/registry', family: 'adminRead' },
+  paidAdminListGet: { method: 'GET', path: PAID_BENCHMARK_ADMIN_PATH, family: 'adminRead' },
+  paidAdminProgressGet: {
+    method: 'GET',
+    path: PAID_BENCHMARK_ADMIN_PROGRESS_PATH,
+    family: 'adminRead',
+  },
+  customRouterStatusPost: { method: 'POST', path: CUSTOM_ROUTER_STATUS_PATH, family: 'adminRead' },
+  customRouterStatusBatchPost: {
+    method: 'POST',
+    path: CUSTOM_ROUTER_STATUS_BATCH_PATH,
+    family: 'adminRead',
+  },
+  customRouterBlockedModelsPost: {
+    method: 'POST',
+    path: CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
+    family: 'adminRead',
+  },
+  paidAdminRoutingTablePost: {
+    method: 'POST',
+    path: PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
+    family: 'adminRead',
+  },
+  profileStatusPost: { method: 'POST', path: '/admin/profiles/status', family: 'adminRead' },
+  customRoutingTablePost: {
+    method: 'POST',
+    path: '/admin/custom-routing-table',
+    family: 'adminRead',
+  },
 
-  { method: 'PUT', path: '/admin/config', family: 'adminWrite' },
-  { method: 'PUT', path: '/admin/scheduler-config', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/runs', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/runs/:runId/cancel', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/registry/refresh', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/registry/readmit', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/registry/requeue', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/registry/requeue-immediate', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/registry/remeasure-prompt-transport', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/debug-cli', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/profiles/register', family: 'adminWrite' },
-  { method: 'POST', path: '/admin/profiles/subscriptions', family: 'adminWrite' },
-  { method: 'POST', path: BENCHMARK_ALIAS_PROMOTION_PATH, family: 'adminWrite' },
-  { method: 'POST', path: PAID_BENCHMARK_ADMIN_PAUSE_PATH, family: 'adminWrite' },
-  { method: 'POST', path: PAID_BENCHMARK_PATH, family: 'adminWrite' },
-  { method: 'POST', path: BENCHMARK_CASE_ADMIT_PATH, family: 'caseAdmit' },
-  ...CLIENT_EVAL_PATHS.map(path => ({ method: 'POST', path, family: 'clientEval' as const })),
-];
+  adminConfigPut: { method: 'PUT', path: '/admin/config', family: 'adminWrite' },
+  schedulerConfigPut: { method: 'PUT', path: '/admin/scheduler-config', family: 'adminWrite' },
+  runsPost: { method: 'POST', path: '/admin/runs', family: 'adminWrite' },
+  cancelRunPost: { method: 'POST', path: '/admin/runs/:runId/cancel', family: 'adminWrite' },
+  profileRefreshPost: { method: 'POST', path: '/admin/registry/refresh', family: 'adminWrite' },
+  profileReadmitPost: { method: 'POST', path: '/admin/registry/readmit', family: 'adminWrite' },
+  registryRequeuePost: { method: 'POST', path: '/admin/registry/requeue', family: 'adminWrite' },
+  registryRequeueImmediatePost: {
+    method: 'POST',
+    path: '/admin/registry/requeue-immediate',
+    family: 'adminWrite',
+  },
+  registryRemeasurePromptTransportPost: {
+    method: 'POST',
+    path: '/admin/registry/remeasure-prompt-transport',
+    family: 'adminWrite',
+  },
+  debugCliPost: { method: 'POST', path: '/admin/debug-cli', family: 'adminWrite' },
+  profilesRegisterPost: { method: 'POST', path: '/admin/profiles/register', family: 'adminWrite' },
+  profilesSubscriptionsPost: {
+    method: 'POST',
+    path: '/admin/profiles/subscriptions',
+    family: 'adminWrite',
+  },
+  aliasPromotionPost: {
+    method: 'POST',
+    path: BENCHMARK_ALIAS_PROMOTION_PATH,
+    family: 'adminWrite',
+  },
+  paidAdminPausePost: {
+    method: 'POST',
+    path: PAID_BENCHMARK_ADMIN_PAUSE_PATH,
+    family: 'adminWrite',
+  },
+  paidBenchmarkPost: { method: 'POST', path: PAID_BENCHMARK_PATH, family: 'adminWrite' },
+  caseAdmitPost: { method: 'POST', path: BENCHMARK_CASE_ADMIT_PATH, family: 'caseAdmit' },
+  clientEvalPlanPost: { method: 'POST', path: CUSTOM_ROUTER_EVAL_PLAN_PATH, family: 'clientEval' },
+  clientEvalCasePost: { method: 'POST', path: CUSTOM_ROUTER_EVAL_CASE_PATH, family: 'clientEval' },
+  clientEvalResultPost: {
+    method: 'POST',
+    path: CUSTOM_ROUTER_EVAL_RESULT_PATH,
+    family: 'clientEval',
+  },
+} as const satisfies Record<string, { method: string; path: string; family: RouteFamily }>;
+
+/** Every STS-governed route, derived from the canonical manifest above. */
+export const GOVERNED_ROUTES: readonly { method: string; path: string; family: RouteFamily }[] =
+  Object.values(GOVERNED_ROUTE_TABLE);
 
 /** Hono's `:name` rule: a pattern segment starting with `:` matches one non-empty segment. */
 function matchesRoutePath(pattern: string, path: string): boolean {
@@ -199,7 +268,7 @@ const receiver = createInternalServiceReceiver({
   receiver: RECEIVER,
   audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
   routes: Object.values(RECEIVER_ROUTES),
-  resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
+  resourceOrigins: { production: AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN },
   localOrigin: 'http://localhost:8814',
 });
 

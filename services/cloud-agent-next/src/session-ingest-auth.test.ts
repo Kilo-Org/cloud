@@ -1,4 +1,5 @@
 import type { MintBinding } from '@kilocode/service-token-client';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionIngestBinding } from './session-ingest-binding.js';
 import {
@@ -121,6 +122,7 @@ describe('sessionIngestAuthHeaders', () => {
     await expect(sessionIngestAuthHeaders(stsEnv(sts.binding))).resolves.toEqual({
       [SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER]: 'Bearer sts-export-token',
     });
+    expect(SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER).toBe(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
   });
 
   it('is empty without an STS binding', async () => {

@@ -27,23 +27,29 @@ import {
   orgBotKeys,
   personalAccessTokens,
   revocations,
+  runtimeDelegations,
   sandboxGrants,
+  sessionIngestRuntimeParents,
   signInMethods,
   subjectTombstones,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
+  workflowGrants,
 } from '../db/schema';
+import { oidcTrustPolicies } from '../db/tables';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
+import { writeSubjectRevocationCutoff } from './revocation-cutoff';
 import {
   beginAuthorityEffect,
   rejectAuthorityEffect,
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
+import { emailAmr } from './email-amr';
 import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import type { OperationInput, OperationRow } from './store';
 
@@ -56,16 +62,17 @@ type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>
  */
 export const SSF_SIGNAL = { workload: 'ssf', reason: 'ssf_signal', actor: 'system:ssf' } as const;
 
-function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
+export function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
   if (workload !== SSF_SIGNAL.workload) return reasonAllowed(operation, reason);
   return (
     reason === SSF_SIGNAL.reason &&
-    (operation === 'end-browser-sessions' || operation === 'end-device-sessions')
+    (operation === 'revoke' ||
+      operation === 'end-browser-sessions' ||
+      operation === 'end-device-sessions')
   );
 }
 
 const now = sql`now()`;
-const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
 
 export function emailProvenPass(gatePassId: SQLWrapper) {
@@ -146,9 +153,13 @@ function audit(
  */
 type CredentialScope = { proof?: 'email'; orgId?: string };
 
-/** When a bot key flagged now stops, unless an admin keeps it: 7 days, as UTC ISO text. */
-export const botKeyStopsAt = sql<string>`to_char((now() + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})) AT TIME ZONE 'UTC',
+/** When a bot key flagged at `flaggedAt` stops, unless an admin keeps it, as UTC ISO text. */
+const stopsAtOf = (flaggedAt: SQL) =>
+  sql<string>`to_char((${flaggedAt} + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})) AT TIME ZONE 'UTC',
   'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
+/** When a bot key flagged now stops, unless an admin keeps it: 7 days, as UTC ISO text. */
+export const botKeyStopsAt = stopsAtOf(now);
 
 async function revokePatRows(
   tx: UtsDb,
@@ -277,6 +288,84 @@ export async function flagBotKeys(
   return flagged.length;
 }
 
+/**
+ * The bot keys of the subject in one organization that an earlier operation flagged and that still
+ * work: how many, and when the first of them stops (null when there are none).
+ */
+export async function pendingFlaggedBotKeys(
+  tx: UtsDb,
+  subject: string,
+  orgId: string
+): Promise<{ count: number; stopsAt: string | null }> {
+  const keys = orgBotKeys;
+  const [pending] = await tx
+    .select({
+      count: sql<number>`count(*)::integer`,
+      stopsAt: stopsAtOf(sql`min(${keys.flaggedAt})`),
+    })
+    .from(keys)
+    .where(
+      and(
+        eq(keys.createdBy, subject),
+        eq(keys.orgId, orgId),
+        eq(keys.status, 'flagged'),
+        sql`${keys.flaggedAt} > now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`,
+        gt(keys.expiresAt, now)
+      )
+    );
+  return pending;
+}
+
+/**
+ * Audits each active OIDC trust policy the subject created, in one organization or in all, when the
+ * subject leaves, loses its admin role, or is blocked or deleted. The policies belong to the
+ * organization's service accounts and stay active, so a departure never breaks CI; the rows name
+ * the external issuer each one still trusts. Returns the policy ids, oldest first.
+ */
+export async function auditCreatedOidcPolicies(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  reason: string,
+  orgId?: string
+): Promise<string[]> {
+  const p = oidcTrustPolicies;
+  const policies = await tx
+    .select({ id: p.id, org: p.orgId, name: p.name, issuer: p.issuer, botUserId: p.botUserId })
+    .from(p)
+    .where(
+      and(
+        eq(p.createdBy, subject),
+        eq(p.status, 'active'),
+        orgId === undefined ? undefined : eq(p.orgId, orgId)
+      )
+    )
+    .orderBy(p.createdAt, p.id);
+  if (policies.length === 0) return [];
+  await writeAuditEvents(
+    tx,
+    policies.map(({ id, org, name, issuer, botUserId }) => ({
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.oidc_policy.creator_offboarded',
+      classUid: 6003,
+      activityId: 3,
+      outcome: 'success',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: { policyId: id, org, name, issuer, botUserId, createdBy: subject, reason },
+    }))
+  );
+  return policies.map(policy => policy.id);
+}
+
+/** `uts_import` replays Web's mirror and cannot read the policies. */
+async function canReadOidcPolicies(tx: UtsDb): Promise<boolean> {
+  const { rows } = await tx.execute<{ allowed: boolean }>(
+    sql`SELECT has_table_privilege(current_user, 'uts.oidc_trust_policies', 'SELECT') AS allowed`
+  );
+  return rows[0]?.allowed === true;
+}
+
 export async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
   const ci = ciTrustPolicies;
   const { rowCount } = await tx
@@ -403,6 +492,76 @@ async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
   return rowCount ?? 0;
 }
 
+async function revokeWorkflowGrantsDeferred(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  environment: string,
+  feedOut: string[]
+) {
+  const w = workflowGrants;
+  const ended = await tx
+    .update(w)
+    .set({ status: 'revoked', revokedAt: now })
+    .where(and(eq(w.accountId, subject), eq(w.status, 'active')))
+    .returning({ id: w.id });
+  const ids = ended.map(row => row.id);
+  const audits: Parameters<typeof writeAuditEvents>[1][number][] = [];
+  for (let start = 0; start < ids.length; start += 100) {
+    audits.push({
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.workflow_grant.revoked',
+      classUid: 3002,
+      activityId: 2,
+      outcome: 'success',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: { grantIds: ids.slice(start, start + 100), reason },
+    });
+  }
+  if (audits.length !== 0) await writeAuditEvents(tx, audits);
+  feedOut.push(...ids);
+  return ids.length;
+}
+
+async function canRevokeWorkflowAndRuntime(tx: UtsDb): Promise<boolean> {
+  const { rows } = await tx.execute<{ allowed: boolean }>(sql`
+    SELECT has_column_privilege(current_user, 'uts.workflow_grants', 'status', 'UPDATE')
+      AND has_column_privilege(current_user, 'uts.workflow_grants', 'revoked_at', 'UPDATE')
+      AND has_column_privilege(current_user, 'uts.session_ingest_runtime_parents', 'ended_at', 'UPDATE')
+      AND has_table_privilege(current_user, 'uts.runtime_delegations', 'DELETE')
+      AS allowed
+  `);
+  return rows[0]?.allowed === true;
+}
+
+async function endRuntimeLeases(tx: UtsDb, subject: string, feedOut?: string[]) {
+  const parents = sessionIngestRuntimeParents;
+  const endedParents = await tx
+    .update(parents)
+    .set({ endedAt: now })
+    .where(and(eq(parents.accountId, subject), isNull(parents.endedAt)))
+    .returning({ id: parents.id });
+  const d = runtimeDelegations;
+  const endedDelegations = await tx
+    .delete(d)
+    .where(eq(d.accountId, subject))
+    .returning({ id: d.id });
+  const ids = [...endedParents.map(row => row.id), ...endedDelegations.map(row => row.id)];
+  if (ids.length === 0) return 0;
+  if (feedOut !== undefined) {
+    feedOut.push(...ids);
+  } else {
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(ids)}::text[]) AS ids(id)
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
+  }
+  return ids.length;
+}
+
 export async function revokeEverything(
   tx: UtsDb,
   subject: string,
@@ -423,6 +582,8 @@ export async function revokeEverything(
   const grantFeedIds: string[] = [];
   const thirdPartyFeedIds: string[] = [];
   const patIds: string[] = [];
+  const workflowGrantIds: string[] = [];
+  const runtimeLeaseIds: string[] = [];
 
   const browserSessionGrants = await endBrowserSessionGrants(
     tx,
@@ -461,6 +622,13 @@ export async function revokeEverything(
       : (await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents))
           .rowCount;
 
+  // `uts_import` has no privilege on workflow grants or runtime leases, including when a
+  // mirror-reconciliation caller invokes the operation without selecting conservative mode.
+  if (feedMode === 'credential' && (await canRevokeWorkflowAndRuntime(tx))) {
+    await revokeWorkflowGrantsDeferred(tx, subject, reason, environment, workflowGrantIds);
+    await endRuntimeLeases(tx, subject, runtimeLeaseIds);
+  }
+
   // Deferred revocation-feed writes: explicit entries first, then the statements whose triggers
   // publish entries for browser sessions and sandbox grants, and finally the subject row and
   // account cutoff.
@@ -477,6 +645,14 @@ export async function revokeEverything(
     feedParts.push(sql`
       SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
+  if (workflowGrantIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'workflow_grant'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(workflowGrantIds)}::text[]) AS ids(id)`);
+  if (runtimeLeaseIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)`);
   if (feedParts.length !== 0)
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
@@ -489,25 +665,7 @@ export async function revokeEverything(
     .update(s)
     .set({ status: 'ended', endedAt: now })
     .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
-  const r = revocations;
-  // The deferred account fence guard compares every accounts update of this transaction with the
-  // final subject row, so a second revocation in the same transaction keeps the first cutoff.
-  const {
-    rows: [{ cutoff }],
-  } = await tx.execute<{ cutoff: string }>(sql`
-    INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
-    VALUES ('subject', ${subject}, clock_timestamp(), now() + make_interval(mins => ${keepMinutes}))
-    ON CONFLICT (kind, subject_id) DO UPDATE SET
-      revoked_before = CASE WHEN ${r.revokedAt} = now() THEN ${r.revokedBefore}
-        ELSE greatest(${r.revokedBefore}, excluded.revoked_before) END,
-      revoked_at = now(),
-      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
-    RETURNING revoked_before::text AS cutoff
-  `);
-  await tx
-    .update(accounts)
-    .set({ revokedBefore: cutoff, updatedAt: now })
-    .where(eq(accounts.id, subject));
+  await writeSubjectRevocationCutoff(tx, subject, keepMinutes);
   return {
     browserSessions,
     ...devices,
@@ -682,6 +840,10 @@ async function applyUnheld(
           { environment: input.environment, botKeyReason: reason },
           feedMode
         );
+        if ((block || deleting) && (await canReadOidcPolicies(tx))) {
+          const policies = await auditCreatedOidcPolicies(tx, subject, input.environment, reason);
+          if (policies.length !== 0) counts.activeOidcPolicies = policies.length;
+        }
         if (block)
           await tx
             .update(a)
@@ -713,14 +875,40 @@ async function applyUnheld(
       event = 'device_sessions.ended';
       classUid = 3002;
       activityId = 2;
-      const ended = await endDeviceGrantsOf(
-        tx,
-        subject,
-        reason === SSF_SIGNAL.reason ? 'session_ended' : 'apple_consent_revoked',
-        feedMode
-      );
-      counts = ended;
-      changed = ended.deviceGrants > 0 || ended.deviceCodes > 0 || ended.authorizationCodes > 0;
+      if (reason === SSF_SIGNAL.reason) {
+        await writeSubjectRevocationCutoff(tx, subject, 70);
+        const ended = await endDeviceGrantsOf(tx, subject, 'session_ended', feedMode, 'all');
+        const thirdPartyFamilies = (
+          await revokeThirdPartyFamilies(
+            tx,
+            eq(thirdPartyGrantFamilies.accountId, subject),
+            'session_ended',
+            feedMode
+          )
+        ).length;
+        const c = authorizationCodes;
+        const authorizationCodesRemoved = await tx
+          .delete(c)
+          .where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
+        const s = sandboxGrants;
+        const sandboxGrantsEnded = await tx
+          .update(s)
+          .set({ status: 'ended', endedAt: now })
+          .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
+        const runtimeLeases = await endRuntimeLeases(tx, subject);
+        counts = {
+          ...ended,
+          thirdPartyFamilies,
+          authorizationCodes: ended.authorizationCodes + (authorizationCodesRemoved.rowCount ?? 0),
+          sandboxGrants: sandboxGrantsEnded.rowCount ?? 0,
+          runtimeLeases,
+        };
+        changed = true;
+      } else {
+        const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
+        counts = ended;
+        changed = ended.deviceGrants > 0 || ended.deviceCodes > 0 || ended.authorizationCodes > 0;
+      }
       break;
     }
     case 'revoke-api-credentials': {

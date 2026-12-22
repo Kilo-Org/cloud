@@ -15,15 +15,21 @@ import {
 } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityFinding } from '@kilocode/db/schema';
+import type {
+  SecurityFindingSortBy,
+  SecurityOutcomeFilter,
+} from '@kilocode/app-shared/security-agent';
 import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import {
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvents,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditHumanActor,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import type {
   DependabotAlertRaw,
@@ -63,16 +69,6 @@ function ownerConflictTarget(owner: Owner): SQL {
   return owner.type === 'org'
     ? sql`(${sql.identifier(security_findings.owned_by_organization_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_organization_id.name)} IS NOT NULL`
     : sql`(${sql.identifier(security_findings.owned_by_user_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_user_id.name)} IS NOT NULL`;
-}
-
-function toSecurityFindingAuditOwner(owner: Owner): SecurityFindingAuditOwner {
-  return owner.type === 'org'
-    ? { type: 'organization', organizationId: owner.id }
-    : { type: 'user', userId: owner.id };
-}
-
-function ownerAuditKeyPart(owner: Owner): string {
-  return owner.type === 'org' ? `organization:${owner.id}` : `user:${owner.id}`;
 }
 
 type CreateFindingParams = ParsedSecurityFinding & {
@@ -189,15 +185,15 @@ export async function upsertSecurityFinding(
           ${sql.identifier(security_findings.title.name)} = EXCLUDED.${sql.identifier(security_findings.title.name)},
           ${sql.identifier(security_findings.description.name)} = EXCLUDED.${sql.identifier(security_findings.description.name)},
           ${sql.identifier(security_findings.status.name)} = CASE
-            WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.status}
+            WHEN ${security_findings.ignored_reason} LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} THEN ${security_findings.status}
             ELSE EXCLUDED.${sql.identifier(security_findings.status.name)}
           END,
           ${sql.identifier(security_findings.ignored_reason.name)} = CASE
-            WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.ignored_reason}
+            WHEN ${security_findings.ignored_reason} LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} THEN ${security_findings.ignored_reason}
             ELSE EXCLUDED.${sql.identifier(security_findings.ignored_reason.name)}
           END,
           ${sql.identifier(security_findings.ignored_by.name)} = CASE
-            WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.ignored_by}
+            WHEN ${security_findings.ignored_reason} LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} THEN ${security_findings.ignored_by}
             ELSE EXCLUDED.${sql.identifier(security_findings.ignored_by.name)}
           END,
           ${sql.identifier(security_findings.fixed_at.name)} = EXCLUDED.${sql.identifier(security_findings.fixed_at.name)},
@@ -291,19 +287,6 @@ export async function getSecurityFindingById(findingId: string): Promise<Securit
   }
 }
 
-type OutcomeFilter =
-  | 'all'
-  | 'not_analyzed'
-  | 'analyzing'
-  | 'failed'
-  | 'exploitable'
-  | 'not_exploitable'
-  | 'safe_to_dismiss'
-  | 'needs_review'
-  | 'triage_complete'
-  | 'fixed'
-  | 'dismissed';
-
 type ListFindingsParams = {
   owner: SecurityReviewOwner;
   limit?: number;
@@ -312,9 +295,9 @@ type ListFindingsParams = {
   severity?: SecuritySeverity;
   repoFullName?: string;
   packageName?: string;
-  outcomeFilter?: OutcomeFilter;
+  outcomeFilter?: SecurityOutcomeFilter;
   overdue?: boolean;
-  sortBy?: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
+  sortBy?: SecurityFindingSortBy;
 };
 
 export type SecurityFindingListRow = Omit<SecurityFinding, 'raw_data'> & {
@@ -764,8 +747,12 @@ export async function deleteFindingsByRepository(params: {
       throw new Error('Failed to build finding delete predicate');
     }
 
-    const ownerForAudit = toSecurityFindingAuditOwner(ownerConverted);
-    const ownerKeyPart = ownerAuditKeyPart(ownerConverted);
+    const ownerForAudit = toSecurityFindingAuditOwner(
+      ownerConverted.type === 'org'
+        ? { organizationId: ownerConverted.id }
+        : { userId: ownerConverted.id }
+    );
+    const ownerKeyPart = securityFindingAuditOwnerKeyPart(ownerForAudit);
 
     // One transaction for the whole delete: either every finding of the repository
     // is removed with its audit event, or none is. Findings are processed in chunks

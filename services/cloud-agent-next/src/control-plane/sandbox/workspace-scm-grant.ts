@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { isValidSandboxId } from '../../sandbox-id.js';
@@ -30,6 +31,10 @@ import type {
   SandboxPrepareSpec,
 } from '../../shared/control-plane-protocol.js';
 import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
+import {
+  MANAGED_REPOSITORY_PROVIDERS,
+  type ManagedRepositoryProvider,
+} from '../../shared/sandbox-provider.js';
 import type { Env } from '../../types.js';
 import {
   OrganizationAccessRevokedError,
@@ -44,8 +49,9 @@ import { workspaceScmGrant as workspaceScmGrantTable } from './sqlite-schema.js'
  * It needs no chat, so a workspace with no chat can still clone and fetch.
  */
 
-export const WORKSPACE_SCM_PROVIDERS = ['aws-ec2', 'cloudflare-containers'] as const;
-export type WorkspaceScmProvider = (typeof WORKSPACE_SCM_PROVIDERS)[number];
+/** Retained export for existing consumers; the sandbox provider registry owns the list. */
+export const WORKSPACE_SCM_PROVIDERS = MANAGED_REPOSITORY_PROVIDERS;
+export type WorkspaceScmProvider = ManagedRepositoryProvider;
 
 /** A workspace repository always has a contained capability, so it is never plain git. */
 type WorkspaceScmRepository = AdditionalScmRepository['repository'];
@@ -59,7 +65,10 @@ const workspaceScmShape = z
     orgId: z.string().min(1).max(128).optional(),
     provider: z.enum(WORKSPACE_SCM_PROVIDERS),
     ...containedScmGrantFields,
-    additionalRepositories: z.array(containedScmAdditionalRepositorySchema).max(100).optional(),
+    additionalRepositories: z
+      .array(containedScmAdditionalRepositorySchema)
+      .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES - 1)
+      .optional(),
   })
   .strict();
 
@@ -266,7 +275,7 @@ function assertWorkspaceScmSupported(
   targets: readonly WorkspaceScmTarget[],
   provider: string
 ): void {
-  if (!WORKSPACE_SCM_PROVIDERS.some(supported => supported === provider))
+  if (!MANAGED_REPOSITORY_PROVIDERS.some(supported => supported === provider))
     throw new WorkspaceScmRefusal('unsupported_repository_host');
   if (
     targets.some(target => target.repository.type === 'github' && target.repository.readOnly) &&
@@ -376,7 +385,7 @@ export async function issueWorkspaceScmGrant(input: {
   deadlineAt: number;
 }): Promise<WorkspaceScmGrant> {
   const [launch, ...additional] = input.targets;
-  if (launch === undefined || input.targets.length > 100)
+  if (launch === undefined || input.targets.length > ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
     throw new Error('Invalid workspace repositories');
   assertWorkspaceScmSupported(input.targets, input.owner.provider);
   const existing =

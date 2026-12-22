@@ -405,15 +405,22 @@ the cursor and whether the event survives:
 
 The 409 body carries a machine-readable `code`, which is what separates the two
 outcomes a conflict can have. Four codes are retryable, because an event
-*behind* the cursor can still supply what is missing: `directory_not_found`,
+*behind* the cursor can still supply what is missing, or a later attempt can
+observe state a race has not yet settled: `directory_not_found`,
 `sub_organization_not_found`, `user_not_found`, and
 `user_provisioning_failed`. Every other code is terminal, because nothing the
 directory can send repairs it: `sub_organization_cannot_nest`,
 `sub_organization_name_ambiguous`, `domain_not_captured`,
-`account_bound_to_other_directory_user`, and
-`address_held_by_another_account`. An unrecognized code is treated as
-retryable, which is the direction that cannot lose an event — the retry budget
-turns a permanently unsatisfiable one into a park an hour later.
+`account_bound_to_other_directory_user`,
+`address_held_by_another_account`, and `user_provisioning_refused`. A
+permanent provisioning refusal fails identically on every retry, so it parks at
+once instead of holding the shared multi-tenant cursor; transient provisioning
+unavailability answers 500 and is classified `unavailable`. An older app
+release answers `user_provisioning_failed` for provisioning failures and
+transient unavailability alike, so a Worker deployed ahead of the app keeps
+those responses retryable until the app promotes. An unrecognized code is
+treated as retryable, which is the direction that cannot lose an event — the
+retry budget turns a permanently unsatisfiable one into a park an hour later.
 
 Two payload cases are `terminal` with no HTTP call at all, because no request
 body can express them: a directory user whose `email` is null, which the SDK

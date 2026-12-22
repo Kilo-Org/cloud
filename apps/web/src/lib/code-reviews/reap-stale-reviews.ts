@@ -84,7 +84,7 @@ export type ReapStaleReviewsSummary = {
  * window to protect, and the rows that have been spinning a provider-side check
  * the longest are the most useful ones to close first.
  */
-function staleReviewCondition() {
+export function staleReviewCondition() {
   return and(
     inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]),
     sql`${codeReviewActivityTimestampSql()} < now() - interval '${sql.raw(String(REAP_STALE_REVIEW_HOURS))} hours'`

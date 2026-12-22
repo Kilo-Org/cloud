@@ -1,8 +1,12 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import { coding_plan_key_inventory } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 
+import {
+  codingPlanCredentialFingerprint,
+  requireCodingPlanFingerprintKey,
+} from '../lib/coding-plan-fingerprint';
 import { sealInventoryCredential } from '../lib/coding-plan-inventory-credential';
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
 import type { SeedResult } from '../index';
@@ -66,23 +70,6 @@ function requireScenario(value: string | undefined): string {
   return scenario;
 }
 
-function requireEncryptionKey(): Buffer {
-  const keyBase64 = process.env.BYOK_ENCRYPTION_KEY;
-  if (!keyBase64) {
-    throw new Error('BYOK_ENCRYPTION_KEY is not configured');
-  }
-
-  const key = Buffer.from(keyBase64, 'base64');
-  if (key.length !== 32) {
-    throw new Error('BYOK_ENCRYPTION_KEY must decode to 32 bytes');
-  }
-  return key;
-}
-
-function credentialFingerprint(plaintext: string, key: Buffer): string {
-  return createHmac('sha256', key).update(plaintext).digest('hex');
-}
-
 export async function run(...args: string[]): Promise<SeedResult | void> {
   if (args.includes('--help') || args.includes('-h')) {
     printUsage();
@@ -101,14 +88,14 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     throw new Error('provider must be minimax, byteplus, or byteplus-pro');
   }
   const provider = PROVIDERS[rawProvider];
-  const key = requireEncryptionKey();
+  const key = requireCodingPlanFingerprintKey();
   const planned = Array.from({ length: count }, (_, index) => {
     const plaintext = `${KEY_PREFIX}:${scenario}:${index + 1}`;
     return {
       id: randomUUID(),
       plaintext,
       upstreamPlanId: `${KEY_PREFIX}:${rawProvider}-plan:${scenario}:${index + 1}`,
-      fingerprint: credentialFingerprint(plaintext, key),
+      fingerprint: codingPlanCredentialFingerprint(key, plaintext),
     };
   });
   const fingerprints = planned.map(credential => credential.fingerprint);

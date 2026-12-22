@@ -1,7 +1,9 @@
+import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { IdentityStore, UtsDb } from '../../src/db/client';
+import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
 import {
+  accountSession,
   lockAccountSession,
   readBotKeys,
   validateOrgSession,
@@ -35,7 +37,9 @@ const OTHER_CONNECTION_AUTHORITY: OrgAuthority = {
 const dialect = new PgDialect();
 
 function compiled(query: unknown): { sql: string; params: unknown[] } {
-  const result = dialect.sqlToQuery(query as Parameters<typeof dialect.sqlToQuery>[0]);
+  const selectable = query as { getSQL?: () => unknown } | null | undefined;
+  const target = typeof selectable?.getSQL === 'function' ? selectable.getSQL() : query;
+  const result = dialect.sqlToQuery(target as Parameters<typeof dialect.sqlToQuery>[0]);
   return { sql: result.sql.replace(/\s+/g, ' '), params: [...result.params] };
 }
 
@@ -47,6 +51,7 @@ const state = {
   executes: 0,
   executed: [] as { sql: string; params: unknown[] }[],
   selected: [] as Record<string, unknown>[],
+  unions: [] as Record<string, unknown>[],
 };
 
 function selectBuilder(fields: Record<string, unknown> | undefined) {
@@ -67,7 +72,8 @@ function selectBuilder(fields: Record<string, unknown> | undefined) {
     limit() {
       return builder;
     },
-    unionAll() {
+    unionAll(other?: { _fields?: Record<string, unknown> }) {
+      if (other?._fields) state.unions.push(other._fields);
       return builder;
     },
     for(mode: string) {
@@ -119,6 +125,20 @@ beforeEach(() => {
   state.executes = 0;
   state.executed = [];
   state.selected = [];
+  state.unions = [];
+});
+
+describe('accountSession', () => {
+  it('projects the canonical web client id for browser sessions', () => {
+    accountSession(db, INPUT);
+
+    const browserFields = state.unions[0];
+    expect(browserFields).toBeDefined();
+    const clientId = browserFields?.clientId as { fieldAlias?: string };
+    expect(clientId.fieldAlias).toBe('client_id');
+    const { params } = compiled(clientId);
+    expect(params).toEqual([KILO_WEB_CLIENT_ID]);
+  });
 });
 
 describe('validateOrgSession', () => {
@@ -320,8 +340,11 @@ describe('OIDC policy session validation', () => {
       update() {
         return queryBuilder('update');
       },
-      execute() {
+      execute(query: unknown) {
         calls.executes++;
+        if (/insert into "uts"\."revocations"/i.test(compiled(query).sql.replace(/\s+/g, ' '))) {
+          return Promise.resolve({ rows: [] });
+        }
         return Promise.resolve({
           rows: [{ connection: null, organization: null, keys: [], locked: true, fenced: false }],
         });
@@ -416,6 +439,126 @@ describe('OIDC policy session validation', () => {
     expect(fake.calls.transactions).toBe(1);
   });
 
+  it('createOidcPolicy maps the active-policy quota refusal to invalid_request and rolls back the consumed gate pass', async () => {
+    const gatePassId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const calls = {
+      transactions: 0,
+      commits: 0,
+      rollbacks: 0,
+      gatePassInserts: 0,
+      policyInserts: 0,
+    };
+    const HOLDER_ROWS = [{ ...HOLDER, recent: true, step: false }];
+
+    function queryBuilder(rows: () => Row[]) {
+      const builder = {
+        from() {
+          return builder;
+        },
+        innerJoin() {
+          return builder;
+        },
+        where() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        unionAll() {
+          return builder;
+        },
+        for() {
+          return builder;
+        },
+        then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
+          return Promise.resolve(rows()).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    }
+
+    const fakeDb = {
+      select(fields?: Record<string, unknown>) {
+        const keys = Object.keys(fields ?? {});
+        if (keys.includes('clientId')) return queryBuilder(() => HOLDER_ROWS);
+        if (keys.includes('recent')) return queryBuilder(() => [{ recent: true, step: false }]);
+        if (keys.length === 1 && keys[0] === 'id') {
+          return queryBuilder(() =>
+            Array.from({ length: 10 }, (_, index) => ({ id: `policy_${index}` }))
+          );
+        }
+        return queryBuilder(() => []);
+      },
+      execute(query: unknown) {
+        const { sql: text } = compiled(query);
+        if (text.includes('gate_passes')) {
+          calls.gatePassInserts++;
+          return Promise.resolve({ rows: [{ id: gatePassId }] });
+        }
+        if (text.includes('oidc_trust_policies')) {
+          calls.policyInserts++;
+          return Promise.resolve({ rows: [] });
+        }
+        return Promise.resolve({
+          rows: [{ connection: null, organization: null, keys: [], locked: true, fenced: false }],
+        });
+      },
+    } as unknown as UtsDb;
+
+    const store = {
+      drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        return Promise.resolve(work(fakeDb));
+      },
+      transaction<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        calls.transactions++;
+        return Promise.resolve()
+          .then(() => work(fakeDb))
+          .then(
+            result => {
+              calls.commits++;
+              return result;
+            },
+            error => {
+              calls.rollbacks++;
+              throw error;
+            }
+          );
+      },
+    } as unknown as IdentityStore;
+
+    const ports = {
+      orgs: async () => ({
+        outcome: 'ok' as const,
+        organizations: [
+          { id: ORG, name: 'Org', role: 'owner' as const, ssoEnforcement: 'off' as const },
+        ],
+      }),
+      sso: async () => ({ outcome: 'retry' as const }),
+    };
+    const account = identityStoreAccount(store, ports);
+
+    const result = await account.createOidcPolicy({
+      ...SESSION,
+      environment: 'development',
+      botUserId: BOT,
+      name: 'ci',
+      issuer: 'https://idp.example.com',
+      subjectPattern: 'repo:acme/app',
+    });
+
+    expect(result).toEqual({
+      outcome: 'invalid_request',
+      message: 'Maximum of 10 active OIDC trust policies per service account reached',
+    });
+    expect(calls).toEqual({
+      transactions: 1,
+      commits: 0,
+      rollbacks: 1,
+      gatePassInserts: 1,
+      policyInserts: 0,
+    });
+  });
+
   it('createOidcPolicy rethrows unexpected transaction failures instead of reporting invalid_request', async () => {
     const fake = recordingStore();
     fake.setHolderRows([{ ...HOLDER, recent: true, step: false }]);
@@ -450,7 +593,7 @@ describe('OIDC policy session validation', () => {
       policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     });
 
-    expect(result).toBe('revoked');
+    expect(result).toEqual({ outcome: 'revoked', feedEntries: [] });
     expect(fake.calls.transactions).toBe(1);
     expect(fake.calls.shareLocks).toBe(0);
     expect(fake.calls.executes).toBe(7);
@@ -471,7 +614,7 @@ describe('OIDC policy session validation', () => {
         environment: 'development',
         policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       })
-    ).toBe('invalid_session');
+    ).toEqual({ outcome: 'invalid_session', feedEntries: [] });
     expect(
       (
         await account.createOidcPolicy({
@@ -484,6 +627,310 @@ describe('OIDC policy session validation', () => {
         })
       ).outcome
     ).toBe('invalid_session');
+  });
+});
+
+describe('OIDC policy membership authority fencing', () => {
+  const ORG = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const BOT = 'bot-sa-22222222-2222-4222-8222-222222222222';
+  const POLICY_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const GATE_PASS_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const SESSION = { accountId: ACCOUNT, grantId: GRANT, kid: 'kid_1', orgId: ORG };
+  const HOLDER = {
+    amr: null,
+    clientId: KILO_WEB_CLIENT_ID,
+    deviceSessionId: null,
+    browserSessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    selectedSsoConnection: null,
+    selectedSsoOrganization: null,
+    selectedSsoActivation: null,
+  };
+  const CREATE_INPUT = {
+    ...SESSION,
+    environment: 'development' as const,
+    botUserId: BOT,
+    name: 'ci',
+    issuer: 'https://idp.example.com',
+    subjectPattern: 'repo:acme/app',
+  };
+  const REVOKE_INPUT = {
+    ...SESSION,
+    environment: 'development' as const,
+    policyId: POLICY_ID,
+  };
+
+  async function expectRetryableFence(promise: Promise<unknown>) {
+    const error = await promise.then(
+      () => {
+        throw new Error('expected the membership authority fence to reject');
+      },
+      reason => reason
+    );
+    expect(error).toBeInstanceOf(IdentityStoreError);
+    expect(error).toMatchObject({ failure: 'retryable', sqlState: '40001' });
+  }
+
+  function fenceHarness(options: {
+    authorityVersion: number;
+    mode: 'current' | 'newer_operation' | 'prepared_hold';
+    /** The rows of each successive select of policy ids: the active cap, then the hourly cap. */
+    policyIdRows?: Row[][];
+  }) {
+    const calls = { transactions: 0, commits: 0, rollbacks: 0, updates: 0 };
+    const executed: { sql: string; params: unknown[] }[] = [];
+    const writes: string[] = [];
+
+    function selectBuilder(fields: Record<string, unknown> | undefined) {
+      const keys = Object.keys(fields ?? {});
+      const rows = (): Row[] => {
+        if (keys.includes('amr')) return [HOLDER];
+        if (keys.includes('recent')) return [{ recent: true, step: false }];
+        if (keys.length === 1 && keys[0] === 'id') return options.policyIdRows?.shift() ?? [];
+        return [];
+      };
+      const builder = {
+        from() {
+          return builder;
+        },
+        innerJoin() {
+          return builder;
+        },
+        leftJoin() {
+          return builder;
+        },
+        where() {
+          return builder;
+        },
+        orderBy() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        unionAll() {
+          return builder;
+        },
+        for() {
+          return builder;
+        },
+        then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
+          return Promise.resolve(rows()).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    }
+
+    const fakeDb = {
+      select(fields?: Record<string, unknown>) {
+        return selectBuilder(fields);
+      },
+      execute(query: unknown) {
+        const statement = compiled(query);
+        executed.push(statement);
+        const { sql: text } = statement;
+        if (text.includes('AS fenced')) {
+          const fenced =
+            options.mode === 'prepared_hold'
+              ? text.includes('uts.authority_holds')
+              : options.mode === 'newer_operation'
+                ? text.includes('uts.subject_operations')
+                : false;
+          return Promise.resolve({ rows: [{ fenced }] });
+        }
+        if (text.includes('gate_passes')) {
+          writes.push('gate_pass');
+          return Promise.resolve({ rows: [{ id: GATE_PASS_ID }] });
+        }
+        if (text.includes('oidc_trust_policies') && text.toLowerCase().includes('insert')) {
+          writes.push('policy_insert');
+          return Promise.resolve({
+            rows: [
+              {
+                id: POLICY_ID,
+                orgId: ORG,
+                botUserId: BOT,
+                name: 'ci',
+                issuer: 'https://idp.example.com',
+                audience: null,
+                subjectPattern: 'repo:acme/app',
+                extraClaims: {},
+                maxTtlSeconds: 3600,
+                status: 'active',
+                createdBy: ACCOUNT,
+                createdAt: '2026-01-01T00:00:00Z',
+                lastUsedAt: null,
+                revokedAt: null,
+              },
+            ],
+          });
+        }
+        if (text.includes('revocations')) {
+          writes.push('revocation_feed');
+          return Promise.resolve({ rows: [] });
+        }
+        if (text.includes('audit_events')) {
+          writes.push('audit');
+          return Promise.resolve({ rows: [] });
+        }
+        if (text.includes('notices')) {
+          writes.push('notice');
+          return Promise.resolve({ rows: [] });
+        }
+        return Promise.resolve({
+          rows: [{ connection: null, organization: null, locked: true, fenced: false }],
+        });
+      },
+      update() {
+        calls.updates++;
+        writes.push('policy_update');
+        const builder = {
+          set() {
+            return builder;
+          },
+          where() {
+            return builder;
+          },
+          returning() {
+            return Promise.resolve([{ id: POLICY_ID }]);
+          },
+        };
+        return builder;
+      },
+    } as unknown as UtsDb;
+
+    const store = {
+      drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        return Promise.resolve(work(fakeDb));
+      },
+      transaction<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        calls.transactions++;
+        return Promise.resolve()
+          .then(() => work(fakeDb))
+          .then(
+            result => {
+              calls.commits++;
+              return result;
+            },
+            error => {
+              calls.rollbacks++;
+              throw error;
+            }
+          );
+      },
+    } as unknown as IdentityStore;
+
+    const ports = {
+      orgs: async () => ({
+        outcome: 'ok' as const,
+        authority_version: options.authorityVersion,
+        organizations: [
+          { id: ORG, name: 'Org', role: 'owner' as const, ssoEnforcement: 'off' as const },
+        ],
+      }),
+      sso: async () => ({ outcome: 'retry' as const }),
+    };
+
+    return {
+      account: identityStoreAccount(store, ports),
+      calls,
+      executed,
+      writes,
+    };
+  }
+
+  function expectForwardedAuthorityFence(
+    fake: ReturnType<typeof fenceHarness>,
+    authorityVersion: number
+  ) {
+    const fences = fake.executed.filter(query => query.sql.includes('AS fenced'));
+    expect(fences).toHaveLength(1);
+    expect(fences[0]?.sql).toContain('uts.authority_holds');
+    expect(fences[0]?.sql).toContain('uts.subject_operations');
+    expect(fences[0]?.params).toContain(ACCOUNT);
+    expect(fences[0]?.params).toContain(String(authorityVersion));
+  }
+
+  it('createOidcPolicy rejects a newer subject operation with a retryable rollback and no writes', async () => {
+    const fake = fenceHarness({ authorityVersion: 7, mode: 'newer_operation' });
+
+    await expectRetryableFence(fake.account.createOidcPolicy(CREATE_INPUT));
+
+    expectForwardedAuthorityFence(fake, 7);
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1 });
+    expect(fake.writes).toEqual([]);
+  });
+
+  it('createOidcPolicy rejects a prepared authority hold with a retryable rollback and no writes', async () => {
+    const fake = fenceHarness({ authorityVersion: 7, mode: 'prepared_hold' });
+
+    await expectRetryableFence(fake.account.createOidcPolicy(CREATE_INPUT));
+
+    expectForwardedAuthorityFence(fake, 7);
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1 });
+    expect(fake.writes).toEqual([]);
+  });
+
+  it('revokeOidcPolicy rejects a newer subject operation with a retryable rollback and no writes', async () => {
+    const fake = fenceHarness({ authorityVersion: 7, mode: 'newer_operation' });
+
+    await expectRetryableFence(fake.account.revokeOidcPolicy(REVOKE_INPUT));
+
+    expectForwardedAuthorityFence(fake, 7);
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1, updates: 0 });
+    expect(fake.writes).toEqual([]);
+  });
+
+  it('revokeOidcPolicy rejects a prepared authority hold with a retryable rollback and no writes', async () => {
+    const fake = fenceHarness({ authorityVersion: 7, mode: 'prepared_hold' });
+
+    await expectRetryableFence(fake.account.revokeOidcPolicy(REVOKE_INPUT));
+
+    expectForwardedAuthorityFence(fake, 7);
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1, updates: 0 });
+    expect(fake.writes).toEqual([]);
+  });
+
+  it('createOidcPolicy proceeds when the forwarded authority version is current and unheld', async () => {
+    const fake = fenceHarness({ authorityVersion: 7, mode: 'current' });
+
+    await expect(fake.account.createOidcPolicy(CREATE_INPUT)).resolves.toMatchObject({
+      outcome: 'created',
+      policy: { id: POLICY_ID },
+    });
+
+    expectForwardedAuthorityFence(fake, 7);
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 1, rollbacks: 0 });
+    expect(fake.writes).toEqual(
+      expect.arrayContaining(['gate_pass', 'policy_insert', 'audit', 'notice'])
+    );
+  });
+
+  it('createOidcPolicy rolls back and answers rate_limited past the hourly organization cap', async () => {
+    const fake = fenceHarness({
+      authorityVersion: 7,
+      mode: 'current',
+      policyIdRows: [[], Array.from({ length: 20 }, (_, index) => ({ id: `policy_${index}` }))],
+    });
+
+    expect(await fake.account.createOidcPolicy(CREATE_INPUT)).toEqual({ outcome: 'rate_limited' });
+
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1 });
+    expect(fake.writes).not.toContain('policy_insert');
+  });
+
+  it('revokeOidcPolicy proceeds when the forwarded authority version is current and unheld', async () => {
+    const fake = fenceHarness({ authorityVersion: 7, mode: 'current' });
+
+    await expect(fake.account.revokeOidcPolicy(REVOKE_INPUT)).resolves.toEqual({
+      outcome: 'revoked',
+      feedEntries: [],
+    });
+
+    expectForwardedAuthorityFence(fake, 7);
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 1, rollbacks: 0, updates: 1 });
+    expect(fake.writes).toEqual(
+      expect.arrayContaining(['policy_update', 'revocation_feed', 'audit'])
+    );
   });
 });
 

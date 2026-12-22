@@ -1,5 +1,10 @@
 import { UserWebCommandError } from '@kilocode/cloud-agent-sdk/user-web-connection';
-import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
+import {
+  CLI_DISCONNECTED_ERROR,
+  RELAY_ERROR_CODES,
+  RELAY_ERROR_MESSAGES,
+  SESSION_OWNER_NOT_FOUND_ERROR,
+} from '@kilocode/session-ingest-contracts';
 
 import {
   addTelemetryBreadcrumb,
@@ -15,9 +20,9 @@ type CliCommand = 'list_models' | 'list_directories' | 'list_agents';
  * request already pending on the CLI.
  */
 const EXPECTED_CLI_RELAY_CODES = new Set<string>([
-  'SESSION_OWNER_CHANGED',
-  'COMMAND_EXPIRED',
-  'CATALOG_REQUEST_PENDING',
+  RELAY_ERROR_CODES.SESSION_OWNER_CHANGED,
+  RELAY_ERROR_CODES.COMMAND_EXPIRED,
+  RELAY_ERROR_CODES.CATALOG_REQUEST_PENDING,
 ]);
 
 /**
@@ -36,9 +41,9 @@ const EXPECTED_CLI_LIFECYCLE_LITERALS = new Set<string>([
   'Command timed out',
   'WebSocket is not connected',
   'Connection disconnected',
-  'CLI disconnected',
-  'Command expired',
-  'Model catalog request already pending',
+  CLI_DISCONNECTED_ERROR,
+  RELAY_ERROR_MESSAGES.COMMAND_EXPIRED,
+  RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING,
 ]);
 
 /**

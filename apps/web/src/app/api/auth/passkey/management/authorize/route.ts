@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import { captureMessage } from '@sentry/nextjs';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   commitSignInCode,
+  findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
@@ -120,7 +122,25 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   }
 
   if (data.proof === 'email') {
-    const reserved = await reserveSignInCode(data.email, data.code, data.challengeId);
+    // ponytail: remove legacy 'sign_in_code' fallback once a new store-released
+    // mobile version strictly above pre-fix 1.0.18 builds (e.g. >= 1.0.19) is
+    // enforced by app_min_versions and passkey_management_legacy_sign_in_code_fallback
+    // drains to 0; contract to strictly ['passkey_management'].
+    const emailCodePurpose =
+      (await findEmailCodeChallengePurpose(data.email, data.challengeId, [
+        'passkey_management',
+        'sign_in_code',
+      ])) ?? 'passkey_management';
+    if (emailCodePurpose === 'sign_in_code') {
+      captureMessage('passkey_management_legacy_sign_in_code_fallback: 1');
+    }
+
+    const reserved = await reserveSignInCode(
+      data.email,
+      data.code,
+      data.challengeId,
+      emailCodePurpose
+    );
     if (reserved === 'invalid') {
       return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
     }
@@ -138,7 +158,12 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
         binding,
         operation: data.operation,
       });
-      const committed = await commitSignInCode(data.email, data.code, data.challengeId);
+      const committed = await commitSignInCode(
+        data.email,
+        data.code,
+        data.challengeId,
+        emailCodePurpose
+      );
       if (!committed) {
         // The reservation lapsed before settlement: the code is spent, so the
         // grant minted from it must not survive.
@@ -158,7 +183,9 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       // Nothing was delivered. Release the reservation (a settlement failure
       // must not cost the user an attempt) and drop any grant minted for it, so
       // a failed settlement never leaves a usable authorization behind.
-      await releaseSignInCode(data.email, data.code, data.challengeId).catch(() => undefined);
+      await releaseSignInCode(data.email, data.code, data.challengeId, emailCodePurpose).catch(
+        () => undefined
+      );
       if (minted) {
         await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
       }

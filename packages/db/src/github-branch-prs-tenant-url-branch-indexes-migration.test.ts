@@ -12,7 +12,11 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
-import { createSessionAssociatedPr, sessionAssociatedPr } from './session-associated-pr';
+import {
+  createSessionAssociatedPr,
+  sessionAssociatedPr,
+  sessionAssociatedPrRefresh,
+} from './session-associated-pr';
 
 const MIGRATION_TAG = '0540_github_branch_prs_tenant_url_branch_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
@@ -174,6 +178,19 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
     expect(userQuery.sql).not.toContain('"owned_by_organization_id"');
     expect(userQuery.sql).toContain('"cloud_agent_worktrees"."git_url"');
     expect(userQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+  });
+
+  it('projects compact PR observations without extra bound parameters and keeps raw observations for refresh', () => {
+    const query = compiledLateralQuery(sessionAssociatedPr);
+    expect(query.params).toEqual([1]);
+    expect(query.sql).toContain(
+      `CASE WHEN "pr_observations" ? 'summary' THEN "pr_observations" - 'checks' - 'threads' ELSE "pr_observations" END`
+    );
+
+    const refreshQuery = compiledLateralQuery(sessionAssociatedPrRefresh);
+    expect(refreshQuery.params).toEqual([1]);
+    expect(refreshQuery.sql).toContain('"pr_observations"');
+    expect(refreshQuery.sql).not.toContain("? 'summary'");
   });
 
   it('generates the mixed-tenant correlated session PR query for web', () => {

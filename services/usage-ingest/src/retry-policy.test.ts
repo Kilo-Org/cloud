@@ -1,7 +1,7 @@
 import { unstable_readConfig } from 'wrangler';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
-import { usageRetryDelaySeconds } from './retry-policy';
+import { QUEUE_MAX_RETRIES, usageRetryDelaySeconds } from './retry-policy';
 
 it.each([
   [1, 1, 4, 60, 120],
@@ -40,7 +40,7 @@ it('commits 20 native retries without changing capacity/default delay', () => {
   });
   expect(config.queues.consumers).toEqual([
     expect.objectContaining({
-      max_retries: 20,
+      max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
       max_concurrency: 225,
       max_batch_timeout: 0,
@@ -49,7 +49,7 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       dead_letter_queue: 'usage-ingest-processing-dlq-eu',
     }),
     expect.objectContaining({
-      max_retries: 20,
+      max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
       max_concurrency: 25,
       max_batch_timeout: 0,
@@ -58,7 +58,7 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       dead_letter_queue: 'usage-ingest-processing-dlq',
     }),
     expect.objectContaining({
-      max_retries: 20,
+      max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
       max_concurrency: 50,
       max_batch_timeout: 0,

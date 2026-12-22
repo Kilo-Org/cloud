@@ -1,5 +1,6 @@
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { type SelfCleanupProcedure } from '@kilocode/app-shared/auth';
+import { ORG_PENDING_INTERACTIONS_PROCEDURE } from '@kilocode/uts-contracts';
 import {
   createTRPCClient,
   type OperationResultObservable,
@@ -48,7 +49,7 @@ const UNBATCHED_PROCEDURE_PATHS = [
   // An organization-bound read: the receiver refuses a personal token there, so a batch that
   // mixed it with a personal call would fail the whole request, the read included. Its own
   // request mints the organization-bound token instead.
-  'organizations.cloudAgentNext.getPendingInteractions',
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
 ] as const;
 
 type UnbatchedProcedure = (typeof UNBATCHED_PROCEDURE_PATHS)[number];

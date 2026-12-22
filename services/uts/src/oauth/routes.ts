@@ -1,6 +1,7 @@
 import {
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
+  UTS_CHALLENGE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
@@ -27,10 +28,11 @@ import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
+import { handleAttestationChallenge } from '../attest/challenge';
 import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
-import type { HandleWindows } from '../bff/limits';
+import { browserSessionWindows } from '../bff/limits';
 import { handleBrowserSessionRequest, isBrowserSessionPath } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
@@ -117,9 +119,13 @@ import {
 } from '../sso-authority/sts';
 import {
   type IdTokenSignerAccess,
+  type LogoutTokenSignerAccess,
+  type SignWithIdTokenAccess,
   type SignerAccess,
   idTokenSignerAccess,
+  logoutTokenSignerAccess,
   signerAccess,
+  signerWithIdTokenAccess,
 } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -128,6 +134,10 @@ import {
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
+import {
+  type BackchannelLogoutOutboxAccess,
+  backchannelLogoutOutboxAccess,
+} from './backchannel-logout-outbox';
 import { handleEndSession } from './end-session';
 import { handleIntrospect } from './introspect';
 import { handlePushedAuthorization } from './par';
@@ -183,6 +193,13 @@ export type OAuthDeps = {
    * signer for it: an OIDC code exchange then fails closed.
    */
   signIdToken?: IdTokenSignerAccess;
+  /** Signs the access tokens and OIDC ID token of an authorization_code exchange in one RPC. */
+  signWithIdToken?: SignWithIdTokenAccess;
+  /** Signs OIDC Back-Channel Logout Tokens (`logout+jwt`) on session end. */
+  signLogoutToken?: LogoutTokenSignerAccess;
+  /** Durable outbox access for immediate post-logout delivery kicks. */
+  backchannelOutbox?: BackchannelLogoutOutboxAccess;
+  waitUntil?: (promise: Promise<unknown>) => void;
   /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
   signerKeys: AccessTokenKeys;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
@@ -229,9 +246,6 @@ export type OAuthDeps = {
 
 /** The OAuth endpoints are served only where the identity store is bound. */
 export type OAuthService = { kind: 'unprovisioned' } | { kind: 'ready'; deps: OAuthDeps };
-
-/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
-const handleWindows: HandleWindows = new Map();
 
 /**
  * Turns the sign-in pages' hand-off into the one the authorization endpoint uses. The deployed
@@ -406,6 +420,9 @@ export function oauthService(
                 userCodeSecret: secret.secret,
                 scopes,
                 thirdParty: { clients: service.deps.clients, store: thirdParty },
+                grants: service.deps.grants,
+                clientAttesters: service.deps.clientAttesters,
+                dpopNonce: service.deps.dpopNonce,
               },
             }
           : { status: secret.status },
@@ -440,6 +457,12 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
+      ...(options.signer === null
+        ? { signWithIdToken: signerWithIdTokenAccess(env, config, ctx) }
+        : {}),
+      signLogoutToken: logoutTokenSignerAccess(env, config, ctx),
+      backchannelOutbox: backchannelLogoutOutboxAccess(binding.connectionString, ctx),
+      waitUntil: promise => ctx.waitUntil(promise),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,
@@ -457,7 +480,7 @@ export function oauthService(
         sign: signer,
         scopes,
         publish,
-        windows: handleWindows,
+        windows: browserSessionWindows,
         now: Date.now,
         // Only `method-add` reads it, so every other browser-session call never waits for STS.
         sealKey: async () => sealKeyOf((await service.deps.secretDeps()).signIn.methods),
@@ -598,6 +621,7 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_REGISTRATION_PATH ||
+    pathname === UTS_CHALLENGE_PATH ||
     pathname === UTS_TICKETS_PATH ||
     pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
@@ -694,6 +718,12 @@ async function handleOtherOAuthRequest(
   deps: OAuthDeps
 ): Promise<Response | null> {
   if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
+  if (pathname === UTS_CHALLENGE_PATH) {
+    return await handleAttestationChallenge(request, {
+      clientAttesters: deps.clientAttesters,
+      dpopNonce: deps.dpopNonce,
+    });
+  }
   if (pathname === UTS_REGISTRATION_PATH) {
     return await handleClientRegistration(request, {
       store: deps.thirdParty,
@@ -707,6 +737,11 @@ async function handleOtherOAuthRequest(
       clients: deps.clients,
       signInStore: deps.signInStore,
       publish: deps.publish,
+      ...(deps.signLogoutToken !== undefined ? { signLogoutToken: deps.signLogoutToken } : {}),
+      ...(deps.backchannelOutbox !== undefined
+        ? { backchannelOutbox: deps.backchannelOutbox }
+        : {}),
+      ...(deps.waitUntil !== undefined ? { waitUntil: deps.waitUntil } : {}),
     });
   }
   if (!readsSecrets(pathname)) {
@@ -745,17 +780,27 @@ async function handleOtherOAuthRequest(
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
-    case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, {
+    case UTS_AUTHORIZE_PATH: {
+      const authorize = () =>
+        handleAuthorize(request, {
+          ...deps,
+          ...secret,
+          ...(sealKey === undefined ? {} : { sealKey }),
+        });
+      // Only a GET may reuse the request's connection across the hand-off and issueCode phases:
+      // a POST consent form makes outbound STS/Web calls (organization membership,
+      // service-account creation, SSO starts) with no release hook, so it keeps dedicated
+      // per-operation connections.
+      return await (request.method === 'GET' && deps.withStoreScope !== undefined
+        ? deps.withStoreScope(authorize)
+        : authorize());
+    }
+    case UTS_PAR_PATH:
+      return await handlePushedAuthorization(request, {
         ...deps,
         ...secret,
         ...(sealKey === undefined ? {} : { sealKey }),
       });
-    case UTS_PAR_PATH:
-      // Served only where pushed requests can be sealed, as the metadata lists it.
-      if (sealKey === undefined) return null;
-      if (sealKey.status === 'unavailable') return temporarilyUnavailable();
-      return await handlePushedAuthorization(request, { ...deps, ...secret }, sealKey.key);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

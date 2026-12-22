@@ -1,4 +1,9 @@
 import {
+  classifyLatestRunFailureKind,
+  isLatestRunFailureStatus,
+  latestRunFailureKindSqlCase,
+} from '@kilocode/session-ingest-contracts';
+import {
   aggregateWorkspaceActivity,
   selectVisibleWorkspaceGroups,
   workspaceDestination,
@@ -110,9 +115,26 @@ it.each(['busy', 'retry'])(
   }
 );
 
-it.each(['queued', 'accepted'])('does not turn a %s run into activity', latestRunStatus => {
-  const session = { ...chat('chat'), latestRunStatus };
-  expect(aggregateWorkspaceActivity([session], now).kind).toBe('idle');
+it('keeps shared latest-run failure classification, SQL, and status predicate aligned', () => {
+  const cases = [
+    ['failed', 'assistant_error', 'failed'],
+    ['failed', null, 'failed'],
+    ['interrupted', 'system_interrupt', 'system_interrupted'],
+    ['interrupted', 'container_shutdown', 'system_interrupted'],
+    ['interrupted', 'user_interrupt', null],
+    ['interrupted', null, null],
+    ['completed', null, null],
+  ] as const;
+  for (const [status, failureCode, expected] of cases) {
+    expect(classifyLatestRunFailureKind(status, failureCode)).toBe(expected);
+  }
+  const sqlCase = latestRunFailureKindSqlCase('run.status', 'run.failure_code');
+  for (const code of ['system_interrupt', 'container_shutdown']) {
+    expect(sqlCase).toContain(`'${code}'`);
+  }
+  expect(isLatestRunFailureStatus('failed')).toBe(true);
+  expect(isLatestRunFailureStatus('system_interrupted')).toBe(true);
+  expect(isLatestRunFailureStatus('busy')).toBe(false);
 });
 
 it('uses the root folder and gives Needs you precedence', () => {

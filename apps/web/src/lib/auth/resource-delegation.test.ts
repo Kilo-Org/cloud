@@ -770,6 +770,44 @@ describe('UTS Cloud Agent control tokens', () => {
     expect(jest.mocked(kiloTokenSigning.generateApiToken)).not.toHaveBeenCalled();
   });
 
+  test.each(['removed', 'deleted'] as const)(
+    'denies an org-scoped UTS bearer when organization state is %s',
+    async state => {
+      const current = await user();
+      const organization = await organizationFor(current.id);
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: current.id,
+        role: 'member',
+      });
+      if (state === 'removed') {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, organization.id));
+      } else {
+        await db
+          .update(organizations)
+          .set({ deleted_at: new Date().toISOString() })
+          .where(eq(organizations.id, organization.id));
+      }
+      const callerExp = Math.floor(Date.now() / 1000) + 600;
+      const token = utsBearer({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        exp: callerExp,
+        org: organization.id,
+      });
+      mockBearerFamily.mockReturnValue('uts');
+      mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, organization.id, callerExp));
+
+      await expect(
+        createControlTokenForRequest(current, 'cloud-agent-next', {
+          headers: bearer(token),
+          organizationId: organization.id,
+        })
+      ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
+    }
+  );
+
   test('refuses a signed organization that does not match the target', async () => {
     const current = await user();
     const callerExp = Math.floor(Date.now() / 1000) + 600;

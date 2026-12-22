@@ -1110,6 +1110,19 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     ).resolves.toEqual(['inception/mercury-3']);
   });
 
+  it('denies variant-suffixed candidates covered by a bare unavailable entry', async () => {
+    jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(policy());
+    jest
+      .mocked(getConfiguredUnavailableModelIdSet)
+      .mockResolvedValue(new Set(['inception/mercury-3']));
+    await expect(
+      deniedAutoRoutingModelIdsForMember({
+        ...member,
+        modelIds: ['inception/mercury-3:free', 'anthropic/claude'],
+      })
+    ).resolves.toEqual(['inception/mercury-3:free']);
+  });
+
   it.each(['unavailability', 'model policy'])(
     'resolves catalog-mode bespoke BYOK targets before checking %s',
     async check => {

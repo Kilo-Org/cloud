@@ -9,6 +9,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   CloudAgentNextBillingError,
   CloudAgentNextError,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
 } from '@kilocode/worker-utils';
@@ -125,7 +126,7 @@ async function callbackTargetForAttempt(
       ...(await derivedCallbackHeaders(callbackTokenSecret, reviewId, attemptId)),
       ...(attemptId
         ? {
-            'X-Code-Review-Attempt-Proof': await deriveReviewAttemptProof(
+            [CODE_REVIEW_ATTEMPT_PROOF_HEADER]: await deriveReviewAttemptProof(
               callbackTokenSecret,
               reviewId,
               attemptId

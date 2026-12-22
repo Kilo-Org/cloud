@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from 'hono';
+import { ZodError } from 'zod';
 import type * as ProfileModule from '@kilocode/cloud-agent-profile';
 import type * as AdmissionModule from './admission.js';
 import type * as IdempotencyModule from './idempotency.js';
@@ -617,6 +618,33 @@ describe('build admission recovery and refusals', () => {
     expect(complete).toHaveBeenCalledWith(
       expect.objectContaining({ status: 202, resourceId: buildId })
     );
+  });
+
+  it('rejects a recovered accepted build with a non-UUID id and fails the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete,
+      fail,
+    });
+    acceptedBuild.mockResolvedValue({ kind: 'accepted', buildId: 'not-a-build' });
+    const error = await request(
+      context(
+        `https://x.test/v1/environments/${environmentId}/builds`,
+        { id: environmentId },
+        { expectedRevision: 2 },
+        { 'idempotency-key': 'k1' }
+      )
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ZodError);
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(getBuild).not.toHaveBeenCalled();
+    expect(assertBillableBalance).not.toHaveBeenCalled();
+    expect(admitTarget).not.toHaveBeenCalled();
+    expect(requestBuild).not.toHaveBeenCalled();
   });
 
   it('answers a recovered build pruned during the claim with 404', async () => {

@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   ACCOUNT_REVALIDATION_CACHE_TTL_MS,
   ORG_REVALIDATION_CACHE_TTL_MS,
+  REVALIDATION_INFLIGHT_TTL_MS,
   authenticateV1,
   clearAccountRevalidationCache,
   clearOrgRevalidationCache,
@@ -599,6 +600,108 @@ it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', asyn
 });
 
 it.each(['UTS', 'PAT'] as const)(
+  'does not share concurrent %s account lookups across execution contexts',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementation(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    try {
+      const stream = auth.revalidate();
+      const preview = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, {
+        waitUntil: vi.fn(),
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      release();
+      expect(await Promise.all([stream, preview])).toEqual([true, true]);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an older %s account lookup overwrite a newer blocked result',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+    try {
+      const older = auth.revalidate();
+      const newer = expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, {
+          waitUntil: vi.fn(),
+        })
+      ).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      await newer;
+      release();
+      expect(await older).toBe(true);
+      expect(await auth.revalidate()).toBe(false);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not coalesce an expired in-flight %s account lookup',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: false });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+      clock.mockReturnValue(start + REVALIDATION_INFLIGHT_TTL_MS);
+      const second = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      release();
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+    } finally {
+      release();
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'reuses the held %s revocation feed for non-fresh preview revalidation',
   async kind => {
     const input = await credentialFor(kind);
@@ -738,6 +841,42 @@ it.each(['UTS', 'PAT'] as const)(
 );
 
 it.each(['UTS', 'PAT'] as const)(
+  'does not share concurrent non-fresh %s organization SSO lookups across execution contexts',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementation(async () => {
+      await gate;
+      return 'admitted';
+    });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      const second = revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        { waitUntil: vi.fn() },
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2));
+      release();
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'does not let an in-flight non-fresh %s org lookup repopulate the cache after a fresh denial',
   async kind => {
     const input = await organizationCredential(kind);
@@ -805,6 +944,57 @@ it.each(['UTS', 'PAT'] as const)(
       })
     ).toBe(true);
     expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup survive a denial in another context',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    mocks.access.mockResolvedValueOnce('not_member');
+    mocks.access.mockResolvedValueOnce('not_member');
+    mocks.access.mockResolvedValueOnce('admitted');
+    try {
+      const older = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+      const otherCtx = { waitUntil: vi.fn() };
+      await expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, otherCtx, {
+          fresh: false,
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+
+      release();
+      expect(await older).toBe(true);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 4);
+    } finally {
+      release();
+    }
   }
 );
 
@@ -2386,6 +2576,81 @@ it('binds change-file bytes and the ETag to the captured revision', async () => 
   const stale = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
   expect(stale.status).toBe(409);
   expect(await stale.json()).toMatchObject({ error: { code: 'revision_mismatch' } });
+});
+
+it('honors If-None-Match on change-file reads without changing failure behavior', async () => {
+  const { control } = installWorkspace();
+  const { token } = await personalAccessToken();
+
+  const cached = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': 'W/"7"' }
+  );
+  expect(cached.status).toBe(304);
+  expect(cached.headers.get('etag')).toBe('"7"');
+  expect(cached.headers.get('cache-control')).toBe('no-store');
+  expect(await cached.text()).toBe('');
+
+  const fresh = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '"6"' }
+  );
+  expect(fresh.status).toBe(200);
+  expect(await fresh.text()).toBe('fixture file contents');
+
+  const malformed = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '"7' }
+  );
+  expect(malformed.status).toBe(200);
+  expect(await malformed.text()).toBe('fixture file contents');
+
+  control.getSavedWorktreeFile.mockResolvedValueOnce({
+    status: 'stale',
+    currentRevision: 8,
+  });
+  const stale = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(stale.status).toBe(409);
+  await expect(stale.json()).resolves.toMatchObject({ error: { code: 'revision_mismatch' } });
+
+  control.getSavedWorktreeFile.mockResolvedValueOnce({ status: 'not_captured' });
+  mocks.listWorkspaceChats.mockResolvedValue([]);
+  const uncaptured = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(uncaptured.status).toBe(409);
+  await expect(uncaptured.json()).resolves.toMatchObject({
+    error: { code: 'changes_not_captured' },
+  });
+
+  const { token: readOnly } = await personalAccessToken({ scope: SANDBOX_V1_SCOPES.read });
+  const forbidden = await http(
+    readOnly,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(forbidden.status).toBe(403);
 });
 
 it('reads change files from the capture after compute stops', async () => {

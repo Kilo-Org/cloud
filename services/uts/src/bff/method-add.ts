@@ -5,7 +5,7 @@ import type { UtsDb } from '../db/client';
 import { accounts, gatePasses } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { writeSignInAudit } from '../signin/store-effects';
-import { webSessionStateWithAssertion } from './session-queries';
+import { recentSignInInterval, webSessionStateWithAssertion } from './session-queries';
 import type { MethodAddInput, MethodAddResult } from './store';
 
 const OpenedPassSchema = z.object({ id: z.uuid(), expires_at: z.string() });
@@ -55,7 +55,7 @@ export async function openWebMethodAdd(
   } = await tx.execute(sql`
     insert into ${g} (account_id, browser_session_id, tier, action, satisfied_by, expires_at)
     values (${live.accountId}, ${live.id}, 'a', 'method_add',
-      array['recent_sign_in', 'email_code']::uts.gate_check[], now() + interval '10 minutes')
+      array['recent_sign_in', 'email_code']::uts.gate_check[], now() + ${recentSignInInterval})
     returning id, expires_at::text
   `);
   const pass = OpenedPassSchema.parse(row);

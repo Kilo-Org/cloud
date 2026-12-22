@@ -215,6 +215,19 @@ describe('ML-DSA-87 proxy releases', () => {
     }
   });
 
+  it('rejects a validly signed non-HTTPS URL or extra manifest field before downloading', async () => {
+    const bytes = Buffer.from('console.log("proxy");\n');
+    for (const manifest of [
+      makeSignedManifest(bytes, { url: 'http://example.com/stack-proxy.mjs' }),
+      { ...makeSignedManifest(bytes), extra: true },
+    ]) {
+      const deps = await updater(manifest);
+      await expect(runProxyUpdate(deps)).rejects.toThrow('Invalid proxy release manifest');
+      expect(deps.downloadBytes).not.toHaveBeenCalled();
+      expect(deps.restartProxy).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([
     {
       issue: 'tampered bundle',

@@ -207,14 +207,21 @@ export function createAdminAssurance(params: {
   };
 }
 
-export type StepUpErrorCode =
-  | 'MFA_REQUIRED'
-  | 'MFA_EXPIRED'
-  | 'NOT_ENROLLED'
-  | 'SESSION_UNBOUND'
-  | 'BEARER_NOT_ALLOWED'
-  | 'REAUTH_REQUIRED'
-  | 'STEP_UP_UNAVAILABLE';
+export const STEP_UP_ERROR_CODES = [
+  'MFA_REQUIRED',
+  'MFA_EXPIRED',
+  'NOT_ENROLLED',
+  'SESSION_UNBOUND',
+  'BEARER_NOT_ALLOWED',
+  'REAUTH_REQUIRED',
+  'STEP_UP_UNAVAILABLE',
+] as const;
+
+export type StepUpErrorCode = (typeof STEP_UP_ERROR_CODES)[number];
+
+export const STEP_UP_PURPOSES = ['session', 'operation'] as const;
+
+export type StepUpProofPurpose = (typeof STEP_UP_PURPOSES)[number];
 
 /**
  * The client-visible step-up detail carried by a tRPC error (`data.stepUp`) and
@@ -224,7 +231,7 @@ export type StepUpErrorCode =
 export type StepUpRequirementPayload = {
   code: StepUpErrorCode;
   actionClass: PrivilegedActionClass;
-  purpose: 'session' | 'operation';
+  purpose: StepUpProofPurpose;
   maxAgeSeconds: number;
   binding: StepUpOperationBinding | null;
 };
@@ -237,7 +244,7 @@ export type StepUpRequirementPayload = {
 export class StepUpRequiredError extends Error {
   readonly code: StepUpErrorCode;
   readonly actionClass: PrivilegedActionClass;
-  readonly purpose: 'session' | 'operation';
+  readonly purpose: StepUpProofPurpose;
   readonly maxAgeSeconds: number;
   /** Set for an operation-class refusal; null for a session-class one. */
   readonly binding: StepUpOperationBinding | null;
@@ -245,7 +252,7 @@ export class StepUpRequiredError extends Error {
   constructor(params: {
     code: StepUpErrorCode;
     actionClass: PrivilegedActionClass;
-    purpose: 'session' | 'operation';
+    purpose: StepUpProofPurpose;
     maxAgeSeconds: number;
     binding?: StepUpOperationBinding | null;
   }) {

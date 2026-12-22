@@ -8,6 +8,7 @@ import type { DeciderJudge } from './grading';
 // Untrusted judged output is bounded before it reaches the platform judge; a legitimate decider
 // answer is far shorter than this.
 export const DECIDER_JUDGE_MAX_OUTPUT_LENGTH = 32_000;
+export const DEFAULT_DECIDER_JUDGE_MODEL = 'typesafe/jev-1.13';
 
 const JudgeResponseSchema = z.object({
   answers: z.object({
@@ -18,7 +19,7 @@ const JudgeResponseSchema = z.object({
 
 export function createDeciderJudge(
   client: SystemOneClient,
-  model = 'typesafe/jev-1.13'
+  model = DEFAULT_DECIDER_JUDGE_MODEL
 ): DeciderJudge {
   return async ({ userPrompt, output, rubric, reference }) => {
     const response = await requestSystemOne(

@@ -380,7 +380,8 @@ function withTombstones(
 }
 
 // The lookup covers published routing-table models and custom pool entries.
-// On timeout or error, the empty map is treated as missing capability data.
+// Lookup errors and budget timeouts are logged and propagated so callers can
+// distinguish an outage from a successful lookup that found no capability rows.
 export async function getModelCapabilities(
   env: ModelCapabilitiesEnv,
   options: {
@@ -483,7 +484,7 @@ export async function getModelCapabilities(
         ...formatError(error),
       })
     );
-    return new Map();
+    throw error;
   }
 }
 

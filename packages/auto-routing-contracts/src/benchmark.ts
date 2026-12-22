@@ -1,12 +1,12 @@
 import * as z from 'zod';
 import {
-  CustomRoutingTableSchema,
+  ConsumerCustomRoutingTableSchema,
+  ConsumerRoutingTableSchema,
   EfficientModelPoolSchema,
   BenchmarkPairSchema,
   PoolEntrySchema,
   poolEntryKey,
   benchmarkPairKey,
-  RoutingTableSchema,
 } from './routing-table';
 import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
 import { addDuplicateKeyIssues } from './duplicate-keys';
@@ -629,8 +629,12 @@ export type RefreshBenchmarkProfilesResponse = z.infer<
   typeof RefreshBenchmarkProfilesResponseSchema
 >;
 
+/** Worker admin paths governed by the routing-tables STS read family. */
+export const BENCHMARK_ROUTING_TABLE_PATH = '/admin/routing-table';
+export const BENCHMARK_CLASSIFIER_WINNER_PATH = '/admin/classifier-winner';
+
 export const BenchmarkRoutingTableResponseSchema = z.object({
-  table: RoutingTableSchema.nullable(),
+  table: ConsumerRoutingTableSchema.nullable(),
   publishedAt: z.string().nullable(),
 });
 export type BenchmarkRoutingTableResponse = z.infer<typeof BenchmarkRoutingTableResponseSchema>;
@@ -758,7 +762,7 @@ export const CustomRoutingTableRequestSchema = OwnerScopedPoolRequestSchema;
 export type CustomRoutingTableRequest = z.input<typeof CustomRoutingTableRequestSchema>;
 
 export const CustomRoutingTableResponseSchema = z.object({
-  table: CustomRoutingTableSchema.nullable(),
+  table: ConsumerCustomRoutingTableSchema.nullable(),
   // Entry key -> concrete gateway target this pool entry dispatches because its saved pin names a
   // catalog-present target, even before a measurement exists. A pinned entry whose target is gone is
   // absent: its live alias target serves instead. Optional so a not-yet-redeployed worker still parses.

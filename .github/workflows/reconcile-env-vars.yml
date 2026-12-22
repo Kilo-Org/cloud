@@ -185,17 +185,28 @@ jobs:
           path: engine
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-        with:
-          package_json_file: engine/package.json
-
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: engine/.nvmrc
-          cache: 'pnpm'
-          cache-dependency-path: engine/pnpm-lock.yaml
+
+      # Avoid third-party pnpm/action-setup so sibling repos with strict selected-actions allowlists
+      # (such as Kilo-Org/kilocode) can invoke this reusable workflow without widening their policy.
+      - name: Setup pnpm
+        run: |
+          set -euo pipefail
+          pkg_mgr=$(node -p 'require("./engine/package.json").packageManager ?? ""')
+          if [[ -z "$pkg_mgr" || "$pkg_mgr" != pnpm@* ]]; then
+            echo "::error::engine/package.json must declare a pnpm@<version> packageManager (got '$pkg_mgr')" >&2
+            exit 1
+          fi
+          pnpm_spec="${pkg_mgr%%+*}"
+          if command -v corepack >/dev/null 2>&1; then
+            COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack enable pnpm
+            COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack prepare "$pkg_mgr" --activate
+          else
+            npm install --global --ignore-scripts "$pnpm_spec"
+          fi
 
       - name: Install env-config engine
         run: pnpm --dir engine install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo

@@ -86,6 +86,17 @@ describe('buildUpstreamBody', () => {
     }
   );
 
+  it('preserves new provider fields when removing fixed dimensions', () => {
+    const request = {
+      model: 'mistralai/mistral-embed-2312',
+      input: 'hello',
+      provider: { order: ['Mistral'], future_option: { enabled: false } },
+      future_field: [{ value: 0 }],
+    };
+
+    expect(buildUpstreamBody({ ...request, dimensions: 1024 })).toEqual(request);
+  });
+
   it('should strip client providerOptions', () => {
     expect(
       buildUpstreamBody({
@@ -134,6 +145,18 @@ describe('buildUpstreamBody', () => {
 
     expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
     expect(result).not.toHaveProperty('user');
+  });
+
+  it('should strip caller usage options', () => {
+    const request = {
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      usage: { include: false },
+    };
+    const result = buildUpstreamBody(request);
+
+    expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
+    expect(result).not.toHaveProperty('usage');
   });
 
   it('should pass through minimal body unchanged', () => {

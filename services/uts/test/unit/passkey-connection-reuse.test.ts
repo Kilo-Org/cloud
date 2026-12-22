@@ -527,14 +527,22 @@ function startResolverStub(handler: StubHandler): Promise<{
   });
 }
 
-function resolverOverStub(url: string, options: { timeoutMs?: number } = {}): SignInResolver {
+function resolverOverStub(
+  url: string,
+  options: {
+    timeoutMs?: number;
+    signalFor?: (input: PasskeyResolveRequest) => AbortSignal | undefined;
+  } = {}
+): SignInResolver {
   return async input => {
     try {
       const response = await fetch(`${url}/resolve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
-        signal: AbortSignal.timeout(options.timeoutMs ?? 300),
+        signal:
+          (input.provider === 'passkey' ? options.signalFor?.(input) : undefined) ??
+          AbortSignal.timeout(options.timeoutMs ?? 300),
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
@@ -616,7 +624,12 @@ function seededFaults(seed: number): InjectedFault[] {
   return faults;
 }
 
-function injectHttpFault(fault: InjectedFault, req: IncomingMessage, res: ServerResponse): void {
+function injectHttpFault(
+  fault: InjectedFault,
+  req: IncomingMessage,
+  res: ServerResponse,
+  timeoutAbort?: AbortController
+): void {
   switch (fault) {
     case 'http_429':
       sendJson(res, 429, { error: 'rate_limited' });
@@ -625,7 +638,10 @@ function injectHttpFault(fault: InjectedFault, req: IncomingMessage, res: Server
       sendJson(res, 502, { error: 'bad_gateway' });
       return;
     case 'timeout':
-      // Never answer: the local resolver's AbortSignal ends the wait.
+      // Never answer: abort the request after the stub records its arrival.
+      timeoutAbort?.abort(
+        new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      );
       return;
     case 'truncated':
       res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
@@ -727,9 +743,10 @@ describe('passkey sign-in identity-store connection reuse', () => {
     async ({ phase, fault }) => {
       const assertion = await testPasskeyAssertion();
       const lazy = lazyStore(assertion);
+      const timeoutAbort = fault === 'timeout' ? new AbortController() : undefined;
       const stub = await startResolverStub((input, req, res) => {
         if (input.phase === phase) {
-          injectHttpFault(fault, req, res);
+          injectHttpFault(fault, req, res, timeoutAbort);
           return;
         }
         sendResolveSuccess(input, assertion, res);
@@ -738,9 +755,15 @@ describe('passkey sign-in identity-store connection reuse', () => {
       const session = createIdentityStoreSession('unused', context);
       const response = await handlePasskeyVerify(
         verifyRequest(assertion.body),
-        browserDeps(session, lazy.store, resolverOverStub(stub.url, { timeoutMs: 35 }), {
-          operationDeadlineMillis: 300,
-        })
+        browserDeps(
+          session,
+          lazy.store,
+          resolverOverStub(stub.url, {
+            signalFor: input =>
+              timeoutAbort !== undefined && input.phase === phase ? timeoutAbort.signal : undefined,
+          }),
+          { operationDeadlineMillis: 300 }
+        )
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
@@ -881,6 +904,7 @@ describe('passkey sign-in identity-store connection reuse', () => {
     poolLimit = 1;
     const assertion = await testPasskeyAssertion();
     const lazy = lazyStore(assertion);
+    // eslint-disable-next-line prefer-const -- assigned after the resolver stub closes over it
     let deps!: SignInDeps;
     const stub = await startResolverStub(async (input, _req, res) => {
       if (input.phase === 'verify') {

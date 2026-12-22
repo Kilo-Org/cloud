@@ -8,6 +8,34 @@
       "when": 1796243936499,
       "tag": "0000_factory_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797880770501,
+      "tag": "0001_owner_access_factory_api",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797901114994,
+      "tag": "0002_personal_configurations_factory_api",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797901121983,
+      "tag": "0003_configuration_current_revision_fk",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797959949596,
+      "tag": "0004_profile_workflows_factory_api",
+      "breakpoints": true
     }
   ]
 }

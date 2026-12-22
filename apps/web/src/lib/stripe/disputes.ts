@@ -32,6 +32,7 @@ import type Stripe from 'stripe';
 
 import { terminateCodingPlanImmediately } from '@/lib/coding-plans';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { syncOrganizationSeatCount } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { cancelAndRefundKiloPassForUser } from '@/lib/kilo-pass/cancel-and-refund';
 import { createKiloClawAdminAuditLog } from '@/lib/kiloclaw/admin-audit-log';
 import { workerInstanceId } from '@/lib/kiloclaw/instance-registry';
@@ -43,6 +44,7 @@ import { blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
 import {
   resolveStripeCustomerOwner,
   type StripeCustomerOwnerResolution as OwnerResolution,
@@ -443,9 +445,14 @@ async function blockUserForAcceptedDispute(params: {
 
   const reason = `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`;
   let didBlock = false;
+  let skippedSuperadminBlock = false;
   await withWebAuthorityWriter(async tx => {
     const [user] = await tx
-      .select({ blocked_reason: kilocode_users.blocked_reason })
+      .select({
+        blocked_reason: kilocode_users.blocked_reason,
+        blocked_at: kilocode_users.blocked_at,
+        is_super_admin: kilocode_users.is_super_admin,
+      })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, userId))
       .limit(1)
@@ -456,12 +463,16 @@ async function blockUserForAcceptedDispute(params: {
     }
 
     if (!user.blocked_reason) {
-      didBlock = await blockUser({
-        kiloUserId: userId,
-        reason,
-        blockedByKiloUserId: params.actor.id,
-        dbOrTx: tx,
-      });
+      if (user.is_super_admin && !user.blocked_at) {
+        skippedSuperadminBlock = true;
+      } else {
+        didBlock = await blockUser({
+          kiloUserId: userId,
+          reason,
+          blockedByKiloUserId: params.actor.id,
+          dbOrTx: tx,
+        });
+      }
     }
 
     await tx.insert(user_admin_notes).values({
@@ -469,7 +480,9 @@ async function blockUserForAcceptedDispute(params: {
       admin_kilo_user_id: params.actor.id,
       note_content: didBlock
         ? `Account blocked after accepting Stripe dispute ${params.caseRow.stripe_dispute_id}.`
-        : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`,
+        : skippedSuperadminBlock
+          ? `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account is a superadmin and was not blocked.`
+          : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`,
     });
   });
 
@@ -480,7 +493,11 @@ async function blockUserForAcceptedDispute(params: {
 
   return {
     status: StripeDisputeActionStatus.Completed,
-    resultCode: didBlock ? 'blocked' : 'already_blocked',
+    resultCode: didBlock
+      ? 'blocked'
+      : skippedSuperadminBlock
+        ? 'superadmin_not_blocked'
+        : 'already_blocked',
   };
 }
 
@@ -948,7 +965,7 @@ async function enforcePersonalDisputeCase(params: {
   return failures;
 }
 
-async function cancelOrganizationSeatsForAcceptedDispute(params: {
+export async function cancelOrganizationSeatsForAcceptedDispute(params: {
   caseRow: StripeDisputeCase;
   subscriptionStripeId: string;
   billingCycle: 'monthly' | 'yearly';
@@ -979,15 +996,13 @@ async function cancelOrganizationSeatsForAcceptedDispute(params: {
       .onConflictDoNothing({ target: [organization_seats_purchases.idempotency_key] })
       .returning({ id: organization_seats_purchases.id });
 
-    await tx
-      .update(organizations)
-      .set({ seat_count: 0 })
-      .where(eq(organizations.id, organizationId));
+    await syncOrganizationSeatCount(tx, organizationId);
 
     return purchase;
   });
 
   invalidateOrganizationEntitlementCache(organizationId);
+  invalidateActiveKiloPassSeatSubscriptionCache(organizationId);
 
   return {
     status: StripeDisputeActionStatus.Completed,

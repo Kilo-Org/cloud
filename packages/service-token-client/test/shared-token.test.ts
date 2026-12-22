@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   cacheTtlSeconds,
   SharedExchangedToken,
@@ -158,6 +158,26 @@ describe('shared exchanged token (D10)', () => {
     expect(await fresh.invalidate(token)).toBe(true);
     expect(await fresh.peek(BASE_TOKEN, AUDIENCE)).toBe(false);
     expect(calls.attempts).toBe(1);
+  });
+
+  it('reads the shared cache again in peek() after invalidate() settles', async () => {
+    const cache = fakeCache();
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const settings = { jitterMs: 1, claim: false };
+    await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
+    const instance = new SharedExchangedToken(cache, { settings });
+    const acquired = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(acquired).toMatchObject({ status: 'ok', report: { source: 'cache' } });
+    const token = acquired.status === 'ok' ? acquired.token : '';
+
+    expect(await instance.invalidate(token)).toBe(true);
+    // Another instance caches a fresh token after the dropped entry's deletion settled; the
+    // probe must read the cache rather than treat the deployment as permanently dropped.
+    const other = new SharedExchangedToken(cache, { settings });
+    const replacement = await other.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(replacement).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+    expect(await instance.peek(BASE_TOKEN, AUDIENCE)).toBe(true);
+    expect(calls.attempts).toBe(2);
   });
 
   it('refuses an exchanged token whose margin the cache write consumed', async () => {
@@ -649,6 +669,26 @@ describe('shared exchanged token (D10)', () => {
       expect(calls.attempts).toBe(2);
     });
 
+    it('answers true for a staggered invalidation of a dropped token after its deletion settles', async () => {
+      const cache = fakeCache(0);
+      const { calls, exchange } = fakeExchange({ budget: 100 });
+      const settings = { jitterMs: 1, claim: false };
+      await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
+      const instance = new SharedExchangedToken(cache, { settings });
+      const cached = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(cached).toMatchObject({ status: 'ok', report: { source: 'cache' } });
+      const token = cached.status === 'ok' ? cached.token : '';
+
+      expect(await instance.invalidate(token)).toBe(true);
+      // Before a replacement is cached in memory, a staggered caller still holding the refused
+      // token must retry, not fail with a non-retryable refusal.
+      expect(await instance.invalidate(token)).toBe(true);
+
+      const replacement = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(replacement).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+      expect(calls.attempts).toBe(2);
+    });
+
     it('holds an invalidation that raced a drop until the cache deletion settles', async () => {
       const { cache, held, gated } = heldCache();
       const { calls, exchange } = fakeExchange({ budget: 100 });
@@ -993,5 +1033,375 @@ describe('shared exchanged token (D10)', () => {
       await expect(instance.invalidate(ownToken)).resolves.toBe(false);
       expect(refusedWrites).toHaveLength(1);
     });
+  });
+});
+
+describe('memoized identity and overlapped polling', () => {
+  it('does no hashing or decoding on steady-state memory hits', async () => {
+    const instance = new SharedExchangedToken(fakeCache(0), {
+      settings: { jitterMs: 0, claim: false },
+    });
+    const { exchange } = fakeExchange({ budget: 100 });
+    const first = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(first.status).toBe('ok');
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+    try {
+      const second = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(second.report.source).toBe('memory');
+      expect(await instance.peek(BASE_TOKEN, AUDIENCE)).toBe(true);
+      expect(digest).not.toHaveBeenCalled();
+      expect(atobSpy).not.toHaveBeenCalled();
+    } finally {
+      digest.mockRestore();
+      atobSpy.mockRestore();
+    }
+  });
+
+  it('never computes a cache key for a custom environment across get, peek, and invalidate', async () => {
+    const custom = baseToken({
+      environment: 'qa',
+      custom_environment_id: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
+    });
+    const instance = new SharedExchangedToken(fakeCache(0));
+    const { exchange } = fakeExchange({ budget: 100 });
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const first = await instance.get(custom, AUDIENCE, exchange);
+      expect(first.status).toBe('ok');
+      expect(await instance.peek(custom, AUDIENCE)).toBe(true);
+      expect(first.status === 'ok' && (await instance.invalidate(first.token))).toBe(false);
+      expect(digest).not.toHaveBeenCalled();
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it('reuses the cache-key memo within its TTL, expires it, and clears memos on invalidate', async () => {
+    let nowMs = Date.parse('2026-12-21T01:00:00.000Z');
+    const clock: Clock = { now: () => nowMs, sleep: async () => {}, random: () => 0 };
+    const exp = Math.floor(nowMs / 1000) + 7_200;
+    const base = unsignedJwt({ ...DEPLOYMENT, iat: Math.floor(nowMs / 1000), exp });
+    const exchange: Exchange = async () => ({
+      kind: 'token',
+      token: unsignedJwt({ ...DEPLOYMENT, exp, aud: AUDIENCE, act: ACT }),
+    });
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const instance = new SharedExchangedToken(fakeCache(0), {
+        clock,
+        settings: { jitterMs: 0, claim: false },
+      });
+      expect(await instance.peek(base, AUDIENCE)).toBe(false);
+      expect(digest).toHaveBeenCalledTimes(1);
+      nowMs += 120_000;
+      expect(await instance.peek(base, AUDIENCE)).toBe(false);
+      expect(digest).toHaveBeenCalledTimes(2);
+
+      digest.mockClear();
+      const second = new SharedExchangedToken(fakeCache(0), {
+        clock,
+        settings: { jitterMs: 0, claim: false },
+      });
+      expect(await second.peek(base, AUDIENCE)).toBe(false);
+      expect(digest).toHaveBeenCalledTimes(1);
+      const acquired = await second.get(base, AUDIENCE, exchange);
+      expect(acquired.status).toBe('ok');
+      expect(digest).toHaveBeenCalledTimes(1);
+
+      if (acquired.status === 'ok') await second.invalidate(acquired.token);
+      const memos = second as unknown as {
+        cacheKeyMemo: Map<string, unknown>;
+        baseTokenMemo: Map<string, unknown>;
+      };
+      expect(memos.cacheKeyMemo.size).toBe(0);
+      expect(memos.baseTokenMemo.size).toBe(0);
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it('bounds both identity memos', async () => {
+    const cache: SharedCache = {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+    };
+    const instance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 0, claim: false },
+    });
+    const now = nowSeconds();
+    for (let index = 0; index < 300; index++) {
+      const token = unsignedJwt({
+        ...DEPLOYMENT,
+        deployment_id: `dpl_${index}`,
+        iat: now,
+        exp: now + 7_200,
+      });
+      expect(await instance.peek(token, AUDIENCE)).toBe(false);
+    }
+    const memos = instance as unknown as {
+      cacheKeyMemo: Map<string, unknown>;
+      baseTokenMemo: Map<string, unknown>;
+    };
+    expect(memos.cacheKeyMemo.size).toBeGreaterThan(0);
+    expect(memos.cacheKeyMemo.size).toBeLessThanOrEqual(256);
+    expect(memos.baseTokenMemo.size).toBeGreaterThan(0);
+    expect(memos.baseTokenMemo.size).toBeLessThanOrEqual(256);
+  });
+
+  it('overlaps polling token and claim reads instead of serializing them', async () => {
+    const inner = fakeCache(0);
+    const { exchange } = fakeExchange({ budget: 100 });
+    const tokenGate = Promise.withResolvers<void>();
+    let claimGets = 0;
+    let tokenGets = 0;
+    let tokenPending = false;
+    let overlap = false;
+    const cache: SharedCache = {
+      async get(key) {
+        if (key.endsWith(':claim')) {
+          claimGets += 1;
+          if (claimGets === 1) return { owner: 'other' };
+          if (claimGets === 2) {
+            overlap = tokenPending;
+            tokenGate.resolve();
+            return null;
+          }
+          return null;
+        }
+        if (key.endsWith(':refused')) return null;
+        tokenGets += 1;
+        if (tokenGets <= 2) return null;
+        if (tokenGets === 3) {
+          tokenPending = true;
+          await Promise.race([tokenGate.promise, sleep(100)]);
+          tokenPending = false;
+          return null;
+        }
+        return null;
+      },
+      set: async (key, value, options) => await inner.set(key, value, options),
+      delete: async key => await inner.delete(key),
+    };
+    const instance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 0, settleMs: 0, claim: true },
+    });
+    const result = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(result.status).toBe('ok');
+    expect(overlap).toBe(true);
+  });
+
+  it('re-reads the claim marker after a slow token read instead of overwriting a live claim', async () => {
+    const exp = nowSeconds() + 7_200;
+    const token = unsignedJwt({ ...DEPLOYMENT, exp, aud: AUDIENCE, act: ACT });
+    const shared = new Map<string, unknown>();
+    let claimKey = '';
+    let claimGets = 0;
+    let tokenGets = 0;
+    let claimWrites = 0;
+    let exchangeAttempts = 0;
+    const claimSampled = Promise.withResolvers<void>();
+    const cache: SharedCache = {
+      async get(key) {
+        if (key.endsWith(':refused')) return null;
+        if (key.endsWith(':claim')) {
+          claimKey = key;
+          claimGets += 1;
+          if (claimGets === 1) return { owner: 'other' };
+          if (claimGets === 2) {
+            claimSampled.resolve();
+            return null;
+          }
+          return shared.get(key) ?? null;
+        }
+        tokenGets += 1;
+        if (tokenGets <= 2) return null;
+        if (tokenGets === 3) {
+          // A fast claim sample (null) resolved before this slow token read; another instance
+          // wrote its live claim marker while this request was still waiting for the token.
+          await claimSampled.promise;
+          shared.set(claimKey, { owner: 'winner' });
+          await sleep(0);
+          return null;
+        }
+        return { token, exp };
+      },
+      set: async (key, value) => {
+        if (key.endsWith(':claim')) claimWrites += 1;
+        shared.set(key, value);
+      },
+      delete: async key => void shared.delete(key),
+    };
+    const exchange: Exchange = async () => {
+      exchangeAttempts += 1;
+      return { kind: 'token', token };
+    };
+    const instance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 0, settleMs: 0, claim: true, pollStartMs: 5, pollMaxMs: 10 },
+    });
+    const result = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(result).toMatchObject({ status: 'ok', report: { source: 'poll' } });
+    expect(exchangeAttempts).toBe(0);
+    expect(claimWrites).toBe(0);
+    expect(shared.get(claimKey)).toEqual({ owner: 'winner' });
+  });
+
+  it('re-reads the claim marker after a slow token read before exchanging', async () => {
+    const exp = nowSeconds() + 7_200;
+    const token = unsignedJwt({ ...DEPLOYMENT, exp, aud: AUDIENCE, act: ACT });
+    const shared = new Map<string, unknown>();
+    let claimKey = '';
+    let claimGets = 0;
+    let tokenGets = 0;
+    let claimWrites = 0;
+    let exchangeAttempts = 0;
+    let ownMarker: unknown = null;
+    let tokenReleased = false;
+    const cache: SharedCache = {
+      async get(key) {
+        if (key.endsWith(':refused')) return null;
+        if (key.endsWith(':claim')) {
+          claimKey = key;
+          claimGets += 1;
+          if (claimGets === 1) return shared.get(key) ?? null;
+          // Before the slow token read settles this returns a snapshot of this request's own
+          // marker, which another instance overwrites while that token read is in flight.
+          if (!tokenReleased) return ownMarker;
+          return shared.get(key) ?? null;
+        }
+        tokenGets += 1;
+        if (tokenGets <= 2) return null;
+        if (tokenGets === 3) {
+          await sleep(0);
+          shared.set(claimKey, { owner: 'other-winner' });
+          await sleep(0);
+          tokenReleased = true;
+          return null;
+        }
+        return { token, exp };
+      },
+      set: async (key, value) => {
+        if (key.endsWith(':claim')) {
+          claimWrites += 1;
+          ownMarker = value;
+        }
+        shared.set(key, value);
+      },
+      delete: async key => void shared.delete(key),
+    };
+    const exchange: Exchange = async () => {
+      exchangeAttempts += 1;
+      return { kind: 'token', token };
+    };
+    const instance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 0, settleMs: 0, claim: true, pollStartMs: 5, pollMaxMs: 10 },
+    });
+    const result = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(result).toMatchObject({ status: 'ok', report: { source: 'poll' } });
+    expect(exchangeAttempts).toBe(0);
+    expect(claimWrites).toBe(1);
+    expect(shared.get(claimKey)).toEqual({ owner: 'other-winner' });
+  });
+
+  it('returns a token found during claim read-back and cancels the pending claim read', async () => {
+    let nowMs = Date.parse('2026-12-21T01:00:00.000Z');
+    const timers: Array<{ active: boolean; resolve: () => void }> = [];
+    let shortSleeps = 0;
+    const clock: Clock = {
+      now: () => nowMs,
+      sleep: (ms, signal) => {
+        if (ms < 1_000) {
+          shortSleeps += 1;
+          return Promise.resolve();
+        }
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const timer = { active: true, resolve: () => {} };
+        timer.resolve = () => {
+          if (timer.active) {
+            timer.active = false;
+            resolve();
+          }
+        };
+        signal?.addEventListener('abort', timer.resolve, { once: true });
+        timers.push(timer);
+        return promise;
+      },
+      random: () => 0,
+    };
+    const exp = Math.floor(nowMs / 1000) + 7_200;
+    const base = unsignedJwt({ ...DEPLOYMENT, iat: Math.floor(nowMs / 1000), exp });
+    const token = unsignedJwt({ ...DEPLOYMENT, exp, aud: AUDIENCE, act: ACT });
+    const claimGate = Promise.withResolvers<void>();
+    let claimGets = 0;
+    let tokenGets = 0;
+    const cache: SharedCache = {
+      async get(key) {
+        if (key.endsWith(':claim')) {
+          claimGets += 1;
+          if (claimGets === 1) return null;
+          if (claimGets === 2) {
+            await Promise.race([claimGate.promise, sleep(100)]);
+            return null;
+          }
+          return null;
+        }
+        if (key.endsWith(':refused')) return null;
+        tokenGets += 1;
+        if (tokenGets <= 2) return null;
+        return { token, exp };
+      },
+      set: async () => {},
+      delete: async () => {},
+    };
+    let exchanges = 0;
+    const exchange: Exchange = async () => {
+      exchanges += 1;
+      return { kind: 'token', token };
+    };
+    const instance = new SharedExchangedToken(cache, {
+      clock,
+      settings: { jitterMs: 0, settleMs: 1, claim: true },
+    });
+    const result = await instance.get(base, AUDIENCE, exchange);
+    expect(result).toMatchObject({
+      status: 'ok',
+      report: { source: 'poll', exchangeAttempts: 0 },
+    });
+    expect(exchanges).toBe(0);
+    expect(shortSleeps).toBe(2);
+    expect(timers.filter(timer => timer.active)).toHaveLength(0);
+
+    const snapshot = { ...result.report };
+    nowMs += 100;
+    claimGate.resolve();
+    await sleep(10);
+    expect(result.report).toEqual(snapshot);
+  });
+
+  it('never reads the claim marker when claims are disabled', async () => {
+    const keys: string[] = [];
+    const cache: SharedCache = {
+      get: async key => {
+        keys.push(key);
+        return null;
+      },
+      set: async () => {},
+      delete: async () => {},
+    };
+    const instance = new SharedExchangedToken(cache, {
+      settings: {
+        jitterMs: 0,
+        claim: false,
+        deadlineMs: 80,
+        pollStartMs: 5,
+        pollMaxMs: 10,
+      },
+    });
+    const exchange: Exchange = async () => ({ kind: 'rate_limited' });
+    const result = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(result.status).toBe('failed');
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.some(key => key.endsWith(':claim'))).toBe(false);
   });
 });

@@ -10,6 +10,8 @@ import {
   UTS_AUTHORITY_READINESS_CHECK_PATH,
   UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
+  UTS_CHALLENGE_PATH,
+  UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
@@ -90,7 +92,7 @@ import { webClientKeys } from './bff/client-auth';
 import type { WebClientDeps } from './bff/deps';
 import { webSessionAccess } from './bff/store';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from './sso-authority/cache';
-import { type HandleWindows } from './bff/limits';
+import { browserSessionWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
 import { type AccountPorts, identityStoreAccount } from './account/store';
@@ -113,7 +115,7 @@ import {
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { handleUserinfo, identityStoreUserinfo } from './oauth/userinfo';
-import { handleBotKeyLookup, handlePatLookup } from './pat/http';
+import { SANDBOX_V1_PAT_TARGET, handleBotKeyLookup, handlePatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -132,10 +134,10 @@ import { GITHUB_SECRET_SCANNING_PATH, handleGithubSecretScanning } from './secre
 import { secretScanningDeps } from './secret-scanning/store';
 import { ssfTransmitters } from './ssf/config';
 import {
-  SSF_CONFIGURATION_PATH,
   SSF_EVENTS_PATH,
+  SSF_RECEIVER_METADATA_PATH,
   handleSsfEvents,
-  ssfConfiguration,
+  ssfReceiverMetadata,
 } from './ssf/receiver';
 import { ssfDeps } from './ssf/store';
 import type { ScopeRegistry } from './scopes/policy';
@@ -269,10 +271,7 @@ const delegationWindows = {
   revoke: newExchangeWindows(),
   workspace: newExchangeWindows(),
 };
-/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
-const workflowWindows: HandleWindows = new Map();
-/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
-const browserSessionWindows: HandleWindows = new Map();
+
 const BITBUCKET_REVOKE_PATHS = new Map<string, 'workspace-access-token' | 'code-review'>([
   [UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH, 'workspace-access-token'],
   [UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH, 'code-review'],
@@ -555,7 +554,7 @@ function workflowGrantDeps(
         : null,
     scopes: mint.scopes,
     policies: workflowTokenPolicies(env, mint.scopes),
-    windows: workflowWindows,
+    windows: browserSessionWindows,
     now: Date.now,
   };
 }
@@ -667,6 +666,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_REGISTRATION_PATH ||
+    pathname === UTS_CHALLENGE_PATH ||
     pathname === UTS_PAR_PATH ||
     pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
@@ -723,6 +723,7 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_INTROSPECT_PATH:
     case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
+    case UTS_CHALLENGE_PATH:
       return OAUTH_MACHINE_CORS;
     case UTS_USERINFO_PATH:
       return OIDC_USERINFO_CORS;
@@ -747,7 +748,10 @@ function oauthCorsPreflight(policy: OAuthCorsPolicy): Response {
 function withOAuthCorsHeaders(response: Response, policy: OAuthCorsPolicy): Response {
   const headers = new Headers(response.headers);
   headers.set('Access-Control-Allow-Origin', '*');
-  headers.set('Access-Control-Expose-Headers', 'Retry-After, WWW-Authenticate, DPoP-Nonce');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    `Retry-After, WWW-Authenticate, DPoP-Nonce, ${UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER}`
+  );
   if (response.status === 405 && headers.has('Allow')) {
     headers.set('Allow', policy.methods);
   }
@@ -836,7 +840,7 @@ async function handleMintRequest(
             hash,
             store,
             cap,
-            target.audience === 'cloud-agent-next'
+            target.audience === SANDBOX_V1_PAT_TARGET.audience
               ? sandboxPatLookupLimiter
               : gatewayPatLookupLimiter,
             undefined,
@@ -931,7 +935,7 @@ async function handleMintRequest(
       );
     }
   }
-  if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
+  if (pathname === SSF_EVENTS_PATH || pathname === SSF_RECEIVER_METADATA_PATH) {
     // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.
     const transmitters = ssfTransmitters(env.SSF_TRANSMITTERS);
     if (transmitters.length > 0) {
@@ -941,7 +945,7 @@ async function handleMintRequest(
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
       }
-      const metadata = ssfConfiguration(config.endpoints.issuer);
+      const metadata = ssfReceiverMetadata(config.endpoints.issuer);
       return answerHead(
         request,
         jsonResponse(metadata, 200, { 'Cache-Control': 'public, max-age=300' })
@@ -1084,11 +1088,13 @@ async function handleMintRequest(
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
     const secret = await service.deps.secretDeps();
     const device = secret.device.status;
+    const nonceState = service.deps.dpopNonce === undefined ? null : await service.deps.dpopNonce();
     const served = {
       webClientReady,
       deviceServed: device === 'served',
-      // `/par` answers only where pushed requests can be sealed (src/oauth/routes.ts).
-      parServed: secret.signIn.methods.emailHashKey !== undefined,
+      // `/par` stores short opaque pushed requests in the identity store (src/oauth/routes.ts).
+      parServed: true,
+      challengeServed: nonceState?.status === 'on',
     };
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back. The OIDC Discovery

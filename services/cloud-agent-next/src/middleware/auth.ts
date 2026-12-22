@@ -10,11 +10,12 @@ import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/in
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  ORGANIZATION_ID_HEADER,
+  UTS_AUTOMATION_REQUEST_HEADER,
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
-import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   userBearerFamily,
@@ -42,8 +43,10 @@ import {
 } from '../bot-work-grant.js';
 import {
   PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
+  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES,
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-} from '../environment-build/personal-read.js';
+  type PersonalEnvironmentBuildRead,
+} from '../shared/personal-environment-build-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
@@ -58,9 +61,6 @@ import {
   withInteractiveSessionSso,
   type InteractiveSessionSso,
 } from '../interactive-session-sso.js';
-
-/** The organization a request names, the same header the Web API reads. */
-const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
 
 function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
   return { scope, requiresSession: true, org };
@@ -212,10 +212,11 @@ const personalEnvironmentBuildRead = {
   requiresSession: true,
   org: 'forbidden',
 } as const;
-const environmentBuildReaderRoutes = {
-  getEnvironmentBuildStatus: personalEnvironmentBuildRead,
-  getEnvironmentBuildLogs: personalEnvironmentBuildRead,
-};
+const environmentBuildReaderRoutes = Object.fromEntries(
+  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES.map(
+    procedure => [procedure, personalEnvironmentBuildRead] as const
+  )
+) as Readonly<Record<PersonalEnvironmentBuildRead, typeof personalEnvironmentBuildRead>>;
 
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.

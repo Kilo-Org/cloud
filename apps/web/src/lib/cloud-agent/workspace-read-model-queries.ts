@@ -2,6 +2,12 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  compactPrObservationsSql,
+  displayablePullRequestCacheRowSql,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestTenantSql,
+} from '@kilocode/db';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
@@ -11,7 +17,12 @@ import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
-import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
+import {
+  isDefaultSessionTitle,
+  latestRunFailureKindSchema,
+  latestRunFailureKindSqlCase,
+  type LatestRunFailureKind,
+} from '@kilocode/session-ingest-contracts';
 import { WORKSPACE_STALE_STATUS_MS } from './workspace-activity';
 import { getHostedSessionSummaries, logHostedSummaryFallback } from './session-sync-summaries';
 import {
@@ -45,7 +56,7 @@ export const workspaceChatSummarySchema = z.object({
 export type WorkspaceChatSummary = z.infer<typeof workspaceChatSummarySchema>;
 
 const activitySchema = workspaceChatSummarySchema.extend({
-  latestRunFailureKind: z.enum(['failed', 'system_interrupted']).nullable(),
+  latestRunFailureKind: latestRunFailureKindSchema.nullable(),
   latestRunTerminalAt: timestamp.nullable(),
 });
 
@@ -243,10 +254,7 @@ const latestRun = sql`SELECT status, failure_code, terminal_at
 
 const activityJson = sql`${chatJson} || jsonb_build_object(
   'gitUrl', s.git_url, 'branch', s.git_branch,
-  'latestRunFailureKind', CASE
-    WHEN run.status = 'failed' THEN 'failed'
-    WHEN run.status = 'interrupted' AND run.failure_code IN ('system_interrupt', 'container_shutdown')
-      THEN 'system_interrupted' ELSE NULL END,
+  'latestRunFailureKind', ${sql.raw(latestRunFailureKindSqlCase('run.status', 'run.failure_code'))},
   'latestRunTerminalAt', run.terminal_at
 )`;
 
@@ -254,13 +262,21 @@ const workspacePrFields = sql`pr_url, pr_number, pr_state, pr_title, pr_head_sha
   pr_last_synced_at, pr_review_decision, review_decision_pending, pr_base_ref,
   stack_number, stack_position, stack_size`;
 
+const workspacePrObservationsFields = sql`${workspacePrFields},
+  ${compactPrObservationsSql()} AS pr_observations`;
+
 function workspacePrQuery(fields: SQL) {
   return sql`SELECT ${fields}
   FROM github_branch_pull_requests
-  WHERE git_url = w.git_url AND git_branch = w.git_branch AND pr_number IS NOT NULL
-    AND ((w.organization_id IS NULL AND owned_by_user_id = w.kilo_user_id)
-      OR owned_by_organization_id = w.organization_id)
-  ORDER BY (pr_state IN ('open', 'draft')) DESC, pr_number DESC LIMIT 1`;
+  WHERE git_url = w.git_url AND git_branch = w.git_branch
+    AND ${displayablePullRequestCacheRowSql()}
+    AND ${workspacePullRequestTenantSql({
+      ownedByOrganizationId: sql`owned_by_organization_id`,
+      ownedByUserId: sql`owned_by_user_id`,
+      organizationId: sql`w.organization_id`,
+      userId: sql`w.kilo_user_id`,
+    })}
+  ORDER BY ${workspacePullRequestPriorityOrderSql()} LIMIT 1`;
 }
 
 export function workspaceDirectoryQuery(
@@ -441,7 +457,7 @@ export function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktr
       pr.pr_observations AS observations
     FROM scoped_workspaces w
     LEFT JOIN workspace_open_runs open_runs ON open_runs.worktree_id = w.worktree_id
-    LEFT JOIN LATERAL (${workspacePrQuery(sql`${workspacePrFields}, pr_observations`)}) pr ON true
+    LEFT JOIN LATERAL (${workspacePrQuery(workspacePrObservationsFields)}) pr ON true
     INNER JOIN LATERAL (
       SELECT s.session_id, s.title
       FROM cli_sessions_v2 s
@@ -575,7 +591,7 @@ export async function readLegacyWorkspaceChatPage(
 type ManifestChat = WorkspaceChatSummary & {
   createdOnPlatform: string | null;
   rawCreatedAt: string;
-  latestRunFailureKind: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind: LatestRunFailureKind | null;
   latestRunTerminalAt: string | null;
   hasOpenRun: boolean;
 };
@@ -1056,7 +1072,7 @@ async function loadManifestWorkspaces(
 }
 
 function scopeDb(): Parameters<typeof readWorkspaceRegistryRows>[0] {
-  return db as unknown as Parameters<typeof readWorkspaceRegistryRows>[0];
+  return db;
 }
 
 export async function readWorkspaceRegistry(
@@ -1431,18 +1447,6 @@ async function manifestStackDirectory(
       (urls === null || (row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl))))
   );
   if (candidates.length === 0) return [];
-  const queriedWorktreeIds = new Set(pullRequestRows.map(row => row.worktreeId));
-  const unqueriedCandidates = candidates.filter(row => !queriedWorktreeIds.has(row.worktreeId));
-  if (unqueriedCandidates.length > 0) {
-    const extraPrs = await readWorkspacePullRequests(
-      scopeDb(),
-      scope,
-      workspacePullRequestPairs(unqueriedCandidates)
-    );
-    for (const [key, pr] of extraPrs) {
-      if (!prs.has(key)) prs.set(key, pr);
-    }
-  }
   const loaded = await resolveManifestWorkspaces(scope, context, candidates, prs);
   return loaded.flatMap(item => {
     if (!included.has(item.row.worktreeId)) return [];

@@ -34,6 +34,7 @@ jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
 // pulls in the real gitlab-service. Using global `jest` keeps the mocks hoisted.
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import { GATE_THRESHOLDS, REVIEW_STYLES } from '@kilocode/app-shared/code-review';
 import { createCallerForUser } from '@/routers/test-utils';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -757,6 +758,33 @@ describe('organization review agent router: patchReviewConfig', () => {
     expect(logs).toHaveLength(1);
     expect(logs[0]?.message).toMatch(/^Patched Review Agent configuration for github/);
     expect(logs[0]?.message).toContain('roast');
+  });
+
+  it('accepts every canonical review style and gate threshold', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    for (const reviewStyle of REVIEW_STYLES) {
+      await caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        reviewStyle,
+      });
+      expect(
+        (await getAgentConfig(organization.id, 'code_review', 'github'))?.config
+      ).toMatchObject({ review_style: reviewStyle });
+    }
+
+    for (const gateThreshold of GATE_THRESHOLDS) {
+      await caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        gateThreshold,
+      });
+      expect(
+        (await getAgentConfig(organization.id, 'code_review', 'github'))?.config
+      ).toMatchObject({ gate_threshold: gateThreshold });
+    }
   });
 
   // P0-B-13b: real mobile→server contract guard. The mobile
@@ -2501,6 +2529,77 @@ describe('organization review agent router: source branch exclusions', () => {
       message: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
     });
     expect(await getAgentConfig(organization.id, 'code_review', 'bitbucket')).toBeNull();
+  });
+
+  it('normalizes unsupported settings on Bitbucket save and patch', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());
+    const caller = await createCallerForUser(owner.id);
+    const council = {
+      enabled: true as const,
+      aggregation_strategy: 'unanimous' as const,
+      specialists: [
+        {
+          id: 'security',
+          role: 'security' as const,
+          name: 'Security',
+          enabled: true,
+          required: false,
+          lens: 'x',
+        },
+        {
+          id: 'performance',
+          role: 'performance' as const,
+          name: 'Performance',
+          enabled: true,
+          required: false,
+          lens: 'y',
+        },
+      ],
+    };
+    const unsupportedSettings = {
+      gateThreshold: 'critical' as const,
+      disableReviewMd: false,
+      skipBotPullRequests: false,
+      council,
+      councilEnabledRepositoryIds: [BITBUCKET_REPO],
+    };
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseBitbucketSave,
+      ...unsupportedSettings,
+    });
+
+    let stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        gate_threshold: 'off',
+        disable_review_md: true,
+        skip_bot_pull_requests: true,
+        council_enabled_repository_ids: [],
+      })
+    );
+    expect(stored?.config.council).toBeUndefined();
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'bitbucket',
+      ...unsupportedSettings,
+    });
+
+    stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        gate_threshold: 'off',
+        disable_review_md: true,
+        skip_bot_pull_requests: true,
+        council_enabled_repository_ids: [],
+      })
+    );
+    expect(stored?.config.council).toBeUndefined();
   });
 
   it('rejects a string repository ID for the organization save and patch (default GitHub)', async () => {

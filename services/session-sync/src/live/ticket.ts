@@ -32,12 +32,16 @@ import {
   type SyncCredential,
 } from '../auth';
 import type { Env } from '../env';
+import { NOTIFICATION_SOCKET_CONTRACT } from '../notifications/protocol';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
-import { requireWebSocketUpgrade, sameTicket, socketTicket } from './protocol';
+import { requireWebSocketUpgrade, socketTicket } from './protocol';
 
 export type LiveRole = SessionSyncLiveRole;
-export type LiveAudience = 'session-relay' | 'session-presence' | 'session-notifications';
+export type LiveAudience =
+  | 'session-relay'
+  | 'session-presence'
+  | typeof NOTIFICATION_SOCKET_CONTRACT.audience;
 
 const MAX_TICKET_SECONDS = 120;
 const LEGACY_TICKET_TYPE = 'JWT';
@@ -47,13 +51,13 @@ const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const ticketSchema = z
   .strictObject({
     version: z.literal(1),
-    aud: z.enum(['session-relay', 'session-presence', 'session-notifications']),
+    aud: z.enum(['session-relay', 'session-presence', NOTIFICATION_SOCKET_CONTRACT.audience]),
     env: z.string().min(1),
     tenant: tenantSchema,
     sessionID: sessionIDSchema.optional(),
     runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
     userID: userIDSchema,
-    role: z.enum(['runner', 'viewer', 'controller']),
+    role: z.enum(['runner', NOTIFICATION_SOCKET_CONTRACT.role, 'controller']),
     /**
      * The UTS device/grant the ticket was redeemed from. Only internal upgrade handoffs and
      * socket attachments carry it. A reauthorization must present the same device/grant.
@@ -69,7 +73,11 @@ export const ticketSchema = z
   .refine(ticket =>
     ticket.aud === 'session-relay' ? ticket.sessionID !== undefined : ticket.sessionID === undefined
   )
-  .refine(ticket => ticket.aud !== 'session-notifications' || ticket.role === 'viewer')
+  .refine(
+    ticket =>
+      ticket.aud !== NOTIFICATION_SOCKET_CONTRACT.audience ||
+      ticket.role === NOTIFICATION_SOCKET_CONTRACT.role
+  )
   .refine(
     ticket =>
       ticket.runnerInstanceID === undefined ||
@@ -77,6 +85,35 @@ export const ticketSchema = z
   );
 
 export type LiveTicket = z.infer<typeof ticketSchema>;
+const TICKET_IDENTITY_KEYS = (Object.keys(ticketSchema.shape) as (keyof LiveTicket)[]).filter(
+  key => key !== 'iat' && key !== 'exp'
+);
+
+function sameClaimValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameClaimValue(value, b[index]))
+    );
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  return (
+    aKeys.length === bKeys.length &&
+    aKeys.every(key => Object.hasOwn(bRecord, key) && sameClaimValue(aRecord[key], bRecord[key]))
+  );
+}
+
+/** Reauthorization can extend expiry, never change the socket's identity or capability. */
+export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
+  return TICKET_IDENTITY_KEYS.every(key => sameClaimValue(a[key], b[key]));
+}
 
 export class LiveTicketError extends Error {
   constructor(
@@ -292,8 +329,10 @@ export async function redeemLiveTicket(
         : await sessionSyncRelayResource(role, sessionID)
       : audience === 'session-presence'
         ? sessionSyncPresenceResource(role)
-        : role === 'viewer'
-          ? SESSION_SYNC_NOTIFICATION_RESOURCE
+        : audience === NOTIFICATION_SOCKET_CONTRACT.audience
+          ? role === NOTIFICATION_SOCKET_CONTRACT.role
+            ? SESSION_SYNC_NOTIFICATION_RESOURCE
+            : undefined
           : undefined;
   if (resource === undefined) return { ok: false, retryable: false };
   // A deployment without the binding refuses every ticket: no ticket is ever accepted without

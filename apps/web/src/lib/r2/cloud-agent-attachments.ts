@@ -5,6 +5,9 @@ import { randomUUID } from 'crypto';
 import {
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
+  cloudAgentAttachmentKey,
+  getPromptMimeForExtension,
+  isActiveAttachmentContentType,
   isDeniedAttachmentExtension,
   normalizeAttachmentExtension,
   type CloudAgentAttachmentAllowedType,
@@ -42,6 +45,12 @@ export async function generateCloudAgentAttachmentUploadUrl({
   contentLength,
   extension,
 }: GenerateCloudAgentAttachmentUploadUrlParams): Promise<GenerateCloudAgentAttachmentUploadUrlResult> {
+  if (isActiveAttachmentContentType(contentType)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Attachment contentType "${contentType}" is not allowed`,
+    });
+  }
   const suffix = extension
     ? (() => {
         const normalized = normalizeAttachmentExtension(extension);
@@ -54,8 +63,6 @@ export async function generateCloudAgentAttachmentUploadUrl({
         return normalized;
       })()
     : CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType as CloudAgentAttachmentAllowedType];
-  const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
-
   // Admit into the pending-upload ledger before signing. Compatibility: old
   // clients presigned with no ledger; remove this admit call only when every
   // uploader has moved onto send-time finalization. Clients send back the
@@ -64,8 +71,16 @@ export async function generateCloudAgentAttachmentUploadUrl({
     kiloUserId: userId,
     messageUuid,
     attachmentId,
-    objectKey: `${keyPrefix}/${attachmentId}.${suffix}`,
-    freshObjectKey: `${keyPrefix}/${randomUUID()}.${suffix}`,
+    objectKey: cloudAgentAttachmentKey({
+      userId,
+      messageUuid,
+      filename: `${attachmentId}.${suffix}`,
+    }),
+    freshObjectKey: cloudAgentAttachmentKey({
+      userId,
+      messageUuid,
+      filename: `${randomUUID()}.${suffix}`,
+    }),
     byteSize: contentLength,
   });
 
@@ -122,11 +137,14 @@ export async function generateCloudAgentAttachmentDownloadUrl({
   // The schema throws on violation; the caller is responsible for passing a
   // parsed value, but we re-validate here as a defense in depth.
   const parsed = cloudAgentRelaxedAttachmentFilenameSchema.parse(filename);
-  const key = `${userId}/cloud-agent/${messageUuid}/${parsed}`;
+  const key = cloudAgentAttachmentKey({ userId, messageUuid, filename: parsed });
 
+  const extension = parsed.includes('.') ? parsed.slice(parsed.lastIndexOf('.') + 1) : undefined;
   const command = new GetObjectCommand({
     Bucket: r2CloudAgentAttachmentsBucketName,
     Key: key,
+    ResponseContentDisposition: `attachment; filename="${parsed}"`,
+    ResponseContentType: getPromptMimeForExtension(extension),
   });
 
   const signedUrl = await getSignedUrl(await getR2Client(), command, {

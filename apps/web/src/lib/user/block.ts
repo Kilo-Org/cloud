@@ -1,11 +1,13 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   closeBlockedAccounts,
   scheduleDeviceSessionRealtimeClose,
 } from '@/lib/auth/device-session-realtime';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
+import { revokeOpenSupportGrantsForActors } from '@/lib/admin/support-access-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthorities,
@@ -18,6 +20,7 @@ import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
 
@@ -47,9 +50,10 @@ export type BlockUserParams = {
  * and deletes unconsumed app-shell hand-off tokens.
  *
  * @returns `true` if this call transitioned the user from unblocked to blocked,
- * `false` if the user was already blocked (or does not exist).
+ * `false` if the user was already blocked, does not exist, or is a superadmin.
  */
 export async function blockUser(params: BlockUserParams): Promise<boolean> {
+  assertNotReservedBlockReason(params.reason);
   const where = eq(kilocode_users.id, params.kiloUserId);
   let revokedDeviceSessionIds: string[] = [];
   if (!params.dbOrTx && (await requiresWebAuthorityHold(params.kiloUserId))) {
@@ -63,7 +67,7 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
           const [row] = await tx
             .select({ id: kilocode_users.id })
             .from(kilocode_users)
-            .where(and(where, unblockedUserCondition))
+            .where(and(where, unblockedUserCondition, eq(kilocode_users.is_super_admin, false)))
             .for('update');
           return row
             ? {
@@ -90,11 +94,13 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
       })) ?? false;
     if (blocked) {
       for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+      evictBotInferenceTokens({ subject: params.kiloUserId });
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
     }
     return blocked;
   }
   const blockedIds = await blockUsers({ where, ...params, tx: params.dbOrTx });
+  if (blockedIds.length > 0) evictBotInferenceTokens({ subject: params.kiloUserId });
   if (blockedIds.length > 0 && !params.dbOrTx) {
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
   }
@@ -111,6 +117,16 @@ type BlockUsersParams = {
   tx?: DrizzleTransaction;
 };
 
+export function isReservedDeletionBlockReason(reason: string) {
+  return isGoneOrDeletingBlockedReason(reason) || isGoneOrDeletingBlockedReason(reason.trim());
+}
+
+export function assertNotReservedBlockReason(reason: string) {
+  if (isReservedDeletionBlockReason(reason)) {
+    throw new Error('Block reason prefix is reserved for account deletion');
+  }
+}
+
 async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
   const rows = await tx
     .update(kilocode_users)
@@ -121,7 +137,7 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
       api_token_pepper: sql`gen_random_uuid()::text`,
       web_session_pepper: sql`gen_random_uuid()::text`,
     })
-    .where(and(params.where, unblockedUserCondition))
+    .where(and(params.where, unblockedUserCondition, eq(kilocode_users.is_super_admin, false)))
     .returning({ id: kilocode_users.id });
   const ids = rows.map(row => row.id);
   let revokedDeviceSessionIds: string[] = [];
@@ -129,6 +145,11 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
     revokedDeviceSessionIds = await revokeUserSessions(tx, ids, {
       stepUp: 'blocked',
       deviceSession: 'user_blocked',
+    });
+    await revokeOpenSupportGrantsForActors(tx, {
+      actorKiloUserIds: ids,
+      reason: 'actor account blocked',
+      performedByKiloUserId: params.blockedByKiloUserId ?? null,
     });
     // When webAuthorityEnabled() is true, enqueueUserAuthorities/runHeldWebAuthorityMutation invokes
     // revokeInternalReadProxyOnAuthorityEvents once; when disabled, revoke directly here.
@@ -140,6 +161,7 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
 }
 
 export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
+  assertNotReservedBlockReason(params.reason);
   // Device sessions revoked by the block, dropped from this instance's cache
   // only after the committing transaction returns.
   let revokedDeviceSessionIds: string[] = [];
@@ -168,6 +190,9 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
   if (!params.tx) {
     for (const sessionId of revokedDeviceSessionIds) {
       invalidateDeviceSession(sessionId);
+    }
+    for (const blockedId of blockedIds) {
+      evictBotInferenceTokens({ subject: blockedId });
     }
   }
   return blockedIds;

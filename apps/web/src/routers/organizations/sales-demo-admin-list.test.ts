@@ -13,6 +13,7 @@ import {
 import { inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSalesDemoOrganization, salesDemoMemberId } from '@/lib/organizations/sales-demo';
+import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import type { User } from '@kilocode/db/schema';
 
 // `createSalesDemoOrganization` seeds 30 days of usage for 26 members inside the
@@ -28,7 +29,7 @@ async function deleteAllSalesDemoOrgs() {
   const ids = rows.map(row => row.id);
   if (ids.length === 0) return;
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
-  await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
+  await deleteUsageRows(db, inArray(microdollar_usage.organization_id, ids));
   await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
   await db.delete(compute_usage_charge).where(inArray(compute_usage_charge.organization_id, ids));
   await db

@@ -13,6 +13,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { logPoolError } from '../src/pool-error';
+import { serviceAccountEmail, serviceAccountUserId } from '../../uts-contracts/src/bot-identities';
 
 const DEFAULT_SERVICE_ACCOUNT_NAME = 'Default Service Account';
 const DEFAULT_SERVICE_ACCOUNT_DESCRIPTION =
@@ -145,8 +146,8 @@ async function main() {
               botUserId = lockedExisting.rows[0].kilo_user_id;
             } else {
               const saId = randomUUID();
-              const kiloUserId = `bot-sa-${saId}`;
-              const email = `sa-${saId}@kilocode.internal`;
+              const kiloUserId = serviceAccountUserId(saId);
+              const email = serviceAccountEmail(saId);
               const pepper = randomBytes(32).toString('hex');
 
               await appClient.query(

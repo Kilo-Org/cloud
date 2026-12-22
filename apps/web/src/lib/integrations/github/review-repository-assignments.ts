@@ -195,13 +195,14 @@ function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId
 function reviewAssignmentWorkflowFamilySql(): SQL {
   return sql`EXISTS (
     SELECT 1
-    FROM platform_integrations workflow
-    WHERE workflow.github_installation_id = ${github_review_repository_assignments.github_installation_id}
-      AND workflow.platform = ${PLATFORM.GITHUB}
-      AND workflow.github_connection_role = 'workflow'
-      AND workflow.owned_by_organization_id IS NOT NULL
+    FROM platform_integrations
+    WHERE platform_integrations.github_installation_id = ${github_review_repository_assignments.github_installation_id}
+      AND platform_integrations.platform = ${PLATFORM.GITHUB}
+      AND platform_integrations.github_connection_role = 'workflow'
+      AND platform_integrations.owned_by_organization_id IS NOT NULL
+      AND ${platformIntegrationHealthSql()}
       AND ${organizationInReviewFamilySql(
-        sql`workflow.owned_by_organization_id`,
+        sql`platform_integrations.owned_by_organization_id`,
         sql`${github_review_repository_assignments.organization_id}`
       )}
   )`;
@@ -361,16 +362,25 @@ export async function deleteGitHubReviewRepositoryAssignmentsForInstallation(
     .where(eq(github_review_repository_assignments.github_installation_id, githubInstallationId));
 }
 
+function isGitHubRepositoryId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 /** The numeric repository id a review names, from the integration's cached list. */
 export async function findGitHubRepositoryIdForReview(
   integration: PlatformIntegration,
   repoFullName: string,
   client: AssignmentDb = db
 ): Promise<number | null> {
+  const normalizedRepoFullName = repoFullName.toLowerCase();
+  const matchesRepo = (
+    repository: NonNullable<PlatformIntegration['repositories']>[number] | undefined
+  ) =>
+    isGitHubRepositoryId(repository?.id) &&
+    typeof repository?.full_name === 'string' &&
+    repository.full_name.toLowerCase() === normalizedRepoFullName;
   const cached = Array.isArray(integration.repositories)
-    ? integration.repositories.find(
-        repository => typeof repository?.id === 'number' && repository.full_name === repoFullName
-      )
+    ? integration.repositories.find(matchesRepo)
     : undefined;
   if (cached) return cached.id as number;
   if (!integration.github_installation_id) return null;
@@ -381,14 +391,13 @@ export async function findGitHubRepositoryIdForReview(
       and(
         eq(platform_integrations.platform, PLATFORM.GITHUB),
         eq(platform_integrations.github_installation_id, integration.github_installation_id),
-        eq(platform_integrations.github_connection_role, 'workflow')
+        eq(platform_integrations.github_connection_role, 'workflow'),
+        platformIntegrationHealthSql()
       )
     )
     .limit(1);
   const match = Array.isArray(workflow?.repositories)
-    ? workflow.repositories.find(
-        repository => typeof repository?.id === 'number' && repository.full_name === repoFullName
-      )
+    ? workflow.repositories.find(matchesRepo)
     : undefined;
   return match ? (match.id as number) : null;
 }
@@ -411,6 +420,7 @@ export async function isOrganizationInGitHubReviewFamily(
         eq(platform_integrations.github_installation_id, githubInstallationId),
         eq(platform_integrations.platform, PLATFORM.GITHUB),
         eq(platform_integrations.github_connection_role, 'workflow'),
+        platformIntegrationHealthSql(),
         organizationInReviewFamilySql(
           sql`${platform_integrations.owned_by_organization_id}`,
           sql`${organizationId}`

@@ -1,3 +1,4 @@
+import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { awsEc2RequestRejected } from '../byoc/aws-errors.js';
@@ -55,7 +56,7 @@ const allocationSchema = z.object({
 });
 
 export const awsEc2WorkspaceSchema = z.object({
-  sandboxId: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/),
+  sandboxId: cloudAgentSandboxIdSchema,
   config: awsEc2ByocConfigurationSchema,
   generation: z.uuid(),
   createdForAllocation: z.uuid(),

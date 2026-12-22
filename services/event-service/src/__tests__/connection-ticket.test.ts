@@ -2,7 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { signKiloToken } from '@kilocode/worker-utils';
-import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+import { CONTROL_PLANE_DEADLINE_MS, WEBSOCKET_PROTOCOL } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
@@ -251,6 +251,7 @@ describe('event-service WebSocket connection tickets', () => {
   });
 
   it('accepts a fresh ticket once and echoes only the constant subprotocol', async () => {
+    expect(WEBSOCKET_PROTOCOL).toBe(ACCEPTED_PROTOCOL);
     const ticket = await mintTicket('user-ticket-fresh');
 
     const first = await connect(ticket);
@@ -1374,6 +1375,55 @@ describe('event-service WebSocket connection tickets', () => {
       expect(serialized).not.toContain(reference);
       expect(serialized).not.toContain(token);
       expect(serialized).not.toContain('user-ticket-internal-error');
+    } finally {
+      get.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('prefers deadline_exceeded when a mint failure also carries a documented overload message', async () => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name === undefined
+        ? ({
+            mint: async () => {
+              throw Object.assign(
+                new Error('Durable Object is overloaded. Too much data queued.'),
+                { name: 'TimeoutError' }
+              );
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-overload-deadline');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 503,
+          outcome: 'mint_unavailable',
+          stage: 'do_mint',
+          reason: 'deadline_exceeded',
+        }),
+      ]);
     } finally {
       get.mockRestore();
       log.mockRestore();

@@ -3,13 +3,11 @@ import { isCancelledError, QueryClient, type QueryKey } from '@tanstack/react-qu
 import { createTRPCClient } from '@trpc/client';
 import type { inferRouterOutputs } from '@trpc/server';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { createStore } from 'jotai/vanilla';
 import {
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKTREE_MEMBERSHIP_CHANGED,
 } from '@kilocode/session-ingest-contracts';
 import type { RootRouter } from '@/routers/root-router';
-import { apiSessionToDbSession, dbSessionsAtom } from './store/db-session-atoms';
 import {
   createSessionDeletionFlow,
   getDeletionErrorMessage,
@@ -178,7 +176,6 @@ function createFixture() {
     client: createTRPCClient<RootRouter>({ links: [] }),
     queryClient,
   });
-  const store = createStore();
   const listKeys = [
     trpc.cliSessionsV2.list.queryKey({}),
     trpc.cliSessionsV2.list.queryKey({ createdOnPlatform: 'cli' }),
@@ -203,7 +200,6 @@ function createFixture() {
   const worktreeParentKey = [[...parentKey[0], 'owner'], parentKey[1]];
   const sessions = ['ses_a', 'ses_b', 'ses_c'].map(makeSession);
   const seedSessions = (rows: ApiSession[]) => {
-    store.set(dbSessionsAtom, rows.map(apiSessionToDbSession));
     for (const key of listKeys) {
       queryClient.setQueryData(key, { cliSessions: rows, nextCursor: 'next-page' });
     }
@@ -257,11 +253,9 @@ function createFixture() {
   const context = {
     queryClient,
     trpc,
-    setDbSessions: update => store.set(dbSessionsAtom, update),
   } satisfies Omit<Parameters<typeof removeDeletedSession>[0], 'sessionId'>;
   return {
     context,
-    store,
     sessions,
     listKeys,
     searchKeys,
@@ -279,12 +273,10 @@ let fixture: ReturnType<typeof createFixture>;
 function expectCachedSessions(ids: string[]) {
   const {
     context: { queryClient },
-    store,
     listKeys,
     searchKeys,
     activeKey,
   } = fixture;
-  expect(store.get(dbSessionsAtom).map(session => session.session_id)).toEqual(ids);
   for (const key of listKeys) {
     expect(queryClient.getQueryData(key)?.cliSessions.map(session => session.session_id)).toEqual(
       ids
@@ -416,7 +408,7 @@ describe('session deletion', () => {
   });
 
   it('keeps overlapping deletions independent without losing newer rows or live updates', async () => {
-    const { context, sessions, seedSessions, store } = fixture;
+    const { context, sessions, seedSessions, listKeys } = fixture;
     const deletions = Promise.all(
       ['ses_a', 'ses_b'].map(sessionId => removeDeletedSession({ ...context, sessionId }))
     );
@@ -429,7 +421,11 @@ describe('session deletion', () => {
     await deletions;
 
     expectCachedSessions(['ses_c', 'ses_new']);
-    expect(store.get(dbSessionsAtom)[0].title).toBe('New live title');
+    expect(
+      context.queryClient
+        .getQueryData(listKeys[0])
+        ?.cliSessions.find(session => session.session_id === 'ses_c')?.title
+    ).toBe('New live title');
   });
 
   it('reconciles queries without rolling back current data or another successful deletion', async () => {

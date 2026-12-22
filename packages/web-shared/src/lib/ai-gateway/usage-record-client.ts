@@ -10,36 +10,24 @@ import {
 } from '@kilocode/usage-contracts';
 
 /**
- * Client for handing the AI-gateway usage write to a Frankfurt-local endpoint.
- *
- * `APP_URL` resolves to the Frankfurt-only `kilocode-app` deployment in
- * production. Its `next.config.mjs` rewrites divert only the legacy gateway
- * paths to `apps/ai-gateway`, so `/api/internal/*` executes locally there, next
- * to the PostgreSQL primary.
+ * `APP_URL` keeps `/api/internal/*` on the web app beside the primary. This is the
+ * direct handoff, not queue ingress. See packages/web-shared/AGENTS.md, “Usage transport”.
  */
 
 const USAGE_RECORD_PATH = '/api/internal/usage/record';
 
 /**
- * Per-attempt budget. Runs inside `after()`, so the total stays bounded, and it
- * must stay under the endpoint's `maxDuration` of 150s.
- *
- * This was 10s, which was below the endpoint's actual p95 of roughly 50s. Every
- * request slower than the timeout was abandoned and re-sent with the same
- * `core.id`, so ~20% of deliveries became redeliveries that collided on the
- * `microdollar_usage` primary key — about 4,400 collisions per five minutes — and
- * each retry added load that made the endpoint slower still. Keep this
- * comfortably above the observed tail.
+ * Keep the attempt budget above the writer's normal tail latency and below its
+ * `maxDuration`. Premature timeouts cause competing writes for the same usage ID,
+ * increasing contention just when the writer is slow.
  */
 export const ATTEMPT_TIMEOUT_MS = 90_000;
 const RETRY_BASE_DELAY_MS = 200;
 export const MAX_ATTEMPTS = 2;
 
 /**
- * `unavailable` tells the caller to fall back to writing locally. A slow
- * cross-region write is strictly better than a lost billing record, so every
- * exhausted-retry and misconfiguration path degrades to the local write rather
- * than dropping the usage row.
+ * `unavailable` triggers local reconciliation. A valid `not_recorded` reply is
+ * instead an `ok` exchange with a null result: the writer already tried this primary.
  */
 export type RemoteUsageRecordOutcome =
   | { kind: 'ok'; result: UsageRecordInsertResult | null }
@@ -50,23 +38,16 @@ function retryDelayMs(attempt: number): number {
 }
 
 /**
- * Only statuses that prove the request never reached the write.
- *
- * 429 and 503 are refusals, and a 502 means the gateway never got a response from
- * a function that therefore did not run. A 500 is the opposite: our handler threw,
- * possibly after the transaction committed, so re-sending risks a redelivery for
- * no benefit. 504 is likewise ambiguous. 4xx other than 429 means the payload or
- * auth is wrong, which a retry cannot fix.
+ * Retry likely transient handoff failures with the same usage ID. A 502 or 503
+ * does not prove the writer never ran; the primary deduplicates redeliveries.
  */
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status === 502 || status === 503;
 }
 
 /**
- * A timeout is never retried. The endpoint may still be mid-write, so re-sending
- * produces exactly the primary-key collision this client used to cause. Falling
- * back to a local write is the safer response: it is slower, but the endpoint's
- * own conflict handling recognises the collision and recovers the identity.
+ * A timed-out writer may still be running. Skip another HTTP attempt and let
+ * the caller reconcile with the same `core.id`.
  */
 function isRetryableError(error: unknown): boolean {
   return !(error instanceof Error) || error.name !== 'TimeoutError';
@@ -119,8 +100,16 @@ export async function recordUsageInPrimaryRegion(
           lastReason = 'malformed_response';
           break;
         }
-        // `duplicate` means an earlier attempt of this same delivery already
-        // committed, so the row exists and its side effects ran. Treat as success.
+        if (
+          parsed.data.status !== 'not_recorded' &&
+          parsed.data.result.usageId !== payload.core.id
+        ) {
+          // Acknowledging another record does not confirm this one. It may still
+          // have committed, so fall back and reconcile on `core.id`.
+          lastReason = 'mismatched_usage_id';
+          break;
+        }
+        // `duplicate` confirms persistence, not completion of best-effort side effects.
         return { kind: 'ok', result: parsed.data.result };
       }
     } catch (error) {

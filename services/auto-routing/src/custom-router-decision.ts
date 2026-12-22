@@ -340,23 +340,41 @@ export function customRouterTarget(
       const routingTable = servableRoutingTable(loaded.table, routing);
       timings.tableMs = performance.now() - tableStartedAt;
       const capabilitiesStartedAt = performance.now();
-      const gatewayCapabilities = await getModelCapabilities(env, {
-        router: router.baseRouter,
-        waitUntil,
-        // An alias entry is served as its concrete target, whose capabilities are the ones that
-        // decide modality and context fit; the pool model itself may be an alias with no row.
-        // That target is the saved pin while the benchmark worker still serves it, otherwise the
-        // live target this caller's snapshot stores for the alias.
-        additionalModelIds: router.entries.flatMap(entry => {
-          if (entry.kind !== 'gateway' || isDirectByokModelId(entry.model)) return [];
-          const liveTarget = routing.aliasTargets.get(entry.model);
-          return [
-            entry.model,
-            ...(entry.servingPin ? [entry.servingPin.model] : []),
-            ...(liveTarget === undefined ? [] : [liveTarget]),
-          ];
-        }),
+      // An alias entry is served as its concrete target, whose capabilities are the ones that
+      // decide modality and context fit; the pool model itself may be an alias with no row.
+      // That target is the saved pin while the benchmark worker still serves it, otherwise the
+      // live target this caller's snapshot stores for the alias.
+      const capabilityModelIds = router.entries.flatMap(entry => {
+        if (
+          entry.kind !== 'gateway' ||
+          isDirectByokModelId(entry.model) ||
+          !routing.isServable(toCustomRouterEntryRef(entry))
+        ) {
+          return [];
+        }
+        const liveTarget = routing.aliasTargets.get(entry.model);
+        return [
+          entry.model,
+          ...(entry.servingPin ? [entry.servingPin.model] : []),
+          ...(liveTarget === undefined ? [] : [liveTarget]),
+        ];
       });
+      let gatewayCapabilities: ReadonlyMap<string, ModelCapabilities> = new Map();
+      if (capabilityModelIds.length > 0) {
+        try {
+          gatewayCapabilities = await getModelCapabilities(env, {
+            router: router.baseRouter,
+            waitUntil,
+            additionalModelIds: capabilityModelIds,
+          });
+        } catch {
+          throw new CustomRouterError(
+            'internal_error',
+            'Model capabilities are temporarily unavailable',
+            DEPENDENCY_RETRY_AFTER_SECONDS
+          );
+        }
+      }
       timings.capabilitiesMs = performance.now() - capabilitiesStartedAt;
       const capabilities = new Map(gatewayCapabilities);
       for (const entry of router.entries) {

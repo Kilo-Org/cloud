@@ -126,6 +126,8 @@ test('store builds use public config and release tags use the scoped App key', (
   );
   assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
   assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /repos\/\$GITHUB_REPOSITORY\/git\/refs/);
+  assert.match(bumpCommit.run, /repositoryNameWithOwner: \$repository/);
   assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
   assert.match(bumpCommit.run, /git rev-parse HEAD/);
   for (const step of workflow.jobs['bump-version'].steps) {

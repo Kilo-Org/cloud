@@ -1,14 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { AgentModes } from '../agent-modes';
 import {
-  AgentModes,
   allowsRepositoryAgentMode,
-  isBuiltinMode,
   isMappedAgentMode,
-  isModeAvailableForRuntimeAgents,
   needsRegisteredAgents,
   normalizeAgentMode,
   resolveRuntimeAgent,
-  validateModeForRuntimeAgents,
 } from './agent-modes';
 
 describe('normalizeAgentMode', () => {
@@ -87,29 +84,5 @@ describe('allowsRepositoryAgentMode', () => {
     { createdOnPlatform: undefined, billingOrigin: undefined },
   ])('does not allow %j', identity => {
     expect(allowsRepositoryAgentMode(identity)).toBe(false);
-  });
-});
-
-describe('mode availability and validation', () => {
-  const runtimeAgents = [{ slug: 'reviewer' }];
-
-  it('recognizes built-in and runtime agent modes', () => {
-    expect(isBuiltinMode('code')).toBe(true);
-    expect(isBuiltinMode('reviewer')).toBe(false);
-    expect(isModeAvailableForRuntimeAgents('code', undefined)).toBe(true);
-    expect(isModeAvailableForRuntimeAgents('reviewer', runtimeAgents)).toBe(true);
-    expect(isModeAvailableForRuntimeAgents('reviewer', undefined)).toBe(false);
-    expect(isModeAvailableForRuntimeAgents('missing', runtimeAgents)).toBe(false);
-  });
-
-  it('reports the session and payload error messages', () => {
-    expect(validateModeForRuntimeAgents('missing', runtimeAgents)).toBe(
-      'Mode "missing" is not a built-in and does not match any runtimeAgents on this session'
-    );
-    expect(validateModeForRuntimeAgents('missing', runtimeAgents, { scope: 'payload' })).toBe(
-      'Mode "missing" is not a built-in slug and does not match any runtimeAgents[].slug in this payload'
-    );
-    expect(validateModeForRuntimeAgents('reviewer', runtimeAgents)).toBeNull();
-    expect(validateModeForRuntimeAgents('missing', [], { allowRepositoryAgent: true })).toBeNull();
   });
 });

@@ -1,3 +1,4 @@
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import { i18n } from '@/i18n';
 
 import { stripModelPrefix } from './model-id';
@@ -22,7 +23,7 @@ export function freeModelFreeLabel(): string {
 const CATALOG_FREE_MARKER = /\(free\)/i;
 
 /** Kilo's own Auto Free model: its localized name is a free name in every catalog. */
-const FREE_AUTO_MODEL_ID = 'kilo-auto/free';
+const FREE_AUTO_MODEL_ID = KILO_AUTO_MODEL_TIERS.free.id;
 
 /**
  * Whether the displayed model name already states that the model is free.

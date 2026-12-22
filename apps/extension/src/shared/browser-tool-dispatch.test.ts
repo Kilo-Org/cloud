@@ -12,7 +12,7 @@ import {
 } from './browser-tool-dispatch';
 import type { BrowserToolDispatchSession } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
-import type { BrowserToolCallResult } from './browser-tool-session';
+import type { BrowserToolCallResult, BrowserToolCallScope } from './browser-tool-session';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import type { BrowserScriptingApi, BrowserTabsApi } from './tab-debugger';
 import type { BrowserToolPageTabsApi } from './browser-tool-page-actions';
@@ -49,6 +49,7 @@ const createFakeSession = (unavailableError?: string): FakeSession => {
 
 interface FakeScriptingSession extends BrowserToolDispatchSession {
   readonly commands: string[];
+  readonly scopes: (BrowserToolCallScope | undefined)[];
   readonly toolCalls: { args: Record<string, unknown> | undefined; tool: string }[];
 }
 
@@ -62,12 +63,14 @@ const createScriptingFakeSession = (
   unavailableError?: string
 ): FakeScriptingSession => {
   const commands: string[] = [];
+  const scopes: (BrowserToolCallScope | undefined)[] = [];
   const toolCalls: { args: Record<string, unknown> | undefined; tool: string }[] = [];
 
   return {
     attach: async () => {},
     backend: 'scripting',
-    callTool: async (tool, args): Promise<BrowserToolCallResult> => {
+    callTool: async (tool, args, scope): Promise<BrowserToolCallResult> => {
+      scopes.push(scope);
       toolCalls.push({ args, tool });
 
       return callToolResult ?? { ok: true, value: undefined };
@@ -80,6 +83,7 @@ const createScriptingFakeSession = (
     networkRequestsSinceLoad: () => [],
     registerRefs: () => {},
     resolveTarget: vi.fn(async () => undefined),
+    scopes,
     send: async () => {
       commands.push('send');
 
@@ -267,6 +271,27 @@ describe('runKiloBrowserTool on the scripting backend', () => {
       ok: false,
     });
     expect(session.toolCalls).toStrictEqual([]);
+  });
+
+  it('passes the agent’s navigate grants into the scripting call scope', async () => {
+    const session = createScriptingFakeSession({ ok: true, value: 'Navigated.' });
+
+    await expect(
+      runKiloBrowserTool({
+        arguments: { url: 'file:///tmp/page.html' },
+        options: {
+          agentAccess: {
+            actOrigins: [],
+            navigateOrigins: ['file://'],
+            readableOrigins: [],
+          },
+          agentScope: { readableOrigins: [] },
+        },
+        session,
+        toolName: 'browser_navigate',
+      })
+    ).resolves.toStrictEqual({ ok: true, value: 'Navigated.' });
+    expect(session.scopes[0]?.navigateOrigins).toStrictEqual(['file://']);
   });
 });
 
@@ -512,6 +537,63 @@ describe('runKiloBrowserTool over the session factory scripting backend', () => 
       error:
         'kilo_browser_network_requests is not available in Firefox: this browser exposes no debugger protocol.',
       ok: false,
+    });
+  });
+
+  it('allows a granted file navigation through the scripting session', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const updates: unknown[] = [];
+    let shown = { title: 'Example', url: 'https://example.com/' };
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => ({ id: tabId, ...shown }),
+      onRemoved: { addListener: () => {}, removeListener: () => {} },
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: async () => [],
+      update: (tabId, properties) => {
+        updates.push(properties);
+        shown = { title: 'Local', url: 'file:///tmp/page.html' };
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi('unused'),
+      tabId: 7,
+      tabsApi,
+    });
+    const navigated = runKiloBrowserTool({
+      arguments: { url: 'file:///tmp/page.html' },
+      options: {
+        agentAccess: {
+          actOrigins: [],
+          navigateOrigins: ['file://'],
+          readableOrigins: [],
+        },
+        agentScope: { readableOrigins: [] },
+      },
+      session,
+      toolName: 'browser_navigate',
+    });
+
+    await vi.waitFor(() => {
+      expect(updates).toStrictEqual([{ url: 'file:///tmp/page.html' }]);
+    });
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+      listener(7, { status: 'complete' });
+    }
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Local', url: 'file:///tmp/page.html' },
     });
   });
 });

@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
-import { classifyCallbackError, deliverCallbackJob } from './delivery.js';
+import {
+  CALLBACK_DELIVERY_MAX_ATTEMPTS,
+  classifyCallbackDelivery,
+  classifyCallbackError,
+  deliverCallbackJob,
+} from './delivery.js';
 import { logger } from '../logger.js';
 import type { CallbackTarget, ExecutionCallbackPayload } from './types.js';
 
@@ -30,6 +35,40 @@ describe('classifyCallbackError', () => {
     expect(
       classifyCallbackError(new Error('transport'), mockPayload, 1, 'Callback unavailable')
     ).toMatchObject({ type: 'retry' });
+  });
+});
+
+describe('classifyCallbackDelivery', () => {
+  it('marks retryable failures that exhausted retries for the dead-letter queue', () => {
+    for (const result of [
+      { ok: false, status: 500 },
+      { ok: false, status: 429 },
+      { ok: false, status: 401, retryable: true },
+      { ok: false, error: 'network failure' },
+    ]) {
+      expect(
+        classifyCallbackDelivery(result, mockPayload, CALLBACK_DELIVERY_MAX_ATTEMPTS)
+      ).toMatchObject({ type: 'failed', deadLetter: true });
+    }
+  });
+
+  it('does not dead-letter permanent failures', () => {
+    for (const result of [
+      { ok: false, status: 400 },
+      { ok: false, status: 403 },
+      { ok: false, status: 302 },
+      { ok: false, status: 400, error: 'invalid target' },
+    ]) {
+      const classified = classifyCallbackDelivery(
+        result,
+        mockPayload,
+        CALLBACK_DELIVERY_MAX_ATTEMPTS
+      );
+      expect(classified).toMatchObject({ type: 'failed' });
+      if (classified.type === 'failed') {
+        expect(classified.deadLetter).toBeUndefined();
+      }
+    }
   });
 });
 
@@ -91,6 +130,7 @@ describe('deliverCallbackJob', () => {
       expect(result.type).toBe('failed');
       if (result.type === 'failed') {
         expect(result.error).toContain('5 attempts');
+        expect(result.deadLetter).toBe(true);
       }
     });
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PREPARATION_OUTPUT_TAIL_MAX_BYTES,
+  PREPARATION_SNAPSHOT_TIMESTAMP_MAX,
+} from '@kilocode/cloud-agent-sdk/limits';
+import {
   createPreparationOutputBuffer,
   finalizePreparationAttempt,
   getPreparationSnapshots,
@@ -90,6 +94,51 @@ describe('materializePreparationEvent', () => {
 
     expect(applied).toBe(false);
     expect(getPreparationSnapshots(eventQueries)).toEqual([]);
+  });
+
+  it('accepts the maximum snapshot capture timestamp and rejects larger values', () => {
+    const maxQueries = createMemoryEventQueries();
+    const { attemptId, lastEventAt } = seedRunningAttempt(maxQueries);
+    const timestamp = lastEventAt + 1000;
+    expect(
+      materializePreparationEvent(maxQueries, storedEvent(timestamp), {
+        version: 2,
+        attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 3,
+        timestamp,
+        step: 'kilo_server',
+        message: 'Starting Kilo',
+        action: 'step_progress',
+        stepId: 'phase:kilo_server',
+        detail: 'Captured snapshot',
+        snapshotCapturedAt: 8_640_000_000_000_000,
+      })
+    ).toBe(true);
+    expect(readStep(maxQueries, attemptId, 'phase:kilo_server').snapshotCapturedAt).toBe(
+      8_640_000_000_000_000
+    );
+
+    const oversizedQueries = createMemoryEventQueries();
+    const oversized = seedRunningAttempt(oversizedQueries);
+    expect(
+      materializePreparationEvent(oversizedQueries, storedEvent(oversized.lastEventAt + 1000), {
+        version: 2,
+        attemptId: oversized.attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 3,
+        timestamp: oversized.lastEventAt + 1000,
+        step: 'kilo_server',
+        message: 'Starting Kilo',
+        action: 'step_progress',
+        stepId: 'phase:kilo_server',
+        detail: 'Captured snapshot',
+        snapshotCapturedAt: 8_640_000_000_000_001,
+      })
+    ).toBe(false);
+    expect(readStep(oversizedQueries, oversized.attemptId, 'phase:kilo_server')).not.toHaveProperty(
+      'snapshotCapturedAt'
+    );
   });
 
   it('rejects a preparing event whose attemptId contains non-ASCII characters', () => {
@@ -327,6 +376,8 @@ describe('preparation output buffering', () => {
     expect(step.outputTail).toBe(bytes.subarray(start).toString('utf8'));
     expect(step.outputTail).not.toContain('\ufffd');
     expect(Buffer.byteLength(step.outputTail ?? '')).toBeLessThanOrEqual(65_536);
+    expect(PREPARATION_OUTPUT_TAIL_MAX_BYTES).toBe(65_536);
+    expect(PREPARATION_SNAPSHOT_TIMESTAMP_MAX).toBe(8_640_000_000_000_000);
 
     const surrogateQueries = createMemoryEventQueries();
     const { attemptId: surrogateAttemptId } = seedRunningAttempt(surrogateQueries);

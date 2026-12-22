@@ -3,10 +3,13 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  isMcpDelegatedReadPath,
   isMcpPostQuery,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
+  MCP_ORG_PENDING_INTERACTIONS_PATH,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import {
@@ -22,6 +25,7 @@ import {
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   type Catalog,
@@ -29,13 +33,12 @@ import {
   type ForwardedAuth,
   type ProtectedRequestsApi,
 } from './types';
-import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
 import { traceHeaders, type TraceContext } from './trace';
 import { createToolSchemaCache } from './tool-schema-cache';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
 const PreDispatchUnavailableSchema = z.object({
   error: z.object({
@@ -792,7 +795,7 @@ function utsAuthorityRefusal(
           ? null
           : 'This connection cannot call that procedure. Omit input when calling this read-only model endpoint.';
       }
-      return 'This connection cannot call that procedure. This connection only holds catalog.read scope (limited to models.preferred and models.providerNames); reconnect with kilo-mcp:catalog.invoke scope to call other procedures.';
+      return `This connection cannot call that procedure. This connection only holds catalog.read scope (limited to ${Object.keys(MCP_DELEGATED_READ_PATHS).join(' and ')}); reconnect with kilo-mcp:catalog.invoke scope to call other procedures.`;
   }
 }
 
@@ -813,7 +816,7 @@ async function fetchCatalogCallAfterAuthority(options: {
   if (auth.credential === 'uts') {
     const refusal = utsAuthorityRefusal(row, input, auth);
     if (refusal !== null) {
-      throw new JsonRpcFailure(-32001, refusal);
+      throw new JsonRpcFailure(JSON_RPC_ERROR_CODES.UNAUTHORIZED, refusal);
     }
   }
   const path = row.path;

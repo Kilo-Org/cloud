@@ -993,7 +993,7 @@ describe('uts.mint_workflow_token', () => {
     expect((await mint(accountId, grantId, pullRequestMint)).outcome).toBe('membership_denied');
   });
 
-  it('retries safely when subject-wide operations hold the subject lock', async () => {
+  it('fails fast with retryable 40001 when subject-wide operations hold the subject lock', async () => {
     const accountId = await member();
     const grantId = await liveGrant(accountId);
     await owner.query('BEGIN');
@@ -1004,12 +1004,54 @@ describe('uts.mint_workflow_token', () => {
       );
       await expect(mint(accountId, grantId)).rejects.toMatchObject({
         failure: 'retryable',
-        sqlState: '55P03',
+        sqlState: '40001',
       });
     } finally {
       await owner.query('ROLLBACK');
     }
     expect(await mint(accountId, grantId)).toMatchObject({ outcome: 'issued' });
+  });
+
+  it('fences a personal mint under a prepared authority hold, then recovers after abort', async () => {
+    const accountId = await insertAccount(owner);
+    const grantId = await liveGrant(accountId);
+    // A prepared hold masks an active account as blocked while the credential removal is in flight.
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('03', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), accountId]
+    );
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now(), updated_at = now() WHERE id = $1",
+      [accountId]
+    );
+    await expect(mint(accountId, grantId)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(
+      (await auditRows(accountId)).filter(row => row.type === 'ai.kilo.uts.workflow_token.denied')
+    ).toHaveLength(0);
+    // Aborting the transient hold restores the saved active standing, and the same mint succeeds.
+    await owner.query(
+      `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE subject = $1`,
+      [accountId]
+    );
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'active', blocked_at = NULL, updated_at = now() WHERE id = $1",
+      [accountId]
+    );
+    expect(await mint(accountId, grantId)).toMatchObject({ outcome: 'issued' });
+    // A committed block leaves no prepared hold; the personal mint is terminal again.
+    await owner.query(`UPDATE uts.authority_holds SET state = 'committed' WHERE subject = $1`, [
+      accountId,
+    ]);
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = coalesce(blocked_at, now()), updated_at = now() WHERE id = $1",
+      [accountId]
+    );
+    expect(await mint(accountId, grantId)).toEqual({ outcome: 'account_inactive' });
   });
 
   it('refuses another workload, a scope or purpose the grant lacks', async () => {

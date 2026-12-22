@@ -239,6 +239,73 @@ describe('api metrics sender, sts', () => {
     expect(mockFetch.mock.calls[0]?.[1]?.redirect).toBe('error');
   });
 
+  test('sends the schema-normalized payload with the default inferenceProvider', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(mockFetch.mock.calls[0]?.[1]?.body as string);
+    expect(body).toMatchObject({ inferenceProvider: '' });
+  });
+
+  test('drops invalid payloads before token acquisition with only paths and codes', async () => {
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics({
+      ...params,
+      kiloUserId: 'private-user-id',
+      provider: 'Bad Provider',
+      statusCode: 600,
+    });
+    await runDeferred();
+
+    expect(mockTokenGetHeld).not.toHaveBeenCalled();
+    expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    const [message, details] = consoleError.mock.calls[0] as [string, unknown];
+    expect(message).toBe('o11y api metrics: dropping invalid metric');
+    expect(details).toEqual({
+      issues: [
+        { path: 'provider', code: 'invalid_format' },
+        { path: 'statusCode', code: 'too_big' },
+      ],
+    });
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('private-user-id');
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('Bad Provider');
+  });
+
+  test.each([400, 500])('logs a %i ingest status after cancelling the body', async status => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const response = new Response('rejected', { status });
+    const cancel = jest.spyOn(response.body!, 'cancel');
+    mockFetch.mockResolvedValue(response);
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics(params);
+    await expect(runDeferred()).resolves.toBe(1);
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith('o11y api metrics: ingest rejected metric', {
+      status,
+    });
+  });
+
+  test('logs only the error name for a network failure', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    mockFetch.mockRejectedValue(new TypeError('secret network detail'));
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics(params);
+    await expect(runDeferred()).resolves.toBe(1);
+
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith('o11y api metrics: send failed', {
+      errorName: 'TypeError',
+    });
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret network detail');
+  });
+
   test('sends without the shared secret configured', async () => {
     mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({ secret: '' });

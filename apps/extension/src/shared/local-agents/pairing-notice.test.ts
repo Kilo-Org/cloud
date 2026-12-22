@@ -36,6 +36,17 @@ describe('pairing notice persistence', () => {
     );
   });
 
+  it('round-trips the pairing permission notice', async () => {
+    const { items, storage } = createStorage();
+
+    await savePairingNotice(storage, 'permission_required');
+
+    await expect(loadPairingNotice(storage)).resolves.toBe('permission_required');
+    expect(items.get(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY)).toStrictEqual({
+      notice: 'permission_required',
+    });
+  });
+
   it('loads null by default and for unknown stored values', async () => {
     const { items, storage } = createStorage();
 

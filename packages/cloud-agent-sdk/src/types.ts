@@ -24,9 +24,13 @@ export type {
 } from '@kilocode/app-shared/opencode';
 
 import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/opencode';
-import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
+import type {
+  AssociatedPrBackwardCompat,
+  AutoCommitRecord,
+} from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
-import type { cloudSessionMetadataSchema } from './schemas';
+import type { cloudSessionMetadataSchema, CloudRuntimeAgents } from './schemas';
+import type { CloudMessageFailedPayload } from './cloud-conversation-schemas';
 
 export type {
   KiloSdkMessageHistory,
@@ -236,16 +240,8 @@ export type MessageDeliveryState =
       attempts?: number | undefined;
     };
 
-export type SessionCommit = {
-  repository?: string | undefined;
-  commitHash: string;
-  commitMessage: string;
-  messageId: string;
-  userMessageId: string;
-  committedAt: string;
+export type SessionCommit = AutoCommitRecord & {
   timestamp?: string | undefined;
-  pushStatus: 'pushed' | 'failed' | 'not_attempted' | 'unknown';
-  commitMessageTruncated?: true | undefined;
 };
 
 export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
@@ -299,18 +295,7 @@ export type QueuedMessageSnapshot = {
   delivery?: 'queued' | 'sent' | undefined;
   turnType?: 'command' | undefined;
   completedAt?: number | undefined;
-  terminalFailure?:
-    | {
-        messageId: string;
-        status?: string | undefined;
-        delivery?: 'queued' | 'sent' | undefined;
-        accepted?: boolean | undefined;
-        error?: string | undefined;
-        reason?: string | undefined;
-        billingFailure?: unknown;
-        timestamp: number;
-      }
-    | undefined;
+  terminalFailure?: (CloudMessageFailedPayload & { timestamp: number }) | undefined;
 };
 
 /** Full service state — all non-chat state in one place. */
@@ -398,17 +383,7 @@ export type SessionConfig = {
   providerID?: string | null | undefined;
   variant?: string | null | undefined;
   /** Installed custom agents, including picker visibility and model overrides. */
-  runtimeAgents?:
-    | Array<{
-        slug: string;
-        name: string;
-        mode?: 'primary' | 'subagent' | 'all' | undefined;
-        hidden?: boolean | undefined;
-        disable?: boolean | undefined;
-        model?: string | undefined;
-        variant?: string | undefined;
-      }>
-    | undefined;
+  runtimeAgents?: CloudRuntimeAgents;
 };
 
 /** Derived from the shared PR contract; older payloads omit the added fields. */

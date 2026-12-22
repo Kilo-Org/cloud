@@ -25,10 +25,17 @@ import {
   type PaidBenchmarkWorkerError,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import type { CustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -41,7 +48,7 @@ import {
 
 const BenchmarkRouterScopeInput = z.object({
   slug: CustomRouterSlugSchema,
-  organizationId: z.uuid().optional(),
+  organizationId: z.uuid().toLowerCase().optional(),
 });
 
 const StartBenchmarkInput = BenchmarkRouterScopeInput.extend({ quoteId: PaidBenchmarkIdSchema });
@@ -61,7 +68,7 @@ const BlockedModelsInput = z.object({
     .min(1)
     .max(MAX_CUSTOM_ROUTER_ENTRIES),
   baseRouter: AutoRouterSchema,
-  organizationId: z.uuid().optional(),
+  organizationId: z.uuid().toLowerCase().optional(),
 });
 
 /**
@@ -73,12 +80,14 @@ const BlockedModelsInput = z.object({
  * is owner/admin; a billing manager can pause (which only stops spend) but cannot start.
  */
 async function resolveOwner(
-  ctx: Parameters<typeof ensureOrganizationAccess>[0],
+  ctx: TRPCContext,
   organizationId: string | undefined,
   action: 'read' | 'start' | 'pause'
 ): Promise<CustomRouterOwner> {
-  if (!organizationId) return { type: 'user', id: ctx.user.id };
-  const role = await ensureOrganizationAccess(ctx, organizationId);
+  const canonicalOrganizationId = organizationId?.toLowerCase();
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
+  if (!canonicalOrganizationId) return { type: 'user', id: ctx.user.id };
+  const role = await ensureOrganizationAccess(ctx, canonicalOrganizationId);
   if (action === 'start' && !canManageOrganization(role)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -91,7 +100,7 @@ async function resolveOwner(
       message: 'Only organization owners, admins, and billing managers can pause a benchmark',
     });
   }
-  return { type: 'org', id: organizationId };
+  return { type: 'org', id: canonicalOrganizationId };
 }
 
 function routerNotFoundError(error: unknown): never {

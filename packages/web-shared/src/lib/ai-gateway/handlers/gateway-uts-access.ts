@@ -6,7 +6,13 @@ import {
   type VerifyResult,
 } from '@kilocode/verify';
 import {
-  BOUNCER_WATCH_BOT,
+  BOT_INFERENCE_SCOPES,
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BOT_SESSION_APPLICATIONS,
+  BENCHMARK_BOT_GRANT,
+  BOUNCER_WATCH_BOT_GRANT,
+  BotRuntimePurposeSchema,
+  BotRuntimeSessionIdSchema,
   GATEWAY_CI_BOTS,
   type InternalBotGrant,
   isInteractiveUserUtsGrant,
@@ -17,12 +23,14 @@ import {
   KWF_INFERENCE_GRANTS,
   isServiceAccountUserId,
   matchesInternalBotGrant,
-  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  UtsInstallationTargetSchema,
   THIRD_PARTY_CLIENTS,
   utsScopeEntry,
+  webhookBotUserId,
+  type BotRuntimePurpose,
+  type BotSessionApplication,
 } from '@kilocode/uts-contracts';
-import { BENCHMARK_BOT_GRANT } from '../../user/benchmark-bot-grant';
 import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
@@ -31,25 +39,30 @@ const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
 const PROFILE_SCOPE_ENTRY = utsScopeEntry(KILO_GATEWAY_PROFILE_READ_SCOPE);
 const GATEWAY_INFERENCE_ACTORS: readonly string[] = [UTS_RUNTIME_DELEGATION_ACTOR];
-const SLACK_SCOPE = 'kilo-gateway:slack.inference';
-const GITHUB_SCOPE = 'kilo-gateway:github-bot.inference';
 const BOT_ROUTE = { actorWorkloads: ['web'] } as const;
-const installationTarget = z.templateLiteral(['installation:', z.uuid()]);
-const botPurposePair = z.union([
-  z
-    .strictObject({ purpose: z.undefined(), provider: z.undefined() })
-    .transform((): undefined => undefined),
-  z
-    .strictObject({ purpose: z.literal('slack-bot'), provider: z.literal('slack') })
-    .transform(pair => pair.purpose),
-  z
-    .strictObject({ purpose: z.literal('github-bot'), provider: z.literal('github') })
-    .transform(pair => pair.purpose),
-  z
-    .strictObject({ purpose: z.literal('discord-bot'), provider: z.literal('discord') })
-    .transform(pair => pair.purpose),
-]);
-export type GatewayBotPurpose = Exclude<z.infer<typeof botPurposePair>, undefined>;
+const BOT_INFERENCE_BY_SCOPE = new Map<string, BotRuntimePurpose>(
+  (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).flatMap(application => {
+    const scope = BOT_INFERENCE_SCOPES[application];
+    return scope === null ? [] : [[scope, BOT_SESSION_APPLICATIONS[application].purpose] as const];
+  })
+);
+export type GatewayBotPurpose = BotRuntimePurpose;
+
+function botRuntimePurpose(claims: {
+  bot_purpose?: unknown;
+  bot_provider?: unknown;
+}): { valid: true; purpose: BotRuntimePurpose | undefined } | { valid: false } {
+  if (claims.bot_purpose === undefined) {
+    return claims.bot_provider === undefined
+      ? { valid: true, purpose: undefined }
+      : { valid: false };
+  }
+  const purpose = BotRuntimePurposeSchema.safeParse(claims.bot_purpose);
+  if (!purpose.success) return { valid: false };
+  return claims.bot_provider === BOT_RUNTIME_PROVIDER_BY_PURPOSE[purpose.data]
+    ? { valid: true, purpose: purpose.data }
+    : { valid: false };
+}
 
 /** A UUID in one spelling, so a token's organization and a request header compare equal. */
 function canonicalUuid(value: string): string | null {
@@ -110,11 +123,7 @@ const gatewayInternalBotPolicies = new Map<string, GatewayInternalBotPolicy>(
   (
     [
       {
-        grant: {
-          ...BOUNCER_WATCH_BOT,
-          subjects: [BOUNCER_WATCH_BOT.userId],
-          maxLifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
-        },
+        grant: BOUNCER_WATCH_BOT_GRANT,
         kind: 'uts-watch',
         orgMismatch: 'watch_org',
         admits: route => route.watch === true,
@@ -156,7 +165,7 @@ export function gatewayUtsRequest(
 ): { scope: string; inspection: BearerInspection | null } {
   const inspection = chat?.allowBot ? inspectBearerScope(authorization) : null;
   const hint = inspection?.scopeHint;
-  const scope = hint === SLACK_SCOPE || hint === GITHUB_SCOPE ? hint : SCOPE;
+  const scope = typeof hint === 'string' && BOT_INFERENCE_BY_SCOPE.has(hint) ? hint : SCOPE;
   return { scope, inspection };
 }
 
@@ -304,7 +313,7 @@ export async function decideGatewayUtsAccess(
       claims.bot_provider !== undefined ||
       claims.exp - claims.iat > 300 ||
       (claims.bot_user !== undefined &&
-        (claims.bot_user !== true || org === null || subject !== `bot-webhook-${org}`))
+        (claims.bot_user !== true || org === null || subject !== webhookBotUserId(org)))
     )
       return insufficientScope('automation_grant_shape');
     const requested = automation.requestedOrganizationId;
@@ -371,7 +380,8 @@ export async function decideGatewayUtsAccess(
     }
   }
   if (scope !== SCOPE) {
-    const target = installationTarget.safeParse(claims.target);
+    const target = UtsInstallationTargetSchema.safeParse(claims.target);
+    const bot = BOT_INFERENCE_BY_SCOPE.get(scope);
     if (
       !ci?.allowBot ||
       clientId !== KILO_WEB_CLIENT_ID ||
@@ -383,7 +393,8 @@ export async function decideGatewayUtsAccess(
       claims.workflow_root !== undefined ||
       claims.sandbox_grant !== undefined ||
       !claims.sid ||
-      !target.success
+      !target.success ||
+      !bot
     ) {
       return insufficientScope('bot_grant_shape', scope);
     }
@@ -403,7 +414,7 @@ export async function decideGatewayUtsAccess(
       organizationId: org,
       target: target.data,
       grantId: claims.sid,
-      purpose: scope === SLACK_SCOPE ? 'slack-bot' : 'github-bot',
+      purpose: bot,
     } as const;
   }
   // The bot runtime lease UTS mints for a Cloud Agent session: the linked user stays the
@@ -413,6 +424,7 @@ export async function decideGatewayUtsAccess(
   // the request must bill the lease's signed tenant: its organization, or the personal
   // account when it carries none. UTS revalidates the installation link at every renewal.
   if (claims.req === UTS_RUNTIME_DELEGATION_ACTOR && claims.workflow_root !== undefined) {
+    const workspace = BotRuntimeSessionIdSchema.safeParse(claims.target);
     if (
       !ci?.allowBotRuntime ||
       clientId !== KILO_WEB_CLIENT_ID ||
@@ -425,6 +437,7 @@ export async function decideGatewayUtsAccess(
       !claims.sid ||
       !z.uuid().safeParse(claims.workflow_root).success ||
       claims.workflow_root === claims.sid ||
+      !workspace.success ||
       claims.target !== `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`
     ) {
       return insufficientScope('bot_runtime_shape');
@@ -432,11 +445,8 @@ export async function decideGatewayUtsAccess(
     // The issuer signs the bot purpose/provider pair from the validated link. Both
     // absent if a lease predates the pair; a partial or mismatched pair is not a
     // lease this branch serves.
-    const purpose = botPurposePair.safeParse({
-      purpose: claims.bot_purpose,
-      provider: claims.bot_provider,
-    });
-    if (!purpose.success) return insufficientScope('bot_runtime_shape');
+    const purpose = botRuntimePurpose(claims);
+    if (!purpose.valid) return insufficientScope('bot_runtime_shape');
     if (!scopeEntry || claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) {
       return insufficientScope('lifetime');
     }
@@ -451,8 +461,8 @@ export async function decideGatewayUtsAccess(
       subject,
       organizationId: org,
       leaseId: claims.sid,
-      target: `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`,
-      ...(purpose.data === undefined ? {} : { purpose: purpose.data }),
+      target: workspace.data,
+      ...(purpose.purpose === undefined ? {} : { purpose: purpose.purpose }),
     } as const;
   }
   if (

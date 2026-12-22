@@ -4,10 +4,7 @@ import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
-import {
-  admitsInteractiveOrganizationCredential,
-  readInteractiveOrganizationAccess,
-} from '@kilocode/worker-utils/organization-sso';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
@@ -267,8 +264,6 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     // An interactive user token acting for an organization answers to that organization's live
     // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
     const ssoProof = interactiveOrganizationSsoProof(decision.claims);
-    const ssoOptions =
-      org !== null && interactive ? { organizationId: org, ...ssoProof } : undefined;
     const organizationAdmitted = async (): Promise<boolean> => {
       if (org === null) return true;
       const db = interactiveOrganizationSsoDb(connectionString);
@@ -283,19 +278,8 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       }
       return await hasEffectiveOrganizationAccess(db, { kiloUserId: userId, organizationId: org });
     };
-    // Streams answer for their whole lifetime, so admission checks live membership and policy too.
-    const organizationLookup =
-      org === null
-        ? undefined
-        : stream
-          ? organizationAdmitted
-          : ssoOptions === undefined
-            ? undefined
-            : async () =>
-                await admitsInteractiveOrganizationCredential(
-                  interactiveOrganizationSsoDb(connectionString),
-                  ssoOptions
-                );
+    // Organization-scoped requests check live membership and policy before any token is minted.
+    const organizationLookup = org === null ? undefined : organizationAdmitted;
     // The lookups are independent: overlap their round trips. Each starts through an async
     // boundary, so a synchronous throw settles as that lookup's rejection instead of escaping
     // before allSettled attaches. allSettled keeps each failure as an outcome; the original
@@ -313,17 +297,14 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     }
     if (organizationLookup !== undefined) {
       if (orgResult.status === 'rejected') {
-        logAuthFailure(
-          route.label,
-          stream ? 'organization_access_unavailable' : 'sso_policy_unavailable'
-        );
+        logAuthFailure(route.label, 'organization_access_unavailable');
         return refusal(
           503,
           'Hosted authentication is temporarily unavailable; retry the operation'
         );
       }
       if (!orgResult.value) {
-        logRefusal(route.label, stream ? 'organization_access_refused' : 'sso_required');
+        logRefusal(route.label, 'organization_access_refused');
         return refusal(403, 'Credential does not permit this hosted operation');
       }
     }

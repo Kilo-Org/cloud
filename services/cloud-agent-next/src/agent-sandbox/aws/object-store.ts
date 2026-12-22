@@ -33,7 +33,8 @@ export function createAwsObjectStore(input: {
       throw new Error('Invalid AWS EC2 object key');
     return new URL(`https://${input.bucket}.s3.${input.region}.amazonaws.com/${key}`);
   }
-  async function exists(url: URL): Promise<boolean> {
+  async function exists(key: string, prefix: 'launch' | 'stopped'): Promise<boolean> {
+    const url = instanceTarget(key, prefix);
     try {
       const response = await client.request(url, { method: 'HEAD' });
       await response.body?.cancel();
@@ -43,14 +44,15 @@ export function createAwsObjectStore(input: {
       throw error;
     }
   }
-  async function remove(url: URL): Promise<void> {
+  async function remove(key: string, prefix: 'launch' | 'stopped'): Promise<void> {
+    const url = instanceTarget(key, prefix);
     const response = await client.request(url, { method: 'DELETE' });
     await response.body?.cancel();
   }
   return {
-    launchExists: key => exists(instanceTarget(key, 'launch')),
-    cleanStopExists: key => exists(instanceTarget(key, 'stopped')),
-    deleteCleanStop: key => remove(instanceTarget(key, 'stopped')),
+    launchExists: key => exists(key, 'launch'),
+    cleanStopExists: key => exists(key, 'stopped'),
+    deleteCleanStop: key => remove(key, 'stopped'),
     async putLaunch(key, body) {
       if (new TextEncoder().encode(body).byteLength > AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES)
         throw new Error('AWS launch document exceeds the size limit');
@@ -61,6 +63,6 @@ export function createAwsObjectStore(input: {
       });
       await response.body?.cancel();
     },
-    deleteLaunch: key => remove(instanceTarget(key, 'launch')),
+    deleteLaunch: key => remove(key, 'launch'),
   };
 }

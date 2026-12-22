@@ -36,6 +36,8 @@ export const apiRequestLogBlobSchema = z.object({
   version: z.literal(2),
   request: z.record(z.string(), z.unknown()),
   response: z.string().nullable(),
+  /** The stored response is a prefix; this does not indicate an upstream error. */
+  response_truncated: z.boolean().optional(),
   error: z.record(z.string(), z.unknown()).nullable(),
   enkrypt: z.array(enkryptRequestLogSchema).optional(),
 });
@@ -89,7 +91,7 @@ function getStorageBucket(): string {
 /** Returns sanitized upload failure diagnostics, or null when the blob was stored. */
 export async function uploadApiRequestLogBlob(
   key: string,
-  { request, response, error, enkrypt }: Omit<ApiRequestLogBlob, 'version'>
+  { request, response, response_truncated, error, enkrypt }: Omit<ApiRequestLogBlob, 'version'>
 ): Promise<SanitizedErrorDiagnostics | null> {
   try {
     const bucket = getStorageBucket();
@@ -98,6 +100,7 @@ export async function uploadApiRequestLogBlob(
       version: 2,
       request,
       response,
+      ...(response_truncated ? { response_truncated } : {}),
       error,
       ...(enkrypt?.length ? { enkrypt } : {}),
     } satisfies ApiRequestLogBlob;

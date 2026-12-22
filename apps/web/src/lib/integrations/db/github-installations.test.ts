@@ -31,6 +31,7 @@ import {
   kilocode_users,
   operation_ledgers,
   organizations,
+  platform_bot_grants,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -57,6 +58,7 @@ import {
   recordCompletedGitHubInstallationDelivery,
   releaseGitHubInstallationDelivery,
   uninstallExclusiveGitHubInstallation,
+  renameGitHubInstallationRepository,
   updateGitHubInstallationRepositories,
   updateGitHubInstallationAccountIdentity,
 } from './github-installations';
@@ -947,6 +949,101 @@ describe('GitHub installation persistence', () => {
     expect(refreshed.repositories).toEqual([
       { id: 5, name: 'ok', full_name: 'acme/ok', private: true },
     ]);
+  });
+
+  test('renameGitHubInstallationRepository renames an existing repository by ID without adding unknown repositories', async () => {
+    const organization = await createTestOrganization('Rename repo GitHub Org', ownerId, 0);
+    const connected = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: organization.id },
+      {
+        ...data(),
+        platformInstallationId: '773005',
+        repositories: [
+          { id: 501, name: 'old-repo', full_name: 'acme/old-repo', private: true },
+          { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
+        ],
+      }
+    );
+    if (!connected.ok) throw new Error('Expected canonical connection');
+
+    await expect(
+      renameGitHubInstallationRepository({
+        installationId: '773005',
+        appType: 'standard',
+        repository: { id: 501, name: 'new-repo', full_name: 'acme/new-repo', private: false },
+      })
+    ).resolves.toBe(true);
+
+    // Must not insert a repository ID that is not already in the installation cache.
+    await expect(
+      renameGitHubInstallationRepository({
+        installationId: '773005',
+        appType: 'standard',
+        repository: { id: 999, name: 'unselected', full_name: 'acme/unselected', private: true },
+      })
+    ).resolves.toBe(false);
+
+    const [canonical] = await db
+      .select()
+      .from(github_app_installations)
+      .where(
+        and(
+          eq(github_app_installations.github_app_type, 'standard'),
+          eq(github_app_installations.installation_id, '773005')
+        )
+      );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    const expected = [
+      { id: 501, name: 'new-repo', full_name: 'acme/new-repo', private: false },
+      { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
+    ];
+    expect(canonical?.repositories).toEqual(expected);
+    expect(integration?.repositories).toEqual(expected);
+
+    // Even when the canonical cache is null, connected association caches are still renamed.
+    await db
+      .update(github_app_installations)
+      .set({ repositories: null })
+      .where(eq(github_app_installations.id, canonical!.id));
+    await expect(
+      renameGitHubInstallationRepository({
+        installationId: '773005',
+        appType: 'standard',
+        repository: { id: 501, name: 'newest-repo', full_name: 'acme/newest-repo', private: true },
+      })
+    ).resolves.toBe(true);
+    const [updatedIntegration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    expect(updatedIntegration?.repositories).toEqual([
+      { id: 501, name: 'newest-repo', full_name: 'acme/newest-repo', private: true },
+      { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
+    ]);
+
+    // Eligible roleless organization workflow associations resolve via the org-aware lookup while
+    // disconnected ones remain excluded.
+    await db
+      .update(platform_integrations)
+      .set({ github_connection_role: null })
+      .where(eq(platform_integrations.id, connected.integrationId));
+    await expect(
+      findIntegrationByInstallationId('github', '773005', 'standard', {
+        includeEligibleRolelessOrganizationWorkflow: true,
+      })
+    ).resolves.toMatchObject({ id: connected.integrationId });
+    await db
+      .update(platform_integrations)
+      .set({ github_disconnected_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, connected.integrationId));
+    await expect(
+      findIntegrationByInstallationId('github', '773005', 'standard', {
+        includeEligibleRolelessOrganizationWorkflow: true,
+      })
+    ).resolves.toBeNull();
   });
 
   test('serializes shared attach commit before a concurrent agent enable recheck', async () => {
@@ -2042,6 +2139,46 @@ describe('GitHub installation persistence', () => {
     ).resolves.toEqual({ ok: false, reason: 'shared_installation_disabled' });
   });
 
+  test('retires active bot grants when the workflow role transfers and demotes the former holder', async () => {
+    const first = await connectVerifiedGitHubInstallation(
+      { type: 'user', id: ownerId },
+      data('990107')
+    );
+    if (!first.ok) throw new Error('Expected the first personal owner to connect');
+    const grantId = '1b4e28ba-2fa1-11d2-883f-0016d3cca427';
+    await db.insert(platform_bot_grants).values({
+      grant_id: grantId,
+      environment: 'development',
+      platform: 'github',
+      platform_integration_id: first.integrationId,
+      provider_installation_id: '990107',
+      provider_account_id: 'actor-1',
+      kilo_user_id: ownerId,
+      organization_id: null,
+    });
+    await db
+      .update(platform_integrations)
+      .set({ auth_invalid_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, first.integrationId));
+
+    const second = await connectVerifiedGitHubInstallation(
+      { type: 'user', id: otherOwnerId },
+      { ...data('990107'), kiloUserId: otherOwnerId }
+    );
+    expect(second).toEqual({ ok: true, integrationId: expect.any(String) });
+
+    const [demoted] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, first.integrationId));
+    expect(demoted?.github_connection_role).toBe('agent_only');
+    const [grant] = await db
+      .select({ revoked_at: platform_bot_grants.revoked_at })
+      .from(platform_bot_grants)
+      .where(eq(platform_bot_grants.grant_id, grantId));
+    expect(grant?.revoked_at).not.toBeNull();
+  });
+
   test('frees a non-allowlisted organization to connect a different installation after local disconnect', async () => {
     const organization = await createTestOrganization('Disconnect frees slot org', ownerId, 0);
     const first = await connectVerifiedGitHubInstallation(
@@ -2963,7 +3100,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/disconnect-review-cleanup',
-      headSha: 'disconnect-review-cleanup-head-sha',
+      headSha: '1111111111111111111111111111111111111111',
       platform: 'github',
     });
     await updateCodeReviewStatus(activeReviewId, 'queued');
@@ -2986,7 +3123,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/unrelated-integration-review',
-      headSha: 'unrelated-integration-review-head-sha',
+      headSha: '2222222222222222222222222222222222222222',
       platform: 'github',
     });
     await updateCodeReviewStatus(unrelatedReviewId, 'queued');
@@ -3052,7 +3189,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/uninstall-review-cleanup',
-      headSha: 'uninstall-review-cleanup-head-sha',
+      headSha: '3333333333333333333333333333333333333333',
       platform: 'github',
       triggerSource: 'manual',
     });
@@ -3122,7 +3259,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/uninstall-rollback',
-      headSha: 'uninstall-rollback-head-sha',
+      headSha: '4444444444444444444444444444444444444444',
       platform: 'github',
       triggerSource: 'manual',
     });

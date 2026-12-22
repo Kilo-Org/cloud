@@ -13,6 +13,7 @@ import {
   security_findings,
   security_remediation_attempts,
 } from '@kilocode/db/schema';
+import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import type * as QueriesModule from './db/queries.js';
 import { getAnalysisActorById, getSecurityFindingById } from './db/queries.js';
 import {
@@ -43,7 +44,8 @@ vi.mock('./db/queries.js', async importOriginal => ({
   getAnalysisActorById: vi.fn(),
 }));
 
-vi.mock('@kilocode/worker-utils/security-finding-audit', () => ({
+vi.mock('@kilocode/worker-utils/security-finding-audit', async importOriginal => ({
+  ...(await importOriginal<typeof SecurityFindingAuditModule>()),
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR: { type: 'system' },
   buildSecurityFindingAuditHumanActor: vi.fn(),
   deriveSecurityFindingAuditEventKey: vi.fn(() => 'security-remediation-event-key'),

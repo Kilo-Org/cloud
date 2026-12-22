@@ -7,8 +7,8 @@ import {
   UTS_GRANTS_LIVE_WORKLOADS,
   type GrantPair,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
-import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import { and, eq, sql } from 'drizzle-orm';
+import { IdentityStoreError, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { readBoundedJsonResult } from '../request-body';
 import { RETRY_AFTER_SECONDS } from '../oauth/errors';
@@ -19,7 +19,7 @@ import {
   refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
-import { preparedHoldAccountMaskSql } from '../subjects/selected-sso';
+import { preparedHoldAccountMaskSql, refreshGrantLivenessSql } from '../subjects/predicates';
 
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
@@ -57,6 +57,76 @@ const GRANTS_LIVE_CONNECT_TIMEOUT_MS = 1_000;
 
 const TIMED_OUT = Symbol('timed out');
 
+/**
+ * Reads exactly the asked `pairs` from the identity store. PostgreSQL returns uuid columns in
+ * canonical lowercase, so matched rows are projected back onto every exact `(user_id, sid)` pair
+ * string the caller asked about, including casing variants and without duplicates.
+ */
+export async function readGrantsLive(
+  db: UtsDb,
+  pairs: readonly GrantPair[]
+): Promise<GrantsLiveState> {
+  const requested = new Map<string, GrantPair[]>();
+  for (const pair of pairs) {
+    const key = `${pair.user_id}\u0000${pair.sid.toLowerCase()}`;
+    const bucket = requested.get(key);
+    if (bucket === undefined) requested.set(key, [pair]);
+    else if (!bucket.some(asked => asked.sid === pair.sid)) bucket.push(pair);
+  }
+  const askedPairs = [...requested.values()].flat();
+  const accountIds = sql.param(askedPairs.map(pair => pair.user_id));
+  const grantIds = sql.param(askedPairs.map(pair => pair.sid));
+  // A prepared authority hold masks an otherwise active account as blocked while a removal is in
+  // flight. The grant is still the user's: the hold clears on its own.
+  const accountHeld = preparedHoldAccountMaskSql(accounts.status, accounts.id);
+  const rows = await db
+    .selectDistinct({
+      user_id: refreshGrants.accountId,
+      sid: refreshGrants.id,
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      accountHeld,
+    })
+    .from(sql`unnest(${accountIds}::text[], ${grantIds}::uuid[]) AS pair (account_id, grant_id)`)
+    .innerJoin(
+      refreshGrants,
+      and(
+        eq(refreshGrants.id, sql`pair.grant_id`),
+        eq(refreshGrants.accountId, sql`pair.account_id`)
+      )
+    )
+    .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
+    .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
+    .where(
+      and(
+        eq(refreshGrants.clientId, KILO_MOBILE_CLIENT_ID),
+        refreshGrantLivenessSql({
+          status: refreshGrants.status,
+          deviceStatus: deviceSessions.status,
+          expiresAt: refreshGrants.expiresAt,
+          idleExpiresAt: refreshGrants.idleExpiresAt,
+        }),
+        sql`(${accounts.status} = 'active' OR ${accountHeld})`
+      )
+    );
+  // One snapshot decides both answers: a masked grant is `held`, never `live`, so the route can
+  // keep it live for a caller that cannot read the separation and answer a retryable 503 to a
+  // caller that can only deliver what it is handed.
+  const matched = new Map<string, 'live' | 'held'>();
+  for (const row of rows) {
+    const key = `${row.user_id}\u0000${row.sid.toLowerCase()}`;
+    if (row.accountActive) matched.set(key, 'live');
+    else if (row.accountHeld) matched.set(key, 'held');
+  }
+  const live: GrantPair[] = [];
+  const held: GrantPair[] = [];
+  for (const [key, exactPairs] of requested) {
+    const state = matched.get(key);
+    if (state === 'live') live.push(...exactPairs);
+    else if (state === 'held') held.push(...exactPairs);
+  }
+  return { live, held };
+}
+
 /** Each call opens one primary connection for its statement and closes it in the background. */
 export function identityStoreGrantsLive(
   connectionString: string,
@@ -66,54 +136,7 @@ export function identityStoreGrantsLive(
     withIdentityStore(
       connectionString,
       context,
-      store =>
-        store.drizzle(async db => {
-          const accountIds = sql.param(pairs.map(pair => pair.user_id));
-          const grantIds = sql.param(pairs.map(pair => pair.sid));
-          // A prepared authority hold masks an otherwise active account as blocked while a
-          // removal is in flight. The grant is still the user's: the hold clears on its own.
-          const accountHeld = preparedHoldAccountMaskSql(accounts.status, accounts.id);
-          const rows = await db
-            .selectDistinct({
-              user_id: refreshGrants.accountId,
-              sid: refreshGrants.id,
-              accountActive: sql<boolean>`${accounts.status} = 'active'`,
-              accountHeld,
-            })
-            .from(
-              sql`unnest(${accountIds}::text[], ${grantIds}::uuid[]) AS pair (account_id, grant_id)`
-            )
-            .innerJoin(
-              refreshGrants,
-              and(
-                eq(refreshGrants.id, sql`pair.grant_id`),
-                eq(refreshGrants.accountId, sql`pair.account_id`)
-              )
-            )
-            .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-            .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-            .where(
-              and(
-                eq(refreshGrants.clientId, KILO_MOBILE_CLIENT_ID),
-                eq(refreshGrants.status, 'active'),
-                eq(deviceSessions.status, 'active'),
-                sql`(${accounts.status} = 'active' OR ${accountHeld})`,
-                gt(refreshGrants.idleExpiresAt, sql`now()`),
-                gt(refreshGrants.expiresAt, sql`now()`)
-              )
-            );
-          // One snapshot decides both answers: a masked grant is `held`, never `live`, so the
-          // route can keep it live for a caller that cannot read the separation and answer a
-          // retryable 503 to a caller that can only deliver what it is handed.
-          const live: GrantPair[] = [];
-          const held: GrantPair[] = [];
-          for (const row of rows) {
-            const pair = { user_id: row.user_id, sid: row.sid };
-            if (row.accountActive) live.push(pair);
-            else if (row.accountHeld) held.push(pair);
-          }
-          return { live, held };
-        }),
+      store => store.drizzle(db => readGrantsLive(db, pairs)),
       { connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS }
     );
 }

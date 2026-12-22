@@ -34,6 +34,8 @@ import {
   enqueueEnkryptUsageBatch,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import {
+  isNothingSentOutcome,
+  registrationFailedOutcome,
   unexpectedRejection,
   type PublicationOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
@@ -109,16 +111,9 @@ function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
 }
 
 /**
- * The write goes only to the usage queue, in every region, like queued LLM accounting: it is
- * written directly only when nothing was sent, and is dropped after a failed send because the
- * queue may already hold it.
- *
- * When nothing was sent — a missing/unparseable publisher configuration, a failed request-
- * lifetime registration, or `not_sent` (no STS token before any request) — the write takes the
- * direct path: in a US region it is handed to Frankfurt, next to the primary, so its transaction
- * neither pays cross-region round trips nor holds a primary pool connection for them. A failed
- * handoff falls back to a local write; the usage id makes a repeated delivery a no-op. Gateway
- * callers must defer it with `after()`.
+ * Defer with `after()`. Enkrypt attempts publication in every environment, independently
+ * of LLM transport selection. The same no-send rule governs direct fallback; see
+ * packages/web-shared/AGENTS.md, “Usage transport”.
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
   const { usageWrite, guardrail } = buildUsageWrite(usageRecord);
@@ -138,7 +133,7 @@ async function recordUsageWrite(
     usageWrite.id
   );
   if (outcome.kind === 'accepted') return;
-  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
+  if (!isNothingSentOutcome(outcome)) {
     console.error('[enkrypt-guardrail] usage queue publication failed; record dropped', {
       usage_id: usageWrite.id,
       reason: outcome.reason,
@@ -185,7 +180,7 @@ async function recordEnkryptUsageBatchChunk(usageRecords: EnkryptUsageRecord[]):
     await recordSingles();
     return;
   }
-  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
+  if (!isNothingSentOutcome(outcome)) {
     console.error('[enkrypt-guardrail] usage batch queue publication failed; records dropped', {
       usage_id: usageWrites[0].id,
       record_count: usageWrites.length,
@@ -219,11 +214,6 @@ function boundedRequestedModel(requestedModel: string): string | undefined {
   );
 }
 
-const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
-  'publisher_not_configured',
-  'registration_failed',
-]);
-
 /**
  * A body rejected before enqueue by an ingress deployed before batches: 400 for the unknown batch
  * shape, or 413 from its old 8,192-byte cap. Neither queued anything, so single writes are safe.
@@ -249,7 +239,7 @@ async function enqueueWithinRequestLifetime(
       usage_id: usageId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return { kind: 'unavailable', reason: 'registration_failed' };
+    return registrationFailedOutcome();
   }
   registered.resolve();
   return publication;

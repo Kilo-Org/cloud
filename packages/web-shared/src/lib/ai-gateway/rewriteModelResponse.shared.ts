@@ -17,7 +17,7 @@ import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cos
 import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
-import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { reportedModelId } from '@kilocode/web-shared/lib/ai-gateway/reported-model';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   getOutputHeaders,
@@ -38,6 +38,8 @@ export type RequestLogCapture = {
   setGenerationId(id: string): void;
   setBody(text: string): void;
   setReadError(error: unknown, partialBody?: string): void;
+  /** Only the log's copy was shortened. This is independent of response read errors. */
+  onTruncated?(): void;
   /** Called when an SSE response body starts being rewritten. */
   onSseStreamStart?(): void;
   /** Called once per parsed SSE event payload while rewriting the stream. */
@@ -177,8 +179,8 @@ export type ResponseMetadata = {
 };
 
 export function rewriteResponseMetadata(value: ResponseMetadata, context: ResponseUsageContext) {
-  if (value.model !== undefined && !isModelRewriteExempt(context.requested_model)) {
-    value.model = context.requested_model;
+  if (value.model !== undefined) {
+    value.model = reportedModelId(context.requested_model, value.model);
   }
   if (value.provider_metadata !== undefined || value.providerMetadata !== undefined) {
     delete value.provider_metadata;
@@ -186,6 +188,15 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
   }
   delete value.generationId;
 }
+
+/** Diagnostic copy only. See packages/web-shared/AGENTS.md, “Admission and billing”. */
+export const MAX_CAPTURED_RESPONSE_BYTES = 32 * 1024 * 1024;
+const SSE_PARSE_CHUNK_BYTES = 64 * 1024;
+const CAPTURE_BLOCK_CHARS = 64 * 1024;
+const SSE_CR = 0x0d;
+const SSE_LF = 0x0a;
+const SSE_CR_BYTES = new Uint8Array([SSE_CR]);
+const SSE_CRLF_BYTES = new Uint8Array([SSE_CR, SSE_LF]);
 
 type ResponseReadError = {
   errorType: 'timeout' | 'upstream_disconnect';
@@ -250,7 +261,20 @@ export async function readResponseText(
   reasoningEffort: string | null
 ): Promise<{ text: string } | { error: unknown; errorResponse: NextResponse }> {
   try {
-    return { text: await response.text() };
+    if (!capture) return { text: await response.text() };
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const text = new TextDecoder().decode(bytes);
+    invokeCaptureHook(() => capture.onJsonResponse?.(text));
+    if (bytes.byteLength > MAX_CAPTURED_RESPONSE_BYTES) {
+      invokeCaptureHook(() => capture.onTruncated?.());
+      // Leave out a partial UTF-8 character at the end of the prefix.
+      capture.setBody(
+        new TextDecoder().decode(bytes.subarray(0, MAX_CAPTURED_RESPONSE_BYTES), { stream: true })
+      );
+    } else {
+      capture.setBody(text);
+    }
+    return { text };
   } catch (error) {
     const errorResponse = responseReadErrorResponse(
       error,
@@ -258,12 +282,10 @@ export async function readResponseText(
       vercelRequestId,
       reasoningEffort
     );
-    if (!errorResponse) {
-      // Settle the capture so the after() callback awaiting it does not hang
-      // and the request is still logged (without a response body).
-      capture?.setReadError(error);
-      throw error;
-    }
+    // Settle the capture so the after() callback awaiting it does not hang
+    // and the request is still logged (without a response body).
+    capture?.setReadError(error);
+    if (!errorResponse) throw error;
     return { error, errorResponse };
   }
 }
@@ -339,13 +361,9 @@ export async function rewriteJsonResponse<Body extends object>({
     reasoningEffort
   );
   if ('errorResponse' in textResult) {
-    capture?.setReadError(textResult.error);
     return textResult.errorResponse;
   }
   const { text } = textResult;
-  // Notify before settling the capture, since hooks are ignored once it has settled.
-  invokeCaptureHook(() => capture?.onJsonResponse?.(text));
-  capture?.setBody(text);
   return rewriteJsonBody(
     { text, json: parseJson(text) },
     { status: response.status, statusText: response.statusText, headers },
@@ -393,15 +411,29 @@ type FirstByteKeepAlive = {
  * runtime proxy (a Worker) notices that its own client closed only when it writes. Without these
  * bytes, a run the user stopped keeps its upstream request open until the model answers. Only for
  * the runtime proxy caller and a 2xx upstream answer: the status is final by then. The rewrite
- * writes whole events, so a comment between its writes is always at an event boundary.
+ * writes whole events, so a comment between its writes is always at an event boundary. The caller
+ * aborts `signal` when its stream closes or is cancelled, which stops the interval.
  */
 export function startFirstByteKeepAlive(
   controller: ReadableStreamDefaultController<string>,
-  options: { enabled: boolean | undefined; response: Response }
+  options: { enabled: boolean | undefined; response: Response; signal: AbortSignal }
 ): FirstByteKeepAlive | null {
-  if (options.enabled !== true || !options.response.ok) return null;
-  const stop = () => clearInterval(timer);
+  const signal = options.signal;
+  if (options.enabled !== true || !options.response.ok || signal.aborted) return null;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    signal.removeEventListener('abort', stop);
+  };
   const send = () => {
+    // Skip duplicate comments while the output queue is full. Backpressure can
+    // clear once the client drains its queue, so keep the timer alive; actual
+    // termination or cancellation arrives through stop(), the output wrapper, or
+    // the required cancellation signal.
+    const desiredSize = controller.desiredSize;
+    if (desiredSize !== null && desiredSize <= 0) return;
     try {
       controller.enqueue(KEEP_ALIVE_COMMENT);
     } catch {
@@ -410,6 +442,7 @@ export function startFirstByteKeepAlive(
     }
   };
   const timer = setInterval(send, FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+  signal.addEventListener('abort', stop, { once: true });
   send();
   const output: ReadableStreamDefaultController<string> = {
     get desiredSize() {
@@ -469,34 +502,168 @@ export function rewriteSseStream({
   makeReadError: (error: ResponseReadError, generationId: string | undefined) => object;
   readErrorEventName?: string;
 }): NextResponse {
-  // Capture raw upstream chunks during the rewrite, including on client cancellation.
-  const capturedChunks: string[] | null = capture ? [] : null;
-  const settleReadError = (error: unknown) => {
-    capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
-  };
+  // Capture raw upstream chunks during the rewrite, including on client cancellation,
+  // but keep the captured body bounded so long streams cannot exhaust memory. Completed
+  // blocks are capped in size so many tiny reads do not retain one entry per chunk.
+  const capturedBlocks: string[] | null = capture ? [] : null;
+  const captureDecoder = capture ? new TextDecoder() : null;
+  let captureBlockParts: string[] = [];
+  let captureBlockLength = 0;
+  let capturedBytes = 0;
+  let captureTruncated = false;
+  let captureSettled = false;
+  const keepAliveAbort = new AbortController();
+  let cancelled = false;
+  let finished = false;
   let keepAlive: FirstByteKeepAlive | null = null;
   let progressInterval: ReturnType<typeof setInterval> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let outputController: ReadableStreamDefaultController<string> | undefined;
+  let writer: SseEventWriter | undefined;
+  let parser: ReturnType<typeof createParser> | undefined;
+  let terminalEvent: string | undefined;
+  let generationId: string | undefined;
+  let eventCount = 0;
+  let pendingChunk: { value: Uint8Array; offset: number } | null = null;
+  let pendingCR = false;
+  let lineEmpty = true;
+  const decoder = new TextDecoder();
+
+  const flushCaptureBlock = () => {
+    if (!capturedBlocks || captureBlockParts.length === 0) return;
+    capturedBlocks.push(captureBlockParts.join(''));
+    captureBlockParts = [];
+    captureBlockLength = 0;
+  };
+  const partialCapturedBody = () => {
+    if (!capturedBlocks) return undefined;
+    const partial = captureBlockParts.join('');
+    if (capturedBlocks.length === 0) return partial === '' ? undefined : partial;
+    return capturedBlocks.join('') + partial;
+  };
+  const settleReadError = (error: unknown) => {
+    if (captureSettled) return;
+    captureSettled = true;
+    capture?.setReadError(error, partialCapturedBody());
+  };
+  const settleBody = (text: string) => {
+    if (captureSettled) return;
+    captureSettled = true;
+    capture?.setBody(text);
+  };
+  const stopTimers = () => {
+    keepAliveAbort.abort();
+    keepAlive?.stop();
+    if (progressInterval !== undefined) {
+      clearInterval(progressInterval);
+      progressInterval = undefined;
+    }
+  };
+  const pushCapturedPiece = (text: string, bytes: number) => {
+    if (!capturedBlocks) return;
+    if (text !== '') {
+      captureBlockParts.push(text);
+      captureBlockLength += text.length;
+    }
+    capturedBytes += bytes;
+    if (captureBlockLength >= CAPTURE_BLOCK_CHARS) flushCaptureBlock();
+  };
+  const captureUpstreamChunk = (raw: Uint8Array) => {
+    if (!capturedBlocks || !captureDecoder || captureTruncated) return;
+    let offset = 0;
+    while (offset < raw.byteLength) {
+      const remaining = MAX_CAPTURED_RESPONSE_BYTES - capturedBytes;
+      if (remaining <= 0) {
+        captureTruncated = true;
+        invokeCaptureHook(() => capture?.onTruncated?.());
+        return;
+      }
+      const end = Math.min(raw.byteLength, offset + SSE_PARSE_CHUNK_BYTES, offset + remaining);
+      const slice = raw.subarray(offset, end);
+      pushCapturedPiece(captureDecoder.decode(slice, { stream: true }), slice.byteLength);
+      offset = end;
+    }
+  };
+  const flushCapture = () => {
+    if (!capturedBlocks || !captureDecoder) return;
+    if (!captureTruncated) {
+      const tail = captureDecoder.decode();
+      if (tail !== '') pushCapturedPiece(tail, 0);
+    }
+    flushCaptureBlock();
+  };
+  const feedUpstream = (raw: Uint8Array) => {
+    if (raw.byteLength === 0) return;
+    parser?.feed(decoder.decode(raw, { stream: true }));
+  };
+  const cancelReader = (
+    current: ReadableStreamDefaultReader<Uint8Array> | undefined,
+    reason?: unknown
+  ) => {
+    if (!current) return;
+    // Start cancellation without waiting for it: cancelling a teed upstream can
+    // remain pending until the other branch finishes, which must not hang the
+    // client stream or keep the upstream lock held.
+    try {
+      void current.cancel(reason).catch(error => {
+        errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
+      });
+    } catch (error) {
+      errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
+    }
+  };
+  const releaseReaderLock = (current: ReadableStreamDefaultReader<Uint8Array> | undefined) => {
+    if (!current) return;
+    try {
+      current.releaseLock();
+    } catch {
+      // A read may still be settling after cancellation.
+    }
+  };
+  const cancelUpstream = (reason?: unknown) => {
+    cancelReader(reader, reason);
+  };
+  const releaseReader = () => {
+    const current = reader;
+    reader = undefined;
+    releaseReaderLock(current);
+  };
+  const finishStream = (reachedEof: boolean) => {
+    if (finished) return;
+    finished = true;
+    pendingChunk = null;
+    if (terminalEvent === '[DONE]') outputController?.enqueue('data: [DONE]\n\n');
+    if (!reachedEof) cancelUpstream();
+    // Close the client stream without waiting for a potentially teed upstream cancellation.
+    outputController?.close();
+    // The client stream is done, so stop its timers right away.
+    stopTimers();
+    flushCapture();
+    if (capturedBlocks) settleBody(capturedBlocks.join(''));
+    releaseReader();
+  };
+
   const stream = new ReadableStream<string>({
-    async start(streamController) {
+    start(streamController) {
       invokeCaptureHook(() => capture?.onSseStreamStart?.());
-      const reader = response.body?.getReader();
-      if (!reader) {
+      const upstreamReader = response.body?.getReader();
+      if (!upstreamReader) {
         streamController.close();
         capture?.setBody('');
         return;
       }
+      reader = upstreamReader;
       keepAlive = startFirstByteKeepAlive(streamController, {
         enabled: keepAliveUntilFirstByte,
         response,
+        signal: keepAliveAbort.signal,
       });
-      const controller = keepAlive?.output ?? streamController;
-      let terminalEvent: string | undefined;
-      let generationId: string | undefined;
-      let eventCount = 0;
+      outputController = keepAlive?.output ?? streamController;
+      const controller = outputController;
       progressInterval = setInterval(() => {
         logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
       }, STREAM_PROGRESS_LOG_INTERVAL_MS);
-      const writer: SseEventWriter = {
+      const streamWriter: SseEventWriter = {
         send(data, eventName) {
           const eventLine = eventName ? `event: ${eventName}\n` : '';
           controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
@@ -508,7 +675,8 @@ export function rewriteSseStream({
           logExceptInTest('[rewriteModelResponse] received generation ID', { kind, generationId });
         },
       };
-      const parser = createParser({
+      writer = streamWriter;
+      parser = createParser({
         onEvent(event) {
           if (terminalEvent !== undefined) return;
           eventCount += 1;
@@ -535,7 +703,7 @@ export function rewriteSseStream({
                 // Never let logging failures interrupt the client stream.
               }
             }
-            terminalEvent = onEvent(event, writer, json);
+            terminalEvent = onEvent(event, streamWriter, json);
           }
           if (terminalEvent !== undefined) {
             logExceptInTest('[rewriteModelResponse] received terminal stream event', {
@@ -550,50 +718,152 @@ export function rewriteSseStream({
           if (terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
         },
       });
-      const decoder = new TextDecoder();
+    },
+    async pull() {
+      const currentReader = reader;
+      const currentParser = parser;
+      const controller = outputController;
+      const currentWriter = writer;
+      if (
+        finished ||
+        cancelled ||
+        !currentReader ||
+        !currentParser ||
+        !controller ||
+        !currentWriter
+      ) {
+        return;
+      }
+      const pauseForBackpressure = () => {
+        const desiredSize = controller.desiredSize;
+        return desiredSize !== null && desiredSize <= 0;
+      };
+      const processSlice = (value: Uint8Array, start: number, end: number): number => {
+        let index = start;
+        if (pendingCR) {
+          if (index >= end) return index;
+          const boundary = lineEmpty;
+          if (value[index] === SSE_LF) {
+            feedUpstream(SSE_CRLF_BYTES);
+            index += 1;
+          } else {
+            feedUpstream(SSE_CR_BYTES);
+          }
+          pendingCR = false;
+          lineEmpty = true;
+          if (boundary && (terminalEvent !== undefined || cancelled || pauseForBackpressure())) {
+            return index;
+          }
+          if (index >= end) return index;
+        }
+
+        let segmentStart = index;
+        while (index < end) {
+          if (cancelled) return index;
+          const byte = value[index];
+          if (byte === SSE_CR) {
+            if (index + 1 >= end) {
+              if (index > segmentStart) {
+                const segment = value.subarray(segmentStart, index);
+                feedUpstream(segment);
+              }
+              pendingCR = true;
+              return end;
+            }
+            const terminatorLength = value[index + 1] === SSE_LF ? 2 : 1;
+            const terminatorEnd = index + terminatorLength;
+            if (lineEmpty) {
+              const segment = value.subarray(segmentStart, terminatorEnd);
+              feedUpstream(segment);
+              lineEmpty = true;
+              index = terminatorEnd;
+              segmentStart = terminatorEnd;
+              if (terminalEvent !== undefined || cancelled || pauseForBackpressure()) {
+                return index;
+              }
+              continue;
+            }
+            lineEmpty = true;
+            index = terminatorEnd;
+            continue;
+          }
+          if (byte === SSE_LF) {
+            if (lineEmpty) {
+              const segmentEnd = index + 1;
+              const segment = value.subarray(segmentStart, segmentEnd);
+              feedUpstream(segment);
+              lineEmpty = true;
+              index = segmentEnd;
+              segmentStart = segmentEnd;
+              if (terminalEvent !== undefined || cancelled || pauseForBackpressure()) {
+                return index;
+              }
+              continue;
+            }
+            lineEmpty = true;
+            index += 1;
+            continue;
+          }
+          lineEmpty = false;
+          index += 1;
+        }
+        if (index > segmentStart) {
+          const segment = value.subarray(segmentStart, index);
+          feedUpstream(segment);
+        }
+        return index;
+      };
 
       try {
-        let reachedEof = false;
-        while (terminalEvent === undefined) {
-          const { done, value } = await reader.read();
-          if (done) {
-            reachedEof = true;
-            parser.reset({ consume: true });
-            break;
+        // Pause this branch when the client stops reading. Accounting can still
+        // drain its clone independently through the terminal usage event.
+        while (
+          terminalEvent === undefined &&
+          !cancelled &&
+          controller.desiredSize !== null &&
+          controller.desiredSize > 0
+        ) {
+          if (!pendingChunk || pendingChunk.offset >= pendingChunk.value.byteLength) {
+            pendingChunk = null;
+            const { done, value } = await currentReader.read();
+            if (cancelled) return;
+            if (done) {
+              if (pendingCR) {
+                feedUpstream(SSE_CR_BYTES);
+                lineEmpty = true;
+                pendingCR = false;
+                // Resolve the parser's deferred trailing CR without capturing a fake byte.
+                currentParser.feed('\n');
+              }
+              currentParser.reset({ consume: true });
+              finishStream(true);
+              return;
+            }
+            pendingChunk = { value, offset: 0 };
+            // Capture the whole chunk once when it is read, in bounded slices, so
+            // stopping at a terminal event never decodes an unbounded tail.
+            captureUpstreamChunk(value);
           }
-          const chunk = decoder.decode(value, { stream: true });
-          capturedChunks?.push(chunk);
-          parser.feed(chunk);
-        }
-        if (terminalEvent === '[DONE]') controller.enqueue('data: [DONE]\n\n');
-        const cancellation = reachedEof ? undefined : reader.cancel();
-        // Close the client stream before awaiting cancellation of a potentially teed body.
-        controller.close();
-        // The client stream is done, so stop its timers before the upstream cancellation settles.
-        keepAlive?.stop();
-        if (progressInterval !== undefined) {
-          clearInterval(progressInterval);
-          progressInterval = undefined;
-        }
-        if (capturedChunks) {
-          capturedChunks.push(decoder.decode());
-          capture?.setBody(capturedChunks.join(''));
-        }
-        if (cancellation) {
-          try {
-            await cancellation;
-          } catch (error) {
-            errorExceptInTest(
-              '[rewriteModelResponse] failed to cancel terminal upstream stream',
-              error
-            );
+          const chunk = pendingChunk;
+          const sliceEnd = Math.min(chunk.offset + SSE_PARSE_CHUNK_BYTES, chunk.value.byteLength);
+          chunk.offset = processSlice(chunk.value, chunk.offset, sliceEnd);
+          if (cancelled) return;
+          if (terminalEvent !== undefined) {
+            // The chunk's tail was already captured when read; stop feeding the parser.
+            pendingChunk = null;
+            finishStream(false);
+            return;
           }
         }
       } catch (error) {
+        if (cancelled) return;
         streamObserver?.onReadError();
         const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
         if (!responseReadError) {
           settleReadError(error);
+          cancelUpstream(error);
+          stopTimers();
+          releaseReader();
           throw error;
         }
 
@@ -602,20 +872,25 @@ export function rewriteSseStream({
           vercelRequestId: vercelRequestId ?? '<none>',
         });
         settleReadError(error);
-        writer.send(makeReadError(responseReadError, generationId), readErrorEventName);
+        currentWriter.send(makeReadError(responseReadError, generationId), readErrorEventName);
         controller.close();
-      } finally {
-        keepAlive?.stop();
-        if (progressInterval !== undefined) clearInterval(progressInterval);
-        reader.releaseLock();
+        cancelUpstream(error);
+        stopTimers();
+        releaseReader();
       }
     },
     cancel() {
-      clearInterval(progressInterval);
+      if (cancelled) return;
+      cancelled = true;
+      pendingChunk = null;
+      const current = reader;
+      reader = undefined;
+      stopTimers();
       streamObserver?.onCancel();
-      keepAlive?.stop();
-      if (progressInterval !== undefined) clearInterval(progressInterval);
       settleReadError(new Error('response stream was cancelled'));
+      if (!current) return;
+      cancelReader(current);
+      releaseReaderLock(current);
     },
   });
 
@@ -688,8 +963,7 @@ export function rewriteUsageFromTokens({
 }
 
 /**
- * Replaces the cost fields of `usage` with the cost the ledger already billed for it, so the
- * response and the ledger row cannot disagree.
+ * Reuse the price calculated for accounting. This is not confirmation of a committed debit.
  */
 export function rewriteBilledUsage(
   usage: ResponseUsage,

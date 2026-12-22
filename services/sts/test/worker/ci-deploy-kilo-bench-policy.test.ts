@@ -15,9 +15,17 @@ const OWNER_ID = '201822503';
 const ENVIRONMENT = 'production';
 const WORKFLOW = 'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main';
 
-function claims(overrides: { environment?: string; event?: string; ref?: string } = {}) {
+function claims(
+  overrides: {
+    environment?: string;
+    event?: string;
+    ref?: string;
+    refProtected?: string | null;
+  } = {}
+) {
   const ref = overrides.ref ?? 'refs/heads/main';
   const environment = overrides.environment ?? ENVIRONMENT;
+  const refProtected = overrides.refProtected === undefined ? 'true' : overrides.refProtected;
   return {
     sub: `repo:Kilo-Org@${OWNER_ID}/kilo-bench@${REPOSITORY_ID}:environment:${environment}`,
     repository_id: REPOSITORY_ID,
@@ -30,6 +38,7 @@ function claims(overrides: { environment?: string; event?: string; ref?: string 
     job_workflow_ref: WORKFLOW,
     workflow_ref: WORKFLOW,
     run_id: '4242',
+    ...(refProtected === null ? {} : { ref_protected: refProtected }),
   };
 }
 
@@ -65,6 +74,7 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
         jobWorkflowRefs: [WORKFLOW],
         events: ['push', 'workflow_dispatch'],
         directWorkflow: true,
+        requireRefProtected: true,
       },
       dynamic: [
         {
@@ -112,6 +122,7 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
         ...policy.identity,
         jobWorkflowRefs: ['Kilo-Org/kilo-bench/.github/workflows/other.yml@refs/heads/main'],
       },
+      { ...policy.identity, requireRefProtected: undefined },
     ]) {
       expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
         'Workers Scripts Write requires scriptTags'
@@ -127,6 +138,12 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
       provider: 'github',
       run: { jobWorkflowRef: WORKFLOW, runId: '4242' },
     });
+  });
+
+  it('refuses tokens whose ref is not protected', async () => {
+    const { verify } = await fixture('production');
+    expect(await verify(claims({ refProtected: 'false' }))).toMatchObject({ status: 'denied' });
+    expect(await verify(claims({ refProtected: null }))).toMatchObject({ status: 'denied' });
   });
 
   it('refuses every other ref, event, environment and repository', async () => {

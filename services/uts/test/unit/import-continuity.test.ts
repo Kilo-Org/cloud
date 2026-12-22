@@ -9,6 +9,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import {
+  BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
   continuitySettingsFromEvidence,
   importContinuityFor,
 } from '../../src/subjects/import-continuity';
@@ -56,6 +57,197 @@ describe('bundled production continuity selector', () => {
   it('rejects malformed evidence without throwing', () => {
     expect(continuitySettingsFromEvidence(null)).toBeNull();
     expect(continuitySettingsFromEvidence({ apple: { basis: 'same_registration' } })).toBeNull();
+  });
+
+  const sharedRegistrationEntry = {
+    basis: 'same_registration',
+    registration: {
+      issuer: 'https://appleid.apple.com',
+      clientId: 'ai.kilo.web',
+      teamId: 'X96D76J65Z',
+    },
+    evidence: 'fixture-shared',
+  };
+
+  const distinctRegistrationEntry = {
+    basis: 'public_oidc_subject',
+    legacy: {
+      issuer: 'https://auth.anaconda.com/api/auth',
+      clientId: 'fixture-legacy-client',
+      teamId: null,
+    },
+    uts: {
+      issuer: 'https://auth.anaconda.com/api/auth',
+      clientId: 'fixture-uts-client',
+      teamId: null,
+    },
+    evidence: 'fixture-distinct',
+  };
+
+  it('rejects unrecognized provider keys even when the entry is structurally valid', () => {
+    expect(continuitySettingsFromEvidence({ apple: sharedRegistrationEntry })).not.toBeNull();
+    expect(continuitySettingsFromEvidence({ anaconda: distinctRegistrationEntry })).not.toBeNull();
+
+    expect(continuitySettingsFromEvidence({ unknown: sharedRegistrationEntry })).toBeNull();
+    expect(continuitySettingsFromEvidence({ unknown: distinctRegistrationEntry })).toBeNull();
+    expect(
+      continuitySettingsFromEvidence({
+        apple: sharedRegistrationEntry,
+        unknown: sharedRegistrationEntry,
+      })
+    ).toBeNull();
+    expect(
+      continuitySettingsFromEvidence({
+        unknown: distinctRegistrationEntry,
+        anaconda: distinctRegistrationEntry,
+      })
+    ).toBeNull();
+    expect(continuitySettingsFromEvidence({ Apple: sharedRegistrationEntry })).toBeNull();
+    expect(
+      continuitySettingsFromEvidence({
+        apple: sharedRegistrationEntry,
+        OpenAI: sharedRegistrationEntry,
+      })
+    ).toBeNull();
+  });
+
+  it('rejects non-object evidence without throwing', () => {
+    expect(continuitySettingsFromEvidence(undefined)).toBeNull();
+    expect(continuitySettingsFromEvidence('evidence')).toBeNull();
+    expect(continuitySettingsFromEvidence(42)).toBeNull();
+    expect(continuitySettingsFromEvidence(true)).toBeNull();
+    expect(continuitySettingsFromEvidence([])).toBeNull();
+    expect(continuitySettingsFromEvidence([sharedRegistrationEntry])).toBeNull();
+    expect(continuitySettingsFromEvidence([distinctRegistrationEntry])).toBeNull();
+  });
+});
+
+type ImportedIdentity = AccountImportRequest['verified_identities'][number];
+type ImportedProvider = ImportedIdentity['provider'];
+
+function legacyIdentity(provider: ImportedProvider): ImportedIdentity {
+  return {
+    provider,
+    provider_subject: 'fixture-legacy-subject',
+    verified_email: null,
+    workos_connection_id: null,
+    linked_at: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function legacyAdmission(
+  settings: {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
+  },
+  provider: ImportedProvider = 'gitlab'
+) {
+  const continuity = importContinuityFor(
+    { ...settings } as Parameters<typeof importContinuityFor>[0],
+    config,
+    async () => ({ status: 'read', values: {} })
+  );
+  return continuity.admits({
+    app_user_id: 'fixture-user',
+    primary_email: 'owner@example.com',
+    status: 'active',
+    verified_identities: [legacyIdentity(provider)],
+    sso_authority: null,
+    passkeys: [],
+    source_version: 1,
+  } as AccountImportRequest);
+}
+
+describe('legacy unattested GitLab admission with bundled production continuity', () => {
+  const bundled = BUNDLED_PRODUCTION_CONTINUITY_SELECTOR;
+  const bothBundled = {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: bundled,
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: bundled,
+  };
+
+  it('admits legacy GitLab when both settings use the trimmed bundled selector', async () => {
+    expect(await legacyAdmission(bothBundled)).toBe('admitted');
+    expect(
+      await legacyAdmission({
+        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: `  ${bundled}\n`,
+        UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: `\t${bundled}  `,
+      })
+    ).toBe('admitted');
+  });
+
+  it('still refuses unattested non-GitLab providers with bundled settings', async () => {
+    expect(await legacyAdmission(bothBundled, 'openai')).toBe('refused');
+  });
+
+  it('refuses legacy GitLab when bundled is mixed with inline gitlab attestations', async () => {
+    const pair: ImportContinuityAttestation = {
+      sourceEnvironment: 'production',
+      basis: 'gitlab_rest_id_equals_oidc_sub',
+      legacy: { issuer: 'https://gitlab.com', clientId: 'fixture-gitlab-web', teamId: null },
+      uts: { issuer: 'https://gitlab.com', clientId: 'fixture-gitlab-uts', teamId: null },
+      utsRegistrationVersion: VERSION,
+      evidence: 'fixture-gitlab',
+    };
+    for (const attestations of [
+      JSON.stringify({ gitlab: null }),
+      JSON.stringify({ gitlab: pair }),
+    ]) {
+      expect(
+        await legacyAdmission({
+          UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: attestations,
+          UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: bundled,
+        })
+      ).toBe('refused');
+    }
+    expect(
+      await legacyAdmission({
+        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: bundled,
+        UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ gitlab: VERSION }),
+      })
+    ).toBe('refused');
+  });
+
+  it('refuses legacy GitLab when bundled is mixed with malformed or invalid inline JSON', async () => {
+    const invalid = ['not json', '"not-an-object"', JSON.stringify({ gitlab: { invalid: true } })];
+    for (const value of invalid) {
+      expect(
+        await legacyAdmission({
+          UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: value,
+          UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: bundled,
+        })
+      ).toBe('refused');
+      expect(
+        await legacyAdmission({
+          UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: bundled,
+          UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: value,
+        })
+      ).toBe('refused');
+    }
+  });
+
+  it('admits legacy GitLab when bundled is paired with unset or valid inline settings without gitlab', async () => {
+    expect(
+      await legacyAdmission({
+        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: bundled,
+      })
+    ).toBe('admitted');
+    expect(
+      await legacyAdmission({
+        UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: bundled,
+      })
+    ).toBe('admitted');
+    expect(
+      await legacyAdmission({
+        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: bundled,
+        UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ openai: VERSION }),
+      })
+    ).toBe('admitted');
+    expect(
+      await legacyAdmission({
+        UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ openai: null }),
+        UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: bundled,
+      })
+    ).toBe('admitted');
   });
 });
 
@@ -171,8 +363,6 @@ const SSO_AUTHORITY = {
   workos_connection_id: 'conn_fixture',
   role: 'member',
 } as const;
-
-type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
 function ssoIdentity(
   provider: 'openai' | 'apple',

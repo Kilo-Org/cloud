@@ -23,9 +23,11 @@ import { type SessionPeers } from './session-peers.js';
 import { armSandboxAlarmOnColdStart, type SandboxAlarmOwners } from './sandbox-alarm.js';
 import { type StoredProviderPin } from './provider-adapters.js';
 import { invalidateAcceptedHandlesCache } from './accepted-handles.js';
-
-const GENERATION_KEY = 'control_plane_generation';
-const GENERATION = 2;
+import {
+  CONTROL_PLANE_STORAGE_GENERATION,
+  CONTROL_PLANE_STORAGE_GENERATION_KEY,
+  storageRequiresGenerationWipe,
+} from '../storage-generation.js';
 
 type StorageInitDatabase = ReturnType<typeof drizzle>;
 
@@ -54,8 +56,8 @@ export async function initializeStorage(
   db: StorageInitDatabase,
   owners: StorageInitOwners
 ): Promise<void> {
-  const generation = await storage.get<unknown>(GENERATION_KEY);
-  if (generation === undefined) {
+  const generation = await storage.get<unknown>(CONTROL_PLANE_STORAGE_GENERATION_KEY);
+  if (storageRequiresGenerationWipe(generation)) {
     const cutover = await readLegacyCutover(storage);
     const retainedBilling = new Map<string, unknown>();
     for (const prefix of ['container-usage:', 'vercel-billing:']) {
@@ -69,7 +71,7 @@ export async function initializeStorage(
     const provider = owners.provider.build(pin);
     await storage.deleteAll();
     invalidateAcceptedHandlesCache(storage);
-    await storage.put(GENERATION_KEY, GENERATION);
+    await storage.put(CONTROL_PLANE_STORAGE_GENERATION_KEY, CONTROL_PLANE_STORAGE_GENERATION);
     await migrate(db, migrations);
     for (const [key, value] of retainedBilling) await storage.put(key, value);
     const state: AllocationState = {

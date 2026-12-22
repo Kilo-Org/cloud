@@ -35,11 +35,13 @@ const SWITCH_DESCRIPTION =
 const HOST_MISSING_HINT = 'Kilo CLI not found. Run any Kilo CLI command once.';
 const HOST_MISSING_PERMISSION_HINT =
   'Native messaging is blocked. Allow the permission to connect to the Kilo CLI.';
+const PAIRING_PERMISSION_HINT = 'Allow pairing links so the Kilo CLI can connect to this browser.';
 const PAIRING_NOTICE_HINTS = {
   expired: 'Pairing link expired. Run pairing again.',
   invalid: 'The Kilo CLI sent an invalid pairing response. Update the Kilo CLI and the extension.',
   not_allowed:
     'The CLI did not allow this browser. Run any Kilo CLI command once, then pair again.',
+  permission_required: PAIRING_PERMISSION_HINT,
   unreachable: 'Could not reach the Kilo CLI. Make sure it is running, then run pairing again.',
 } satisfies Record<LocalAgentPairingNotice, string>;
 const WAITING_HINT = 'Waiting for a Kilo CLI…';
@@ -48,6 +50,7 @@ const LOAD_ERROR_MESSAGE = "Couldn't load local agents. Try again.";
 const SAVE_ERROR_MESSAGE = "Couldn't save the setting. Try again.";
 const STOP_ALL_LABEL = 'Stop all';
 const ALLOW_PERMISSION_LABEL = 'Allow permission';
+const ALLOW_PAIRING_PERMISSION_LABEL = 'Allow pairing links';
 const DISCONNECT_LABEL = 'Disconnect';
 
 const secondaryButtonClass =
@@ -57,17 +60,21 @@ const secondaryButtonClass =
 const PERMISSION_WAIT_MS = 2000;
 
 /**
- * Requests the two optional permissions from the toggle's own user gesture:
- * `nativeMessaging` for the native host and `downloads`, which the browser
- * cannot grant at install time without disabling the extension for every
- * existing user. A refusal or a prompt nobody answers is not an error: the
- * native endpoint reports `host_missing`, the loopback endpoint still works, and
- * every step still runs. Without `downloads` no download can be held or
- * cancelled, though Chrome still guards HTTP(S) document download responses via
- * the `chrome.debugger` response interceptor (`intercept` tier); only
- * non-interceptable downloads (`blob:`, `data:`, `<a download>`) on Chrome, or
- * browsers without debugger interception such as Firefox, fall through to being
- * reported as possibly saved.
+ * Requests the optional permissions from the toggle's own user gesture:
+ * `nativeMessaging` for the native host, `downloads`, and `webNavigation`,
+ * which the browser cannot grant at install time without disabling the
+ * extension for every existing user. `webNavigation` lets the host tell a
+ * page-opened tab from a CLI-opened one, so pairing admits a fresh tab only
+ * while that observation is active. A refusal or a prompt nobody answers is
+ * not an error: the switch still saves, the native endpoint reports
+ * `host_missing`, existing loopback endpoints still connect, and the section
+ * offers to allow pairing links when a new pairing needs the permission.
+ * Without `downloads` no download can be held or cancelled, though Chrome
+ * still guards HTTP(S) document download responses via the `chrome.debugger`
+ * response interceptor (`intercept` tier); only non-interceptable downloads
+ * (`blob:`, `data:`, `<a download>`) on Chrome, or browsers without debugger
+ * interception such as Firefox, fall through to being reported as possibly
+ * saved.
  */
 const requestLocalAgentPermissions = async (): Promise<void> => {
   const settled = Promise.withResolvers<void>();
@@ -75,7 +82,9 @@ const requestLocalAgentPermissions = async (): Promise<void> => {
 
   try {
     await Promise.race([
-      browser.permissions.request({ permissions: ['downloads', 'nativeMessaging'] }),
+      browser.permissions.request({
+        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+      }),
       settled.promise,
     ]);
   } catch {
@@ -85,10 +94,21 @@ const requestLocalAgentPermissions = async (): Promise<void> => {
   }
 };
 
+const readPairingPermission = async (): Promise<boolean | undefined> => {
+  try {
+    return await browser.permissions.contains({ permissions: ['webNavigation'] });
+  } catch {
+    return undefined;
+  }
+};
+
 export const LocalAgentsSettings = (): JSX.Element => {
   const [enabled, setEnabled] = useState<boolean | undefined>();
   const [controllers, setControllers] = useState<LocalAgentController[]>([]);
   const [status, setStatus] = useState<LocalAgentEndpointStatus[]>([]);
+  /* `webNavigation` is optional; when it is missing the section offers to allow pairing links. */
+  const [pairingPermissionGranted, setPairingPermissionGranted] = useState<boolean | undefined>();
+  const [pairingPermissionCheck, setPairingPermissionCheck] = useState(0);
   /* When the status was read: a paired CLI's reachability is judged against it, not against render time. */
   const [statusReadAt, setStatusReadAt] = useState(0);
   const [pairingNotice, setPairingNotice] = useState<LocalAgentPairingNotice | null>(null);
@@ -168,6 +188,46 @@ export const LocalAgentsSettings = (): JSX.Element => {
     };
   }, []);
 
+  useEffect(() => {
+    if (enabled !== true) {
+      setPairingPermissionGranted(undefined);
+      return;
+    }
+
+    let active = true;
+    const refreshPairingPermission = async (): Promise<void> => {
+      const granted = await readPairingPermission();
+
+      if (active) {
+        setPairingPermissionGranted(granted);
+      }
+    };
+    const onPermissionChanged = (change: { permissions?: string[] }): void => {
+      if (change.permissions?.includes('webNavigation') === true) {
+        void refreshPairingPermission();
+      }
+    };
+
+    void refreshPairingPermission();
+
+    try {
+      browser.permissions.onAdded?.addListener(onPermissionChanged);
+      browser.permissions.onRemoved?.addListener(onPermissionChanged);
+    } catch {
+      // Permission events unavailable; toggling the switch still re-reads the state.
+    }
+
+    return () => {
+      active = false;
+      try {
+        browser.permissions.onAdded?.removeListener?.(onPermissionChanged);
+        browser.permissions.onRemoved?.removeListener?.(onPermissionChanged);
+      } catch {
+        // The listener is already gone.
+      }
+    };
+  }, [enabled, pairingPermissionCheck]);
+
   const onToggle = useCallback(() => {
     if (enabled === undefined) {
       return;
@@ -189,9 +249,18 @@ export const LocalAgentsSettings = (): JSX.Element => {
       } catch {
         setEnabled(!next);
         setSaveError(true);
+      } finally {
+        setPairingPermissionCheck(check => check + 1);
       }
     });
   }, [enabled]);
+
+  const onAllowPairingPermission = useCallback(() => {
+    void (async (): Promise<void> => {
+      await requestLocalAgentPermissions();
+      setPairingPermissionGranted(await readPairingPermission());
+    })();
+  }, []);
 
   const onCommand = useCallback((command: LocalAgentsCommand) => {
     setCommandError(null);
@@ -203,6 +272,10 @@ export const LocalAgentsSettings = (): JSX.Element => {
   }, []);
 
   const view = deriveLocalAgentsSettingsView({ controllers, enabled, now: statusReadAt, status });
+  const pairingPermissionMissing =
+    enabled === true &&
+    (pairingPermissionGranted === false ||
+      (pairingPermissionGranted !== true && pairingNotice === 'permission_required'));
 
   return (
     <section
@@ -226,7 +299,16 @@ export const LocalAgentsSettings = (): JSX.Element => {
         <p className="type-body mt-2 text-status-red-400">{LOAD_ERROR_MESSAGE}</p>
       ) : null}
 
-      {pairingNotice === null ? null : (
+      {pairingPermissionMissing ? (
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <p className="type-body text-foreground-muted">{PAIRING_PERMISSION_HINT}</p>
+          <button className={secondaryButtonClass} onClick={onAllowPairingPermission} type="button">
+            {ALLOW_PAIRING_PERMISSION_LABEL}
+          </button>
+        </div>
+      ) : null}
+
+      {pairingNotice === null || pairingNotice === 'permission_required' ? null : (
         <p className="type-body mt-2 text-foreground-muted">
           {PAIRING_NOTICE_HINTS[pairingNotice]}
         </p>
@@ -241,13 +323,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
       {view.emptyState === 'host_missing_permission' ? (
         <div className="mt-2 flex items-center justify-between gap-2">
           <p className="type-body text-foreground-muted">{HOST_MISSING_PERMISSION_HINT}</p>
-          <button
-            className={secondaryButtonClass}
-            onClick={() => {
-              void requestLocalAgentPermissions();
-            }}
-            type="button"
-          >
+          <button className={secondaryButtonClass} onClick={onAllowPairingPermission} type="button">
             {ALLOW_PERMISSION_LABEL}
           </button>
         </div>

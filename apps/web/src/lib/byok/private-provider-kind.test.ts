@@ -196,6 +196,9 @@ describe('model defaults', () => {
   test('suggests the Bedrock endpoint from the upstream id', () => {
     expect(suggestBedrockEndpoint('global.anthropic.claude-sonnet-5')).toBe('runtime-messages');
     expect(suggestBedrockEndpoint('zai.glm-5')).toBe('mantle-chat');
+    expect(suggestBedrockEndpoint('xai.grok-4.3')).toBe('mantle-responses');
+    expect(suggestBedrockEndpoint('global.xai.grok-4.6')).toBe('runtime-responses');
+    expect(suggestBedrockEndpoint('qwen.qwen3-next-80b-a3b')).toBe('runtime-chat');
   });
 
   test('suggests the Vertex AI endpoint from the upstream id', () => {
@@ -203,6 +206,7 @@ describe('model defaults', () => {
     expect(suggestVertexEndpoint('gemini-3-pro')).toBe('openapi-chat-and-generate-content');
     expect(suggestVertexEndpoint('mistral-medium-3')).toBe('raw-predict-chat');
     expect(suggestVertexEndpoint('codestral-2')).toBe('raw-predict-chat');
+    expect(suggestVertexEndpoint('xai/grok-4.20-reasoning')).toBe('openapi-responses');
     expect(suggestVertexEndpoint('zai-org/glm-5-maas')).toBe('openapi-chat');
   });
 

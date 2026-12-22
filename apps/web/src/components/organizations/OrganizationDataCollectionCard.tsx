@@ -1,6 +1,8 @@
 'use client';
 
+import { useId } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -11,12 +13,106 @@ import {
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
 import { Shield } from 'lucide-react';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useUserOrganizationRole } from './OrganizationContext';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import {
+  useOrganizationWithMembers,
+  useUpdateOrganizationDataCollection,
+} from '@/app/api/organizations/hooks';
 import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
-import { useRawTRPCClient } from '@/lib/trpc/utils';
+import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { toast } from 'sonner';
+
+export type DataCollection = NonNullable<OrganizationSettings['data_collection']> | null;
+
+// The default sends no preference upstream, so today it routes like `allow`. Requests can still
+// deny data collection themselves under either.
+// “No training” is the badge on the Providers tab. A provider without it may train on prompts or
+// have an unknown policy.
+const DATA_COLLECTION_OPTIONS = [
+  {
+    key: 'default',
+    value: null,
+    label: 'Kilo default',
+    description: 'Currently not limited to “No training” providers',
+  },
+  {
+    key: 'allow',
+    value: 'allow',
+    label: 'Allow data collection',
+    description: 'Not limited to “No training” providers',
+  },
+  {
+    key: 'deny',
+    value: 'deny',
+    label: 'Deny data collection',
+    description: 'Only “No training” providers, except with your own provider keys',
+  },
+] as const satisfies readonly {
+  key: string;
+  value: DataCollection;
+  label: string;
+  description: string;
+}[];
+
+export function DataCollectionSelect({
+  id,
+  labelledBy,
+  describedBy,
+  organizationId,
+  value,
+  disabled,
+}: {
+  id: string;
+  labelledBy?: string;
+  describedBy?: string;
+  organizationId: string;
+  value: DataCollection;
+  disabled: boolean;
+}) {
+  const mutation = useUpdateOrganizationDataCollection();
+  const current = DATA_COLLECTION_OPTIONS.find(option => option.value === value);
+
+  const handleChange = async (key: string) => {
+    const next = DATA_COLLECTION_OPTIONS.find(option => option.key === key);
+    if (!next || next.value === value) return;
+    try {
+      await mutation.mutateAsync({ organizationId, dataCollection: next.value });
+      toast.success('Data collection policy updated successfully');
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : 'Failed to update data collection policy'
+      );
+    }
+  };
+
+  return (
+    <Select
+      value={current?.key}
+      onValueChange={handleChange}
+      disabled={disabled || mutation.isPending}
+    >
+      <SelectTrigger
+        id={id}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+        className="min-h-11 w-full"
+      >
+        <SelectValue>{current?.label}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {DATA_COLLECTION_OPTIONS.map(option => (
+          <SelectItem key={option.key} value={option.key} className="min-h-11">
+            <div className="flex flex-col">
+              <span>{option.label}</span>
+              <span className="text-muted-foreground text-xs">{option.description}</span>
+            </div>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 type OrganizationDataCollectionCardProps = {
   organizationId: string;
@@ -26,28 +122,9 @@ export function OrganizationDataCollectionCard({
   organizationId,
 }: OrganizationDataCollectionCardProps) {
   const currentUserRole = useUserOrganizationRole();
-  const { data: organizationData, isLoading, refetch } = useOrganizationWithMembers(organizationId);
-  const trpcClient = useRawTRPCClient();
+  const { data: organizationData, isLoading } = useOrganizationWithMembers(organizationId);
+  const selectId = useId();
   const isReadOnly = useOrganizationReadOnly(organizationId);
-
-  const handleDataCollectionChange = async (value: 'allow' | 'deny' | 'extension') => {
-    const currentDataCollection = organizationData?.settings?.data_collection ?? null;
-    const newValue = value === 'extension' ? null : value;
-    if (newValue === currentDataCollection) return;
-
-    try {
-      await trpcClient.organizations.settings.updateDataCollection.mutate({
-        organizationId,
-        dataCollection: newValue,
-      });
-      toast.success('Data collection policy updated successfully');
-      void refetch();
-    } catch (error: unknown) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Failed to update data collection policy';
-      toast.error(errorMessage);
-    }
-  };
 
   if (isLoading) {
     return (
@@ -70,11 +147,7 @@ export function OrganizationDataCollectionCard({
     );
   }
 
-  // Get current data collection setting, use null as default (extension setting)
-  const currentDataCollection = organizationData.settings?.data_collection ?? null;
-  const displayValue = currentDataCollection === null ? 'extension' : currentDataCollection;
-
-  const canEdit = canManageOrganizationBilling(currentUserRole) && !isReadOnly;
+  const canEdit = canManageOrganization(currentUserRole) && !isReadOnly;
 
   return (
     <Card>
@@ -89,53 +162,18 @@ export function OrganizationDataCollectionCard({
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-2">
-          <label className="text-sm font-medium">Current Policy</label>
-          <Select
-            value={displayValue}
-            onValueChange={handleDataCollectionChange}
+          <Label htmlFor={selectId}>Current Policy</Label>
+          <DataCollectionSelect
+            id={selectId}
+            organizationId={organizationId}
+            value={organizationData.settings?.data_collection ?? null}
             disabled={!canEdit}
-          >
-            <SelectTrigger className="w-full">
-              <SelectValue>
-                {displayValue === 'allow'
-                  ? 'Allow Data Collection'
-                  : displayValue === 'deny'
-                    ? 'Deny Data Collection'
-                    : 'Use Setting from Extension'}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="extension">
-                <div className="flex flex-col">
-                  <span>Use Setting from Extension</span>
-                  <span className="text-muted-foreground text-xs">
-                    Follow the data collection setting configured in the extension
-                  </span>
-                </div>
-              </SelectItem>
-              <SelectItem value="allow">
-                <div className="flex flex-col">
-                  <span>Allow Data Collection</span>
-                  <span className="text-muted-foreground text-xs">
-                    Data may be used for model training and improvement
-                  </span>
-                </div>
-              </SelectItem>
-              <SelectItem value="deny">
-                <div className="flex flex-col">
-                  <span>Deny Data Collection</span>
-                  <span className="text-muted-foreground text-xs">
-                    Data will not be used for model training
-                  </span>
-                </div>
-              </SelectItem>
-            </SelectContent>
-          </Select>
+          />
         </div>
 
         {!canEdit && (
           <p className="text-muted-foreground text-xs">
-            Only organization owners and billing managers can modify data collection settings.
+            Only organization owners and admins can modify data collection settings.
           </p>
         )}
       </CardContent>

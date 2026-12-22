@@ -130,8 +130,16 @@ export type QueueMessageContext = {
   authToken?: string;
   botModelAuthorized?: boolean;
   utsWrite?: true | 'personal-runtime-control';
+  /**
+   * Verify the target Session DO's stored runtime authorization even when the
+   * caller has no authToken or utsWrite (for example queue callbacks). Active and
+   * legacy authorizations are admitted; revoked or expired ones are refused.
+   */
+  requireRuntimeAuthorization?: boolean;
   /** Already-fetched session metadata for this chat, reused by preflight and admission. */
   prefetchedMetadata?: SessionMetadata | null;
+  /** The request's cancellation signal, when the caller has one. */
+  signal?: AbortSignal;
 };
 
 export function assertPrefetchedMetadataIdentity(
@@ -165,11 +173,14 @@ export async function inspectRuntimeAuthorizationStatus(
   ctx: QueueMessageContext
 ): Promise<RuntimeAuthorizationInspection> {
   const authToken = ctx.authToken;
-  if (!authToken && !ctx.utsWrite) return { workspaceSessionId: undefined, decodedClaims: null };
+  if (!authToken && !ctx.utsWrite && !ctx.requireRuntimeAuthorization) {
+    return { workspaceSessionId: undefined, decodedClaims: null };
+  }
   const claims = authToken ? jwt.decode(authToken) : null;
   const scoped = claims !== null && typeof claims === 'object';
   if (
     !ctx.utsWrite &&
+    !ctx.requireRuntimeAuthorization &&
     (!scoped || !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims))
   ) {
     return { workspaceSessionId: undefined, decodedClaims: claims };
@@ -325,6 +336,7 @@ export async function preflightRuntimeAuthorizationRecovery(
     authToken: ctx.authToken,
     decodedClaims: inspection.decodedClaims,
     workspaceSessionId: inspection.workspaceSessionId,
+    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
   });
 }
 
@@ -377,6 +389,7 @@ export async function preflightAndAdmitContinuation<T>(
     authToken: ctx.authToken,
     decodedClaims: reads.runtimeAuthorization.decodedClaims,
     workspaceSessionId: reads.runtimeAuthorization.workspaceSessionId,
+    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
   });
   const modelPreflight = ctx.botModelAuthorized
     ? Promise.resolve()

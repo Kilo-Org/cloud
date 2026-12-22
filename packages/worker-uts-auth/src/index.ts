@@ -44,6 +44,22 @@ export {
   type UtsAccessTokenClaims,
   type UtsFeedBinding,
 };
+export {
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  USER_DATA_EXPORT_ACTIVE_STATUSES,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_AUDIENCE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  USER_DATA_EXPORT_STATUSES,
+  USER_DATA_EXPORT_UTS_ROUTES,
+  isActiveUserDataExportStatus,
+  type UserDataExportActiveStatus,
+  type UserDataExportStatus,
+  type UserDataExportUtsRouteName,
+} from '@kilocode/uts-contracts';
 
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 export {
@@ -187,21 +203,39 @@ export async function mergeProtectedResourceMetadata(
     if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
       return sts;
     }
+    const authorizationServers = unionPresent(
+      internal.data.authorization_servers,
+      user.data.authorization_servers
+    );
+    const scopesSupported = unionPresent(
+      internal.data.scopes_supported,
+      user.data.scopes_supported
+    );
     return Response.json(
       {
         ...internal.data,
-        authorization_servers: [
-          ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
-        ],
-        scopes_supported: [
-          ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
-        ],
+        ...(authorizationServers === undefined
+          ? {}
+          : { authorization_servers: authorizationServers }),
+        ...(scopesSupported === undefined ? {} : { scopes_supported: scopesSupported }),
       },
       { headers: { 'cache-control': 'public, max-age=300' } }
     );
   } catch {
     return sts;
   }
+}
+
+/**
+ * The union of the lists that are present, in first-seen order, or undefined when neither
+ * document supplied the member.
+ */
+function unionPresent<T>(
+  first: readonly T[] | undefined,
+  second: readonly T[] | undefined
+): T[] | undefined {
+  if (first === undefined && second === undefined) return undefined;
+  return [...new Set([...(first ?? []), ...(second ?? [])])];
 }
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -563,6 +597,8 @@ export async function readWidgetGrantRevocations(
   );
   return raced.status === 'ok' ? raced.data : WIDGET_REVOCATIONS_UNAVAILABLE;
 }
+
+export * from './uts-socket';
 
 export {
   createUtsAuthGate,

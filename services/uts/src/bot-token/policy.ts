@@ -1,4 +1,5 @@
 import {
+  CI_BOT_ID_PREFIX,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotAccountId,
@@ -6,10 +7,10 @@ import {
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
-  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
   UtsAudienceSchema,
   UtsBotAccountSchema,
+  UtsBotTokenLifetimeSchema,
   UtsScopeSchema,
   type UtsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -54,7 +55,7 @@ export const BotTokenPolicySchema = z.strictObject({
   /** The organization the bot acts in: the token's `org`, checked against its membership. */
   org: z.uuid(),
   scopes: z.array(UtsScopeSchema).min(1).max(8),
-  lifetimeSeconds: z.number().int().min(60).max(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS),
+  lifetimeSeconds: UtsBotTokenLifetimeSchema,
 });
 export type BotTokenPolicy = z.infer<typeof BotTokenPolicySchema>;
 
@@ -74,7 +75,7 @@ function botTokenPolicyProblems(
   for (const policy of policies) {
     const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
     const claimsCiSubject =
-      isGatewayCiBotAccountId(policy.account) || policy.account.startsWith('bot-ci-');
+      isGatewayCiBotAccountId(policy.account) || policy.account.startsWith(`${CI_BOT_ID_PREFIX}-`);
     if (isCiWorkload || claimsCiSubject) {
       if (
         !isCiWorkload ||

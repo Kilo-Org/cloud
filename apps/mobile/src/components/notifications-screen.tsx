@@ -1,4 +1,9 @@
 /* eslint-disable max-lines -- notification settings keep OS permission, registration, and preference mutations together. */
+import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  NOTIFICATION_PREVIEW_MODES,
+  type NotificationPreviews,
+} from '@kilocode/notifications';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Application from 'expo-application';
@@ -380,7 +385,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // tried to set so the inline retry can re-attempt it.
   const [isPreviewPending, setIsPreviewPending] = useState(false);
   const [previewErrorCode, setPreviewErrorCode] = useState<string | undefined>(undefined);
-  const [previewIntent, setPreviewIntent] = useState<'generic' | 'full'>('generic');
+  const [previewIntent, setPreviewIntent] = useState<NotificationPreviews>(
+    NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
+  );
 
   const {
     data: permissionGranted = false,
@@ -594,7 +601,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   );
 
   const handlePreviewChange = useCallback(
-    (next: 'generic' | 'full') => {
+    (next: NotificationPreviews) => {
       setPreviewErrorCode(undefined);
       setPreviewIntent(next);
       setIsPreviewPending(true);
@@ -703,8 +710,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // Message-preview row: a single string-enum control rendered from the server
   // value with no optimistic flip. UNAUTHORIZED is a terminal failure (the row
   // stays disabled with no retry); any other mutation error is retryable.
-  const previewValue = preferences?.notificationPreviews ?? 'generic';
-  const previewIsFull = previewValue === 'full';
+  const previewValue =
+    preferences?.notificationPreviews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
+  const previewIsFull = previewValue === NOTIFICATION_PREVIEW_MODES[1];
   const previewTerminal = previewErrorCode === 'UNAUTHORIZED';
   const previewDisabled = !notificationsEnabled || isPreviewPending || previewTerminal;
 
@@ -972,7 +980,11 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
                               if (previewDisabled) {
                                 return;
                               }
-                              handlePreviewChange(value ? 'full' : 'generic');
+                              handlePreviewChange(
+                                value
+                                  ? NOTIFICATION_PREVIEW_MODES[1]
+                                  : NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
+                              );
                             },
                           })}
                         </View>

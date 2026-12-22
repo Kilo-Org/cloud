@@ -86,6 +86,12 @@ const PARAMETER_PATTERN =
 const JSON_PAIR_PATTERN =
   /"([A-Za-z0-9_.-]{1,64})"([ \t]{0,8}:[ \t]{0,8})(?:"((?:[^"\\]|\\.)*)"|(\d{1,20}))/g;
 
+// The same pair inside a JSON-escaped string, such as an upstream JSON error
+// embedded in another JSON value: `\"name\":\"value\"` or `\"name\":123`. The
+// value alternatives are disjoint, so no character is read twice.
+const ESCAPED_JSON_PAIR_PATTERN =
+  /\\"([A-Za-z0-9_.-]{1,64})\\"([ \t]{0,8}:[ \t]{0,8})(?:\\"((?:[^"\\]|\\\\(?:\\"|\\\\|[^"\\]))*)\\"|(\d{1,20}))/g;
+
 // The same pair in Node's `util.inspect` form: `{ access_token: 'abc' }`, also
 // with a quoted name: `{ 'x-api-key': 'abc' }`.
 const INSPECT_PAIR_PATTERN =
@@ -212,10 +218,27 @@ export function redactSecretValues(text: string, maxLength = MAX_REDACTED_TEXT_L
   }
   redacted = redacted
     .replace(PARAMETER_PATTERN, redactSensitiveParameter)
+    // Run before JSON_PAIR_PATTERN, which consumes the whole outer string value.
+    .replace(ESCAPED_JSON_PAIR_PATTERN, redactSensitiveEscapedJsonPair)
     .replace(JSON_PAIR_PATTERN, redactSensitiveJsonPair)
     .replace(INSPECT_PAIR_PATTERN, redactSensitiveInspectPair)
     .replace(HEADER_LINE_PATTERN, redactSensitiveHeaderLine);
   return truncated ? `${redacted}${TRUNCATED_MARKER}` : redacted;
+}
+
+export function isSensitiveParameter(name: string, value: string): boolean {
+  if (value.length === 0) {
+    return false;
+  }
+  if (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase()) || isSensitiveEntry(name, value)) {
+    return true;
+  }
+  // Opaque *code tokens can arrive percent-encoded in query strings.
+  return (
+    CODE_SUFFIX.test(name) &&
+    value.includes('%') &&
+    isSensitiveEntry(name, decodePercentEncoded(value))
+  );
 }
 
 function redactSensitiveParameter(
@@ -225,10 +248,9 @@ function redactSensitiveParameter(
   separator: string,
   value: string
 ): string {
-  const sensitive =
-    value.length > 0 &&
-    (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase()) || isSensitiveName(name));
-  return sensitive ? `${prefix}${name}${separator}${FILTERED_VALUE}` : match;
+  return isSensitiveParameter(name, value)
+    ? `${prefix}${name}${separator}${FILTERED_VALUE}`
+    : match;
 }
 
 function redactSensitiveJsonPair(
@@ -241,6 +263,19 @@ function redactSensitiveJsonPair(
   const value = text ?? number ?? '';
   return value.length > 0 && isSensitiveEntry(name, value)
     ? `"${name}"${separator}"${FILTERED_VALUE}"`
+    : match;
+}
+
+function redactSensitiveEscapedJsonPair(
+  match: string,
+  name: string,
+  separator: string,
+  text: string | undefined,
+  number: string | undefined
+): string {
+  const value = text ?? number ?? '';
+  return value.length > 0 && isSensitiveEntry(name, value)
+    ? `\\"${name}\\"${separator}\\"${FILTERED_VALUE}\\"`
     : match;
 }
 
@@ -274,7 +309,8 @@ function redactSensitiveHeaderLine(
   name: string | undefined,
   separator: string | undefined,
   scheme: string | undefined,
-  quoted: string | undefined
+  quoted: string | undefined,
+  unquoted: string | undefined
 ): string {
   if (lineName !== undefined) {
     if (!lineValue) {
@@ -287,15 +323,19 @@ function redactSensitiveHeaderLine(
     const keptScheme = AUTHORIZATION_SCHEME.exec(authScheme ?? '')?.[0] ?? '';
     return `${prefix}${authName}${authSeparator}${keptScheme}${FILTERED_VALUE}`;
   }
-  if (name === undefined || !isSensitiveName(name)) {
+  if (name === undefined || !isSensitiveEntry(name, quoted ?? unquoted ?? '')) {
     return match;
   }
   const filtered = quoted === undefined ? FILTERED_VALUE : `"${FILTERED_VALUE}"`;
   return `${prefix}${name}${separator}${scheme ?? ''}${filtered}`;
 }
 
-function isSensitiveName(name: string): boolean {
-  return SENSITIVE_NAME_HINT.test(name) && isSensitiveWords(keyWords(name));
+function decodePercentEncoded(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 function looksLikeCode(value: unknown): boolean {

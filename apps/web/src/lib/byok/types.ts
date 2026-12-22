@@ -152,6 +152,15 @@ export const ImportedByokPrivateModelSchema = ByokPrivateModelBaseSchema.extend(
 
 export type ImportedByokPrivateModel = z.infer<typeof ImportedByokPrivateModelSchema>;
 
+export const ByokModelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  costTracking: z.boolean(),
+  /** Only ChatGPT has a served-model lookup. Null means the lookup was unavailable. */
+  available: z.boolean().nullable().optional(),
+});
+export type ByokModel = z.infer<typeof ByokModelSchema>;
+
 export const ListByokPrivateProviderModelsResponseSchema = z.object({
   models: z.array(ImportedByokPrivateModelSchema),
   /** The list may hold more models than were read: a page limit or a failed later page cut it short. */

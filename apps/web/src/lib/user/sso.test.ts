@@ -42,7 +42,7 @@ jest.mock('@/lib/organizations/workos-authority', () => ({
   lookupWorkosConnection: jest.fn(async (_organizationId: string, connectionId: string) => ({
     id: 'workos-org',
     connectionIds: connectionId === 'conn-123' ? [connectionId] : [],
-    verifiedDomains: ['example.com'],
+    verifiedDomains: ['example.com', 'second.example.com'],
   })),
 }));
 
@@ -69,6 +69,7 @@ import { WorkOS } from '@workos-inc/node';
 import { getWorkOsClient } from '@/lib/workos';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { sendOrgSSOUserJoinedEmail } from '@kilocode/web-shared/lib/email';
 
@@ -195,6 +196,11 @@ describe('processSSOUserLogin', () => {
     getMockListOrganizations().mockResolvedValue({
       data: [{ id: 'workos-org-second', name: 'Example Org', externalId: 'org-local' }],
     });
+    jest.mocked(lookupWorkosConnection).mockResolvedValueOnce({
+      id: 'workos-org-second',
+      connectionIds: ['conn-123'],
+      verifiedDomains: ['example.com', 'second.example.com'],
+    });
 
     await expect(
       processSSOUserLogin({
@@ -299,6 +305,43 @@ describe('processSSOUserLogin', () => {
     expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
   });
 
+  it('refuses settlement when the live WorkOS domain verification is revoked', async () => {
+    jest.mocked(lookupWorkosConnection).mockResolvedValueOnce({
+      id: 'workos-org',
+      connectionIds: ['conn-123'],
+      verifiedDomains: ['example.com'],
+    });
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'new-user@second.example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'second.example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-123',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).resolves.toContain('error=OAUTH_ERROR');
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses settlement for a malformed email address', async () => {
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'a@b@example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-123',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).resolves.toContain('error=OAUTH_ERROR');
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['organization_id', { organization_id: null, connection_id: 'conn-123' }],
     ['connection_id', { organization_id: 'workos-org', connection_id: null }],
@@ -346,6 +389,91 @@ describe('processSSOUserLogin', () => {
         connection_id: 'conn-other-tenant',
       })
     ).rejects.toThrow('SSO sign-in connection does not belong to the domain organization');
+  });
+
+  it('verifyWorkOsSignInAuthority refuses a connection whose domain verification was revoked', async () => {
+    jest.mocked(lookupWorkosConnection).mockResolvedValueOnce({
+      id: 'workos-org',
+      connectionIds: ['conn-123'],
+      verifiedDomains: [],
+    });
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).rejects.toThrow('SSO sign-in connection does not belong to the domain organization');
+  });
+
+  it('verifyWorkOsSignInAuthority refuses a connection whose live organization disagrees', async () => {
+    jest.mocked(lookupWorkosConnection).mockResolvedValueOnce({
+      id: 'other-workos-org',
+      connectionIds: ['conn-123'],
+      verifiedDomains: ['example.com'],
+    });
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).rejects.toThrow('SSO sign-in connection does not belong to the domain organization');
+  });
+
+  it('verifyWorkOsSignInAuthority refuses a local authority bound to another WorkOS organization', async () => {
+    jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-local',
+      workosOrganizationId: 'other-workos-org',
+    });
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).rejects.toThrow('WorkOS organization does not match the active SSO authority');
+  });
+
+  it('verifyWorkOsSignInAuthority accepts matching local WorkOS organization authority and uppercase domains', async () => {
+    jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-local',
+      workosOrganizationId: 'workos-org',
+    });
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'New-User@EXAMPLE.COM',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).resolves.toEqual({ organizationId: 'org-local', workOSOrganizationId: 'workos-org' });
+    expect(jest.mocked(resolveSsoAuthorityForDomain)).toHaveBeenCalledWith('example.com');
+    expect(getMockListOrganizations()).toHaveBeenCalledWith({ domains: ['example.com'] });
+  });
+
+  it.each([
+    'example.com',
+    '@example.com',
+    'user@',
+    'a@b@example.com',
+    ' user@example.com',
+    'user@example.com ',
+    'user@not a domain.com',
+    'user@-bad.example.com',
+  ])('verifyWorkOsSignInAuthority rejects malformed email %p', async email => {
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: email,
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).rejects.toThrow('Invalid email address');
+    expect(getMockListOrganizations()).not.toHaveBeenCalled();
+    expect(jest.mocked(resolveSsoAuthorityForDomain)).not.toHaveBeenCalled();
   });
 
   it('verifyWorkOsSignInAuthority refuses an id-less parked proof with no preverified escape', async () => {

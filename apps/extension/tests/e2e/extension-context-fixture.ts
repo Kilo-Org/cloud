@@ -233,7 +233,7 @@ export const launchExtensionContext = async (
   const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-extension-e2e-'));
   // The normal state is the optional permissions granted: the switch asks for them, and an agent page load without the guard is refused.
   const loadedExtensionPath = await copyExtensionWithGrantedPermissions(
-    options.grantPermissions ?? ['downloads']
+    options.grantPermissions ?? ['downloads', 'webNavigation']
   );
   await access(join(loadedExtensionPath, 'manifest.json'));
   const isHeaded = process.env['EXTENSION_E2E_HEADED'] === '1';
@@ -472,7 +472,12 @@ export const seedExtensionStorageAndReload = async (
       'kiloAgentConversation',
       'kiloAgentConversations',
       'kiloAgentDrafts',
+      'kiloAgentWorkflows',
+      'kiloAgentWorkflowsIndex',
+      'kiloAgentWorkflowsIndexRevision',
+      'kiloPendingWorkflowSave',
       'kiloRemoteMcpServers',
+      'kiloWorkflowSettings',
     ]);
     const mirrored: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(storageItems)) {
@@ -536,7 +541,12 @@ export const setExtensionStorage = async (
           'kiloAgentConversation',
           'kiloAgentConversations',
           'kiloAgentDrafts',
+          'kiloAgentWorkflows',
+          'kiloAgentWorkflowsIndex',
+          'kiloAgentWorkflowsIndexRevision',
+          'kiloPendingWorkflowSave',
           'kiloRemoteMcpServers',
+          'kiloWorkflowSettings',
         ]);
         const mirrored: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(storageItems)) {

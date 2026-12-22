@@ -177,6 +177,66 @@ describe('notifyUserSessionEvent', () => {
     expect(notifySessionEvent).toHaveBeenCalledTimes(1);
   });
 
+  it('does not emit a derived workspace update when an organization event reaches no socket', async () => {
+    const organizationSession = {
+      ...session,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+    };
+    const event: SessionEventPayload = {
+      type: 'session.updated',
+      data: { source: 'v2', session: organizationSession, changedAt: session.updatedAt },
+    };
+    notifySessionEvent.mockResolvedValueOnce({ delivered: 0 });
+
+    await notify(event);
+
+    expect(notifySessionEvent.mock.calls).toEqual([[event]]);
+  });
+
+  it('does not emit a derived workspace update when an organization event fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const organizationSession = {
+        ...session,
+        organizationId: '11111111-1111-4111-8111-111111111111',
+      };
+      const event: SessionEventPayload = {
+        type: 'session.updated',
+        data: { source: 'v2', session: organizationSession, changedAt: session.updatedAt },
+      };
+      notifySessionEvent.mockRejectedValueOnce(new Error('socket unavailable'));
+
+      await notify(event);
+
+      expect(notifySessionEvent.mock.calls).toEqual([[event]]);
+      expect(log).toHaveBeenCalledWith(expect.any(String), {
+        event: 'session.updated',
+        sessionId: session.sessionId,
+        error: 'socket unavailable',
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('emits a derived workspace update when an organization event is delivered', async () => {
+    const organizationSession = {
+      ...session,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+    };
+    const event: SessionEventPayload = {
+      type: 'session.updated',
+      data: { source: 'v2', session: organizationSession, changedAt: session.updatedAt },
+    };
+
+    await notify(event);
+
+    expect(notifySessionEvent.mock.calls).toEqual([
+      [event],
+      [{ type: 'workspace.updated', data: { worktreeId } }],
+    ]);
+  });
+
   it('still emits workspace updates when the session notification fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {

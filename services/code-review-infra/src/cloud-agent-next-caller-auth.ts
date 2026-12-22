@@ -1,6 +1,7 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { workerServiceTokensFor, type ServiceTokenRequest } from '@kilocode/service-token-client';
 import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
   STS_CLOUD_AGENT_NEXT_SESSION_UPDATE,
@@ -43,12 +44,6 @@ export type CloudAgentNextCaller = {
   ): Promise<Record<string, string>>;
 };
 
-/**
- * The only origin a production `sts` deployment mints for and sends to. The STS token is scoped to
- * the `cloud-agent-next` audience and is never sent anywhere else.
- */
-const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
-
 /** True for exactly the production origin, with no userinfo and no other host. */
 function isProductionCloudAgentNextUrl(url: string): boolean {
   try {
@@ -81,7 +76,7 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   }
   if (!isProductionCloudAgentNextUrl(env.CLOUD_AGENT_NEXT_URL)) {
     throw new Error(
-      'CLOUD_AGENT_NEXT_URL must be https://cloud-agent-next.kilosessions.ai in production sts mode'
+      `CLOUD_AGENT_NEXT_URL must be ${CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN} in production sts mode`
     );
   }
   return {

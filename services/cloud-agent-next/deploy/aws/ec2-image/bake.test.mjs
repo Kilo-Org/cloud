@@ -402,3 +402,14 @@ test('a bake refuses a run tag that EC2 tags or client tokens cannot carry', () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the EC2 image sysctl config and release bake explicitly pin ip_unprivileged_port_start = 1024', () => {
+  const sysctl = readFileSync(new URL('./sysctl-kilo-proxy.conf', import.meta.url), 'utf8');
+  assert.match(sysctl, /^net\.ipv4\.ip_unprivileged_port_start = 1024$/m);
+
+  const bakeCode = readFileSync(bake, 'utf8');
+  assert.match(
+    bakeCode,
+    /grep -qxF 'net\.ipv4\.ip_unprivileged_port_start = 1024' \/etc\/sysctl\.d\/90-kilo-proxy\.conf/
+  );
+});

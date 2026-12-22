@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cloud_agent_code_review_attempts,
@@ -19,6 +20,8 @@ import {
 } from '../db/code-reviews';
 import { finalizeCompletedCodeReviewWithAnalytics } from './db';
 import type { CodeReviewAnalyticsManifest } from './contracts';
+
+const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 
 const capturedManifest: CodeReviewAnalyticsManifest = {
   schemaVersion: 1,
@@ -106,7 +109,7 @@ describe('Code Reviewer analytics completion persistence', () => {
       prAuthorGithubId: '1234',
       baseRef: 'main',
       headRef: 'feature',
-      headSha: suffix,
+      headSha: sha(suffix),
       platform: 'github',
     });
     reviewIds.push(reviewId);
@@ -496,7 +499,7 @@ describe('Code Reviewer analytics completion persistence', () => {
       prAuthorGithubId: '1234',
       baseRef: 'main',
       headRef: 'feature',
-      headSha: suffix,
+      headSha: sha(suffix),
       platform: 'github',
     });
     reviewIds.push(reviewId);
@@ -565,7 +568,7 @@ describe('Code Reviewer analytics completion persistence', () => {
       prAuthorGithubId: '1234',
       baseRef: 'main',
       headRef: 'feature',
-      headSha: suffix,
+      headSha: sha(suffix),
       platform: 'github',
     });
     reviewIds.push(reviewId);

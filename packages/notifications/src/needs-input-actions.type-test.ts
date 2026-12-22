@@ -1,7 +1,9 @@
 import {
   NEEDS_INPUT_KINDS,
+  needsInputAttentionKindForStatus,
   needsInputCategoryDescriptors,
   needsInputCategoryId,
+  type NeedsInputAttentionKind,
   type NeedsInputCategoryId,
 } from './needs-input-actions';
 
@@ -30,3 +32,19 @@ const wide: string = 'kilo-needs-input:question';
 // @ts-expect-error a plain `string` is not one of the closed category ids
 const narrowed: NeedsInputCategoryId = wide;
 void narrowed;
+
+// The status reader accepts a nullable or undefined fallback and widens the
+// result, while a concrete fallback keeps the narrower kind result.
+const nullableFallback: NeedsInputAttentionKind | null | undefined = null;
+const fromNullable: NeedsInputAttentionKind | null = needsInputAttentionKindForStatus(
+  wide,
+  nullableFallback
+);
+const fromUndefined: NeedsInputAttentionKind | null = needsInputAttentionKindForStatus(
+  wide,
+  undefined
+);
+const fromConcrete: NeedsInputAttentionKind = needsInputAttentionKindForStatus(wide, 'question');
+void fromNullable;
+void fromUndefined;
+void fromConcrete;

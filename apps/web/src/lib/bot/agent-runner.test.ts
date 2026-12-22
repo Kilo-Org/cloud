@@ -33,7 +33,10 @@ import {
 } from '@/lib/slack-bot/gitlab-repository-context';
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
-import { botInferenceAuthorization } from './inference-authorization';
+import {
+  botInferenceAuthorization,
+  BotInferenceReconnectRequired,
+} from './inference-authorization';
 import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
@@ -61,6 +64,8 @@ const mockPrepareSession = jest.fn<
   [unknown]
 >();
 const mockInitiateFromPreparedSession = jest.fn<Promise<void>, []>();
+const mockPromptLinkAccount = jest.fn<Promise<void>, [unknown]>(async () => {});
+let mockPostsLinkPromptToThread = false;
 
 jest.mock('ai', () => ({
   ToolLoopAgent: jest.fn().mockImplementation((options: AgentOptions) => {
@@ -76,23 +81,33 @@ jest.mock('@ai-sdk/openai-compatible', () => ({
 }));
 jest.mock('./inference-authorization', () => ({
   botInferenceAuthorization: jest.fn(async () => null),
+  BotInferenceReconnectRequired: class BotInferenceReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  },
 }));
 jest.mock('./platform-helpers', () => ({
   isBotUserAccountAvailable: jest.fn(() => true),
 }));
 jest.mock('./cloud-agent-authorization', () => ({
   botCloudAgentToken: jest.fn(async () => null),
-  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
+  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  },
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
     documentationUrl: 'https://kilo.ai/docs',
+    postsLinkPromptToThread: mockPostsLinkPromptToThread,
     getConversationContext: () => mockGetConversationContext(),
     getRequesterInfo: (params: unknown) => mockGetRequesterInfo(params),
     withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
     getIdentity: jest.fn(async () => ({ platform: 'github', teamId: 'team-1', userId: 'u-1' })),
-    promptLinkAccount: jest.fn(async () => {}),
+    promptLinkAccount: (params: unknown) => mockPromptLinkAccount(params),
   }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
@@ -723,4 +738,131 @@ it('continues spawning when requester info lookup fails', async () => {
   expect(result.startedCloudAgentSession).toBe(true);
   expect(mockPrepareSession).toHaveBeenCalledTimes(1);
   warn.mockRestore();
+});
+
+describe('reconnect prompt deduplication', () => {
+  afterEach(() => {
+    mockPostsLinkPromptToThread = false;
+    mockPromptLinkAccount.mockClear();
+  });
+
+  it('suppresses duplicate finalText on platforms whose link prompt posts publicly into the thread', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest
+      .mocked(botInferenceAuthorization)
+      .mockRejectedValueOnce(new BotInferenceReconnectRequired());
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('keeps fallback finalText when no trigger message is available to post a link prompt', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest
+      .mocked(botInferenceAuthorization)
+      .mockRejectedValueOnce(new BotInferenceReconnectRequired());
+    const { rawMessage: _unused, ...params } = runParams('github');
+
+    const result = await runBotAgent(params);
+
+    expect(mockPromptLinkAccount).not.toHaveBeenCalled();
+    expect(result.replyAlreadyPosted).toBe(false);
+    expect(result.finalText).toBe(
+      'Mention Kilo again to get a link to reconnect your Kilo account.'
+    );
+  });
+
+  it('keeps finalText on Slack where the link prompt is ephemeral', async () => {
+    mockPostsLinkPromptToThread = false;
+    jest
+      .mocked(botInferenceAuthorization)
+      .mockRejectedValueOnce(new BotInferenceReconnectRequired());
+
+    const result = await runBotAgent(runParams('slack'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.replyAlreadyPosted).toBe(false);
+    expect(result.finalText).toBe(
+      'Reconnect your Kilo account for this installation, then mention Kilo again.'
+    );
+  });
+
+  it('suppresses duplicate finalText when inference reconnect fails mid-run on a public-prompt platform', async () => {
+    mockPostsLinkPromptToThread = true;
+    mockGenerate.mockRejectedValueOnce(new BotInferenceReconnectRequired());
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('suppresses duplicate finalText when Cloud Agent launch requires reconnect on a public-prompt platform', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('posts only one link prompt when launch reconnect is followed by mid-run inference reconnect', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await spawnTool.execute(toolInput);
+      throw new BotInferenceReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('posts only one link prompt when parallel spawn tool calls both require reconnect', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValue(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await Promise.all([spawnTool.execute(toolInput), spawnTool.execute(toolInput)]);
+      return { text: 'Please reconnect.' };
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('retries posting the link prompt after a transient failure in the same run', async () => {
+    mockPostsLinkPromptToThread = true;
+    mockPromptLinkAccount.mockRejectedValueOnce(new Error('transient post error'));
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await expect(spawnTool.execute(toolInput)).rejects.toThrow('transient post error');
+      throw new BotInferenceReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(2);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
 });

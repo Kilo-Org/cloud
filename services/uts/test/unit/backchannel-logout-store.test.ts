@@ -389,14 +389,14 @@ describe('backchannel logout session revocation', () => {
         statement => statement.kind === 'update' && statement.table === 'sandbox_grants'
       )?.setColumns
     ).toEqual(['status', 'endedAt']);
-    expect(
-      state.statements.some(
-        statement =>
-          statement.kind === 'execute' &&
-          statement.text.includes("'subject'") &&
-          statement.params?.includes('acct-a')
-      )
-    ).toBe(true);
+    const subjectCutoff = state.statements.find(
+      statement =>
+        statement.kind === 'execute' &&
+        statement.text.includes("'subject'") &&
+        statement.params?.includes('acct-a')
+    );
+    expect(subjectCutoff).toBeDefined();
+    expect(subjectCutoff?.params).toContain(70);
     expect(
       state.statements.find(
         statement => statement.kind === 'update' && statement.table === 'accounts'

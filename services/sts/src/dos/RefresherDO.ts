@@ -1,7 +1,7 @@
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -33,7 +33,6 @@ import {
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
 import { createEncryptionKey, importSealKey } from '../crypto/aes';
-import { sha256Base64Url } from '../crypto/hash';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
@@ -78,6 +77,57 @@ const KNOWN_WORKLOADS_SINCE_KEY = 'manager-known-workloads-since';
 const POLICY_ALIASES_KEY = 'policy-aliases-v1';
 const PolicyAliasesSchema = z.strictObject({ hash: z.string(), aliases: z.array(z.string()) });
 type RefresherState = typeof schema.refresherState.$inferSelect;
+
+/** How long a cached bundle push may skip full resolution before it is revalidated. */
+const PUSH_CACHE_TTL_MS = 3 * REFRESH_INTERVAL_MS;
+/** Maximum number of workloads whose push metadata stays cached. */
+const MAX_PUSH_CACHE_ENTRIES = 512;
+
+type PushedBundleCacheEntry = {
+  policyHash: string;
+  etag: string;
+  /** Per-secret retention stamps the last full push sent. */
+  retainedSince: RetainedSinceMap;
+  /** The folder retention sidecar the last full push was resolved against. */
+  folderRetainedSince: RetainedSinceMap;
+  folderContentGeneration: number;
+  ownCopyId: number;
+  sharedCopyId: number;
+  policyId: number;
+  storedAt: number;
+};
+
+const folderCopyIds = new WeakMap<FolderCopy, number>();
+let nextFolderCopyId = 1;
+const policyIds = new WeakMap<Policy, number>();
+let nextPolicyId = 1;
+
+function folderCopyId(copy: FolderCopy): number {
+  let id = folderCopyIds.get(copy);
+  if (id === undefined) {
+    id = nextFolderCopyId++;
+    folderCopyIds.set(copy, id);
+  }
+  return id;
+}
+
+function policyObjectId(policy: Policy): number {
+  let id = policyIds.get(policy);
+  if (id === undefined) {
+    id = nextPolicyId++;
+    policyIds.set(policy, id);
+  }
+  return id;
+}
+
+function sameRetainedSince(left: RetainedSinceMap, right: RetainedSinceMap): boolean {
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(right, key) || left[key] !== right[key]) return false;
+  }
+  return true;
+}
 
 /**
  * A folder copy with its own age, and whether its last read failed (it is then served stale).
@@ -186,8 +236,8 @@ function dueAt(state: RefresherState): number {
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
  * merge into one. It also owns the policy-change, reference and duplicate-value audit events. A stub can
  * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundleV2`, `refreshAll` and `alarm` is ECMAScript-private: no
- * caller reaches the folder seal key or the manager's folders.
+ * `requestWebhookRefresh`, `buildBundleV2`, `knownWorkloads`, `refreshAll` and `alarm` is
+ * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -220,6 +270,8 @@ export class RefresherDO extends DurableObject<Env> {
   >();
   /** Bumped on every committed folder write so an in-flight decrypt never evicts a newer copy. */
   #folderCacheGeneration = 0;
+  /** Bumped whenever a folder copy is resealed or normalized, invalidating cached pushes. */
+  #folderContentGeneration = 0;
   #webhookInitialized = false;
   /** The policy hash this instance has reconciled (its audit row committed); null until it has. */
   #policyReconciledHash: string | null = null;
@@ -229,13 +281,10 @@ export class RefresherDO extends DurableObject<Env> {
   #cachedDuplicateCount: number | null = null;
   /**
    * The last successful push per workload: its policy hash, the ETag the bundle object
-   * stored for it, and a signature of the resolved content. An identical next push
-   * touches the row instead of transferring the secrets again.
+   * stored for it, and the folder/policy identities it was resolved from. An unchanged
+   * next push touches the row instead of resolving secrets or transferring them again.
    */
-  readonly #lastPushedBundle = new Map<
-    string,
-    { policyHash: string; etag: string; contentSignature: string }
-  >();
+  readonly #lastPushedBundle = new Map<string, PushedBundleCacheEntry>();
   /** The historical index's floor, read or stamped once per object lifetime. */
   #knownWorkloadsFloor: number | null = null;
   /** Workloads whose index marker this object lifetime has already seen or written. */
@@ -344,9 +393,10 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /**
-   * Every workload this object has ever claimed a bundle fill for, including workloads
-   * whose policies were since removed: the fill-id keys are never deleted, so they double
-   * as the historical workload index the secret-CRUD `/shared` delete gate scans.
+   * Every workload in the historical workload index the secret-CRUD `/shared` delete gate
+   * scans: the union of `manager-fill:` keys and pushed-workload `manager-known-workload:` keys
+   * (including pushed workloads and removed policies, since keys are never deleted). Also returns
+   * the persisted warm-up floor as `indexedSinceMs`.
    */
   async knownWorkloads(
     capability?: string
@@ -420,7 +470,8 @@ export class RefresherDO extends DurableObject<Env> {
     if (policy === null) return { status: 'no_policy' };
     this.#noteKnownWorkload(workload);
     const now = Date.now();
-    const stored = await this.#storedView();
+    const folder = bundleFolder(policy);
+    const stored = await this.#storedView(folder.root === '/ci');
     const state = this.#state(now);
     const current = stored !== null && now - stored.fetchedAt <= SNAPSHOT_FILL_MAX_AGE_MS;
     if (stored !== null && state.failures === 0) {
@@ -431,7 +482,7 @@ export class RefresherDO extends DurableObject<Env> {
     }
 
     const ciHeldBack =
-      bundleFolder(policy).root === '/ci' &&
+      folder.root === '/ci' &&
       current &&
       state.ciFailedAt !== null &&
       now - state.ciFailedAt < REFRESH_INTERVAL_MS;
@@ -620,6 +671,12 @@ export class RefresherDO extends DurableObject<Env> {
       if (ciFailure !== null) this.#saveCiShared(false);
       this.#folderCacheGeneration += 1;
       for (const { folder, etag, sealed, copy, retainedSince } of writes) {
+        if (
+          sealed !== null ||
+          !sameRetainedSince(retainedSince, stored.get(folder)?.retainedSince ?? {})
+        ) {
+          this.#invalidatePushedBundles();
+        }
         if (sealed === null) {
           // The copy needed no reseal, but its retention sidecar can still have changed
           // (a first stamp on a pre-tracking snapshot): persist it either way.
@@ -857,6 +914,7 @@ export class RefresherDO extends DurableObject<Env> {
   async #pushAll(view: ManagerView): Promise<void> {
     const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
     const index = viewIndexer();
+    const folderContentGeneration = this.#folderContentGeneration;
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
         // A policy that never held secrets and was never pushed to has no bundle object worth
@@ -864,99 +922,96 @@ export class RefresherDO extends DurableObject<Env> {
         // empty overwrite.
         if (policy.secrets.length === 0 && !this.#isKnownWorkload(policy.workload)) return;
         this.#noteKnownWorkload(policy.workload);
-        const built = await this.#bundleFor(policy, view, false, index);
+        const own = ownFolder(policy, view);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
-        if (built === null) return;
-        const bundle = built.bundle;
+        if (own === null) return;
         const emptyPushedKey = `${EMPTY_BUNDLE_PUSHED_PREFIX}${policy.workload}`;
-        if (policy.secrets.length === 0) {
-          if (this.ctx.storage.kv.get<string>(emptyPushedKey) === bundle.policyHash) return;
-        } else if (this.ctx.storage.kv.get(emptyPushedKey) !== undefined) {
-          // A policy that grew secrets must push its empty bundle again if it later shrinks to none.
-          this.ctx.storage.kv.delete(emptyPushedKey);
-        }
+        const bundleObject = bundleObjectName(this.#config.environment, policy.workload);
         try {
           const stub = getBundleStub(this.env, this.#config, policy.workload, {
             retry: stubRetryForDeadline(deadlineAt),
           });
-          // Identical resolved content under the same policy hash: touch the stored row
-          // instead of transferring the secrets again. A `miss`, or any RPC error from
-          // an older bundle object that has no `touchBundleV2` yet (mixed-version
-          // rollout), falls through to the full push below.
-          // Store only a SHA-256 digest of the resolved content — never retain plaintext secret
-          // values in memory across refresh cycles.
-          const contentSignature = await sha256Base64Url(
-            JSON.stringify({
-              secrets: bundle.secrets,
-              missing: bundle.missing,
-            })
-          );
-          const bundleObject = bundleObjectName(this.#config.environment, policy.workload);
-          const lastPushed = this.#lastPushedBundle.get(policy.workload);
-          let status: string | undefined;
-          let storedEtag: string | undefined;
+          const nowMs = Date.now();
+          const cached = this.#cachedPush(policy, own, nowMs, folderContentGeneration);
           let touchFailed = false;
-          if (
-            lastPushed !== undefined &&
-            lastPushed.policyHash === bundle.policyHash &&
-            lastPushed.contentSignature === contentSignature
-          ) {
+          if (cached !== undefined) {
+            if (policy.secrets.length === 0) {
+              if (this.ctx.storage.kv.get<string>(emptyPushedKey) === cached.policyHash) return;
+            } else if (this.ctx.storage.kv.get(emptyPushedKey) !== undefined) {
+              this.ctx.storage.kv.delete(emptyPushedKey);
+            }
+            // Recompute advisory staleness from the current clock even when secret resolution
+            // is skipped: a retained last-good entry ages past the stale window without any
+            // folder or policy change.
+            const retainedStale = Object.values(cached.retainedSince).some(
+              retainedAt => nowMs - retainedAt > STALE_AFTER_MS
+            );
             try {
               const touch = await withCallScope({ deadlineAt }, async () =>
                 plainRpcResult(
                   stub.touchBundleV2(
                     {
-                      workload: bundle.workload,
-                      expectedPolicyHash: lastPushed.policyHash,
-                      expectedEtag: lastPushed.etag,
-                      generation: bundle.generation,
-                      fetchedAt: bundle.fetchedAt,
-                      stale: bundle.stale,
+                      workload: policy.workload,
+                      expectedPolicyHash: cached.policyHash,
+                      expectedEtag: cached.etag,
+                      generation: view.generation,
+                      fetchedAt: new Date(own.fetchedAt).toISOString(),
+                      stale: view.stale || own.stale || retainedStale,
                     },
-                    built.retainedSince,
+                    cached.retainedSince,
                     await mintDoCapability(this.env, 'BundleDO', 'touchBundleV2', bundleObject)
                   )
                 )
               );
-              if (touch.status === 'ok') {
-                status = 'stored';
-                storedEtag = lastPushed.etag;
-              }
+              if (touch.status === 'ok') return;
             } catch {
               // Older bundle object or a failed touch RPC: recreate the stub (per Cloudflare's
               // DO stub contract) before falling back to the full push.
               touchFailed = true;
             }
           }
-          if (status === undefined) {
-            const pushStub = touchFailed
-              ? getBundleStub(this.env, this.#config, policy.workload, {
-                  retry: stubRetryForDeadline(deadlineAt),
-                })
-              : stub;
-            const pushed = await withCallScope({ deadlineAt }, async () =>
-              plainRpcResult(
-                pushStub.putBundleV2(
-                  bundle,
-                  built.retainedSince,
-                  await mintDoCapability(this.env, 'BundleDO', 'putBundleV2', bundleObject)
-                )
+          // Any folder change, retention-sidecar change, TTL expiry, or touch miss/error falls
+          // back to resolving the bundle and pushing its content in full.
+          const built = await this.#bundleFor(policy, view, false, index);
+          if (built === null) return;
+          const bundle = built.bundle;
+          if (policy.secrets.length === 0) {
+            if (this.ctx.storage.kv.get<string>(emptyPushedKey) === bundle.policyHash) return;
+          } else if (this.ctx.storage.kv.get(emptyPushedKey) !== undefined) {
+            // A policy that grew secrets must push its empty bundle again if it later shrinks to none.
+            this.ctx.storage.kv.delete(emptyPushedKey);
+          }
+          const pushStub = touchFailed
+            ? getBundleStub(this.env, this.#config, policy.workload, {
+                retry: stubRetryForDeadline(deadlineAt),
+              })
+            : stub;
+          const pushed = await withCallScope({ deadlineAt }, async () =>
+            plainRpcResult(
+              pushStub.putBundleV2(
+                bundle,
+                built.retainedSince,
+                await mintDoCapability(this.env, 'BundleDO', 'putBundleV2', bundleObject)
               )
-            );
-            status = pushed.status;
-            if (pushed.status === 'stored') storedEtag = pushed.etag;
-          }
-          if (status === 'stored' && storedEtag !== undefined) {
-            this.#lastPushedBundle.set(policy.workload, {
+            )
+          );
+          if (pushed.status === 'stored') {
+            this.#setLastPushedBundle(policy.workload, {
               policyHash: bundle.policyHash,
-              etag: storedEtag,
-              contentSignature,
+              etag: pushed.etag,
+              retainedSince: { ...built.retainedSince },
+              folderRetainedSince: { ...own.retainedSince },
+              folderContentGeneration,
+              ownCopyId: folderCopyId(own.copy),
+              sharedCopyId: folderCopyId(own.shared),
+              policyId: policyObjectId(policy),
+              storedAt: Date.now(),
             });
+            if (policy.secrets.length === 0) {
+              this.ctx.storage.kv.put(emptyPushedKey, bundle.policyHash);
+            }
           }
-          if (policy.secrets.length === 0 && status === 'stored') {
-            this.ctx.storage.kv.put(emptyPushedKey, bundle.policyHash);
-          }
-          if (status === 'mismatch') {
+          if (pushed.status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {
               workload: policy.workload,
             });
@@ -969,6 +1024,43 @@ export class RefresherDO extends DurableObject<Env> {
         }
       })
     );
+  }
+
+  #invalidatePushedBundles(): void {
+    this.#folderContentGeneration += 1;
+    this.#lastPushedBundle.clear();
+  }
+
+  #setLastPushedBundle(workload: string, entry: PushedBundleCacheEntry): void {
+    this.#lastPushedBundle.delete(workload);
+    while (this.#lastPushedBundle.size >= MAX_PUSH_CACHE_ENTRIES) {
+      const oldest = this.#lastPushedBundle.keys().next().value;
+      if (oldest === undefined) break;
+      this.#lastPushedBundle.delete(oldest);
+    }
+    this.#lastPushedBundle.set(workload, entry);
+  }
+
+  #cachedPush(
+    policy: Policy,
+    own: DatedCopy,
+    nowMs: number,
+    folderContentGeneration: number
+  ): PushedBundleCacheEntry | undefined {
+    const entry = this.#lastPushedBundle.get(policy.workload);
+    if (entry === undefined) return undefined;
+    if (
+      nowMs - entry.storedAt > PUSH_CACHE_TTL_MS ||
+      entry.folderContentGeneration !== folderContentGeneration ||
+      entry.policyId !== policyObjectId(policy) ||
+      entry.ownCopyId !== folderCopyId(own.copy) ||
+      entry.sharedCopyId !== folderCopyId(own.shared) ||
+      !sameRetainedSince(entry.folderRetainedSince, own.retainedSince)
+    ) {
+      this.#lastPushedBundle.delete(policy.workload);
+      return undefined;
+    }
+    return entry;
   }
 
   async #fillResult(
@@ -1086,9 +1178,15 @@ export class RefresherDO extends DurableObject<Env> {
 
   async #storedFolders(): Promise<Map<schema.SnapshotFolder, StoredFolder>> {
     const kv = this.ctx.storage.kv;
-    // Capture SQL and KV before decryption yields to a concurrent refresh.
+    // Capture SQL and KV before decryption yields to a concurrent refresh. Metadata is narrow
+    // so warm cache hits never materialize sealed ciphertext blobs.
     const rows = this.#db
-      .select()
+      .select({
+        folder: schema.managerFolder.folder,
+        etag: schema.managerFolder.etag,
+        fetchedAt: schema.managerFolder.fetchedAt,
+        iv: schema.managerFolder.iv,
+      })
       .from(schema.managerFolder)
       .all()
       .map(row => ({
@@ -1106,10 +1204,9 @@ export class RefresherDO extends DurableObject<Env> {
         sharedRow !== undefined &&
         row.fetchedAt === sharedRow.fetchedAt &&
         row.iv === sharedRow.iv &&
-        row.ciphertext === sharedRow.ciphertext &&
         snapshots.sameSidecar(row.sidecar, sharedRow.sidecar)
     );
-    const misses = rows.filter(row => {
+    const missedRows = rows.filter(row => {
       if (row === sharedPair) return false;
       const cached = this.#cachedFolders.get(row.folder);
       if (
@@ -1129,6 +1226,30 @@ export class RefresherDO extends DurableObject<Env> {
       }
       return true;
     });
+    // Read ciphertext only for misses, still synchronously with the metadata and KV capture.
+    const misses: Array<(typeof missedRows)[number] & { ciphertext: string }> = [];
+    if (missedRows.length > 0) {
+      const ciphertexts = new Map(
+        this.#db
+          .select({
+            folder: schema.managerFolder.folder,
+            ciphertext: schema.managerFolder.ciphertext,
+          })
+          .from(schema.managerFolder)
+          .where(
+            inArray(
+              schema.managerFolder.folder,
+              missedRows.map(row => row.folder)
+            )
+          )
+          .all()
+          .map(row => [row.folder, row.ciphertext] as const)
+      );
+      for (const row of missedRows) {
+        const ciphertext = ciphertexts.get(row.folder);
+        if (ciphertext !== undefined) misses.push({ ...row, ciphertext });
+      }
+    }
     const inlineSources: {
       folder: schema.SnapshotFolder;
       iv: string;
@@ -1174,7 +1295,7 @@ export class RefresherDO extends DurableObject<Env> {
             fetchedAt: row.fetchedAt,
             copy: opened.copy,
           });
-          if (row === sharedRow && sharedPair !== undefined) {
+          if (row.folder === sharedRow?.folder && sharedPair !== undefined) {
             inlineSources.push({
               folder: sharedPair.folder,
               iv: sharedPair.iv,
@@ -1218,6 +1339,7 @@ export class RefresherDO extends DurableObject<Env> {
   ): void {
     // Normalize deployed inline snapshots even if the manager is down. A refresh that won
     // while decryption was in flight owns the slot; never overwrite its newer ciphertext.
+    let normalized = false;
     this.ctx.storage.transactionSync(() => {
       for (const { folder, iv, etag, fetchedAt, copy, sealed } of inline) {
         const updated = this.ctx.storage.sql
@@ -1239,11 +1361,14 @@ export class RefresherDO extends DurableObject<Env> {
             fetchedAt,
             copy,
           });
+          normalized = true;
         } else if (this.#cachedFolders.get(folder)?.iv === iv) {
           this.#folderCacheGeneration += 1;
           this.#cachedFolders.delete(folder);
+          normalized = true;
         }
       }
+      if (normalized) this.#invalidatePushedBundles();
     });
   }
 
@@ -1251,7 +1376,9 @@ export class RefresherDO extends DurableObject<Env> {
    * The last successful read of `/workloads` and `/shared`, or null without one, plus the last `/ci`
    * copy where a policy here reads it.
    */
-  async #storedView(): Promise<ManagerView | null> {
+  async #storedView(
+    includeCi: boolean = this.#managerFolders().includes('/ci')
+  ): Promise<ManagerView | null> {
     const generation = this.ctx.storage.kv.get<number>(MANAGER_GENERATION_KEY) ?? 0;
     // Capture refresh status with the generation and folder rows, before decryption yields.
     const state = this.#state(Date.now());
@@ -1259,9 +1386,7 @@ export class RefresherDO extends DurableObject<Env> {
     const workloads = stored.get('/workloads');
     const shared = stored.get('/shared');
     if (!workloads?.copy || !shared?.copy) return null;
-    const ci = this.#managerFolders().includes('/ci')
-      ? storedCi(stored, state.ciFailedAt !== null)
-      : null;
+    const ci = includeCi ? storedCi(stored, state.ciFailedAt !== null) : null;
     return {
       workloads: workloads.copy,
       shared: shared.copy,

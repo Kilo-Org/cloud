@@ -45,6 +45,9 @@ import {
   ManualCodeReviewJobInputSchema,
 } from '@/lib/code-reviews/manual-code-review-jobs';
 import {
+  GATE_THRESHOLDS,
+  PERSONAL_REVIEW_PLATFORMS,
+  REVIEW_STYLES,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
   type CodeReviewStoredConfig,
@@ -58,7 +61,7 @@ import {
   storedExclusionFieldsForWrite,
 } from '@/lib/code-reviews/core/branch-exclusion-config';
 
-const PlatformSchema = z.enum(['github', 'gitlab']).default('github');
+const PlatformSchema = z.enum(PERSONAL_REVIEW_PLATFORMS).default('github');
 
 const ManuallyAddedRepositoryInputSchema = z.object({
   id: z.number(),
@@ -106,7 +109,7 @@ function rejectDuplicateRepositoryModelOverrides(
 const SaveReviewConfigInputSchema = z
   .object({
     platform: PlatformSchema,
-    reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']),
+    reviewStyle: z.enum(REVIEW_STYLES),
     focusAreas: z.array(z.string()),
     customInstructions: z.string().optional(),
     modelSlug: z.string(),
@@ -126,7 +129,7 @@ const SaveReviewConfigInputSchema = z
     skipBotPullRequests: z.boolean().optional(),
     // Default off. Offered only on a platform whose adapter can prove ownership.
     autoResolveFixedThreads: z.boolean().optional(),
-    gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
     // Organization-only field. Accepted so a non-null value is refused with an
     // explicit reason instead of being silently dropped; personal review
     // settings never store a compute choice.
@@ -151,7 +154,7 @@ const SaveReviewConfigInputSchema = z
 const PatchReviewConfigInputSchema = z
   .object({
     platform: PlatformSchema,
-    reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']).optional(),
+    reviewStyle: z.enum(REVIEW_STYLES).optional(),
     focusAreas: z.array(z.string()).optional(),
     customInstructions: z.string().optional(),
     modelSlug: z.string().optional(),
@@ -180,7 +183,7 @@ const PatchReviewConfigInputSchema = z
     skipBotPullRequests: z.boolean().optional(),
     // Default off. Omission preserves the stored value (field-merge).
     autoResolveFixedThreads: z.boolean().optional(),
-    gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
     // Organization-only field. Accepted so a non-null value is refused with an
     // explicit reason instead of being silently dropped.
     sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),

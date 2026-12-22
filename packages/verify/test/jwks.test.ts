@@ -144,6 +144,170 @@ it('skips mismatched algorithm metadata and private AKP material', async () => {
   expect([...imported.tokenKeys.keys()]).toEqual(['valid']);
 });
 
+it('accepts extra metadata on AKP keys and skips non-signature AKP keys', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  const keys = [
+    {
+      ...modern.jwk,
+      kid: 'extra-sig',
+      use: 'sig',
+      key_ops: ['verify'],
+      x5t: 'thumbprint',
+      custom: 'metadata',
+    },
+    {
+      ...modern.jwk,
+      kid: 'extra-no-use',
+      use: undefined,
+      key_ops: ['verify'],
+      custom: { nested: true },
+    },
+    { ...modern.jwk, kid: 'enc', use: 'enc' },
+  ];
+  const imported = await importKeySet({ keys }, 'sts');
+  expect([...imported.tokenKeys.keys()]).toEqual(['extra-sig', 'extra-no-use']);
+  for (const kid of ['extra-sig', 'extra-no-use']) {
+    const key = imported.tokenKeys.get(kid);
+    expect(key).toBeInstanceOf(CryptoKey);
+    expect(key?.type).toBe('public');
+    expect(key?.algorithm.name).toBe('ML-DSA-87');
+    expect(key?.usages).toEqual(['verify']);
+  }
+  expect(imported.tokenKeys.has('enc')).toBe(false);
+});
+
+describe('AKP key reuse and rotation', () => {
+  it('reuses unchanged AKP token and feed keys without importing', async () => {
+    const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
+    const body = { keys: [token.jwk, feed.jwk] };
+    const first = await importKeySet(body, 'uts');
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const second = await importKeySet(body, 'uts', first.reuse);
+      expect(imports).not.toHaveBeenCalled();
+      expect(second.tokenKeys.get(token.kid)).toBe(first.tokenKeys.get(token.kid));
+      expect(second.feedKeys.get(feed.kid)).toBe(first.feedKeys.get(feed.kid));
+      expect(second.reuse.get(`token:${token.kid}`)?.key).toBe(first.tokenKeys.get(token.kid));
+      expect(second.reuse.get(`feed:${feed.kid}`)?.key).toBe(first.feedKeys.get(feed.kid));
+    } finally {
+      imports.mockRestore();
+    }
+  });
+
+  it('re-imports a rotated AKP key under the same kid and keeps other keys reused', async () => {
+    const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
+    const first = await importKeySet({ keys: [token.jwk, feed.jwk] }, 'uts');
+    const rotated = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+    const rotatedJwk = { ...rotated.jwk, kid: token.kid };
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const second = await importKeySet({ keys: [rotatedJwk, feed.jwk] }, 'uts', first.reuse);
+      expect(imports).toHaveBeenCalledTimes(1);
+      expect(second.tokenKeys.get(token.kid)).not.toBe(first.tokenKeys.get(token.kid));
+      expect(second.feedKeys.get(feed.kid)).toBe(first.feedKeys.get(feed.kid));
+      expect(second.reuse.get(`token:${token.kid}`)).toEqual({
+        material: rotated.jwk.pub,
+        key: second.tokenKeys.get(token.kid),
+      });
+    } finally {
+      imports.mockRestore();
+    }
+  });
+
+  it('re-imports a kid that rotates between OKP and AKP in either direction', async () => {
+    const classical = await createIssuer(STS_ISSUER, '', 'EdDSA');
+    const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+    const modernJwk = { ...modern.jwk, kid: classical.kid };
+    const first = await importKeySet({ keys: [classical.jwk] }, 'sts');
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const second = await importKeySet({ keys: [modernJwk] }, 'sts', first.reuse);
+      expect(imports).toHaveBeenCalledTimes(1);
+      expect(second.tokenKeys.get(classical.kid)).not.toBe(first.tokenKeys.get(classical.kid));
+      expect(second.reuse.get(`token:${classical.kid}`)?.material).toBe(modern.jwk.pub);
+
+      const third = await importKeySet({ keys: [classical.jwk] }, 'sts', second.reuse);
+      expect(imports).toHaveBeenCalledTimes(2);
+      expect(third.tokenKeys.get(classical.kid)).not.toBe(second.tokenKeys.get(classical.kid));
+      expect(third.reuse.get(`token:${classical.kid}`)?.material).toBe(classical.jwk['x']);
+    } finally {
+      imports.mockRestore();
+    }
+  });
+
+  it('reuses an AKP key across a JWKS refresh and keeps a positive verification cached', async () => {
+    const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+    h.stsJwks.keys = [modern.jwk];
+    const token = await sign(modern, stsClaims());
+    const verifyToken = () =>
+      h.verifier.verify(bearer(token), { issuer: 'sts', scope: SCOPE }, h.ctx);
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    const verifies = vi.spyOn(crypto.subtle, 'verify');
+    try {
+      expect(await verifyToken()).toMatchObject({ ok: true });
+      expect(imports).toHaveBeenCalledTimes(1);
+      expect(verifies).toHaveBeenCalledTimes(1);
+      imports.mockClear();
+      verifies.mockClear();
+
+      advance(JWKS_REFRESH_AFTER_MS);
+      expect(await verifyToken()).toMatchObject({ ok: true });
+      await drain(h.background);
+      expect(h.stsJwks.calls).toBe(2);
+      expect(imports).not.toHaveBeenCalled();
+
+      expect(await verifyToken()).toMatchObject({ ok: true });
+      expect(verifies).not.toHaveBeenCalled();
+    } finally {
+      imports.mockRestore();
+      verifies.mockRestore();
+    }
+  });
+
+  it('invalidates an AKP key and cached verification when its pub material rotates under the same kid', async () => {
+    const original = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+    const { privateKey, publicKey } = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const exported = await exportJWK(publicKey);
+    const rotated: Issuer = {
+      issuer: STS_ISSUER,
+      kid: original.kid,
+      jwk: { ...exported, kid: original.kid, alg: 'ML-DSA-87', use: 'sig' },
+      privateKey,
+    };
+    h.stsJwks.keys = [original.jwk];
+    const oldToken = await sign(original, stsClaims());
+    const newToken = await sign(rotated, stsClaims());
+    const verifyToken = (token: string) =>
+      h.verifier.verify(bearer(token), { issuer: 'sts', scope: SCOPE }, h.ctx);
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      expect(await verifyToken(oldToken)).toMatchObject({ ok: true });
+      expect(imports).toHaveBeenCalledTimes(1);
+      imports.mockClear();
+
+      h.stsJwks.keys = [rotated.jwk];
+      advance(JWKS_REFRESH_AFTER_MS);
+      // Revalidates the cached old token while starting the due key-set refresh.
+      expect(await verifyToken(oldToken)).toMatchObject({ ok: true });
+      await drain(h.background);
+      expect(h.stsJwks.calls).toBe(2);
+      expect(imports).toHaveBeenCalledTimes(1);
+
+      expect(await verifyToken(oldToken)).toMatchObject({
+        ok: false,
+        status: 401,
+        reason: 'signature',
+      });
+      expect(await verifyToken(newToken)).toMatchObject({ ok: true });
+      expect(imports).toHaveBeenCalledTimes(1);
+    } finally {
+      imports.mockRestore();
+    }
+  });
+});
+
 describe('foreign STS issuer key set', () => {
   it('refuses a foreign-iss token without fetching another key set', async () => {
     const result = await h.verifier.verify(

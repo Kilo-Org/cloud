@@ -7,7 +7,8 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children }: { children: ReactNode }) => children,
+  Dialog: ({ children, open }: { children: ReactNode; open?: boolean }) => (open ? children : null),
+  DialogTrigger: 'button',
   DialogContent: ({ children }: { children: ReactNode }) => children,
   DialogHeader: ({ children }: { children: ReactNode }) => children,
   DialogTitle: ({ children }: { children: ReactNode }) => children,
@@ -24,7 +25,7 @@ import {
   type ChatGptSharedServicesCardViewProps,
 } from './ChatGptSharedServicesCard';
 
-const CARD_TITLE = 'OpenAI (ChatGPT) for shared services';
+const CARD_TITLE = 'ChatGPT for shared services';
 const CONNECT_LABEL = 'Connect an OpenAI account';
 const USAGE_LINK_SUMMARY = 'View and manage your ChatGPT usage';
 const CONNECTED_AT = '2026-09-16T00:00:00.000Z';
@@ -57,7 +58,8 @@ describe('ChatGptSharedServicesCardView', () => {
 
     expect(html).toContain(CARD_TITLE);
     expect(html).toContain(CONNECT_LABEL);
-    expect(html).toContain('Kilo shared services use it');
+    expect(html).toContain('a separate ChatGPT account for code review and other shared services');
+    expect(html).not.toContain('bg-primary');
     expect(html).not.toContain(USAGE_LINK_SUMMARY);
   });
 
@@ -72,10 +74,10 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
-  it('shows the Use for requests switch beside the Connected badge while enabled', async () => {
+  it('shows the Enabled switch beside the Connected badge while enabled', async () => {
     const html = await render({ status: connectedStatus({ enabled: true }) });
 
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('role="switch"');
     expect(html).toContain('aria-checked="true"');
     expect(html).toContain('>Connected<');
@@ -87,7 +89,7 @@ describe('ChatGptSharedServicesCardView', () => {
 
     expect(html).toContain('>Turned off<');
     expect(html).toContain('Shared services do not use this account until it is turned back on.');
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('aria-checked="false"');
     expect(html).not.toContain('>Connected<');
     expect(html).toContain('Disconnect');
@@ -98,7 +100,7 @@ describe('ChatGptSharedServicesCardView', () => {
       status: { state: 'error', errorMessage: 'Reconnect to continue.' },
     });
 
-    expect(html).not.toContain('Use for requests');
+    expect(html).not.toContain('Enabled');
   });
 
   it('offers reconnect and disconnect for a failed connection', async () => {

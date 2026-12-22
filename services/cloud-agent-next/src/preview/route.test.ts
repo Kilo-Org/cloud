@@ -1107,7 +1107,7 @@ describe('sandbox v1 preview entry', () => {
     }
   );
 
-  it('shares one in-flight credential revalidation across concurrent entry tickets', async () => {
+  it('revalidates credentials independently across concurrent entry tickets', async () => {
     const gate = deferred<boolean>();
     const proof = vi
       .spyOn(sandboxAuth, 'revalidatePreviewCredential')
@@ -1124,12 +1124,11 @@ describe('sandbox v1 preview entry', () => {
           deps
         )
       );
-      await new Promise(resolve => setTimeout(resolve, 0));
-      expect(proof).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(2));
       gate.resolve(true);
       const responses = await Promise.all(requests);
       expect(responses.map(response => response.status)).toEqual([303, 303]);
-      expect(proof).toHaveBeenCalledTimes(1);
+      expect(proof).toHaveBeenCalledTimes(2);
     } finally {
       gate.resolve(true);
       proof.mockRestore();
@@ -1359,6 +1358,44 @@ describe('preview open hop on the worker host', () => {
       env
     );
     expect(response.status).toBe(405);
+  });
+
+  it('accepts a canonical selected target but rejects an uppercase target id', async () => {
+    const ticket = 'a'.repeat(43);
+    const selected = new URLSearchParams({ ticket, target: WORKTREE_ID, port: String(PORT) });
+    const ok = await handlePreviewOpen(
+      new Request(`https://example.test/preview/open?${selected.toString()}`),
+      env
+    );
+    expect(ok.status).toBe(303);
+    const location = new URL(ok.headers.get('location') ?? '');
+    expect(location.origin).toBe(WORKTREE_ORIGIN);
+    expect(location.searchParams.get('issuer')).toBe('uts');
+    expect(location.searchParams.get('ticket')).toBe(ticket);
+
+    const uppercase = new URLSearchParams({
+      ticket,
+      target: 'worktree_BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      port: String(PORT),
+    });
+    const rejected = await handlePreviewOpen(
+      new Request(`https://example.test/preview/open?${uppercase.toString()}`),
+      env
+    );
+    expect(rejected.status).toBe(401);
+  });
+
+  it('rejects a malformed opaque ticket on the selected form', async () => {
+    const selected = new URLSearchParams({
+      ticket: 'short',
+      target: WORKTREE_ID,
+      port: String(PORT),
+    });
+    const response = await handlePreviewOpen(
+      new Request(`https://example.test/preview/open?${selected.toString()}`),
+      env
+    );
+    expect(response.status).toBe(401);
   });
 
   it('rejects a non-HTTPS preview open hop on a non-loopback host', async () => {
@@ -1916,20 +1953,24 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
   });
 
-  it('coalesces concurrent access and target lookups for the same deps', async () => {
+  it('does not share concurrent access and target lookup promises across requests', async () => {
     const { deps, validateAccess, resolvePreviewTarget } = fixture();
     const gate = deferred<void>();
     validateAccess.mockImplementation(async () => {
       await gate.promise;
     });
-    const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
-    const second = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
-    await Promise.resolve();
-    gate.resolve();
-    const responses = await Promise.all([first, second]);
-    expect(responses.map(response => response.status)).toEqual([200, 200]);
-    expect(validateAccess).toHaveBeenCalledTimes(1);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+    try {
+      const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      const second = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      await vi.waitFor(() => expect(validateAccess).toHaveBeenCalledTimes(2));
+      gate.resolve();
+      const responses = await Promise.all([first, second]);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+    } finally {
+      gate.resolve();
+    }
   });
 
   it('reuses a successful lookup across sequential requests within the TTL', async () => {
@@ -2000,7 +2041,7 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
   });
 
-  it('coalesces concurrent credential revalidations but never TTL-caches them', async () => {
+  it('revalidates concurrent credentials independently and never TTL-caches them', async () => {
     const credential = {
       kind: 'pat' as const,
       patId: 'pat-1',
@@ -2012,26 +2053,27 @@ describe('preview proxy lookup parallelization and coalescing', () => {
       allocationGeneration: 'allocation-1',
     };
     const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    const gate = deferred<void>();
     try {
       const { deps } = fixture({ workspaceTarget: target });
       const token = workspaceToken({ allocationGeneration: 'allocation-1', credential });
-      const gate = deferred<void>();
       proof.mockImplementationOnce(async () => {
         await gate.promise;
         return true;
       });
       const first = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
       const second = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
-      await Promise.resolve();
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(2));
       gate.resolve();
       const responses = await Promise.all([first, second]);
       expect(responses.map(response => response.status)).toEqual([200, 200]);
-      expect(proof).toHaveBeenCalledTimes(1);
+      expect(proof).toHaveBeenCalledTimes(2);
 
       const sequential = await handlePreviewRequest(workspaceProxyRequest(token), env, deps);
       expect(sequential.status).toBe(200);
-      expect(proof).toHaveBeenCalledTimes(2);
+      expect(proof).toHaveBeenCalledTimes(3);
     } finally {
+      gate.resolve();
       proof.mockRestore();
     }
   });
@@ -2098,6 +2140,48 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     }
   });
 
+  it('does not let an older concurrent lookup overwrite a newer cached target', async () => {
+    const { deps, validateAccess, resolvePreviewTarget, fetchUpstream } = fixture();
+    const newTarget: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: { ...FENCE, allocationRef: 'allocation-ref-2' },
+    };
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    resolvePreviewTarget
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+        return CONTAINERS_TARGET;
+      })
+      .mockResolvedValueOnce(newTarget);
+    const oldRequest = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    await started.promise;
+    const newToken = sessionToken({ allocationRef: 'allocation-ref-2' });
+    const newResponse = await handlePreviewRequest(
+      new Request(`${ORIGIN}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${newToken}` },
+      }),
+      env,
+      deps
+    );
+    expect(newResponse.status).toBe(200);
+    gate.resolve();
+    expect((await oldRequest).status).toBe(200);
+
+    const cachedResponse = await handlePreviewRequest(
+      new Request(`${ORIGIN}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${newToken}` },
+      }),
+      env,
+      deps
+    );
+    expect(cachedResponse.status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+    expect(coordinatesOf(fetchUpstream, 2)).toEqual(newTarget.coordinates);
+  });
+
   it('does not join a stale in-flight lookup after invalidation', async () => {
     const { deps, validateAccess } = fixture();
     const gate = deferred<void>();
@@ -2114,6 +2198,27 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     const responses = await Promise.all([first, second]);
     expect(responses.map(response => response.status)).toEqual([200, 200]);
     expect(validateAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an invalidated in-flight lookup from repopulating the cache', async () => {
+    const { deps, resolvePreviewTarget } = fixture();
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    resolvePreviewTarget.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return CONTAINERS_TARGET;
+    });
+    const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    await started.promise;
+    invalidatePreviewProxyLookup(SESSION_ID, deps);
+    gate.resolve();
+    expect((await first).status).toBe(200);
+
+    resolvePreviewTarget.mockResolvedValue(CONTAINERS_TARGET);
+    const second = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    expect(second.status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
   });
 
   it('does not invalidate cached lookups for unauthenticated entry requests', async () => {
@@ -2257,6 +2362,54 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
     expect(validateAccess).toHaveBeenCalledTimes(3);
   });
+
+  it('bounds per-state invalidation epochs and keeps state invalidation effective after overflow', async () => {
+    const { deps, validateAccess } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+      invalidatePreviewProxyLookup(`state_overflow_target_${i}`, deps);
+    }
+    // Overflowing the per-state epoch map resets it under a new state epoch,
+    // so the previously cached lookup must not be reused.
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+    invalidatePreviewProxyLookup(undefined, deps);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['state epoch overflow', 'deps-wide invalidation'] as const)(
+    'blocks an in-flight lookup from repopulating the cache after %s',
+    async mode => {
+      const { deps, validateAccess, resolvePreviewTarget } = fixture();
+      const started = deferred<void>();
+      const gate = deferred<void>();
+      resolvePreviewTarget.mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+        return CONTAINERS_TARGET;
+      });
+      const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      await started.promise;
+      if (mode === 'state epoch overflow') {
+        for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+          invalidatePreviewProxyLookup(`state_inflight_overflow_target_${i}`, deps);
+        }
+      } else {
+        invalidatePreviewProxyLookup(undefined, deps);
+      }
+      gate.resolve();
+      expect((await first).status).toBe(200);
+      expect(validateAccess).toHaveBeenCalledTimes(1);
+
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+    }
+  );
 
   it('invalidates only the requested target when deps are omitted', async () => {
     const { deps, validateAccess, resolvePreviewTarget } = fixture();
@@ -2543,7 +2696,7 @@ describe('upgraded preview WebSocket revalidation', () => {
     }
   });
 
-  it('shares one credential revalidation between a socket recheck and an overlapping HTTP request', async () => {
+  it('does not share credential revalidation between a socket recheck and an overlapping HTTP request', async () => {
     vi.useFakeTimers();
     const pairs = stubPreviewUpgradeRuntime();
     const generation = 'allocation-1';
@@ -2560,15 +2713,16 @@ describe('upgraded preview WebSocket revalidation', () => {
     const { deps, fetchUpstream, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
     const upstreamSocket = new FakePreviewSocket();
     let resolveSecond!: (valid: boolean) => void;
-    const proof = vi
-      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
-      .mockResolvedValueOnce(true)
-      .mockImplementationOnce(
-        () =>
-          new Promise<boolean>(resolve => {
-            resolveSecond = resolve;
-          })
-      );
+    let calls = 0;
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockImplementation(() => {
+      calls += 1;
+      if (calls === 2) {
+        return new Promise<boolean>(resolve => {
+          resolveSecond = resolve;
+        });
+      }
+      return Promise.resolve(true);
+    });
     const token = workspaceToken({ allocationGeneration: generation, credential });
     try {
       fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
@@ -2590,15 +2744,15 @@ describe('upgraded preview WebSocket revalidation', () => {
       expect(proof).toHaveBeenCalledTimes(2);
 
       const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
-      for (let i = 0; i < 20 && resolveWorkspaceTarget.mock.calls.length < 2; i += 1) {
-        await Promise.resolve();
-      }
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(3));
       expect(resolveWorkspaceTarget).toHaveBeenCalledTimes(2);
-      expect(proof).toHaveBeenCalledTimes(2);
-      resolveSecond(true);
       expect((await http).status).toBe(200);
-      expect(proof).toHaveBeenCalledTimes(2);
+      expect(proof).toHaveBeenCalledTimes(3);
+      resolveSecond(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(proof).toHaveBeenCalledTimes(3);
     } finally {
+      resolveSecond?.(true);
       proof.mockRestore();
       vi.unstubAllGlobals();
       vi.useRealTimers();

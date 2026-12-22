@@ -18,7 +18,7 @@ import {
 import type { UsageAccountingResult } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { sweepAgentBriefings, generatePendingAgentBriefings } from './sweep';
-import { reconcileBriefingCharge, runBriefingSummary, SUMMARY_MAX_ATTEMPTS } from './summary';
+import { reconcileBriefingCharges, runBriefingSummary, SUMMARY_MAX_ATTEMPTS } from './summary';
 import {
   briefingFactsSchema,
   buildBriefingSnapshot,
@@ -29,6 +29,11 @@ import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import * as briefingStore from './store';
 import type { BriefingReportRow } from './store';
 import type { BriefingContext } from '@kilocode/app-shared/agent-briefing';
+
+/** A due time far enough ahead to select a row after pending re-arming. */
+function dueTimestamp(): string {
+  return new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+}
 
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   dispatchAgentBriefingPush: jest.fn().mockResolvedValue(false),
@@ -617,7 +622,9 @@ it('settles a delayed usage delivery against its immutable occurrence generation
     .where(eq(agent_briefing_snapshots.id, row.id));
   const [receipt] = await db.select().from(agent_briefing_snapshots);
   if (!receipt) throw new Error('No receipt');
-  const settled = await reconcileBriefingCharge(receipt);
+  await reconcileBriefingCharges([receipt.id], dueTimestamp());
+  const [settled] = await db.select().from(agent_briefing_snapshots);
+  if (!settled) throw new Error('No receipt');
   expect(settled.summary.costMicrodollars).toBe(42);
   expect(settled.summary.chargeStatus).toBe('settled');
   expect(settled.next_charge_check_at).toBeNull();
@@ -683,7 +690,8 @@ describe('briefing charge reconciliation for retried generations', () => {
   }
 
   async function reconcile(reportId: string) {
-    return reconcileBriefingCharge(await current(reportId));
+    await reconcileBriefingCharges([reportId], dueTimestamp());
+    return current(reportId);
   }
 
   function entries(row: Awaited<ReturnType<typeof current>>, generationId: string) {
@@ -881,6 +889,9 @@ it('limits paid model requests across overlapping scheduler invocations', async 
   const runs = rows.map(row => runBriefingSummary(row.id));
   try {
     await twoStarted;
+    // Wait for the third overlapping invocation to hit the 2-slot cap and return
+    // before releasing the two in-flight fetches so it cannot race into a freed slot.
+    await Promise.race(runs);
     const statuses = await db.select().from(agent_briefing_snapshots);
     expect(statuses.filter(row => row.summary.status === 'running')).toHaveLength(2);
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -1042,6 +1053,7 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     releaseGate = resolve;
   });
   let enteredBlocked = false;
+  let pollDone = false;
   state.blockSettingsFromCall = 1;
   state.settingsGate = gate;
   state.onSettingsBlocked = () => {
@@ -1056,7 +1068,9 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     run = runBriefingSummary(row.id);
     await Promise.race([
       (async () => {
-        while (!enteredBlocked) await new Promise<void>(resolve => setImmediate(resolve));
+        while (!enteredBlocked && !pollDone) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
       })(),
       run,
     ]);
@@ -1074,6 +1088,7 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     ]);
     expect(select).toHaveBeenCalledTimes(11);
   } finally {
+    pollDone = true;
     releaseGate();
     state.blockSettingsFromCall = null;
     state.settingsGate = null;

@@ -10,7 +10,8 @@ jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
 // The dialog primitives are stubbed so the usage-limit content renders as
 // plain markup: Radix portals its content, which no server renderer emits.
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children }: { children: ReactNode }) => children,
+  Dialog: ({ children, open }: { children: ReactNode; open?: boolean }) => (open ? children : null),
+  DialogTrigger: 'button',
   DialogContent: ({ children }: { children: ReactNode }) => children,
   DialogHeader: ({ children }: { children: ReactNode }) => children,
   DialogTitle: ({ children }: { children: ReactNode }) => children,
@@ -20,6 +21,7 @@ jest.mock('@/components/ui/dialog', () => ({
 
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseHTML } from 'linkedom';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { OpenAiChatGptCardView, type OpenAiChatGptCardViewProps } from './OpenAiChatGptCard';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
@@ -35,45 +37,6 @@ function render(props: OpenAiChatGptCardViewProps): string {
 
 function renderStatus(status: OpenAiChatGptStatus): string {
   return render({ status });
-}
-
-/** The class attribute of the reserved-height body wrapper. */
-function bodyClass(html: string): string | undefined {
-  return html.match(/class="([^"]*min-h-\[7rem\][^"]*)"/)?.[1];
-}
-
-/** The opening tag of the reserved-height body wrapper. */
-const BODY_WRAPPER_OPEN = '<div class="flex min-h-[7rem] flex-col justify-center gap-3">';
-
-/** True when `needle` renders inside the element opened by `openTag`. */
-function containsElement(html: string, openTag: string, needle: string): boolean {
-  const start = html.indexOf(openTag);
-  const target = html.indexOf(needle);
-  if (start < 0 || target < start) return false;
-
-  const div = /<\/?div\b/g;
-  div.lastIndex = start;
-  let depth = 0;
-  let match: RegExpExecArray | null;
-  while ((match = div.exec(html))) {
-    if (match[0] === '</div') {
-      depth -= 1;
-      if (depth === 0) return target < match.index;
-    } else {
-      depth += 1;
-    }
-  }
-  return false;
-}
-
-/** The class attribute of the card container itself. */
-function cardClass(html: string): string | undefined {
-  return html.match(/^<div class="([^"]*)"/)?.[1];
-}
-
-/** The card header title text. `CardTitle` renders as `<div class="type-heading">`. */
-function cardTitle(html: string): string | undefined {
-  return html.match(/class="type-heading">([^<]*)</)?.[1];
 }
 
 const STATES: Array<{ label: string; html: string }> = [
@@ -159,7 +122,9 @@ const STATES: Array<{ label: string; html: string }> = [
 describe('OpenAiChatGptCard title', () => {
   it('names the ChatGPT connection so it never reads as the pasted OpenAI API key entry below it', () => {
     for (const state of STATES) {
-      expect(cardTitle(state.html)).toBe('OpenAI (ChatGPT subscription)');
+      expect(parseHTML(state.html).document.querySelector('h3')?.textContent).toBe(
+        'Your ChatGPT subscription'
+      );
     }
   });
 });
@@ -197,12 +162,12 @@ describe('OpenAiChatGptCard connected state', () => {
 
     expect(html).toContain('Connected');
     expect(html).toContain('Connected as user@example.com');
-    expect(html).toContain('Connected on 9/16/2026');
+    expect(html).toContain('since 9/16/2026');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
-  it('shows the Use for requests switch beside the Connected badge while enabled', () => {
+  it('shows the Enabled switch beside the Connected badge while enabled', () => {
     const html = renderStatus({
       state: 'connected',
       email: 'user@example.com',
@@ -211,7 +176,7 @@ describe('OpenAiChatGptCard connected state', () => {
       enabled: true,
     });
 
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('role="switch"');
     expect(html).toContain('aria-checked="true"');
     expect(html).toContain('>Connected<');
@@ -228,7 +193,7 @@ describe('OpenAiChatGptCard connected state', () => {
     });
 
     expect(html).toContain('>Turned off<');
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('aria-checked="false"');
     expect(html).not.toContain('>Connected<');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
@@ -242,7 +207,7 @@ describe('OpenAiChatGptCard connected state', () => {
       errorMessage: RECONNECT_MESSAGE,
     });
 
-    expect(html).not.toContain('Use for requests');
+    expect(html).not.toContain('Enabled');
   });
 
   it('falls back to the account subject when the token has no email claim', () => {
@@ -378,7 +343,7 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
 });
 
 describe('OpenAiChatGptCard loading state', () => {
-  it('renders the reserved-height skeleton instead of any action', () => {
+  it('renders a skeleton instead of connection actions', () => {
     const html = render({ status: undefined });
 
     expect(html).toContain('data-slot="skeleton"');
@@ -466,44 +431,17 @@ describe('OpenAiChatGptCard in-progress states', () => {
   });
 });
 
-describe('OpenAiChatGptCard layout', () => {
-  it('keeps the same card and body container classes in every state', () => {
-    const cardClasses = new Set(STATES.map(state => cardClass(state.html)));
-    const bodyClasses = new Set(STATES.map(state => bodyClass(state.html)));
-
-    expect(STATES).toHaveLength(11);
-    expect(cardClasses.size).toBe(1);
-    expect(bodyClasses.size).toBe(1);
-    expect([...cardClasses][0]).toBeDefined();
-    expect([...bodyClasses][0]).toContain('min-h-[7rem]');
-  });
-
-  it('keeps the same content padding in every state', () => {
-    for (const state of STATES) {
-      expect(state.html).toContain('class="p-6 pt-0"');
+describe('OpenAiChatGptCard organization scope', () => {
+  it.each([{ state: 'disconnected' }, { state: 'connected', email: 'user@example.com' }] as const)(
+    'makes clear that the $state subscription is personal',
+    status => {
+      const html = render({ status, isOrganization: true });
+      expect(html).toContain(
+        'For your requests only. Other members connect their own ChatGPT accounts.'
+      );
+      expect(html).toContain('View models');
     }
-  });
-
-  it('reserves the status column in every state so the title wraps the same with and without a badge', () => {
-    for (const state of STATES) {
-      expect(state.html).toContain('min-w-[7.625rem]');
-    }
-  });
-
-  it('renders the returned-error alert inside the reserved body height', () => {
-    const html = render({
-      status: { state: 'disconnected' },
-      authErrorCode: 'access_denied',
-    });
-    const wrapperOpen = html.indexOf(BODY_WRAPPER_OPEN);
-    const alert = html.indexOf('data-slot="alert"');
-
-    // Inside the wrapper the alert is covered by the reservation in every
-    // state; as a sibling above it the alert would add a row and push the key
-    // list below the card down when it mounts.
-    expect(alert).toBeGreaterThan(wrapperOpen);
-    expect(containsElement(html, BODY_WRAPPER_OPEN, 'data-slot="alert"')).toBe(true);
-  });
+  );
 });
 
 describe('startOpenAiChatGptConnect', () => {

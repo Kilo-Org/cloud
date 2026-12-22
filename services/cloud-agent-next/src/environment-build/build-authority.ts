@@ -1,6 +1,10 @@
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { environmentBuildActorAllowed, type EnvironmentActorAccess } from './access.js';
 import { BuilderRetryableError, type BuilderRefusal } from './builder-errors.js';
+import {
+  ContainerAccountBlockedError,
+  ContainerCapacityUnavailableError,
+} from '../container-concurrency.js';
 import { sameEnvironmentScope, type EnvironmentScope } from './reference.js';
 import type { BuildTrigger } from './sqlite-schema.js';
 
@@ -101,7 +105,18 @@ export function createBuildAuthority(deps: BuildAuthorityDeps) {
           !sameEnvironmentScope(reference, subject.reference)
         )
           return { ok: false, reason: 'configuration_changed' };
-        const access = await accessPromise;
+        let access: EnvironmentActorAccess;
+        try {
+          access = await accessPromise;
+        } catch (error) {
+          if (error instanceof ContainerAccountBlockedError)
+            return { ok: false, reason: 'account_blocked' };
+          if (error instanceof ContainerCapacityUnavailableError)
+            throw new BuilderRetryableError('Container account admission is unavailable', {
+              cause: error,
+            });
+          throw error;
+        }
         if (!environmentBuildActorAllowed(access, subject.trigger))
           return { ok: false, reason: 'actor_unauthorized' };
         return { ok: true };

@@ -429,6 +429,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     }),
 
   getTable: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TableInputSchema)
     .output(TableOutputSchema)
     .query(async ({ input, ctx }) => {

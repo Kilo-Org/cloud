@@ -118,16 +118,29 @@ function runAnnotateIn(dir, env) {
   const bin = join(dir, 'bin');
   const capture = join(dir, 'capture');
   spawnSync('mkdir', ['-p', bin, capture]);
-  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
+  writeFileSync(
+    join(bin, 'sleep'),
+    [
+      '#!/bin/sh',
+      'printf "%s\\n" "$*" >> "$CURL_CAPTURE/sleep"',
+      'printf "token=%s url=%s\\n" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN+set}" "${ACTIONS_ID_TOKEN_REQUEST_URL+set}" >> "$CURL_CAPTURE/sleep-env"',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
   writeFileSync(
     join(bin, 'curl'),
     [
       '#!/bin/sh',
+      'printf "token=%s url=%s\\n" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN+set}" "${ACTIONS_ID_TOKEN_REQUEST_URL+set}" >> "$CURL_CAPTURE/curl-env"',
       'printf "%s\\n" "$@" > "$CURL_CAPTURE/args"',
       'cat > "$CURL_CAPTURE/stdin"',
       'count=$(cat "$CURL_CAPTURE/count" 2>/dev/null || echo 0)',
       'count=$((count + 1)); printf "%s" "$count" > "$CURL_CAPTURE/count"',
       'if [ -n "$CURL_FAIL" ]; then echo "curl: (22) 503" >&2; exit 22; fi',
+      'if [ -n "$CURL_FAIL_ATTEMPTS" ] && [ "$count" -le "$CURL_FAIL_ATTEMPTS" ]; then',
+      '  echo "curl: (22) 503" >&2; exit 22',
+      'fi',
       'echo \'{"id":"annotation-1"}\'',
       '',
     ].join('\n')
@@ -152,7 +165,15 @@ function runAnnotateIn(dir, env) {
       return '';
     }
   };
-  return { result, args: read('args'), stdin: read('stdin'), count: read('count') };
+  return {
+    result,
+    args: read('args'),
+    stdin: read('stdin'),
+    count: read('count'),
+    sleeps: read('sleep').split('\n').filter(Boolean),
+    curlEnv: read('curl-env'),
+    sleepEnv: read('sleep-env'),
+  };
 }
 
 const BASE_ENV = {
@@ -163,13 +184,17 @@ const BASE_ENV = {
   INPUT_VERSION: '1.2.3',
   INPUT_URL: 'https://example.invalid/run',
   CURL_FAIL: '',
+  CURL_FAIL_ATTEMPTS: '',
 };
 
 describe('axiom-deploy-annotation script', () => {
   test('posts one annotation with service, SHA, version and both datasets', () => {
-    const { result, args, stdin, count } = runAnnotate(BASE_ENV);
+    const { result, args, stdin, count, sleeps } = runAnnotate(BASE_ENV);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(count, '1');
+    assert.deepEqual(sleeps, []);
+    assert.match(result.stdout, /Created Axiom annotation for kilo-app deployment aaaaaaaa/);
+    assert.doesNotMatch(result.stdout, /::warning::/);
     assert.match(args, /https:\/\/api\.axiom\.co\/v2\/annotations/);
     // The token travels in the curl stdin config, never in argv.
     assert.doesNotMatch(args, /test-token/);
@@ -185,6 +210,28 @@ describe('axiom-deploy-annotation script', () => {
     assert.match(payload.time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   });
 
+  test('scrubs GitHub OIDC request environment variables before subprocesses', () => {
+    const token = 'oidc-request-token-secret';
+    const url = 'https://token.actions.githubusercontent.com/oidc-request?value=secret';
+    const { result, args, stdin, count, sleeps, curlEnv, sleepEnv } = runAnnotate({
+      ...BASE_ENV,
+      CURL_FAIL_ATTEMPTS: '1',
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: token,
+      ACTIONS_ID_TOKEN_REQUEST_URL: url,
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(count, '2', 'transient retry must exercise both curl and sleep stubs');
+    assert.deepEqual(sleeps, ['2']);
+    assert.equal(curlEnv, 'token= url=\n'.repeat(2), 'stubbed curl must see OIDC vars unset');
+    assert.equal(sleepEnv, 'token= url=\n', 'stubbed sleep must see OIDC vars unset');
+    for (const value of [token, url]) {
+      assert.ok(!result.stdout.includes(value), `stdout leaked ${value}`);
+      assert.ok(!result.stderr.includes(value), `stderr leaked ${value}`);
+      assert.ok(!args.includes(value), `curl args leaked ${value}`);
+      assert.ok(!stdin.includes(value), `curl stdin leaked ${value}`);
+    }
+  });
+
   test('a missing token skips without calling Axiom', () => {
     const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_TOKEN: '' });
     assert.equal(result.status, 0);
@@ -193,10 +240,44 @@ describe('axiom-deploy-annotation script', () => {
   });
 
   test('Axiom failures retry three times then warn without failing', () => {
-    const { result, count } = runAnnotate({ ...BASE_ENV, CURL_FAIL: '1' });
+    const { result, count, sleeps } = runAnnotate({ ...BASE_ENV, CURL_FAIL: '1' });
     assert.equal(result.status, 0, 'an annotation failure must never fail a deploy');
     assert.equal(count, '3');
+    assert.deepEqual(sleeps, ['2', '2'], 'sleep only between failed attempts');
+    assert.match(result.stdout, /Axiom annotation attempt 3\/3 failed \(curl exit 22\)/);
     assert.match(result.stdout, /::warning::Failed to create Axiom annotation/);
+  });
+
+  test('a transient Axiom failure recovers on retry without warning', () => {
+    const { result, count, sleeps } = runAnnotate({ ...BASE_ENV, CURL_FAIL_ATTEMPTS: '1' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(count, '2', 'must stop retrying after the first success');
+    assert.deepEqual(sleeps, ['2']);
+    assert.match(result.stdout, /Axiom annotation attempt 1\/3 failed \(curl exit 22\)/);
+    assert.match(result.stdout, /Created Axiom annotation for kilo-app deployment aaaaaaaa/);
+    assert.doesNotMatch(result.stdout, /::warning::/);
+  });
+
+  test('an empty or unset URL is omitted from the annotation payload', () => {
+    const unsetEnv = { ...BASE_ENV };
+    delete unsetEnv.INPUT_URL;
+    for (const env of [{ ...BASE_ENV, INPUT_URL: '' }, unsetEnv]) {
+      const { result, args, count } = runAnnotate(env);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(count, '1');
+      const payloadLine = args.split('\n').find(line => line.startsWith('{'));
+      assert.ok(payloadLine, `payload missing from curl args: ${args}`);
+      const payload = JSON.parse(payloadLine);
+      assert.equal(Object.hasOwn(payload, 'url'), false);
+      assert.deepEqual(payload.datasets, ['vercel', 'kilocode-app']);
+      assert.equal(payload.type, 'kilo-app-production-deployment');
+      assert.equal(payload.title, 'kilo-app · aaaaaaaa');
+      assert.match(
+        payload.description,
+        new RegExp(`service=kilo-app sha=${SHA} version=1\\.2\\.3`)
+      );
+      assert.match(payload.time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    }
   });
 
   test('an invalid dataset name skips without calling Axiom', () => {
@@ -238,6 +319,58 @@ describe('axiom-deploy-annotation script', () => {
       assert.equal(result.status, 0, JSON.stringify(orgId));
       assert.equal(count, '', JSON.stringify(orgId));
       assert.match(result.stdout, /token or org id is invalid/, JSON.stringify(orgId));
+    }
+  });
+
+  test('accepts lowercase hex SHAs at the minimum and maximum lengths', () => {
+    const cases = [
+      { sha: '0123456', shortSha: '0123456' },
+      { sha: '0123456789abcdef'.repeat(4), shortSha: '01234567' },
+    ];
+    for (const { sha, shortSha } of cases) {
+      const { result, args, count, sleeps } = runAnnotate({ ...BASE_ENV, INPUT_SHA: sha });
+      assert.equal(result.status, 0, `${sha.length}: ${result.stdout}${result.stderr}`);
+      assert.equal(count, '1', `${sha.length}-char SHA must post one annotation`);
+      assert.deepEqual(sleeps, []);
+      assert.doesNotMatch(result.stdout, /::warning::/, `${sha.length}-char SHA must not warn`);
+      assert.match(
+        result.stdout,
+        new RegExp(`Created Axiom annotation for kilo-app deployment ${shortSha}`)
+      );
+      const payload = JSON.parse(args.split('\n').find(line => line.startsWith('{')));
+      assert.equal(payload.title, `kilo-app · ${shortSha}`);
+      assert.equal(payload.description, `service=kilo-app sha=${sha} version=1.2.3`);
+    }
+  });
+
+  test('rejects empty, malformed, wrong-case, and out-of-range SHAs without posting', () => {
+    const unsetEnv = { ...BASE_ENV };
+    delete unsetEnv.INPUT_SHA;
+    const invalidShas = [
+      ['', ''],
+      ['unset', undefined],
+      ['6-char', 'abcdef'],
+      ['65-char', 'a'.repeat(65)],
+      ['uppercase', 'ABCDEF1'],
+      ['mixed case', 'abcdefA'],
+      ['non-hex', 'abcdefg'],
+      ['leading space', ' abcdef1'],
+      ['trailing space', 'abcdef1 '],
+      ['internal space', 'abc def1'],
+      ['trailing newline', 'abcdef1\n'],
+      ['embedded newline', 'abc\ndef1'],
+      ['tab', 'abcdef1\t'],
+    ];
+    for (const [label, sha] of invalidShas) {
+      const env = sha === undefined ? unsetEnv : { ...BASE_ENV, INPUT_SHA: sha };
+      const { result, count } = runAnnotate(env);
+      assert.equal(result.status, 0, `${label}: ${result.stdout}${result.stderr}`);
+      assert.equal(count, '', `${label} SHA must not call Axiom`);
+      assert.match(
+        result.stdout,
+        /::warning::Skipping deployment annotation because the SHA is invalid/,
+        `${label}: ${result.stdout}`
+      );
     }
   });
 });

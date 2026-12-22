@@ -14,6 +14,7 @@ import tempfile
 # only and never by itself permission for new inference.
 CAP = Decimal("250")
 CANDIDATE_CAP = 10
+MODES = ("efficient", "frontier")
 SCHEMA = "router-campaign-ledger-v2"
 # Programme policy ceiling for cumulative new inference. Historical totals are
 # never constants: they derive from the immutable imported rows (origin snapshot).
@@ -29,8 +30,9 @@ MANIFEST_VERSION = 6
 
 
 def grant_tables(db):
+    mode_check = ",".join(repr(mode) for mode in MODES)
     db.execute("CREATE TABLE IF NOT EXISTS campaign_prospective_grant (id TEXT PRIMARY KEY,approval_json TEXT NOT NULL,approval_bytes BLOB NOT NULL,approval_sha256 TEXT NOT NULL,historical_rows_json TEXT NOT NULL,created REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS campaign_prospective_candidates (grant_id TEXT NOT NULL,router TEXT NOT NULL CHECK(router IN ('efficient','frontier')),fingerprint TEXT UNIQUE NOT NULL,PRIMARY KEY(grant_id,router))")
+    db.execute(f"CREATE TABLE IF NOT EXISTS campaign_prospective_candidates (grant_id TEXT NOT NULL,router TEXT NOT NULL CHECK(router IN ({mode_check})),fingerprint TEXT UNIQUE NOT NULL,PRIMARY KEY(grant_id,router))")
     db.execute("CREATE TABLE IF NOT EXISTS campaign_prospective_amendments (id TEXT PRIMARY KEY,grant_id TEXT NOT NULL,approval_json TEXT NOT NULL,approval_bytes BLOB NOT NULL,approval_sha256 TEXT NOT NULL,created REAL NOT NULL)")
     for table in ("campaign_prospective_grant", "campaign_prospective_candidates", "campaign_prospective_amendments"):
         for operation in ("UPDATE", "DELETE"):
@@ -135,7 +137,7 @@ def authorize(path, approval_path):
         raise ValueError("Exact parent prospective authorization required")
     if not isinstance(approval["grant_id"], str) or not approval["grant_id"] or any(not isinstance(approval[key], str) or not approval[key].strip() for key in ("accepted_proposal", "user_response")):
         raise ValueError("Grant identity and verbatim accepted proposal/user response required")
-    if approval["candidate_slots"] != {"efficient": 1, "frontier": 1} or any(type(value) is not int for value in approval["candidate_slots"].values()) or approval["historical_unknown_policy"] != "immutable-funded-historical-commitments":
+    if approval["candidate_slots"] != {mode: 1 for mode in MODES} or any(type(value) is not int for value in approval["candidate_slots"].values()) or approval["historical_unknown_policy"] != "immutable-funded-historical-commitments":
         raise ValueError("Authorize exactly one prospective candidate per mode without upgrading history")
     if any(not isinstance(approval[key], str) for key in ("committed_upper_baseline_usd", "additional_cap_usd", "total_cap_usd")):
         raise ValueError("Authorization money fields must be exact decimal strings")
@@ -433,7 +435,7 @@ def _admission_block(db, authorization):
     grant = _grant_view(authorization)
     if grant is not None:
         candidates = list(db.execute("SELECT router,fingerprint FROM campaign_prospective_candidates WHERE grant_id=?", (grant["grant_id"],)))
-        return "prospective_candidate_cap" if len(candidates) > 2 else None
+        return "prospective_candidate_cap" if len(candidates) > len(MODES) else None
     state = candidate_state(db)
     if not state["candidate_history_complete"] or state["unverified_candidate_observations"]:
         return "historical_candidate_uncertainty"
@@ -449,7 +451,7 @@ def register(db, manifest, candidates):
     existing = {row[0] for row in db.execute("SELECT fingerprint FROM campaign_candidates")}
     grant = prospective_grant(db)
     if grant is not None:
-        if manifest.get("version") != MANIFEST_VERSION or manifest.get("spec", {}).get("prospective_grant_id") != grant["grant_id"] or len(candidates) != 2 or {item.get("router") for item in candidates} != {"efficient", "frontier"}:
+        if manifest.get("version") != MANIFEST_VERSION or manifest.get("spec", {}).get("prospective_grant_id") != grant["grant_id"] or len(candidates) != len(MODES) or {item.get("router") for item in candidates} != set(MODES):
             raise ValueError("Prospective manifest requires exactly one grant-bound candidate per mode")
         registered = dict(db.execute("SELECT router,fingerprint FROM campaign_prospective_candidates WHERE grant_id=?", (grant["grant_id"],)))
         for fingerprint, identity in new.items():

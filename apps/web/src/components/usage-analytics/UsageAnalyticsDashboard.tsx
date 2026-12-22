@@ -83,6 +83,7 @@ import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
 import { projectDisplayLabel } from './project-labels';
+import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 
 /**
  * Personal usage never targets a single organization, so org-only props
@@ -163,6 +164,10 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const organizationId = org?.organizationId ?? null;
   const organizationName = org?.organizationName;
   const callerRole = org?.callerRole;
+  const { userRole: resolvedCallerRole } = useEffectiveOrganizationRole(callerRole);
+  // Preserve the absent-role behavior while applying role-testing overrides to a
+  // server-provided organization role.
+  const effectiveCallerRole = callerRole === undefined ? undefined : resolvedCallerRole;
   const isSupport = org?.isSupport === true;
   const isSalesDemo = org?.isSalesDemo === true;
   // Owners/billing_managers are the only roles that may view org-wide usage and
@@ -171,7 +176,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // carries the concrete `organizationId`; downstream org-admin queries then
   // read a guaranteed string id without re-checking it for null.
   const adminOrg =
-    org && !isSupport && (org.callerRole === 'owner' || org.callerRole === 'billing_manager')
+    org &&
+    !isSupport &&
+    (effectiveCallerRole === 'owner' || effectiveCallerRole === 'billing_manager')
       ? org
       : null;
   const isOrgAdmin = adminOrg !== null;
@@ -222,7 +229,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const hasEnterpriseUsageViews = enterpriseOrg !== null;
   // Mirrors SpendAlertsPanel, which renders nothing for organization roles that
   // cannot manage billing.
-  const canManageSpendAlerts = callerRole === undefined || canManageOrganizationBilling(callerRole);
+  const canManageSpendAlerts =
+    effectiveCallerRole === undefined || canManageOrganizationBilling(effectiveCallerRole);
   const tabs = useMemo(
     () =>
       usageViewTabs({
@@ -374,10 +382,10 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // - Organization context: prop `callerRole` from the server layout.
   // - Personal context with an org selected: look it up via organizations.list.
   const roleForEffectiveOrg: OrganizationRole | undefined = useMemo(() => {
-    if (isOrgContext) return callerRole;
+    if (isOrgContext) return effectiveCallerRole;
     if (!personalEffectiveOrgId) return undefined;
     return organizations?.find(o => o.organizationId === personalEffectiveOrgId)?.role;
-  }, [isOrgContext, callerRole, personalEffectiveOrgId, organizations]);
+  }, [isOrgContext, effectiveCallerRole, personalEffectiveOrgId, organizations]);
 
   const canViewAllOrgUsers = isOrgContext
     ? isOrgAdmin
@@ -1003,7 +1011,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                 org ? (
                   <SpendAlertsPanel
                     organizationId={org.organizationId}
-                    callerRole={org.callerRole}
+                    callerRole={effectiveCallerRole}
                   />
                 ) : (
                   <SpendAlertsPanel />
@@ -1042,7 +1050,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                   <FeatureAdoptionView organizationId={enterpriseOrg.organizationId} />
                   <RecommendationsView
                     organizationId={enterpriseOrg.organizationId}
-                    canDismiss={canManageOrganization(callerRole)}
+                    canDismiss={canManageOrganization(effectiveCallerRole)}
                   />
                 </div>
               ) : (

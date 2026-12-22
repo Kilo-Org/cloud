@@ -9,6 +9,7 @@ import {
   baseCreateWorktreeChatNextSchema,
   baseGetSandboxStatusNextOutputSchema,
   baseGetSandboxStatusNextSchema,
+  baseGetMessageResultNextOutputSchema,
   baseGetSessionNextOutputSchema,
   basePrepareSessionNextSchema,
   organizationPrepareSessionNextSchema,
@@ -30,6 +31,7 @@ import {
   basePreviewOptionsNextSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
+import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -470,6 +472,28 @@ describe('cloudAgentGetAttachmentUploadUrlSchema', () => {
       extension: 'kilo',
     });
     expect(result.success).toBe(true);
+  });
+
+  it.each([
+    'text/html',
+    'TEXT/HTML',
+    'application/xml',
+    'text/xml',
+    'text/xsl',
+    'image/svg',
+    'image/svg+xml',
+    'application/xhtml+xml',
+    'multipart/related',
+    'message/rfc822',
+  ])('rejects active markup contentType %s when extension is provided', contentType => {
+    const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
+      messageUuid: MESSAGE_UUID,
+      attachmentId: ATTACHMENT_ID,
+      contentType,
+      contentLength: 4096,
+      extension: 'kilo',
+    });
+    expect(result.success).toBe(false);
   });
 
   it('rejects a malformed contentType even when extension is provided', () => {
@@ -1473,6 +1497,22 @@ describe('basePrepareSessionNextSchema config caps', () => {
     expect(accepts(withRemoteServer({ headers: { '': 'value' } }))).toBe(false);
   });
 
+  it('rejects fractional and non-positive MCP server timeouts', () => {
+    for (const timeout of [0, -1, 1.5]) {
+      expect(accepts(withLocalServer({ timeout }))).toBe(false);
+      expect(accepts(withRemoteServer({ timeout }))).toBe(false);
+    }
+    expect(accepts(withLocalServer({ timeout: 3_600_000 }))).toBe(true);
+    expect(accepts(withRemoteServer({ timeout: 3_600_000 }))).toBe(true);
+  });
+
+  it('caps plain MCP secret values at 8192 characters like the attach schema', () => {
+    expect(accepts(withLocalServer({ environment: { KEY: 'x'.repeat(8192) } }))).toBe(true);
+    expect(accepts(withLocalServer({ environment: { KEY: 'x'.repeat(8193) } }))).toBe(false);
+    expect(accepts(withRemoteServer({ headers: { KEY: 'x'.repeat(8192) } }))).toBe(true);
+    expect(accepts(withRemoteServer({ headers: { KEY: 'x'.repeat(8193) } }))).toBe(false);
+  });
+
   it('caps the MCP secret plaintext and the submitted size', () => {
     const envWith = (count: number, value: string) =>
       Object.fromEntries(Array.from({ length: count }, (_, index) => [`KEY_${index}`, value]));
@@ -1537,5 +1577,28 @@ describe('basePrepareSessionNextSchema config caps', () => {
       },
     };
     expect(basePrepareSessionNextSchema.safeParse(input).success).toBe(true);
+  });
+});
+
+describe('baseGetMessageResultNextOutputSchema', () => {
+  it.each([
+    'assistant_message_event',
+    'manual_compact_summarize',
+    'idle_reconciliation',
+    'wrapper_failure',
+    'interrupt',
+    'delivery_failure',
+    'canceled',
+  ] as const)('accepts %s completion sources', completionSource => {
+    expect(SessionMessageCompletionSourceSchema.safeParse(completionSource).success).toBe(true);
+    expect(
+      baseGetMessageResultNextOutputSchema.safeParse({
+        cloudAgentSessionId: 'workspace_12345678-1234-1234-1234-123456789012',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status: 'completed',
+        createdAt: 1,
+        completionSource,
+      }).success
+    ).toBe(true);
   });
 });

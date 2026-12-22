@@ -12,6 +12,11 @@ import {
   CommandList,
   CommandSeparator,
 } from '@/components/ui/command';
+import {
+  BUILTIN_AGENT_MODES,
+  dedupeCustomModeOptions,
+  type BuiltinAgentMode,
+} from '@kilocode/app-shared/agent-profile';
 import { ChevronsUpDown, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -38,21 +43,25 @@ export const LEGACY_MODE_OPTIONS: ModeOption<
   { value: 'orchestrator', label: 'Orchestrator', description: 'Coordinate complex tasks' },
 ];
 
-/**
- * New mode options for cloud-agent-next.
- */
-export const NEXT_MODE_OPTIONS: ModeOption<'code' | 'plan' | 'debug' | 'orchestrator' | 'ask'>[] = [
-  { value: 'code', label: 'Code', description: 'Write and modify code' },
-  { value: 'plan', label: 'Plan', description: 'Plan and design solutions' },
-  { value: 'debug', label: 'Debug', description: 'Find and fix issues' },
-  {
-    value: 'orchestrator',
+const NEXT_MODE_OPTION_DETAILS = {
+  code: { label: 'Code', description: 'Write and modify code' },
+  plan: { label: 'Plan', description: 'Plan and design solutions' },
+  debug: { label: 'Debug', description: 'Find and fix issues' },
+  orchestrator: {
     label: 'Orchestrator',
     description: 'Coordinate complex tasks',
     deprecated: true,
   },
-  { value: 'ask', label: 'Ask', description: 'Get answers and explanations' },
-];
+  ask: { label: 'Ask', description: 'Get answers and explanations' },
+} satisfies Record<BuiltinAgentMode, Omit<ModeOption<BuiltinAgentMode>, 'value'>>;
+
+/**
+ * New mode options for cloud-agent-next, derived from the canonical built-ins.
+ */
+export const NEXT_MODE_OPTIONS: ModeOption<BuiltinAgentMode>[] = BUILTIN_AGENT_MODES.map(value => ({
+  value,
+  ...NEXT_MODE_OPTION_DETAILS[value],
+}));
 
 export type ModeComboboxProps<T extends string = string> = {
   label?: string;
@@ -96,8 +105,10 @@ export function ModeCombobox<T extends string = string>({
   // built-in wins (custom-mode slugs are rejected server-side for those).
   const dedupedCustom = useMemo(() => {
     if (!customOptions || customOptions.length === 0) return [];
-    const builtinSet = new Set(options.map(o => o.value));
-    return customOptions.filter(o => !builtinSet.has(o.value));
+    return dedupeCustomModeOptions(
+      customOptions,
+      options.map(option => option.value)
+    );
   }, [options, customOptions]);
 
   const allOptions = useMemo(() => [...options, ...dedupedCustom], [options, dedupedCustom]);

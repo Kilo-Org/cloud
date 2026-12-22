@@ -1,5 +1,5 @@
 import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
-import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
@@ -8,10 +8,22 @@ import {
   deviceCodes,
   refreshGrants,
   revocations,
+  thirdPartyClients,
+  thirdPartyGrantFamilies,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, revokeFirstPartyGrants } from '../grants/end';
-import { StoredFeedEntrySchema } from '../revocation/entries';
+import {
+  type FeedMode,
+  flushThirdPartyFamilyFeedEntries,
+  revokeFirstPartyGrants,
+  revokeThirdPartyFamilies,
+} from '../grants/end';
+import {
+  MAX_BACKCHANNEL_LOGOUT_TARGETS,
+  type BackchannelLogoutTarget,
+} from '../oauth/backchannel-logout-dispatch';
+import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
+import { type FeedEntry, StoredFeedEntrySchema } from '../revocation/entries';
 import {
   feedEntriesOfTransaction,
   feedEntrySelection,
@@ -25,6 +37,7 @@ import {
   acceptClientAssertion,
   byteaParameter,
   lockWebSessionForWriteWithAssertion,
+  lockWebSessionSubject,
 } from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
@@ -65,30 +78,67 @@ async function auditEnd(
 }
 
 export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndResult> {
+  // Acquire the subject advisory lock BEFORE spending the client assertion so concurrent calls
+  // reusing the same assertion with `lockWebSessionForWriteWithAssertion` lock in the same order.
+  const accountId = await lockWebSessionSubject(tx, input.handleHash);
   const { jkt, jti, expiresAt } = input.assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
     return { outcome: 'assertion_replay' };
+  if (accountId === null) return { outcome: 'invalid_session' };
   const [named] = await tx
     .select({
       id: browserSessions.id,
       accountId: browserSessions.accountId,
       status: browserSessions.status,
+      revokedAt: browserSessions.revokedAt,
     })
     .from(browserSessions)
-    .where(eq(browserSessions.handleHash, byteaParameter(input.handleHash)))
+    .where(
+      and(
+        eq(browserSessions.handleHash, byteaParameter(input.handleHash)),
+        eq(browserSessions.accountId, accountId)
+      )
+    )
     .for('update');
   if (!named) return { outcome: 'invalid_session' };
-  if (named.status === 'revoked')
+  if (named.status === 'revoked') {
+    const sessionEntries = await liveFeedEntries(tx, 'session', named.id);
+    const familyEntries =
+      named.revokedAt === null
+        ? []
+        : await liveRevokedBackchannelFamilyFeedEntries(
+            tx,
+            named.accountId,
+            [named.id],
+            named.revokedAt
+          );
     return {
       outcome: 'already_ended',
-      feedEntries: await liveFeedEntries(tx, 'session', named.id),
+      feedEntries: [...sessionEntries, ...familyEntries],
     };
+  }
+  // Revoke bound OIDC families BEFORE updating browser_sessions with deferred feed writes so no
+  // path ever holds `uts.revocation_feed_meta` while acquiring `browser_sessions` or family locks.
+  const deferredFamilyFeedIds: string[] = [];
+  const revokedFamilies = await revokeBackchannelOidcFamiliesForSessions(
+    tx,
+    named.accountId,
+    [named.id],
+    'user_revoke',
+    deferredFamilyFeedIds
+  );
   await tx.update(browserSessions).set(endedAt).where(eq(browserSessions.id, named.id));
+  await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
   await auditEnd(tx, input.environment, named, 'current_session', 1, true);
+  const sessionEntries = await liveFeedEntries(tx, 'session', named.id);
+  const familyEntries =
+    revokedFamilies.length === 0
+      ? []
+      : await liveFeedEntries(tx, 'third_party_family', revokedFamilies);
   return {
     outcome: 'ended',
     sessionId: named.id,
-    feedEntries: await liveFeedEntries(tx, 'session', named.id),
+    feedEntries: [...sessionEntries, ...familyEntries],
   };
 }
 
@@ -104,6 +154,24 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   if (!state) return { outcome: 'invalid_session' };
   const { session: named, sessionLive, accountActive } = state;
   if (sessionLive && accountActive) {
+    const activeSessions = await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(
+        and(eq(browserSessions.accountId, named.accountId), eq(browserSessions.status, 'active'))
+      )
+      .orderBy(browserSessions.id)
+      .for('update');
+    // Revoke bound OIDC families BEFORE updating browser_sessions with deferred feed writes so
+    // `uts.revocation_feed_meta` is only locked after all family and browser-session row locks.
+    const deferredFamilyFeedIds: string[] = [];
+    const revokedFamilies = await revokeBackchannelOidcFamiliesForSessions(
+      tx,
+      named.accountId,
+      activeSessions.map(row => row.id),
+      'user_revoke',
+      deferredFamilyFeedIds
+    );
     const rows = await tx
       .update(browserSessions)
       .set({ ...endedAt, revokeReason: endAllReason })
@@ -114,15 +182,18 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
     if (!rows.some(row => row.id === named.id)) {
       throw new Error('End-all did not revoke the initiating session');
     }
+    await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
     await auditEnd(tx, input.environment, named, 'all_browser_sessions', rows.length, true);
+    const endedIds = rows.map(row => row.id);
+    const sessionEntries = await liveFeedEntries(tx, 'session', endedIds);
+    const familyEntries =
+      revokedFamilies.length === 0
+        ? []
+        : await liveFeedEntries(tx, 'third_party_family', revokedFamilies);
     return {
       outcome: 'ended',
       ended: rows.length,
-      feedEntries: await liveFeedEntries(
-        tx,
-        'session',
-        rows.map(row => row.id)
-      ),
+      feedEntries: [...sessionEntries, ...familyEntries],
     };
   }
   const { revokeReason, revokedAt } = named;
@@ -154,16 +225,100 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
         eq(browserSessions.revokeReason, revokeReason)
       )
     );
+  const endedIds = rows.map(row => row.id);
+  const sessionEntries = await liveFeedEntries(tx, 'session', endedIds);
+  const familyEntries = await liveRevokedBackchannelFamilyFeedEntries(
+    tx,
+    named.accountId,
+    endedIds,
+    revokedAt
+  );
   return {
     outcome: 'ended',
     ended: 0,
     replayed: true,
-    feedEntries: await liveFeedEntries(
-      tx,
-      'session',
-      rows.map(row => row.id)
-    ),
+    feedEntries: [...sessionEntries, ...familyEntries],
   };
+}
+
+async function liveRevokedBackchannelFamilyFeedEntries(
+  tx: UtsDb,
+  accountId: string,
+  sessionIds: readonly string[],
+  revokedAt: string
+): Promise<FeedEntry[]> {
+  if (sessionIds.length === 0) return [];
+  const rows = await tx
+    .select({ id: thirdPartyGrantFamilies.id })
+    .from(thirdPartyGrantFamilies)
+    .where(
+      and(
+        eq(thirdPartyGrantFamilies.accountId, accountId),
+        sql`${thirdPartyGrantFamilies.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
+        isNull(thirdPartyGrantFamilies.serviceAccountId),
+        eq(thirdPartyGrantFamilies.status, 'revoked'),
+        eq(thirdPartyGrantFamilies.revokedAt, revokedAt)
+      )
+    );
+  if (rows.length === 0) return [];
+  return liveFeedEntries(
+    tx,
+    'third_party_family',
+    rows.map(row => row.id)
+  );
+}
+
+type FamilyRevokeReason = NonNullable<typeof thirdPartyGrantFamilies.$inferSelect.revokeReason>;
+
+/**
+ * Atomically revokes active OIDC third-party grant families minted by `sessionIds` whose active
+ * client publishes a valid `backchannel_logout_uri`. `revokeThirdPartyFamilies` records their
+ * revocation feed entries and enqueues durable rows into `uts.backchannel_logout_outbox`.
+ */
+export async function revokeBackchannelOidcFamiliesForSessions(
+  tx: UtsDb,
+  accountId: string,
+  sessionIds: readonly string[],
+  reason: FamilyRevokeReason = 'user_revoke',
+  feedOut?: string[]
+): Promise<string[]> {
+  if (sessionIds.length === 0) return [];
+  const rows = await tx
+    .select({
+      sid: thirdPartyGrantFamilies.id,
+      document: thirdPartyClients.document,
+    })
+    .from(thirdPartyGrantFamilies)
+    .innerJoin(
+      thirdPartyClients,
+      and(
+        eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
+        eq(thirdPartyClients.status, 'active')
+      )
+    )
+    .where(
+      and(
+        eq(thirdPartyGrantFamilies.accountId, accountId),
+        sql`${thirdPartyGrantFamilies.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
+        isNull(thirdPartyGrantFamilies.serviceAccountId),
+        eq(thirdPartyGrantFamilies.status, 'active'),
+        gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
+        sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
+        sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
+      )
+    );
+  const revokeIds = rows
+    .filter(row => backchannelLogoutUriOfDocument(row.document) !== null)
+    .map(row => row.sid);
+  if (revokeIds.length === 0) return [];
+  const revoked = await revokeThirdPartyFamilies(
+    tx,
+    sql`${thirdPartyGrantFamilies.id} = ANY(${sql.param(revokeIds)}::uuid[])`,
+    reason,
+    'credential',
+    feedOut
+  );
+  return revoked.map(row => row.id);
 }
 
 export async function endIssuerBrowserSession(
@@ -183,6 +338,170 @@ export async function endIssuerBrowserSession(
   }
   const [named] = await tx.select({ id: browserSessions.id }).from(browserSessions).where(match);
   return named ? liveFeedEntries(tx, 'session', named.id) : [];
+}
+
+/**
+ * Ends the issuer browser session and atomically revokes active OIDC third-party grant families
+ * authorized by that exact browser session (`third_party_grant_families.issuer_browser_session_id`)
+ * whose clients publish a valid `backchannel_logout_uri`. Returns both the revocation feed entries
+ * (browser session + revoked grant families) and the Logout Token targets to dispatch.
+ */
+export type SessionEndWithBackchannelLogouts = {
+  feedEntries: FeedEntry[];
+  targets: BackchannelLogoutTarget[];
+};
+
+export async function endIssuerBrowserSessionWithBackchannelLogouts(
+  tx: UtsDb,
+  environment: string,
+  tokenHash: Uint8Array
+): Promise<SessionEndWithBackchannelLogouts> {
+  const tokenBytes = byteaParameter(tokenHash);
+  const match = eq(browserSessions.tokenHash, tokenBytes);
+  // Lock the subject advisory lock first, matching `endWebSession`, `endAllWebSessions`, and
+  // `endBrowserSessionsOf`, so concurrent session-end paths serialize without deadlocking.
+  const { rows: locked } = await tx.execute<{ account_id: string }>(sql`
+    SELECT bs.account_id, pg_advisory_xact_lock(
+      hashtextextended('uts.subject:' || bs.account_id::text, 0)
+    ) AS locked
+    FROM uts.browser_sessions AS bs
+    WHERE bs.token_hash = ${tokenBytes}
+  `);
+  if (locked.length === 0) return { feedEntries: [], targets: [] };
+
+  // Lock `browser_sessions` FOR UPDATE before locking `third_party_grant_families` (without firing
+  // `browser_session_end_feed` yet) so every path obeys one total lock order:
+  // subject advisory lock -> browser_sessions -> third_party_grant_families -> revocation_feed_meta.
+  const [session] = await tx
+    .select({
+      id: browserSessions.id,
+      accountId: browserSessions.accountId,
+      status: browserSessions.status,
+      revokedAt: browserSessions.revokedAt,
+    })
+    .from(browserSessions)
+    .where(match)
+    .for('update');
+  if (!session) return { feedEntries: [], targets: [] };
+
+  if (session.status !== 'active') {
+    // On a retry after a transient feed-publish failure, return live feed entries for BOTH the
+    // ended browser session and any families previously revoked with it so no feed entry is lost.
+    const sessionEntries = await liveFeedEntries(tx, 'session', session.id);
+    const familyEntries =
+      session.revokedAt === null
+        ? []
+        : await liveRevokedBackchannelFamilyFeedEntries(
+            tx,
+            session.accountId,
+            [session.id],
+            session.revokedAt
+          );
+    return { feedEntries: [...sessionEntries, ...familyEntries], targets: [] };
+  }
+
+  // Scope strictly to active OIDC families minted by this exact browser session (independent of
+  // remembered-consent reuse across devices), ordered newest-first, reading extra candidates so
+  // malformed stored URIs cannot starve valid ones.
+  const rows = await tx
+    .select({
+      clientId: thirdPartyGrantFamilies.clientId,
+      subject: sql<string>`coalesce(${thirdPartyGrantFamilies.serviceAccountId}, ${thirdPartyGrantFamilies.accountId})`,
+      sid: thirdPartyGrantFamilies.id,
+      document: thirdPartyClients.document,
+    })
+    .from(thirdPartyGrantFamilies)
+    // Use the stored active client document even past its short (default 1h) CIMD HTTP cache TTL:
+    // browser sessions live up to 30 days and refresh tokens do not re-fetch CIMD metadata, while
+    // `status = 'active'` excludes blocked clients and dispatch re-validates the URI under SSRF guards.
+    .innerJoin(
+      thirdPartyClients,
+      and(
+        eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
+        eq(thirdPartyClients.status, 'active')
+      )
+    )
+    .where(
+      and(
+        eq(thirdPartyGrantFamilies.accountId, session.accountId),
+        eq(thirdPartyGrantFamilies.issuerBrowserSessionId, session.id),
+        isNull(thirdPartyGrantFamilies.serviceAccountId),
+        eq(thirdPartyGrantFamilies.status, 'active'),
+        gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
+        sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
+        sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
+      )
+    )
+    .orderBy(desc(thirdPartyGrantFamilies.createdAt));
+
+  // Collect every valid OIDC family of this browser session to revoke atomically, while capping
+  // outbound HTTP POST fanout to `MAX_BACKCHANNEL_LOGOUT_TARGETS` so Worker egress stays bounded.
+  const allRevokeIds: string[] = [];
+  const targets: BackchannelLogoutTarget[] = [];
+  let truncated = false;
+  for (const row of rows) {
+    const uri = backchannelLogoutUriOfDocument(row.document);
+    if (uri === null) continue;
+    allRevokeIds.push(row.sid);
+    if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
+      targets.push({
+        clientId: row.clientId,
+        subject: row.subject,
+        sid: row.sid,
+        backchannelLogoutUri: uri,
+      });
+    } else {
+      truncated = true;
+    }
+  }
+  if (truncated) {
+    console.warn(
+      JSON.stringify({
+        event: 'uts.backchannel_logout.truncated',
+        limit: MAX_BACKCHANNEL_LOGOUT_TARGETS,
+        revoked: allRevokeIds.length,
+      })
+    );
+  }
+
+  // OIDC Back-Channel Logout 1.0 §2.7: revoke matching OIDC families BEFORE updating
+  // `browser_sessions` with deferred feed writes so `uts.revocation_feed_meta` is never held while
+  // acquiring family or browser-session row locks.
+  const deferredFamilyFeedIds: string[] = [];
+  const revoked =
+    allRevokeIds.length === 0
+      ? []
+      : await revokeThirdPartyFamilies(
+          tx,
+          sql`${thirdPartyGrantFamilies.id} = ANY(${sql.param(allRevokeIds)}::uuid[])`,
+          'user_revoke',
+          'credential',
+          deferredFamilyFeedIds
+        );
+
+  const [ended] = await tx
+    .update(browserSessions)
+    .set(endedAt)
+    .where(and(eq(browserSessions.id, session.id), eq(browserSessions.status, 'active')))
+    .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
+  if (!ended) {
+    throw new Error('Locked active browser session was not revoked');
+  }
+  await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
+
+  const revokedSet = new Set(revoked.map(row => row.id));
+  const revokedIds = allRevokeIds.filter(id => revokedSet.has(id));
+
+  await auditEnd(tx, environment, ended, 'current_session', 1, false);
+  const sessionEntries = await liveFeedEntries(tx, 'session', ended.id);
+  if (revokedIds.length === 0) {
+    return { feedEntries: sessionEntries, targets: [] };
+  }
+  const familyEntries = await liveFeedEntries(tx, 'third_party_family', revokedIds);
+  return {
+    feedEntries: [...sessionEntries, ...familyEntries],
+    targets: targets.filter(target => revokedSet.has(target.sid)),
+  };
 }
 
 export async function revokeWebDevice(
@@ -269,13 +588,21 @@ export async function revokeWebDevice(
   return { outcome: 'ended', feedEntries };
 }
 
-export async function endBrowserSessionRows(tx: UtsDb, subject: string, reason: RevokeReason) {
+async function endBrowserSessionRowIds(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason
+): Promise<string[]> {
   const rows = await tx
     .update(browserSessions)
     .set({ ...endedAt, revokeReason: reason })
     .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id });
-  return rows.length;
+  return rows.map(row => row.id);
+}
+
+export async function endBrowserSessionRows(tx: UtsDb, subject: string, reason: RevokeReason) {
+  return (await endBrowserSessionRowIds(tx, subject, reason)).length;
 }
 
 export async function endBrowserSessionGrants(
@@ -288,15 +615,53 @@ export async function endBrowserSessionGrants(
   return endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut);
 }
 
+async function canRevokeBackchannelOidcFamilies(tx: UtsDb): Promise<boolean> {
+  const { rows } = await tx.execute<{ allowed: boolean }>(sql`
+    SELECT (
+      has_table_privilege(current_user, 'uts.third_party_clients', 'SELECT')
+      AND has_column_privilege(current_user, 'uts.backchannel_logout_outbox', 'client_id', 'INSERT')
+    ) AS allowed
+  `);
+  return rows[0]?.allowed === true;
+}
+
 export async function endBrowserSessionsOf(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
   feedMode: FeedMode,
-  feedOut?: string[]
+  feedOut?: string[],
+  options?: { revokeOidcFamilies?: boolean }
 ) {
-  const rows = await endBrowserSessionRows(tx, subject, reason);
-  return rows + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut));
+  const deferredFamilyFeedIds: string[] = [];
+  if (
+    feedMode === 'credential' &&
+    options?.revokeOidcFamilies !== false &&
+    (await canRevokeBackchannelOidcFamilies(tx))
+  ) {
+    // Revoke bound OIDC families BEFORE updating browser_sessions with deferred feed writes so
+    // `uts.revocation_feed_meta` is never held while acquiring family or browser-session row locks.
+    const activeRows = await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
+      .orderBy(browserSessions.id)
+      .for('update');
+    if (activeRows.length > 0) {
+      await revokeBackchannelOidcFamiliesForSessions(
+        tx,
+        subject,
+        activeRows.map(row => row.id),
+        'user_revoke',
+        deferredFamilyFeedIds
+      );
+    }
+  }
+  const endedIds = await endBrowserSessionRowIds(tx, subject, reason);
+  await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
+  return (
+    endedIds.length + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut))
+  );
 }
 
 /**
@@ -357,7 +722,27 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
  */
 export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
   const rows = await liveBrowserSessionFeedEntriesQuery(tx, subject);
-  return rows.map(row => StoredFeedEntrySchema.parse(row));
+  const base = rows.map(row => StoredFeedEntrySchema.parse(row));
+  if (!(await canRevokeBackchannelOidcFamilies(tx))) return base;
+  const familyRows = await tx
+    .select({ id: thirdPartyGrantFamilies.id })
+    .from(thirdPartyGrantFamilies)
+    .where(
+      and(
+        eq(thirdPartyGrantFamilies.accountId, subject),
+        sql`${thirdPartyGrantFamilies.issuerBrowserSessionId} IS NOT NULL`,
+        isNull(thirdPartyGrantFamilies.serviceAccountId),
+        eq(thirdPartyGrantFamilies.status, 'revoked'),
+        eq(thirdPartyGrantFamilies.revokeReason, 'user_revoke')
+      )
+    );
+  if (familyRows.length === 0) return base;
+  const familyEntries = await liveFeedEntries(
+    tx,
+    'third_party_family',
+    familyRows.map(row => row.id)
+  );
+  return [...base, ...familyEntries];
 }
 
 export async function endDeviceGrantsOf(

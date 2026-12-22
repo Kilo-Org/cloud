@@ -8,7 +8,10 @@ import { SCHEMA_CHECK_ENUMS } from './schema';
 import { createDrizzleClient } from './client';
 import { computeDatabaseUrl } from './database-url';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
+  KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   KiloPassTier,
   UserDeletionCloudSubjectResolution,
@@ -442,6 +445,125 @@ describe('migration 0455 makes the webhook event bodies nullable', () => {
           RETURNING payload, headers
         `);
         expect(inserted.rows).toEqual([{ payload: null, headers: null }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});
+
+it('keeps legacy usage metadata lookups free of foreign key checks', async () => {
+  // The snapshot alone cannot detect a drop skipped by a catalog guard on a truncated name.
+  const result = await schemaTestDb.db.execute(sql`
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'public.microdollar_usage_metadata'::regclass AND contype = 'f'
+      AND confrelid IN (
+        'public.http_user_agent'::regclass, 'public.http_ip'::regclass,
+        'public.vercel_ip_city'::regclass, 'public.vercel_ip_country'::regclass,
+        'public.ja4_digest'::regclass
+      )
+  `);
+  expect(result.rows).toEqual([]);
+});
+
+describe('microdollar_usage_v2', () => {
+  it('covers the combined legacy schema except for deliberately replaced or retired fields', async () => {
+    const columns = await schemaTestDb.db.execute<{
+      table_name: string;
+      column_name: string;
+      data_type: string;
+    }>(sql`
+      SELECT table_name, column_name, data_type FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN ('microdollar_usage', 'microdollar_usage_metadata', 'microdollar_usage_v2')
+    `);
+    const replacements = new Map([
+      ['kilo_user_id', 'user_numeric_id'],
+      ['organization_id', 'organization_numeric_id'],
+      ['provider', 'provider_id'],
+      ['model', 'model_id'],
+      ['requested_model', 'requested_model_id'],
+      ['inference_provider', 'inference_provider_id'],
+      ['project_id', 'project_id'],
+      ['machine_id', 'machine_numeric_id'],
+      ['session_id', 'session_numeric_id'],
+      ['parent_session_id', 'parent_session_numeric_id'],
+    ]);
+    const omitted = new Set(['cache_discount', 'routing_candidates', 'routing_candidate_count']);
+    const expected = new Map<string, string>();
+    const actual = new Map<string, string>();
+    for (const { table_name, column_name, data_type } of columns.rows) {
+      if (table_name === 'microdollar_usage_v2') {
+        actual.set(column_name, data_type);
+      } else if (!omitted.has(column_name)) {
+        const replacement = replacements.get(column_name);
+        if (replacement) {
+          const wide = column_name === 'machine_id' || column_name.endsWith('session_id');
+          expected.set(replacement, wide ? 'bigint' : 'integer');
+        } else {
+          expected.set(column_name, data_type);
+        }
+      }
+    }
+    expect(actual).toEqual(expected);
+    expect([...actual].filter(([, type]) => ['text', 'jsonb', 'ARRAY'].includes(type))).toEqual([
+      ['client_request_id', 'text'],
+    ]);
+  });
+
+  it('routes UTC month boundaries and configures vacuum on each leaf', async () => {
+    const result = await schemaTestDb.db.execute(sql`
+      SELECT pg_get_partkeydef(p.oid) AS key, bool_and(c.reloptions @> ARRAY[
+        'autovacuum_vacuum_insert_scale_factor=0', 'autovacuum_vacuum_insert_threshold=500000',
+        'autovacuum_freeze_min_age=0', 'autovacuum_vacuum_cost_delay=20',
+        'autovacuum_analyze_scale_factor=0.01'
+      ] AND c.reloptions IS NOT NULL) AS tuned
+      FROM pg_class p JOIN pg_inherits i ON p.oid = i.inhparent
+      JOIN pg_class c ON c.oid = i.inhrelid
+      WHERE p.oid = 'public.microdollar_usage_v2'::regclass GROUP BY p.oid
+    `);
+    expect(result.rows).toEqual([{ key: 'RANGE (created_at)', tuned: true }]);
+    const rollback = new Error('rollback partition probes');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        const now = new Date();
+        const dates = [
+          '2025-03-01T00:00:00.000Z',
+          '2025-03-31T23:59:59.999Z',
+          '2025-04-01T00:00:00Z',
+          ...[0, 1, 2].map(offset =>
+            new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1)).toISOString()
+          ),
+        ];
+        const id = crypto.randomUUID();
+        const [machine] = await tx
+          .insert(schema.usage_machine)
+          .values({ machine_id: id, machine_numeric_id: 2 ** 31 })
+          .returning();
+        const usage = {
+          id,
+          machine_numeric_id: machine.machine_numeric_id,
+          cost: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+        };
+        await expect(
+          tx.transaction(async nested => {
+            await nested.insert(schema.microdollar_usage_v2).values({
+              ...usage,
+              created_at: '2025-02-28T23:59:59.999999Z',
+            });
+          })
+        ).rejects.toMatchObject({ cause: { code: '23514' } });
+        const rows = await tx
+          .insert(schema.microdollar_usage_v2)
+          .values(dates.map(created_at => ({ ...usage, created_at })))
+          .returning({ leaf: sql<string>`tableoid::regclass::text` });
+        expect(rows.map(row => row.leaf).sort()).toEqual(
+          dates.map(date => `microdollar_usage_v2_${date.slice(0, 7).replace('-', '_')}`).sort()
+        );
         throw rollback;
       })
     ).rejects.toBe(rollback);
@@ -2213,6 +2335,9 @@ describe('database schema', () => {
         'blue',
         'purple',
       ],
+      WorkspaceFolderKind: ['manual', 'smart'],
+      SmartFolderPreset: ['needs_you', 'in_review', 'done'],
+      WorkspaceSortMode: ['manual', 'created', 'activity'],
       KiloPassTier: ['tier_19', 'tier_49', 'tier_199'],
       KiloPassCadence: ['monthly', 'yearly'],
       KiloPassPaymentProvider: ['stripe', 'app_store', 'google_play'],
@@ -3779,6 +3904,195 @@ describe('manual request label partitions', () => {
           { usage_id: retry.id, first_usage_id: first.id, request_claim: firstClaim },
           { usage_id: other.id, first_usage_id: null, request_claim: null },
         ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('migration 0556 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, 'migrations/0556_backfill_raced_yearly_upgrade_issuance_source.sql'),
+      'utf-8'
+    );
+    const rollback = new Error('rollback migration 0556 execution test');
+
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const userId = `kp-m0555-${crypto.randomUUID()}`;
+        await tx.insert(schema.kilocode_users).values({
+          id: userId,
+          google_user_email: `${userId}@example.com`,
+          google_user_name: 'Migration 0555 test',
+          google_user_image_url: '',
+          stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        });
+
+        const subId1 = `sub_m0555_1_${crypto.randomUUID()}`;
+        const subId2 = `sub_m0555_2_${crypto.randomUUID()}`;
+        const [sub1, sub2] = await tx
+          .insert(schema.kilo_pass_subscriptions)
+          .values([
+            {
+              kilo_user_id: userId,
+              payment_provider: KiloPassPaymentProvider.Stripe,
+              provider_subscription_id: subId1,
+              stripe_subscription_id: subId1,
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Yearly,
+              status: 'active',
+            },
+            {
+              kilo_user_id: userId,
+              payment_provider: KiloPassPaymentProvider.Stripe,
+              provider_subscription_id: subId2,
+              stripe_subscription_id: subId2,
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Yearly,
+              status: 'active',
+            },
+          ])
+          .returning({ id: schema.kilo_pass_subscriptions.id });
+
+        const alreadyBoundInvoice = `in_m0553_existing_${crypto.randomUUID()}`;
+        const racedInvoiceEarly = `in_m0553_raced_${crypto.randomUUID()}`;
+        const racedInvoiceLater = `in_m0553_raced_dup_${crypto.randomUUID()}`;
+        const failedInvoice = `in_m0553_failed_${crypto.randomUUID()}`;
+
+        const [
+          racedIssuance,
+          normalCronIssuance,
+          failedAuditIssuance,
+          conflictingIssuance,
+          existingInvoiceIssuance,
+        ] = await tx
+          .insert(schema.kilo_pass_issuances)
+          .values([
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-12-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.StripeInvoice,
+              stripe_invoice_id: alreadyBoundInvoice,
+            },
+          ])
+          .returning({ id: schema.kilo_pass_issuances.id });
+
+        await tx.insert(schema.kilo_pass_audit_log).values([
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: racedInvoiceEarly,
+            related_monthly_issuance_id: racedIssuance!.id,
+            created_at: '2026-11-17T09:51:34.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: racedInvoiceLater,
+            related_monthly_issuance_id: racedIssuance!.id,
+            created_at: '2026-11-17T09:55:00.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Failed,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: failedInvoice,
+            related_monthly_issuance_id: failedAuditIssuance!.id,
+            created_at: '2026-10-17T09:51:34.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub2!.id,
+            stripe_invoice_id: alreadyBoundInvoice,
+            related_monthly_issuance_id: conflictingIssuance!.id,
+            created_at: '2026-11-17T09:51:34.000Z',
+          },
+        ]);
+
+        const runBackfill = async () => {
+          for (const stmt of migration.split('--> statement-breakpoint')) {
+            const trimmed = stmt.trim();
+            if (trimmed) await tx.execute(sql.raw(trimmed));
+          }
+        };
+
+        await runBackfill();
+        await runBackfill();
+
+        const rows = await tx
+          .select({
+            id: schema.kilo_pass_issuances.id,
+            source: schema.kilo_pass_issuances.source,
+            stripeInvoiceId: schema.kilo_pass_issuances.stripe_invoice_id,
+          })
+          .from(schema.kilo_pass_issuances)
+          .where(
+            inArray(schema.kilo_pass_issuances.id, [
+              racedIssuance!.id,
+              normalCronIssuance!.id,
+              failedAuditIssuance!.id,
+              conflictingIssuance!.id,
+              existingInvoiceIssuance!.id,
+            ])
+          );
+
+        const byId = new Map(rows.map(r => [r.id, r]));
+        expect(byId.get(racedIssuance!.id)).toEqual({
+          id: racedIssuance!.id,
+          source: 'stripe_invoice',
+          stripeInvoiceId: racedInvoiceEarly,
+        });
+        expect(byId.get(normalCronIssuance!.id)).toEqual({
+          id: normalCronIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(failedAuditIssuance!.id)).toEqual({
+          id: failedAuditIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(conflictingIssuance!.id)).toEqual({
+          id: conflictingIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(existingInvoiceIssuance!.id)).toEqual({
+          id: existingInvoiceIssuance!.id,
+          source: 'stripe_invoice',
+          stripeInvoiceId: alreadyBoundInvoice,
+        });
+
         throw rollback;
       })
     ).rejects.toBe(rollback);

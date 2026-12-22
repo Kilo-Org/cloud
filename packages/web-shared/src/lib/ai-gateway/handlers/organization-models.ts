@@ -9,6 +9,7 @@ import {
   KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
 } from '@kilocode/uts-contracts';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
@@ -24,6 +25,28 @@ import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
 
 const RUNTIME_ACTOR = 'cloud-agent-next';
+
+// Unverified claims only select the bot-runtime verifier path, never admit a request.
+function isBotRuntimeCatalogAttempt(authorization: string | null): boolean {
+  return Boolean(
+    matchAuthorizationBearer(
+      authorization,
+      ({
+        scope,
+        req,
+        workflow_grant: workflowGrant,
+        workflow_root: workflowRoot,
+        automation_runtime: automationRuntime,
+      }) =>
+        scope === KILO_GATEWAY_INFERENCE_SCOPE &&
+        req === RUNTIME_ACTOR &&
+        workflowGrant === true &&
+        typeof workflowRoot === 'string' &&
+        automationRuntime !== true,
+      { utsOnly: true }
+    )
+  );
+}
 
 function isRuntimeCatalogAttempt(authorization: string | null): boolean {
   return Boolean(
@@ -135,6 +158,56 @@ async function handleCiBotCatalog(
   }
 }
 
+async function handleBotRuntimeCatalog(
+  request: NextRequest,
+  organizationId: string,
+  audience: z.infer<typeof AudienceSchema>
+) {
+  const headers = CATALOG_CACHE_HEADERS.perCaller;
+  if (audience !== undefined && audience !== 'member') {
+    return NextResponse.json(
+      { error: 'Unsupported bot runtime catalog audience' },
+      { status: 403, headers }
+    );
+  }
+  const bearer = await resolveGatewayBearer(request.headers, 'catalog');
+  if (bearer.kind === 'refused') {
+    bearer.auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
+    return bearer.auth.authFailedResponse;
+  }
+  if (
+    bearer.kind !== 'uts-bot-runtime' ||
+    bearer.organizationId === null ||
+    bearer.organizationId !== organizationId.toLowerCase()
+  ) {
+    return NextResponse.json({ error: 'insufficient_scope' }, { status: 403, headers });
+  }
+  const auth = await getGatewayUserFromAuth(request.headers, bearer);
+  if (!auth.user) {
+    auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
+    return auth.authFailedResponse;
+  }
+  try {
+    const result = await loadAvailableModelsForOrganization({
+      userId: auth.user.id,
+      organizationId: bearer.organizationId,
+      audience: 'member',
+      allowNonMember: false,
+      headersList: request.headers,
+      fromDb: readDb,
+    });
+    return NextResponse.json(
+      { ...result, data: await addAutoRoutingModels(result.data) },
+      { headers }
+    );
+  } catch {
+    return NextResponse.json(
+      { error: 'Bot runtime catalog unavailable' },
+      { status: 503, headers }
+    );
+  }
+}
+
 async function handleRuntimeCatalog(
   request: NextRequest,
   organizationId: string,
@@ -181,6 +254,9 @@ export async function handleOrganizationModelsRequest(
   );
   if (!audience.success) {
     return NextResponse.json({ error: 'Invalid audience' }, { status: 400 });
+  }
+  if (isBotRuntimeCatalogAttempt(request.headers.get('authorization'))) {
+    return handleBotRuntimeCatalog(request, organizationId, audience.data);
   }
   if (isRuntimeCatalogAttempt(request.headers.get('authorization'))) {
     return handleRuntimeCatalog(request, organizationId, audience.data);

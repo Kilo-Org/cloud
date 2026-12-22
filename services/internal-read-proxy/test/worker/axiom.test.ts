@@ -345,6 +345,24 @@ describe('Axiom APL query route', () => {
   );
 
   it.each([
+    "['vercel'] | extend parts = split(message, ',') | mv-expand parts to typeof(string) | summarize count() by parts",
+    "['vercel'] | mv-expand message",
+    "['vercel'] | union (['cloudflare-logpush'] | mv-expand Logs) | count",
+  ])('allows mv-expand of one plain column (case %#)', async apl => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+        tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[1]] }],
+      })
+    );
+    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rows: [[1]] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",
     "['supabase-production'] | count",
     "['supabase-identity-store'] | count",
@@ -360,7 +378,17 @@ describe('Axiom APL query route', () => {
     "['vercel'] | count; ['supabase-production'] | count",
     `['vercel'] | count // ${TEST_TOKEN}`,
     "['vercel'] | make-series count() on _time step 1h",
-    "['vercel'] | mv-expand message",
+    "['vercel'] | mv-expand",
+    "['vercel'] | mv-expand (['supabase-production'])",
+    "['vercel'] | mv-expand ['supabase-production']",
+    "['vercel'] | mv-expand 'message'",
+    "['vercel'] | mv-expand message, id",
+    "['vercel'] | mv-expand x = split(message, ',')",
+    "['vercel'] | mv-expand split(message, ',')",
+    "['vercel'] | mv-expand message to typeof(dynamic)",
+    "['vercel'] | mv-expand message to typeof(string) limit 10",
+    "['vercel'] | mv-expand message in (['supabase-production'])",
+    "['vercel'] | extend value = mv-expand",
     "['vercel'] | extend value = toscalar(1)",
     "['vercel'] | extend value = abs(1-foo-toscalar(2))",
     "['vercel'] | extend value = abs(1-foo-make-series(2))",
@@ -704,5 +732,63 @@ describe('Axiom APL query route', () => {
       expect(status).toBe(503);
       expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
     }
+  });
+
+  it('names the dataset refusal and lists the allowed datasets', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(
+      { ...BODY, apl: "['not-a-real-dataset'] | take 1" },
+      fetchImpl
+    );
+    expect(status).toBe(400);
+    if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+    expect(result.message).toContain('dataset not allowed');
+    expect(result.message).toContain('vercel');
+    expect(result.message).toContain('kilo-audit');
+    expect(result.message).not.toContain('not-a-real-dataset');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns the guard operator message for a refused operator', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(
+      { ...BODY, apl: "['vercel'] | make-series count() on _time step 1h" },
+      fetchImpl
+    );
+    expect(status).toBe(400);
+    if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+    expect(result.message).toBe('APL contains an unsupported operator');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns the schema window message for a bad time range', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    for (const range of [
+      { startTime: '2025-01-01T00:00:00.000Z', endTime: '2025-01-09T00:00:00.001Z' },
+      { startTime: '2025-01-02T00:00:00.000Z', endTime: '2025-01-01T00:00:00.000Z' },
+    ]) {
+      const { status, result } = await postApl({ ...BODY, ...range }, fetchImpl);
+      expect(status).toBe(400);
+      if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+      expect(result.message).toBe('endTime must be after startTime by at most 7 days');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('never echoes a query literal in the refusal message', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const literal = 'someone-private@example.com';
+    for (const apl of [
+      `['${literal}'] | take 1`,
+      `['vercel'] | where message == '${literal}' | make-series count() on _time step 1h`,
+      `['vercel'] | where message == '${literal}' and (`,
+    ]) {
+      const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+      expect(status).toBe(400);
+      if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+      expect(result.message).not.toContain(literal);
+      expect(result.message).not.toContain('someone-private');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

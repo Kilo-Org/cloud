@@ -53,6 +53,51 @@ function changesUnavailable(): V1Failure {
   return unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
 }
 
+/** One entity-tag's opaque value, or null when it is not a valid quoted entity-tag. */
+function opaqueEntityTag(value: string): string | null {
+  if (value.length < 2 || value[0] !== '"' || value[value.length - 1] !== '"') return null;
+  for (let index = 1; index < value.length - 1; index++) {
+    const code = value.charCodeAt(index);
+    if (code !== 0x21 && !(code >= 0x23 && code <= 0x7e) && code < 0x80) return null;
+  }
+  return value;
+}
+
+/**
+ * RFC 9110 weak comparison of an If-None-Match header against one strong ETag. Wildcards match
+ * any current representation; malformed tags never match and fall back to the normal 200 answer.
+ */
+function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
+  if (header === undefined) return false;
+  const value = header.trim();
+  if (value === '*') return true;
+  if (value === '') return false;
+  const target = opaqueEntityTag(etag.startsWith('W/') ? etag.slice(2) : etag);
+  if (target === null) return false;
+  const tags: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (const char of value) {
+    if (char === '"') inQuotes = !inQuotes;
+    if (char === ',' && !inQuotes) {
+      tags.push(current.trim());
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (inQuotes) return false;
+  tags.push(current.trim());
+  const candidates: string[] = [];
+  for (const tag of tags) {
+    const candidate = tag.startsWith('W/') ? tag.slice(2) : tag;
+    const opaque = opaqueEntityTag(candidate);
+    if (opaque === null) return false;
+    candidates.push(opaque);
+  }
+  return candidates.includes(target);
+}
+
 /**
  * The first root session of the worktree whose shared capture exists. The Sandbox DO owns the
  * shared capture, but a worktree that has not migrated yet can still hold its only capture in
@@ -127,7 +172,8 @@ export async function readChangeFile(
   control: Pick<V1WorkspaceControl, 'getSavedWorktreeFile'>,
   worktreeId: string,
   workspace: WorkspaceSpecRecord | null,
-  query: { path: string; scope?: WorktreeChangesScope; revision: number }
+  query: { path: string; scope?: WorktreeChangesScope; revision: number },
+  ifNoneMatch?: string
 ): Promise<Response> {
   assertHasRepository(workspace);
   const fileQuery = {
@@ -159,6 +205,16 @@ export async function readChangeFile(
           details: { reason: result.file.content.reason },
         });
       }
+      const etag = `"${result.file.revision}"`;
+      if (ifNoneMatchMatches(ifNoneMatch, etag)) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            'cache-control': 'no-store',
+            etag,
+          },
+        });
+      }
       const bytes = new TextEncoder().encode(result.file.content.text);
       return new Response(bytes, {
         status: 200,
@@ -166,7 +222,7 @@ export async function readChangeFile(
           'content-type': 'application/octet-stream',
           'content-length': String(bytes.byteLength),
           'cache-control': 'no-store',
-          etag: `"${result.file.revision}"`,
+          etag,
         },
       });
     }

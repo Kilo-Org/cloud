@@ -61,9 +61,9 @@ Each object:
 
 - generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
   (a trace would record bound SQL values);
-- exposes only `publicKeys`, `sign`, `signMany`, `signIdToken`, `signLogoutToken`,
-  `signCommittedBatch`, `removeKid` and the platform's `alarm`. Workers RPC serves every public
-  method of the class, so every other member is
+- exposes only `publicKeys`, `sign`, `signMany`, `signManyWithIdToken`, `signIdToken`,
+  `signLogoutToken`, `signCommittedBatch`, `removeKid` and the platform's `alarm`. Workers RPC
+  serves every public method of the class, so every other member is
   `#`-private, and no RPC method returns or accepts a signing key (`test/runtime/signer.test.ts`
   calls the other members through a stub and expects each call to fail);
 - refuses to create keys under any other name or in any other jurisdiction than its environment's,
@@ -87,8 +87,8 @@ Each object:
   second 30 days ahead). A retired key stays published for 1 hour and 10 minutes, until the last
   token it signed has been expired for 10 minutes. That is two alarms per 30-day cycle. A change
   whose alarm never ran (its retries ran out) is applied by the next `publicKeys`, `sign`,
-  `signMany`, `signCommittedBatch`, `signIdToken` or `signLogoutToken` call, and `publicKeys` also
-  sets a lost alarm again;
+  `signMany`, `signManyWithIdToken`, `signCommittedBatch`, `signIdToken` or `signLogoutToken`
+  call, and `publicKeys` also sets a lost alarm again;
 - removes a key at once with `removeKid(kid)`, a direct call, not an alarm. A removed current key
   is replaced by the published next key, which verifiers already hold, and a new next key is
   created to sign 30 days later; a removed next key is replaced by a new one published at least 7
@@ -370,8 +370,10 @@ holds no `fixture:*` scope. `scripts/pat-e2e.ts` (`UTS_E2E_BASE_URL`,
 the local hash lookup before and after revocation, creates, lists and revokes an org bot key, shows
 the tier B refusal once the sign-in is 11 minutes old, refuses a web-app-only scope to the CLI at
 `/authorize`, refuses an owner-or-member scope to an org admin at `/authorize`, mints it for a
-member with the `org` claim and refuses its refresh once the member is an admin again (neither
-refusal writes an audit row; the development hand-off binds the `org` the request names), checks
+member with the `org` claim and refuses its refresh once the member is an admin again (the
+`/authorize` refusal writes no audit row, while the refresh refusal schedules an asynchronous
+`ai.kilo.uts.token.denied` audit row; the development hand-off binds the `org` the request
+names), checks
 each token's lifetime in the audit rows, and checks that no credential value or hash reached an
 audit row. It mints only scopes the registry allows `kilo-cli`.
 
@@ -380,12 +382,12 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | Endpoint | Behaviour | TypeScript owner |
 |---|---|---|
 | `GET /authorize` | Code with PKCE `S256`; `resource` is `urn:kilo:service:<audience>`; a first-party client binds the code to `dpop_jkt`; `state` and `iss` (RFC 9207) go back; a bad client or redirect URI is shown, never redirected; sign-in and consent come from the `AuthorizationHandoff` hook | `issueCode` (`src/grants/codes.ts`) |
-| `POST /par` | RFC 9126 pushed authorization request: the form body passes every `/authorize` check before the hand-off (refusals are JSON, never redirected); `kilo-web` authenticates with its client assertion, public clients by `client_id` alone; `request_uri` in the body is `invalid_request`. Answers `201` `{ request_uri, expires_in: 90 }`, `no-store`. The `urn:ietf:params:oauth:request_uri:` value seals the request under the server seal key, so no table holds it, and the pushed parameters hold at most 3072 characters; `/authorize?client_id=…&request_uri=…` spends it once in the `dpop_proofs` ledger (the row stays 60 seconds past the URI's expiry for clock skew) and ignores every other parameter; one network spends at most 60 pushed requests a minute per isolate, past which `/authorize` answers 429 with `Retry-After`. Served and listed in discovery only where the seal key is set; while STS gives no usable bundle both `/par` and the resolution answer 503 | `consumeJti` (`src/grants/store.ts`), `src/oauth/par.ts`, `src/oauth/pushed-request.ts` |
+| `POST /par` | RFC 9126 pushed authorization request: the form body passes every `/authorize` check before the hand-off (refusals are JSON, never redirected); `kilo-web` authenticates with its client assertion, public clients by `client_id` alone (with optional `attest_jwt_client_auth` and RFC 9449 §10.1 `DPoP` header); `request_uri` in the body is `invalid_request`. Answers `201` `{ request_uri, expires_in: 90 }`, `no-store`. Stores the validated parameters (at most 3072 characters) in `uts.pushed_authorization_requests` keyed by the SHA-256 of a 43-char random opaque id (`urn:ietf:params:oauth:request_uri:<id>`, 77 chars); `/authorize?client_id=…&request_uri=…` atomically consumes the row once and ignores every other parameter. One network pushes/resolves at most 60 requests a minute per isolate (429 with `Retry-After`). Always served and listed in discovery once `IDENTITY_STORE` is bound | `storePushedRequest` / `consumePushedRequest` (`src/grants/store.ts`), `src/oauth/par.ts`, `src/oauth/pushed-request.ts` |
 | `GET /authorize` `acr_values` | RFC 9470 step-up: the levels in `acr_values_supported`, `urn:kilocode:acr:aal1` (any sign-in) and `urn:kilocode:acr:aal2` (at `/authorize`, a passkey sign-in only, so an account whose organization enforces SSO cannot reach it there; a BFF session exchange whose handle holds a passkey step-up states it too); the weakest requested level that UTS offers applies, and a higher one satisfies it. A list that names none of them answers `unmet_authentication_requirements` at once. A session below the level signs in again once on the sign-in page; a new sign-in that still misses it answers `unmet_authentication_requirements` instead of a code. Every access and ID token states the sign-in's level as the `acr` claim (`acrOfAmr`), and OIDC discovery lists `acr` in `claims_supported` | `handleAuthorize` (`src/oauth/authorize.ts`), `needsStepUp` (`src/signin/handoff.ts`) |
 | `POST /token` `authorization_code` | First party: DPoP proof, device session and `kilo_rt_` grant (desktop 30 days idle, 180 days total; mobile 60 and 365). Third party: grant family and its first rotating token. A first-party retry of the same request while the code's 60-second lifetime lasts gets the same grant and the same refresh token (below); any other second use of a code, a third-party one included, revokes the grant | `exchangeCode` (`src/grants/codes.ts`) |
 | `POST /token` `refresh_token` | First party: DPoP proof matched to the grant key; last use moves at most once per hour. Third party: rotation with no grace; any later use of a replaced token revokes the family and writes a feed entry, until the family's 90-day end | `refreshFirstParty` (`src/grants/first-party-refresh.ts`), `refreshThirdParty` (`src/grants/third-party-refresh.ts`) |
 | `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `exchangeHomeWidget` (`src/grants/store.ts`, `src/grants/widget.ts`) |
-| `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 400 `invalid_client` and writes a denied row (at most one per grant per minute); unknown, expired or already-revoked tokens answer 200; an access token is `unsupported_token_type` | `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
+| `POST /revoke` | RFC 7009; supports `none`, `private_key_jwt` (`kilo-web`, single-use assertion, `400 invalid_client` on failure), and `attest_jwt_client_auth` client auth; revokes the grant or family and writes the feed entry; unknown, expired, already-revoked, or another-client tokens all answer 200 without revoking (writing a denied audit row for cross-client attempts); an access token is `unsupported_token_type` | `handleRevoke` (`src/oauth/revoke.ts`), `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `introspectRefresh` (`src/grants/first-party-refresh.ts`) (no audit row) |
 | `POST /register` | RFC 7591 loopback-only public dynamic client registration: JSON only (`<= 8 KiB`), `token_endpoint_auth_method: "none"`, `1..8` canonical `http:` loopback `redirect_uris` (`127.0.0.1`, `[::1]`, `localhost`, `<= 512` chars each), `authorization_code` (+ optional `refresh_token`), no wildcard CORS, rate-limited per `/24` or `/48` (10/min) and per isolate (60/min). Mints `https://uts.kiloapps.io/oauth/dcr/<uuid>` with `cache_seconds = 300`; unconsented rows prune after ~24h | `handleClientRegistration` (`src/third-party/register.ts`) |
 
@@ -408,14 +410,17 @@ statement records a `jti` only once the grant and the key match, so a caller wit
 key adds no row. A first-party refresh grant names its grant id (`kilo_rt_<grant id><32-byte
 secret>`), so the endpoint knows the grant and its signer before the statement. One call mints one
 access token per scope, up to 8, each with one audience; one `signMany` call to the signer the
-grant id picks signs all of them, and `issued_tokens` lists them. `UtsAccessTokenClaimsSchema` is
-the source of truth for the claims: the required claims `iss exp aud sub client_id iat jti scope
-env`, and the optional claims `org sso_org act req sid grant_exp grant_rev cloud_session
-decision_binding auth_time amr acr bot_user sandbox_grant root_session_id workflow_grant
-workflow_root workflow_source automation_runtime target dlg authorization_details bot_purpose
-bot_provider`. `acr` carries the sign-in's authentication level (`acrOfAmr`), and `bot_user` is
-`true` on bot tokens only. A dependency that does not answer gives 503 with
-`Retry-After`; a failure no retry fixes gives 500.
+grant id picks signs all of them, and `issued_tokens` lists them. An authorization-code exchange
+that chose an OIDC scope signs its access tokens and ID Token in one `signManyWithIdToken` call
+to the same signer, falling back to `signMany` plus `signIdToken` when the combined RPC answers
+`unavailable` (for example an older signer object during a rollout).
+`UtsAccessTokenClaimsSchema` is the source of truth for the claims: the required claims `iss exp
+aud sub client_id iat jti scope env`, and the optional claims `org sso_org act req sid grant_exp
+grant_rev cloud_session decision_binding auth_time amr acr bot_user sandbox_grant
+root_session_id workflow_grant workflow_root workflow_source automation_runtime target dlg
+authorization_details bot_purpose bot_provider`. `acr` carries the sign-in's authentication
+level (`acrOfAmr`), and `bot_user` is `true` on bot tokens only. A dependency that does not
+answer gives 503 with `Retry-After`; a failure no retry fixes gives 500.
 
 A refused grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type and
 the client kind (never the code, a token or a subject; a third-party client id is a caller-supplied
@@ -1087,8 +1092,13 @@ organization a request names against the subject itself.
   sandbox grants and runtime delegations bound to that organization, and publishes their feed
   entries; credentials of other organizations and personal ones stay. `removed` and `demoted`
   both flag the bot keys the member created in that organization (they stop 7 days later unless
-  an admin keeps them), and each account in `notify` UTS holds, other than the member, gets one
-  `bot_key_flagged` notice. Web's live directory owns membership and its version; UTS keeps no
+  an admin keeps them). The active OIDC trust policies the member created there stay active, so CI
+  does not break, and each gets an `ai.kilo.uts.oidc_policy.creator_offboarded` audit row with its
+  name, issuer and service account. Each account in `notify` UTS holds, other than the member, gets
+  one `bot_key_flagged` notice that counts the flagged keys and the surviving policies. A block or
+  deletion of the account names no recipients, so it writes the audit rows alone; a removal that
+  arrives after the deletion sends the notice, with the keys the deletion flagged. Web's live
+  directory owns membership and its version; UTS keeps no
   membership state and is only the removal-event consumer here, so nothing is version-compared. A
   repeat answers `already_applied`, the same `operation_id` with another body answers `400`, and
   an account UTS does not hold answers `no_subject`.
@@ -1609,8 +1619,8 @@ history would be a separate feature; the notice copy, cadence and ledgers here a
 producer writes it in the statement of the change (the PAT and bot key statements, the sign-in
 recording writers, later the method, email, device, CI policy, consent and revoke statements). `details`
 holds the fields the text reads (`deviceKind`, `country`, `city`, `credential`, `method`, `change`,
-`actor`, `flaggedKeys`), never a link or an email address. A trigger stores the account's primary
-email in `recipient_email` when the row is written; an email change puts the replaced address in
+`actor`, `flaggedKeys`, `oidcPolicies`), never a link or an email address. A trigger stores the
+account's primary email in `recipient_email` when the row is written; an email change puts the replaced address in
 `old_email`. Both are cleared when the notice finishes.
 
 | Kind | Channels, in order |
@@ -2073,8 +2083,9 @@ limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or fe
 the UTS sign-in provider whose accounts it speaks for. A `workos` transmitter must name the WorkOS
 connection of its organization's IdP, and only a `workos` transmitter may name one, so one
 organization's IdP never reaches another organization's members. Absent, empty or malformed keeps
-both routes `404`. `GET /.well-known/ssf-configuration` then names the push endpoint and the
-supported events.
+both routes `404`. `GET /ssf/receiver` then names the push endpoint, expected SET `audience`, and
+supported CAEP 1.0 + RISC 1.0 events (`/.well-known/ssf-configuration` is reserved by SSF 1.0 §7.1
+for Transmitters and is not served by UTS).
 
 Each request carries one Security Event Token (`Content-Type: application/secevent+jwt`, `typ`
 `secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
@@ -2086,8 +2097,10 @@ and at most 30 seconds in the future. An invalid SET answers `400 { err, descrip
 `202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
 after that every request from it answers `429` with `Retry-After` before its body is read.
 
-`session-revoked`, `credential-change` (other than `create`), `assurance-level-change` with
-`change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
+CAEP 1.0 `session-revoked`, `credential-change` (other than `create`), `assurance-level-change`
+with `change_direction: decrease`, `device-compliance-change` to `not-compliant`, and
+`token-claims-change`, as well as RISC 1.0 `account-disabled`, `account-purged`,
+`account-credential-change-required`, `sessions-revoked`, and `identifier-changed`, end every browser
 and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
 `end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
 caller can send), and publish the feed entries. Like Apple's consent revocation, the device
@@ -2292,7 +2305,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
 | `WEBAUTHN_ANDROID_ORIGINS` | var | Comma-separated `android:apk-key-hash:<sha256 of the signing certificate>` origins the native Android passkey sign-in accepts, and only that route. Production lists the two release certificates `apps/web/public/.well-known/assetlinks.json` publishes (upload key, then release key) |
 | `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of up to two public `kilo-web` keys for rotation: `OKP`/`Ed25519`/`EdDSA` with `x` (32 bytes), or `EC`/`P-384`/`ES384` with `x` and `y` (48 bytes each). Coordinates use unpadded base64url. Each key has `use: sig` and `kid` equal to `kilo-web-` plus its RFC 7638 SHA-256 thumbprint. Production still signs with Ed25519. The private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
-| `UTS_CLIENT_ATTESTERS` | var | Optional. A JSON object from each trusted client attester's `iss` (an HTTPS URL) to its public key set `{"keys":[…]}`: one or two keys with distinct `kid`s, each either `kty: OKP`, `crv: Ed25519`, `alg: EdDSA` or `kty: EC`, `crv: P-256`, `alg: ES256`, with no private members (`src/attest/client-attestation.ts`). Set and valid, the token endpoint accepts the `OAuth-Client-Attestation` / `OAuth-Client-Attestation-PoP` header pair (draft-ietf-oauth-attestation-based-client-auth-11) and the metadata lists `attest_jwt_client_auth`; unset or invalid, both headers are refused with `invalid_client` and nothing is listed. The mobile `attestation_type` form parameters are unaffected. |
+| `UTS_CLIENT_ATTESTERS` | var | Optional. A JSON object from each trusted client attester's `iss` (an HTTPS URL) to its public key set `{"keys":[…]}`: one or two keys with distinct `kid`s, each either `kty: OKP`, `crv: Ed25519`, `alg: EdDSA` or `kty: EC`, `crv: P-256`, `alg: ES256`, with no private members (`src/attest/client-attestation.ts`). Set and valid, `/token`, `/par`, and `/device_authorization` accept `OAuth-Client-Attestation` / `OAuth-Client-Attestation-PoP` headers (draft-ietf-oauth-attestation-based-client-auth-11), consume each PoP `jti` single-use in `uts.dpop_proofs` (failing closed if unavailable), and list `attest_jwt_client_auth` in metadata; when `UTS_DO_RPC_HMAC_KEY` is also set, `POST /attestation/challenge` issues stateless 5-to-10-minute HMAC challenges and metadata advertises `challenge_endpoint`. Unset or invalid, both headers are refused with `invalid_client` and nothing is listed. The mobile `attestation_type` form parameters are unaffected. |
 | `DO_JURISDICTION` | var | `eu` in production, pinning the Durable Objects to the EU jurisdiction; `none` only in development (local unscoped). Required, and must match `UTS_ENVIRONMENT`. |
 | `UTS_STAFF_ACCOUNT_IDS` | var | Comma-separated app account ids on the platform-admin staff list; gates staff-only scope mints and both staff-only routes (emergency signing-key removal and credential-recovery clear). Absent or empty refuses every staff mint and both routes; production names three operator account ids. |
 | `SANDBOX_V1_ENABLED_IDS` | var | Comma-separated account ids, organization ids or `*` that may mint a `/v1` Sandbox API personal access token; absent or empty keeps `/v1` sandbox credentials off. Production sets the Kilo organization id `9d278969-5453-4ae3-a51f-a8d2274a7b56`. |
@@ -2640,6 +2653,47 @@ platform role can switch to with `SET ROLE` the same way, since a membership wit
 INHERIT FALSE` passes on no privilege until the session switches, and reports such a privilege as
 `... through SET ROLE <role>`.
 
+### Workload OIDC grants
+
+A managed service account (`bot-sa-*`) gets a short-lived access token from an external OIDC token
+that matches one of its active trust policies (`src/oidc-exchange/`). `POST /token` serves three
+grants, each verified under the policy issuer's JWKS:
+
+| Grant | External token | Listed in discovery |
+|---|---|---|
+| RFC 8693 token exchange | ID token or JWT as `subject_token`, with `service_account_id` | yes |
+| RFC 7523 JWT bearer | ID-JAG as `assertion`, with a DPoP proof | yes |
+| `client_credentials` | `private_key_jwt` as `client_assertion` | no |
+
+- **`client_credentials` is IdP-federated.** The `client_assertion` has `typ`
+  `client-authentication+jwt`, `iss` equal to the HTTPS OIDC issuer of a trust policy, `sub` equal
+  to the service account, `aud` equal to the UTS issuer alone, a single-use `jti`, and a lifetime of
+  at most 5 minutes. The IdP signs it. A self-issued assertion (`iss` = `sub` = `client_id`, as
+  generic RFC 7523 and MCP SEP-1046 clients send) answers `401 invalid_client`.
+- **Discovery leaves `client_credentials` out** of `grant_types_supported`, so those generic clients
+  do not try it. The handler stays: a client that calls `POST /token` directly keeps working. A
+  client that picks its grant from discovery stops trying `client_credentials`, even when its
+  assertions are IdP-federated; configure the grant explicitly in such a client. Discovery lists
+  `private_key_jwt` only while the `kilo-web` client is configured.
+- **Issuer metadata.** The discovery document must carry an `issuer` that names the policy's issuer.
+  Host case, `:443` and a trailing slash do not matter, and `iss` may use the document's spelling. A
+  missing or different `issuer` answers 503 and logs `uts.oidc.issuer_unavailable`. The Shared
+  Signals receiver applies the same check to `ssf-configuration`.
+- **GitHub subjects.** A policy takes `repo:owner/name:` or the immutable
+  `repo:owner@ownerId/name@repoId:`; IDs in the subject must equal the pinned `repository_owner_id`
+  and `repository_id` claims.
+- **Algorithms.** `ML-DSA-87` and the RSA, ECDSA and EdDSA algorithms verify. An algorithm outside
+  CNSA (such as `RS256`, `ES256` or `EdDSA`) logs `uts.oidc.legacy_alg_used` with the algorithm and
+  issuer.
+- **Audit.** `ai.kilo.uts.token.issued` is written after the signer returned the token and before
+  the answer; if the row cannot be written, no token leaves UTS. A token whose signature verified but
+  that policy, scope, revocation or replay refused writes `ai.kilo.uts.token.denied`, at most once
+  per policy, grant and reason per minute in each isolate. Both rows hold the external `sub` and
+  `jti` only as SHA-256.
+- **Signer failure.** An unavailable signer answers `503` with `Retry-After`, a misconfigured one
+  `500`; both log `uts.oidc.sign_failed` and write no `token.issued` row. The single-use assertion is
+  spent by then, so the client generates a new one before it retries.
+
 ### Rules for statements
 
 - Legacy calls send one SQL statement; a stored function couples its writes and audit. New
@@ -2670,8 +2724,8 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   in `src/account/credential-writes.ts`, with `tierBChecks` in `src/signin/gates-store.ts`) now
   decide the gate and write the audit row and the notice in the same transaction. The other
   gated credential writes exist in TypeScript: `createOidcTrustPolicy` and `createOidcPolicy`
-  (`src/oidc-exchange/store.ts` and `src/account/store.ts`) for OIDC trust policies (they write
-  `uts.oidc_trust_policies`, not the CI trust-policy table, and do not write a gate pass),
+  (`src/oidc-exchange/store.ts` and `src/account/credential-writes.ts`) for OIDC trust policies
+  (they write `uts.oidc_trust_policies`, not the CI trust-policy table),
   `grantConsent` (`src/third-party/consent-store.ts`) for third-party consents, and
   `decideDeviceCode` (`src/signin/device/store.ts`) for device approval. The CI trust-policy
   create path is not implemented; `uts.ci_trust_policies` has only the revoke updates in
@@ -2681,7 +2735,8 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   store keeps no membership row. An account holds at most 100 live PATs and an organization at
   most 100 live bot keys, counted behind a lock; behind the same lock an account creates at most 20
   PATs and an organization gets at most 20 bot keys in any hour (migration 0019), which bounds the
-  feed entries a create-and-revoke loop can add.
+  feed entries a create-and-revoke loop can add. An organization likewise gets at most 20 OIDC trust
+  policies in any hour, revoked ones included, and a service account holds at most 10 active ones.
 - The app login can still revoke, flag, keep, deny and record use of CI trust policies,
   third-party consents and device codes, through column grants that leave out the holder, the
   hash, the scope, the lifetime and the pass, so an update cannot turn a row into a different
@@ -2921,6 +2976,7 @@ Hyperdrive config, and is not provisioned yet. It handles:
 | `third_party_rotated_tokens` | Past the family's 90-day end, oldest first | No token of the family can be issued or refreshed again, so no reuse check needs the tombstone. Until then a replaced token that comes back revokes the family, however long ago it was replaced |
 | `revocations` | Past `feed_expires_at` | The feed no longer carries the entry |
 | `dpop_proofs` | Past `expires_at` (121 seconds), read through `dpop_proofs_expires_idx` (migration 0007), so a call reads only expired proofs | No clock accepts the proof again |
+| `pushed_authorization_requests` | Past `expires_at` (90 seconds), read through `pushed_authorization_requests_expires_idx` (migration 0150) | Expired PAR handles can never be consumed at `/authorize` |
 
 It never deletes a grant, a family row, the current token of a live family, a tombstone of a
 family that can still issue tokens, or a code within its lifetime (`test/db/oauth-grants.test.ts`).
@@ -2964,7 +3020,9 @@ constraint.
 The mint still calls `signMany`. It can switch third-party exchanges and refreshes to retrying
 the same committed issuance only after the release that adds `signCommittedBatch` is live on
 all signers and is the rollback floor. A client that loses the HTTP response still needs to
-authorize again.
+authorize again. The OIDC combined signing call (`signManyWithIdToken`) likewise falls back to
+`signMany` plus `signIdToken` when the signer answers `unavailable`, so a mint Worker during a
+mixed-version rollout still completes exchanges against an older signer object.
 
 ### Hot-path index probes
 

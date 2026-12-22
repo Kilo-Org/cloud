@@ -7,3 +7,5 @@ export * from './settings';
 export * from './sync-preconditions';
 export * from './config-conflict';
 export * from './stable-error-messages';
+export * from './security-lifecycle-events';
+export * from './supersession';

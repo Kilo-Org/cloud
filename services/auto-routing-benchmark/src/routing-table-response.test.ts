@@ -437,6 +437,101 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
     expect(await servedVersion()).toBe('v2');
   });
 
+  it('reads a skewed D1 publication with unknown taxonomy and complexity keys', async () => {
+    const skewed = {
+      ...table('v-skewed'),
+      routes: {
+        ...table('v-skewed').routes,
+        'retired_taxonomy/removed_route': [
+          { model: 'retired/model', accuracy: 0.99, avgCostUsd: 0.01, meetsThreshold: true },
+        ],
+      },
+      effortByComplexity: {
+        'implementation/code_generation': {
+          'vendor/model': { low: null, high: 'high', extreme: 'max' },
+        },
+        'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+      },
+    };
+    await saveRoutingTable(db, skewed, '2026-11-19T23:00:00.000Z');
+    const latest = await getLatestRoutingTable(db, 'efficient');
+    expect(latest?.table.version).toBe('v-skewed');
+    expect(Object.keys(latest?.table.routes ?? {})).toEqual(['implementation/code_generation']);
+    expect(latest?.table.effortByComplexity).toEqual({
+      'implementation/code_generation': {
+        'vendor/model': { low: null, high: 'high' },
+      },
+    });
+  });
+
+  it('caches and serves the full D1 table without persisting a consumer projection', async () => {
+    const skewed = {
+      ...table('v-skewed'),
+      routes: {
+        ...table('v-skewed').routes,
+        'retired_taxonomy/removed_route': [
+          { model: 'retired/model', accuracy: 0.99, avgCostUsd: 0.01, meetsThreshold: true },
+        ],
+      },
+      effortByComplexity: {
+        'implementation/code_generation': {
+          'vendor/model': { low: null, high: 'high', extreme: 'max' },
+        },
+        'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+      },
+    };
+    await saveRoutingTable(db, skewed, '2026-11-19T23:00:00.000Z');
+
+    const miss = await get();
+    const missBody = await miss.json();
+    const cached = store.get(routingTableResponseKvKey('efficient'));
+    const cachedBody = JSON.parse(cached?.value ?? 'null') as {
+      table: {
+        version: string;
+        routes: Record<string, unknown>;
+        effortByComplexity: Record<string, unknown>;
+      };
+      publishedAt: string;
+    };
+
+    expect(miss.status).toBe(200);
+    expect(cachedBody).toEqual({
+      table: expect.objectContaining({
+        version: 'v-skewed',
+        routes: {
+          'implementation/code_generation': expect.any(Array),
+          'retired_taxonomy/removed_route': [expect.objectContaining({ model: 'retired/model' })],
+        },
+        effortByComplexity: {
+          'implementation/code_generation': {
+            'vendor/model': { low: null, high: 'high', extreme: 'max' },
+          },
+          'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+        },
+      }),
+      publishedAt: '2026-11-19T23:00:00.000Z',
+    });
+    expect(missBody).toEqual(cachedBody);
+    expect(cached?.metadata).toEqual({ token: 'v-skewed 2026-11-19T23:00:00.000Z' });
+
+    // HEAD consumers apply their own projection when parsing the full response.
+    const consumerTable = BenchmarkRoutingTableResponseSchema.parse(missBody).table;
+    expect(consumerTable?.version).toBe('v-skewed');
+    expect(Object.keys(consumerTable?.routes ?? {})).toEqual(['implementation/code_generation']);
+    expect(consumerTable?.effortByComplexity).toEqual({
+      'implementation/code_generation': {
+        'vendor/model': { low: null, high: 'high' },
+      },
+    });
+
+    // A cache hit serves the same full body without rewriting the shared value.
+    const readsAfterMiss = d1Reads;
+    const hit = await get();
+    expect(await hit.json()).toEqual(missBody);
+    expect(store.get(routingTableResponseKvKey('efficient'))?.value).toBe(cached?.value);
+    expect(d1Reads).toBe(readsAfterMiss);
+  });
+
   it('serves from D1 when KV is unavailable', async () => {
     await publish('v1', '2026-11-19T23:00:00.000Z');
     kvFailure = new Error('KV unavailable');

@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import { Info } from 'lucide-react';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { ByokOnlyTag } from '@/components/organizations/providers-and-models/PolicyPills';
+import { RouteRequirements } from '@/components/organizations/providers-and-models/PolicyPills';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -199,9 +199,9 @@ export function ModelsTab({
                           ) : null}
                         </span>
                         {scope === 'organization' && checked ? (
-                          <ByokOnlyTag
-                            value={enabledByokOnly}
-                            description={
+                          <RouteRequirements
+                            byok={enabledByokOnly}
+                            byokDescription={
                               enabledProviders.some(slug => byokOnlyProviderSlugs.has(slug))
                                 ? undefined
                                 : KILO_BYOK_ONLY_OFFERING_DESCRIPTION

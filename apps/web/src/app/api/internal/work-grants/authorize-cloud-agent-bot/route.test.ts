@@ -290,6 +290,12 @@ it('refuses cross-grant, cross-tenant, purpose, payer, and missing-model substit
   for (const change of [
     { grantId: crypto.randomUUID() },
     { target: `installation:${crypto.randomUUID()}` },
+    { target: `installation:${integrationId.toUpperCase()}` },
+    {
+      cloudAgentSessionId: `workspace_${cloudAgentSessionId
+        .slice('workspace_'.length)
+        .toUpperCase()}`,
+    },
     { subject: crypto.randomUUID() },
     { organizationId },
     { purpose: 'github-bot' },

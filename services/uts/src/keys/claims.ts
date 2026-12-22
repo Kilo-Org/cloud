@@ -2,20 +2,28 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   OIDC_BACKCHANNEL_LOGOUT_EVENT,
   isPersonalRuntimeControlScope,
+  UTS_ACCESS_TOKEN_TYPE,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_ID_TOKEN_JWT_TYPE,
   UTS_SERVICE_NAME_PATTERN,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   UtsAcrSchema,
   UtsProcedureTargetSchema,
+  webhookBotUserId,
 } from '@kilocode/uts-contracts';
+import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
 /** Legacy default token JWS algorithm; active signers read `publicJwk.alg` directly. */
-export const UTS_TOKEN_ALG = 'EdDSA';
-export const UTS_TOKEN_TYPE = 'at+jwt';
+export const UTS_TOKEN_ALG = ACCESS_TOKEN_ALGORITHM;
+export const UTS_TOKEN_TYPE = UTS_ACCESS_TOKEN_TYPE;
 
-/** OIDC Core 2: an ID token is a plain JWT, signed with the same `EdDSA` keys as access tokens. */
-export const UTS_ID_TOKEN_TYPE = 'JWT';
+/** OIDC Core 2: an ID token is a plain JWT, signed with the same `ML-DSA-87`/`EdDSA` keys as access tokens. */
+export const UTS_ID_TOKEN_TYPE = UTS_ID_TOKEN_JWT_TYPE;
 
 /** The longest lifetime of a UTS ID token. */
 export const UTS_MAX_ID_TOKEN_LIFETIME_SECONDS = 10 * 60;
@@ -28,7 +36,10 @@ export const UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS = 2 * 60;
  * sandbox fallback token live 1 hour (design 5.3). A retired key stays published until this plus 10
  * minutes after it stopped signing, so the signer refuses any claim set that would outlive it.
  */
-export const UTS_MAX_TOKEN_LIFETIME_SECONDS = 60 * 60;
+export const UTS_MAX_TOKEN_LIFETIME_SECONDS = Math.max(
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_CI_TOKEN_MAX_LIFETIME_SECONDS
+);
 
 export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
   claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
@@ -44,13 +55,13 @@ export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
         claims.act !== undefined &&
         claims.act.act === undefined &&
         claims.act.sub === claims.req &&
-        claims.exp - claims.iat <= 300) ||
+        claims.exp - claims.iat <= UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS) ||
       (claims.workflow_grant === true &&
         claims.sid !== undefined &&
         claims.act !== undefined &&
         claims.act.act === undefined &&
         claims.act.sub === claims.req &&
-        claims.exp - claims.iat <= 300),
+        claims.exp - claims.iat <= UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS),
     'a bound target requires a short-lived work grant or MCP call and a single requesting actor'
   )
   .refine(
@@ -78,7 +89,7 @@ export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
       (claims.bot_user === undefined ||
         (claims.workflow_source === undefined &&
           claims.org !== undefined &&
-          claims.sub === `bot-webhook-${claims.org}`))
+          claims.sub === webhookBotUserId(claims.org)))
     );
   }, 'an automation lease requires one bound workspace and requesting worker')
 
@@ -102,37 +113,61 @@ const ClientAudienceSchema = z
   );
 
 /**
+ * The base claims of a UTS ID token, before the signer adds `at_hash`: `iss sub aud iat exp
+ * auth_time amr acr nonce email email_verified`. `aud` is the client's URL `client_id`, never a
+ * UTS service name, so no access-token verifier accepts an ID token and no ID-token claim set
+ * passes `SignableClaimsSchema`. `email` and `email_verified` come only with the `email` scope,
+ * and always together. `amr` holds only IANA-registered RFC 8176 values and is absent when no
+ * registered value applies.
+ */
+const idTokenBaseShape = {
+  iss: z.url(),
+  sub: z.string().min(1).max(255),
+  aud: ClientAudienceSchema,
+  iat: IdTokenNumericDateSchema,
+  exp: IdTokenNumericDateSchema,
+  auth_time: IdTokenNumericDateSchema,
+  // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
+  // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
+  amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  acr: UtsAcrSchema.optional(),
+  // Matches the `authorization_codes_nonce_check` the nonce was stored under.
+  nonce: z
+    .string()
+    .min(1)
+    .max(512)
+    .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
+    .optional(),
+  /** OIDC Back-Channel Logout 1.0 §3: session identifier matching Logout Token `sid`. */
+  sid: z.string().min(1).max(255).optional(),
+  email: z.string().min(1).optional(),
+  email_verified: z.boolean().optional(),
+};
+
+export const SignableIdTokenBaseClaimsSchema = z
+  .strictObject(idTokenBaseShape)
+  .refine(
+    claims =>
+      claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    'id_token lifetime must be 1..600s'
+  )
+  .refine(
+    claims => (claims.email === undefined) === (claims.email_verified === undefined),
+    'email and email_verified come together'
+  );
+export type SignableIdTokenBaseClaims = z.infer<typeof SignableIdTokenBaseClaimsSchema>;
+
+/**
  * The claims of a UTS ID token, exactly (OIDC Core 2 and 3.1.3.6): `iss sub aud iat exp auth_time
  * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
- * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
- * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
- * `SignableClaimsSchema`. `at_hash` is the base64url left half of the access token's SHA-512 digest
- * (the Ed25519 hash, OpenID Connect Token Hash Algorithm Implementer's Guide, table 1): 32 bytes.
- * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
- * only IANA-registered RFC 8176 values and is absent when no registered value applies.
+ * minted before UTS emitted it still verifies. `at_hash` is 32 base64url-encoded octets: the left
+ * half of SHAKE256 (64-byte output) for `ML-DSA-87` or SHA-512 for `EdDSA` (OpenID Connect Token
+ * Hash Algorithms, table 1).
  */
 export const SignableIdTokenClaimsSchema = z
   .strictObject({
-    iss: z.url(),
-    sub: z.string().min(1).max(255),
-    aud: ClientAudienceSchema,
-    iat: IdTokenNumericDateSchema,
-    exp: IdTokenNumericDateSchema,
-    auth_time: IdTokenNumericDateSchema,
-    // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
-    // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
-    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
-    acr: UtsAcrSchema.optional(),
-    // Matches the `authorization_codes_nonce_check` the nonce was stored under.
-    nonce: z
-      .string()
-      .min(1)
-      .max(512)
-      .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
-      .optional(),
+    ...idTokenBaseShape,
     at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-    email: z.string().min(1).optional(),
-    email_verified: z.boolean().optional(),
   })
   .refine(
     claims =>

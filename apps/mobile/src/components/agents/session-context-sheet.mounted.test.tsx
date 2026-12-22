@@ -33,13 +33,19 @@ const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', () => ({ router: { push: routerPush } }));
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: { instances: holder.instances }, isPending: holder.isPending }),
+  useQuery: (options: { sandbox?: boolean }) => ({
+    data: options.sandbox ? undefined : { instances: holder.instances },
+    isPending: holder.isPending,
+  }),
   useQueryClient: () => ({ invalidateQueries: () => Promise.resolve() }),
   useMutation: () => ({ mutate: () => undefined, isPending: false }),
 }));
 vi.mock('@/lib/trpc', () => {
-  const options = { queryOptions: () => ({}), queryKey: () => [] };
-  const namespace = { getSandboxStatus: options, getWorkspaceSnapshotRecovery: options };
+  const sandboxOptions = { queryOptions: () => ({ sandbox: true }), queryKey: () => [] };
+  const namespace = {
+    getSandboxStatus: sandboxOptions,
+    getWorkspaceSnapshotRecovery: sandboxOptions,
+  };
   return {
     trpcClient: { cloudAgentNext: {}, organizations: { cloudAgentNext: {} } },
     useTRPC: () => ({
@@ -164,13 +170,13 @@ function renderSheet(
         visible: true,
         info: INFO,
         sessionId: 'ses-123',
+        cloudAgentSessionId: null,
+        organizationId: undefined,
         anchorMessageId: null,
         sessionTitle: 'Greeting',
         activeSessionType: null,
         ownerConnectionId: null,
-        cloudAgentSessionId: null,
         cloudStatusType: null,
-        organizationId: undefined,
         modelDisplay: 'Model X',
         providerDisplay: 'Kilo',
         totalCostMicrodollars: null,
@@ -373,13 +379,13 @@ function sheetElement(
     visible: true,
     info: INFO,
     sessionId: 'ses-123',
+    cloudAgentSessionId: null,
+    organizationId: undefined,
     anchorMessageId: null,
     sessionTitle: 'Greeting',
     activeSessionType: null,
     ownerConnectionId: null,
-    cloudAgentSessionId: null,
     cloudStatusType: null,
-    organizationId: undefined,
     modelDisplay: 'Claude',
     providerDisplay: 'Kilo',
     totalCostMicrodollars: null,
@@ -446,6 +452,16 @@ beforeEach(() => {
 });
 
 describe('SessionContextSheet session id and running on', () => {
+  it('shows the Terminal row for cloud agent sessions and hides it otherwise', async () => {
+    const cloudRenderer = await mountSheet({ cloudAgentSessionId: 'workspace-fixture' });
+    expect(findByTestID(cloudRenderer.root, 'session-context-sheet-terminal')).toHaveLength(1);
+    await unmount(cloudRenderer);
+
+    const localRenderer = await mountSheet({ cloudAgentSessionId: null });
+    expect(findByTestID(localRenderer.root, 'session-context-sheet-terminal')).toHaveLength(0);
+    await unmount(localRenderer);
+  });
+
   it('shows the session title above the id row so the sheet names its session', async () => {
     const renderer = await mountSheet({ sessionTitle: 'Greeting' });
     const values = textValues(renderer);

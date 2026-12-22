@@ -4,6 +4,7 @@ import type {
   BudgetVerdict,
   HeartbeatAck,
   RecordAck,
+  StopDetails,
 } from './contracts';
 import {
   ContainerUsageAdmissionError,
@@ -23,6 +24,7 @@ import {
 
 export const BILLING_HEARTBEAT_CALLBACK = 'billingHeartbeatTick';
 export const DEFAULT_BILLING_HEARTBEAT_SECONDS = 5 * 60;
+export const DEFAULT_STALE_INTERVAL_GRACE_SECONDS = 15 * 60;
 export const DEFAULT_STOPPED_STATE_GRACE_SECONDS = 15 * 60;
 export const DEFAULT_STOPPED_STATE_ABANDON_SECONDS = 60 * 60;
 
@@ -62,19 +64,10 @@ export type BillingHeartbeatDependencies = {
 export type BillingHeartbeatController = {
   scheduleHeartbeat: () => Promise<void>;
   billingHeartbeatTick: (generation?: string) => Promise<void>;
-  recordStop: (
-    params: {
-      reason: 'exit' | 'runtime_signal' | 'activity_expired';
-      exitCode?: number;
-    },
-    usageEndedAtMs?: number
-  ) => Promise<RecordAck | undefined>;
+  recordStop: (params: StopDetails, usageEndedAtMs?: number) => Promise<RecordAck | undefined>;
   cancelHeartbeat: () => void;
   persistStop: (
-    params: {
-      reason: 'exit' | 'runtime_signal' | 'activity_expired';
-      exitCode?: number;
-    },
+    params: StopDetails,
     usageEndedAtMs?: number
   ) => Promise<BillingContext | undefined>;
 };

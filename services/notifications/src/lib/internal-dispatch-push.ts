@@ -9,13 +9,14 @@ import {
 import {
   accountSecurityPushCopy,
   genericPushContentForPushData,
-  securityFindingSeverityLabel,
+  pushFallbackCopy,
 } from '@kilocode/notifications/i18n';
 
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
+import { agentBriefingIdempotencyKey } from './push-idempotency';
 
 type RecipientDOStub = {
   dispatchPush: (input: DispatchPushInput) => Promise<DispatchPushOutcome>;
@@ -32,33 +33,13 @@ export type InternalDispatchDeps = {
   readPreferencesBatch: (userIds: string[]) => Promise<Map<string, UserNotificationPreferences>>;
 };
 
-/**
- * The stored title for a security finding push, which the reader shows verbatim
- * when the catalog key does not resolve. The level comes from the same lookup
- * the catalog path uses, so the fallback and the translated copy spell it the
- * same way, and a level this build does not know stays raw.
- */
-function securityFindingTitle(
-  notificationKind: 'new_finding' | 'sla_warning' | 'sla_breach',
-  severity: string
-): string {
-  switch (notificationKind) {
-    case 'new_finding':
-      return `New security finding (${securityFindingSeverityLabel('en', severity)})`;
-    case 'sla_warning':
-      return 'SLA warning';
-    case 'sla_breach':
-      return 'SLA breach';
-  }
-}
-
 function buildDispatchInput(userId: string, input: InternalDispatchRequest): DispatchPushInput {
   switch (input.kind) {
     case 'agent_briefing':
       return {
         userId,
         presenceContext: null,
-        idempotencyKey: `agent-briefing:${input.localDate}`,
+        idempotencyKey: agentBriefingIdempotencyKey(input.localDate),
         agentBriefing: { localDate: input.localDate, expiresAt: input.expiresAt },
         badge: null,
         push: {
@@ -74,29 +55,29 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
           priority: 'default',
         },
       } satisfies DispatchPushInput;
-    case 'low_balance':
+    case 'low_balance': {
+      const i18nKey = 'internal.lowBalance';
+      const i18nParams = {
+        organizationName: input.organizationName,
+        minimumBalanceUsd: String(input.minimumBalanceUsd),
+      };
+      const data = { type: 'low_balance' as const, organizationId: input.organizationId };
       return {
         userId,
         presenceContext: null,
         idempotencyKey: `low-balance:${input.organizationId}`,
         badge: null,
         push: {
-          title: 'Low balance alert',
-          body: `${input.organizationName} balance fell below $${input.minimumBalanceUsd}`,
-          i18nKey: 'internal.lowBalance',
-          i18nParams: {
-            organizationName: input.organizationName,
-            minimumBalanceUsd: String(input.minimumBalanceUsd),
-          },
-          data: {
-            type: 'low_balance',
-            organizationId: input.organizationId,
-          },
+          ...pushFallbackCopy({ data, i18nKey, i18nParams }),
+          i18nKey,
+          i18nParams,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
-    case 'spend_alert':
+    }
+    case 'spend_alert': {
       // One alert per firing episode, even with several recipients: the owner's
       // contacts must not get a second push for the same crossing, but a
       // condition that clears and crosses again inside the DO's idempotency
@@ -104,30 +85,43 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
       // episode, so the key differs between two crossings; the amount is not
       // part of the identity so a re-evaluated sweep with a slightly different
       // total still dedupes.
+      const i18nKey = 'internal.spendAlert';
+      const i18nParams = {
+        scopeName: input.scopeName,
+        amountUsd: String(input.amountUsd),
+      };
+      const data = {
+        type: 'spend_alert' as const,
+        scope: input.scope,
+        ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
+      };
       return {
         userId,
         presenceContext: null,
         idempotencyKey: `spend-alert:${input.scope}:${input.organizationId ?? 'personal'}:${input.alertKind}:${input.thresholdUsd}:${input.dedupeKey}`,
         badge: null,
         push: {
-          title: 'Spend alert',
-          body: `${input.scopeName} spend crossed $${input.amountUsd}`,
-          i18nKey: 'internal.spendAlert',
-          i18nParams: {
-            scopeName: input.scopeName,
-            amountUsd: String(input.amountUsd),
-          },
-          data: {
-            type: 'spend_alert',
-            scope: input.scope,
-            ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
-          },
+          ...pushFallbackCopy({ data, i18nKey, i18nParams }),
+          i18nKey,
+          i18nParams,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
+    }
     case 'security_finding': {
-      const title = securityFindingTitle(input.notificationKind, input.severity);
+      const i18nKey = SECURITY_FINDING_PUSH_TITLE_KEYS[input.notificationKind];
+      const i18nParams = {
+        severity: input.severity,
+        findingTitle: input.title,
+        repoFullName: input.repoFullName,
+      };
+      const data = {
+        type: 'security_finding' as const,
+        findingId: input.findingId,
+        scope: input.scope,
+      };
       return {
         userId,
         presenceContext: null,
@@ -140,51 +134,44 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
           : `security-finding:${input.notificationId}`,
         badge: null,
         push: {
-          title,
-          body: `${input.title} in ${input.repoFullName}`,
-          i18nKey: SECURITY_FINDING_PUSH_TITLE_KEYS[input.notificationKind],
-          i18nParams: {
-            severity: input.severity,
-            findingTitle: input.title,
-            repoFullName: input.repoFullName,
-          },
-          data: {
-            type: 'security_finding',
-            findingId: input.findingId,
-            scope: input.scope,
-          },
+          ...pushFallbackCopy({ data, i18nKey, i18nParams }),
+          i18nKey,
+          i18nParams,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
     }
-    case 'security_lifecycle':
+    case 'security_lifecycle': {
       // Lifecycle events carry no finding title/severity, so the full-preview
       // copy matches the generic preview copy in `push-copy.ts`: a status
       // update, never the "finding needs attention" body.
+      const i18nKey = SECURITY_LIFECYCLE_I18N_KEY;
+      const data = {
+        type: 'security_lifecycle' as const,
+        event: input.event,
+        findingId: input.findingId,
+        scope: input.scope,
+        ...(input.remediationId !== undefined ? { remediationId: input.remediationId } : {}),
+        ...(input.prUrl !== undefined ? { prUrl: input.prUrl } : {}),
+      };
       return {
         userId,
         presenceContext: null,
         idempotencyKey: `security-lifecycle:${input.findingId}:${input.event}:${input.remediationId ?? 'none'}`,
         badge: null,
         push: {
-          title: 'Kilo',
-          body: 'A security check has an update',
+          ...pushFallbackCopy({ data, i18nKey }),
           // The catalog mapping reads this key, so the payload and the shared
           // copy entries cannot drift apart.
-          i18nKey: SECURITY_LIFECYCLE_I18N_KEY,
-          data: {
-            type: 'security_lifecycle',
-            event: input.event,
-            findingId: input.findingId,
-            scope: input.scope,
-            ...(input.remediationId !== undefined ? { remediationId: input.remediationId } : {}),
-            ...(input.prUrl !== undefined ? { prUrl: input.prUrl } : {}),
-          },
+          i18nKey,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
+    }
     case 'account_security':
       // The producer's key already names the event (a credential id, a
       // request id, or a time bucket), so a repeated dispatch of one event is

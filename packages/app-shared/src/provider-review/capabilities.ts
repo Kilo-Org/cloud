@@ -12,8 +12,11 @@
 
 import type { ProviderPrPlatform } from './contracts';
 
+/** The canonical review events a provider can let a reviewer submit, in display order. */
+export const PROVIDER_REVIEW_EVENTS = ['approve', 'request_changes', 'comment'] as const;
+
 /** The review events a provider lets a reviewer submit. */
-export type ProviderReviewEvent = 'approve' | 'request_changes' | 'comment';
+export type ProviderReviewEvent = (typeof PROVIDER_REVIEW_EVENTS)[number];
 
 /**
  * A capability that may be absent on a provider. The union makes the rule
@@ -52,7 +55,7 @@ const SUPPORTED: ProviderReviewCapability = { supported: true, reason: '' };
 
 export const GITHUB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   canComment: SUPPORTED,
-  reviewEvents: ['approve', 'request_changes', 'comment'],
+  reviewEvents: PROVIDER_REVIEW_EVENTS,
   canResolveThreads: SUPPORTED,
   canMerge: SUPPORTED,
   autoMerge: SUPPORTED,
@@ -60,9 +63,11 @@ export const GITHUB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   reviewStatus: SUPPORTED,
 };
 
+const GITLAB_REVIEW_EVENTS = PROVIDER_REVIEW_EVENTS.filter(event => event !== 'request_changes');
+
 export const GITLAB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   canComment: SUPPORTED,
-  reviewEvents: ['approve', 'request_changes', 'comment'],
+  reviewEvents: GITLAB_REVIEW_EVENTS,
   canResolveThreads: SUPPORTED,
   canMerge: SUPPORTED,
   autoMerge: SUPPORTED,
@@ -72,7 +77,7 @@ export const GITLAB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
 
 export const BITBUCKET_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   canComment: SUPPORTED,
-  reviewEvents: ['approve', 'request_changes', 'comment'],
+  reviewEvents: PROVIDER_REVIEW_EVENTS,
   canResolveThreads: SUPPORTED,
   canMerge: SUPPORTED,
   autoMerge: {

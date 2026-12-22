@@ -15,7 +15,12 @@ import {
 } from '@/components/ui/select';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
 import type { RootRouter } from '@/routers/root-router';
+import {
+  DataCollectionSelect,
+  type DataCollection,
+} from '@/components/organizations/OrganizationDataCollectionCard';
 import {
   OrganizationDataRegionSchema,
   type OrganizationDataRegion,
@@ -29,14 +34,16 @@ type Props = {
   organizationId: string;
   canEdit: boolean;
   settings: GatewaySettings;
+  dataCollection: DataCollection;
 };
 
 const GLOBAL_REGION = 'global';
 
-export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props) {
+export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCollection }: Props) {
   const id = useId();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const isReadOnly = useOrganizationReadOnly(organizationId);
 
   const mutationCallbacks = {
     onSuccess: async () => {
@@ -97,6 +104,28 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
                 ? 'Members can use new models as soon as a provider offers them.'
                 : 'Members can use new models once an admin enables them on the Models tab. Kilo records each new model in the audit log.'}
             </p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle id={`${id}-data-collection-title`}>Data collection</CardTitle>
+          <CardDescription id={`${id}-data-collection-help`}>
+            We recommend Kilo default. To control data use, select specific models and providers
+            instead.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="max-w-md">
+            <DataCollectionSelect
+              id={`${id}-data-collection`}
+              labelledBy={`${id}-data-collection-title`}
+              describedBy={`${id}-data-collection-help`}
+              organizationId={organizationId}
+              value={dataCollection}
+              disabled={!canEdit || isReadOnly}
+            />
           </div>
         </CardContent>
       </Card>
@@ -202,6 +231,14 @@ function GatewayPoliciesCard({
             {regionName
               ? 'OpenRouter is off while an inference region is selected, because it cannot keep requests in a region.'
               : 'When off, requests paid with Kilo credits cannot use OpenRouter. Models that require it will return an error.'}
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-sm font-medium">Kilo Auto and custom routers</h3>
+          <p className="text-muted-foreground text-sm">
+            To choose a model, these send the start of prompts to a classifier through OpenRouter,
+            regardless of the settings above. To avoid this, select a specific model.
           </p>
         </div>
 

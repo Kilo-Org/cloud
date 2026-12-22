@@ -57,8 +57,8 @@ import {
 } from '@/lib/auth/pending-link';
 import {
   createOrUpdateUser,
+  findUserByAuthProvider,
   findUserByEmail,
-  findUserIdByAuthProvider,
   SsoRequiredDomainError,
 } from '@/lib/user';
 import { processSSOUserLogin } from '@/lib/user/sso';
@@ -69,6 +69,26 @@ import {
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 const ROUTE = '/api/auth/uts/legacy-complete';
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+/**
+ * Attaches a rejection handler immediately so an independently started prefetch cannot raise an
+ * unhandled rejection while an earlier refusal is being decided. The caller rethrows in
+ * precedence order with {@link takeSettled}.
+ */
+function settle<T>(work: Promise<T>): Promise<Settled<T>> {
+  return work.then(
+    value => ({ ok: true as const, value }),
+    error => ({ ok: false as const, error })
+  );
+}
+
+async function takeSettled<T>(result: Promise<Settled<T>>): Promise<T> {
+  const settled = await result;
+  if (!settled.ok) throw settled.error;
+  return settled.value;
+}
 
 export async function POST(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
@@ -154,11 +174,35 @@ export async function POST(request: NextRequest): Promise<Response> {
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     failedSignIn = { method: provider, userId: null };
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
-    const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
-    failedSignIn = { method: provider, userId: existingId ?? null };
+    let organizationId =
+      account.organization_id && account.connection_id ? account.organization_id : undefined;
+    let connectionId =
+      account.organization_id && account.connection_id ? account.connection_id : undefined;
+    const needsWorkOsReceipt = provider === 'workos' && !(organizationId && connectionId);
+    // Independent preflight reads start together; each is consumed below in the original
+    // refusal order so precedence and audit attribution stay identical.
+    const existingLookup = settle(findUserByAuthProvider(provider, account.provider_account_id));
+    const browserStateRead = settle(
+      reauth
+        ? Promise.resolve({ status: 'signed_out', retirement: 'none' } as const)
+        : getBrowserSessionState({ authorityRead: selected, requestHeaders: request.headers })
+    );
+    const emailBlacklistedRead = settle(isEmailBlacklisted(account.google_user_email));
+    const workOsProvenanceRead = settle(
+      needsWorkOsReceipt
+        ? readWorkOsProvenanceReceipt(
+            proof.proof_hash,
+            authority.binding_hash,
+            authority.generation
+          )
+        : Promise.resolve(null)
+    );
+    const lookup = await takeSettled(existingLookup);
+    const existingId = lookup?.userId ?? null;
+    failedSignIn = { method: provider, userId: existingId };
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
-    const existing = existingId ? await findUserById(existingId, db) : null;
+    const existing = lookup?.user ?? null;
     // The binding settlement must still match after it settles. A park that
     // named no account stores no sibling receipt, so capture this read's
     // pepper binding here. A park that named the account instead retains the
@@ -169,10 +213,26 @@ export async function POST(request: NextRequest): Promise<Response> {
       proof.user_id === null && existing
         ? browserSessionPepperBinding(existing.web_session_pepper ?? null)
         : null;
+    const domain = getLowerDomainFromEmail(
+      existing?.google_user_email ?? account.google_user_email
+    );
+    const claimedDomain = getLowerDomainFromEmail(account.google_user_email);
+    const wave2Domain = domain && claimedDomain ? domain : null;
+    const blockedTldRead = settle(
+      wave2Domain !== null && !existing
+        ? isBlockedTLD(account.google_user_email)
+        : Promise.resolve(false)
+    );
+    const ssoRead = settle(
+      wave2Domain !== null &&
+        wave2Domain !== 'gmail.com' &&
+        provider !== 'workos' &&
+        provider !== 'fake-login'
+        ? resolveSsoAuthorityForDomain(wave2Domain)
+        : Promise.resolve(null)
+    );
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
-    const browserState = reauth
-      ? ({ status: 'signed_out', retirement: 'none' } as const)
-      : await getBrowserSessionState();
+    const browserState = await takeSettled(browserStateRead);
     if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
     if (browserState.status === 'refused') return refused(403, 'browser_session_refused');
     if (browserState.status === 'signed_in' && browserState.family === 'uts') {
@@ -221,19 +281,14 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (
       (existing &&
         (isBlockedAccount(existing) || isGoneOrDeletingBlockedReason(existing.blocked_reason))) ||
-      (await isEmailBlacklisted(account.google_user_email))
+      (await takeSettled(emailBlacklistedRead))
     ) {
       return refused(403, 'BLOCKED');
     }
-    const domain = getLowerDomainFromEmail(
-      existing?.google_user_email ?? account.google_user_email
-    );
-    const claimedDomain = getLowerDomainFromEmail(account.google_user_email);
     if (!domain || !claimedDomain) return refused(403, 'USER-NOT-FOUND');
-    if (!existing && (await isBlockedTLD(account.google_user_email)))
-      return refused(403, 'BLOCKED');
-    if (domain !== 'gmail.com' && provider !== 'workos' && provider !== 'fake-login') {
-      const sso = await resolveSsoAuthorityForDomain(domain);
+    if (await takeSettled(blockedTldRead)) return refused(403, 'BLOCKED');
+    const sso = await takeSettled(ssoRead);
+    if (sso) {
       if (sso.status === 'misconfigured') return unavailable();
       if (sso.status === 'required')
         return refused(403, 'SSO-REQUIRED', ssoSignInRedirectUrl(domain));
@@ -252,19 +307,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     // keeps both the main proof and its receipt intact; the receipt is deleted
     // only after retirement succeeds and the main proof is claimed. An unmarked
     // pre-cutover continuation has neither and is refused 409.
-    let organizationId =
-      account.organization_id && account.connection_id ? account.organization_id : undefined;
-    let connectionId =
-      account.organization_id && account.connection_id ? account.connection_id : undefined;
-    const needsWorkOsReceipt = provider === 'workos' && !(organizationId && connectionId);
-    if (needsWorkOsReceipt) {
-      const provenance = await readWorkOsProvenanceReceipt(
-        proof.proof_hash,
-        authority.binding_hash,
-        authority.generation
-      );
-      if (!provenance) return refused(409, 'fresh_sign_in_required');
-    }
+    if (needsWorkOsReceipt && !(await takeSettled(workOsProvenanceRead)))
+      return refused(409, 'fresh_sign_in_required');
     const retirement = `legacy-retirement:${receipt}`;
     const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
     if (
@@ -329,14 +373,18 @@ export async function POST(request: NextRequest): Promise<Response> {
       // proof here, before any settlement publishes a session. Retain the consumed
       // binding in `expectedRecoveryBinding` so both settlement branches recheck it
       // after settlement against the exact user row they hand to publication.
-      const binding = await consumeRecoveryBindingReceipt(
-        proof.proof_hash,
-        authority.binding_hash,
-        authority.generation
+      const recoveryBindingRead = settle(
+        consumeRecoveryBindingReceipt(
+          proof.proof_hash,
+          authority.binding_hash,
+          authority.generation
+        )
       );
+      const freshRead = settle(findUserById(proof.user_id, db));
+      const binding = await takeSettled(recoveryBindingRead);
       if (!binding) return refused(409, 'fresh_sign_in_required');
       expectedRecoveryBinding = binding.pepperBinding;
-      const fresh = await findUserById(proof.user_id, db);
+      const fresh = await takeSettled(freshRead);
       if (
         !fresh ||
         !isBrowserSessionBindingCurrent(binding.pepperBinding, fresh.web_session_pepper ?? null)
@@ -361,8 +409,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       );
       if (typeof result === 'string')
         return refused(403, 'SSO-REFUSED', legacyBrowserReturnPath(result, setup.appOrigin));
-      const id = await findUserIdByAuthProvider(provider, account.provider_account_id);
-      const user = id ? await findUserById(id, db) : null;
+      const settledLookup = await findUserByAuthProvider(provider, account.provider_account_id);
+      const user = settledLookup?.user ?? null;
       if (!user || isBlockedAccount(user)) return refused(409, 'fresh_sign_in_required');
       const primaryDomain = getLowerDomainFromEmail(user.google_user_email);
       if (!primaryDomain) return refused(409, 'fresh_sign_in_required');

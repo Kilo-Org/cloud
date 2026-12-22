@@ -596,7 +596,11 @@ request. The per-user ceiling remains at most ten times successful block charges
 within a limiter period/location; it is not a globally coordinated quota.
 Set the block limit to one tenth of the desired read/batch request ceiling.
 The session token bucket resets on object eviction; prepaid credits are never
-persisted or carried to a new instance. Purchases are serialized within an instance.
+persisted or carried to a new instance. Purchases are coalesced per user: concurrent
+requests for one user share one limiter call, while different users purchase
+concurrently. Each admission waits within a bounded purchase timeout (2 seconds by
+default) across all limiter calls, including a repurchase after crossing an aligned
+minute boundary, and fails closed with `service_overloaded` when it times out.
 
 Failed R2 cleanup persists a one-minute retry floor. Later writes cannot pull that alarm
 forward. A retry that encounters an expired, in-flight cleanup claim waits five seconds.

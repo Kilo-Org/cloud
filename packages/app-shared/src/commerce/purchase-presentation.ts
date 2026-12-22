@@ -6,11 +6,32 @@
  * module performs no I/O and imports no server or mobile code.
  */
 
+import { STRIPE_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
+
 /** Kilo Pass plan title. Consumed by mobile and E2E; keep exact. */
 export const KILO_PASS_TITLE = 'Kilo Pass';
 
 /** Label for the web-management CTA. Consumed by mobile and E2E; keep exact. */
 export const KILO_PASS_MANAGE_CTA_LABEL = 'Manage';
+
+/**
+ * Canonical Kilo Pass tier values. Wire contracts, persisted rows, and Stripe
+ * metadata use these exact strings.
+ */
+export enum KiloPassTier {
+  Tier19 = 'tier_19',
+  Tier49 = 'tier_49',
+  Tier199 = 'tier_199',
+}
+
+export const KILO_PASS_TIERS = [
+  `${KiloPassTier.Tier19}`,
+  `${KiloPassTier.Tier49}`,
+  `${KiloPassTier.Tier199}`,
+] as const;
+
+/** String-literal form of the canonical tier enum for request and metadata contracts. */
+export type KiloPassTierValue = `${KiloPassTier}`;
 
 export const PURCHASE_PLATFORMS = ['ios', 'android'] as const;
 export type PurchasePlatform = (typeof PURCHASE_PLATFORMS)[number];
@@ -34,16 +55,7 @@ export const PURCHASE_STATUS_CLASSES = [
 export type PurchaseStatusClass = (typeof PURCHASE_STATUS_CLASSES)[number];
 
 /** Stripe subscription statuses a Kilo Pass row can hold. */
-export const KILO_PASS_SUBSCRIPTION_STATUSES = [
-  'active',
-  'incomplete',
-  'trialing',
-  'past_due',
-  'canceled',
-  'incomplete_expired',
-  'unpaid',
-  'paused',
-] as const;
+export const KILO_PASS_SUBSCRIPTION_STATUSES = STRIPE_SUBSCRIPTION_STATUSES;
 export type KiloPassSubscriptionStatus = (typeof KILO_PASS_SUBSCRIPTION_STATUSES)[number];
 
 /** Terminal Stripe subscription statuses that mean a Kilo Pass has ended. */

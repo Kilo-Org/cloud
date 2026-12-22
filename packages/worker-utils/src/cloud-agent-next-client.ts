@@ -13,7 +13,8 @@ import {
   type CodeReviewTerminalReason as CloudAgentTerminalReason,
 } from '@kilocode/db/schema-types';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import type { CodeReviewSessionInput } from '@kilocode/app-shared/code-review';
+export type { RuntimeAgentInput } from '@kilocode/app-shared/cloud-agent';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
@@ -29,6 +30,12 @@ import {
 } from './egress-audit';
 
 export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+export {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  meetsCloudAgentMinimumBalance,
+} from '@kilocode/app-shared/cloud-agent';
 
 const UnconfirmedSessionRegistrationResponseSchema = z.object({
   error: z.object({
@@ -84,54 +91,19 @@ export type CallbackTarget = {
   headers?: Record<string, string>;
 };
 
-/**
- * One runtime (inline) agent for a single session, aligned with cloud-agent-next's
- * `RuntimeAgentSchema`. Used to pin a distinct model/effort per sub-agent in ONE session
- * (e.g. council specialists). `slug` must not collide with a built-in agent mode; if
- * `config.variant` is set, `config.model` must be set too.
- */
-export type RuntimeAgentInput = {
-  slug: string;
-  name: string;
-  config: {
-    mode?: 'subagent' | 'primary' | 'all';
-    model?: string | null;
-    variant?: string;
-    prompt?: string;
-    description?: string;
-  };
-};
-
-export type CloudAgentPrepareSessionInput = {
-  prompt: string;
+export type CloudAgentPrepareSessionInput = Omit<
+  CodeReviewSessionInput,
+  'mode' | 'upstreamBranch' | 'mcpServers' | 'sandboxAllocation'
+> & {
+  // The Agent prepare API accepts non-review sessions too, so its mode is wider
+  // than a review session's literal 'code'. These fields intentionally override
+  // the canonical review fields with their wider prepare-input types.
   mode: string;
-  model: string;
-  variant?: string;
-  githubRepo?: string;
-  githubToken?: string;
-  gitUrl?: string;
-  gitToken?: string;
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  bitbucketWorkspaceUuid?: string;
-  bitbucketWorkspaceSlug?: string;
-  bitbucketRepositoryUuid?: string;
-  bitbucketRepositorySlug?: string;
-  bitbucketIntegrationId?: string;
-  bitbucketPullRequestId?: number;
-  bitbucketExpectedHeadSha?: string;
-  githubPullRequestNumber?: number;
-  githubExpectedHeadSha?: string;
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  gitlabMergeRequestIid?: number;
-  kilocodeOrganizationId?: string;
-  envVars?: Record<string, string>;
-  mcpServers?: Record<string, unknown>;
   upstreamBranch?: string;
+  mcpServers?: Record<string, unknown>;
+  sandboxAllocation?: SandboxAllocationInput;
   callbackTarget?: CallbackTarget;
   createdOnPlatform?: string;
-  gateThreshold?: GateThreshold;
-  sandboxAllocation?: SandboxAllocationInput;
   egressMode?: EgressMode;
   egressAllowlist?: string[];
   egressAudit?: boolean;
@@ -140,9 +112,6 @@ export type CloudAgentPrepareSessionInput = {
     rawMarkdown: string;
     files?: Record<string, string>;
   }>;
-  // Inline per-session agents. For council runs, one subagent per specialist, each pinned
-  // to its own model/effort; cloud-agent-next materializes these into KILO_CONFIG agents.
-  runtimeAgents?: RuntimeAgentInput[];
   /** Stable per-user-intent UUID; with `autoInitiate`, dedupes retries in the operation ledger. */
   operationKey?: string;
 };

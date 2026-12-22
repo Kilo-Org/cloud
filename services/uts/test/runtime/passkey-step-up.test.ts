@@ -7,6 +7,7 @@ import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/pass
 import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential, sha256 } from '../../src/token/credentials';
+import { passkeyAssertion } from '../passkey-support';
 import { ORIGIN, fakeSignIn, pageJson } from './signin-support';
 
 const COOKIE = randomCredential();
@@ -289,6 +290,74 @@ describe('passkey step-up page', () => {
     );
   });
 
+  it('labels nested and trailing-slash privileged admin recovery pages', async () => {
+    const cases = [
+      ['/admin/read-proxy/', '', '', 'admin read-proxy'],
+      ['/admin/read-proxy/nested', '?service=db', '#tokens', 'admin read-proxy'],
+      ['/admin/secrets/', '', '', 'admin secrets'],
+      ['/admin/secrets/nested', '?tab=production', '#section', 'admin secrets'],
+      ['/admin/signing-keys/', '', '', 'admin signing-keys'],
+      ['/admin/signing-keys/nested', '?view=revoked', '#detail', 'admin signing-keys'],
+    ] as const;
+    for (const [pathname, search, hash, label] of cases) {
+      const handleLess = fakeSignIn({
+        readSession: async () => ({ ...session(), hasHandle: false }),
+      });
+      const webOrigin = resourceOriginOf(handleLess.deps.config.environment, 'kilo-api');
+      const response = await handlePasskeyStepUpPage(
+        pageRequest(`?return_to=${encodeURIComponent(`${pathname}${search}${hash}`)}`),
+        handleLess.deps
+      );
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).toContain(
+        `Return to the ${label} page and sign in again through Kilo, then retry this action.`
+      );
+      expect(html).toContain(`Return to the ${label} page</a>`);
+      const separator = search === '' ? '?' : '&';
+      const recoveryHref = `${webOrigin}${pathname}${search}${separator}reauth_required=1${hash}`;
+      expect(html).toContain(`href="${recoveryHref.replaceAll('&', '&amp;')}"`);
+      const callbackPath = `${pathname}${search}`;
+      expect(html).toContain(
+        `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}"`
+      );
+    }
+  });
+
+  it('rejects sibling admin prefixes and preserves the sign-in callback path', async () => {
+    const cases = [
+      ['/admin/read-proxy-v2', 'admin read-proxy'],
+      ['/admin/secrets-other', 'admin secrets'],
+      ['/admin/signing-keys-other', 'admin signing-keys'],
+      ['/admin/staff', 'admin staff'],
+    ] as const;
+    for (const [pathname, label] of cases) {
+      const handleLess = fakeSignIn({
+        readSession: async () => ({ ...session(), hasHandle: false }),
+      });
+      const webOrigin = resourceOriginOf(handleLess.deps.config.environment, 'kilo-api');
+      const callbackPath = `${pathname}?view=1`;
+      const response = await handlePasskeyStepUpPage(
+        pageRequest(`?return_to=${encodeURIComponent(`${callbackPath}#detail`)}`),
+        handleLess.deps
+      );
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).not.toContain('passkey-step-up-button');
+      expect(html).toContain(
+        'Return to the admin re-authentication page and sign in again through Kilo'
+      );
+      expect(html).toContain('Return to the admin re-authentication page</a>');
+      expect(html).not.toContain(label);
+      expect(html).toContain(
+        `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
+      );
+      expect(html).toContain(
+        `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}"`
+      );
+    }
+  });
+
   it('answers a retryable session read with 503 and the validated retry target', async () => {
     const { deps } = fakeSignIn({
       readSession: async () => {
@@ -451,6 +520,66 @@ describe('passkey step-up page', () => {
     for (const context of [undefined, 'device', 'staff', 'staff:unknown'] as const) {
       const generic = await stored(context);
       expect(generic.hash).toEqual(Buffer.from(await sha256(generic.challenge)));
+    }
+  });
+
+  it('B3-33: verifies a staff step-up under its purpose-bound hash and forwards purpose to completion', async () => {
+    const run = async (context?: string) => {
+      const assertion = await passkeyAssertion();
+      const challenge = (
+        JSON.parse(
+          Buffer.from(assertion.response.response.clientDataJSON, 'base64url').toString()
+        ) as { challenge: string }
+      ).challenge;
+      const passkeyId = crypto.randomUUID();
+      const { deps, calls } = fakeSignIn({
+        readAssertion: async () => ({
+          outcome: 'ok',
+          passkeyId,
+          accountId: 'account-1',
+          publicKey: assertion.publicKey,
+          signCount: 0n,
+          userHandle: assertion.userHandle,
+          transports: [],
+          backupEligible: false,
+        }),
+        completeStepUp: async () => ({
+          outcome: 'completed',
+          stepUpId: crypto.randomUUID(),
+          expiresAt: new Date('2026-12-22T12:10:00Z'),
+          handleUpdated: false,
+        }),
+      });
+      const response = await handlePasskeyVerify(
+        stepUpCall('/signin/passkey/verify', { ...assertion.body, ceremony: 'step_up' }, context),
+        deps
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ outcome: 'step_up_completed' });
+      expect(calls.map(call => call.method)).toEqual(['readAssertion', 'completeStepUp']);
+      const readInput = calls[0]?.input[0] as { challengeHash: Uint8Array };
+      const completeInput = calls[1]?.input[0] as { purpose: string };
+      return {
+        challenge,
+        readHash: Buffer.from(readInput.challengeHash),
+        purpose: completeInput.purpose,
+      };
+    };
+    for (const purpose of [
+      'staff:sts:secret-crud.manage',
+      'staff:internal-read-proxy:staff.manage',
+      'staff:uts:keys.revoke-kid',
+    ] as const) {
+      const completed = await run(purpose);
+      expect(completed.readHash).toEqual(
+        Buffer.from(await sha256(`${purpose}:${completed.challenge}`))
+      );
+      expect(completed.purpose).toBe(purpose);
+    }
+    for (const context of [undefined, 'staff', 'device', 'staff:unknown'] as const) {
+      const completed = await run(context);
+      expect(completed.readHash).toEqual(Buffer.from(await sha256(completed.challenge)));
+      expect(completed.purpose).toBe('generic');
     }
   });
 

@@ -13,6 +13,13 @@ import {
   CURRENT_UGC_TERMS_VERSION,
   MODERATION_APPEAL_STATUS,
   MODERATION_APPEAL_STATUSES,
+  MODERATION_CONTENT_TARGET_KINDS,
+  MODERATION_REASON,
+  MODERATION_REASONS,
+  MODERATION_SURFACE,
+  MODERATION_SURFACES,
+  MODERATION_TARGET_KIND,
+  MODERATION_TARGET_KINDS,
   MODERATION_TRIAGE_STATUS,
   MODERATION_TRIAGE_STATUSES,
   UGC_AGE_POSTURE,
@@ -40,6 +47,31 @@ describe('moderation shared contract', () => {
       rejected: 'rejected',
     });
     expect(MODERATION_APPEAL_STATUSES).toEqual(['none', 'submitted', 'accepted', 'rejected']);
+    expect(MODERATION_SURFACE).toEqual({
+      ai_output: 'ai_output',
+      pr_discussion_content: 'pr_discussion_content',
+      pr_discussion_user: 'pr_discussion_user',
+    });
+    expect(MODERATION_SURFACES).toEqual([
+      'ai_output',
+      'pr_discussion_content',
+      'pr_discussion_user',
+    ]);
+    expect(MODERATION_TARGET_KIND).toEqual({
+      message: 'message',
+      comment: 'comment',
+      user: 'user',
+    });
+    expect(MODERATION_TARGET_KINDS).toEqual(['message', 'comment', 'user']);
+    expect(MODERATION_CONTENT_TARGET_KINDS).toEqual(['message', 'comment']);
+    expect(MODERATION_REASON).toEqual({
+      harmful: 'harmful',
+      illegal: 'illegal',
+      harassment: 'harassment',
+      spam: 'spam',
+      other: 'other',
+    });
+    expect(MODERATION_REASONS).toEqual(['harmful', 'illegal', 'harassment', 'spam', 'other']);
   });
 });
 
@@ -112,6 +144,20 @@ describe('moderation-router', () => {
       .from(content_moderation_reports)
       .where(eq(content_moderation_reports.target_id, '12345'));
     expect(rows).toHaveLength(2);
+  });
+
+  it('rejects a reportContent target kind reserved for reportUser', async () => {
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.moderation.reportContent({
+        surface: 'ai_output',
+        targetKind: MODERATION_TARGET_KIND.user as never,
+        targetId: 'user-1',
+        reason: MODERATION_REASON.other,
+        context: { platform: 'mobile' },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('rejects a report whose context carries a body key', async () => {

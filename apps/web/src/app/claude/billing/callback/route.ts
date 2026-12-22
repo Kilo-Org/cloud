@@ -2,23 +2,15 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { byok_api_keys } from '@kilocode/db/schema';
-import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
-import { and, eq, isNull } from 'drizzle-orm';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
-import { claude_billing_connections } from '@kilocode/db/schema';
 import {
-  activateClaudeBillingGrant,
+  canCompleteClaudeBillingConnection,
+  completeClaudeBillingConnection,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import {
-  claudeBillingByokEligibilityOwnerKey,
-  invalidateClaudeBillingByokEligibility,
-} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { consumeClaudeBillingPending } from '@/lib/claude-billing/pending';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
@@ -134,6 +126,21 @@ export async function GET(request: NextRequest) {
 
   const code = params.get('code');
   if (!code) return outcomeRedirect(returnPath, owner, 'failed');
+  try {
+    if (
+      !(await canCompleteClaudeBillingConnection(
+        owner,
+        pending.userProfileId,
+        pending.connectionVersion
+      ))
+    ) {
+      return outcomeRedirect(returnPath, owner, 'failed');
+    }
+  } catch {
+    // A failed preflight read must not redeem the code or surface a server error
+    // after the single-use pending cookie has already been consumed.
+    return outcomeRedirect(returnPath, owner, 'failed');
+  }
 
   let connectionId: string;
   try {
@@ -149,47 +156,16 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    await db.transaction(async tx => {
-      const [saved] = await tx
-        .update(claude_billing_connections)
-        .set({
-          connection_id: connectionId,
-          status: ClaudeBillingConnectionStatus.Connected,
-          connected_at: new Date().toISOString(),
-          last_refusal_code: null,
-          last_refusal_at: null,
-          // The person who linked it last; an organization link is gated on them.
-          created_by: user.id,
-        })
-        .where(
-          and(
-            eq(claude_billing_connections.user_profile_id, pending.userProfileId),
-            eq(claude_billing_connections.updated_at, pending.connectionVersion)
-          )
-        )
-        .returning({ id: claude_billing_connections.id });
-      if (!saved) throw new Error('Claude connection disappeared during approval');
-      await activateClaudeBillingGrant(owner, saved.id, user.id, tx);
-      // A personal link replaces the person's stored Anthropic API key: they no
-      // longer share one, and Kilo never uses a dormant key it did not need. An
-      // organization key stays, because it still serves that organization's
-      // requests.
-      if (owner.kind === 'personal') {
-        await tx
-          .delete(byok_api_keys)
-          .where(
-            and(
-              eq(byok_api_keys.provider_id, 'anthropic'),
-              eq(byok_api_keys.kilo_user_id, owner.kiloUserId),
-              isNull(byok_api_keys.organization_id)
-            )
-          );
-      }
+    await completeClaudeBillingConnection({
+      owner,
+      userProfileId: pending.userProfileId,
+      connectionVersion: pending.connectionVersion,
+      connectionId,
+      createdBy: user.id,
     });
   } catch {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
-  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
 
   return outcomeRedirect(returnPath, owner, 'connected');
 }

@@ -9,6 +9,7 @@ import { redirectSystemPath as mapWebPath } from '@/lib/deep-link-handler';
 import { applyForceStatePath } from '@/lib/force-state-fixture';
 import { handleGlanceableFixturePath } from '@/lib/glanceable/fixture-harness';
 import { handleHomeFixturePath } from '@/lib/home-fixture';
+import { handleSshFixturePath } from '@/lib/ssh/fixture';
 import { instancePickerFixtureRoute } from '@/lib/instance-picker-fixture';
 import { handleLockedKeychainFixturePath } from '@/lib/locked-keychain-fixture';
 import { loginFixtureRoute } from '@/lib/login-fixture';
@@ -66,6 +67,10 @@ export function redirectSystemPath({
   }
   // Dev-only Home fixture links (`kiloapp:///dev/home-fixture/<name>`).
   if (__DEV__ && handleHomeFixturePath(path)) {
+    return null;
+  }
+  // Dev-only SSH fixture links (`kiloapp:///dev/ssh-fixture/<name>`).
+  if (__DEV__ && handleSshFixturePath(path)) {
     return null;
   }
   // Dev-only locked-keychain links (`kiloapp:///dev/locked-keychain/<name>`).
@@ -331,6 +336,15 @@ export function redirectSystemPath({
         return `/(auth)/coding-plans-fixture?state=${state}`;
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
+    }
+    // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
+    // each link opens the filtered bar or one filter-sheet data state.
+    const usageFiltersFixture =
+      /(?:^|\/)dev\/usage-filters-fixture\/(filtered|sheet-happy|sheet-empty|sheet-loading|sheet-error)\/?$/.exec(
+        path
+      );
+    if (usageFiltersFixture) {
+      return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
   }
   if (handleAppActionPath({ path, initial })) {

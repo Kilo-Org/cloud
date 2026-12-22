@@ -1,5 +1,4 @@
 import {
-  sdkAssistantErrorSchema,
   sessionLivePlan,
   sessionLiveToolStep,
   type SessionLiveChanges,
@@ -7,6 +6,11 @@ import {
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
 import { webUrlHost } from '@kilocode/worker-utils';
+import {
+  storedAssistantErrorSchema,
+  storedAssistantMessageError,
+  storedToolPartSchema,
+} from './stored-session-items';
 
 /**
  * Derive the small session card summary from the ingest items. The state is a
@@ -16,16 +20,10 @@ import { webUrlHost } from '@kilocode/worker-utils';
  * target); assistant message text is never read.
  */
 
-type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
-
 const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isToolStatus(value: unknown): value is ToolStatus {
-  return value === 'pending' || value === 'running' || value === 'completed' || value === 'error';
 }
 
 export type SessionLiveSummaryState = SessionLiveSummary;
@@ -117,12 +115,8 @@ export function failureKindForAssistantError(name: string): SessionLiveFailureKi
 
 /** The failure kind an errored tool part reports, or null when it did not fail. */
 export function failureKindForToolPart(raw: unknown): SessionLiveFailureKind | null {
-  if (!isRecord(raw) || raw.type !== 'tool' || typeof raw.tool !== 'string') return null;
-  const rawState = raw.state;
-  if (!isRecord(rawState) || rawState.status !== 'error') return null;
-  const input = rawState.input;
-  if (input !== undefined && !isRecord(input)) return null;
-  return 'tool';
+  const parsed = storedToolPartSchema.safeParse(raw);
+  return parsed.success && parsed.data.state.status === 'error' ? 'tool' : null;
 }
 
 export type SessionLiveBatchItem = { type: string; data: unknown };
@@ -162,14 +156,11 @@ export function foldSessionLiveSummary(
         if (!isRecord(data)) break;
         const partType = data.type;
         if (partType === 'tool') {
-          const name = data.tool;
-          const rawState = data.state;
-          if (typeof name !== 'string' || !isRecord(rawState)) break;
-          const toolStatus = rawState.status;
-          if (!isToolStatus(toolStatus)) break;
-          const rawInput = rawState.input;
-          if (rawInput !== undefined && !isRecord(rawInput)) break;
-          const input = rawInput ?? EMPTY_RECORD;
+          const parsed = storedToolPartSchema.safeParse(data);
+          if (!parsed.success) break;
+          const name = parsed.data.tool;
+          const toolStatus = parsed.data.state.status;
+          const input = parsed.data.state.input ?? EMPTY_RECORD;
           if (name.length === 9 && name.toLowerCase() === 'todowrite') {
             hasTodoInput = true;
             lastTodoInput = input;
@@ -191,13 +182,13 @@ export function foldSessionLiveSummary(
       }
       case 'message': {
         if (callerBusy) break;
-        const data = item.data;
-        if (isRecord(data) && data.role === 'assistant' && data.error !== undefined) {
+        const error = storedAssistantMessageError(item.data);
+        if (error !== undefined) {
           if (lastPendingError !== undefined) {
             if (extraPendingErrors === null) extraPendingErrors = [lastPendingError];
             else extraPendingErrors.push(lastPendingError);
           }
-          lastPendingError = data.error;
+          lastPendingError = error;
         }
         break;
       }
@@ -247,12 +238,12 @@ export function foldSessionLiveSummary(
   }
 
   if (lastPendingError !== undefined) {
-    const parsedError = sdkAssistantErrorSchema.safeParse(lastPendingError);
+    const parsedError = storedAssistantErrorSchema.safeParse(lastPendingError);
     if (parsedError.success) {
       failure = { kind: failureKindForAssistantError(parsedError.data.name) };
     } else if (extraPendingErrors !== null) {
       for (let i = extraPendingErrors.length - 1; i >= 0; i--) {
-        const earlier = sdkAssistantErrorSchema.safeParse(extraPendingErrors[i]);
+        const earlier = storedAssistantErrorSchema.safeParse(extraPendingErrors[i]);
         if (earlier.success) {
           failure = { kind: failureKindForAssistantError(earlier.data.name) };
           break;

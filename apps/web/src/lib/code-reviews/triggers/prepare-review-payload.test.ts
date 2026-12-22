@@ -1087,6 +1087,7 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).not.toHaveProperty('githubToken');
     expect(payload.sessionInput).not.toHaveProperty('gitToken');
     expect(payload.sessionInput).not.toHaveProperty('gateThreshold');
+    expect(payload.sessionInput).not.toHaveProperty('reviewBaseBranch');
     expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(bitbucketConfig, BITBUCKET_REPO, 123, {
       platform: 'bitbucket',
       expectedHeadSha: BITBUCKET_HEAD_SHA,
@@ -1583,7 +1584,9 @@ describe('prepareReviewPayload', () => {
     const prNumber = 1234;
     const [review] = await db
       .insert(cloud_agent_code_reviews)
-      .values(defineReview(testUser.id, integration.id, { pr_number: prNumber }))
+      .values(
+        defineReview(testUser.id, integration.id, { pr_number: prNumber, base_ref: 'release/2.x' })
+      )
       .returning({ id: cloud_agent_code_reviews.id });
 
     if (!review) {
@@ -1607,11 +1610,26 @@ describe('prepareReviewPayload', () => {
       githubRepo: REPO,
       platform: 'github',
       upstreamBranch: 'refs/pull/1234/head',
+      reviewBaseBranch: 'release/2.x',
       githubPullRequestNumber: 1234,
     });
     expect(payload.sessionInput).not.toHaveProperty('envVars');
     expect(payload.sessionInput).not.toHaveProperty('gitlabCodeReviewTokenRef');
     expect(payload.sessionInput).not.toHaveProperty('gitlabMergeRequestIid');
+  });
+
+  it('omits an unusable review base without failing the review', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { base_ref: 'refs/pull/47/head' }))
+      .returning();
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+    });
+    expect(payload.sessionInput.upstreamBranch).toBe('refs/pull/123/head');
+    expect(payload.sessionInput).not.toHaveProperty('reviewBaseBranch');
   });
 
   it('carries a valid GitHub head SHA and omits an invalid one', async () => {
@@ -1691,6 +1709,7 @@ describe('prepareReviewPayload', () => {
           platform: 'gitlab',
           platform_project_id: 456,
           pr_number: prNumber,
+          base_ref: 'integration/next',
           pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/${prNumber}`,
         })
       )
@@ -1716,6 +1735,7 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).toMatchObject({
       platform: 'gitlab',
       upstreamBranch: 'refs/merge-requests/1238/head',
+      reviewBaseBranch: 'integration/next',
       gitlabMergeRequestIid: prNumber,
     });
   });
@@ -2059,6 +2079,7 @@ describe('prepareReviewPayload', () => {
     });
 
     expect(payload.threadResolution).toBeUndefined();
+    expect(payload.sessionInput).not.toHaveProperty('reviewBaseBranch');
     expect(mockFindPreviousCompletedReview).not.toHaveBeenCalled();
     expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
     expect(mockSelectGitHubCandidates).not.toHaveBeenCalled();

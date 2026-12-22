@@ -7,6 +7,8 @@ import {
   kilo_pass_pause_events,
   kilo_pass_store_purchases,
   kilo_pass_subscriptions,
+  kilocode_users,
+  user_admin_notes,
 } from '@kilocode/db/schema';
 import {
   KiloPassCadence,
@@ -17,6 +19,7 @@ import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { cancelAndRefundKiloPassForUser } from '@/lib/kilo-pass/cancel-and-refund';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
+import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 
 // ── Stripe mock ───────────────────────────────────────────────────────────────
 
@@ -107,6 +110,22 @@ async function insertActiveAppStoreSubscription(kiloUserId: string) {
   });
 
   return { subscriptionId, providerSubscriptionId };
+}
+
+async function insertActiveStripeSubscription(kiloUserId: string, stripeSubscriptionId: string) {
+  const [subscription] = await db
+    .insert(kilo_pass_subscriptions)
+    .values({
+      kilo_user_id: kiloUserId,
+      provider_subscription_id: stripeSubscriptionId,
+      stripe_subscription_id: stripeSubscriptionId,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+      status: 'active',
+      started_at: '2026-01-01T00:00:00.000Z',
+    })
+    .returning({ id: kilo_pass_subscriptions.id });
+  return subscription!.id;
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -220,5 +239,147 @@ describe('cancelAndRefundKiloPassForUser', () => {
     expect(await getKiloPassStateForUser(db, user.id)).toEqual(
       expect.objectContaining({ status: 'canceled', resumesAt: null })
     );
+  });
+
+  it('treats a 404 resource_missing Stripe cancel error as already canceled and completes cancellation', async () => {
+    const stripeMock = getStripeMock();
+    stripeMock.subscriptions.cancel.mockRejectedValue(
+      Object.assign(new Error('No such subscription'), {
+        code: 'resource_missing',
+        statusCode: 404,
+      })
+    );
+    const user = await insertTestUser();
+    const stripeSubscriptionId = `sub_missing_${crypto.randomUUID()}`;
+    await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+
+    const result = await cancelAndRefundKiloPassForUser({
+      db,
+      stripe: stripeMock as unknown as Parameters<
+        typeof cancelAndRefundKiloPassForUser
+      >[0]['stripe'],
+      userId: user.id,
+      reason: 'test-reason',
+      adminKiloUserId: user.id,
+      refundLatestPayment: false,
+    });
+
+    expect(result).toEqual(expect.objectContaining({ status: 'cancelled' }));
+    const subRow = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId),
+    });
+    expect(subRow?.status).toBe('canceled');
+  });
+
+  it.each(['unpaid', 'incomplete_expired'] as const)(
+    'skips a %s subscription as already_canceled without calling Stripe',
+    async status => {
+      const stripeMock = getStripeMock();
+      const user = await insertTestUser();
+      const stripeSubscriptionId = `sub_${status}_${crypto.randomUUID()}`;
+      await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+      await db
+        .update(kilo_pass_subscriptions)
+        .set({ status, ended_at: '2026-02-01T00:00:00.000Z' })
+        .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId));
+
+      const result = await cancelAndRefundKiloPassForUser({
+        db,
+        stripe: stripeMock as unknown as Parameters<
+          typeof cancelAndRefundKiloPassForUser
+        >[0]['stripe'],
+        userId: user.id,
+        reason: 'test-reason',
+        adminKiloUserId: user.id,
+      });
+
+      expect(result).toEqual({
+        status: 'skipped',
+        reason: { kind: 'already_canceled' },
+      });
+      expect(stripeMock.subscriptions.cancel).not.toHaveBeenCalled();
+      expect(stripeMock.refunds.create).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a reserved account-deletion reason before calling Stripe or mutating local state', async () => {
+    const stripeMock = getStripeMock();
+    const user = await insertTestUser();
+    const stripeSubscriptionId = `sub_reserved_${crypto.randomUUID()}`;
+    const subscriptionId = await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+
+    await expect(
+      cancelAndRefundKiloPassForUser({
+        db,
+        stripe: stripeMock as unknown as Parameters<
+          typeof cancelAndRefundKiloPassForUser
+        >[0]['stripe'],
+        userId: user.id,
+        reason: createDeletionInProgressBlockedReason(new Date()),
+        adminKiloUserId: user.id,
+      })
+    ).rejects.toThrow(/reserved/);
+
+    expect(stripeMock.subscriptions.cancel).not.toHaveBeenCalled();
+    expect(stripeMock.refunds.create).not.toHaveBeenCalled();
+    const subRow = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.id, subscriptionId),
+    });
+    expect(subRow?.status).toBe('active');
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { blocked_reason: true, blocked_at: true, api_token_pepper: true },
+    });
+    expect(userRow).toEqual({
+      blocked_reason: null,
+      blocked_at: null,
+      api_token_pepper: user.api_token_pepper,
+    });
+  });
+
+  it('reports a superadmin target was not blocked while still cancelling the subscription', async () => {
+    const stripeMock = getStripeMock();
+    stripeMock.subscriptions.cancel.mockResolvedValue({});
+    const user = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const stripeSubscriptionId = `sub_super_${crypto.randomUUID()}`;
+    await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+
+    const result = await cancelAndRefundKiloPassForUser({
+      db,
+      stripe: stripeMock as unknown as Parameters<
+        typeof cancelAndRefundKiloPassForUser
+      >[0]['stripe'],
+      userId: user.id,
+      reason: 'test-reason',
+      adminKiloUserId: user.id,
+      refundLatestPayment: false,
+    });
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        status: 'cancelled',
+        alreadyBlocked: false,
+        blockOutcome: 'superadmin_not_blocked',
+      })
+    );
+    expect(stripeMock.subscriptions.cancel).toHaveBeenCalledWith(stripeSubscriptionId);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { blocked_reason: true, blocked_at: true, api_token_pepper: true },
+    });
+    expect(userRow).toEqual({
+      blocked_reason: null,
+      blocked_at: null,
+      api_token_pepper: user.api_token_pepper,
+    });
+
+    const notes = await db
+      .select()
+      .from(user_admin_notes)
+      .where(eq(user_admin_notes.kilo_user_id, user.id));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.note_content).toContain('Account is a superadmin and was not blocked.');
+    expect(notes[0]?.note_content).not.toContain('was already blocked');
   });
 });

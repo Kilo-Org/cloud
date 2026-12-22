@@ -1,3 +1,4 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getWorkerDb, kilocode_users, organization_memberships, organizations } from '@kilocode/db';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { device_sessions } from '@kilocode/db/schema';
@@ -32,11 +33,11 @@ export type { RuntimeAuthorization };
  * `getMembership` below. Organization-scoped session creation uses its own
  * gate: the Cloud Agent Next `assertOrganizationMembership` requires a direct
  * membership whatever its role, and the Discord bot session surface also
- * accepts an inherited parent `owner` or `admin`. The read predicate
+ * requires a direct membership. The read predicate
  * `activeOrganizationAccessSql` in `./organization-membership.js` accepts
  * every direct role, and also honours an inherited parent-organization role.
  */
-const membershipRole = z.enum(['owner', 'admin', 'member']);
+const membershipRole = z.enum(ORGANIZATION_SESSION_ACCESS_ROLES);
 const principalSchema = z.object({
   id: z.string().min(1),
   apiTokenPepper: z.string().nullable(),

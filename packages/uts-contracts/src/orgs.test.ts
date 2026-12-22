@@ -1,4 +1,8 @@
-import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  ORGANIZATION_MANAGE_ROLES,
+  ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 import {
   OrgRoleSchema,
@@ -7,16 +11,23 @@ import {
   UtsOrganizationNameSchema,
   utsOrganizationDisplayName,
 } from './subjects';
-import { UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES } from './scopes';
+import { BrowserInheritedMembershipSchema } from './browser-sessions';
 import {
+  ORGANIZATION_ID_HEADER,
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UtsOrgServiceAccountSchema,
   UtsOrgsListItemSchema,
   UtsOrgsListRequestSchema,
   UtsOrgsListResponseSchema,
 } from './orgs';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES,
+  utsScopeEntry,
+} from './scopes';
 
 const item = {
   id: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
@@ -26,6 +37,10 @@ const item = {
 };
 
 describe('the organizations list contract', () => {
+  it('names the organization-scoping request header', () => {
+    expect(ORGANIZATION_ID_HEADER).toBe('x-kilocode-organizationid');
+  });
+
   it('names the list scope and path UTS calls', () => {
     expect(UTS_ORGS_LIST_SCOPE).toBe('web:uts-orgs.list');
     expect(UTS_ORGS_LIST_PATH).toBe('/api/internal/uts/orgs/list');
@@ -34,6 +49,17 @@ describe('the organizations list contract', () => {
 
   it('carries at most five hundred organizations', () => {
     expect(UTS_ORGS_LIST_MAX).toBe(500);
+  });
+
+  it('accepts legacy and canonical stored service account ids in org listings', () => {
+    for (const kiloUserId of ['bot-user-1', `bot-sa-${item.id}`]) {
+      expect(UtsOrgServiceAccountSchema.parse({ kiloUserId, name: 'CI' }).kiloUserId).toBe(
+        kiloUserId
+      );
+    }
+    expect(UtsOrgServiceAccountSchema.safeParse({ kiloUserId: '', name: 'CI' }).success).toBe(
+      false
+    );
   });
 
   it('asks about one account id', () => {
@@ -177,5 +203,22 @@ describe('the organization role contract', () => {
 
   it('re-exports the same role list from the scope registry entrypoint', () => {
     expect(SCOPES_UTS_ORG_ROLES).toBe(UTS_ORG_ROLES);
+  });
+});
+
+describe('the UTS role subsets', () => {
+  it('derives browser inherited membership roles from the manage-role contract', () => {
+    expect(BrowserInheritedMembershipSchema.shape.role.options).toEqual([
+      ...ORGANIZATION_MANAGE_ROLES,
+    ]);
+  });
+
+  it('derives code-review scope roles from the billing-role contract in order', () => {
+    for (const scope of Object.values(BITBUCKET_CODE_REVIEW_SCOPES)) {
+      expect(utsScopeEntry(scope)?.subjects).toEqual({
+        kind: 'org_member',
+        roles: [...ORGANIZATION_BILLING_ROLES],
+      });
+    }
   });
 });

@@ -478,14 +478,23 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     .set(endedAt)
     .where(and(eq(browserSessions.id, session.id), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
-  if (!ended) return { feedEntries: [], targets: [] };
-
+  // Always flush deferred family feed entries even if the session row disappeared concurrently
+  // (e.g. session-maintenance cleanup) so committed family revocations are never missing from the feed.
   await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
-  await auditEnd(tx, environment, ended, 'current_session', 1, false);
-  const sessionEntries = await liveFeedEntries(tx, 'session', ended.id);
 
   const revokedSet = new Set(revoked.map(row => row.id));
   const revokedIds = allRevokeIds.filter(id => revokedSet.has(id));
+  if (!ended) {
+    const familyEntries =
+      revokedIds.length === 0 ? [] : await liveFeedEntries(tx, 'third_party_family', revokedIds);
+    return {
+      feedEntries: familyEntries,
+      targets: targets.filter(target => revokedSet.has(target.sid)),
+    };
+  }
+
+  await auditEnd(tx, environment, ended, 'current_session', 1, false);
+  const sessionEntries = await liveFeedEntries(tx, 'session', ended.id);
   if (revokedIds.length === 0) {
     return { feedEntries: sessionEntries, targets: [] };
   }

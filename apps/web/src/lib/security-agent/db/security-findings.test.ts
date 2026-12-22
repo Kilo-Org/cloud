@@ -7,7 +7,10 @@ import {
   agent_configs,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
+import {
+  SecurityAuditLogAction,
+  SecurityFindingAuditSourceContext,
+} from '@kilocode/db/schema-types';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
 import { eq, and, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1002,6 +1005,120 @@ describe('deleteFindingsByRepository', () => {
         )
       );
     expect(auditRows).toEqual([]);
+  });
+
+  it('deletes organization-owned findings and derives organization audit ownership and event keys', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`delete-org-${randomUUID()}`, user.id, 0);
+    const otherOrganization = await createTestOrganization(
+      `delete-org-other-${randomUUID()}`,
+      user.id,
+      0
+    );
+    const repo = `test-org/org-bulk-delete-${randomUUID()}`;
+    const otherRepo = `test-org/org-bulk-delete-other-${randomUUID()}`;
+
+    function orgFindingRow(organizationId: string, repoFullName: string, sourceId: string) {
+      return {
+        ...findingRow('unused-owner', repoFullName, sourceId),
+        owned_by_user_id: null,
+        owned_by_organization_id: organizationId,
+      };
+    }
+
+    const deletedIds = (
+      await db
+        .insert(security_findings)
+        .values([
+          orgFindingRow(organization.id, repo, 'org-delete-1'),
+          orgFindingRow(organization.id, repo, 'org-delete-2'),
+        ])
+        .returning({ id: security_findings.id })
+    ).map(row => row.id);
+
+    const [otherOrgSameRepo] = await db
+      .insert(security_findings)
+      .values(orgFindingRow(otherOrganization.id, repo, 'foreign-org'))
+      .returning({ id: security_findings.id });
+    const [userSameRepo] = await db
+      .insert(security_findings)
+      .values(findingRow(user.id, repo, 'user-same-repo'))
+      .returning({ id: security_findings.id });
+    const [orgSameOtherRepo] = await db
+      .insert(security_findings)
+      .values(orgFindingRow(organization.id, otherRepo, 'org-other-repo'))
+      .returning({ id: security_findings.id });
+
+    const result = await deleteFindingsByRepository({
+      owner: { organizationId: organization.id },
+      repoFullName: repo,
+      actor,
+    });
+
+    expect(result.deletedCount).toBe(2);
+
+    const remaining = await db
+      .select({ id: security_findings.id })
+      .from(security_findings)
+      .where(
+        inArray(security_findings.id, [
+          ...deletedIds,
+          otherOrgSameRepo!.id,
+          userSameRepo!.id,
+          orgSameOtherRepo!.id,
+        ])
+      );
+    expect(remaining.map(row => row.id).sort()).toEqual(
+      [otherOrgSameRepo!.id, userSameRepo!.id, orgSameOtherRepo!.id].sort()
+    );
+
+    const auditRows = await db
+      .select()
+      .from(security_audit_log)
+      .where(
+        and(
+          eq(security_audit_log.owned_by_organization_id, organization.id),
+          eq(security_audit_log.action, SecurityAuditLogAction.FindingDeleted),
+          inArray(security_audit_log.resource_id, deletedIds)
+        )
+      );
+
+    expect(auditRows).toHaveLength(2);
+    expect(auditRows.map(row => row.resource_id).sort()).toEqual([...deletedIds].sort());
+    for (const row of auditRows) {
+      expect(row.owned_by_organization_id).toBe(organization.id);
+      expect(row.owned_by_user_id).toBeNull();
+      expect(row.source_context).toBe(SecurityFindingAuditSourceContext.Web);
+      expect(row.before_state).toEqual({ status: 'open' });
+      expect(row.after_state).toEqual({ deleted: true });
+      expect(row.metadata).toEqual({ repo_full_name: repo });
+      expect(row.event_key).toBe(
+        deriveSecurityFindingAuditEventKey([
+          `organization:${organization.id}`,
+          row.resource_id,
+          SecurityAuditLogAction.FindingDeleted,
+        ])
+      );
+      const sourceId = row.resource_id === deletedIds[0] ? 'org-delete-1' : 'org-delete-2';
+      expect(row.finding_snapshot).toEqual(
+        buildSecurityFindingAuditSnapshot({
+          ...orgFindingRow(organization.id, repo, sourceId),
+          id: row.resource_id,
+        })
+      );
+    }
+
+    const untouchedAuditRows = await db
+      .select({ id: security_audit_log.id })
+      .from(security_audit_log)
+      .where(
+        inArray(security_audit_log.resource_id, [
+          otherOrgSameRepo!.id,
+          userSameRepo!.id,
+          orgSameOtherRepo!.id,
+        ])
+      );
+    expect(untouchedAuditRows).toEqual([]);
   });
 });
 

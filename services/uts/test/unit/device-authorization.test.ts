@@ -202,7 +202,7 @@ describe('POST /device_authorization resources', () => {
           scope: [...scopes, 'latency-ingest:telemetry.write'].join(' '),
           resource: [...sixteen, 'https://latency.kiloapps.io'],
         },
-        { 'CF-Connecting-IP': '198.51.100.13' }
+        { 'CF-Connecting-IP': '198.51.100.13', ...(await attestedHeaders('kilo-cli')) }
       ),
       overLimit.deps
     );

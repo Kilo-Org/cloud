@@ -287,7 +287,7 @@ const JSON_SECRET_KEY =
   '(?=[A-Za-z0-9_.-]*?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id))[A-Za-z0-9_.-]+';
 const BARE_SECRET_PREFIX_RE = new RegExp(`(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*`, 'gi');
 const BARE_AUTH_SCHEME_RE = /(?:Bearer|Basic)\s/iy;
-const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?![A-Za-z0-9_-])/iy;
+const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?![^\s,;}])/iy;
 const BARE_TOKEN_RE = /[^\s,;}\]]+/y;
 const BARE_TOKEN_SUFFIX_RE = /[^\s,;}]*/y;
 
@@ -375,7 +375,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
       text.indexOf('sntry') !== -1 ||
       text.indexOf('phx_') !== -1,
     pattern:
-      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+|phx_[A-Za-z0-9_-]+/g,
+      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=+/-]+|phx_[A-Za-z0-9_-]+/g,
     replacement: SECRET,
   },
   {

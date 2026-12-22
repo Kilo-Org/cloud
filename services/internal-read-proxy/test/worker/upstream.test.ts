@@ -250,6 +250,22 @@ describe('redactSensitive', () => {
     expect(redactSensitiveDeep({ note: pat })).toEqual({ note: '[secret]' });
   });
 
+  it('redacts standard base64 Sentry tokens whole and consumes non-word placeholder tails', () => {
+    const base64Token = ['sntryu', 'ab+cd/ef=='].join('_');
+    expect(redactSensitive(base64Token)).toBe('[secret]');
+    expect(redactSensitive(`before ${base64Token} after`)).toBe('before [secret] after');
+    expect(redactSensitive(`sntryu_ab+cd/ef==;next=1`)).toBe('[secret];next=1');
+    expect(redactSensitive('token: [secret]+tail-value')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]/tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret].tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]:8080/secret')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]]tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret], next=1')).toBe('token: [secret], next=1');
+    expect(redactSensitive('token: [secret];next=1')).toBe('token: [secret];next=1');
+    expect(redactSensitive('token: [secret]}')).toBe('token: [secret]}');
+    expect(redactSensitive(redactSensitive('token: [secret]+tail-value'))).toBe('token:[secret]');
+  });
+
   it('scrubs quoted, escaped, and bare JSON credential fields inside serialized strings', () => {
     expect(redactSensitive('{"note":"x","token":"hunter2-secret","n":1}')).toBe(
       '{"note":"x","token":"[secret]","n":1}'

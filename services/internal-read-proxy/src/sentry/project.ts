@@ -54,10 +54,27 @@ function secretValueEnd(text: string, start: number): number {
       } else if (char === closers[closers.length - 1]) {
         closers.pop();
         if (closers.length === 0 && first !== '"' && first !== "'") {
-          // Consume a word tail glued to the bracketed value (`[secret]tail`): a placeholder
-          // prefix is not a redacted value.
+          // Consume any non-delimiter tail glued to the bracketed value (`[secret]tail`,
+          // `[secret]+tail`): a placeholder prefix is not a redacted value. Delimiters match
+          // `scanToken` so standalone placeholders stay intact.
           let end = cursor + 1;
-          while (end < text.length && /[A-Za-z0-9_-]/.test(text[end])) end++;
+          while (end < text.length) {
+            const tail = text[end];
+            if (
+              tail === '\r' ||
+              tail === '\n' ||
+              tail === ',' ||
+              tail === '}' ||
+              tail === ']' ||
+              tail === ')' ||
+              tail === ';' ||
+              tail === ' ' ||
+              tail === '\t'
+            ) {
+              break;
+            }
+            end++;
+          }
           return end;
         }
       }

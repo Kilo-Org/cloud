@@ -304,7 +304,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       expect(this).toBeUndefined();
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const headers = new Headers(init?.headers);
-      const body = JSON.parse(String(init?.body)) as {
+      const body = JSON.parse(await new Response(init?.body).text()) as {
         duration_ms: number;
         profile_type: 'cpu' | 'heap';
       };
@@ -474,7 +474,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
   it('forwards Durable Object namespace_id and actor_id in the Cloudflare profile body', async () => {
     const bodies: Record<string, unknown>[] = [];
     const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
-      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      bodies.push(JSON.parse(await new Response(init?.body).text()) as Record<string, unknown>);
       return new Response(Uint8Array.of(1, 2, 3, 4));
     });
     const proxy = await setup(fetchUpstream, stsVerifier());
@@ -652,7 +652,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
   it('enforces the 1-active-lease perf-profile single-flight cap with a 429 rate_limited refusal', async () => {
     const fetchStarted = Promise.withResolvers<void>();
     const releaseFetch = Promise.withResolvers<void>();
-    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, _init) => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
@@ -681,7 +681,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
 
   it('skips valid zero-sample pprof captures on quiet Workers and keeps populated flamegraphs', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(await new Response(init?.body).text()) as {
+        profile_type: 'cpu' | 'heap';
+      };
       const worker = workerOf(input);
       if (worker === 'cloud-agent-next') {
         const raw = pprofProfile(
@@ -712,7 +714,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     ]);
 
     const allEmptyFetch = vi.fn<typeof fetch>(async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(await new Response(init?.body).text()) as {
+        profile_type: 'cpu' | 'heap';
+      };
       return new Response(new Uint8Array(emptyPprofProfile(body.profile_type)), {
         status: 200,
         headers: { 'content-type': 'application/protobuf' },
@@ -724,7 +728,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(emptyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
 
     const missingBodyFetch = vi.fn<typeof fetch>(async (input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(await new Response(init?.body).text()) as {
+        profile_type: 'cpu' | 'heap';
+      };
       const worker = workerOf(input);
       if (worker === 'cloud-agent-next') {
         const raw = pprofProfile(
@@ -752,7 +758,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       concatBytes(fieldVarint(1, 1), fieldVarint(2, 2))
     );
     const truncatedFetch = vi.fn<typeof fetch>(async (input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(await new Response(init?.body).text()) as {
+        profile_type: 'cpu' | 'heap';
+      };
       const worker = workerOf(input);
       if (worker === 'cloud-agent-next') {
         const raw = pprofProfile(

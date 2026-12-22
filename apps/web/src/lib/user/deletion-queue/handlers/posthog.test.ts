@@ -204,6 +204,72 @@ describe('handlePosthog', () => {
     expect(urls.some(url => url.endsWith('/persons/bulk_delete/'))).toBe(true);
   });
 
+  it('deletes an active-catalog person keyed only by the Kilo user ID', async () => {
+    const { request, step, context, email } = await setupLookupRequest();
+    expect(request.user_id).toBeTruthy();
+    const userId = request.user_id ?? '';
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/persons/')) {
+        if (url.searchParams.get('distinct_id') === userId) {
+          return jsonResponse({
+            results: [
+              {
+                uuid: PERSON_A,
+                distinct_ids: [userId],
+                properties: {},
+              },
+            ],
+          });
+        }
+        return jsonResponse({ results: [] });
+      }
+      if (url.pathname.endsWith('/persons/bulk_delete/')) {
+        const body = JSON.parse(String(init?.body));
+        return jsonResponse(
+          {
+            id: 'deletion-mock',
+            persons_found: body.ids.length,
+            persons_deleted: body.ids.length,
+            events_queued_for_deletion: true,
+            recordings_queued_for_deletion: true,
+            deletion_errors: [],
+          },
+          202
+        );
+      }
+      if (url.pathname.endsWith(`/persons/${PERSON_A}/`)) {
+        return new Response(null, { status: 404 });
+      }
+      if (url.pathname.endsWith('/persons/deletion_status/')) {
+        return completedDeletionStatus(url.searchParams.get('person_uuid') ?? '');
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    await expect(handlePosthog({ request, step, context })).resolves.toMatchObject({
+      kind: 'succeeded',
+    });
+
+    const lookupUrls = fetchSpy.mock.calls
+      .map(call => String(call[0]))
+      .filter(url => new URL(url).pathname.endsWith('/persons/'));
+    expect(lookupUrls).toEqual([
+      `${USER_DELETION_DEFAULT_POSTHOG_HOST}/api/environments/${ENVIRONMENT_ID}/persons/?distinct_id=${encodeURIComponent(email)}`,
+      `${USER_DELETION_DEFAULT_POSTHOG_HOST}/api/environments/${ENVIRONMENT_ID}/persons/?email=${encodeURIComponent(email)}`,
+      `${USER_DELETION_DEFAULT_POSTHOG_HOST}/api/environments/${ENVIRONMENT_ID}/persons/?distinct_id=${encodeURIComponent(userId)}`,
+    ]);
+    const submit = fetchSpy.mock.calls.find(call =>
+      String(call[0]).endsWith('/persons/bulk_delete/')
+    );
+    expect(JSON.parse(String(submit?.[1]?.body))).toEqual({
+      ids: [PERSON_A],
+      delete_events: true,
+      delete_recordings: true,
+      keep_person: false,
+    });
+  });
+
   it('deletes by uuid, not id, and sends recordings plus keep_person false', async () => {
     const { request, step, context, email } = await setupLookupRequest();
     const fetchSpy = mockPosthogFetch({

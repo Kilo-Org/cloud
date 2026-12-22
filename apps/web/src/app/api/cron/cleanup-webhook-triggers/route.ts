@@ -5,10 +5,13 @@ import { processWebhookTriggerCleanups } from '@/lib/webhook-agent/trigger-clean
 export const maxDuration = 60;
 
 export async function GET(request: Request) {
+  const routeStartedAt = Date.now();
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
 
-  const summary = await processWebhookTriggerCleanups({ deadlineMs: Date.now() + 45_000 });
+  const summary = await processWebhookTriggerCleanups({
+    deadlineMs: routeStartedAt + 45_000,
+  });
   return NextResponse.json(
     {
       success: true,

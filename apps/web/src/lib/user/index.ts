@@ -89,7 +89,6 @@ import {
   kilo_pass_store_events,
   kilo_pass_store_purchases,
   kilo_pass_subscriptions,
-  cloud_agent_webhook_trigger_cleanups,
   cloud_agent_webhook_triggers,
   cloud_agent_workspace_folders,
   cloud_agent_worktrees,
@@ -2221,6 +2220,8 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   organization_id references the organization -- no direct PII)
  * - stripe_early_fraud_warning_cases/actions (retained enforcement and
  *   financial audit history; case user ownership link is nulled)
+ * - cloud_agent_webhook_trigger_cleanups (minimal user/trigger id tombstones
+ *   retained until the worker confirms deletion)
  *
  * What is scrubbed/deleted:
  * - PII on the user row (email, name, avatar, urls)
@@ -2303,8 +2304,6 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - device_session_realtime_closes (every row for the user, keyed by
  *   kilo_user_id; terminal rows are otherwise retained only for the outbox
  *   purge windows)
- * - cloud_agent_webhook_trigger_cleanups (rows for the user whose personal
- *   trigger cleanup is still queued)
  * - custom_llm_data_consents (the user's model data consents)
  * - kiloclaw_instances.admin_size_override JSONB (contains admin actorEmail
  *   + free-form reason; cleared on the deleted user's retained destroyed
@@ -2421,9 +2420,6 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(device_session_realtime_closes)
     .where(eq(device_session_realtime_closes.kilo_user_id, userId));
-  await tx
-    .delete(cloud_agent_webhook_trigger_cleanups)
-    .where(eq(cloud_agent_webhook_trigger_cleanups.user_id, userId));
   await tx
     .delete(custom_llm_data_consents)
     .where(eq(custom_llm_data_consents.user_numeric_id, user.user_numeric_id));

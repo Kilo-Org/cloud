@@ -667,12 +667,30 @@ describe('personal triggers and delivery tokens a reset removes', () => {
     jest.mocked(scheduleDeviceSessionRealtimeClose).mockImplementationOnce(async () => {
       order.push('device-session-close');
     });
+    let releasePeerDelete: (() => void) | undefined;
+    let guardTimer: ReturnType<typeof setTimeout> | undefined;
+    const peerDeleteStarted = new Promise<void>(resolve => {
+      releasePeerDelete = resolve;
+    });
+    // Each deletion first checks the trigger registry, so the calls can reach the worker at
+    // different times. Hold the first until the second starts (or a short guard elapses) so
+    // overlap is observed regardless of how the two registry reads settle.
+    const peerStartedOrTimedOut = Promise.race([
+      peerDeleteStarted,
+      new Promise<void>(resolve => {
+        guardTimer = setTimeout(resolve, 2000);
+      }),
+    ]);
     let triggerRowsAtWorkerDelete: Array<{ id: string }> = [];
     mockDeleteWorkerTrigger.mockImplementation(async (_userId, _organizationId, triggerId) => {
       order.push(`worker-trigger-delete:${triggerId}`);
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      await Promise.resolve();
+      if (inFlight === 2) {
+        if (guardTimer !== undefined) clearTimeout(guardTimer);
+        releasePeerDelete?.();
+      }
+      await peerStartedOrTimedOut;
       triggerRowsAtWorkerDelete = await db
         .select({ id: cloud_agent_webhook_triggers.id })
         .from(cloud_agent_webhook_triggers)

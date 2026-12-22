@@ -5935,7 +5935,7 @@ describe('User', () => {
       ).toEqual([expect.objectContaining({ id: otherClose.id })]);
     });
 
-    it('deletes queued trigger cleanup rows for the deleted user and keeps another user row', async () => {
+    it('preserves pending trigger cleanup rows for the deleted user until the worker confirms', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();
       const [userCleanup, otherCleanup] = await db
@@ -5949,14 +5949,11 @@ describe('User', () => {
 
       await softDeleteUser(user.id);
 
-      expect(
-        await db
-          .select()
-          .from(cloud_agent_webhook_trigger_cleanups)
-          .where(
-            inArray(cloud_agent_webhook_trigger_cleanups.id, [userCleanup.id, otherCleanup.id])
-          )
-      ).toEqual([expect.objectContaining({ id: otherCleanup.id })]);
+      const rows = await db
+        .select()
+        .from(cloud_agent_webhook_trigger_cleanups)
+        .where(inArray(cloud_agent_webhook_trigger_cleanups.id, [userCleanup.id, otherCleanup.id]));
+      expect(rows.map(row => row.id).sort()).toEqual([userCleanup.id, otherCleanup.id].sort());
     });
 
     it("deletes the user's activity tokens and leaves other users' tokens", async () => {

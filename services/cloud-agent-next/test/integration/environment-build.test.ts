@@ -45,7 +45,34 @@ const liveAuthority = vi.hoisted(() => ({
   reference: null as null | (() => unknown),
   actorAccess: null as null | (() => unknown),
 }));
+const accountAdmission = vi.hoisted(() => ({
+  assert: null as null | (() => Promise<void>),
+  assertCalls: [] as Array<{ subject: unknown; actor: unknown }>,
+  awsActorAccess: null as null | ((owner: unknown, userId: string) => Promise<unknown>),
+}));
 vi.mock('../../src/db/pg.js', () => ({ getPgDb: () => ({}) }));
+vi.mock('../../src/container-account-admission.js', () => ({
+  assertContainerAccountAvailable: async (
+    _env: unknown,
+    input: { subject: unknown; actor: unknown }
+  ) => {
+    accountAdmission.assertCalls.push(input);
+    await accountAdmission.assert?.();
+  },
+}));
+vi.mock('../../src/environment-build/aws-build.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/environment-build/aws-build.js')>();
+  return {
+    ...actual,
+    createAwsEnvironmentBuildServices: (
+      deps: Parameters<typeof actual.createAwsEnvironmentBuildServices>[0],
+      ctx?: Parameters<typeof actual.createAwsEnvironmentBuildServices>[1]
+    ) => {
+      accountAdmission.awsActorAccess = deps.actorAccess;
+      return actual.createAwsEnvironmentBuildServices(deps, ctx);
+    },
+  };
+});
 vi.mock('../../src/environment-build/access.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../src/environment-build/access.js')>();
   return {
@@ -94,6 +121,7 @@ type Harness = {
   stopResult: 'terminal' | 'retryable';
   launchError: Error | null;
   accountError?: Error;
+  containerAccountError?: Error;
   target: BuildTargetResolution;
   targetError?: Error;
   /** The image a container would start from now; null when it cannot be read. */
@@ -165,6 +193,10 @@ async function setup(): Promise<Harness> {
     logs: [],
     unsupportedReason: null,
     broker: createFakeCredentialBroker(),
+  };
+  accountAdmission.assertCalls.length = 0;
+  accountAdmission.assert = async () => {
+    if (harness.containerAccountError) throw harness.containerAccountError;
   };
   const provider: BuilderProvider = {
     bind: allocation => ({
@@ -524,6 +556,58 @@ describe('network secrets for environment builds', () => {
       (instance as unknown as { store: BuildStore }).store.build(buildId)
     );
     expect(stored).toMatchObject({ state: 'stopping', failure_reason: 'actor_unauthorized' });
+  });
+});
+
+describe('environment build account admission in Durable Object hooks', () => {
+  it('refuses a blocked account in build authority without issuing runner input', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    h.containerAccountError = new ContainerAccountBlockedError();
+
+    await expect(h.stub.runnerInput(auth)).resolves.toEqual({ refused: 'gone' });
+    expect(accountAdmission.assertCalls.length).toBeGreaterThan(0);
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: 'account_blocked' });
+  });
+
+  it('does not invoke account admission when the actor has no access', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    accountAdmission.assertCalls.length = 0;
+    h.environment.access = 'none';
+
+    await expect(h.stub.runnerInput(auth)).resolves.toEqual({ refused: 'gone' });
+    expect(accountAdmission.assertCalls).toHaveLength(0);
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: 'actor_unauthorized' });
+  });
+
+  it('enforces account blocks in coordinator and AWS build service actorAccess hooks', async () => {
+    const h = await setup();
+    h.containerAccountError = new ContainerAccountBlockedError();
+
+    await runInDurableObject(h.stub, async instance => {
+      const host = instance as unknown as {
+        initialized: Promise<void>;
+        nativeScmFor(environmentId: string): Promise<NativeBuildScm>;
+        createDeps(sandboxId: string, nativeScm: NativeBuildScm): CoordinatorDeps;
+      };
+      await host.initialized;
+      const nativeScm = await host.nativeScmFor(h.environmentId);
+      const deps = host.createDeps(await builderSandboxId(h.environmentId), nativeScm);
+      expect(accountAdmission.awsActorAccess).not.toBeNull();
+      await expect(accountAdmission.awsActorAccess?.(OWNER, 'user-1')).rejects.toBeInstanceOf(
+        ContainerAccountBlockedError
+      );
+      await expect(deps.environment.actorAccess(OWNER, 'user-1')).rejects.toBeInstanceOf(
+        ContainerAccountBlockedError
+      );
+    });
   });
 });
 

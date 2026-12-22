@@ -42,6 +42,7 @@ export class BuildRepositoryUnsupportedError extends Error {
 /** A current build constraint changed after allocation. */
 export type BuilderRefusal =
   | 'actor_unauthorized'
+  | 'account_blocked'
   | 'environment_deleted'
   | 'configuration_changed'
   | 'deadline'

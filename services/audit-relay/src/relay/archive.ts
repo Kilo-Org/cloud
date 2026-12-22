@@ -1,25 +1,18 @@
 import {
   AUDIT_BATCH_MAX_COMPRESSED_BYTES,
   AUDIT_BATCH_MAX_DECOMPRESSED_BYTES,
-  AuditBatchSchema,
+  ArchivedBatchSchema,
+  type ArchivedBatch,
 } from '@kilocode/sts-contracts';
-import { z } from 'zod';
 import { errorName } from './error-name';
+
+export { ArchivedBatchSchema, type ArchivedBatch };
 
 /** Object storage methods used by the archive and its legacy drain. */
 export type ArchiveBucket = Pick<R2Bucket, 'put' | 'get' | 'head' | 'list'>;
 
 export const ARCHIVE_PREFIX = 'streams/';
 export const DEAD_LETTER_PREFIX = 'dead-letter/';
-
-const HashSchema = z.string().regex(/^[0-9a-f]{64}$/);
-
-export const ArchivedBatchSchema = z.strictObject({
-  batch: AuditBatchSchema,
-  prevHash: HashSchema,
-  hash: HashSchema,
-});
-export type ArchivedBatch = z.infer<typeof ArchivedBatchSchema>;
 
 /** Reads the legacy chain envelope for an already-owed Axiom copy only. */
 export type ArchivedRead =

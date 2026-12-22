@@ -5,10 +5,14 @@ import {
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
   auditDeadLetterQueue,
+  auditProducerEventTypePrefix,
+  auditProducerSource,
+  auditProducerStreamPrefix,
   internalReadProxyAuditSource,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyAuditQueueName,
   isValidInternalReadProxyStreamRest,
+  isValidUtsAuditShardName,
   stripAuditDeadLetterSuffix,
   type AuditBatch,
 } from '@kilocode/sts-contracts';
@@ -17,6 +21,8 @@ import {
   CREDENTIAL_ISSUANCE_SOURCE,
   CREDENTIAL_ISSUANCE_STREAM,
   CREDENTIAL_ISSUANCE_TYPE,
+  credentialIssuanceSource,
+  credentialIssuanceStream,
   isCredentialIssuanceReceipt,
 } from './credential-issuance';
 
@@ -136,8 +142,6 @@ const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([
   ],
 ]);
 
-const UTS_SHARD = /^[0-7]$/;
-
 /**
  * `queue_not_allowed`: no producer owns the queue. `stream_not_allowed`: the stream is not one the
  * queue's producer writes in its environment. `source_mismatch`: an event's `source` names another
@@ -160,10 +164,10 @@ export function streamRefusal(
   if (receiptQueue !== undefined) {
     if (deployment !== receiptQueue.deployment) return 'environment_mismatch';
     const environment = deployment;
-    if (batch.stream !== `${CREDENTIAL_ISSUANCE_STREAM}${environment}:${receiptQueue.producer}`) {
+    if (batch.stream !== credentialIssuanceStream(environment, receiptQueue.producer)) {
       return 'stream_not_allowed';
     }
-    const source = `${CREDENTIAL_ISSUANCE_SOURCE}${environment}`;
+    const source = credentialIssuanceSource(environment);
     if (!batch.events.every(event => event.source === source)) return 'source_mismatch';
     return batch.events.every(event => isCredentialIssuanceReceipt(event, receiptQueue.producer))
       ? null
@@ -177,40 +181,37 @@ export function streamRefusal(
   const prefix =
     producer.kind === 'internal-read-proxy'
       ? `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${producer.environment}:`
-      : `${producer.kind}:${producer.environment}:`;
+      : auditProducerStreamPrefix(producer.kind, producer.environment);
   if (!batch.stream.startsWith(prefix)) return 'stream_not_allowed';
   const rest = batch.stream.slice(prefix.length);
   if (
     producer.kind === 'uts'
-      ? !UTS_SHARD.test(rest)
+      ? !isValidUtsAuditShardName(rest)
       : producer.kind === 'internal-read-proxy'
         ? !isValidInternalReadProxyStreamRest(rest)
         : rest.length === 0
   ) {
     return 'stream_not_allowed';
   }
-  const source =
-    producer.kind === 'internal-read-proxy'
-      ? internalReadProxyAuditSource(producer.environment)
-      : `kilo:${producer.kind}:${producer.environment}`;
-  // STS and UTS emit only their own `ai.kilo.<kind>.` types, so neither can publish another
-  // producer's event (an STS denial, an Infisical audit row) under its own source.
-  const ownType = `ai.kilo.${producer.kind}.`;
-  if (
-    !batch.events.every(
-      event =>
-        event.source === source &&
-        (producer.kind === 'internal-read-proxy'
-          ? event.type !== CREDENTIAL_ISSUANCE_TYPE
-          : event.type.startsWith(ownType))
-    )
-  ) {
-    return 'source_mismatch';
-  }
   if (producer.kind === 'internal-read-proxy') {
+    const source = internalReadProxyAuditSource(producer.environment);
+    if (
+      !batch.events.every(
+        event => event.source === source && event.type !== CREDENTIAL_ISSUANCE_TYPE
+      )
+    ) {
+      return 'source_mismatch';
+    }
     return batch.events.every(isInternalReadProxyAuditEvent)
       ? null
       : 'invalid_internal_read_proxy_event';
+  }
+  const source = auditProducerSource(producer.kind, producer.environment);
+  // STS and UTS emit only their own `ai.kilo.<kind>.` types, so neither can publish another
+  // producer's event (an STS denial, an Infisical audit row) under its own source.
+  const ownType = auditProducerEventTypePrefix(producer.kind);
+  if (!batch.events.every(event => event.source === source && event.type.startsWith(ownType))) {
+    return 'source_mismatch';
   }
   return null;
 }

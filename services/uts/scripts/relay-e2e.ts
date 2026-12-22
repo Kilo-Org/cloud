@@ -43,6 +43,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+import { ArchivedBatchSchema, AuditBatchSchema } from '@kilocode/sts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
@@ -79,14 +80,6 @@ const WatermarkSchema = z.object({
   total: z.number(),
 });
 type Watermark = z.infer<typeof WatermarkSchema>;
-
-const ArchivedBatchSchema = z.object({
-  batch: z.looseObject({
-    stream: z.string(),
-    fromSeq: z.number(),
-    events: z.array(z.looseObject({ id: z.string() })),
-  }),
-});
 
 let failures = 0;
 
@@ -228,9 +221,10 @@ function readArchive(): Archived {
     } catch {
       continue;
     }
-    const parsed = ArchivedBatchSchema.safeParse(body);
-    if (!parsed.success || !parsed.data.batch.stream.startsWith('uts:')) continue;
-    const { stream, fromSeq, events } = parsed.data.batch;
+    const batch =
+      AuditBatchSchema.safeParse(body).data ?? ArchivedBatchSchema.safeParse(body).data?.batch;
+    if (batch === undefined || !batch.stream.startsWith('uts:')) continue;
+    const { stream, fromSeq, events } = batch;
     objects += 1;
     let seqs = archived.get(stream);
     if (seqs === undefined) {

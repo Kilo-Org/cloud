@@ -51,7 +51,8 @@ type LinkFailureReason =
   | 'socket_error'
   | 'protocol_error'
   | 'stale_link'
-  | 'socket_closed';
+  | 'socket_closed'
+  | 'handshake_timeout';
 const FAILURE_LOG_COOLDOWN_MS = 60_000;
 const FAILURE_DETAIL_MAX_CHARS = 200;
 
@@ -339,6 +340,8 @@ export function createStackLink(input: {
   now?: () => number;
   maxPendingRequests?: number;
   reconnectDelayMs?: (attempt: number) => number;
+  /** Bounds the pre-snapshot WebSocket handshake. Defaults to AWS_EGRESS_CONTROL_TIMEOUT_MS. */
+  handshakeTimeoutMs?: number;
   log?: (line: string) => void;
 }) {
   const origin = workerOrigin(input.origin);
@@ -370,6 +373,7 @@ export function createStackLink(input: {
   }
   const connect = input.connect ?? ((url: string) => new WebSocket(url) as LinkSocket);
   const maxPending = input.maxPendingRequests ?? 256;
+  const handshakeTimeoutMs = input.handshakeTimeoutMs ?? AWS_EGRESS_CONTROL_TIMEOUT_MS;
   const reconnectDelay =
     input.reconnectDelayMs ??
     ((attempt: number) => Math.min(30_000, 500 * 2 ** attempt) * (0.5 + Math.random() / 2));
@@ -420,9 +424,13 @@ export function createStackLink(input: {
     const socket = connect(linkUrl.href);
     const closed = Promise.withResolvers<boolean>();
     let state: 'challenge' | 'proving' | 'ready' = 'challenge';
+    let phase: 'connecting' | 'challenge' | 'proving' | 'snapshot' | 'ready' =
+      socket.readyState === SOCKET_OPEN ? 'challenge' : 'connecting';
     let renewedAt = now();
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let handshakeTimeout: ReturnType<typeof setTimeout> | undefined;
     let terminalFailure = false;
+    let finished = false;
     const proving = new AbortController();
     const reportFailure = (reason: LinkFailureReason, detail?: unknown) => {
       if (signal.aborted || terminalFailure) return;
@@ -433,25 +441,31 @@ export function createStackLink(input: {
       reportFailure('protocol_error', detail);
       socket.close(PROTOCOL_ERROR, 'protocol error');
     };
-    const abort = () => socket.close(1000, 'proxy stopping');
+    const abort = () => {
+      if (!finished) socket.close(1000, 'proxy stopping');
+    };
     signal.addEventListener('abort', abort, { once: true });
 
     function handle(message: AwsStackProxyWorkerMessage) {
       if (message.type === 'challenge') {
         if (state !== 'challenge') return fail('unexpected_message');
         state = 'proving';
+        phase = 'proving';
         input
           .prove(message.nonce, proving.signal)
-          .then(proof =>
+          .then(proof => {
+            if (finished || proving.signal.aborted) return;
+            phase = 'snapshot';
             send(socket, {
               type: 'proof',
               protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
               proof,
               ...(input.proxyVersion ? { proxyVersion: input.proxyVersion } : {}),
               ...(input.generation ? { generation: input.generation } : {}),
-            })
-          )
+            });
+          })
           .catch(error => {
+            if (finished) return;
             if (!proving.signal.aborted) reportFailure('proof_error', error);
             socket.close(PROTOCOL_ERROR, 'protocol error');
           });
@@ -459,9 +473,11 @@ export function createStackLink(input: {
       }
       if (message.type === 'snapshot') {
         if (state !== 'proving') return fail('unexpected_message');
+        clearTimeout(handshakeTimeout);
         grants.replace(message.grants, message.freshForMs);
         renewedAt = now();
         state = 'ready';
+        phase = 'ready';
         failureWindows.clear();
         ready = socket;
         flushPendingEgressDiagnostics(socket);
@@ -504,6 +520,7 @@ export function createStackLink(input: {
     }
 
     socket.addEventListener('message', event => {
+      if (finished) return;
       try {
         if (typeof event.data !== 'string') return fail('invalid_message');
         if (event.data.length > MAX_MESSAGE_BYTES) return fail('message_too_large');
@@ -520,11 +537,11 @@ export function createStackLink(input: {
         fail('message_handler_error');
       }
     });
-    let finished = false;
     const finish = (event?: unknown) => {
       if (finished) return;
       finished = true;
       const reachedReady = state === 'ready';
+      clearTimeout(handshakeTimeout);
       clearInterval(heartbeat);
       proving.abort();
       signal.removeEventListener('abort', abort);
@@ -538,11 +555,27 @@ export function createStackLink(input: {
       closed.resolve(reachedReady);
     };
     const onSocketError = (event?: unknown) => {
+      if (finished) return;
       reportFailure('socket_error', socketEventDetail(event));
       socket.close();
     };
+    socket.addEventListener('open', () => {
+      if (finished || phase !== 'connecting') return;
+      phase = 'challenge';
+    });
     socket.addEventListener('close', finish);
     socket.addEventListener('error', onSocketError);
+    handshakeTimeout = setTimeout(() => {
+      if (finished || state === 'ready') return;
+      reportFailure('handshake_timeout', phase);
+      proving.abort();
+      try {
+        socket.close(4408, 'handshake timeout');
+      } catch {
+        // A half-open socket may refuse close; finish still releases the session below.
+      }
+      finish();
+    }, handshakeTimeoutMs);
     return closed.promise;
   }
 
@@ -588,8 +621,10 @@ export function createStackLink(input: {
     message: (id: string) => AwsStackProxyMessage,
     signal: AbortSignal
   ): Promise<Extract<Reply, { type: T }>> {
+    if (signal.aborted) throw new ControlPlaneUnavailable();
     const socket = ready;
-    if (!socket || pending.size >= maxPending) throw new ControlPlaneUnavailable();
+    if (!socket || socket.readyState !== SOCKET_OPEN || pending.size >= maxPending)
+      throw new ControlPlaneUnavailable();
     const id = randomUUID();
     // The Worker closes the link on a malformed message, which would drop every grant on the stack.
     const outgoing = awsStackProxyMessageSchema.safeParse(message(id));
@@ -600,7 +635,11 @@ export function createStackLink(input: {
     const timeout = setTimeout(abort, AWS_EGRESS_CONTROL_TIMEOUT_MS);
     signal.addEventListener('abort', abort, { once: true });
     try {
-      send(socket, outgoing.data);
+      try {
+        send(socket, outgoing.data);
+      } catch {
+        throw new ControlPlaneUnavailable();
+      }
       return (await reply.promise) as Extract<Reply, { type: T }>;
     } finally {
       clearTimeout(timeout);

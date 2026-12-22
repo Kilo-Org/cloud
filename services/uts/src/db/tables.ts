@@ -1510,6 +1510,7 @@ export const thirdPartyRefreshTokens = uts.table(
       'third_party_refresh_tokens_lifetime',
       sql`((idle_expires_at > issued_at) AND (idle_expires_at <= (issued_at + '30 days'::interval)))`
     ),
+    index('third_party_refresh_tokens_idle_expires_idx').using('btree', table.idleExpiresAt),
   ]
 );
 

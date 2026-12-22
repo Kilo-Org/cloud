@@ -50,19 +50,48 @@ export async function maintainOAuthRows(tx: UtsDb) {
     authorization_codes: sql`DELETE FROM ${authorizationCodes} WHERE code_hash IN (
       SELECT stale.code_hash FROM ${authorizationCodes} AS stale
       WHERE stale.expires_at < now() - interval '1 hour' LIMIT ${batch}
+      FOR UPDATE OF stale SKIP LOCKED
     )`,
-    third_party_refresh_tokens: sql`DELETE FROM ${thirdPartyRefreshTokens} WHERE family_id IN (
-      SELECT ended.family_id FROM ${thirdPartyGrantFamilies} AS family
-      JOIN ${thirdPartyRefreshTokens} AS ended ON ended.family_id = family.id
-      WHERE family.status = 'revoked' OR family.expires_at <= ${grantFeedCutoff} LIMIT ${batch}
-    )`,
+    third_party_refresh_tokens: sql`DELETE FROM ${thirdPartyRefreshTokens} AS ended
+      USING (
+        SELECT candidate.family_id FROM (
+          SELECT expired.family_id
+          FROM ${thirdPartyRefreshTokens} AS expired
+          JOIN ${thirdPartyGrantFamilies} AS family ON family.id = expired.family_id
+          WHERE expired.idle_expires_at <= ${grantFeedCutoff}
+            AND (family.status = 'revoked' OR family.expires_at <= ${grantFeedCutoff})
+          UNION ALL
+          SELECT future_token.family_id
+          FROM ${thirdPartyGrantFamilies} AS family
+          JOIN ${thirdPartyRefreshTokens} AS future_token ON future_token.family_id = family.id
+          WHERE family.status = 'revoked' AND future_token.idle_expires_at > ${grantFeedCutoff}
+          UNION ALL
+          SELECT future_token.family_id
+          FROM ${thirdPartyGrantFamilies} AS family
+          JOIN ${thirdPartyRefreshTokens} AS future_token ON future_token.family_id = family.id
+          WHERE family.status = 'active' AND family.expires_at <= ${grantFeedCutoff}
+            AND future_token.idle_expires_at > ${grantFeedCutoff}
+        ) AS candidate
+        JOIN ${thirdPartyRefreshTokens} AS ended ON ended.family_id = candidate.family_id
+        JOIN ${thirdPartyGrantFamilies} AS family ON family.id = ended.family_id
+        WHERE family.status = 'revoked' OR family.expires_at <= ${grantFeedCutoff}
+        LIMIT ${batch}
+        FOR UPDATE OF ended SKIP LOCKED
+      ) AS locked
+      WHERE ended.family_id = locked.family_id
+        AND EXISTS (
+          SELECT 1 FROM ${thirdPartyGrantFamilies} AS family
+          WHERE family.id = ended.family_id
+            AND (family.status = 'revoked' OR family.expires_at <= ${grantFeedCutoff})
+        )`,
     third_party_rotated_tokens: sql`DELETE FROM ${thirdPartyRotatedTokens} WHERE token_key IN (
       SELECT stale.token_key FROM ${thirdPartyRotatedTokens} AS stale WHERE stale.family_expires_at <= now()
       ORDER BY stale.family_expires_at LIMIT ${batch}
     )`,
     revocations: sql`DELETE FROM ${revocations} WHERE id IN (
       SELECT stale.id FROM ${revocations} AS stale WHERE stale.feed_expires_at < now() LIMIT ${batch}
-    )`,
+      FOR UPDATE OF stale SKIP LOCKED
+    ) AND feed_expires_at < now()`,
     dpop_proofs: sql`DELETE FROM ${dpopProofs} WHERE (jkt, jti) IN (
       SELECT stale.jkt, stale.jti FROM ${dpopProofs} AS stale WHERE stale.expires_at < now() LIMIT ${batch}
     )`,
@@ -73,6 +102,7 @@ export async function maintainOAuthRows(tx: UtsDb) {
     pushed_authorization_requests: sql`DELETE FROM ${pushedAuthorizationRequests} WHERE request_hash IN (
       SELECT stale.request_hash FROM ${pushedAuthorizationRequests} AS stale
       WHERE stale.expires_at < now() LIMIT ${batch}
+      FOR UPDATE OF stale SKIP LOCKED
     )`,
   };
   for (const [kind, statement] of Object.entries(deletions)) {

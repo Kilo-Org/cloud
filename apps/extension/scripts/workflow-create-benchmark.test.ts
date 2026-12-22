@@ -6,6 +6,8 @@ import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { TASK_BENCH_SCENARIOS } from '../src/shared/agent-task-bench-scenarios';
+import { BENCH_SCENARIOS } from '../src/shared/agent-workflow-bench-scenarios';
 import type { BenchEvent } from '../src/shared/agent-workflow-bench-scoring';
 import {
   buildAttemptRecord,
@@ -14,6 +16,7 @@ import {
   CleanupBlockerError,
   createConversationStoreReader,
   launchContext,
+  scenarioMode,
   snapshotTurn,
   StorageParseError,
 } from './workflow-create-benchmark.ts';
@@ -617,6 +620,19 @@ describe('benchmark browser launch', () => {
 
     expect(headlessModes).toStrictEqual([false, true]);
     expect(result).toMatchObject({ headless: true, kind: 'ready' });
+  });
+});
+
+describe('benchmark scenario modes', () => {
+  it('runs workflow-create scenarios in danger mode and task scenarios in their pinned mode', () => {
+    expect(
+      Object.values(BENCH_SCENARIOS).every(scenario => scenarioMode(scenario) === 'dangerous')
+    ).toBe(true);
+    expect(
+      Object.values(TASK_BENCH_SCENARIOS).every(
+        scenario => scenarioMode(scenario) === scenario.mode
+      )
+    ).toBe(true);
   });
 });
 

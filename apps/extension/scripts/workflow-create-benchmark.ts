@@ -2,10 +2,12 @@
 /**
  * Workflow-create benchmark driver.
  *
- * Runs N identical safe-mode workflow-creation attempts against one of the
- * pinned golden-star scenarios (see `agent-workflow-bench-scenarios.ts`) with
+ * Runs N identical workflow-creation attempts against one of the pinned
+ * golden-star scenarios (see `agent-workflow-bench-scenarios.ts`) with
  * `kilo-auto/efficient` on the production gateway, records redacted
- * per-attempt JSON plus a summary, and returns exit 0/1/2. See
+ * per-attempt JSON plus a summary, and returns exit 0/1/2. Workflow scenarios
+ * run in danger mode so the seeded auto-approve settings save without an
+ * approval card; task scenarios use their pinned mode. See
  * `workflow-create-benchmark.md` in this directory.
  *
  * Security contract:
@@ -91,8 +93,9 @@ const isTaskScenario = (scenario: AnyBenchScenario): scenario is BenchTaskScenar
 const scenarioOrigin = (scenario: AnyBenchScenario): string =>
   isTaskScenario(scenario) ? new URL(scenario.startUrl).origin : scenario.scopeOrigin;
 
-const scenarioMode = (scenario: AnyBenchScenario): 'dangerous' | 'safe' =>
-  isTaskScenario(scenario) ? scenario.mode : 'safe';
+/** Workflow scenarios run in danger mode so seeded auto-approve settings apply. */
+export const scenarioMode = (scenario: AnyBenchScenario): 'dangerous' | 'safe' =>
+  isTaskScenario(scenario) ? scenario.mode : 'dangerous';
 
 /** Resolve {key} placeholders in follow-up values and message. */
 const resolveFollowUp = (
@@ -813,7 +816,7 @@ export const snapshotTurn = async (
 // ── Setup stage budget ──────────────────────────────────────────────────────
 //
 // The whole setup stage (panel, page, target-tab, credit-account, model, and
-// safe-mode readiness) shares one enforced 30-second budget. Every internal
+// mode readiness) shares one enforced 30-second budget. Every internal
 // Playwright wait derives its timeout from the remaining budget so the stage
 // stops itself when the budget is exhausted; no sub-step starts after it.
 

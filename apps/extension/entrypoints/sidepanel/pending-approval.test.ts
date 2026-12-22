@@ -145,6 +145,8 @@ const abortSignal = (): AbortSignal => {
   return controller.signal;
 };
 
+const dangerousMode = { mode: 'dangerous' } as const;
+
 // Workflow settings value that enables auto-approve of workflow changes.
 const autoApproveSettings = (): Record<string, unknown> => ({
   ...DEFAULT_WORKFLOW_SETTINGS,
@@ -828,7 +830,7 @@ describe(requestApproval, () => {
     storage.values.set('local:kiloWorkflowSettings', autoApproveSettings());
     const draft = workflowDraft();
 
-    const outcome = await requestApproval(storage, 'workflow', draft, abortSignal());
+    const outcome = await requestApproval(storage, 'workflow', draft, abortSignal(), dangerousMode);
     expect(outcome).toMatchObject({ autoApproved: true, status: 'approved' });
 
     // The stored workflow id matches the approved outcome's savedId.
@@ -852,7 +854,13 @@ describe(requestApproval, () => {
     const controller = new AbortController();
     controller.abort();
 
-    const outcome = await requestApproval(storage, 'workflow', workflowDraft(), controller.signal);
+    const outcome = await requestApproval(
+      storage,
+      'workflow',
+      workflowDraft(),
+      controller.signal,
+      dangerousMode
+    );
     expect(outcome).toStrictEqual({ status: 'aborted' });
 
     // No save happened, no draft, no card, lock released.
@@ -879,7 +887,13 @@ describe(requestApproval, () => {
     storage.values.set('local:kiloAgentWorkflows', fullWorkflows);
     storage.values.set('local:kiloWorkflowSettings', autoApproveSettings());
 
-    const outcome = await requestApproval(storage, 'workflow', workflowDraft(), abortSignal());
+    const outcome = await requestApproval(
+      storage,
+      'workflow',
+      workflowDraft(),
+      abortSignal(),
+      dangerousMode
+    );
     expect(outcome).toStrictEqual({
       code: 'store_full',
       reason: 'Workflow store is full.',
@@ -899,7 +913,13 @@ describe(requestApproval, () => {
       throw new Error('Settings read failed.');
     };
 
-    const promise = requestApproval(storage, 'workflow', workflowDraft(), abortSignal());
+    const promise = requestApproval(
+      storage,
+      'workflow',
+      workflowDraft(),
+      abortSignal(),
+      dangerousMode
+    );
 
     await new Promise(resolve => {
       setTimeout(resolve, 0);
@@ -942,7 +962,13 @@ describe(requestApproval, () => {
     const { promise: settingsRead, resolve: resolveSettings } = Promise.withResolvers<unknown>();
     storage.getItem = () => settingsRead;
 
-    const approval = requestApproval(storage, 'workflow', workflowDraft(), controller.signal);
+    const approval = requestApproval(
+      storage,
+      'workflow',
+      workflowDraft(),
+      controller.signal,
+      dangerousMode
+    );
 
     // Abort while the settings read is still pending, then let the load resolve.
     controller.abort();
@@ -969,7 +995,13 @@ describe(requestApproval, () => {
     failingStorage.getItem = () => {
       throw new Error('Settings read failed.');
     };
-    const first = await requestApproval(failingStorage, 'workflow', workflowDraft(), abortSignal());
+    const first = await requestApproval(
+      failingStorage,
+      'workflow',
+      workflowDraft(),
+      abortSignal(),
+      dangerousMode
+    );
     expect(first).toStrictEqual({ reason: 'Storage write failed.', status: 'failed' });
 
     const atomStore = getDefaultStore();
@@ -1017,7 +1049,13 @@ describe(requestApproval, () => {
     const digestSpy = vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('hash failed'));
 
     try {
-      const outcome = await requestApproval(storage, 'workflow', workflowDraft(), abortSignal());
+      const outcome = await requestApproval(
+        storage,
+        'workflow',
+        workflowDraft(),
+        abortSignal(),
+        dangerousMode
+      );
       expect(outcome).toStrictEqual({ reason: 'hash failed', status: 'failed' });
     } finally {
       digestSpy.mockRestore();
@@ -1037,7 +1075,13 @@ describe(requestApproval, () => {
     storage.values.set('local:kiloWorkflowSettings', autoApproveSettings());
 
     // A memory draft cannot be saved as a workflow kind.
-    const outcome = await requestApproval(storage, 'workflow', memoryDraft(), abortSignal());
+    const outcome = await requestApproval(
+      storage,
+      'workflow',
+      memoryDraft(),
+      abortSignal(),
+      dangerousMode
+    );
     expect(outcome).toStrictEqual({
       reason: 'Approval draft does not match its kind.',
       status: 'failed',
@@ -1062,7 +1106,8 @@ describe(requestApproval, () => {
       storage,
       'workflow',
       workflowDraft({ name: 'new' }),
-      abortSignal()
+      abortSignal(),
+      dangerousMode
     );
     expect(outcome).toMatchObject({ autoApproved: true, status: 'approved' });
 
@@ -1140,7 +1185,13 @@ describe(requestApproval, () => {
     storage.values.set('local:kiloAgentMemories', []);
     storage.values.set('local:kiloMemorySettings', autoApproveMemorySettings());
 
-    const outcome = await requestApproval(storage, 'memory', memoryDraft(), abortSignal());
+    const outcome = await requestApproval(
+      storage,
+      'memory',
+      memoryDraft(),
+      abortSignal(),
+      dangerousMode
+    );
     expect(outcome).toMatchObject({ autoApproved: true, status: 'approved' });
 
     const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
@@ -1153,6 +1204,75 @@ describe(requestApproval, () => {
       atom: atomStore.get(pendingApprovalAtom),
       lock: atomStore.get(pendingLockAtom),
     }).toStrictEqual({ atom: undefined, lock: false });
+  });
+
+  it('safe mode workflow save requires the card even when auto-approve is enabled', async () => {
+    const storage = createStorage();
+    storage.values.set('local:kiloAgentWorkflows', []);
+    storage.values.set('local:kiloWorkflowSettings', autoApproveSettings());
+    const getItem = vi.spyOn(storage, 'getItem');
+
+    const approval = requestApproval(storage, 'workflow', workflowDraft(), abortSignal(), {
+      mode: 'safe',
+    });
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+
+    expect(entry?.kind).toBe('workflow');
+    expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(true);
+    expect(storage.values.get('local:kiloAgentWorkflows')).toStrictEqual([]);
+    expect(getItem).not.toHaveBeenCalledWith('local:kiloWorkflowSettings');
+
+    const outcome = await decidePendingApproval(atomStore, storage, 'workflow', entry.draft, true);
+    expect(outcome).toMatchObject({ autoApproved: false, status: 'approved' });
+    await expect(approval).resolves.toStrictEqual(outcome);
+    expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
+    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    expect(workflows).toHaveLength(1);
+  });
+
+  it('safe mode memory save requires the card even when auto-approve is enabled', async () => {
+    const storage = createStorage();
+    storage.values.set('local:kiloAgentMemories', []);
+    storage.values.set('local:kiloMemorySettings', autoApproveMemorySettings());
+    const getItem = vi.spyOn(storage, 'getItem');
+
+    const approval = requestApproval(storage, 'memory', memoryDraft(), abortSignal(), {
+      mode: 'safe',
+    });
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+
+    expect(entry?.kind).toBe('memory');
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(true);
+    expect(storage.values.get('local:kiloAgentMemories')).toStrictEqual([]);
+    expect(getItem).not.toHaveBeenCalledWith('local:kiloMemorySettings');
+
+    const outcome = await decidePendingApproval(atomStore, storage, 'memory', entry.draft, true);
+    expect(outcome).toMatchObject({ autoApproved: false, status: 'approved' });
+    await expect(approval).resolves.toStrictEqual(outcome);
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
+    expect(memories).toHaveLength(1);
+  });
+
+  it('omitted mode requires the card even when auto-approve is enabled', async () => {
+    const storage = createStorage();
+    storage.values.set('local:kiloAgentMemories', []);
+    storage.values.set('local:kiloMemorySettings', autoApproveMemorySettings());
+
+    const promise = requestApproval(storage, 'memory', memoryDraft(), abortSignal());
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+
+    expect(entry?.kind).toBe('memory');
+    expect(storage.values.get('local:kiloAgentMemories')).toStrictEqual([]);
+    entry?.settle({ autoApproved: false, savedId: 'mem-card', status: 'approved' });
+    await expect(promise).resolves.toStrictEqual({
+      autoApproved: false,
+      savedId: 'mem-card',
+      status: 'approved',
+    });
   });
 
   it('shows the memory card when auto-approve of memory saves is off', async () => {
@@ -1429,7 +1549,13 @@ describe('pending approval lifecycle', () => {
     const { promise: settingsRead, resolve: resolveSettings } = Promise.withResolvers<unknown>();
     pauseFirstGetItem(storage, settingsRead);
 
-    const approval = requestApproval(storage, 'workflow', workflowDraft(), controller.signal);
+    const approval = requestApproval(
+      storage,
+      'workflow',
+      workflowDraft(),
+      controller.signal,
+      dangerousMode
+    );
     controller.abort();
     resolveSettings({ ...DEFAULT_WORKFLOW_SETTINGS, autoApproveWorkflowChanges: false });
 
@@ -1573,7 +1699,13 @@ describe('pending approval lifecycle', () => {
     const controller = new AbortController();
     const atomStore = getDefaultStore();
 
-    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    const approval = requestApproval(
+      storage,
+      'memory',
+      memoryDraft(),
+      controller.signal,
+      dangerousMode
+    );
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'locked' });
 
     let cleanupResolved = false;
@@ -1621,7 +1753,13 @@ describe('pending approval lifecycle', () => {
     const controller = new AbortController();
     const atomStore = getDefaultStore();
 
-    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    const approval = requestApproval(
+      storage,
+      'memory',
+      memoryDraft(),
+      controller.signal,
+      dangerousMode
+    );
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'locked' });
 
     let firstCleanupResolved = false;
@@ -1672,7 +1810,13 @@ describe('pending approval lifecycle', () => {
     const controller = new AbortController();
     const atomStore = getDefaultStore();
 
-    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    const approval = requestApproval(
+      storage,
+      'memory',
+      memoryDraft(),
+      controller.signal,
+      dangerousMode
+    );
     await writeStarted.promise;
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'locked' });
 

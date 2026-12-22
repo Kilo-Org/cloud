@@ -4,6 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
@@ -158,7 +159,7 @@ export function buildBitbucketAuthorizationQuery(
       )
     : undefined;
 
-  return db
+  const base = db
     .select({
       credential: platform_oauth_credentials,
       integrationId: platform_integrations.id,
@@ -177,11 +178,19 @@ export function buildBitbucketAuthorizationQuery(
     .innerJoin(
       kilocode_users,
       and(eq(kilocode_users.id, owner.userId), availableAccountCondition())
-    )
+    );
+  const scoped = owner.orgId
+    ? base.innerJoin(
+        organizations,
+        eq(organizations.id, platform_integrations.owned_by_organization_id)
+      )
+    : base;
+  return scoped
     .where(
       and(
         ownerCondition(owner),
         eq(platform_integrations.platform, BITBUCKET_PLATFORM),
+        owner.orgId ? isNull(organizations.deleted_at) : undefined,
         currentOrganizationMembership
       )
     )

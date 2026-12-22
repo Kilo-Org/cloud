@@ -66,6 +66,7 @@ import { isValidUUID } from '@/lib/utils';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
+import { cleanupBitbucketCodeReviewerForOrganization } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
   cleanupRemovedMemberInstances,
@@ -2418,6 +2419,16 @@ async function retireDirectoryOrganization(
       if (isRoot) await advanceOrganizationAuthorityVersion(tx, organizationId);
     };
 
+    // Clean up Bitbucket Code Reviewer state while the organization is still
+    // live, but only after every pre-deletion guard above has passed.
+    await Promise.all(
+      retiring
+        .filter(organization => organization.adoptedAt === null)
+        .map(organization =>
+          cleanupBitbucketCodeReviewerForOrganization({ organizationId: organization.id })
+        )
+    );
+
     // Children first, root last: soft-deleting the root while a group is still
     // live makes `markOrganizationAsDeleted` enqueue that group's members as
     // stranded, and the group's own retirement then enqueues them again.
@@ -2503,6 +2514,7 @@ export async function deleteDirectorySubOrganization(
     .from(organizations)
     .where(eq(organizations.id, target.id))
     .limit(1);
+  await cleanupBitbucketCodeReviewerForOrganization({ organizationId: target.id });
   await markOrganizationAsDeleted(target.id);
   await disconnectLeavingFamilyReviewLinks({
     organizationId: target.id,

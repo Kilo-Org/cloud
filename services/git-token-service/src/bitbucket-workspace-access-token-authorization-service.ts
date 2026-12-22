@@ -3,6 +3,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
@@ -213,6 +214,7 @@ export function buildBitbucketWorkspaceAccessTokenAuthorizationQuery(
       platform_access_token_credentials,
       eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
     )
+    .innerJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
     .innerJoin(
       kilocode_users,
       and(eq(kilocode_users.id, input.userId), availableAccountCondition())
@@ -226,6 +228,7 @@ export function buildBitbucketWorkspaceAccessTokenAuthorizationQuery(
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
         ),
+        isNull(organizations.deleted_at),
         currentOrganizationMembership
       )
     )

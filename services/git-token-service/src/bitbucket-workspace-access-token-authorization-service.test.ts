@@ -188,10 +188,24 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(query.sql).toContain('"kilocode_users"."blocked_at" is null');
     expect(query.sql).not.toContain('"kilocode_users"."is_admin"');
     expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
     expect(query.params).toContain('member-1');
     expect(query.params).toContain(organizationId);
     expect(query.params).toContain(BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM);
     expect(query.params).toContain(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE);
+  });
+
+  it('refuses credentials belonging to a soft-deleted organization', () => {
+    const query = buildBitbucketWorkspaceAccessTokenAuthorizationQuery(
+      getWorkerDb('postgres://query-builder'),
+      { userId: 'member-1', organizationId }
+    ).toSQL();
+
+    expect(query.sql).toContain(
+      '"organizations"."id" = "platform_integrations"."owned_by_organization_id"'
+    );
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
   });
 
   it('does not admit an administrator without an organization membership', () => {

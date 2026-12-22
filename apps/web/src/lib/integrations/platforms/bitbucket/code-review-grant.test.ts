@@ -14,6 +14,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addUserToOrganization,
   lockOrganizationMembershipMutation,
+  markOrganizationAsDeleted,
   updateUserRoleInOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -858,6 +859,9 @@ describe('resolveBitbucketCodeReviewGrant', () => {
       workspaceSlug: workspace.workspaceSlug,
     };
     await expect(live(binding)).resolves.toBe(true);
+    await expect(
+      liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ grantId });
 
     await db
       .update(organizations)
@@ -867,7 +871,50 @@ describe('resolveBitbucketCodeReviewGrant', () => {
     await expect(
       resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
     ).resolves.toEqual({ kind: 'refused' });
+    await expect(
+      liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toBeNull();
     await expect(live(binding)).resolves.toBe(false);
+  });
+
+  it('revokes remaining grants and disables Code Reviewer when an organization is soft-deleted', async () => {
+    const { manager, organization, workspace } = await setup();
+    const grantId = crypto.randomUUID();
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: grantId,
+      organization_id: organization.id,
+      platform_integration_id: workspace.integrationId,
+      workspace_uuid: workspace.workspaceUuid,
+      kilo_user_id: manager.id,
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      owned_by_user_id: null,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      is_enabled: true,
+      created_by: manager.id,
+    });
+
+    await markOrganizationAsDeleted(organization.id);
+
+    const [grant] = await db
+      .select({ revokedAt: bitbucket_code_review_grants.revoked_at })
+      .from(bitbucket_code_review_grants)
+      .where(eq(bitbucket_code_review_grants.grant_id, grantId));
+    expect(grant.revokedAt).not.toBeNull();
+
+    const [config] = await db
+      .select({ isEnabled: agent_configs.is_enabled })
+      .from(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organization.id),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'bitbucket')
+        )
+      );
+    expect(config.isEnabled).toBe(false);
   });
 
   it('refuses a soft-deleted organization even when the integration is unenrolled', async () => {

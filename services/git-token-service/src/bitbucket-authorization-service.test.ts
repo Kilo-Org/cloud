@@ -31,21 +31,19 @@ vi.mock('@kilocode/db/client', async importOriginal => {
         execute: async () => {
           database.locks += 1;
         },
-        select: () => ({
-          from: () => ({
-            where: () => ({}),
-            leftJoin: () => ({
-              innerJoin: () => ({
-                where: () => ({
-                  limit: async () => {
-                    const row = database.rows ? database.rows.shift() : database.row;
-                    return row ? [row] : [];
-                  },
-                }),
-              }),
+        select: () => {
+          const chain = {
+            where: () => ({
+              limit: async () => {
+                const row = database.rows ? database.rows.shift() : database.row;
+                return row ? [row] : [];
+              },
             }),
-          }),
-        }),
+            leftJoin: () => chain,
+            innerJoin: () => chain,
+          };
+          return { from: () => chain };
+        },
         update: () => ({
           set: (values: Record<string, unknown>) => {
             database.updates.push(values);
@@ -207,8 +205,23 @@ describe('BitbucketAuthorizationService', () => {
     expect(query.sql).toContain('"kilocode_users"."blocked_at" is null');
     expect(query.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(query.sql).toContain('"organization_memberships"');
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
     expect(query.params).toContain('member-1');
     expect(query.params).toContain('123e4567-e89b-12d3-a456-426614174030');
+  });
+
+  it('refuses organization credentials belonging to a soft-deleted organization', () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const query = buildBitbucketAuthorizationQuery(db, {
+      userId: 'member-1',
+      orgId: '00000000-0000-0000-0000-000000000000',
+    }).toSQL();
+
+    expect(query.sql).toContain(
+      '"organizations"."id" = "platform_integrations"."owned_by_organization_id"'
+    );
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
   });
 
   it('does not admit an administrator without an organization membership', () => {
@@ -227,6 +240,7 @@ describe('BitbucketAuthorizationService', () => {
     const query = buildBitbucketAuthorizationQuery(db, { userId: 'user-1' }).toSQL();
 
     expect(query.sql).not.toContain('"organization_memberships"');
+    expect(query.sql).not.toContain('"organizations"');
     expect(query.sql).not.toContain('"kilocode_users"."is_admin"');
     expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" =');
     expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" is null');

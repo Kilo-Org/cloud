@@ -77,6 +77,7 @@ import {
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
+import { cleanupBitbucketCodeReviewerForOrganization } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
@@ -1776,6 +1777,7 @@ export const organizationAdminRouter = createTRPCRouter({
           const currentParentId = await lockCurrentOrganizationHierarchy(tx, organizationId);
           deletedParentId = currentParentId;
           await assertOrganizationHierarchyChangeAllowed(tx, organizationId, currentParentId);
+          await cleanupBitbucketCodeReviewerForOrganization({ organizationId });
           affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);
         });
         invalidateOrganizationEntitlementCache(organizationId);

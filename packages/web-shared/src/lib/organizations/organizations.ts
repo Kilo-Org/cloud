@@ -30,7 +30,9 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   agent_briefing_context_preferences,
+  agent_configs,
   ai_gateway_config,
+  bitbucket_code_review_grants,
   cloud_agent_environments,
   github_review_repository_assignments,
   cli_sessions_v2,
@@ -2133,6 +2135,26 @@ export async function markOrganizationAsDeleted(
     await tx
       .delete(github_review_repository_assignments)
       .where(eq(github_review_repository_assignments.organization_id, organizationId));
+    await tx
+      .update(bitbucket_code_review_grants)
+      .set({ revoked_at: sql`now()` })
+      .where(
+        and(
+          eq(bitbucket_code_review_grants.organization_id, organizationId),
+          isNull(bitbucket_code_review_grants.revoked_at)
+        )
+      );
+    await tx
+      .update(agent_configs)
+      .set({ is_enabled: false })
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organizationId),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'bitbucket'),
+          eq(agent_configs.is_enabled, true)
+        )
+      );
     await tx
       .update(organizations)
       .set({ ...auto_deleted_at, anthropic_user_profile_id: null })

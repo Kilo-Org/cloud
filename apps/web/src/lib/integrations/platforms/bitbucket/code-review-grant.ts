@@ -59,12 +59,14 @@ export async function liveBitbucketCodeReviewGrant(
   const [row] = await connection
     .select({ grantId: bitbucket_code_review_grants.grant_id })
     .from(bitbucket_code_review_grants)
+    .innerJoin(organizations, eq(organizations.id, bitbucket_code_review_grants.organization_id))
     .where(
       and(
         eq(bitbucket_code_review_grants.organization_id, input.organizationId),
         eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId),
         eq(bitbucket_code_review_grants.workspace_uuid, input.workspace.workspaceUuid),
-        isNull(bitbucket_code_review_grants.revoked_at)
+        isNull(bitbucket_code_review_grants.revoked_at),
+        isNull(organizations.deleted_at)
       )
     )
     .limit(1);

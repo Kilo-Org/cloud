@@ -167,16 +167,11 @@ test('reuses a verified KWF receipt for web (including diverged main), extension
     assert.equal(out.reused, true, dir);
   }
 
-  // Realistic affected-workspaces.mjs outputs for real apps/web and apps/mobile edits.
-  const realisticWebScopes = [
-    ...WEB_SCOPES,
-    'apps/extension/package.json#test',
-    'apps/mobile/package.json#test',
-    'packages/db/package.json#test',
-    'services/cloud-agent-next/package.json#test:all',
-    ...UTS_SCOPES,
-  ];
-  const realisticWeb = await verifyKwfReceipt(
+  // Realistic affected-workspaces.mjs outputs:
+  // - apps/web with packages/db in test_only_dirs + apps/storybook + packages/trpc succeeds when all scopes are attested.
+  // - indirect services/cloud-agent-next in affected.dirs fails closed (ci.yml runs cloud-agent-next `other` + webhook-execution-callbacks).
+  // - packages/db in affected.dirs fails closed (only allowed in test_only_dirs).
+  const webWithDbTestOnly = await verifyKwfReceipt(
     baseEnv,
     makeDeps({
       affected: {
@@ -186,18 +181,72 @@ test('reuses a verified KWF receipt for web (including diverged main), extension
           'apps/storybook',
           'apps/web',
           'packages/trpc',
-          'services/cloud-agent-next',
           'services/uts',
         ],
         test_only_dirs: ['packages/db'],
       },
       fetchOverrides: {
         filesPages: [[{ filename: 'apps/web/src/app/page.tsx' }]],
-        commits: [makeCommit(HEAD_SHA, `feat: web\n\n${trailer(realisticWebScopes)}\n`)],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: web\n\n${trailer([
+              ...WEB_SCOPES,
+              'apps/extension/package.json#test',
+              'apps/mobile/package.json#test',
+              'packages/db/package.json#test',
+              ...UTS_SCOPES,
+            ])}\n`
+          ),
+        ],
       },
     })
   );
-  assert.equal(realisticWeb.reused, true);
+  assert.equal(webWithDbTestOnly.reused, true);
+
+  const webWithIndirectCloudAgent = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: {
+        dirs: ['apps/web', 'services/cloud-agent-next'],
+        test_only_dirs: ['packages/db'],
+      },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/web/src/app/page.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: web\n\n${trailer([
+              ...WEB_SCOPES,
+              'packages/db/package.json#test',
+              'services/cloud-agent-next/package.json#test:all',
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(
+    webWithIndirectCloudAgent.reason,
+    'uncovered-affected-workspace:services/cloud-agent-next'
+  );
+
+  const directDbInDirs = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: ['apps/web', 'packages/db'], test_only_dirs: [] },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/web/src/app/page.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: web\n\n${trailer([...WEB_SCOPES, 'packages/db/package.json#test'])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(directDbInDirs.reason, 'uncovered-affected-workspace:packages/db');
 
   const realisticMobile = await verifyKwfReceipt(
     baseEnv,

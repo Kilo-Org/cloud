@@ -27,6 +27,7 @@ import {
   UtsInstallationTargetSchema,
   THIRD_PARTY_CLIENTS,
   utsScopeEntry,
+  webhookBotUserId,
   type BotRuntimePurpose,
   type BotSessionApplication,
 } from '@kilocode/uts-contracts';
@@ -317,7 +318,7 @@ export async function decideGatewayUtsAccess(
       claims.bot_provider !== undefined ||
       claims.exp - claims.iat > 300 ||
       (claims.bot_user !== undefined &&
-        (claims.bot_user !== true || org === null || subject !== `bot-webhook-${org}`))
+        (claims.bot_user !== true || org === null || subject !== webhookBotUserId(org)))
     )
       return insufficientScope('automation_grant_shape');
     const requested = automation.requestedOrganizationId;

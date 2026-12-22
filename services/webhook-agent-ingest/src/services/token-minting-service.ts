@@ -1,6 +1,7 @@
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { WEBHOOK_BOT_TYPE } from '@kilocode/uts-contracts';
 import {
   getWorkerDb,
   findUserForToken,
@@ -30,9 +31,6 @@ type MintTokenResult = {
   userId: string;
   isBot: boolean;
 };
-
-// Fixed botId for webhook tokens - used for attribution/analytics
-const WEBHOOK_BOT_ID = 'webhook-bot';
 
 export class CreatorExecutionAuthorizationError extends Error {}
 export class PersonalExecutionAuthorizationError extends Error {}
@@ -150,7 +148,7 @@ export class TokenMintingService {
       const token = await this.signToken({
         kiloUserId: botUser.id,
         apiTokenPepper: botUser.api_token_pepper,
-        botId: WEBHOOK_BOT_ID,
+        botId: WEBHOOK_BOT_TYPE,
         organizationId: params.orgId,
         internalApiUse: true,
         createdOnPlatform: 'webhook',

@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  utsScopeEntry,
+  webhookBotUserId,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -344,7 +348,7 @@ export async function syncMembershipRemoval(
     let workflowIds = revokedWorkflows.map(row => row.id);
     // The webhook bot's own grants name the human authorizer as account, so a removal of
     // the bot subject itself revokes its grants by principal + organization instead.
-    if (subject === `bot-webhook-${orgId}`) {
+    if (subject === webhookBotUserId(orgId)) {
       const botWorkflows = await tx
         .select({ id: w.id })
         .from(w)

@@ -1,5 +1,6 @@
 import { STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { webhookBotUserId } from './bot-identities';
 import {
   BotRuntimeSessionIdSchema,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
@@ -64,7 +65,7 @@ export const AutomationRuntimeSourceSchema = z
       source.target.startsWith(prefix) &&
       targetSlug.test(source.target.slice(prefix.length)) &&
       (source.scope !== 'cloud-agent-next:webhook.org-bot.execute' ||
-        source.subject === `bot-webhook-${source.organizationId}`)
+        source.subject === webhookBotUserId(source.organizationId))
     );
   });
 export type AutomationRuntimeSource = z.infer<typeof AutomationRuntimeSourceSchema>;

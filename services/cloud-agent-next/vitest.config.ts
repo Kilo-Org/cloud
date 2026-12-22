@@ -23,7 +23,7 @@ const sqlAsText: Plugin = {
 
 // `src/telemetry/report-consumer.glanceable.test.ts` loads
 // `apps/web/src/lib/active-sessions-list.ts` so the real active-session query
-// stays under test. That file graph imports its own modules through the web
+// stays under test. That file's graph imports its own modules through the web
 // app's `@/…` alias and through `@kilocode/web-shared/lib/…`, neither of which
 // this service resolves by package name, so map both here. Only the `@/` modules
 // that graph imports have aliases: a directory-wide alias makes the

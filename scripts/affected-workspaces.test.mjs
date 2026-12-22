@@ -1093,7 +1093,7 @@ test('a vitest alias closure resolves tsconfig path aliases across web files', t
   write(
     'services/svc/src/active.test.ts',
     "vi.mock('../../../apps/web/node_modules/server-only/index.js', () => ({}));\n" +
-      "const active = await import('../../apps/web/src/lib/active');\n"
+      "const active = await import('../../../apps/web/src/lib/active');\n"
   );
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
   const commit = message => {

@@ -1,10 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { googleEmailIsAuthoritative, UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
 import {
+  type JWK,
   type JWTPayload,
   type JWTVerifyGetKey,
   SignJWT,
-  createRemoteJWKSet,
+  createLocalJWKSet,
   errors,
   importPKCS8,
   jwtVerify,
@@ -26,10 +27,9 @@ import type { ProviderIdentity } from './store';
  * * OpenID Connect: the ID token from the token endpoint is verified against the provider's key
  *   set (signature, `iss`, `aud` = client id, `exp`, `iat`, and `nonce` = the flow's nonce; a
  *   provider whose spec says `idTokenNonce: 'if_present'` may leave `nonce` out, never send another).
- *   `createRemoteJWKSet` keeps each key set in the isolate for 10 minutes (`cacheMaxAge`) and
- *   refetches it on an unknown `kid` at most once per 30 seconds (`cooldownDuration`), so an
- *   isolate fetches a provider's key set at most once per 10 minutes plus those refetches, and
- *   never more than once per callback.
+ *   The isolate keeps each valid key set for 10 minutes and refreshes it on an unknown `kid` at
+ *   most once per 30 seconds. Transient JWKS fetch failures use bounded exponential backoff that
+ *   respects a larger clamped `Retry-After`, suppressing refetch storms until the window expires.
  * * GitHub has no OpenID Connect: the access token reads `/user` and `/user/emails`, and only the
  *   primary address counts.
  * * Discord: the access token reads the user object.
@@ -366,19 +366,221 @@ export function normalizeEmail(value: string | null | undefined): string | null 
   return email.length <= 320 && EMAIL.test(email) ? email : null;
 }
 
-const keySets = new Map<string, JWTVerifyGetKey>();
+type KeySetState = {
+  keySet: JWTVerifyGetKey | null;
+  expiresAt: number;
+  fetchedAt: number;
+  backoffUntil: number;
+  consecutiveFailures: number;
+  lastFailureReason: string | null;
+};
 
-function keySet(jwksUri: string): JWTVerifyGetKey {
-  let keys = keySets.get(jwksUri);
-  if (keys === undefined) {
-    keys = createRemoteJWKSet(new URL(jwksUri), {
-      timeoutDuration: CALL_TIMEOUT_MS,
-      cacheMaxAge: KEY_SET_CACHE_MS,
-      cooldownDuration: KEY_SET_COOLDOWN_MS,
-    });
-    keySets.set(jwksUri, keys);
+/** Plain isolate state: no promise is ever shared across requests. */
+const keySets = new Map<string, KeySetState>();
+
+function keySetState(jwksUri: string): KeySetState {
+  let state = keySets.get(jwksUri);
+  if (state === undefined) {
+    state = {
+      keySet: null,
+      expiresAt: 0,
+      fetchedAt: 0,
+      backoffUntil: 0,
+      consecutiveFailures: 0,
+      lastFailureReason: null,
+    };
+    keySets.set(jwksUri, state);
   }
-  return keys;
+  return state;
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The status already classified this answer; a failed cancel has nothing more to settle.
+  }
+}
+
+type KeySetFetchResult =
+  | { ok: true; keySet: JWTVerifyGetKey }
+  | { ok: false; kind: 'retryable' | 'refused'; reason: string; retryAfterSeconds?: number };
+
+/**
+ * Fetches a provider's JWKS once. Network failures, timeouts, oversized bodies, aborted streams,
+ * malformed JSON, 429s, 5xxs and rate-limited 403s are retryable; redirects, other 4xx answers
+ * and well-formed documents without a keys array are refusals.
+ */
+async function fetchKeySet(jwksUri: string): Promise<KeySetFetchResult> {
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetch,
+      jwksUri,
+      {
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+        redirect: 'manual',
+      },
+      CALL_TIMEOUT_MS
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      kind: 'retryable',
+      reason: isTimeoutError(error) ? 'jwks_timeout' : 'jwks_unreachable',
+    };
+  }
+
+  const status = response.status;
+  if (status >= 300 && status < 400) {
+    await cancelResponseBody(response);
+    return { ok: false, kind: 'refused', reason: `jwks_${status}` };
+  }
+
+  const retryHeader = response.headers.get('Retry-After');
+  const headerDelay = retryHeader === null ? undefined : retryAfterHeaderSeconds(retryHeader);
+  const remaining = response.headers.get('x-ratelimit-remaining');
+  const headerThrottled = remaining === '0' || headerDelay !== undefined;
+
+  if (status === 429 || status >= 500) {
+    const delay = clampedDelay(
+      headerDelay ?? (remaining === '0' ? resetDelay(response) : undefined)
+    );
+    await cancelResponseBody(response);
+    return {
+      ok: false,
+      kind: 'retryable',
+      reason: `jwks_${status}`,
+      ...(delay === undefined ? {} : { retryAfterSeconds: delay }),
+    };
+  }
+
+  if (status === 403) {
+    if (headerThrottled) {
+      const delay = clampedDelay(
+        headerDelay ?? (remaining === '0' ? resetDelay(response) : undefined)
+      );
+      await cancelResponseBody(response);
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: 'jwks_403',
+        ...(delay === undefined ? {} : { retryAfterSeconds: delay }),
+      };
+    }
+    let bodyText: string | null;
+    try {
+      bodyText = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+    } catch (error) {
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: isTimeoutError(error) ? 'jwks_timeout' : 'jwks_unreachable',
+      };
+    }
+    if (bodyText === null) {
+      return { ok: false, kind: 'retryable', reason: 'jwks_unreachable' };
+    }
+    let body: unknown = null;
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      // The status and headers classify this answer; a non-JSON body is not a secondary limit.
+    }
+    if (SECONDARY_RATE_LIMIT.test(providerMessage(body) ?? '')) {
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: 'jwks_403',
+        retryAfterSeconds: clampedDelay(SECONDARY_RATE_LIMIT_RETRY_SECONDS),
+      };
+    }
+    return { ok: false, kind: 'refused', reason: 'jwks_403' };
+  }
+
+  if (status >= 400 || !response.ok) {
+    await cancelResponseBody(response);
+    return { ok: false, kind: 'refused', reason: `jwks_${status}` };
+  }
+
+  let text: string | null;
+  try {
+    text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+  } catch (error) {
+    return {
+      ok: false,
+      kind: 'retryable',
+      reason: isTimeoutError(error) ? 'jwks_timeout' : 'jwks_unreachable',
+    };
+  }
+  if (text === null) return { ok: false, kind: 'retryable', reason: 'jwks_unreachable' };
+
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // A truncated or malformed document is an upstream transfer failure, not a bad token.
+    return { ok: false, kind: 'retryable', reason: 'jwks_unreachable' };
+  }
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !Array.isArray((body as { keys?: unknown }).keys)
+  ) {
+    return { ok: false, kind: 'refused', reason: 'jwks_invalid' };
+  }
+  try {
+    const keys = (body as { keys: JWK[] }).keys;
+    return { ok: true, keySet: createLocalJWKSet({ keys }) };
+  } catch {
+    return { ok: false, kind: 'refused', reason: 'jwks_invalid' };
+  }
+}
+
+async function keySetFor(jwksUri: string, forceRefresh = false): Promise<JWTVerifyGetKey> {
+  const state = keySetState(jwksUri);
+  const now = Date.now();
+  if (state.keySet !== null && !forceRefresh && now < state.expiresAt) return state.keySet;
+  if (state.keySet !== null && forceRefresh && now - state.fetchedAt < KEY_SET_COOLDOWN_MS) {
+    return state.keySet;
+  }
+  if (now < state.backoffUntil) {
+    const remaining = Math.min(
+      MAX_RETRY_AFTER_SECONDS,
+      Math.max(1, Math.ceil((state.backoffUntil - now) / 1000))
+    );
+    throw new ProviderError('retryable', state.lastFailureReason ?? 'jwks_unreachable', remaining);
+  }
+
+  const result = await fetchKeySet(jwksUri);
+  if (!result.ok) {
+    if (result.kind === 'refused') throw new ProviderError('refused', result.reason);
+    state.consecutiveFailures += 1;
+    const exponentialSeconds = Math.min(
+      MAX_RETRY_AFTER_SECONDS,
+      2 ** Math.min(state.consecutiveFailures - 1, 9)
+    );
+    const delaySeconds = Math.min(
+      MAX_RETRY_AFTER_SECONDS,
+      Math.max(1, exponentialSeconds, result.retryAfterSeconds ?? 0)
+    );
+    state.backoffUntil = Date.now() + delaySeconds * 1000;
+    state.lastFailureReason = result.reason;
+    throw new ProviderError('retryable', result.reason, delaySeconds);
+  }
+
+  const succeededAt = Date.now();
+  state.keySet = result.keySet;
+  state.expiresAt = succeededAt + KEY_SET_CACHE_MS;
+  state.fetchedAt = succeededAt;
+  state.backoffUntil = 0;
+  state.consecutiveFailures = 0;
+  state.lastFailureReason = null;
+  return result.keySet;
 }
 
 export const IdTokenClaimsSchema = z.looseObject({
@@ -442,21 +644,33 @@ export async function verifyIdToken(
   audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
+  const jwksUri = spec.endpoints.jwks;
+  const options = {
+    issuer: [...spec.endpoints.issuers],
+    audience: typeof audience === 'string' ? audience : [...audience],
+    algorithms: [...spec.idTokenAlgorithms],
+    requiredClaims:
+      spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
+    clockTolerance: 60,
+  };
   let payload: JWTPayload;
   try {
-    ({ payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
-      issuer: [...spec.endpoints.issuers],
-      audience: typeof audience === 'string' ? audience : [...audience],
-      algorithms: [...spec.idTokenAlgorithms],
-      requiredClaims:
-        spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
-      clockTolerance: 60,
-    }));
+    let keys = await keySetFor(jwksUri);
+    try {
+      ({ payload } = await jwtVerify(idToken, keys, options));
+    } catch (error) {
+      if (!(error instanceof errors.JWKSNoMatchingKey)) throw error;
+      const state = keySetState(jwksUri);
+      // An unknown kid may be a key rotation: refresh once the cooldown offers a fresh fetch.
+      if (state.keySet === null || Date.now() - state.fetchedAt < KEY_SET_COOLDOWN_MS) throw error;
+      keys = await keySetFor(jwksUri, true);
+      ({ payload } = await jwtVerify(idToken, keys, options));
+    }
   } catch (error) {
+    if (error instanceof ProviderError) throw error;
     if (error instanceof errors.JWKSTimeout) throw new ProviderError('retryable', 'jwks_timeout');
     if (error instanceof errors.JOSEError)
       throw new ProviderError('refused', `id_token_${error.code}`);
-    // createRemoteJWKSet rethrows a failed key-set fetch as it came.
     throw new ProviderError('retryable', 'jwks_unreachable');
   }
   // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one

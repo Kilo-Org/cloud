@@ -20,7 +20,7 @@ export const signalServedRoutes = sqliteTable('signal_served_routes', {
   last_ok_at_ms: integer('last_ok_at_ms'),
 });
 
-/** Refusal keys seen in the last 14 days: new-refusal's prior history. */
+/** Refusal identities (surface plus refusal key) seen in the last 14 days: new-refusal's prior history. */
 export const signalRefusalKeys = sqliteTable('signal_refusal_keys', {
   refusal_key: text('refusal_key').primaryKey(),
   first_seen_at_ms: integer('first_seen_at_ms').notNull(),

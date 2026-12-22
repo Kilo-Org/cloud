@@ -26,6 +26,7 @@ import {
   evaluateZeroSuccess,
   MAX_FINDINGS_PER_DETECTOR,
   newRefusalFingerprint,
+  refusalIdentity,
   refusalKey,
   RELEASE_DELTA_WINDOW_MINUTES,
   routeAggregateKey,
@@ -129,7 +130,10 @@ export function nextDeployments(
   return changed;
 }
 
-/** A refusal history sighting, with the fingerprint of the new-refusal finding it would feed. */
+/**
+ * A refusal history sighting, keyed by `refusalIdentity`. A live sighting carries the fingerprint
+ * of the new-refusal finding it would feed; a backfilled one, from a past window, carries none.
+ */
 export type EvaluatedRefusalSighting = RefusalKeySighting & { fingerprint?: string };
 
 export type SignalEvaluation = {
@@ -143,6 +147,8 @@ export type SignalEvaluation = {
   baseline: SignalBaselineRecord;
   /** A backfill slice skipped after `BACKFILL_MAX_ATTEMPTS` failed reads. */
   backfillGap?: { startMs: number; endMs: number; reason: string };
+  /** New-refusal findings hit the per-detector cap: some refusals were never evaluated. */
+  refusalsCapped?: boolean;
 };
 
 function statusOf(result: AxiomQueryResult<unknown>): string {
@@ -287,11 +293,12 @@ export async function evaluateSignals(
     );
     for (const row of refusals.rows) {
       const key = refusalKey(row);
+      // The same surface default `evaluateNewRefusalReason` applies.
+      const surface = row.surface ?? 'api';
       evaluation.refusalSightings.push({
-        refusalKey: key,
+        refusalKey: refusalIdentity(surface, key),
         atMs: nowMs,
-        // The same surface default `evaluateNewRefusalReason` applies.
-        fingerprint: newRefusalFingerprint(row.surface ?? 'api', key),
+        fingerprint: newRefusalFingerprint(surface, key),
       });
     }
     evaluation.observedDetectors.add('new_refusal_reason');
@@ -358,7 +365,10 @@ export async function evaluateSignals(
         });
       }
       if (isFailureStatus(row.status) && !isNotFoundOrMethodNotAllowed(row.status)) {
-        evaluation.refusalSightings.push({ refusalKey: refusalKey(row), atMs });
+        evaluation.refusalSightings.push({
+          refusalKey: refusalIdentity(row.surface, refusalKey(row)),
+          atMs,
+        });
       }
     }
     evaluation.baseline = {
@@ -371,6 +381,7 @@ export async function evaluateSignals(
     evaluation.observedDetectors.delete(detectorId);
     evaluation.detectorStatus[detectorId] = 'capped';
   }
+  evaluation.refusalsCapped = capped.has('new_refusal_reason');
   return evaluation;
 }
 
@@ -378,7 +389,9 @@ export async function evaluateSignals(
  * Refusal sightings to record. A new refusal whose finding has no active stored episode after
  * this run (its open POST failed, was deferred, or was rejected) is left out of the history, so it stays
  * new and its open is retried every run, however long the intake is down. Recording it would let
- * the key age into the prior set after one refusal window and silence it for 14 days.
+ * the key age into the prior set after one refusal window and silence it for 14 days. A run whose
+ * new-refusal findings hit the cap records no live sighting at all: a refusal cut by the cap has
+ * no finding to check. Backfilled sightings, from past windows, are always kept.
  */
 export function deliverableRefusalSightings(
   evaluation: SignalEvaluation,
@@ -396,7 +409,12 @@ export function deliverableRefusalSightings(
   );
   const sightings: RefusalKeySighting[] = [];
   for (const { refusalKey: key, atMs, fingerprint } of evaluation.refusalSightings) {
-    if (fingerprint !== undefined && undelivered.has(fingerprint)) continue;
+    if (
+      fingerprint !== undefined &&
+      (evaluation.refusalsCapped === true || undelivered.has(fingerprint))
+    ) {
+      continue;
+    }
     sightings.push({ refusalKey: key, atMs });
   }
   return sightings;

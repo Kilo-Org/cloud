@@ -12,6 +12,7 @@ import {
   evaluateZeroSuccess,
   MAX_MECHANISM_CHARS,
   newRefusalFingerprint,
+  refusalIdentity,
   refusalKey,
   trpcProcedureFromRoute,
 } from './detectors';
@@ -259,7 +260,7 @@ describe('detectNewRefusalReason', () => {
       event: 'sign_in_settled',
       reason: 'known',
     });
-    const prior = new Set([refusalKey(rows[0] as SignalEventRow)]);
+    const prior = new Set([refusalIdentity('api', refusalKey(rows[0] as SignalEventRow))]);
     expect(detectNewRefusalReason(rows, { priorRefusalKeys: prior, windowMinutes: 60 })).toEqual(
       []
     );
@@ -415,7 +416,7 @@ describe('new-refusal identity', () => {
     const key = refusalKey({ route, status: 403 });
     const apiFingerprint = newRefusalFingerprint('api', key);
     const context = {
-      priorRefusalKeys: new Set([key]),
+      priorRefusalKeys: new Set([refusalIdentity('api', key), refusalIdentity('gateway', key)]),
       activeFingerprints: new Set([apiFingerprint]),
       windowMinutes: 60,
     };

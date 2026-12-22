@@ -59,7 +59,7 @@ function fakeClient(args: {
   backfill?: 'ok' | 'unavailable';
 }): AxiomClient {
   return async <Row>(query: AxiomQuery<Row>): Promise<AxiomQueryResult<Row>> => {
-    if (query.apl.includes('okCount = countif(status < 300) by method, route, status')) {
+    if (query.apl.includes('okCount = countif(status < 300) by surface, method, route, status')) {
       if (args.backfill === 'unavailable') return { status: 'unavailable', reason: 'partial' };
       return { status: 'ok', rows: [] };
     }

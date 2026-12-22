@@ -295,6 +295,7 @@ export function readReleaseRoutes(
 // baseline backfill -------------------------------------------------------------
 
 const KeySightingRowSchema = z.object({
+  surface: SurfaceSchema,
   method: z.string().min(1),
   route: z.string().min(1),
   status: z.number().int().min(100).max(599),
@@ -307,7 +308,7 @@ export function keySightingApl(window: TelemetryWindow): string {
   return [
     requestPrelude(window.startMs, window.endMs),
     OUTCOME_FILTER,
-    '| summarize okCount = countif(status < 300) by method, route, status',
+    '| summarize okCount = countif(status < 300) by surface, method, route, status',
     ROW_CAP,
   ].join('\n');
 }

@@ -397,6 +397,15 @@ export type RefusalAggregate = RefusalKeyInput & {
 export const NEW_REFUSAL_FAILURE = 'refusal_reason_absent_prior_14d';
 
 /**
+ * A refusal's identity: its key scoped to the surface it was refused on, as the new-refusal
+ * fingerprint is. Prior history, merging and active-episode matching all use it, so one
+ * surface's sightings never age another surface's refusal into the prior set.
+ */
+export function refusalIdentity(surface: Surface, key: string): string {
+  return `${surface}\u001f${key}`;
+}
+
+/**
  * Fingerprint of the new-refusal finding for `refusalKey` on `surface`: the identity an episode,
  * an active-refusal lookup and a withheld history sighting all share. It depends on nothing a
  * merge can reorder (no sample route, no evidence).
@@ -407,7 +416,7 @@ export function newRefusalFingerprint(surface: Surface, key: string): string {
 }
 
 export type NewRefusalContext = DetectorContext & {
-  /** Refusal keys observed at least once in the prior 14 days. */
+  /** `refusalIdentity`s observed at least once in the prior 14 days. */
   priorRefusalKeys: ReadonlySet<string>;
   /**
    * Fingerprints of new-refusal episodes still active. Such a refusal stays new however long it
@@ -434,7 +443,7 @@ export function evaluateNewRefusalReason(
       aggregate =>
         isFailureStatus(aggregate.status) && !isNotFoundOrMethodNotAllowed(aggregate.status)
     ),
-    aggregate => `${surfaceOf(aggregate)}\u001f${refusalKey(aggregate)}`,
+    aggregate => refusalIdentity(surfaceOf(aggregate), refusalKey(aggregate)),
     (into, next) => ({
       ...into,
       failCount: into.failCount + next.failCount,
@@ -447,9 +456,10 @@ export function evaluateNewRefusalReason(
   for (const aggregate of merged.values()) {
     if (aggregate.peakWindowActors < MIN_DISTINCT_ACTORS) continue;
     const key = refusalKey(aggregate);
+    const surface = surfaceOf(aggregate);
     const candidate = finding({
       detectorId: 'new_refusal_reason',
-      surface: surfaceOf(aggregate),
+      surface,
       mechanism: `new_refusal:${key}`,
       failure: NEW_REFUSAL_FAILURE,
       route: aggregate.route,
@@ -463,7 +473,7 @@ export function evaluateNewRefusalReason(
       },
     });
     if (
-      context.priorRefusalKeys.has(key) &&
+      context.priorRefusalKeys.has(refusalIdentity(surface, key)) &&
       context.activeFingerprints?.has(candidate.fingerprint) !== true
     ) {
       continue;

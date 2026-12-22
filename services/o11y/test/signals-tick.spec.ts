@@ -413,6 +413,69 @@ describe('scheduled signal tick against Axiom and the KWF intake', () => {
     expect(posted(intake)).toEqual([[REFUSAL_MECHANISM, 'open']]);
   });
 
+  it('never ages an undelivered refusal through the same key on another surface', async () => {
+    const intakeUrl = env.SIGNALS_WEBHOOK_URL;
+    if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
+    const { telemetry, intake } = installUpstreams(intakeUrl);
+    const testEnv = signalEnv({
+      O11Y_AXIOM_QUERY_TOKEN: AXIOM_TOKEN,
+      KWF_O11Y_INTAKE_TOKEN: INTAKE_TOKEN,
+    });
+    await completeBaseline();
+    telemetry.loopRows = [];
+    // The same refusal key on the gateway surface stays under the actor floor, so it has no
+    // finding and its sighting is recorded every run; it must not make the api refusal prior.
+    telemetry.refusalRows = [
+      ['kilocode-app', 'api', REFUSAL_ROUTE, 403, 50, 5],
+      ['kilocode-ai-gateway', 'gateway', REFUSAL_ROUTE, 403, 4, 2],
+    ];
+
+    telemetry.intakeStatus = 503;
+    for (let minute = 0; minute <= 90; minute += 5) {
+      await scheduledTick(testEnv, T0 + minute * MINUTE);
+    }
+    expect(intake).toEqual([]);
+
+    telemetry.intakeStatus = 202;
+    await scheduledTick(testEnv, T0 + 95 * MINUTE);
+    expect(posted(intake)).toEqual([[REFUSAL_MECHANISM, 'open']]);
+  });
+
+  it('records no refusal history from a run whose new-refusal findings hit the cap', async () => {
+    const intakeUrl = env.SIGNALS_WEBHOOK_URL;
+    if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
+    const { telemetry, intake } = installUpstreams(intakeUrl);
+    const testEnv = signalEnv({
+      O11Y_AXIOM_QUERY_TOKEN: AXIOM_TOKEN,
+      KWF_O11Y_INTAKE_TOKEN: INTAKE_TOKEN,
+    });
+    await completeBaseline();
+    telemetry.loopRows = [];
+    // 50 louder refusals fill the per-detector cap, so REFUSAL_ROUTE (fewest failures) is cut
+    // from the findings every run while the intake is down.
+    const louder = Array.from({ length: 50 }, (_, index) => [
+      'kilocode-app',
+      'api',
+      `/api/outage/r${index}`,
+      403,
+      500,
+      5,
+    ]);
+    telemetry.refusalRows = [...louder, ['kilocode-app', 'api', REFUSAL_ROUTE, 403, 10, 5]];
+
+    telemetry.intakeStatus = 503;
+    for (let minute = 0; minute <= 90; minute += 5) {
+      await scheduledTick(testEnv, T0 + minute * MINUTE);
+    }
+    expect(intake).toEqual([]);
+
+    // Recovery with only the cut refusal left: it is still new, so it opens.
+    telemetry.intakeStatus = 202;
+    telemetry.refusalRows = [['kilocode-app', 'api', REFUSAL_ROUTE, 403, 10, 5]];
+    await scheduledTick(testEnv, T0 + 95 * MINUTE);
+    expect(posted(intake)).toEqual([[REFUSAL_MECHANISM, 'open']]);
+  });
+
   it('seeds a persisting failure as a silent chronic episode while the baseline is incomplete', async () => {
     const intakeUrl = env.SIGNALS_WEBHOOK_URL;
     if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');

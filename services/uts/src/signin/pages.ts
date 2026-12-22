@@ -1237,10 +1237,14 @@ ${
 <button type="submit" id="device-sign-out">Not you? Sign out</button>
 </form>
 </div>
-<dl class="details">
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
+<div class="details-panel">
+<div class="code-hero">
+<span class="code-hero-label">Confirm code matches your device</span>
+<span class="code-hero-value" id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
       approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
-    }>${escapeHtml(userCode)}</dd>
+    }>${escapeHtml(userCode)}</span>
+</div>
+<dl class="details">
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 ${thirdParty === undefined ? '' : thirdPartyClientDetails(device.clientId)}
 ${organizationDetails}
@@ -1249,6 +1253,7 @@ ${organizationDetails}
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
 ${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}${requestedDetails}
 </dl>
+</div>
 ${organizationNotice}
 ${noOrganization}
 ${

@@ -1480,6 +1480,74 @@ const SCRIPT = `'use strict';
     sync();
     return { fill: code => write(code, 0, false), sync };
   };
+  const setupEmailCode = () => {
+    const form = document.getElementById('email-code-form');
+    const field = document.getElementById('email-code');
+    const boxes = document.getElementById('email-code-slots');
+    if (form === null || field === null || boxes === null) return;
+    const slots = [];
+    for (let index = 1; index <= 6; index += 1) {
+      const slot = document.getElementById('email-code-' + index);
+      if (slot === null) return;
+      slots.push(slot);
+    }
+    field.hidden = true;
+    field.removeAttribute('required');
+    field.setAttribute('aria-hidden', 'true');
+    boxes.hidden = false;
+    const label = document.getElementById('email-code-label');
+    if (label) label.setAttribute('for', 'email-code-1');
+    const sync = () => {
+      field.value = slots.map(slot => slot.value).join('');
+    };
+    const fillFrom = (start, raw) => {
+      const digits = String(raw).replace(/[^0-9]/g, '');
+      if (digits === '') return;
+      const begin = digits.length >= slots.length ? 0 : start;
+      for (let i = 0; i < digits.length && begin + i < slots.length; i += 1) {
+        slots[begin + i].value = digits[i];
+      }
+      sync();
+      const next = slots[Math.min(begin + digits.length, slots.length - 1)];
+      if (next && typeof next.focus === 'function') next.focus();
+    };
+    for (let index = 0; index < slots.length; index += 1) {
+      const slot = slots[index];
+      slot.addEventListener('input', () => {
+        const digits = slot.value.replace(/[^0-9]/g, '');
+        if (digits.length > 1) {
+          fillFrom(index, digits);
+          return;
+        }
+        slot.value = digits;
+        sync();
+        if (digits !== '' && index < slots.length - 1) slots[index + 1].focus();
+      });
+      slot.addEventListener('keydown', event => {
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key === 'Backspace' && slot.value === '' && index > 0) {
+          event.preventDefault();
+          slots[index - 1].value = '';
+          sync();
+          slots[index - 1].focus();
+        } else if (event.key === 'ArrowLeft' && index > 0) {
+          event.preventDefault();
+          slots[index - 1].focus();
+        } else if (event.key === 'ArrowRight' && index < slots.length - 1) {
+          event.preventDefault();
+          slots[index + 1].focus();
+        }
+      });
+      slot.addEventListener('paste', event => {
+        const text = event.clipboardData ? event.clipboardData.getData('text') : '';
+        if (text === '') return;
+        event.preventDefault();
+        fillFrom(index, text);
+      });
+    }
+    sync();
+  };
+  if (PAGE === 'email-code') setupEmailCode();
   const deviceCodeInput =
     PAGE === 'device-entry' || PAGE === 'device-retry' ? setupDeviceCode() : null;
   const linkedCode = deviceCode();

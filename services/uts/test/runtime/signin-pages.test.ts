@@ -1964,11 +1964,19 @@ describe('device approval page cross-device safeguards (RFC 10027)', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
     const html = await response.text();
-    expect(html).toMatch(/<dd id="device-user-code"[^>]*>ABCD-EFGH<\/dd>/);
+    expect(html).toMatch(/<span class="code-hero-value" id="device-user-code"[^>]*>ABCD-EFGH<\/span>/);
+    expect(html).toContain('<div class="details-panel">');
     expect(html).toContain(
       '<button type="button" id="device-approve" data-passkey>Approve</button>'
     );
     expect(html).not.toMatch(/<form[^>]*action="\/device\/decision"/);
     expect(html).not.toContain('http-equiv="refresh"');
+  });
+
+  it('wraps ipv6LoopbackRedirectPage in the standard Kilo auth-shell and card', async () => {
+    const html = await ipv6LoopbackRedirectPage(new URL('http://[::1]:54321/cb?code=abc')).text();
+    expect(html).toContain('<main class="auth-shell">');
+    expect(html).toContain('<section class="card" aria-labelledby="page-title">');
+    expect(html).toContain('<span>Kilo</span>');
   });
 });

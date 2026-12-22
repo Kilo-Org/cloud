@@ -113,7 +113,7 @@ ${SIGNIN_BASE_CSS}
   line-height: 1.3;
   pointer-events: none;
 }
-:is(button, .button):not(.button-outline, .button-ghost, .button-danger-outline, .button-destructive) .badge {
+:is(button, .button):not(:disabled, .button-outline, .button-ghost, .button-danger-outline, .button-destructive) .badge {
   border-color: #1f1f1f40;
   background: #1f1f1f1a;
   color: var(--primary-foreground);
@@ -334,6 +334,9 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
   border: 0;
   border-radius: 0;
   background: transparent;
+}
+details.disclosure .details {
+  border-block-start: 1px solid var(--border-subtle);
 }
 .details dt { font-size: 0.75rem; font-weight: 500; color: var(--subtle-foreground); }
 .details dd { color: var(--foreground); min-inline-size: 0; }

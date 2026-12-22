@@ -4037,3 +4037,67 @@ describe('provider view switcher', () => {
     expect(page.element('other-providers-state').getAttribute('role')).toBeNull();
   });
 });
+
+describe('busy spinner and status tones', () => {
+  it('clears aria-busy on passkey-step-up terminal no_passkey and sets warning tone', async () => {
+    const page = await load(
+      `<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" hidden></div>
+<p id="passkey-step-up-failed" hidden></p>
+<button id="passkey-step-up-button" data-passkey>Verify with your passkey</button>
+<p id="status"></p>`,
+      {
+        page: 'passkey-step-up',
+        capabilities: { relatedOrigins: true },
+        fetch: async () => ({ ok: false, data: { error: 'no_passkey' } }),
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.element('passkey-step-up-button').disabled).toBe(true);
+    expect(page.element('passkey-step-up-button').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').getAttribute('data-tone')).toBe('warning');
+  });
+
+  it('clears #status without duplicating the error banner on passkey-step-up session_mismatch', async () => {
+    const page = await load(
+      `<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" hidden></div>
+<p id="passkey-step-up-failed" hidden></p>
+<button id="passkey-step-up-button" data-passkey>Verify with your passkey</button>
+<p id="status"></p>`,
+      {
+        page: 'passkey-step-up',
+        capabilities: { relatedOrigins: true },
+        fetch: async () => ({ ok: false, data: { error: 'session_mismatch' } }),
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.element('passkey-step-up-failed').hidden).toBe(false);
+    expect(page.element('passkey-step-up-button').hidden).toBe(true);
+    expect(page.element('passkey-step-up-button').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').textContent).toBe('');
+  });
+
+  it('releases passkey-sign-in aria-busy and restores label on bfcache pageshow', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      fetch: async url =>
+        url.includes('options')
+          ? { ok: true, data: { options: { challenge: 'AAAA', allowCredentials: [] } } }
+          : { ok: true, data: {} },
+      get: async () => ({
+        id: 'cred',
+        rawId: new Uint8Array([1]).buffer,
+        type: 'public-key',
+        response: {
+          clientDataJSON: new Uint8Array([1]).buffer,
+          authenticatorData: new Uint8Array([1]).buffer,
+          signature: new Uint8Array([1]).buffer,
+        },
+      }),
+    });
+    await page.click('passkey-sign-in');
+    expect(page.element('status').getAttribute('data-tone')).toBe('success');
+    await page.pageShow();
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+    expect(page.element('passkey-sign-in').getAttribute('aria-busy')).toBeNull();
+  });
+});

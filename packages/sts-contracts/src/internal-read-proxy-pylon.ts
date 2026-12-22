@@ -1,20 +1,25 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import internalReadProxyCliContract from './internal-read-proxy-cli.json';
 
 /** Opaque Pylon pagination cursor, echoed back verbatim to the next page request. */
-export const PylonCursorSchema = z.string().regex(/^[A-Za-z0-9+/=_~.%-]{1,1024}$/);
+export const PylonCursorSchema = z
+  .string()
+  .regex(new RegExp(internalReadProxyCliContract.cursors.pylon));
 /** A Pylon issue UUID or its numeric issue number. */
 export const PylonIssueIdSchema = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^\d{1,10}$/i);
 export const PylonTimeFieldSchema = z.enum(['created_at', 'updated_at']);
 
-export const PYLON_MAX_WINDOW_DAYS = 35;
+export const PYLON_MAX_WINDOW_DAYS = internalReadProxyCliContract.bounds.pylon.maxWindowDays;
 const PYLON_MAX_WINDOW_MS = PYLON_MAX_WINDOW_DAYS * 24 * 60 * 60 * 1000;
-export const PYLON_SEARCH_DEFAULT_LIMIT = 100;
-export const PYLON_SEARCH_MAX_LIMIT = 200;
-export const PYLON_MESSAGES_DEFAULT_LIMIT = 50;
-export const PYLON_MESSAGES_MAX_LIMIT = 100;
+export const PYLON_SEARCH_DEFAULT_LIMIT =
+  internalReadProxyCliContract.bounds.pylon.searchDefaultLimit;
+export const PYLON_SEARCH_MAX_LIMIT = internalReadProxyCliContract.bounds.pylon.searchMaxLimit;
+export const PYLON_MESSAGES_DEFAULT_LIMIT =
+  internalReadProxyCliContract.bounds.pylon.messagesDefaultLimit;
+export const PYLON_MESSAGES_MAX_LIMIT = internalReadProxyCliContract.bounds.pylon.messagesMaxLimit;
 export const PYLON_TITLE_MAX_CHARS = 300;
 export const PYLON_BODY_MAX_CHARS = 4000;
 export const PYLON_MESSAGE_MAX_CHARS = 3000;
@@ -38,7 +43,12 @@ export const PylonIssuesSearchRequestSchema = z
     endTime: z.iso.datetime(),
     timeField: PylonTimeFieldSchema.default('updated_at'),
     cursor: PylonCursorSchema.optional(),
-    limit: z.number().int().min(1).max(PYLON_SEARCH_MAX_LIMIT).default(PYLON_SEARCH_DEFAULT_LIMIT),
+    limit: z
+      .number()
+      .int()
+      .min(internalReadProxyCliContract.bounds.pylon.searchMinLimit)
+      .max(PYLON_SEARCH_MAX_LIMIT)
+      .default(PYLON_SEARCH_DEFAULT_LIMIT),
   })
   .superRefine((value, ctx) => {
     const startMs = Date.parse(value.startTime);
@@ -71,7 +81,7 @@ export const PylonIssuesMessagesRequestSchema = z.strictObject({
   limit: z
     .number()
     .int()
-    .min(1)
+    .min(internalReadProxyCliContract.bounds.pylon.messagesMinLimit)
     .max(PYLON_MESSAGES_MAX_LIMIT)
     .default(PYLON_MESSAGES_DEFAULT_LIMIT),
   cursor: PylonCursorSchema.optional(),

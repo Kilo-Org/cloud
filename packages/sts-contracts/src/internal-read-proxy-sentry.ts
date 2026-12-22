@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import internalReadProxyCliContract from './internal-read-proxy-cli.json';
 
-export const SentryCursorSchema = z.string().regex(/^\d{1,20}:\d{1,20}:[01]$/);
+export const SentryCursorSchema = z
+  .string()
+  .regex(new RegExp(internalReadProxyCliContract.cursors.sentry));
 /**
  * Server-owned Sentry project allowlist for the fixed org: the IRP credential must never act as
  * an org-wide read key for caller-chosen projects. Every caller-supplied slug (issue list
@@ -33,7 +36,8 @@ const Window = {
   start: z.iso.datetime().optional(),
   end: z.iso.datetime().optional(),
 };
-const SENTRY_WINDOW_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+const SENTRY_WINDOW_MAX_DAYS = internalReadProxyCliContract.bounds.sentry.maxWindowDays;
+const SENTRY_WINDOW_MAX_MS = SENTRY_WINDOW_MAX_DAYS * 24 * 60 * 60 * 1000;
 
 function refineSentryWindow(
   value: {
@@ -68,7 +72,7 @@ function refineSentryWindow(
     } else if (endMs - startMs > SENTRY_WINDOW_MAX_MS) {
       ctx.addIssue({
         code: 'custom',
-        message: 'start and end window exceeds 90 days',
+        message: `start and end window exceeds ${SENTRY_WINDOW_MAX_DAYS} days`,
         path: ['end'],
       });
     }
@@ -76,7 +80,14 @@ function refineSentryWindow(
 }
 
 const Cursor = { cursor: SentryCursorSchema.optional() };
-const Limit = { limit: z.number().int().min(1).max(100).optional() };
+const Limit = {
+  limit: z
+    .number()
+    .int()
+    .min(internalReadProxyCliContract.bounds.sentry.minLimit)
+    .max(internalReadProxyCliContract.bounds.sentry.maxLimit)
+    .optional(),
+};
 
 const SENTRY_ALLOWED_QUERY_KEYS: Readonly<Record<string, true>> = {
   is: true,

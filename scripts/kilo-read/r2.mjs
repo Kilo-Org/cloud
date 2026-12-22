@@ -2,11 +2,15 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
 
 const OPERATIONS = {
-  ls: { path: '/v1/r2/list', flags: ['prefix', 'cursor', 'limit'] },
-  head: { path: '/v1/r2/head', flags: [] },
-  get: { path: '/v1/r2/get', flags: ['offset', 'length', 'output'] },
+  ls: { path: internalReadProxyCliContract.paths.r2List, flags: ['prefix', 'cursor', 'limit'] },
+  head: { path: internalReadProxyCliContract.paths.r2Head, flags: [] },
+  get: {
+    path: internalReadProxyCliContract.paths.r2Get,
+    flags: ['offset', 'length', 'output'],
+  },
 };
 
 const R2_OPTIONS = {
@@ -21,7 +25,7 @@ const R2_OPTIONS = {
   service: { type: 'string' },
 };
 
-const MAX_GET_LENGTH = 1_048_576;
+const MAX_GET_LENGTH = internalReadProxyCliContract.bounds.r2.maxGetLength;
 
 function writeNewFile(path, result) {
   const encoded = result.bodyBase64;
@@ -107,7 +111,10 @@ const R2_COMMANDS = {
       if (values.prefix !== undefined) payload.prefix = values.prefix;
       if (values.cursor !== undefined) payload.cursor = values.cursor;
       if (values.limit !== undefined) {
-        payload.limit = integerOption(values.limit, 'limit', { min: 1, max: 1000 });
+        payload.limit = integerOption(values.limit, 'limit', {
+          min: internalReadProxyCliContract.bounds.r2.minListLimit,
+          max: internalReadProxyCliContract.bounds.r2.maxListLimit,
+        });
       }
       if (values.offset !== undefined) {
         payload.offset = integerOption(values.offset, 'offset', {

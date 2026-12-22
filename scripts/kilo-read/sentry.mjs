@@ -1,4 +1,5 @@
 import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.json' with { type: 'json' };
 
 const ISSUE_COLUMNS = ['id', 'shortId', 'title', 'level', 'status', 'count', 'lastSeen'];
 const EVENT_COLUMNS = [
@@ -12,33 +13,33 @@ const EVENT_COLUMNS = [
 ];
 const ACTIONS = {
   projects: {
-    path: 'projects/list',
+    path: internalReadProxyCliContract.paths.sentryProjectsList,
     flags: ['cursor'],
     result: 'projects',
     columns: ['id', 'slug', 'name', 'platform', 'status', 'dateCreated'],
   },
   issues: {
-    path: 'issues/list',
+    path: internalReadProxyCliContract.paths.sentryIssuesList,
     flags: ['project', 'query', 'sort', 'period', 'cursor', 'limit'],
     result: 'issues',
     columns: ISSUE_COLUMNS,
   },
   issue: {
-    path: 'issues/get',
+    path: internalReadProxyCliContract.paths.sentryIssuesGet,
     flags: [],
     id: '<id|short-id>',
     result: 'issue',
     columns: ISSUE_COLUMNS,
   },
   events: {
-    path: 'issues/events',
+    path: internalReadProxyCliContract.paths.sentryIssuesEvents,
     flags: ['cursor', 'limit'],
     id: '<issue-id>',
     result: 'events',
     columns: EVENT_COLUMNS,
   },
   event: {
-    path: 'events/get',
+    path: internalReadProxyCliContract.paths.sentryEventsGet,
     flags: ['project'],
     id: '<event-id>',
     result: 'event',
@@ -104,7 +105,10 @@ function parseSentryArgs(args, defaultOrigin) {
 
   if (values.cursor !== undefined) params.cursor = values.cursor;
   if (values.limit !== undefined) {
-    params.limit = integerOption(values.limit, 'limit', { min: 1, max: 100 });
+    params.limit = integerOption(values.limit, 'limit', {
+      min: internalReadProxyCliContract.bounds.sentry.minLimit,
+      max: internalReadProxyCliContract.bounds.sentry.maxLimit,
+    });
   }
   const [id] = ids;
   if (input === 'issue') params[/^\d+$/.test(id) ? 'issueId' : 'shortId'] = id;
@@ -130,7 +134,7 @@ export const SENTRY_COMMANDS = {
     parseArgs: parseSentryArgs,
     async run(opts, client, stdout, { formatTable }) {
       const action = ACTIONS[opts.input];
-      const body = await client.post(`/v1/sentry/${action.path}`, opts.params);
+      const body = await client.post(action.path, opts.params);
       if (opts.format === 'json') {
         stdout.write(`${stringifyForDisplay(body, stdout)}\n`);
         return;
@@ -144,7 +148,10 @@ export const SENTRY_COMMANDS = {
           rows.map(row => action.columns.map(name => row[name]))
         )}\n`
       );
-      if (typeof body.nextCursor === 'string' && /^\d{1,20}:\d{1,20}:[01]$/.test(body.nextCursor)) {
+      if (
+        typeof body.nextCursor === 'string' &&
+        new RegExp(internalReadProxyCliContract.cursors.sentry).test(body.nextCursor)
+      ) {
         stdout.write(`Next page: --cursor ${body.nextCursor}\n`);
       }
     },

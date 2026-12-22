@@ -18,7 +18,7 @@ jobs:
   trufflehog:
     # Scanning runs one worker per CPU, so the large runner halves the scan wall
     # time while the mirrored checkout replaces the cold full history fetch.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 15
     steps:
       - name: Checkout code

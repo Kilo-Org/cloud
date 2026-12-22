@@ -17,7 +17,7 @@ permissions: {}
 
 jobs:
   changes:
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     # dorny/paths-filter lists a pull request's changed files through the API.
@@ -213,7 +213,7 @@ jobs:
     if: needs.changes.outputs.extension == 'true'
     # Vitest uses a worker per CPU, and install, the tRPC declaration build and
     # oxlint are all CPU-bound: the 8 vCPU runner cuts the job's critical path.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -288,7 +288,7 @@ jobs:
     # The suite runs one Playwright worker at a time, so four shards on the
     # medium 4-vCPU runner keep headed Chrome fast with 16 GB RAM headroom while
     # cutting idle cores. The pinned Playwright has a Chromium build for Ubuntu 24.04.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -370,7 +370,7 @@ jobs:
   e2e-chrome:
     needs: [changes, e2e-chrome-shard]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 5
     permissions: {}
     steps:

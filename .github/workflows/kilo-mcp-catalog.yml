@@ -57,7 +57,7 @@ jobs:
     if: github.event_name == 'pull_request'
     # The dump compiles and runs the web catalog generators, which are
     # CPU-bound; the mirrored checkout avoids the cold base history clone.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -255,7 +255,7 @@ jobs:
   catalog-prepare:
     # This job installs packages and the CLI but cannot read the STS bundle.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -456,7 +456,7 @@ jobs:
     needs: catalog-prepare
     # The required check must report a preparation failure instead of skipping.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 20
     environment:
       name: production-catalog-merge
@@ -553,7 +553,7 @@ jobs:
     name: catalog Vectorize index (main)
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
     environment: production

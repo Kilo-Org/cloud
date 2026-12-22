@@ -12,9 +12,11 @@ import { createLocalJWKSet, type JWK, type JWTVerifyGetKey } from 'jose';
  */
 
 export const PROVIDER_JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+export const PROVIDER_JWKS_DISCOVERY_CACHE_TTL_MS = PROVIDER_JWKS_CACHE_TTL_MS;
 export const PROVIDER_JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 export const PROVIDER_JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
 export const PROVIDER_JWKS_CACHE_MAX_ENTRIES = 256;
+export const DEFAULT_PROVIDER_JWKS_SCOPE = 'provider';
 
 export type ProviderJwksCacheOutcome =
   | 'hit'
@@ -38,6 +40,12 @@ export type ProviderJwksLoadOptions = {
   /** Plain string stored with the negative-cache entry so a timeout stays classified as one. */
   negativeCacheReason?: (error: unknown) => string | undefined;
   onOutcome?: (outcome: ProviderJwksCacheOutcome) => void;
+  /**
+   * Trust boundary for negative-cache and cooldown state. Key sets stay shared by resolved JWKS
+   * URL, while failure/cooldown state is kept per scope so a workload-configured issuer cannot
+   * arm or suppress a provider's refresh through a shared URL.
+   */
+  stateScope?: string;
 };
 
 type CachedJwks = {
@@ -50,10 +58,19 @@ type NegativeCacheEntry = {
   reason?: string;
 };
 
+type DiscoveryMapping = {
+  jwksUrl: string;
+  mappedAt: number;
+};
+
 const jwksCache = new Map<string, CachedJwks>();
 const negativeCache = new Map<string, NegativeCacheEntry>();
 const lastForceRefreshAt = new Map<string, number>();
-const discoveryToJwksUrl = new Map<string, string>();
+const discoveryToJwksUrl = new Map<string, DiscoveryMapping>();
+
+function stateKey(scope: string, url: string): string {
+  return `${scope}\u0000${url}`;
+}
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V): void {
   if (map.has(key)) {
@@ -77,22 +94,34 @@ export function clearProviderJwksCache(): void {
 }
 
 /** The discovery URL → resolved JWKS URL mapping OIDC issuer resolution keeps. */
-export function mappedProviderJwksUrl(discoveryUrl: string): string | undefined {
-  return discoveryToJwksUrl.get(discoveryUrl);
+export function mappedProviderJwksUrl(discoveryUrl: string, now = Date.now()): string | undefined {
+  const mapping = discoveryToJwksUrl.get(discoveryUrl);
+  if (mapping === undefined) return undefined;
+  if (now - mapping.mappedAt >= PROVIDER_JWKS_DISCOVERY_CACHE_TTL_MS) {
+    discoveryToJwksUrl.delete(discoveryUrl);
+    return undefined;
+  }
+  return mapping.jwksUrl;
 }
 
-export function mapProviderJwksUrl(discoveryUrl: string, jwksUrl: string): void {
-  setBounded(discoveryToJwksUrl, discoveryUrl, jwksUrl);
+export function mapProviderJwksUrl(discoveryUrl: string, jwksUrl: string, now = Date.now()): void {
+  setBounded(discoveryToJwksUrl, discoveryUrl, { jwksUrl, mappedAt: now });
+}
+
+export function unmapProviderJwksUrl(discoveryUrl: string): void {
+  discoveryToJwksUrl.delete(discoveryUrl);
 }
 
 export function providerJwksNegativeCacheEntry(
   url: string,
-  now = Date.now()
+  now = Date.now(),
+  scope = DEFAULT_PROVIDER_JWKS_SCOPE
 ): NegativeCacheEntry | undefined {
-  const entry = negativeCache.get(url);
+  const key = stateKey(scope, url);
+  const entry = negativeCache.get(key);
   if (entry === undefined) return undefined;
   if (now >= entry.until) {
-    negativeCache.delete(url);
+    negativeCache.delete(key);
     return undefined;
   }
   return entry;
@@ -101,20 +130,28 @@ export function providerJwksNegativeCacheEntry(
 export function markProviderJwksNegativeCache(
   url: string,
   now = Date.now(),
-  reason?: string
+  reason?: string,
+  scope = DEFAULT_PROVIDER_JWKS_SCOPE
 ): void {
-  setBounded(negativeCache, url, {
+  setBounded(negativeCache, stateKey(scope, url), {
     until: now + PROVIDER_JWKS_NEGATIVE_CACHE_TTL_MS,
     ...(reason === undefined ? {} : { reason }),
   });
 }
 
-export function clearProviderJwksNegativeCacheEntry(url: string): void {
-  negativeCache.delete(url);
+export function clearProviderJwksNegativeCacheEntry(
+  url: string,
+  scope = DEFAULT_PROVIDER_JWKS_SCOPE
+): void {
+  negativeCache.delete(stateKey(scope, url));
 }
 
-export function providerJwksForceRefreshCooldownActive(jwksUrl: string, now = Date.now()): boolean {
-  const last = lastForceRefreshAt.get(jwksUrl);
+export function providerJwksForceRefreshCooldownActive(
+  jwksUrl: string,
+  now = Date.now(),
+  scope = DEFAULT_PROVIDER_JWKS_SCOPE
+): boolean {
+  const last = lastForceRefreshAt.get(stateKey(scope, jwksUrl));
   return last !== undefined && now - last < PROVIDER_JWKS_FORCE_REFRESH_COOLDOWN_MS;
 }
 
@@ -135,6 +172,8 @@ export async function loadProviderJwks(
 ): Promise<ProviderJwksLoadResult> {
   const now = options.now ?? Date.now;
   const currentNow = now();
+  const scope = options.stateScope ?? DEFAULT_PROVIDER_JWKS_SCOPE;
+  const cacheStateKey = stateKey(scope, jwksUrl);
   const cached = jwksCache.get(jwksUrl);
 
   if (
@@ -146,30 +185,30 @@ export async function loadProviderJwks(
     return { keys: cached.keys, refreshed: false };
   }
 
-  const negative = providerJwksNegativeCacheEntry(jwksUrl, currentNow);
+  const negative = providerJwksNegativeCacheEntry(jwksUrl, currentNow, scope);
   if (negative !== undefined) {
     options.onOutcome?.('negative_hit');
     throw options.negativeCacheError?.(negative.reason) ?? new Error('jwks_negative_cache');
   }
 
   if (forceRefresh) {
-    if (providerJwksForceRefreshCooldownActive(jwksUrl, currentNow)) {
+    if (providerJwksForceRefreshCooldownActive(jwksUrl, currentNow, scope)) {
       options.onOutcome?.('cooldown');
       return { keys: cached?.keys ?? [], refreshed: false };
     }
     options.onOutcome?.('force_refresh');
-    setBounded(lastForceRefreshAt, jwksUrl, currentNow);
+    setBounded(lastForceRefreshAt, cacheStateKey, currentNow);
   } else {
     options.onOutcome?.('miss');
   }
 
   try {
     const keys = await fetcher(jwksUrl);
-    negativeCache.delete(jwksUrl);
+    negativeCache.delete(cacheStateKey);
     setBounded(jwksCache, jwksUrl, { keys, fetchedAt: now() });
     return { keys, refreshed: true };
   } catch (error) {
-    markProviderJwksNegativeCache(jwksUrl, now(), options.negativeCacheReason?.(error));
+    markProviderJwksNegativeCache(jwksUrl, now(), options.negativeCacheReason?.(error), scope);
     throw error;
   }
 }

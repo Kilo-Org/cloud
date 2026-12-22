@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { googleEmailIsAuthoritative, UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
 import { type JWK, type JWTPayload, SignJWT, errors, importPKCS8, jwtVerify } from 'jose';
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { loadProviderJwks, providerJwksKeyResolver } from '../../provider-jwks-cache';
 import { readBoundedText } from '../../request-body';
@@ -376,30 +376,34 @@ class ProviderJwksFetchFailure extends Error {
 
 async function fetchProviderJwksKeys(jwksUrl: string): Promise<readonly JWK[]> {
   try {
-    const response = await fetchWithTimeout(
-      fetch,
-      jwksUrl,
-      {
+    return await withTimeoutSignal(CALL_TIMEOUT_MS, async signal => {
+      // Never follow a redirect: the provider's JWKS host is pinned in its spec.
+      const response = await fetch(jwksUrl, {
         method: 'GET',
+        redirect: 'manual',
         headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-      },
-      CALL_TIMEOUT_MS
-    );
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new ProviderJwksFetchFailure('unreachable');
-    }
-    const text = await readBoundedText(response.body, KEY_SET_MAX_BYTES);
-    if (text === null) throw new ProviderJwksFetchFailure('unreachable');
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      throw new ProviderJwksFetchFailure('unreachable');
-    }
-    const parsed = ProviderJwksResponseSchema.safeParse(body);
-    if (!parsed.success) throw new ProviderJwksFetchFailure('unreachable');
-    return parsed.data.keys as JWK[];
+        signal,
+      });
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new ProviderJwksFetchFailure('unreachable');
+      }
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new ProviderJwksFetchFailure('unreachable');
+      }
+      const text = await readBoundedText(response.body, KEY_SET_MAX_BYTES, signal);
+      if (text === null) throw new ProviderJwksFetchFailure('unreachable');
+      let body: unknown;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new ProviderJwksFetchFailure('unreachable');
+      }
+      const parsed = ProviderJwksResponseSchema.safeParse(body);
+      if (!parsed.success) throw new ProviderJwksFetchFailure('unreachable');
+      return parsed.data.keys as JWK[];
+    });
   } catch (error) {
     if (error instanceof ProviderJwksFetchFailure) throw error;
     if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
@@ -514,18 +518,18 @@ export async function verifyIdToken(
   const verifyWithKeys = (keys: readonly JWK[]): Promise<JWTPayload> =>
     jwtVerify(idToken, providerJwksKeyResolver(keys), verifyOptions).then(result => result.payload);
 
-  let keys: readonly JWK[];
+  let loaded: { keys: readonly JWK[]; refreshed: boolean };
   try {
-    keys = (await loadProviderJwks(jwksUrl, false, fetchProviderJwksKeys, jwksOptions)).keys;
+    loaded = await loadProviderJwks(jwksUrl, false, fetchProviderJwksKeys, jwksOptions);
   } catch (error) {
     throw providerJwksFailureToError(error);
   }
 
   let payload: JWTPayload;
   try {
-    payload = await verifyWithKeys(keys);
+    payload = await verifyWithKeys(loaded.keys);
   } catch (error) {
-    if (!isKeyRotationError(error)) throw jwtVerifyErrorToProviderError(error);
+    if (!isKeyRotationError(error) || loaded.refreshed) throw jwtVerifyErrorToProviderError(error);
     let refreshed: { keys: readonly JWK[]; refreshed: boolean };
     try {
       refreshed = await loadProviderJwks(jwksUrl, true, fetchProviderJwksKeys, jwksOptions);

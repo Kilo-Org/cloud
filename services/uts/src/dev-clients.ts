@@ -79,9 +79,13 @@ async function fetchDevStsJwksKeys(jwksUrl: string): Promise<readonly JWK[]> {
     const response = await fetchWithTimeout(
       fetch,
       jwksUrl,
-      { method: 'GET', headers: { Accept: 'application/json' } },
+      { method: 'GET', redirect: 'manual', headers: { Accept: 'application/json' } },
       DEV_STS_JWKS_TIMEOUT_MS
     );
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new DevStsJwksFailure('unreachable');
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       throw new DevStsJwksFailure('unreachable');
@@ -124,6 +128,7 @@ export function devStsCallers(env: Env): StsCallerVerifier | null {
         payload = (await verifyWithKeys(token, loaded.keys)).payload;
       } catch (error) {
         if (
+          loaded.refreshed ||
           !(
             error instanceof errors.JWKSNoMatchingKey ||
             error instanceof errors.JWSSignatureVerificationFailed

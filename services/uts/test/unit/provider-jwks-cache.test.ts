@@ -1,7 +1,11 @@
 import { SignJWT, errors, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearOidcJwksCache, fetchIssuerJwks } from '../../src/oidc-exchange/ssrf-jwks';
-import { providerJwksKeyResolver } from '../../src/provider-jwks-cache';
+import {
+  PROVIDER_JWKS_DISCOVERY_CACHE_TTL_MS,
+  PROVIDER_JWKS_NEGATIVE_CACHE_TTL_MS,
+  providerJwksKeyResolver,
+} from '../../src/provider-jwks-cache';
 import {
   clearBackchannelJwksCache,
   readConfiguredJwks,
@@ -187,6 +191,111 @@ describe('shared provider JWKS cache', () => {
     expect(afterRotation.keys).toEqual([rotatedKey]);
   });
 
+  it('keeps workload issuer refresh cooldowns out of the provider cache', async () => {
+    const oldKey = key('old-kid');
+    const rotatedKey = key('new-kid');
+    let providerFetches = 0;
+    const providerFetcher = async () => {
+      providerFetches++;
+      return jwksResponse(providerFetches === 1 ? [oldKey] : [rotatedKey]);
+    };
+    await readConfiguredJwks(JWKS_URL, false, providerFetcher);
+    expect(providerFetches).toBe(1);
+
+    const cooldownIssuer = 'https://workload-cooldown.example.com';
+    const cooldownFetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(cooldownIssuer)) return Response.json({ jwks_uri: JWKS_URL });
+      if (url === JWKS_URL) return jwksResponse([rotatedKey]);
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+    await fetchIssuerJwks(cooldownIssuer, { fetcher: cooldownFetcher, forceRefresh: true });
+
+    const providerForced = await readConfiguredJwks(JWKS_URL, true, providerFetcher);
+    expect(providerForced).toEqual({ keys: [rotatedKey], refreshed: true });
+    expect(providerFetches).toBe(2);
+  });
+
+  it('keeps workload issuer failures out of the provider negative cache', async () => {
+    const workloadUrl = `${JWKS_URL}?workload-failing`;
+    let providerFetches = 0;
+    const providerFetcher = async () => {
+      providerFetches++;
+      return jwksResponse([key('provider-kid')]);
+    };
+    const failingIssuer = 'https://workload-failure.example.com';
+    const failingFetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(failingIssuer)) return Response.json({ jwks_uri: workloadUrl });
+      return new Response('down', { status: 503 });
+    }) as typeof fetch;
+    await expect(fetchIssuerJwks(failingIssuer, { fetcher: failingFetcher })).rejects.toThrow(
+      /HTTP 503/
+    );
+
+    const providerLoaded = await readConfiguredJwks(workloadUrl, false, providerFetcher);
+    expect(providerLoaded).toEqual({ keys: [key('provider-kid')], refreshed: true });
+    expect(providerFetches).toBe(1);
+  });
+
+  it('expires discovery mappings and re-resolves a moved jwks_uri', async () => {
+    const oldJwksUrl = `${JWKS_URL}?old`;
+    const newJwksUrl = `${JWKS_URL}?new`;
+    const oldKey = key('old-kid');
+    const newKey = key('new-kid');
+    let now = 1_000;
+    let currentJwksUrl = oldJwksUrl;
+    let currentKey = oldKey;
+    const calls: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(url);
+      if (url === DISCOVERY_URL) return Response.json({ jwks_uri: currentJwksUrl });
+      if (url === currentJwksUrl) return jwksResponse([currentKey]);
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    const first = await fetchIssuerJwks(ISSUER, { fetcher, now: () => now });
+    expect(first.keys).toEqual([oldKey]);
+
+    currentJwksUrl = newJwksUrl;
+    currentKey = newKey;
+    now += PROVIDER_JWKS_DISCOVERY_CACHE_TTL_MS;
+    const second = await fetchIssuerJwks(ISSUER, { fetcher, now: () => now });
+    expect(second.keys).toEqual([newKey]);
+    expect(calls).toEqual([DISCOVERY_URL, oldJwksUrl, DISCOVERY_URL, newJwksUrl]);
+  });
+
+  it('re-resolves discovery once when loading the mapped JWKS URL fails', async () => {
+    const oldJwksUrl = `${JWKS_URL}?old-failing`;
+    const newJwksUrl = `${JWKS_URL}?new-working`;
+    const rotatedKey = key('new-kid');
+    let now = 1_000;
+    let discoveryJwksUrl = oldJwksUrl;
+    const calls: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(url);
+      if (url === DISCOVERY_URL) return Response.json({ jwks_uri: discoveryJwksUrl });
+      if (url === oldJwksUrl) return new Response('gone', { status: 404 });
+      if (url === newJwksUrl) return jwksResponse([rotatedKey]);
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    await expect(fetchIssuerJwks(ISSUER, { fetcher, now: () => now })).rejects.toThrow(/HTTP 404/);
+    expect(calls).toEqual([DISCOVERY_URL, oldJwksUrl]);
+
+    now += PROVIDER_JWKS_NEGATIVE_CACHE_TTL_MS;
+    discoveryJwksUrl = newJwksUrl;
+    const recovered = await fetchIssuerJwks(ISSUER, { fetcher, now: () => now });
+    expect(recovered.keys).toEqual([rotatedKey]);
+    expect(calls).toEqual([DISCOVERY_URL, oldJwksUrl, oldJwksUrl, DISCOVERY_URL, newJwksUrl]);
+  });
+
   it('keeps a single cooldown and negative cache across flows', async () => {
     let fetches = 0;
     const fetcher = async () => {
@@ -266,8 +375,101 @@ describe('shared provider JWKS cache', () => {
     }
     expect(fetches).toBe(257);
 
+    const retained = await readConfiguredJwks(urls[1]!, false, () => {
+      throw new Error('a retained key set should stay cached');
+    });
+    expect(retained.keys).toEqual([key(urls[1]!)]);
+    expect(fetches).toBe(257);
+
     await readConfiguredJwks(urls[0]!, false, () => fetcher(urls[0]!));
     expect(fetches).toBe(258);
+  });
+
+  it('does not refresh twice in one callback after a fresh JWKS load', async () => {
+    const pair = await generateKeyPair('RS256', { extractable: true });
+    const token = await new SignJWT({ sub: 'user-1', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'missing-kid' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(pair.privateKey);
+    let fetches = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== `${JWKS_URL}?cold`) throw new TypeError(`unexpected fetch: ${url}`);
+      fetches++;
+      return Response.json({ keys: [] });
+    });
+    const base = PROVIDER_SPECS.google;
+    if (base.protocol !== 'oidc') throw new Error('expected OpenID Connect');
+    const spec: OidcSpec = {
+      ...base,
+      endpoints: { ...base.endpoints, issuers: [ISSUER], jwks: `${JWKS_URL}?cold` },
+    };
+
+    await expect(verifyIdToken(spec, 'client-1', token)).rejects.toMatchObject({
+      failure: { kind: 'refused' },
+    });
+    expect(fetches).toBe(1);
+  });
+
+  it('refuses redirects when fetching a provider key set', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://elsewhere.example.com/jwks.json' },
+      })
+    );
+    const base = PROVIDER_SPECS.google;
+    if (base.protocol !== 'oidc') throw new Error('expected OpenID Connect');
+    const spec: OidcSpec = {
+      ...base,
+      endpoints: { ...base.endpoints, issuers: [ISSUER], jwks: `${JWKS_URL}?redirect` },
+    };
+
+    await expect(verifyIdToken(spec, 'client-1', 'not-a-jwt')).rejects.toMatchObject({
+      failure: { kind: 'retryable', reason: 'jwks_unreachable' },
+    });
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual' });
+  });
+
+  it('classifies a provider JWKS body-read timeout as jwks_timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        const signal = init?.signal as AbortSignal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (signal.aborted) {
+              controller.error(signal.reason);
+              return;
+            }
+            signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+      const base = PROVIDER_SPECS.google;
+      if (base.protocol !== 'oidc') throw new Error('expected OpenID Connect');
+      const spec: OidcSpec = {
+        ...base,
+        endpoints: { ...base.endpoints, issuers: [ISSUER], jwks: `${JWKS_URL}?slow` },
+      };
+
+      const request = verifyIdToken(spec, 'client-1', 'not-a-jwt');
+      const expectation = expect(request).rejects.toMatchObject({
+        failure: { kind: 'retryable', reason: 'jwks_timeout' },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('evicts old discovery mappings past the 256-entry bound', async () => {
@@ -297,7 +499,14 @@ describe('shared provider JWKS cache', () => {
     }
     expect(discoveryFetches).toBe(257);
 
+    const retainedUrl = 'https://issuer-1.example.com/jwks.json';
+    await fetchIssuerJwks(issuers[1]!, { fetcher });
+    expect(discoveryFetches).toBe(257);
+    expect(jwksFetches.get(retainedUrl)).toBe(1);
+
+    const evictedUrl = 'https://issuer-0.example.com/jwks.json';
     await fetchIssuerJwks(issuers[0]!, { fetcher });
     expect(discoveryFetches).toBe(258);
+    expect(jwksFetches.get(evictedUrl)).toBe(2);
   });
 });

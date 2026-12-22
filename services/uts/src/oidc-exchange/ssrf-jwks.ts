@@ -8,6 +8,8 @@ import {
   markProviderJwksNegativeCache,
   providerJwksForceRefreshCooldownActive,
   providerJwksNegativeCacheEntry,
+  unmapProviderJwksUrl,
+  type ProviderJwksCacheOutcome,
 } from '../provider-jwks-cache';
 
 /**
@@ -194,11 +196,16 @@ export async function fetchIssuerJwks(
   const fetcher = options.fetcher ?? fetch;
   const forceRefresh = options.forceRefresh === true;
   const currentNow = now();
+  // Failure/cooldown state belongs to the issuer boundary, not the resolved JWKS URL: a
+  // workload-configured issuer may point jwks_uri at a shared provider endpoint, and its
+  // failures must not suppress that provider's refreshes.
+  const stateScope = `oidc-issuer:${discoveryUrl}`;
 
   const logOutcome = (outcome: string): void => {
     console.info(JSON.stringify({ event: 'oidc_jwks_cache', outcome, issuer: normalizedIssuer }));
   };
 
+  let lastOutcome: ProviderJwksCacheOutcome | undefined;
   const load = async (jwksUrl: string, force: boolean): Promise<JwksDocument> => {
     const loaded = await loadProviderJwks(
       jwksUrl,
@@ -206,48 +213,64 @@ export async function fetchIssuerJwks(
       url => fetchIssuerJwksKeys(url, fetcher),
       {
         now,
+        stateScope,
         negativeCacheError: () => new Error(CACHED_FAILURE_MESSAGE),
-        onOutcome: outcome => logOutcome(outcome === 'cooldown' ? 'hit' : outcome),
+        onOutcome: outcome => {
+          lastOutcome = outcome;
+          logOutcome(outcome === 'cooldown' ? 'hit' : outcome);
+        },
       }
     );
     return jwksDocumentOf(loaded.keys);
   };
 
-  const mappedJwksUrl = mappedProviderJwksUrl(discoveryUrl);
-  if (mappedJwksUrl !== undefined && !forceRefresh) {
-    return await load(mappedJwksUrl, false);
-  }
-  if (
-    mappedJwksUrl !== undefined &&
-    forceRefresh &&
-    (providerJwksForceRefreshCooldownActive(mappedJwksUrl, currentNow) ||
-      providerJwksNegativeCacheEntry(mappedJwksUrl, currentNow) !== undefined)
-  ) {
-    return await load(mappedJwksUrl, true);
-  }
-
-  if (providerJwksNegativeCacheEntry(discoveryUrl, currentNow) !== undefined) {
-    logOutcome('negative_hit');
-    throw new Error(CACHED_FAILURE_MESSAGE);
-  }
-
-  let resolvedJwksUrl: string;
-  try {
-    const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
-    if (typeof discovery?.jwks_uri !== 'string') {
-      throw new Error('OIDC discovery document missing jwks_uri');
+  const resolveJwksUrl = async (): Promise<string> => {
+    if (providerJwksNegativeCacheEntry(discoveryUrl, currentNow, stateScope) !== undefined) {
+      logOutcome('negative_hit');
+      throw new Error(CACHED_FAILURE_MESSAGE);
     }
-    const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
-    if (!parsedJwksUri) {
-      throw new Error('OIDC jwks_uri must be a public HTTPS URL');
+    try {
+      const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
+      if (typeof discovery?.jwks_uri !== 'string') {
+        throw new Error('OIDC discovery document missing jwks_uri');
+      }
+      const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
+      if (!parsedJwksUri) {
+        throw new Error('OIDC jwks_uri must be a public HTTPS URL');
+      }
+      const resolvedJwksUrl = parsedJwksUri.toString();
+      mapProviderJwksUrl(discoveryUrl, resolvedJwksUrl, now());
+      clearProviderJwksNegativeCacheEntry(discoveryUrl, stateScope);
+      return resolvedJwksUrl;
+    } catch (error) {
+      markProviderJwksNegativeCache(discoveryUrl, now(), undefined, stateScope);
+      throw error;
     }
-    resolvedJwksUrl = parsedJwksUri.toString();
-    mapProviderJwksUrl(discoveryUrl, resolvedJwksUrl);
-    clearProviderJwksNegativeCacheEntry(discoveryUrl);
-  } catch (error) {
-    markProviderJwksNegativeCache(discoveryUrl, now());
-    throw error;
+  };
+
+  const mappedJwksUrl = mappedProviderJwksUrl(discoveryUrl, currentNow);
+  if (mappedJwksUrl !== undefined) {
+    if (!forceRefresh) {
+      try {
+        return await load(mappedJwksUrl, false);
+      } catch (error) {
+        // A mapped JWKS can go stale when an issuer moves its endpoint. Re-resolve discovery
+        // once after a real fetch failure, but not after a negative-cache hit.
+        if (lastOutcome === 'negative_hit') throw error;
+        unmapProviderJwksUrl(discoveryUrl);
+        const resolvedJwksUrl = await resolveJwksUrl();
+        if (resolvedJwksUrl === mappedJwksUrl) throw error;
+        return await load(resolvedJwksUrl, false);
+      }
+    }
+    if (
+      providerJwksForceRefreshCooldownActive(mappedJwksUrl, currentNow, stateScope) ||
+      providerJwksNegativeCacheEntry(mappedJwksUrl, currentNow, stateScope) !== undefined
+    ) {
+      return await load(mappedJwksUrl, true);
+    }
   }
 
+  const resolvedJwksUrl = await resolveJwksUrl();
   return await load(resolvedJwksUrl, forceRefresh);
 }

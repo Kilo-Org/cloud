@@ -210,6 +210,8 @@ describe('AdminSigningKeysPage', () => {
     mockRevoke.mockReset();
     mockToast.success.mockReset();
     mockToast.error.mockReset();
+    mockRefetchPermissions.mockReset();
+    mockRefetchPermissions.mockResolvedValue({});
     mockStepUpProps.length = 0;
     mockPermission = {
       isPermissionResolved: true,
@@ -403,6 +405,119 @@ describe('AdminSigningKeysPage', () => {
     await withPage(async (container, replaceState) => {
       expect(replaceState).not.toHaveBeenCalled();
       expect(container.textContent).not.toContain('Fresh passkey verification required');
+    });
+  });
+
+  it('shows a non-step-up revocation error without the passkey banner and keeps inputs intact', async () => {
+    mockRevoke.mockRejectedValue(new Error('signing key not found'));
+    await withPage(async container => {
+      setInputValue(kidInput(container), KID);
+      setInputValue(reasonInput(container), 'INC-123');
+      submitForm(container);
+      await flush();
+
+      expect(mockToast.error).toHaveBeenCalledWith('signing key not found');
+      expect(container.textContent).not.toContain('Fresh passkey verification required');
+      expect(kidInput(container).value).toBe(KID);
+      expect(reasonInput(container).value).toBe('INC-123');
+    });
+  });
+
+  it('falls back to a generic toast when the revocation error message is empty', async () => {
+    mockRevoke.mockRejectedValue(new Error(''));
+    await withPage(async container => {
+      setInputValue(kidInput(container), KID);
+      setInputValue(reasonInput(container), 'INC-123');
+      submitForm(container);
+      await flush();
+
+      expect(mockToast.error).toHaveBeenCalledWith('Could not revoke the signing key.');
+      expect(container.textContent).not.toContain('Fresh passkey verification required');
+    });
+  });
+
+  it('clears the step-up banner and shows the result after a retry succeeds', async () => {
+    mockRevoke.mockRejectedValueOnce(new Error('uts_step_up_required')).mockResolvedValueOnce({
+      outcome: 'revoked',
+      kid: KID,
+      signer: 3,
+      revokeUntil: 4_102_444_800_000,
+    });
+    await withPage(async container => {
+      setInputValue(kidInput(container), KID);
+      setInputValue(reasonInput(container), 'INC-123');
+      submitForm(container);
+      await flush();
+
+      expect(container.textContent).toContain('Fresh passkey verification required');
+      expect(mockToast.error).toHaveBeenCalledWith(
+        'Verify with your passkey to revoke a signing key.'
+      );
+
+      submitForm(container);
+      await flush();
+
+      expect(mockRevoke).toHaveBeenCalledTimes(2);
+      expect(container.textContent).not.toContain('Fresh passkey verification required');
+      expect(container.textContent).toContain('Signing key revoked');
+      expect(container.textContent).toContain(KID);
+    });
+  });
+
+  it('clears a reauth_required banner and shows the result after a successful revocation', async () => {
+    mockRevoke.mockResolvedValue({
+      outcome: 'revoked',
+      kid: KID,
+      signer: 3,
+      revokeUntil: 4_102_444_800_000,
+    });
+    await withPage(
+      async container => {
+        expect(container.textContent).toContain('Fresh passkey verification required');
+        setInputValue(kidInput(container), KID);
+        setInputValue(reasonInput(container), 'INC-123');
+        submitForm(container);
+        await flush();
+
+        expect(container.textContent).not.toContain('Fresh passkey verification required');
+        expect(container.textContent).toContain('Signing key revoked');
+        expect(container.textContent).toContain(KID);
+      },
+      { url: 'https://example.test/admin/signing-keys?reauth_required=1' }
+    );
+  });
+
+  it('shows the permission loading state without the revoke form', async () => {
+    mockPermission = {
+      isPermissionResolved: false,
+      isSuperadmin: false,
+      isError: false,
+      refetch: mockRefetchPermissions,
+    };
+    await withPage(async container => {
+      expect(container.textContent).toContain('Checking admin permissions…');
+      expect(container.querySelector('form')).toBeNull();
+    });
+  });
+
+  it('shows the permission error state and retries permissions on request', async () => {
+    mockPermission = {
+      isPermissionResolved: false,
+      isSuperadmin: false,
+      isError: true,
+      refetch: mockRefetchPermissions,
+    };
+    await withPage(async container => {
+      expect(container.textContent).toContain('Could not verify admin permissions');
+      expect(container.querySelector('form')).toBeNull();
+      const retry = Array.from(container.querySelectorAll('button')).find(
+        button => button.textContent === 'Retry'
+      );
+      if (!retry) throw new Error('Retry button missing');
+      act(() => {
+        retry.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(mockRefetchPermissions).toHaveBeenCalledTimes(1);
     });
   });
 });

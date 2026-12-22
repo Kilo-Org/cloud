@@ -293,7 +293,7 @@ function importCohort(deps: InternalDeps, subjects: SubjectDeps) {
       ? { subjects: deps.bulk.subjects, enforceSsoPolicy: undefined }
       : bulkNotReady();
   }
-  return { subjects, enforceSsoPolicy: deps.importSsoPolicyEnabled };
+  return { subjects, enforceSsoPolicy: true };
 }
 
 /** Answers an `/internal/` route, or null for any other path. */

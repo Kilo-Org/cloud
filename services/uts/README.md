@@ -1921,11 +1921,12 @@ briefly report `exists: false`; let it catch up instead of treating `false` as p
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop new manual or scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`) or
-revert the `web` STS grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission.
-Stopping imports does not undo an import already committed or revoke already-issued tokens; revoke
-credentials and review an existing imported account separately rather than deleting or merging a
-conflicting account as part of rollback.
+To stop scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`); disabling the drain
+does not stop manual superadmin imports. To stop manual imports as well, revert the `web` STS
+grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission (or disable admin
+access). Stopping imports does not undo an import already committed or revoke already-issued
+tokens; revoke credentials and review an existing imported account separately rather than deleting
+or merging a conflicting account as part of rollback.
 
 **Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
 `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have

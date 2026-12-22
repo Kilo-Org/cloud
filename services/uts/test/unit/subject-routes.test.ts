@@ -758,9 +758,29 @@ describe('import and authority sync', () => {
       ).status
     ).toBe(400);
 
+    const receivedInputs: Array<{ enforceSsoPolicy?: boolean }> = [];
+    const trackingImporter = baseDeps.importSubjects;
+    if (!trackingImporter) throw new Error('importSubjects missing');
     expect(
-      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), baseDeps)
+      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+        ...baseDeps,
+        importSsoPolicyEnabled: false,
+        importSubjects: {
+          ...trackingImporter,
+          subjects: work =>
+            trackingImporter.subjects(inner =>
+              work({
+                ...inner,
+                importAccount: async input => {
+                  receivedInputs.push({ enforceSsoPolicy: input.enforceSsoPolicy });
+                  return inner.importAccount(input);
+                },
+              })
+            ),
+        },
+      })
     ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+    expect(receivedInputs).toEqual([{ enforceSsoPolicy: true }]);
 
     const bulkDeps: InternalDeps = {
       ...baseDeps,

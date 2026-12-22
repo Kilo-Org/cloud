@@ -1,4 +1,9 @@
-import { DpopConfirmationSchema } from '@kilocode/sts-contracts';
+import {
+  ACCESS_TOKEN_TYPE,
+  DpopConfirmationSchema,
+  NumericDateSchema as StsNumericDateSchema,
+  StrictActorSchema,
+} from '@kilocode/sts-contracts';
 import {
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
@@ -33,7 +38,7 @@ export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 export const UTS_MAX_TOKENS_PER_CALL = 8;
 
 /** The JWS `typ` of every UTS access token (RFC 9068, section 2.1). */
-export const UTS_ACCESS_TOKEN_TYPE = 'at+jwt';
+export const UTS_ACCESS_TOKEN_TYPE = ACCESS_TOKEN_TYPE;
 
 /** Prefix of a first-party refresh grant (design 5.3), fixed so secret scanners can find one. */
 export const UTS_REFRESH_TOKEN_PREFIX = 'kilo_rt_';
@@ -76,17 +81,8 @@ export function audienceOfScope(scope: string): string {
   return scope.slice(0, scope.indexOf(':'));
 }
 
-/** RFC 8693 `act`: one entry per delegation hop, the outermost entry is the current actor. */
-type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
-const ActorSchema: z.ZodType<Actor> = z.strictObject({
-  sub: z.string().min(1),
-  client_id: z.string().min(1).optional(),
-  get act() {
-    return ActorSchema.optional();
-  },
-});
-
-const NumericDateSchema = z.number().int().positive();
+/** UTS numeric dates are whole positive seconds, tighter than the shared non-negative date. */
+const NumericDateSchema = StsNumericDateSchema.positive();
 
 /** The claims `isValidRuntimeDelegationClaim` reads. */
 type RuntimeDelegationClaims = {
@@ -160,7 +156,7 @@ const UtsAccessTokenClaimShape = {
    * admission checks, which match it against the credential's `org` authority.
    */
   sso_org: z.string().min(1).max(255).optional(),
-  act: ActorSchema.optional(),
+  act: StrictActorSchema.optional(),
   req: z.string().min(1).optional(),
   sid: z.uuid().optional(),
   /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */

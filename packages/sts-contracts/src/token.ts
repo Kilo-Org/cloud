@@ -158,7 +158,7 @@ export const AccessTokenHeaderSchema = z.looseObject({
 });
 
 /** JWT NumericDate in whole seconds. */
-const NumericDateSchema = z.number().int().nonnegative();
+export const NumericDateSchema = z.number().int().nonnegative();
 
 /** Canonical RFC 7638 base64url SHA-256 JWK thumbprint (43 unpadded chars, zero trailing bits). */
 export const DpopJktSchema = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
@@ -172,11 +172,21 @@ export type DpopConfirmation = z.infer<typeof DpopConfirmationSchema>;
 
 /** RFC 8693 actor: one entry per delegation hop, the outermost entry is the current actor. */
 export type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
-export const ActorSchema: z.ZodType<Actor> = z.looseObject({
+const actorFields = {
   sub: z.string().min(1),
   client_id: z.string().min(1).optional(),
+};
+export const ActorSchema: z.ZodType<Actor> = z.looseObject({
+  ...actorFields,
   get act() {
     return ActorSchema.optional();
+  },
+});
+/** Same RFC 8693 actor chain as `ActorSchema`, refusing unknown members on every hop. */
+export const StrictActorSchema: z.ZodType<Actor> = z.strictObject({
+  ...actorFields,
+  get act() {
+    return StrictActorSchema.optional();
   },
 });
 

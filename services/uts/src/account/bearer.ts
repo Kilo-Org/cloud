@@ -1,6 +1,6 @@
+import { isAccessTokenType } from '@kilocode/sts-contracts';
 import {
   THIRD_PARTY_CLIENTS,
-  UTS_ACCESS_TOKEN_TYPE,
   UTS_ACCOUNT_AUDIENCE,
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsAccessTokenClaimsSchema,
@@ -44,14 +44,6 @@ export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
 /** RFC 6750 / RFC 9449 §7.1: `Bearer` or `DPoP` (any case), 1*SP, and a b64token. */
 const ACCOUNT_AUTH = /^(Bearer|DPoP) +([A-Za-z0-9\-._~+/]+=*)$/i;
 const accountDpopReplay = createDpopReplayCache();
-
-/** RFC 9068 section 4: `at+jwt` or its full media type `application/at+jwt`, in any case. */
-function isAccessTokenTyp(typ: unknown): boolean {
-  return (
-    typeof typ === 'string' &&
-    typ.toLowerCase().replace(/^application\//, '') === UTS_ACCESS_TOKEN_TYPE
-  );
-}
 
 export type KeyLookup =
   | { status: 'found'; key: UtsPublicJwk }
@@ -354,7 +346,7 @@ export async function verifyUtsAccessToken(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (!isUtsSigningAlg(header.alg) || !isAccessTokenTyp(header.typ) || !kid.success) {
+  if (!isUtsSigningAlg(header.alg) || !isAccessTokenType(header.typ) || !kid.success) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);

@@ -1,0 +1,1 @@
+ALTER TABLE "microdollar_usage_v2" ADD COLUMN "organization_numeric_id" integer;

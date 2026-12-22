@@ -3205,8 +3205,10 @@ export const microdollar_usage_v2 = pgTable(
     parent_session_numeric_id: bigint({ mode: 'number' }),
     machine_numeric_id: bigint({ mode: 'number' }),
     id: uuid().notNull(),
-    // Both null for anonymous usage or a missing account. Organization bots have only an org.
+    // Retired in v2. Keep the nullable UUID for existing rows and older deployments only.
     organization_id: uuid(),
+    // Both numeric ids are null for anonymous usage. Organization bots have only an org.
+    organization_numeric_id: integer(),
     user_numeric_id: integer(),
     provider_id: integer(),
     model_id: integer(),

@@ -103,7 +103,7 @@ export const microdollarUsageV2CTEs = sql`
   usage_v2_ins AS (
     INSERT INTO microdollar_usage_v2 (
       id, created_at, cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
-      has_error, user_numeric_id, organization_id, model_id, requested_model_id, provider_id,
+      has_error, user_numeric_id, organization_numeric_id, model_id, requested_model_id, provider_id,
       inference_provider_id, project_id, session_numeric_id, parent_session_numeric_id,
       machine_numeric_id, ${sql.join(metadataColumns, sql`, `)}
     )
@@ -111,7 +111,7 @@ export const microdollarUsageV2CTEs = sql`
       u.cache_hit_tokens, u.has_error, kilocode_users.user_numeric_id,
       -- organizationBotUsageUserId identifies the organization itself, not a missing person.
       CASE WHEN kilocode_users.user_numeric_id IS NOT NULL
-             OR u.kilo_user_id = 'org-bot-key:' || org.id::text THEN org.id END,
+             OR u.kilo_user_id = 'org-bot-key:' || org.id::text THEN org.organization_numeric_id END,
       model.id, requested.id, provider.id, inference.id, project.id, session.id, parent.id,
       machine.id, ${sql.join(
         metadataColumns.map(column => sql`m.${column}`),

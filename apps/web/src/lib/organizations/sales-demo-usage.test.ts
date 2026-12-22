@@ -300,7 +300,11 @@ describe('populateSalesDemoUsage', () => {
         memberIds,
         now: new Date(),
       });
-      return { populated, executeCount: counted.getExecuteCount() };
+      return {
+        populated,
+        executeCount: counted.getExecuteCount(),
+        organizationNumericId: organization.organization_numeric_id,
+      };
     });
 
     expect(result.populated.seededMicrodollars).toBeGreaterThan(0);
@@ -318,6 +322,8 @@ describe('populateSalesDemoUsage', () => {
       .select({
         id: microdollar_usage.id,
         mirroredId: microdollar_usage_v2.id,
+        mirroredOrganizationNumericId: microdollar_usage_v2.organization_numeric_id,
+        mirroredOrganizationUuid: microdollar_usage_v2.organization_id,
         cost: microdollar_usage.cost,
         mirroredCost: microdollar_usage_v2.cost,
         featureId: microdollar_usage_metadata.feature_id,
@@ -340,6 +346,8 @@ describe('populateSalesDemoUsage', () => {
       seededRows.map(row => ({
         ...row,
         mirroredId: row.id,
+        mirroredOrganizationNumericId: result.organizationNumericId,
+        mirroredOrganizationUuid: null,
         mirroredCost: row.cost,
         featureId: expect.any(Number),
         mirroredFeatureId: row.featureId,
@@ -382,13 +390,13 @@ describe('populateSalesDemoUsage', () => {
           tx
             .select({
               id: microdollar_usage_v2.id,
-              organizationId: microdollar_usage_v2.organization_id,
+              organizationNumericId: microdollar_usage_v2.organization_numeric_id,
               userNumericId: microdollar_usage_v2.user_numeric_id,
             })
             .from(microdollar_usage_v2)
             .where(inArray(microdollar_usage_v2.id, ids));
         expect(await readMirrored()).toEqual([
-          { id: mirroredId, organizationId: null, userNumericId: null },
+          { id: mirroredId, organizationNumericId: null, userNumericId: null },
         ]);
 
         await restoreSalesDemoOrganization({ organizationId, actorUser: owner, txn: tx });

@@ -9,29 +9,26 @@ import { canOrganizationCreateSharedGitHubConnection } from '@/lib/integrations/
 
 /**
  * A family-admitted agent-only link must not outlive the family that admitted
- * it. Disconnect the leaving organization's links on installations the old
- * family held, except for organizations the shared-installation allowlist
- * admits on its own.
+ * it. Disconnect both the leaving organization's links on installations the
+ * old family held, and former family members' links on installations the
+ * leaving organization held, except where the shared-installation allowlist
+ * admits the link owner on its own.
  */
 export async function disconnectLeavingFamilyReviewLinks(input: {
   organizationId: string;
   /** Root of the family the organization is leaving, when it had one. */
   previousRootOrganizationId: string | null;
 }): Promise<void> {
-  if (canOrganizationCreateSharedGitHubConnection(input.organizationId)) return;
-
   const rootOrganizationId = input.previousRootOrganizationId ?? input.organizationId;
   const workflowHolder = alias(platform_integrations, 'family_workflow_holder');
+  const departingWorkflowHolder = alias(platform_integrations, 'departing_family_workflow_holder');
   const familyChild = alias(organizations, 'family_child');
-  const links = await db
-    .select({ id: platform_integrations.id })
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.platform, 'github'),
+  const linkOwnerChild = alias(organizations, 'link_owner_child');
+
+  const leavingFamilyLinks = canOrganizationCreateSharedGitHubConnection(input.organizationId)
+    ? undefined
+    : and(
         eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        eq(platform_integrations.github_connection_role, 'agent_only'),
-        isNull(platform_integrations.github_disconnected_at),
         exists(
           db
             .select({ id: workflowHolder.id })
@@ -63,9 +60,63 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
               )
             )
         )
+      );
+
+  const departedHolderLinks = and(
+    or(
+      eq(platform_integrations.owned_by_organization_id, rootOrganizationId),
+      exists(
+        db
+          .select({ id: linkOwnerChild.id })
+          .from(linkOwnerChild)
+          .where(
+            and(
+              eq(linkOwnerChild.id, platform_integrations.owned_by_organization_id),
+              eq(linkOwnerChild.parent_organization_id, rootOrganizationId)
+            )
+          )
+      )
+    ),
+    exists(
+      db
+        .select({ id: departingWorkflowHolder.id })
+        .from(departingWorkflowHolder)
+        .where(
+          and(
+            eq(departingWorkflowHolder.platform, 'github'),
+            eq(departingWorkflowHolder.github_connection_role, 'workflow'),
+            isNotNull(departingWorkflowHolder.github_installation_id),
+            eq(
+              departingWorkflowHolder.github_installation_id,
+              platform_integrations.github_installation_id
+            ),
+            eq(departingWorkflowHolder.owned_by_organization_id, input.organizationId)
+          )
+        )
+    )
+  );
+
+  const links = await db
+    .select({
+      id: platform_integrations.id,
+      ownedByOrganizationId: platform_integrations.owned_by_organization_id,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, 'github'),
+        eq(platform_integrations.github_connection_role, 'agent_only'),
+        isNull(platform_integrations.github_disconnected_at),
+        leavingFamilyLinks === undefined
+          ? departedHolderLinks
+          : or(leavingFamilyLinks, departedHolderLinks)
       )
     );
   for (const link of links) {
-    await disconnectGitHubInstallation({ type: 'org', id: input.organizationId }, link.id);
+    if (link.ownedByOrganizationId === null) continue;
+    if (canOrganizationCreateSharedGitHubConnection(link.ownedByOrganizationId)) {
+      continue;
+    }
+    await disconnectGitHubInstallation({ type: 'org', id: link.ownedByOrganizationId }, link.id);
   }
 }

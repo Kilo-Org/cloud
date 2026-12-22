@@ -87,6 +87,7 @@ import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
 } from './scheduler';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
+import { DISPATCH_LEASE_ID, OPERATOR_PAUSE_PREFIX } from './scheduler-dispatch-lock.js';
 import {
   aliasReadinessClearSql,
   aliasReadinessFenceReadStatement,
@@ -412,8 +413,8 @@ const QUEUE_RUN_OCCUPANCY_SQL = `
  */
 const OPERATOR_HOLD_CLEAR_PREDICATE_SQL = `
     SELECT 1 FROM scheduler_dispatch_lock AS held
-    WHERE held.id = 1
-      AND held.token LIKE 'operator-pause-%'
+    WHERE held.id = ${DISPATCH_LEASE_ID}
+      AND held.token LIKE '${OPERATOR_PAUSE_PREFIX}%'
       AND held.lease_until > `;
 
 /**

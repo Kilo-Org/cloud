@@ -1,11 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
+import { ALIAS_READINESS_LEASE_ID } from './scheduler-dispatch-lock.js';
 
-/**
- * Dedicated `scheduler_dispatch_lock` row of the alias-promotion readiness fence. Rows 1-3
- * belong to dispatch passes, run initialization and a deploy's intent; this row is only ever
- * written by the promotion that holds it, so neither side waits on the other's token.
- */
-export const ALIAS_READINESS_LEASE_ID = 4;
+export { ALIAS_READINESS_LEASE_ID };
 
 /**
  * SQLite's own clock in epoch milliseconds. It is read once per publication, before the

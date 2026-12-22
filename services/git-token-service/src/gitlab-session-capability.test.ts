@@ -207,8 +207,12 @@ describe.each([{ type: 'integration' }, claims.source] as const)(
       ['/gitlab/api/v4/user', 'invalid_upstream_request', 'api'],
       ['/gitlab/api/graphql', 'invalid_upstream_request', 'api'],
       ['/gitlab/Acme/platform/widgets.git/info/refs', null, 'git'],
-      ['/gitlab/Acme/platform/widgets.git/git-upload-pack', null, 'git'],
-      ['/gitlab/Acme/platform/widgets.git/info/lfs/locks/123/unlock', null, 'git'],
+      ['/gitlab/Acme/platform/widgets.git/git-upload-pack', 'invalid_upstream_request', 'git'],
+      [
+        '/gitlab/Acme/platform/widgets.git/info/lfs/locks/123/unlock',
+        'invalid_upstream_request',
+        'git',
+      ],
       ['/gitlab/Acme/platform/other.git/info/refs', 'repository_mismatch', 'git'],
       ['/gitlab/Acme/platform/widgets', 'invalid_upstream_request', 'git'],
       ['/gitlab/Acme/platform/widgets.git/archive/main.zip', 'invalid_upstream_request', 'git'],
@@ -350,3 +354,179 @@ describe.each([{ type: 'integration' }, claims.source] as const)(
     });
   }
 );
+
+describe('GitLab request path authorization hardening', () => {
+  const session = {
+    projectPath: claims.projectPath,
+    source: claims.source,
+  };
+  const project = '/gitlab/api/v4/projects/Acme%2Fplatform%2Fwidgets';
+
+  it.each([
+    ['POST', `${project}/merge_requests/7/approval_rules`],
+    ['PUT', `${project}/merge_requests/7/approval_rules/3`],
+    ['DELETE', `${project}/merge_requests/7/approval_rules/3`],
+    ['POST', `${project}/merge_requests/7/approvals`],
+    ['POST', `${project}/merge_requests/7/approval_settings`],
+    ['POST', `${project}/merge_requests/7/approve`],
+    ['POST', `${project}/merge_requests/7/unapprove`],
+    ['POST', `${project}/merge_requests/7/reset_approvals`],
+    ['POST', `${project}/merge_requests/7/status_check_responses`],
+    ['POST', `${project}/merge_requests/7/pipelines`],
+    ['GET', `${project}/pipelines/12/variables`],
+    ['GET', `${project}/pipelines/12/variables.json`],
+    ['GET', `${project}/pipelines/12/%76ariables`],
+    ['GET', `${project}/pipelines/12/Variables`],
+    ['GET', `${project}/pipelines/12/VARIABLES.json`],
+    ['DELETE', `${project}/repository/merged_branches`],
+    ['POST', `${project}/repository/branches/main/protect`],
+    ['POST', `${project}/repository/branches/main/unprotect`],
+    ['POST', `${project}/jobs/5/erase`],
+    ['POST', `${project}/jobs/5/play`],
+    ['DELETE', `${project}/pipelines/12`],
+    ['POST', `${project}/issues/1/move`],
+    ['POST', `${project}/issues/1/clone`],
+    ['POST', `${project}/issues/1/promote`],
+    ['PUT', `${project}/labels/1/promote`],
+    ['PUT', `${project}/labels/1%2FPROMOTE`],
+    ['DELETE', `${project}/repository/branches/main%2FPROTECT`],
+    ['POST', `${project}/milestones/1/promote`],
+    ['POST', `${project}/merge_requests/7%2Fapproval_rules`],
+    ['POST', `${project}/merge_requests/7%2Fnotes`],
+    ['GET', `${project}/merge_requests/7%2Fapproval_rules`],
+    ['GET', `${project}/pipelines/12%2Fvariables`],
+    ['GET', `${project}/pipelines/12%2F%2Fvariables`],
+    ['GET', `${project}/pipelines/12/variables%2F`],
+    ['GET', `${project}/pipelines/12/%2Fvariables`],
+    ['GET', `${project}/pipelines/%2F12%2Fvariables`],
+    ['PUT', `${project}/labels/1%2F%2Fpromote`],
+    ['PUT', `${project}/labels/1%2Fpromote%2F`],
+    ['GET', `${project}/merge_requests/7%2F%2Fapproval_rules`],
+    ['GET', `${project}/repository/files/..%2Fsecret`],
+    ['GET', `${project}/repository/files/%252e%252e%2Fsecret`],
+    ['GET', `${project}/repository/files/a%5Cb`],
+    ['GET', `${project}/repository/files/a%00b`],
+    ['GET', `${project}/repository/files/%252e%252e%2Fsecret%25`],
+    ['GET', `${project}/repository/files/a%255cb%25`],
+    ['GET', `${project}/repository/files/a%2500b%25`],
+    ['PUT', `${project}/labels/1%252Fpromote%25`],
+    ['DELETE', `${project}/repository/branches/main%252Fprotect%25`],
+    ['GET', `${project}/merge_requests.json/7`],
+    ['PATCH', `${project}/issues/1.json/notes`],
+    ['OPTIONS', project],
+    ['TRACE', `${project}/issues`],
+    ['PURGE', `${project}/issues/1`],
+  ] as const)('refuses %s %s', (method, pathname) => {
+    expect(validateGitLabSessionCapabilityPath(method, pathname, session, '/gitlab')).toEqual({
+      failure: 'invalid_upstream_request',
+      authSurface: 'api',
+    });
+  });
+
+  it.each([
+    ['GET', `${project}/merge_requests/7/pipelines`],
+    ['GET', `${project}/merge_requests/7/approvals`],
+    ['GET', `${project}/merge_requests/7/approval_rules`],
+    ['GET', `${project}/merge_requests/7/approval_rules/3`],
+    ['GET', `${project}/merge_requests/7/approval_settings`],
+    ['GET', `${project}/merge_requests/7/status_check_responses`],
+    ['GET', `${project}/releases/1.0/assets/links`],
+    ['GET', `${project}/repository/tags/1.0/signature`],
+    ['GET', `${project}/repository/commits/1.0/diff`],
+    ['GET', `${project}/repository/commits/1.0/statuses`],
+    ['GET', `${project}/pipelines/latest`],
+    ['HEAD', `${project}/pipelines/latest`],
+    ['GET', `${project}/pipelines/latest.json`],
+    ['GET', `${project}/jobs/artifacts/main/download`],
+    ['GET', `${project}/jobs/artifacts/1.0/download`],
+    ['GET', `${project}/jobs/artifacts/1.0/browse`],
+    ['GET', `${project}/jobs/artifacts/main/browse`],
+    ['GET', `${project}/jobs/artifacts/main/raw/path/to/artifact.txt`],
+    ['GET', `${project}/jobs/artifacts/main/raw/1.0/artifact.txt`],
+    ['GET', `${project}/jobs/artifacts/main/raw/notes.md/artifact.txt`],
+    ['GET', `${project}/jobs/12/artifacts/1.0/artifact.txt`],
+    ['GET', `${project}/repository/files/notes.md/raw`],
+    ['GET', `${project}/repository/files/variables.tf/raw`],
+    ['GET', `${project}/repository/files/1.json/raw`],
+    ['GET', `${project}/repository/files/100%25.txt/raw`],
+    ['PUT', `${project}/labels/50%25%20done`],
+  ] as const)('permits read or identifier value %s %s', (method, pathname) => {
+    expect(validateGitLabSessionCapabilityPath(method, pathname, session, '/gitlab')).toEqual({
+      failure: null,
+      authSurface: 'api',
+    });
+  });
+
+  it('reports malformed encoding in later segments as invalid_upstream_url', () => {
+    expect(
+      validateGitLabSessionCapabilityPath(
+        'GET',
+        `${project}/repository/files/%E0%A4%A`,
+        session,
+        '/gitlab'
+      )
+    ).toEqual({ failure: 'invalid_upstream_url', authSurface: 'api' });
+  });
+
+  it.each([
+    ['GET', '/gitlab/Acme/platform/widgets.git/info/refs', null],
+    ['HEAD', '/gitlab/Acme/platform/widgets.git/info/refs', null],
+    ['POST', '/gitlab/Acme/platform/widgets.git/info/refs', 'invalid_upstream_request'],
+    ['GET', '/gitlab/Acme/platform/widgets.git/git-upload-pack', 'invalid_upstream_request'],
+    ['POST', '/gitlab/Acme/platform/widgets.git/git-upload-pack', null],
+    ['GET', '/gitlab/Acme/platform/widgets.git/git-receive-pack', 'invalid_upstream_request'],
+    ['POST', '/gitlab/Acme/platform/widgets.git/git-receive-pack', null],
+    ['GET', '/gitlab/Acme/platform/widgets.git/info/lfs/objects/batch', 'invalid_upstream_request'],
+    ['POST', '/gitlab/Acme/platform/widgets.git/info/lfs/objects/batch', null],
+    ['PUT', '/gitlab/Acme/platform/widgets.git/info/lfs/locks', 'invalid_upstream_request'],
+    ['GET', '/gitlab/Acme/platform/widgets.git/info/lfs/locks', null],
+    ['POST', '/gitlab/Acme/platform/widgets.git/info/lfs/locks', null],
+    ['GET', '/gitlab/Acme/platform/widgets.git/info/lfs/locks/verify', 'invalid_upstream_request'],
+    ['POST', '/gitlab/Acme/platform/widgets.git/info/lfs/locks/verify', null],
+    [
+      'DELETE',
+      '/gitlab/Acme/platform/widgets.git/info/lfs/locks/1/unlock',
+      'invalid_upstream_request',
+    ],
+    ['POST', '/gitlab/Acme/platform/widgets.git/info/lfs/locks/1/unlock', null],
+  ] as const)('enforces the method for git endpoint %s %s', (method, pathname, failure) => {
+    expect(validateGitLabSessionCapabilityPath(method, pathname, session, '/gitlab')).toEqual({
+      failure,
+      authSurface: 'git',
+    });
+  });
+
+  it.each([
+    ['POST', `${project}/merge_requests/7/award_emoji`],
+    ['DELETE', `${project}/merge_requests/7/award_emoji/2`],
+    ['POST', `${project}/merge_requests/7/discussions/abc/notes`],
+    ['PUT', `${project}/merge_requests/7/discussions/abc`],
+    ['PATCH', `${project}/merge_requests/7/discussions/abc`],
+    ['PUT', `${project}/merge_requests/7/discussions/abc/notes/3`],
+    ['POST', `${project}/issues/1/notes`],
+    ['DELETE', `${project}/issues/1/notes/2`],
+    ['POST', `${project}/issues/1/links`],
+    ['DELETE', `${project}/issues/1/links/4`],
+    ['POST', `${project}/repository/branches`],
+    ['POST', `${project}/repository/tags`],
+    ['DELETE', `${project}/repository/tags/v1`],
+    ['POST', `${project}/repository/commits`],
+    ['POST', `${project}/jobs/1/retry`],
+    ['POST', `${project}/jobs/1/cancel`],
+    ['POST', `${project}/pipelines/1/cancel`],
+    ['PUT', `${project}/labels/priority%2Fhigh`],
+    ['POST', `${project}/milestones`],
+    ['PUT', `${project}/milestones/2`],
+    ['DELETE', `${project}/milestones/2`],
+    ['POST', `${project}/statuses/abc123`],
+    ['POST', `${project}/uploads`],
+    ['POST', `${project}/wikis/attachments`],
+    ['PUT', `${project}/wikis/home`],
+    ['DELETE', `${project}/wikis/home`],
+  ] as const)('permits legitimate mutating operation %s %s', (method, pathname) => {
+    expect(validateGitLabSessionCapabilityPath(method, pathname, session, '/gitlab')).toEqual({
+      failure: null,
+      authSurface: 'api',
+    });
+  });
+});

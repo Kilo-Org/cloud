@@ -3969,6 +3969,30 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
     ],
     [
       'POST',
+      'https://gitlab.com/api/v4/projects/acme%2Fwidgets/merge_requests/7/approval_rules',
+      null,
+      'invalid_upstream_request',
+    ],
+    [
+      'GET',
+      'https://gitlab.com/api/v4/projects/acme%2Fwidgets/pipelines/42/variables.json',
+      null,
+      'invalid_upstream_request',
+    ],
+    [
+      'DELETE',
+      'https://gitlab.com/api/v4/projects/acme%2Fwidgets/repository/merged_branches',
+      null,
+      'invalid_upstream_request',
+    ],
+    [
+      'OPTIONS',
+      'https://gitlab.com/api/v4/projects/acme%2Fwidgets/issues',
+      null,
+      'invalid_upstream_request',
+    ],
+    [
+      'POST',
       'https://gitlab.com/api/v4/projects/acme%2Fwidgets/hooks',
       null,
       'invalid_upstream_request',

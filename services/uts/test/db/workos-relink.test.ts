@@ -3,6 +3,7 @@ import type { WebMirrorImportRequest, WorkosRelinkRequest } from '@kilocode/uts-
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { clearCredentialRecovery } from '../../src/recovery/store';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { insertBrowserSession, TestDatabase, waitForLockWaiters } from './harness';
@@ -1152,6 +1153,80 @@ describe('a held WorkOS relink', () => {
         request: { subject, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest },
       })
     ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+  });
+
+  it('quarantines the held account on refusal and lets an operator clear it', async () => {
+    const { subject, prepared } = await heldRelinkLeftEmpty();
+    expect(
+      await app.authorityHold({
+        ...caller,
+        action: 'commit',
+        request: { subject, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest },
+      })
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+
+    const hold = await owner.query<{
+      state: string;
+      saved_status: string | null;
+      saved_blocked_at: Date | null;
+      resolved_at: Date | null;
+    }>(
+      `SELECT state, saved_status, saved_blocked_at, resolved_at
+         FROM uts.authority_holds WHERE intent_id = $1`,
+      [prepared.intent_id]
+    );
+    expect(hold.rows[0]).toMatchObject({
+      state: 'committed',
+      saved_status: null,
+      saved_blocked_at: null,
+    });
+    expect(hold.rows[0]?.resolved_at).not.toBeNull();
+    expect(await signIn(subject)).toMatchObject({
+      methods: [],
+      passkeys: 0,
+      account: quarantined,
+    });
+
+    const audit = await owner.query<{ recovery: string | null }>(
+      `SELECT event #>> '{data,attributes,recoveryRequired}' AS recovery
+         FROM uts.audit_events
+        WHERE account_id = $1 AND event_type = 'ai.kilo.uts.authority_hold.committed'
+          AND event #>> '{data,attributes,intentId}' = $2`,
+      [subject, prepared.intent_id]
+    );
+    expect(audit.rows).toEqual([{ recovery: 'true' }]);
+    const feed = await owner.query(
+      `SELECT 1 FROM uts.revocations WHERE kind = 'blocked_account' AND subject_id = $1`,
+      [subject]
+    );
+    expect(feed.rowCount).toBe(1);
+    const effect = await owner.query<{ settled_result: Record<string, unknown> | null }>(
+      `SELECT settled_result FROM uts.authority_hold_effects WHERE intent_id = $1`,
+      [prepared.intent_id]
+    );
+    expect(effect.rows[0]?.settled_result).toBeDefined();
+    expect(effect.rows[0]?.settled_result).not.toHaveProperty('feed_entries');
+
+    await owner.query(
+      `UPDATE uts.accounts SET blocked_at = now() - interval '2 minutes' WHERE id = $1`,
+      [subject]
+    );
+    const operator = new IdentityStore(await db.connect('uts_kid_revoker_a'));
+    const outcome = await clearCredentialRecovery(operator, {
+      environment: 'development',
+      subject,
+      operationId: randomUUID(),
+      sourceVersion: 200,
+      accountId: 'staff-operator-1',
+      sessionId: 'staff-session-1',
+    });
+    expect(outcome.status).toBe('cleared');
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
   });
 
   it('refuses a direct commit of that hold at the database', async () => {

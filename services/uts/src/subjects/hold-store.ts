@@ -13,6 +13,7 @@ import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
   accounts,
+  auditEvents,
   authorityHoldEffects,
   authorityHolds,
   passkeyCredentials,
@@ -21,6 +22,7 @@ import {
   webAuthorityReadiness,
 } from '../db/schema';
 import { lockSubject } from './authority-locks';
+import { containCredentialRecovery } from './credential-authority';
 import { authorityEffectDigest, maskHeldAccount, restoreHeldAccount } from './held-effects';
 import { freshReadiness, freshReadinessPredicate } from './readiness-store';
 import type { AuthorityHoldInput } from './store';
@@ -39,7 +41,8 @@ function holdAudit(
   state: string,
   subject: string,
   intentId: string,
-  lastVersion: string
+  lastVersion: string,
+  attributes: Record<string, unknown> = {}
 ) {
   return writeAuditEvent(tx, {
     environment,
@@ -49,7 +52,7 @@ function holdAudit(
     accountId: subject,
     outcome: 'success',
     actor: { kind: 'workload', id: 'web' },
-    attributes: { intentId, sourceVersion: Number(lastVersion) },
+    attributes: { intentId, sourceVersion: Number(lastVersion), ...attributes },
   });
 }
 
@@ -236,10 +239,26 @@ export async function authorityHold(
         .where(target);
       if (!held) return refuse('intent_unknown');
       let outcome = held.state;
+      let recoveryRefused = false;
       if (held.state !== 'prepared') {
         if ((held.state === 'committed') !== (action === 'commit'))
           return refuse('already_resolved');
+        if (action === 'commit') {
+          const {
+            rows: [resolved],
+          } = await tx.execute<{ recovery_required: boolean }>(sql`
+            SELECT EXISTS (
+              SELECT 1 FROM ${auditEvents}
+              WHERE account_id = ${subject}
+                AND event_type = 'ai.kilo.uts.authority_hold.committed'
+                AND event #>> '{data,attributes,intentId}' = ${intentId}
+                AND event #>> '{data,attributes,recoveryRequired}' = 'true'
+            ) AS recovery_required
+          `);
+          recoveryRefused = resolved?.recovery_required === true;
+        }
       } else {
+        let quarantined = false;
         if (action === 'commit') {
           if (held.count !== Number(held.lastVersion) - Number(held.predecessorVersion))
             return refuse('effects_pending');
@@ -255,11 +274,16 @@ export async function authorityHold(
               AND NOT EXISTS (SELECT 1 FROM ${signInMethods} WHERE account_id = ${subject}
                 UNION ALL SELECT 1 FROM ${passkeyCredentials} WHERE account_id = ${subject}) AS required
             `);
-            if (recovery.required) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
+            if (recovery.required) {
+              await containCredentialRecovery(tx, subject, 'credential_change', environment);
+              await maskHeldAccount(tx, subject, intentId);
+              quarantined = true;
+              recoveryRefused = true;
+            }
           }
         } else if (held.count !== 0) return refuse('effects_started');
         outcome = action === 'commit' ? 'committed' : 'aborted';
-        await restoreHeldAccount(tx, subject, intentId);
+        if (!quarantined) await restoreHeldAccount(tx, subject, intentId);
         await tx
           .update(h)
           .set({
@@ -273,8 +297,17 @@ export async function authorityHold(
           .update(e)
           .set({ settledResult: sql`${e.settledResult} - 'feed_entries'` })
           .where(and(eq(e.intentId, intentId), sql`${e.settledResult} IS NOT NULL`));
-        await holdAudit(tx, environment, outcome, subject, intentId, held.lastVersion);
+        await holdAudit(
+          tx,
+          environment,
+          outcome,
+          subject,
+          intentId,
+          held.lastVersion,
+          quarantined ? { recoveryRequired: true } : {}
+        );
       }
+      if (recoveryRefused) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
       return AuthorityHoldStateSchema.parse({
         outcome,
         intent_id: intentId,

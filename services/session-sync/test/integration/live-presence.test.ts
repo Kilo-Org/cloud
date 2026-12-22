@@ -690,8 +690,9 @@ describe('live presence', () => {
     await heartbeat(runner, 'expired-instance');
     await runInDurableObject(stub, async (_instance, state) => {
       for (const ws of state.getWebSockets()) {
-        const saved = ws.deserializeAttachment() as { ticket: { exp: number } };
+        const saved = ws.deserializeAttachment() as { ticket: { exp: number; iat: number } };
         saved.ticket.exp = Math.floor(Date.now() / 1000) - 1;
+        saved.ticket.iat = saved.ticket.exp - 120;
         ws.serializeAttachment(saved);
       }
       await state.storage.setAlarm(Date.now() + 1);
@@ -701,6 +702,22 @@ describe('live presence', () => {
     });
     expect((await runner.closed).code).toBe(4001);
     expect(await stub.list()).toEqual([]);
+  });
+
+  it('rejects reconstructed sockets whose ticket exceeds the canonical lifetime', async () => {
+    const principal = personal(`usr-${crypto.randomUUID()}`);
+    const stub = getPresenceStub(testEnv, principal.userID);
+    const viewer = await connect(principal, 'viewer');
+    const closed = viewer.closed;
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const ws of state.getWebSockets()) {
+        const saved = ws.deserializeAttachment() as { ticket: { exp: number; iat: number } };
+        saved.ticket.iat = saved.ticket.exp - 121;
+        ws.serializeAttachment(saved);
+      }
+    });
+    await reconstruct(stub, async () => {});
+    expect((await closed).code).toBe(1008);
   });
 
   it('reauthorizes without losing subscriptions or changing socket identity', async () => {

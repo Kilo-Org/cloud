@@ -22,14 +22,14 @@ import {
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { sameTicket, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import {
-  isBoundedJson,
-  sessionIDSchema,
-  tenantSchema,
-  userIDSchema,
-  type Tenant,
-} from '../protocol';
+  sameTicket,
+  ticketSchema,
+  verifyLiveTicket,
+  verifyTicket,
+  type LiveTicket,
+} from '../live/ticket';
+import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, phase } from '../metrics';
 
@@ -66,27 +66,10 @@ export type Instance = {
   lastHeartbeatAt: number;
 };
 
-const ticketSchema = z
-  .strictObject({
-    version: z.literal(1),
-    aud: z.literal('session-presence'),
-    env: z.string(),
-    tenant: tenantSchema,
-    userID: userIDSchema,
-    role: z.enum(['runner', 'viewer', 'controller']),
-    sid: z.uuid().optional(),
-    runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
-    exp: z.number().int(),
-    iat: z.number().int(),
-  })
-  .refine(
-    ticket =>
-      ticket.runnerInstanceID === undefined ||
-      (ticket.role === 'runner' && ticket.sid === undefined)
-  );
+const presenceTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-presence');
 const attachmentSchema = z.strictObject({
   connectionID: z.uuid(),
-  ticket: ticketSchema,
+  ticket: presenceTicketSchema,
   subscribed: z.boolean(),
   lastHeartbeatAt: z.number(),
   instanceID: z.string().min(1).max(128).optional(),
@@ -370,7 +353,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
         { status: 503, headers: { 'retry-after': String(Math.ceil(reconnectHint() / 1000)) } }
       );
     }
-    const parsed = ticketSchema.safeParse(ticket);
+    const parsed = presenceTicketSchema.safeParse(ticket);
     if (!parsed.success) return new Response('Invalid presence ticket', { status: 401 });
     const now = Date.now();
     const state: Attachment = {
@@ -483,7 +466,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
       const renewed = await verifyLiveTicket(frame.ticket, this.env, expected, this.ctx);
       state = this.attachment(ws);
       if (!state || state.closed || state.ticket !== expected) return;
-      const fresh = ticketSchema.safeParse(renewed);
+      const fresh = presenceTicketSchema.safeParse(renewed);
       if (
         !fresh.success ||
         !sameTicket(state.ticket, fresh.data) ||

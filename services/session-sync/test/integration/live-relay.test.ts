@@ -102,10 +102,11 @@ function setSocketExpiry(instance: unknown, state: DurableObjectState, exp: numb
   const relay = instance as { saveAttachment: (ws: WebSocket, attachment: unknown) => void };
   for (const ws of state.getWebSockets()) {
     const attachment = z
-      .object({ ticket: z.object({ exp: z.number() }).passthrough() })
+      .object({ ticket: z.object({ exp: z.number(), iat: z.number() }).passthrough() })
       .passthrough()
       .parse(ws.deserializeAttachment());
-    relay.saveAttachment(ws, { ...attachment, ticket: { ...attachment.ticket, exp } });
+    const iat = Math.min(Math.max(attachment.ticket.iat, exp - 120), exp - 1);
+    relay.saveAttachment(ws, { ...attachment, ticket: { ...attachment.ticket, exp, iat } });
   }
 }
 
@@ -2370,6 +2371,36 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
     expect((await closed).code).toBe(corruption === 'closed' ? 1000 : 1008);
   }
 );
+
+it('rejects reconstructed attachments whose ticket exceeds the canonical lifetime', async () => {
+  const fixture = await setup();
+  const viewer = await fixture.connect('viewer');
+  const closed = whenClosed(viewer.ws);
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const server = state.getWebSockets()[0];
+    if (!server) throw new Error('Missing native viewer socket');
+    const saved = server.deserializeAttachment() as {
+      ticket: { exp: number; iat: number };
+    };
+    server.serializeAttachment({
+      ...saved,
+      ticket: { ...saved.ticket, iat: saved.ticket.exp - 121 },
+    });
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      const restored = new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      const cache = restored as unknown as { attachments: Map<WebSocket, unknown> };
+      expect(cache.attachments.size).toBe(0);
+    } finally {
+      initialize.mockRestore();
+    }
+  });
+  expect((await closed).code).toBe(1008);
+});
 
 it.each([1004, 0])('normalizes a peer close code the wire rejects: %i', async code => {
   const fixture = await setup();

@@ -377,9 +377,10 @@ describe('isCanonicalGitForgeGrantScopeSet', () => {
 });
 
 describe('derived workflow purpose and workload constants', () => {
-  it('resolves every exported constant through the shared purpose mapping', () => {
-    expect(UTS_WORKFLOW_PURPOSES[UTS_FACTORY_WORKFLOW_PURPOSE]).toBe(UTS_FACTORY_WORKFLOW_WORKLOAD);
-    expect(UTS_WORKFLOW_PURPOSES[UTS_GIT_FORGE_PURPOSE]).toBe(UTS_GIT_FORGE_WORKLOAD);
-    expect(UTS_FACTORY_WORKFLOW_PURPOSE).not.toBe(UTS_GIT_FORGE_PURPOSE);
+  it('pins the exported purpose and workload contract values', () => {
+    expect(UTS_FACTORY_WORKFLOW_PURPOSE).toBe('factory-workflow');
+    expect(UTS_FACTORY_WORKFLOW_WORKLOAD).toBe('factory');
+    expect(UTS_GIT_FORGE_PURPOSE).toBe('git-forge');
+    expect(UTS_GIT_FORGE_WORKLOAD).toBe('web');
   });
 });

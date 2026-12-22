@@ -193,10 +193,13 @@ export function createVmEndpointServer(input: {
     commitBytes: Uint8Array<ArrayBuffer>,
     signal: AbortSignal
   ): Promise<Response>;
-  /** Telemetry hook invoked during expand rollout when /launch or /stopped arrives from port >= 1024. */
+  /** Telemetry hook invoked when /launch or /stopped arrives from port >= 1024. */
   onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
+  /** Source-port privilege check; injectable for tests that cannot bind privileged ports. */
+  isPrivilegedPort?: (port: number | undefined) => boolean;
 }) {
   const now = input.now ?? (() => performance.now());
+  const isPrivilegedPort = input.isPrivilegedPort ?? isPrivilegedSourcePort;
   const onUnprivilegedPort =
     input.onUnprivilegedPort ??
     (({ path, grant }) => {
@@ -247,17 +250,16 @@ export function createVmEndpointServer(input: {
     const grant = input.lookup(request.socket.remoteAddress);
     if (!grant) return new Response(null, { status: 403 });
     if (path === '/launch' && request.method === 'GET') {
+      if (!isPrivilegedPort(request.socket.remotePort)) {
+        onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+        return new Response(null, { status: 403 });
+      }
       const source = sourceKey(request);
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
       try {
         const retryAfter = launchRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
-        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
-        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
-        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
-          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        }
         return await input.launch(grant, signal);
       } finally {
         release();
@@ -266,17 +268,16 @@ export function createVmEndpointServer(input: {
     const bodyless =
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
     if (path === '/stopped' && request.method === 'POST' && bodyless) {
+      if (!isPrivilegedPort(request.socket.remotePort)) {
+        onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+        return new Response(null, { status: 403 });
+      }
       const source = sourceKey(request);
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
       try {
         const retryAfter = stoppedRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
-        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
-        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
-        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
-          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        }
         await input.stopped(grant, signal);
         return new Response(null, { status: 204 });
       } finally {

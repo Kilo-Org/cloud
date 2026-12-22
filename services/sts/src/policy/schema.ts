@@ -2113,6 +2113,29 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   if (policy.audiences.length > 0 && identity.environment === undefined) {
     problems.push('a github-oidc policy that grants tokens must bind identity.environment');
   }
+  if (identity.environment === 'preview' && policy.environments.includes('production')) {
+    const grants = policy.environmentGrants.production;
+    const localOnly = new Set([
+      ...(policy.localOnlySecrets ?? []),
+      ...(grants?.localOnlySecrets ?? []),
+    ]);
+    const granted = new Set([...policy.secrets, ...(grants?.secrets ?? [])]);
+    for (const name of granted) {
+      if (!localOnly.has(name)) {
+        problems.push(
+          `a github-oidc production policy bound to the preview environment must list ${name} in localOnlySecrets`
+        );
+      }
+    }
+    if (
+      Object.keys(policy.aliases ?? {}).length > 0 ||
+      Object.keys(grants?.aliases ?? {}).length > 0
+    ) {
+      problems.push(
+        'a github-oidc production policy bound to the preview environment cannot approve secret aliases'
+      );
+    }
+  }
   return problems;
 }
 

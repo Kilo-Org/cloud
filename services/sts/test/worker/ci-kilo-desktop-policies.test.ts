@@ -123,13 +123,12 @@ describe.each(CASES)('$workload', entry => {
       expect(identity.jobWorkflowRefs).toEqual([workflow(entry.job)]);
       expect(identity.repoContextRef).toEqual({ callerWorkflowRef: workflow(entry.caller) });
       expect(policy.secrets).toEqual(entry.names);
-      // Every name resolves through /shared; a plain local /ci row may still shadow its /shared
-      // twin until the cleanup deletes it, so none is local-only.
-      expect(policy.localOnlySecrets).toBeUndefined();
+      const preview = entry.environment === 'preview';
+      // Preview policies serve only plain rows in their own /ci folder; production policies keep
+      // resolving their canonical credentials from /shared.
+      expect(policy.localOnlySecrets).toEqual(preview ? entry.names : undefined);
       const { path } = bundleFolder(policy);
       expect(path).toBe(`/ci/${entry.workload}`);
-      // Wave 4 drops the temporary Desktop preview aliases; no Desktop CI policy approves an
-      // alias, so every granted name resolves straight from its canonical /shared row.
       expect(policy.aliases).toBeUndefined();
       const shared = {
         entries: [...entry.names, 'SENTRY_AUTH_TOKEN'].map(name => ({
@@ -149,13 +148,21 @@ describe.each(CASES)('$workload', entry => {
         policy.aliases,
         policy.localOnlySecrets
       );
-      expect(fallback).toMatchObject({
-        missing: [],
-        secrets: Object.fromEntries(
-          entry.names.map(name => [name, { value: `shared-fixture-for-${name}`, source: 'shared' }])
-        ),
-      });
-      expect(Object.keys(fallback.secrets)).toEqual(entry.names);
+      if (preview) {
+        expect(fallback.secrets).toEqual({});
+        expect(fallback.missing).toEqual(entry.names);
+      } else {
+        expect(fallback).toMatchObject({
+          missing: [],
+          secrets: Object.fromEntries(
+            entry.names.map(name => [
+              name,
+              { value: `shared-fixture-for-${name}`, source: 'shared' },
+            ])
+          ),
+        });
+        expect(Object.keys(fallback.secrets)).toEqual(entry.names);
+      }
       // The local /ci plain rows stay until the Infisical cleanup deletes them; while they exist
       // they serve first with their own value, so a same-named /shared row never masks them.
       const plain = [...RELEASE_NAMES, 'UNRELATED_TOKEN'].map(name => ({
@@ -329,5 +336,37 @@ describe('Desktop custom GitHub subjects', () => {
         },
       })
     ).toContain('identity.repoContextRef must pin the caller workflow to the only listed ref');
+  });
+
+  it('requires preview-environment production policies to keep every granted secret local-only', () => {
+    const previewRelease = CASES[1];
+    const { policy } = desktopPolicy(previewRelease.workload);
+    const withoutLocalOnly = { ...policy, localOnlySecrets: undefined };
+    expect(policyFileProblems(withoutLocalOnly)).toContain(
+      'a github-oidc production policy bound to the preview environment must list OSX_BUILD_CERTIFICATE_BASE64 in localOnlySecrets'
+    );
+    expect(
+      policyFileProblems({
+        ...policy,
+        aliases: { OSX_P12_PASSWORD: 'CANONICAL_P12_PASSWORD' },
+      })
+    ).toContain(
+      'a github-oidc production policy bound to the preview environment cannot approve secret aliases'
+    );
+    expect(
+      policyFileProblems({
+        ...policy,
+        environmentGrants: {
+          production: {
+            audiences: [],
+            scopes: [],
+            secrets: ['EXTRA_PREVIEW_SECRET'],
+            dynamic: [],
+            localOnlySecrets: policy.localOnlySecrets,
+            aliases: undefined,
+          },
+        },
+      }).some(problem => problem.includes('EXTRA_PREVIEW_SECRET'))
+    ).toBe(true);
   });
 });

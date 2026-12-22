@@ -45,6 +45,7 @@ const githubClaims = {
   repository_owner_id: REPOSITORY_OWNER_ID,
   environment: ENVIRONMENT,
   ref: 'refs/heads/main',
+  ref_protected: 'true',
   event_name: 'schedule',
   job_workflow_ref: WORKFLOW,
   workflow_ref: WORKFLOW,
@@ -119,6 +120,7 @@ describe('shipped community dashboard policies', () => {
       repositoryOwnerId: REPOSITORY_OWNER_ID,
       environment: ENVIRONMENT,
       refs: ['refs/heads/main'],
+      requireRefProtected: true,
       jobWorkflowRefs: [WORKFLOW],
       events: ['schedule', 'workflow_dispatch'],
       directWorkflow: true,
@@ -379,6 +381,9 @@ describe('shipped community dashboard policies', () => {
     // directWorkflow: the listed file must be the run's own top-level workflow.
     { workflow_ref: WORKFLOW.replace('cron-sync.yml', 'lint.yml') },
     { event_name: 'push' },
+    // Branch protection is required: an unprotected main ref or a missing claim is refused.
+    { ref_protected: 'false' },
+    { ref_protected: undefined },
   ])('denies a different GitHub identity or invocation: %j', async overrides => {
     const token = await signToken(github, { ...githubClaims, ...overrides });
     expect(await verifier().verify(token)).toMatchObject({ status: 'denied' });

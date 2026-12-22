@@ -1,4 +1,8 @@
-import { adaptKiloMarketplaceYaml } from './kilo-marketplace';
+import {
+  adaptKiloMarketplaceYaml,
+  fetchKiloMarketplaceMcps,
+  invalidateKiloMarketplaceCache,
+} from './kilo-marketplace';
 import { adaptMcpRegistryList } from './mcp-registry';
 import { normalizeHomepageUrl } from './types';
 
@@ -248,5 +252,165 @@ items:
       ],
     });
     expect(page.items[0].homepageUrl).toBeNull();
+  });
+});
+
+describe('fetchKiloMarketplaceMcps', () => {
+  const CACHE_TTL_MS = 60 * 60 * 1000;
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    invalidateKiloMarketplaceCache();
+  });
+
+  afterEach(() => {
+    invalidateKiloMarketplaceCache();
+  });
+
+  it('caches the adapted catalog across calls', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(KILO_YAML));
+
+    const first = await fetchKiloMarketplaceMcps();
+    const second = await fetchKiloMarketplaceMcps();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(second).toBe(first);
+    expect(second.map(item => item.sourceId)).toEqual(['apify', 'mixed']);
+  });
+
+  it('coalesces concurrent cold requests onto a single fetch', async () => {
+    let resolveFetch!: (response: Response) => void;
+    const pendingResponse = new Promise<Response>(resolve => {
+      resolveFetch = resolve;
+    });
+    const fetchMock = jest.spyOn(global, 'fetch').mockReturnValue(pendingResponse);
+
+    const first = fetchKiloMarketplaceMcps();
+    const second = fetchKiloMarketplaceMcps();
+    const third = fetchKiloMarketplaceMcps();
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveFetch(new Response(KILO_YAML));
+    const [firstItems, secondItems, thirdItems] = await Promise.all([first, second, third]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(firstItems).toBe(secondItems);
+    expect(secondItems).toBe(thirdItems);
+  });
+
+  it('refetches after the cache TTL elapses', async () => {
+    let now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => new Response(KILO_YAML));
+
+    const first = await fetchKiloMarketplaceMcps();
+    now += CACHE_TTL_MS - 1;
+    const cached = await fetchKiloMarketplaceMcps();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cached).toBe(first);
+
+    now += 1;
+    const refreshed = await fetchKiloMarketplaceMcps();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(refreshed).not.toBe(first);
+    expect(refreshed).toEqual(first);
+  });
+
+  it('does not cache non-OK responses and retries on the next call', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(KILO_YAML));
+
+    await expect(fetchKiloMarketplaceMcps()).rejects.toThrow(
+      'The Kilo marketplace responded with 503.'
+    );
+    const items = await fetchKiloMarketplaceMcps();
+
+    expect(items.map(item => item.sourceId)).toEqual(['apify', 'mixed']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache validation failures and retries on the next call', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response('foo: bar'))
+      .mockResolvedValueOnce(new Response(KILO_YAML));
+
+    await expect(fetchKiloMarketplaceMcps()).rejects.toThrow(
+      'The Kilo marketplace file has an unexpected shape.'
+    );
+    await fetchKiloMarketplaceMcps();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache fetch failures and retries on the next call', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockRejectedValueOnce(new Error('The operation was aborted due to timeout'))
+      .mockResolvedValueOnce(new Response(KILO_YAML));
+
+    await expect(fetchKiloMarketplaceMcps()).rejects.toThrow(
+      'The operation was aborted due to timeout'
+    );
+    await fetchKiloMarketplaceMcps();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidating the cache forces a fresh fetch', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => new Response(KILO_YAML));
+
+    const first = await fetchKiloMarketplaceMcps();
+    invalidateKiloMarketplaceCache();
+    const second = await fetchKiloMarketplaceMcps();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(second).not.toBe(first);
+    expect(second).toEqual(first);
+  });
+
+  it('does not let a pre-invalidation in-flight request repopulate the cache', async () => {
+    let resolveFirst!: (response: Response) => void;
+    let resolveSecond!: (response: Response) => void;
+    const firstResponse = new Promise<Response>(resolve => {
+      resolveFirst = resolve;
+    });
+    const secondResponse = new Promise<Response>(resolve => {
+      resolveSecond = resolve;
+    });
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementationOnce(() => firstResponse)
+      .mockImplementationOnce(() => secondResponse);
+
+    const firstRequest = fetchKiloMarketplaceMcps();
+    invalidateKiloMarketplaceCache();
+    const secondRequest = fetchKiloMarketplaceMcps();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    resolveSecond(new Response(KILO_YAML));
+    const second = await secondRequest;
+    resolveFirst(
+      new Response(`
+items:
+  - id: stale
+    name: Stale
+    content: []
+`)
+    );
+    const first = await firstRequest;
+    expect(first.map(item => item.sourceId)).toEqual(['stale']);
+    expect(second.map(item => item.sourceId)).toEqual(['apify', 'mixed']);
+
+    const cached = await fetchKiloMarketplaceMcps();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cached).toBe(second);
   });
 });

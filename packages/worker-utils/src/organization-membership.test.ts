@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -16,7 +18,7 @@ function createMembershipDb(fixture: MembershipFixture) {
         [];
 
   const limit = vi.fn(async () => rows);
-  const where = vi.fn(() => ({ limit }));
+  const where = vi.fn((_condition?: unknown) => ({ limit }));
   const innerJoin = vi.fn(() => ({ where }));
   const from = vi.fn(() => ({ innerJoin }));
   const select = vi.fn(() => ({ from }));
@@ -67,6 +69,23 @@ describe('hasOrganizationAccess', () => {
     await expect(
       hasOrganizationAccess(db as never, { kiloUserId: 'usr_1', organizationId: 'org_1' })
     ).resolves.toBe(false);
+  });
+
+  it('excludes suspended and soft-deleted service accounts from the membership predicate', async () => {
+    const db = createMembershipDb({ kind: 'member' });
+
+    await hasOrganizationAccess(db as never, {
+      kiloUserId: 'usr_1',
+      organizationId: 'org_1',
+    });
+
+    const condition = db.where.mock.calls[0]?.[0] as SQL;
+    const rendered = new PgDialect().sqlToQuery(condition);
+    expect(rendered.sql).toContain('NOT EXISTS');
+    expect(rendered.sql).toContain('"inactive_service_account"');
+    expect(rendered.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
+    expect(rendered.sql).toContain('"inactive_service_account"."deleted_at" IS NOT NULL');
+    expect(rendered.params).toEqual(['org_1', 'usr_1']);
   });
 
   it('returns false when the user is a member of a soft-deleted org', async () => {

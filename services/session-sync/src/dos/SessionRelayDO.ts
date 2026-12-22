@@ -16,8 +16,14 @@ import {
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { sameTicket, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
-import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
+import {
+  sameTicket,
+  ticketSchema,
+  verifyLiveTicket,
+  verifyTicket,
+  type LiveTicket,
+} from '../live/ticket';
+import { isBoundedJson, tenantSchema, type Tenant } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
@@ -45,19 +51,9 @@ const eventSchema = z.strictObject({
   type: z.string().min(1).max(256),
   body: z.unknown().default(null).refine(isBoundedJson),
 });
+const relayTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-relay');
 const attachmentSchema = z.strictObject({
-  ticket: z.strictObject({
-    version: z.literal(1),
-    aud: z.literal('session-relay'),
-    env: z.string(),
-    tenant: tenantSchema,
-    sessionID: sessionIDSchema,
-    userID: z.string(),
-    role: z.enum(['runner', 'viewer', 'controller']),
-    sid: z.uuid().optional(),
-    exp: z.number(),
-    iat: z.number(),
-  }),
+  ticket: relayTicketSchema,
   subscribed: z.boolean(),
   reauthNotified: z.boolean(),
   closed: z.boolean(),
@@ -374,7 +370,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     this.alarmAt = null;
     this.sweep(true);
-    const users = new Map<string, WatchSubject>();
+    const users = new Map<string, Pick<LiveTicket, 'userID' | 'tenant' | 'sessionID'>>();
     for (const [ws, state] of this.sockets()) {
       if (
         state.ticket.role !== 'runner' &&

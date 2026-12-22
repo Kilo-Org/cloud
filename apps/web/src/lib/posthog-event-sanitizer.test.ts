@@ -1154,6 +1154,22 @@ process.stdout.write(JSON.stringify(event));`;
     expect(event.properties.$el_text).toBe(`${prefix}?next=profile`);
   });
 
+  it('removes continuation parameters after whitespace-separated tokens following closers', () => {
+    const canaryValue = 'canary-value-3a7c5e';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open https://app.kilo.ai/profile?x=1) &y=2 &token=${canaryValue}`,
+        attr__style: `background:url('/profile?x=1) &y=2 &token=${canaryValue}')`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.$el_text).toBe('Open https://app.kilo.ai/profile?x=1) &y=2 ');
+    expect(event.properties.attr__style).toBe("background:url('/profile?x=1) &y=2 ')");
+  });
+
   it('removes continuation parameters separated from closers by whitespace or controls', () => {
     const canaryValue = 'canary-value-9e3b5d';
     const spaced = sanitizePostHogEvent({

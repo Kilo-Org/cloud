@@ -595,17 +595,32 @@ function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
       nextCursor < value.length &&
       TRAILING_CLOSERS.has(value[nextCursor])
     ) {
-      while (nextCursor < value.length && TRAILING_CLOSERS.has(value[nextCursor])) {
-        const continuation = findCloserContinuation(value, nextCursor);
-        if (!continuation) break;
-        const prefix = value.slice(nextCursor, continuation.prefixEnd);
-        const continuationValue = value.slice(continuation.prefixEnd, continuation.tokenEnd);
+      while (nextCursor < value.length) {
+        let prefixEnd: number;
+        let tokenEnd: number;
+        if (TRAILING_CLOSERS.has(value[nextCursor])) {
+          const continuation = findCloserContinuation(value, nextCursor);
+          if (!continuation) break;
+          prefixEnd = continuation.prefixEnd;
+          tokenEnd = continuation.tokenEnd;
+        } else if (URL_WHITESPACE_CHAR.test(value[nextCursor])) {
+          const continuation = findWhitespaceQueryContinuation(value, nextCursor);
+          if (!continuation) break;
+          const ampIndex = value.indexOf('&', continuation.start);
+          if (ampIndex === -1 || ampIndex >= continuation.end) break;
+          prefixEnd = ampIndex;
+          tokenEnd = continuation.end;
+        } else {
+          break;
+        }
+        const prefix = value.slice(nextCursor, prefixEnd);
+        const continuationValue = value.slice(prefixEnd, tokenEnd);
         const nestedContinuation =
           depth < MAX_EMBEDDED_URL_DEPTH
             ? sanitizeEmbeddedUrls(continuationValue, 0, depth + 1)
             : continuationValue;
         closerContinuation += `${prefix}${sanitizeQueryContinuation(nestedContinuation)}`;
-        nextCursor = continuation.tokenEnd;
+        nextCursor = tokenEnd;
       }
     }
     result += `${value.slice(cursor, candidate.start)}${sanitized}${suffix}${closerContinuation}`;

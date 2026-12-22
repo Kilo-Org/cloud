@@ -4,6 +4,7 @@ import {
   cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
+  organization_memberships,
   passkey_credentials,
   pending_auth_links,
   platform_bot_grants,
@@ -14,7 +15,7 @@ import {
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -37,9 +38,15 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import {
-  deleteWorkerTrigger,
+  getWorkerTrigger,
   isWebhookAgentConfigured,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  dispatchWebhookTriggerDeletions,
+  enqueueTriggerDeletions,
+  INLINE_TRIGGER_DELETION_LIMIT,
+  pendingTriggerDeletionIdsForRecovery,
+} from '@/lib/webhook-agent/trigger-deletion-outbox';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
@@ -89,6 +96,69 @@ async function lockMailboxMethod(
 }
 
 /**
+ * Finds organization triggers created before their execution identity was
+ * recorded whose worker configuration still executes as the recovered account.
+ * The worker holds the authoritative identity, so those rows are resolved
+ * before the recovery transaction and passed into it by row id.
+ */
+async function findLegacyRunAsCreatorOrgTriggerIds(kiloUserId: string): Promise<string[]> {
+  const candidates = await db
+    .select({
+      id: cloud_agent_webhook_triggers.id,
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+      organizationId: cloud_agent_webhook_triggers.organization_id,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, cloud_agent_webhook_triggers.organization_id)
+    )
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, kiloUserId),
+        isNull(cloud_agent_webhook_triggers.execution_user_id),
+        isNull(cloud_agent_webhook_triggers.runs_as_creator)
+      )
+    );
+  if (candidates.length === 0) return [];
+  if (!isWebhookAgentConfigured()) {
+    throw new Error(
+      'Unable to resolve the execution user of organization triggers before account recovery'
+    );
+  }
+
+  const matched: string[] = [];
+  const concurrency = 5;
+  for (let offset = 0; offset < candidates.length; offset += concurrency) {
+    const batch = candidates.slice(offset, offset + concurrency);
+    const results = await Promise.all(
+      batch.map(async candidate => {
+        if (!candidate.organizationId) return null;
+        let result: Awaited<ReturnType<typeof getWorkerTrigger>>;
+        try {
+          result = await getWorkerTrigger(undefined, candidate.organizationId, candidate.triggerId);
+        } catch (error) {
+          throw new Error(
+            `Unable to resolve the execution user of organization trigger ${candidate.triggerId}`,
+            { cause: error }
+          );
+        }
+        if (result.found === 'error') {
+          throw new Error(
+            `Unable to resolve the execution user of organization trigger ${candidate.triggerId}: ${result.error}`
+          );
+        }
+        return result.found && result.config.executionUserId === kiloUserId ? candidate.id : null;
+      })
+    );
+    for (const id of results) {
+      if (id) matched.push(id);
+    }
+  }
+  return matched;
+}
+
+/**
  * Resets an account to magic-link sign-in and evicts whoever held it.
  *
  * The account keeps exactly one sign-in method, the email method for its
@@ -118,6 +188,8 @@ export async function resetAccountToMagicLink(
   const webSessionRotation = newPepperRotation();
   const actor = 'system:account-recovery';
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
+  const legacyRunAsCreatorOrgTriggerIds = await findLegacyRunAsCreatorOrgTriggerIds(kiloUserId);
+  const pendingTriggerDeletionIds = await pendingTriggerDeletionIdsForRecovery(kiloUserId);
   const apply = async (tx: DrizzleTransaction, held: boolean) => {
     const [user] = await tx
       .update(kilocode_users)
@@ -134,18 +206,36 @@ export async function resetAccountToMagicLink(
     await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
     // Personal webhook and scheduled triggers can mint fresh tokens with the
     // new API-token pepper or post directly to KiloClaw, so they must not
-    // survive recovery. Organization triggers are not the recovered account's
-    // personal authority and stay intact; their worker deletion happens after
-    // commit below because the trigger rows are gone once the transaction ends.
-    const deletedPersonalTriggers = await tx
+    // survive recovery. Organization triggers that run as this account are
+    // the same personal authority inside an organization and go too; other
+    // organization triggers stay intact. Worker deletion is queued in the
+    // same transaction and attempted after commit.
+    const triggerOwnerFilters = [
+      and(
+        eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+        isNull(cloud_agent_webhook_triggers.organization_id)
+      ),
+      eq(cloud_agent_webhook_triggers.execution_user_id, kiloUserId),
+      ...(legacyRunAsCreatorOrgTriggerIds.length > 0
+        ? [inArray(cloud_agent_webhook_triggers.id, legacyRunAsCreatorOrgTriggerIds)]
+        : []),
+    ];
+    const deletedTriggers = await tx
       .delete(cloud_agent_webhook_triggers)
-      .where(
-        and(
-          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
-          isNull(cloud_agent_webhook_triggers.organization_id)
-        )
-      )
-      .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+      .where(or(...triggerOwnerFilters))
+      .returning({
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+        userId: cloud_agent_webhook_triggers.user_id,
+        organizationId: cloud_agent_webhook_triggers.organization_id,
+      });
+    const triggerDeletionIds = await enqueueTriggerDeletions(
+      tx,
+      deletedTriggers.map(row => ({
+        triggerId: row.triggerId,
+        userId: row.userId,
+        organizationId: row.organizationId,
+      }))
+    );
     // Push tokens and activity tokens are device registrations. Both legacy
     // rows (no UTS grant) and UTS-stamped rows must stop receiving deliveries
     // immediately after recovery; a legacy device can otherwise keep receiving
@@ -291,7 +381,7 @@ export async function resetAccountToMagicLink(
       removedPasskeyCount,
       revokedSessionIds,
       reset,
-      deletedPersonalTriggerIds: deletedPersonalTriggers.map(row => row.triggerId),
+      triggerDeletionIds,
     };
   };
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
@@ -350,24 +440,20 @@ export async function resetAccountToMagicLink(
 
   if (!outcome) return null;
 
-  if (isWebhookAgentConfigured()) {
-    for (const triggerId of outcome.deletedPersonalTriggerIds) {
-      try {
-        const result = await deleteWorkerTrigger(kiloUserId, undefined, triggerId);
-        if (!result.success) {
-          console.warn(
-            '[account-recovery] Failed to delete worker trigger after recovery:',
-            triggerId,
-            result.error
-          );
-        }
-      } catch (error) {
-        console.warn(
-          '[account-recovery] Failed to delete worker trigger after recovery:',
-          triggerId,
-          error
-        );
-      }
+  const deletionIds = [
+    ...new Set([...outcome.triggerDeletionIds, ...pendingTriggerDeletionIds]),
+  ].slice(0, INLINE_TRIGGER_DELETION_LIMIT);
+  if (deletionIds.length > 0) {
+    try {
+      await dispatchWebhookTriggerDeletions({
+        ids: deletionIds,
+        includeScheduled: true,
+      });
+    } catch (error) {
+      console.warn(
+        '[account-recovery] Failed to dispatch queued trigger deletions after recovery:',
+        error
+      );
     }
   }
 

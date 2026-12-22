@@ -27,6 +27,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('runs the trigger deletion outbox drainer every minute', () => {
+    expect(vercelConfig.schedules['dispatch-webhook-trigger-deletions']).toEqual({
+      schedule: '* * * * *',
+      path: '/api/cron/dispatch-webhook-trigger-deletions',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules each path once', () => {
     const paths = schedules.map(schedule => schedule.path);
 

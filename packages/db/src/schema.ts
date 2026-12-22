@@ -6704,6 +6704,14 @@ export const cloud_agent_webhook_triggers = pgTable(
     profile_id: uuid('profile_id').references(() => agent_environment_profiles.id, {
       onDelete: 'restrict',
     }),
+    // Organization triggers created with `runAsCreator` execute as this user.
+    // Null for organization triggers that execute as the organization and for
+    // rows created before the execution identity was recorded.
+    execution_user_id: text('execution_user_id'),
+    // Records the execution identity chosen when an organization trigger was
+    // created: true for runAsCreator, false for organization-run, and null for
+    // personal triggers and organization triggers created before this column.
+    runs_as_creator: boolean('runs_as_creator'),
     created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull(),
@@ -6771,6 +6779,49 @@ export const cloud_agent_webhook_triggers = pgTable(
 
 export type WebhookTrigger = typeof cloud_agent_webhook_triggers.$inferSelect;
 export type NewWebhookTrigger = typeof cloud_agent_webhook_triggers.$inferInsert;
+
+/**
+ * Durable queue for worker trigger deletions. Recovery removes trigger rows
+ * from PostgreSQL in its transaction and records one row per trigger here so
+ * the worker deletion is retried by cron if the inline attempt fails or the
+ * process stops before it runs.
+ */
+export const webhook_trigger_deletion_outbox = pgTable(
+  'webhook_trigger_deletion_outbox',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    user_id: text('user_id'),
+    organization_id: uuid('organization_id'),
+    trigger_id: text('trigger_id').notNull(),
+    status: text()
+      .$type<'pending' | 'sending' | 'delivered' | 'failed'>()
+      .notNull()
+      .default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    next_attempt_at: timestamp('next_attempt_at', { withTimezone: true, mode: 'string' }),
+    claimed_at: timestamp('claimed_at', { withTimezone: true, mode: 'string' }),
+    created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    delivered_at: timestamp('delivered_at', { withTimezone: true, mode: 'string' }),
+    last_error: text('last_error'),
+  },
+  table => [
+    index('IDX_webhook_trigger_deletion_outbox_due').on(table.status, table.next_attempt_at),
+    index('IDX_webhook_trigger_deletion_outbox_user').on(table.user_id),
+    check(
+      'CHK_webhook_trigger_deletion_outbox_owner',
+      sql`(
+        (${table.user_id} IS NOT NULL AND ${table.organization_id} IS NULL) OR
+        (${table.user_id} IS NULL AND ${table.organization_id} IS NOT NULL)
+      )`
+    ),
+  ]
+);
+
+export type WebhookTriggerDeletionOutboxRow = typeof webhook_trigger_deletion_outbox.$inferSelect;
+export type NewWebhookTriggerDeletionOutboxRow =
+  typeof webhook_trigger_deletion_outbox.$inferInsert;
 
 export const magic_link_tokens = pgTable(
   'magic_link_tokens',

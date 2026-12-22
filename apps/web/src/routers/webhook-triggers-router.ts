@@ -1093,6 +1093,8 @@ export const webhookTriggersRouter = createTRPCRouter({
             github_repo: input.githubRepo ?? null,
             is_active: true,
             profile_id: input.profileId ?? null,
+            execution_user_id: input.organizationId && input.runAsCreator ? userId : null,
+            runs_as_creator: input.organizationId ? Boolean(input.runAsCreator) : null,
             cron_expression: input.cronExpression ?? null,
             cron_timezone: input.cronTimezone ?? 'UTC',
           })

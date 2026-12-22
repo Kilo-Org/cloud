@@ -91,6 +91,7 @@ import {
   kilo_pass_store_purchases,
   kilo_pass_subscriptions,
   cloud_agent_webhook_triggers,
+  webhook_trigger_deletion_outbox,
   cloud_agent_workspace_folders,
   cloud_agent_worktrees,
   cloud_agent_pr_watches,
@@ -2685,6 +2686,14 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
+  await tx
+    .delete(webhook_trigger_deletion_outbox)
+    .where(
+      and(
+        eq(webhook_trigger_deletion_outbox.user_id, userId),
+        inArray(webhook_trigger_deletion_outbox.status, ['delivered', 'failed'])
+      )
+    );
   // Organization triggers can retain a creator's personal profile reference.
   // Keep those triggers while releasing the profile FK before profile deletion.
   await tx

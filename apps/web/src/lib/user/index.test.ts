@@ -52,6 +52,7 @@ import {
   code_indexing_manifest,
   code_indexing_search,
   cloud_agent_webhook_triggers,
+  webhook_trigger_deletion_outbox,
   user_admin_notes,
   magic_link_tokens,
   device_sessions,
@@ -557,6 +558,7 @@ describe('User', () => {
     await db.delete(code_indexing_manifest);
     await db.delete(code_indexing_search);
     await db.delete(cloud_agent_webhook_triggers);
+    await db.delete(webhook_trigger_deletion_outbox);
     await db.delete(cloud_agent_environment_setup_runs);
     await db.delete(cloud_agent_environments);
     await db.delete(agent_environment_profiles);
@@ -4883,6 +4885,31 @@ describe('User', () => {
       await db
         .insert(organization_memberships)
         .values({ organization_id: organization.id, kilo_user_id: user.id, role: 'member' });
+      await db.insert(webhook_trigger_deletion_outbox).values([
+        {
+          user_id: user.id,
+          trigger_id: 'deleted-personal-trigger-worker',
+          status: 'pending',
+        },
+        {
+          user_id: user.id,
+          trigger_id: 'deleted-personal-trigger-sending-worker',
+          status: 'sending',
+          claimed_at: new Date().toISOString(),
+        },
+        {
+          user_id: user.id,
+          trigger_id: 'deleted-personal-trigger-delivered-worker',
+          status: 'delivered',
+          delivered_at: new Date().toISOString(),
+        },
+        {
+          user_id: user.id,
+          trigger_id: 'deleted-personal-trigger-failed-worker',
+          status: 'failed',
+          last_error: 'worker unavailable',
+        },
+      ]);
       const [deletedProfile, otherProfile, organizationProfile] = await db
         .insert(agent_environment_profiles)
         .values([
@@ -4956,6 +4983,16 @@ describe('User', () => {
           .from(agent_environment_profiles)
           .where(inArray(agent_environment_profiles.id, [otherProfile.id, organizationProfile.id]))
       ).toEqual(expect.arrayContaining([{ id: otherProfile.id }, { id: organizationProfile.id }]));
+      expect(
+        await db
+          .select({ triggerId: webhook_trigger_deletion_outbox.trigger_id })
+          .from(webhook_trigger_deletion_outbox)
+          .where(eq(webhook_trigger_deletion_outbox.user_id, user.id))
+          .orderBy(webhook_trigger_deletion_outbox.trigger_id)
+      ).toEqual([
+        { triggerId: 'deleted-personal-trigger-sending-worker' },
+        { triggerId: 'deleted-personal-trigger-worker' },
+      ]);
     });
 
     it('removes personal sandbox allocation settings while keeping the organization rows', async () => {

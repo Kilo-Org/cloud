@@ -139,6 +139,7 @@ describe('cli_sessions_v2 user session index', () => {
       'IDX_cli_sessions_v2_live_roster_active',
       'IDX_cli_sessions_v2_standalone_organization',
       'IDX_cli_sessions_v2_standalone_user',
+      'IDX_cli_sessions_v2_standalone_session_scope',
       'IDX_cli_sessions_v2_user_cloud_agent_created',
     ]);
 

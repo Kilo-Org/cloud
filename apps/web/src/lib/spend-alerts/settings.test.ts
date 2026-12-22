@@ -451,6 +451,92 @@ describe('saveSpendAlertSettings', () => {
     expect(stored.rules.filter(rule => rule.kind === 'threshold')).toHaveLength(1);
     expect(stored.rules.filter(rule => rule.kind === 'anomaly')).toHaveLength(1);
   });
+
+  it('upserts one canonical row and reads it for any organization id casing', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-casing-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert casing org', owner.id);
+    const uppercaseId = organization.id.toUpperCase();
+    const mixedCaseId = [...organization.id]
+      .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char))
+      .join('');
+
+    try {
+      await db.insert(microdollar_usage).values({
+        ...modelUsage(owner.id, 0, 42),
+        organization_id: organization.id,
+      });
+
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: organization.id },
+        {
+          enabled: true,
+          rules: [
+            ruleConfig({ kind: 'threshold', thresholdMicrodollars: 1_000_000, windowHours: 24 }),
+            ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+          ],
+        }
+      );
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: uppercaseId },
+        {
+          enabled: true,
+          rules: [
+            ruleConfig({ kind: 'threshold', thresholdMicrodollars: 2_000_000, windowHours: 24 }),
+            ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+          ],
+        }
+      );
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: mixedCaseId },
+        {
+          enabled: true,
+          rules: [
+            ruleConfig({ kind: 'threshold', thresholdMicrodollars: 3_000_000, windowHours: 24 }),
+            ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+          ],
+        }
+      );
+
+      const rows = await db
+        .select({
+          scopeKey: spend_alert_settings.scope_key,
+          organizationId: spend_alert_settings.organization_id,
+        })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, organization.id));
+      expect(rows).toEqual([
+        {
+          scopeKey: organizationScopeKey(organization.id),
+          organizationId: organization.id,
+        },
+      ]);
+
+      for (const casing of [organization.id, uppercaseId, mixedCaseId]) {
+        const stored = await readSpendAlertSettings(db, {
+          type: 'organization',
+          organizationId: casing,
+        });
+        expect(stored).toMatchObject({
+          scopeKey: organizationScopeKey(organization.id),
+          enabled: true,
+          spend: { spend24hMicrodollars: 42 },
+        });
+        expect(stored.rules.find(rule => rule.kind === 'threshold')?.thresholdMicrodollars).toBe(
+          3_000_000
+        );
+      }
+    } finally {
+      await db
+        .delete(microdollar_usage)
+        .where(eq(microdollar_usage.organization_id, organization.id));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
+  });
 });
 
 describe('authorizedBillingContacts', () => {

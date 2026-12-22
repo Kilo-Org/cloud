@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
+  spend_alert_settings,
   user_notification_preferences,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -14,6 +15,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { createCallerForUser as CreateCallerForUser } from '@/routers/test-utils';
 import type * as EffectiveMembership from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { organizationScopeKey } from '@/lib/spend-alerts/settings';
 
 let createCallerForUser: typeof CreateCallerForUser;
 
@@ -271,6 +273,35 @@ describe('spendAlertRouter', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
     expect(preferences).toEqual([]);
+  });
+
+  it('normalizes organization id casing to one canonical settings row', async () => {
+    const caller = await createCallerForUser(billingManager.id);
+    const uppercaseId = organization.id.toUpperCase();
+    const mixedCaseId = [...organization.id]
+      .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char))
+      .join('');
+
+    await caller.spendAlerts.save({
+      organizationId: uppercaseId,
+      enabled: true,
+      rules: [{ ...VALID_RULES[0], threshold: 275 }, VALID_RULES[1]],
+    });
+    await caller.spendAlerts.save({
+      organizationId: mixedCaseId,
+      enabled: true,
+      rules: [{ ...VALID_RULES[0], threshold: 325 }, VALID_RULES[1]],
+    });
+
+    const fetched = await caller.spendAlerts.get({ organizationId: uppercaseId });
+    expect(fetched).toMatchObject({ scope: 'organization', enabled: true, canManage: true });
+    expect(fetched.rules?.find(rule => rule.kind === 'threshold')?.threshold).toBe(325);
+
+    const rows = await db
+      .select({ scopeKey: spend_alert_settings.scope_key })
+      .from(spend_alert_settings)
+      .where(eq(spend_alert_settings.organization_id, organization.id));
+    expect(rows).toEqual([{ scopeKey: organizationScopeKey(organization.id) }]);
   });
 
   it('preserves a viewer’s notification opt-out when saving push rules', async () => {

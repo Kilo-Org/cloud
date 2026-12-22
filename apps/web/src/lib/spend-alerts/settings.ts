@@ -156,7 +156,7 @@ export async function readSpendAlertSettings(
   database: DbOrTx,
   scope: SpendAlertScope
 ): Promise<SpendAlertSettings> {
-  const scopeKey = spendAlertScopeKey(scope);
+  const scopeKey = spendAlertScopeKey(canonicalizeOrganizationScope(scope));
 
   return inTransaction(database, async tx => {
     // Bound the on-demand history read without changing a caller-owned transaction.
@@ -246,15 +246,17 @@ export async function writeSpendAlertSettings(
   scope: SpendAlertScope,
   input: SaveSpendAlertSettingsInput
 ): Promise<void> {
-  const scopeKey = spendAlertScopeKey(scope);
+  const canonicalScope = canonicalizeOrganizationScope(scope);
+  const scopeKey = spendAlertScopeKey(canonicalScope);
 
   await inTransaction(database, async tx => {
     const [settingsRow] = await tx
       .insert(spend_alert_settings)
       .values({
         scope_key: scopeKey,
-        kilo_user_id: scope.type === 'personal' ? scope.userId : null,
-        organization_id: scope.type === 'organization' ? scope.organizationId : null,
+        kilo_user_id: canonicalScope.type === 'personal' ? canonicalScope.userId : null,
+        organization_id:
+          canonicalScope.type === 'organization' ? canonicalScope.organizationId : null,
         enabled: input.enabled,
       })
       .onConflictDoUpdate({
@@ -356,6 +358,12 @@ export function canonicalOrganizationId(organizationId: string): string {
   return ORGANIZATION_ID_PATTERN.test(organizationId)
     ? organizationId.toLowerCase()
     : organizationId;
+}
+
+function canonicalizeOrganizationScope(scope: SpendAlertScope): SpendAlertScope {
+  return scope.type === 'organization'
+    ? { type: 'organization', organizationId: canonicalOrganizationId(scope.organizationId) }
+    : scope;
 }
 
 /**

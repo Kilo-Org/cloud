@@ -50,6 +50,7 @@ import {
   exa_usage_log,
   impact_referral_reward_decisions,
   impact_referral_rewards,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_scheduled_changes,
@@ -556,25 +557,60 @@ async function getLatestBaseCreditsForSubscription(subscriptionId: string): Prom
 async function getKiloPassIssuanceCreditHistoryRows(
   subscriptionId: string
 ): Promise<KiloPassCreditHistoryRow[]> {
-  return db
-    .select({
-      id: kilo_pass_issuance_items.id,
-      kind: kilo_pass_issuance_items.kind,
-      amountUsd: kilo_pass_issuance_items.amount_usd,
-      createdAt: credit_transactions.created_at,
-      description: credit_transactions.description,
-      expiryDate: credit_transactions.expiry_date,
-    })
-    .from(kilo_pass_issuance_items)
-    .innerJoin(
-      kilo_pass_issuances,
-      eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
-    )
-    .innerJoin(
-      credit_transactions,
-      eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
-    )
-    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId));
+  const [issuanceItemRows, upgradeTopUpRows] = await Promise.all([
+    db
+      .select({
+        id: kilo_pass_issuance_items.id,
+        kind: kilo_pass_issuance_items.kind,
+        amountUsd: kilo_pass_issuance_items.amount_usd,
+        createdAt: credit_transactions.created_at,
+        description: credit_transactions.description,
+        expiryDate: credit_transactions.expiry_date,
+      })
+      .from(kilo_pass_issuance_items)
+      .innerJoin(
+        kilo_pass_issuances,
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
+      )
+      .innerJoin(
+        credit_transactions,
+        eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
+      )
+      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId)),
+    db
+      .select({
+        id: credit_transactions.id,
+        amountMicrodollars: credit_transactions.amount_microdollars,
+        createdAt: credit_transactions.created_at,
+        description: credit_transactions.description,
+        expiryDate: credit_transactions.expiry_date,
+      })
+      .from(kilo_pass_audit_log)
+      .innerJoin(
+        credit_transactions,
+        eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
+      )
+      .where(
+        and(
+          eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
+          eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+          eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+          sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
+        )
+      ),
+  ]);
+
+  return [
+    ...issuanceItemRows,
+    ...upgradeTopUpRows.map(row => ({
+      id: row.id,
+      kind: KiloPassIssuanceItemKind.Base,
+      amountUsd: roundToCents(fromMicrodollars(row.amountMicrodollars)),
+      createdAt: row.createdAt,
+      description: row.description,
+      expiryDate: row.expiryDate,
+    })),
+  ];
 }
 
 async function getStoreUpgradeCreditHistoryRows(params: {

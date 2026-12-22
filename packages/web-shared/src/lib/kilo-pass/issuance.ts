@@ -419,6 +419,7 @@ export async function issueBaseCreditsForIssuance(
           policy: credit_transactions.paid_credit_policy,
           stripePaymentId: credit_transactions.stripe_payment_id,
           issueMonth: kilo_pass_issuances.issue_month,
+          issuanceCreatedAt: kilo_pass_issuances.created_at,
           stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id,
         })
         .from(kilo_pass_issuances)
@@ -442,9 +443,10 @@ export async function issueBaseCreditsForIssuance(
         .limit(1);
 
   // If the latest `stripe_invoice` header was promoted from a raced `cron` issuance
-  // (its Base credit_transaction has a `kilo-pass-yearly-base:` payment ID), check any
-  // upgrade top-up transaction first, then derive the paid term's policy from the
-  // promoted issuance month so post-cutoff upgrades do not inherit a prior `legacy` term.
+  // (its Base credit_transaction has a `kilo-pass-yearly-base:` payment ID), honor any
+  // explicit upgrade top-up transaction's policy; only when no top-up row exists (e.g.
+  // backfill-promoted historical headers), derive policy from the actual invoice-handled
+  // or header timestamp rather than the first of the issuance month.
   let inheritedTermPolicy: 'legacy' | 'one_year' =
     termCredit?.policy === 'one_year' ? 'one_year' : 'legacy';
   if (
@@ -453,6 +455,7 @@ export async function issueBaseCreditsForIssuance(
     inheritedTermPolicy !== 'one_year' &&
     termCredit.stripePaymentId?.startsWith('kilo-pass-yearly-base:')
   ) {
+    let foundExplicitTopUp = false;
     if (termCredit.stripeInvoiceId) {
       const [topUpCredit] = await tx
         .select({ policy: credit_transactions.paid_credit_policy })
@@ -467,15 +470,32 @@ export async function issueBaseCreditsForIssuance(
           )
         )
         .limit(1);
-      if (topUpCredit?.policy === 'one_year') {
-        inheritedTermPolicy = 'one_year';
+      if (topUpCredit) {
+        foundExplicitTopUp = true;
+        inheritedTermPolicy = topUpCredit.policy === 'one_year' ? 'one_year' : 'legacy';
       }
     }
-    if (
-      inheritedTermPolicy !== 'one_year' &&
-      getPaidCreditTerms('pass', `${termCredit.issueMonth}T00:00:00.000Z`) === 'one_year'
-    ) {
-      inheritedTermPolicy = 'one_year';
+    if (!foundExplicitTopUp) {
+      let termTimestamp = termCredit.issuanceCreatedAt;
+      if (termCredit.stripeInvoiceId) {
+        const [handledAudit] = await tx
+          .select({ createdAt: kilo_pass_audit_log.created_at })
+          .from(kilo_pass_audit_log)
+          .where(
+            and(
+              eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
+              eq(kilo_pass_audit_log.stripe_invoice_id, termCredit.stripeInvoiceId),
+              eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.KiloPassInvoicePaidHandled),
+              eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success)
+            )
+          )
+          .orderBy(asc(kilo_pass_audit_log.created_at))
+          .limit(1);
+        if (handledAudit?.createdAt) {
+          termTimestamp = handledAudit.createdAt;
+        }
+      }
+      inheritedTermPolicy = getPaidCreditTerms('pass', termTimestamp);
     }
   }
 

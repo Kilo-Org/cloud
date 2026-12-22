@@ -518,6 +518,149 @@ test('promoted post-cutoff cron header grants one_year on subsequent cron months
   });
 });
 
+test('promoted Oct 28 post-cutoff cron header without top-up row grants one_year on Month 2, and explicit legacy top-up is not overridden', async () => {
+  // Case 1: Oct 28, 2026 (after 2026-10-27T12:00:00Z cutoff) has issue_month = 2026-10-01.
+  // Backfill-promoted headers have no top-up row and must evaluate the actual timestamp, not 2026-10-01.
+  const userOct = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+  const { subscriptionId: subOct } = await createTestSubscription({
+    kiloUserId: userOct.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-28T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const initial = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-06-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_oct_legacy_${crypto.randomUUID()}`,
+    });
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subOct,
+      issuanceId: initial.issuanceId,
+      kiloUserId: userOct.id,
+      amountUsd: 19,
+      stripeInvoiceId: `in_oct_legacy_${crypto.randomUUID()}`,
+      description: 'Legacy annual Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-28T00:00:00.000Z', terms: 'legacy' },
+    });
+
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    await tx
+      .update(kilo_pass_issuances)
+      .set({ created_at: '2026-10-28T15:00:00.000Z' })
+      .where(eq(kilo_pass_issuances.id, raced.issuanceId));
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subOct,
+      issuanceId: raced.issuanceId,
+      kiloUserId: userOct.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subOct}:2026-10-01`,
+      description: 'Raced Oct 28 cron Month 1',
+      issuedAt: '2026-10-28T15:00:00.000Z',
+    });
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_oct_promoted_${crypto.randomUUID()}`,
+    });
+
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subOct,
+      issuanceId: month2.issuanceId,
+      kiloUserId: userOct.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subOct}:2026-11-01`,
+      description: 'Month 2 after Oct 28 promoted upgrade',
+      issuedAt: '2026-11-28T15:00:00.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('one_year');
+  });
+
+  // Case 2: Explicit `legacy` upgrade top-up row in a post-cutoff month must be preserved,
+  // not overridden to `one_year` by the fallback timestamp check.
+  const userLegacyTopUp = await insertTestUser({
+    total_microdollars_acquired: 0,
+    microdollars_used: 0,
+  });
+  const { subscriptionId: subLegacyTopUp } = await createTestSubscription({
+    kiloUserId: userLegacyTopUp.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-01T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const promotedInvoiceId = `in_legacy_topup_${crypto.randomUUID()}`;
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subLegacyTopUp,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subLegacyTopUp,
+      issuanceId: raced.issuanceId,
+      kiloUserId: userLegacyTopUp.id,
+      amountUsd: 19,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subLegacyTopUp}:2026-11-01`,
+      description: 'Raced cron Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-01T00:00:00.000Z', terms: 'legacy' },
+    });
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subLegacyTopUp,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: promotedInvoiceId,
+    });
+    await tx.insert(credit_transactions).values({
+      kilo_user_id: userLegacyTopUp.id,
+      is_free: false,
+      amount_microdollars: 30_000_000,
+      stripe_payment_id: `kilo-pass-base-upgrade-topup:${promotedInvoiceId}:2026-11-01`,
+      description: 'Explicit legacy top-up',
+      paid_credit_policy: 'legacy',
+      original_baseline_microdollars_used: 0,
+    });
+
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subLegacyTopUp,
+      issueMonth: '2026-12-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subLegacyTopUp,
+      issuanceId: month2.issuanceId,
+      kiloUserId: userLegacyTopUp.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subLegacyTopUp}:2026-12-01`,
+      description: 'Month 2 after explicit legacy top-up',
+      issuedAt: '2026-12-17T08:50:28.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('legacy');
+  });
+});
+
 test('bonus issuance creates expiry and correct baseline microdollars_used', async () => {
   const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 123 });
   const { subscriptionId } = await createTestSubscription({

@@ -395,6 +395,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
 
   // Invoice fees and prorations do not identify the paid yearly product service period.
   let yearlyBillingCycleStartSeconds: number | null = null;
+  let previousYearlyInvoiceId: string | null = null;
   let yearlyPaidCreditTerms: 'legacy' | 'one_year' = 'legacy';
   for (const inv of recentInvoices.data) {
     // Skip the invoice that triggered this handler — we want the *previous*
@@ -424,6 +425,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
 
       if (effectiveAtUtc.unix() >= periodStart && effectiveAtUtc.unix() <= periodEnd) {
         yearlyBillingCycleStartSeconds = periodStart;
+        previousYearlyInvoiceId = inv.id;
         const credit = await tx.query.credit_transactions.findFirst({
           where: eq(credit_transactions.stripe_payment_id, inv.id),
           columns: { paid_credit_policy: true },
@@ -442,12 +444,52 @@ async function maybeIssueYearlyRemainingCredits(params: {
   }
 
   const cycleStartUtc = dayjs.unix(yearlyBillingCycleStartSeconds).utc();
+  const cycleStartIso = cycleStartUtc.toISOString();
+  const cycleEndMs = cycleStartUtc.add(12, 'month').valueOf();
   const monthsElapsed = Math.max(0, effectiveAtUtc.diff(cycleStartUtc, 'month'));
   const remainingMonths = monthsElapsed >= 12 ? 0 : 12 - monthsElapsed;
   const monthlyPriceUsd = KILO_PASS_TIER_CONFIG[effectiveFromTier].monthlyPriceUsd;
   const remainingBaseUsd = remainingMonths * monthlyPriceUsd;
 
   if (remainingBaseUsd <= 0) return false;
+
+  // Enforce per-subscription + billing-cycle idempotency so two released/paid changes
+  // referencing the same prior yearly billing cycle cannot both cash out remaining credits.
+  const priorCycleGrants = await tx
+    .select({ payload: kilo_pass_audit_log.payload })
+    .from(kilo_pass_audit_log)
+    .where(
+      and(
+        eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.IssueYearlyRemainingCredits),
+        eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success)
+      )
+    );
+  const alreadyIssuedForCycle = priorCycleGrants.some(entry => {
+    const payload = entry.payload as Record<string, unknown> | null;
+    if (!payload) return false;
+    if (
+      previousYearlyInvoiceId !== null &&
+      typeof payload.priorYearlyInvoiceId === 'string' &&
+      payload.priorYearlyInvoiceId === previousYearlyInvoiceId
+    ) {
+      return true;
+    }
+    if (typeof payload.cycleStartAt === 'string') {
+      return payload.cycleStartAt === cycleStartIso;
+    }
+    if (typeof payload.effectiveAt === 'string') {
+      const priorEffective = dayjs(payload.effectiveAt).utc();
+      if (priorEffective.isValid()) {
+        const ms = priorEffective.valueOf();
+        return ms > cycleStartUtc.valueOf() && ms < cycleEndMs;
+      }
+    }
+    return false;
+  });
+  if (alreadyIssuedForCycle) {
+    return false;
+  }
 
   const amountCents = Math.round(remainingBaseUsd * 100);
 
@@ -510,6 +552,8 @@ async function maybeIssueYearlyRemainingCredits(params: {
       scheduledChangeId: row.id,
       fromTier: effectiveFromTier,
       effectiveAt: row.effective_at,
+      ...(previousYearlyInvoiceId ? { priorYearlyInvoiceId: previousYearlyInvoiceId } : {}),
+      cycleStartAt: cycleStartIso,
       monthsElapsed,
       remainingMonths,
       remainingBaseUsd,
@@ -1052,7 +1096,30 @@ export async function handleKiloPassInvoicePaid(params: {
           .orderBy(asc(kilo_pass_issuances.issue_month));
 
         for (const baseItem of underfundedBaseItems) {
-          const existingAmountCents = Math.round(baseItem.amountUsd * 100);
+          // Leave `kilo_pass_issuance_items.amount_usd` immutable so it always matches its
+          // linked cron `credit_transactions` row; compute prior top-ups from audit-linked
+          // `kilo-pass-base-upgrade-topup:` transactions instead.
+          const [existingTopUps] = await tx
+            .select({
+              totalMicrodollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+            })
+            .from(kilo_pass_audit_log)
+            .innerJoin(
+              credit_transactions,
+              eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
+            )
+            .where(
+              and(
+                eq(kilo_pass_audit_log.kilo_pass_subscription_id, kiloPassSubscriptionId),
+                eq(kilo_pass_audit_log.related_monthly_issuance_id, baseItem.issuanceId),
+                eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+                eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+                sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
+              )
+            );
+          const existingAmountCents =
+            Math.round(baseItem.amountUsd * 100) +
+            Math.round((existingTopUps?.totalMicrodollars ?? 0) / 10_000);
           const shortfallCents = targetAmountCents - existingAmountCents;
           if (shortfallCents <= 0) continue;
 
@@ -1077,10 +1144,6 @@ export async function handleKiloPassInvoicePaid(params: {
             }
           );
           if (topUpOk) {
-            await tx
-              .update(kilo_pass_issuance_items)
-              .set({ amount_usd: targetAmountCents / 100 })
-              .where(eq(kilo_pass_issuance_items.id, baseItem.itemId));
             await appendKiloPassAuditLog(tx, {
               action: KiloPassAuditLogAction.BaseCreditsIssued,
               result: KiloPassAuditLogResult.Success,
@@ -1163,8 +1226,7 @@ export async function handleKiloPassInvoicePaid(params: {
         if (latestUser) {
           const shortfallMicrodollars = toMicrodollars(totalTopUpShortfallCents / 100);
           const targetThreshold =
-            latestUser.kilo_pass_threshold !== null &&
-            latestUser.kilo_pass_threshold > latestUser.microdollars_used
+            latestUser.kilo_pass_threshold !== null
               ? latestUser.kilo_pass_threshold + shortfallMicrodollars
               : latestUser.microdollars_used + shortfallMicrodollars;
           const nextThreshold = Math.min(targetThreshold, latestUser.total_microdollars_acquired);

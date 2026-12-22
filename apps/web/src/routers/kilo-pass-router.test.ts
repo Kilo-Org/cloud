@@ -8,6 +8,7 @@ import {
   compute_usage_charge,
   credit_transactions,
   exa_usage_log,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_pause_events,
@@ -25,6 +26,8 @@ import {
   user_affiliate_attributions,
 } from '@kilocode/db/schema';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
   KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
@@ -4498,6 +4501,7 @@ describe('kiloPassRouter', () => {
     });
 
     it('yearly cadence uptier uses nextYearlyIssueAt for effectiveAt', async () => {
+      freezeKiloPassClock('2026-06-01T00:00:00.000Z');
       const stripeMock = getStripeMock();
       const now = new Date('2026-01-01T00:00:00.000Z');
       const nextYearlyIssueAt = new Date('2027-01-01T00:00:00.000Z').toISOString();
@@ -4638,6 +4642,7 @@ describe('kiloPassRouter', () => {
     });
 
     it('yearly tier upgrade resets billing cycle anchor and does not prorate (remaining credits issued separately)', async () => {
+      freezeKiloPassClock('2026-06-01T00:00:00.000Z');
       const stripeMock = getStripeMock();
       const now = new Date('2026-01-01T00:00:00.000Z');
       const nextYearlyIssueAt = new Date('2027-01-01T00:00:00.000Z').toISOString();
@@ -5904,6 +5909,107 @@ describe('kiloPassRouter', () => {
         { amountUsd: -9.5, kind: KiloPassIssuanceItemKind.Base },
         { amountUsd: 19, kind: KiloPassIssuanceItemKind.Base },
       ]);
+    });
+
+    it('includes audit-linked Stripe base upgrade top-ups as distinct rows with their own description and expiry', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-history-base-topup@example.com',
+      });
+      const stripeSubId = `sub_history_topup_${crypto.randomUUID()}`;
+      const [subscription] = await db
+        .insert(kilo_pass_subscriptions)
+        .values({
+          kilo_user_id: user.id,
+          provider_subscription_id: stripeSubId,
+          stripe_subscription_id: stripeSubId,
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Yearly,
+          status: 'active',
+          cancel_at_period_end: false,
+          current_streak_months: 1,
+          started_at: '2026-10-10T08:50:43.000Z',
+          next_yearly_issue_at: '2027-01-10T08:50:43.000Z',
+        })
+        .returning({ id: kilo_pass_subscriptions.id });
+      if (!subscription) throw new Error('Expected subscription');
+
+      const [issuance] = await db
+        .insert(kilo_pass_issuances)
+        .values({
+          kilo_pass_subscription_id: subscription.id,
+          issue_month: '2026-12-01',
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: `in_history_topup_${crypto.randomUUID()}`,
+        })
+        .returning({ id: kilo_pass_issuances.id });
+      if (!issuance) throw new Error('Expected issuance');
+
+      const [cronBaseCredit] = await db
+        .insert(credit_transactions)
+        .values({
+          kilo_user_id: user.id,
+          is_free: false,
+          amount_microdollars: 19_000_000,
+          stripe_payment_id: `kilo-pass-yearly-base:${subscription.id}:2026-12-01`,
+          description: 'Kilo Pass monthly base credits (tier19, yearly)',
+          expiry_date: null,
+          created_at: '2026-12-10T09:00:00.000Z',
+          original_baseline_microdollars_used: 0,
+        })
+        .returning({ id: credit_transactions.id });
+      if (!cronBaseCredit) throw new Error('Expected cronBaseCredit');
+
+      await db.insert(kilo_pass_issuance_items).values({
+        kilo_pass_issuance_id: issuance.id,
+        kind: KiloPassIssuanceItemKind.Base,
+        credit_transaction_id: cronBaseCredit.id,
+        amount_usd: 19,
+        created_at: '2026-12-10T09:00:00.000Z',
+      });
+
+      const [topUpCredit] = await db
+        .insert(credit_transactions)
+        .values({
+          kilo_user_id: user.id,
+          is_free: false,
+          amount_microdollars: 30_000_000,
+          stripe_payment_id: `kilo-pass-base-upgrade-topup:in_history_${crypto.randomUUID()}:2026-12-01`,
+          description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
+          paid_credit_policy: 'one_year',
+          expiry_date: '2027-12-11T09:00:00.000Z',
+          created_at: '2026-12-11T09:00:00.000Z',
+          original_baseline_microdollars_used: 0,
+        })
+        .returning({ id: credit_transactions.id });
+      if (!topUpCredit) throw new Error('Expected topUpCredit');
+
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.BaseCreditsIssued,
+        result: KiloPassAuditLogResult.Success,
+        kilo_user_id: user.id,
+        kilo_pass_subscription_id: subscription.id,
+        stripe_subscription_id: stripeSubId,
+        related_credit_transaction_id: topUpCredit.id,
+        related_monthly_issuance_id: issuance.id,
+        payload: { kind: 'base_upgrade_topup' },
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getCreditHistory({});
+
+      expect(result.entries).toHaveLength(2);
+      expect(result.entries[0]).toMatchObject({
+        amountUsd: 30,
+        kind: KiloPassIssuanceItemKind.Base,
+        description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
+        expiryDate: '2027-12-11T09:00:00.000Z',
+      });
+      expect(result.entries[1]).toMatchObject({
+        amountUsd: 19,
+        kind: KiloPassIssuanceItemKind.Base,
+        description: 'Kilo Pass monthly base credits (tier19, yearly)',
+        expiryDate: null,
+      });
     });
   });
 

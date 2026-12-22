@@ -21,11 +21,11 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
 } from '@kilocode/worker-utils/security-finding-audit';
+import { getSecuritySeverityThresholdRank } from '@kilocode/worker-utils/security-severity';
 import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type {
   AutoAnalysisMinSeverity,
-  SecuritySeverity,
   SecurityReviewOwner,
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
@@ -52,26 +52,6 @@ function toOwner(owner: SecurityReviewOwner): Owner {
 
 function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFinding {
   return finding;
-}
-
-const severityRankBySeverity = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3,
-} satisfies Record<SecuritySeverity, number>;
-
-function minSeverityToMaxRank(minSeverity: AutoAnalysisMinSeverity): number {
-  switch (minSeverity) {
-    case 'critical':
-      return severityRankBySeverity.critical;
-    case 'high':
-      return severityRankBySeverity.high;
-    case 'medium':
-      return severityRankBySeverity.medium;
-    case 'all':
-      return severityRankBySeverity.low;
-  }
 }
 
 /**
@@ -681,7 +661,7 @@ export async function enqueueBacklogFindings(params: {
   admittedConfigRevision: number;
 }): Promise<number> {
   const ownerConverted = toOwner(params.owner);
-  const maxRank = minSeverityToMaxRank(params.autoAnalysisMinSeverity);
+  const maxRank = getSecuritySeverityThresholdRank(params.autoAnalysisMinSeverity);
 
   const ownerCondition =
     ownerConverted.type === 'org'

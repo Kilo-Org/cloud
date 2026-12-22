@@ -5,6 +5,13 @@ import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
+import type * as SentryModule from '@sentry/nextjs';
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<typeof SentryModule>('@sentry/nextjs'),
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
 
 let user: User;
 
@@ -39,6 +46,7 @@ describe('app-reported-messages-router', () => {
     expect(row).toBeDefined();
     expect(row.report_type).toBe('unparsed');
     expect(row.message).toEqual(message);
+    expect(row.kilo_user_id).toBe(user.id);
 
     await db
       .delete(app_reported_messages)
@@ -108,5 +116,118 @@ describe('app-reported-messages-router', () => {
     await db
       .delete(app_reported_messages)
       .where(eq(app_reported_messages.report_id, result.report_id));
+  });
+
+  it('attributes reports to the authenticated caller and ignores spoofed owner fields', async () => {
+    const other = await insertTestUser({
+      google_user_email: 'app-reported-messages-other@example.com',
+      google_user_name: 'Other User',
+      is_admin: false,
+    });
+    const caller = await createCallerForUser(user.id);
+    const input = {
+      report_type: 'unparsed' as const,
+      message: { text: 'owner check' },
+      cli_session_id: null,
+      mode: null,
+      model: null,
+      kilo_user_id: other.id,
+    };
+
+    const result = await caller.appReportedMessages.createReport(input);
+    const [row] = await db
+      .select({ kilo_user_id: app_reported_messages.kilo_user_id })
+      .from(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+
+    expect(row?.kilo_user_id).toBe(user.id);
+
+    await db
+      .delete(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+  });
+
+  it('never emits a synthetic canary report payload to observability sinks on success', async () => {
+    const canary = 'CANARY_APP_REPORTED_MESSAGE_PAYLOAD_7f3a';
+    const consoleSpies = (['log', 'info', 'warn', 'error'] as const).map(level =>
+      jest.spyOn(console, level).mockImplementation(() => {})
+    );
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected observability egress'));
+    const sentry = jest.requireMock<typeof SentryModule>('@sentry/nextjs');
+    const sentrySpies = [
+      jest.spyOn(sentry, 'captureException').mockImplementation(() => ''),
+      jest.spyOn(sentry, 'captureMessage').mockImplementation(() => ''),
+    ];
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.appReportedMessages.createReport({
+        report_type: 'unparsed',
+        message: { text: canary },
+        cli_session_id: null,
+        mode: null,
+        model: null,
+      });
+
+      const [row] = await db
+        .select({ message: app_reported_messages.message })
+        .from(app_reported_messages)
+        .where(eq(app_reported_messages.report_id, result.report_id));
+      expect(row?.message).toEqual({ text: canary });
+      const emitted = JSON.stringify([
+        ...consoleSpies.flatMap(spy => spy.mock.calls),
+        ...sentrySpies.flatMap(spy => spy.mock.calls),
+        ...fetchSpy.mock.calls,
+      ]);
+      expect(emitted).not.toContain(canary);
+
+      await db
+        .delete(app_reported_messages)
+        .where(eq(app_reported_messages.report_id, result.report_id));
+    } finally {
+      for (const spy of [...consoleSpies, ...sentrySpies, fetchSpy]) spy.mockRestore();
+    }
+  });
+
+  it('never emits a synthetic canary report payload in failure-path observability', async () => {
+    const canary = 'CANARY_APP_REPORTED_MESSAGE_FAILURE_2d8e';
+    const consoleSpies = (['log', 'info', 'warn', 'error'] as const).map(level =>
+      jest.spyOn(console, level).mockImplementation(() => {})
+    );
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected observability egress'));
+    const sentry = jest.requireMock<typeof SentryModule>('@sentry/nextjs');
+    const sentrySpies = [
+      jest.spyOn(sentry, 'captureException').mockImplementation(() => ''),
+      jest.spyOn(sentry, 'captureMessage').mockImplementation(() => ''),
+    ];
+    try {
+      const caller = await createCallerForUser(user.id);
+      let failure: unknown;
+      try {
+        await caller.appReportedMessages.createReport({
+          report_type: 'unparsed',
+          message: { text: canary },
+          cli_session_id: crypto.randomUUID(),
+          mode: null,
+          model: null,
+        });
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(Error);
+      expect(String(failure)).not.toContain(canary);
+      expect(JSON.stringify(failure)).not.toContain(canary);
+      const emitted = JSON.stringify([
+        ...consoleSpies.flatMap(spy => spy.mock.calls),
+        ...sentrySpies.flatMap(spy => spy.mock.calls),
+        ...fetchSpy.mock.calls,
+      ]);
+      expect(emitted).not.toContain(canary);
+    } finally {
+      for (const spy of [...consoleSpies, ...sentrySpies, fetchSpy]) spy.mockRestore();
+    }
   });
 });

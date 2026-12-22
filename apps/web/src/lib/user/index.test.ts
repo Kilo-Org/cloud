@@ -134,6 +134,7 @@ import {
   impact_conversion_reports,
   github_branch_pull_requests,
   auto_routing_custom_routers,
+  app_reported_messages,
   manual_request_labels,
   manual_request_label_attempts,
   MANUAL_REQUEST_LABEL_STATUS_CODES,
@@ -4237,6 +4238,62 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('deletes app_reported_messages for the erased user and preserves other users’', async () => {
+      const canary = 'CANARY_APP_REPORTED_MESSAGE_DELETE_5b6d';
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const inserted = await db
+        .insert(app_reported_messages)
+        .values([
+          {
+            report_type: 'unparsed',
+            signature: { type: 'object' },
+            message: { text: canary },
+            kilo_user_id: user.id,
+          },
+          {
+            report_type: 'unstyled',
+            signature: { type: 'object' },
+            message: { text: 'other user report' },
+            kilo_user_id: other.id,
+          },
+        ])
+        .returning({
+          report_id: app_reported_messages.report_id,
+          kilo_user_id: app_reported_messages.kilo_user_id,
+        });
+      const reportIds = inserted.map(row => row.report_id);
+      const consoleSpies = [
+        jest.spyOn(console, 'log').mockImplementation(() => {}),
+        jest.spyOn(console, 'info').mockImplementation(() => {}),
+        jest.spyOn(console, 'warn').mockImplementation(() => {}),
+        jest.spyOn(console, 'error').mockImplementation(() => {}),
+      ];
+      try {
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+        const remaining = await db
+          .select({
+            report_id: app_reported_messages.report_id,
+            kilo_user_id: app_reported_messages.kilo_user_id,
+          })
+          .from(app_reported_messages)
+          .where(inArray(app_reported_messages.report_id, reportIds));
+        expect(remaining).toEqual([
+          {
+            report_id: inserted.find(row => row.kilo_user_id === other.id)?.report_id,
+            kilo_user_id: other.id,
+          },
+        ]);
+        expect(JSON.stringify(consoleSpies.flatMap(spy => spy.mock.calls))).not.toContain(canary);
+      } finally {
+        for (const spy of consoleSpies) spy.mockRestore();
+        await db
+          .delete(app_reported_messages)
+          .where(inArray(app_reported_messages.report_id, reportIds));
+      }
+    });
 
     it('erases closed-turn attribution only for the deleted account', async () => {
       const user = await insertTestUser();

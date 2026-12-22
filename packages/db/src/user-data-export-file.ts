@@ -130,9 +130,18 @@
  *
  *      One entry, following the same rule as 5 and 8: 9 has shipped, so the shape change
  *      gets its own version rather than extending a released one.
+ *  11  a new personal-export-only source:
+ *        `app_reported_messages`
+ *                                 the reports the person submitted from the app: the
+ *                                 report type and message payload, the CLI session it
+ *                                 referenced, and the mode and model in use. The source
+ *                                 has no organization reading
+ *
+ *      One entry, following the same rule as 5, 8 and 10: 10 has shipped, so the shape
+ *      change gets its own version rather than extending a released one.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 10;
+export const EXPORT_FILE_SCHEMA_VERSION = 11;

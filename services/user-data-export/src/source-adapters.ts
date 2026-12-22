@@ -22,6 +22,8 @@ export type ExportRecord = {
  * a Kilo organization and reaches a person only through a derived user id.
  * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
  * referral and contact details that person supplied to the advocate program.
+ * `app_reported_messages` carries reported message payloads owned by a Kilo user and has
+ * no organization owner at all.
  *
  * All are declared here rather than left to the probe, which would report their tables as
  * unavailable on every organization export and make an inapplicable source look like a
@@ -34,6 +36,7 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'user_auth_provider',
   'orb_customer',
   'impact_advocate_participants',
+  'app_reported_messages',
 ]);
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
@@ -341,6 +344,21 @@ const messageQueries = subjectPageQueries({
   table: 'app_builder_messages',
   columns: 'id, data',
 });
+
+/**
+ * Reported app messages, owned by the reporting user. There is no organization column,
+ * so this source is user-only and `USER_ONLY_SOURCES` keeps organization exports from
+ * asking for it.
+ *
+ * The primary key is `report_id`, not `id`, so this source has its own keyset page over
+ * that column. The scope column is still `kilo_user_id`, bind parameter `$1`.
+ */
+const appReportedMessageQuery = `SELECT report_id, report_type, message, mode, model, cli_session_id
+FROM app_reported_messages
+WHERE kilo_user_id = $1
+  AND ($2::uuid IS NULL OR report_id > $2::uuid)
+ORDER BY report_id
+LIMIT $3`;
 
 /**
  * The source is a journal, so a session appears once per recorded change rather
@@ -1268,6 +1286,14 @@ const MICRODOLLAR_JOURNAL_PAGE_SIZE = 8_000;
 
 type ProjectRow = { id: string; title: string | null };
 type MessageRow = { id: string; data: unknown };
+type AppReportedMessageRow = {
+  report_id: string;
+  report_type: string | null;
+  message: unknown;
+  mode: string | null;
+  model: string | null;
+  cli_session_id: string | null;
+};
 type CloudAgentCodeReviewRow = {
   payload_id: string | null;
   repo_full_name: string | null;
@@ -1593,6 +1619,67 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             value: jsonValue(row.data),
           })),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      name: 'app_reported_messages',
+      warehouseTable: 'app_reported_messages',
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. This table has no organization scope to answer with.
+        if (input.subject.type !== 'user') {
+          throw new Error('app_reported_messages has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: AppReportedMessageRow[] = await warehouseQuery(appReportedMessageQuery, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            report_id: requiredString(row.report_id, 'report_id'),
+            report_type: warehouseText(row.report_type),
+            message: row.message,
+            mode: warehouseText(row.mode),
+            model: warehouseText(row.model),
+            cli_session_id: warehouseText(row.cli_session_id),
+          }))
+        );
+        return {
+          records: rows.flatMap(row => [
+            {
+              source: 'app_reported_messages',
+              id: row.report_id,
+              field: 'report_type',
+              value: row.report_type,
+            },
+            {
+              source: 'app_reported_messages',
+              id: row.report_id,
+              field: 'message',
+              value: jsonValue(row.message),
+            },
+            {
+              source: 'app_reported_messages',
+              id: row.report_id,
+              field: 'mode',
+              value: row.mode,
+            },
+            {
+              source: 'app_reported_messages',
+              id: row.report_id,
+              field: 'model',
+              value: row.model,
+            },
+            {
+              source: 'app_reported_messages',
+              id: row.report_id,
+              field: 'cli_session_id',
+              value: row.cli_session_id,
+            },
+          ]),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.report_id]),
         };
       },
     },
@@ -2488,6 +2575,9 @@ const warehouseSourceDefinitions = {
   projectOrgQuery: { query: projectQueries.organization, scope: 'organization_id = $1' },
   messageUserQuery: { query: messageQueries.user, scope: 'kilo_user_id = $1' },
   messageOrgQuery: { query: messageQueries.organization, scope: 'organization_id = $1' },
+  // No org counterpart, deliberately. See `appReportedMessageQuery` and
+  // `USER_ONLY_SOURCES`.
+  appReportedMessageUserQuery: { query: appReportedMessageQuery, scope: 'kilo_user_id = $1' },
   cliSessionUserQuery: { query: cliSessionQueries.user, scope: 'kilo_user_id = $1' },
   cliSessionOrgQuery: { query: cliSessionQueries.organization, scope: 'organization_id = $1' },
   cloudAgentCodeReviewUserQuery: {
@@ -2680,6 +2770,7 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
   users: [...IDENTITY_FIELDS],
   app_builder_projects: ['id', 'title'],
   app_builder_messages: ['id', 'data'],
+  app_reported_messages: ['report_id', 'report_type', 'message', 'mode', 'model', 'cli_session_id'],
   cli_sessions: [
     'session_id',
     'title',

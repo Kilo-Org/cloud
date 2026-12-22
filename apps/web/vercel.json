@@ -102,6 +102,11 @@
       "path": "/api/cron/cleanup-auth-audit-logs",
       "requestMethod": "GET"
     },
+    "cleanup-app-reported-messages": {
+      "schedule": "10 4 * * *",
+      "path": "/api/cron/cleanup-app-reported-messages",
+      "requestMethod": "GET"
+    },
     "cleanup-mcp-connect-events": {
       "schedule": "45 3 * * *",
       "path": "/api/cron/cleanup-mcp-connect-events",

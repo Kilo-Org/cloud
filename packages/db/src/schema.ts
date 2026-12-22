@@ -9518,21 +9518,31 @@ export type PasskeyManagementAuthorization = typeof passkey_management_authoriza
 export type NewPasskeyManagementAuthorization =
   typeof passkey_management_authorizations.$inferInsert;
 
-export const app_reported_messages = pgTable('app_reported_messages', {
-  report_id: uuid()
-    .default(sql`pg_catalog.gen_random_uuid()`)
-    .primaryKey()
-    .notNull(),
-  report_type: text().notNull(),
-  signature: jsonb().$type<Record<string, unknown>>().notNull(),
-  message: jsonb().$type<Record<string, unknown>>().notNull(),
-  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-  cli_session_id: uuid().references(() => cliSessions.session_id, {
-    onDelete: 'set null',
-  }),
-  mode: text(),
-  model: text(),
-});
+export const app_reported_messages = pgTable(
+  'app_reported_messages',
+  {
+    report_id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    report_type: text().notNull(),
+    signature: jsonb().$type<Record<string, unknown>>().notNull(),
+    message: jsonb().$type<Record<string, unknown>>().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    cli_session_id: uuid().references(() => cliSessions.session_id, {
+      onDelete: 'set null',
+    }),
+    mode: text(),
+    model: text(),
+    kilo_user_id: text().references(() => kilocode_users.id, {
+      onDelete: 'cascade',
+    }),
+  },
+  table => [
+    index('IDX_app_reported_messages_kilo_user_id').on(table.kilo_user_id),
+    index('IDX_app_reported_messages_created_at').on(table.created_at),
+  ]
+);
 
 export type AppReportedMessage = typeof app_reported_messages.$inferSelect;
 

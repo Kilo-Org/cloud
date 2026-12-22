@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createSourceAdapters,
   sourceQueryDefinitions,
@@ -10,6 +10,7 @@ import {
   IDENTITY_FIELDS,
   WAREHOUSE_SOURCE_COLUMNS,
   warehouseQueries,
+  USER_ONLY_SOURCES,
   type ReplicaQuery,
   type SourceAdapter,
 } from './source-adapters';
@@ -171,8 +172,8 @@ describe('warehouse scoping guard', () => {
   // Both subjects are covered for every warehouse source. A source reachable by only one
   // of them would silently return nothing to the other rather than failing.
   //
-  // Four declared exceptions, and they have to be declared rather than inferred: an
-  // unpaired query is normally the bug this test exists to catch. None of these four has
+  // Five declared exceptions, and they have to be declared rather than inferred: an
+  // unpaired query is normally the bug this test exists to catch. None of these five has
   // an organization reading to pair with, and `USER_ONLY_SOURCES` keeps organization
   // exports from asking. Naming them here means a source that loses its org variant by
   // accident still fails.
@@ -182,6 +183,7 @@ describe('warehouse scoping guard', () => {
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
+    'appReportedMessageUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -358,6 +360,7 @@ describe('warehouse availability probe', () => {
       'users',
       'app_builder_projects',
       'app_builder_messages',
+      'app_reported_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
@@ -427,6 +430,7 @@ describe('source adapters', () => {
       'kilocode_users',
       'app_builder_projects',
       'app_builder_messages',
+      'app_reported_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
@@ -646,6 +650,138 @@ describe('source adapters', () => {
   it('reads fewer message rows per page than the default', () => {
     const messages = requireAdapter(harness().adapters, 'app_builder_messages');
     expect(messages.pageSize).toBe(500);
+  });
+
+  it('exports app_reported_messages by report_id scoped to the user', async () => {
+    const message = { role: 'user', text: 'synthetic reported message canary' };
+    const { adapters, warehouseCalls } = harness([
+      {
+        report_id: 'report-1',
+        report_type: 'unparsed',
+        message,
+        mode: 'code',
+        model: 'synthetic/model',
+        cli_session_id: 'session-1',
+      },
+    ]);
+
+    const adapter = requireAdapter(adapters, 'app_reported_messages');
+    const page = await adapter.readPage?.({ ...READ_PAGE_INPUT, cursor: { key: ['report-0'] } });
+
+    const [userCall] = warehouseCalls;
+    expect(userCall).toEqual({
+      text: expect.stringContaining('WHERE kilo_user_id = $1'),
+      values: ['owner-user', 'report-0', 100],
+    });
+    expect(userCall.text).toContain('report_id > $2::uuid');
+    expect(userCall.text).toContain('ORDER BY report_id');
+    expect(userCall.text).not.toContain('organization_id');
+    await expect(adapter.readPage?.(ORG_READ_PAGE_INPUT)).rejects.toThrow('no organization scope');
+    expect(page?.records).toEqual([
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'report_type',
+        value: 'unparsed',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'message',
+        value: JSON.stringify(message),
+      },
+      { source: 'app_reported_messages', id: 'report-1', field: 'mode', value: 'code' },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'model',
+        value: 'synthetic/model',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'cli_session_id',
+        value: 'session-1',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('declares app_reported_messages user-only and pages its cursor', async () => {
+    expect(USER_ONLY_SOURCES.has('app_reported_messages')).toBe(true);
+    const { adapters, warehouseCalls } = harness([
+      {
+        report_id: 'report-2',
+        report_type: 'unstyled',
+        message: { text: 'second' },
+        mode: null,
+        model: null,
+        cli_session_id: null,
+      },
+    ]);
+
+    const page = await requireAdapter(adapters, 'app_reported_messages').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0].values).toEqual(['owner-user', null, 1]);
+    expect(page?.nextCursor).toEqual({ key: ['report-2'] });
+  });
+
+  it('keeps reported message canaries out of observability sinks on export success and failure', async () => {
+    const canary = 'CANARY_APP_REPORTED_MESSAGE_EXPORT_6f2d';
+    const consoleSpies = (['log', 'info', 'warn', 'error'] as const).map(level =>
+      vi.spyOn(console, level).mockImplementation(() => undefined)
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected observability egress'));
+    try {
+      const { adapters } = harness([
+        {
+          report_id: 'report-1',
+          report_type: 'unparsed',
+          message: { text: canary },
+          mode: null,
+          model: null,
+          cli_session_id: null,
+        },
+      ]);
+      const page = await requireAdapter(adapters, 'app_reported_messages').readPage?.(
+        READ_PAGE_INPUT
+      );
+      expect(JSON.stringify(page?.records)).toContain(canary);
+
+      const faulty = harness([
+        {
+          report_id: null,
+          report_type: 'unparsed',
+          message: { text: canary },
+          mode: null,
+          model: null,
+          cli_session_id: null,
+        },
+      ]);
+      let failure: unknown;
+      try {
+        await requireAdapter(faulty.adapters, 'app_reported_messages').readPage?.(READ_PAGE_INPUT);
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(Error);
+      expect(String(failure)).not.toContain(canary);
+      expect(JSON.stringify(failure)).not.toContain(canary);
+
+      const emitted = JSON.stringify([
+        ...consoleSpies.flatMap(spy => spy.mock.calls),
+        ...fetchSpy.mock.calls,
+      ]);
+      expect(emitted).not.toContain(canary);
+    } finally {
+      for (const spy of consoleSpies) spy.mockRestore();
+      fetchSpy.mockRestore();
+    }
   });
 
   // The sync metadata was dropped from this projection on request. The table does hold

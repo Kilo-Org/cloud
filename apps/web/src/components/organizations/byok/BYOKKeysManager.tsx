@@ -49,7 +49,11 @@ import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/provid
 import { getCodingPlanManagedKeyLabel } from '@/components/subscriptions/coding-plans/coding-plan-provider';
 import { BYOKRoutingPreview } from '@/components/organizations/byok/BYOKRoutingPreview';
 import { formatByokDate } from '@/lib/byok/format-date';
-import { BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
+import {
+  BYOK_PROVIDERS,
+  DIRECT_BYOK_PROVIDERS_LIST,
+  getByokProviderDisplayName,
+} from '@/lib/byok/provider-names';
 import {
   getCatalogModeModelIds,
   isPrivateModelInCatalogMode,
@@ -381,7 +385,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const setIsDialogOpen = (isDialogOpen: boolean) => updateDialogState({ isDialogOpen });
   const setEditingKeyId = (editingKeyId: string | null) => updateDialogState({ editingKeyId });
   const setSelectedProvider = (selectedProvider: string) => updateDialogState({ selectedProvider });
-  const setApiKey = (apiKey: string) => updateDialogState({ apiKey });
   const setShowApiKey = (showApiKey: boolean) => updateDialogState({ showApiKey });
   const setCredentialError = (credentialError: string | null) =>
     updateDialogState({ credentialError });
@@ -416,9 +419,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const { data: supportedModels } = useQuery(
     trpc.byok.listModelDetails.queryOptions({ catalogMode: false })
   );
-  const { data: catalogModeSupportedModels, isPending: catalogModeModelsPending } = useQuery(
-    trpc.byok.listModelDetails.queryOptions({ catalogMode: true })
-  );
+  const {
+    data: catalogModeSupportedModels,
+    isError: catalogModeModelsFailed,
+    refetch: refetchCatalogModeModels,
+  } = useQuery(trpc.byok.listModelDetails.queryOptions({ catalogMode: true }));
   const { data: privateProvidersEnabled = false } = useQuery(
     trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput)
   );
@@ -542,14 +547,19 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     })
   );
 
-  const testUnsavedMutation = useMutation(
-    trpc.byok.testUnsavedApiKey.mutationOptions({
-      onSuccess: (result, variables) => showTestResult(result, variables.provider_id),
-      onError: (error: { message: string }) => {
-        toast.error(`Test failed: ${error.message}`);
-      },
-    })
-  );
+  const testUnsavedMutation = useMutation(trpc.byok.testUnsavedApiKey.mutationOptions());
+
+  const changeApiKey = (apiKey: string) => {
+    updateDialogState({ apiKey, credentialError: null });
+    // Drops the result of a test of the previous key, which would read as this key's.
+    testUnsavedMutation.reset();
+  };
+
+  const changeProvider = (selectedProvider: string) => {
+    // A key belongs to one provider, so it must not be tested against or saved for another.
+    changeApiKey('');
+    updateDialogState({ selectedProvider, showApiKey: false, catalogModeChoice: null });
+  };
 
   // Check if a provider already has a key
   const hasExistingKey = (providerSlug: string) => {
@@ -589,11 +599,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const closeDialog = () => {
     setIsDialogOpen(false);
     setEditingKeyId(null);
-    setSelectedProvider('');
-    setApiKey('');
-    setShowApiKey(false);
-    setCredentialError(null);
-    setCatalogModeChoice(null);
+    changeProvider('');
   };
 
   const editingKey = keys?.find(key => key.id === editingKeyId);
@@ -605,6 +611,14 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     ? (editingKey?.serve_catalog_models ?? false)
     : canChooseCatalogMode && catalogModeOffered && (catalogModeChoice ?? true);
 
+  // Without the catalog models, a new key's mode is unknown until the user picks provider model IDs.
+  const catalogModeUnknown =
+    !editingKeyId &&
+    canChooseCatalogMode &&
+    !catalogModeSupportedModels &&
+    catalogModeChoice !== false &&
+    DIRECT_BYOK_PROVIDERS_LIST.some(provider => provider.id === selectedProvider);
+
   const handleTestUnsaved = () => {
     const error = validateStructuredCredentials(selectedProvider, apiKey);
     setCredentialError(error);
@@ -614,11 +628,19 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
       toast.error('Select a supported provider.');
       return;
     }
-    testUnsavedMutation.mutate({
-      ...(organizationId && { organizationId }),
-      provider_id: providerId.data,
-      api_key: apiKey,
-    });
+    testUnsavedMutation.mutate(
+      {
+        ...(organizationId && { organizationId }),
+        provider_id: providerId.data,
+        api_key: apiKey,
+      },
+      {
+        onSuccess: result => showTestResult(result, providerId.data),
+        onError: (error: { message: string }) => {
+          toast.error(`Test failed: ${error.message}`);
+        },
+      }
+    );
   };
 
   const handleSave = () => {
@@ -1099,11 +1121,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                   <Label htmlFor="provider">Provider</Label>
                   <Select
                     value={selectedProvider}
-                    onValueChange={providerId => {
-                      setSelectedProvider(providerId);
-                      setCredentialError(null);
-                      setCatalogModeChoice(null);
-                    }}
+                    onValueChange={changeProvider}
                     disabled={!!editingKeyId}
                   >
                     <SelectTrigger id="provider">
@@ -1154,15 +1172,46 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
 
               {selectedProvider ? (
                 <>
-                  <ByokKeyNotes
-                    providerId={selectedProvider}
-                    models={dialogModels}
-                    catalogMode={dialogCatalogMode}
-                    catalogModeOffered={catalogModeOffered}
-                    canChangeCatalogMode={canChooseCatalogMode}
-                    isOrganizationKey={!!organizationId}
-                    isEditing={!!editingKeyId}
-                  />
+                  {!catalogModeUnknown ? (
+                    <ByokKeyNotes
+                      providerId={selectedProvider}
+                      models={dialogModels}
+                      catalogMode={dialogCatalogMode}
+                      catalogModeOffered={catalogModeOffered}
+                      canChangeCatalogMode={canChooseCatalogMode}
+                      isOrganizationKey={!!organizationId}
+                      isEditing={!!editingKeyId}
+                    />
+                  ) : catalogModeModelsFailed ? (
+                    <Alert variant="destructive" className="px-3 py-2">
+                      <AlertTriangle className="size-4" />
+                      <AlertDescription>
+                        <p>We could not load the Kilo catalog models this provider serves.</p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="pointer-coarse:min-h-11"
+                            onClick={() => void refetchCatalogModeModels()}
+                          >
+                            Try again
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="pointer-coarse:min-h-11"
+                            onClick={() => setCatalogModeChoice(false)}
+                          >
+                            Use provider model IDs
+                          </Button>
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  ) : (
+                    <p role="status" className="text-muted-foreground text-xs">
+                      Loading models…
+                    </p>
+                  )}
 
                   <div
                     className={usesStructuredCredentials ? 'space-y-2' : 'flex items-center gap-3'}
@@ -1183,10 +1232,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                             id="apiKey"
                             name="provider-credentials"
                             value={apiKey}
-                            onChange={e => {
-                              setApiKey(e.target.value);
-                              setCredentialError(null);
-                            }}
+                            onChange={e => changeApiKey(e.target.value)}
                             onBlur={e =>
                               setCredentialError(
                                 validateStructuredCredentials(selectedProvider, e.target.value)
@@ -1249,7 +1295,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                           id="apiKey"
                           type={showApiKey ? 'text' : 'password'}
                           value={apiKey}
-                          onChange={e => setApiKey(e.target.value)}
+                          onChange={e => changeApiKey(e.target.value)}
                           placeholder="Enter API key"
                           className="pr-10"
                         />
@@ -1267,7 +1313,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                     )}
                   </div>
 
-                  {dialogModels.length > 0 && (
+                  {!catalogModeUnknown && dialogModels.length > 0 && (
                     <ByokModelsTable
                       key={selectedProvider}
                       models={dialogModels}
@@ -1298,8 +1344,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                 onClick={handleSave}
                 disabled={
                   !credentialReady ||
-                  // The default catalog mode depends on these models.
-                  (!editingKeyId && catalogModeModelsPending) ||
+                  catalogModeUnknown ||
                   createMutation.isPending ||
                   updateMutation.isPending
                 }

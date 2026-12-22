@@ -129,8 +129,9 @@ export function ByokKeyNotes({
     usage = (
       <>
         <li>
-          This key is used for the models below that none of your provider keys cover, including
-          embedding and System One models. A Vercel AI Gateway key is used before an OpenRouter key.
+          This key is used for the models below, including embedding and System One models. If
+          several keys can serve a model, the one highest in your key list is used; by default,
+          provider keys come first, then Vercel AI Gateway, then OpenRouter.
           {providerId === 'openrouter' ? ' Transcription requests use only an OpenRouter key.' : ''}
         </li>
         {isOrganizationKey ? (

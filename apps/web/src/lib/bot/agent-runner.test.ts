@@ -92,7 +92,11 @@ jest.mock('./platform-helpers', () => ({
 }));
 jest.mock('./cloud-agent-authorization', () => ({
   botCloudAgentToken: jest.fn(async () => null),
-  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
+  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  },
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@/lib/bot/platforms', () => ({
@@ -839,6 +843,24 @@ describe('reconnect prompt deduplication', () => {
     const result = await runBotAgent(runParams('github'));
 
     expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('retries posting the link prompt after a transient failure in the same run', async () => {
+    mockPostsLinkPromptToThread = true;
+    mockPromptLinkAccount.mockRejectedValueOnce(new Error('transient post error'));
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await expect(spawnTool.execute(toolInput)).rejects.toThrow('transient post error');
+      throw new BotInferenceReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(2);
     expect(result.startedCloudAgentSession).toBe(false);
     expect(result.replyAlreadyPosted).toBe(true);
     expect(result.finalText).toBe('');

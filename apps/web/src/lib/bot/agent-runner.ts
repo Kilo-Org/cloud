@@ -239,7 +239,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
         return botPlatform.postsLinkPromptToThread === true;
       })();
       reconnectPromptPromise = pending.catch(error => {
-        if (reconnectPromptPromise === pending) reconnectPromptPromise = undefined;
+        reconnectPromptPromise = undefined;
         throw error;
       });
     }

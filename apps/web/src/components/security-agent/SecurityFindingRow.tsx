@@ -13,7 +13,11 @@ import {
 import { Button } from '@/components/ui/button';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { cn } from '@/lib/utils';
-import { isSecuritySeverity, type SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import {
+  isSecuritySeverity,
+  toSafeRemediationPrUrl,
+  type SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 import { SeverityBadge } from './SeverityBadge';
 import {
   isAwaitingManualAnalysisAdmission,
@@ -132,8 +136,7 @@ export function SecurityFindingRow({
   const capability = finding.remediationCapability;
   const remediationStatus = remediation?.status ?? null;
   const remediationAttemptId = capability.cancelAttemptId ?? remediation?.latestAttemptId;
-  const openRemediationPrUrl =
-    remediationStatus === 'pr_opened' && remediation?.prUrl ? remediation.prUrl : null;
+  const openRemediationPrUrl = toSafeRemediationPrUrl(remediationStatus, remediation?.prUrl);
   const showSla = slaDisplay === 'visible';
 
   const startAnalysis = () => {

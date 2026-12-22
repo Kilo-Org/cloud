@@ -50,6 +50,8 @@ import {
   isAutomaticRemediationDedupeStatus,
   isPrOpenedRemediationStatus,
   isRetryableRemediationTerminalStatus,
+  parseSecurityRemediationPrUrl,
+  toSafeRemediationPrUrl,
   type SecurityRemediationAdmissionRejectionReason,
   type SecurityRemediationOrigin,
 } from '@kilocode/worker-utils/security-remediation-policy';
@@ -1753,16 +1755,6 @@ export function parseStructuredRemediationResult(
   }
 }
 
-function parsePrUrl(url: string | null | undefined): {
-  repoFullName: string;
-  number: number;
-} | null {
-  if (!url) return null;
-  const match = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([0-9]+)(?:[/?#].*)?$/);
-  if (!match?.[1] || !match[2]) return null;
-  return { repoFullName: match[1], number: Number(match[2]) };
-}
-
 type AttemptRepository = {
   token: string;
   /** Current repository name; resolved from the immutable ID when the finding has one. */
@@ -1843,7 +1835,7 @@ async function verifyPr(params: {
   owner: QueueOwner;
   result: StructuredRemediationResult;
 }): Promise<StructuredRemediationResult | null> {
-  const parsedUrl = parsePrUrl(params.result.prUrl);
+  const parsedUrl = parseSecurityRemediationPrUrl(params.result.prUrl);
   if (!parsedUrl) return null;
   if (params.result.headBranch && params.result.headBranch !== params.attempt.branch_name) {
     return null;
@@ -1883,9 +1875,11 @@ async function verifyPr(params: {
   ) {
     return null;
   }
+  const prUrl = pr.html_url ?? params.result.prUrl;
+  if (!parseSecurityRemediationPrUrl(prUrl)) return null;
   return {
     ...params.result,
-    prUrl: pr.html_url ?? params.result.prUrl,
+    prUrl,
     prNumber: pr.number,
     draft: pr.draft ?? params.result.draft ?? false,
     headBranch: pr.head.ref,
@@ -1932,7 +1926,7 @@ async function recoverPrByExpectedBranch(params: {
         : pr.head.repo?.id === repository.repositoryId)
   );
   const pr = matches.length === 1 ? matches[0] : null;
-  if (!pr?.html_url || !pr.number) return null;
+  if (!pr?.html_url || !pr.number || !parseSecurityRemediationPrUrl(pr.html_url)) return null;
   return {
     status: 'pr_opened',
     prUrl: pr.html_url,
@@ -1979,6 +1973,16 @@ async function finalizeAttemptOutcome(params: {
   expectedAttempt?: AttemptWriteFence;
 }): Promise<boolean> {
   const status = params.result.status;
+  const safePrUrl = toSafeRemediationPrUrl(status, params.result.prUrl);
+  const prDetails = safePrUrl ? params.result : null;
+  const storedResult: StructuredRemediationResult = {
+    ...params.result,
+    prUrl: safePrUrl,
+    prNumber: prDetails?.prNumber ?? null,
+    draft: prDetails?.draft ?? null,
+    headBranch: prDetails?.headBranch ?? null,
+    baseBranch: prDetails?.baseBranch ?? null,
+  };
   const auditAction =
     status === 'pr_opened'
       ? SecurityAuditLogAction.RemediationPrOpened
@@ -1993,7 +1997,7 @@ async function finalizeAttemptOutcome(params: {
   const applied = await params.db.transaction(async tx => {
     const attemptValues = {
       status,
-      structured_result: params.result,
+      structured_result: storedResult,
       final_assistant_message: params.finalAssistantMessage ?? null,
       validation_evidence: params.result.validation ?? null,
       risk_notes: params.result.riskNotes ?? null,
@@ -2002,11 +2006,11 @@ async function finalizeAttemptOutcome(params: {
       blocked_reason: status === 'blocked' ? (params.result.errorReason ?? 'Blocked') : null,
       last_error_redacted:
         status === 'failed' || status === 'blocked' ? (params.result.errorReason ?? null) : null,
-      pr_url: params.result.prUrl ?? null,
-      pr_number: params.result.prNumber ?? null,
-      pr_draft: params.result.draft ?? null,
-      pr_head_branch: params.result.headBranch ?? null,
-      pr_base_branch: params.result.baseBranch ?? null,
+      pr_url: safePrUrl,
+      pr_number: prDetails?.prNumber ?? null,
+      pr_draft: prDetails?.draft ?? null,
+      pr_head_branch: prDetails?.headBranch ?? null,
+      pr_base_branch: prDetails?.baseBranch ?? null,
       completed_at: sql`now()`,
       updated_at: sql`now()`,
     };
@@ -2025,11 +2029,11 @@ async function finalizeAttemptOutcome(params: {
       .update(security_remediations)
       .set({
         status,
-        pr_url: params.result.prUrl ?? null,
-        pr_number: params.result.prNumber ?? null,
-        pr_draft: params.result.draft ?? null,
-        pr_head_branch: params.result.headBranch ?? null,
-        pr_base_branch: params.result.baseBranch ?? null,
+        pr_url: safePrUrl,
+        pr_number: prDetails?.prNumber ?? null,
+        pr_draft: prDetails?.draft ?? null,
+        pr_head_branch: prDetails?.headBranch ?? null,
+        pr_base_branch: prDetails?.baseBranch ?? null,
         failure_code: status === 'failed' ? 'CLOUD_AGENT_FAILED' : null,
         blocked_reason: status === 'blocked' ? (params.result.errorReason ?? 'Blocked') : null,
         outcome_summary: params.result.summary ?? params.result.errorReason ?? null,
@@ -2048,15 +2052,15 @@ async function finalizeAttemptOutcome(params: {
       },
       afterState: {
         remediation_status: status,
-        ...(params.result.prNumber ? { pr_number: params.result.prNumber } : {}),
-        ...(params.result.draft !== undefined && params.result.draft !== null
-          ? { pr_draft: params.result.draft }
+        ...(prDetails?.prNumber ? { pr_number: prDetails.prNumber } : {}),
+        ...(prDetails?.draft !== undefined && prDetails?.draft !== null
+          ? { pr_draft: prDetails.draft }
           : {}),
       },
       metadata: {
         status,
-        ...(params.result.prUrl ? { pr_url: params.result.prUrl } : {}),
-        ...(params.result.prNumber ? { pr_number: params.result.prNumber } : {}),
+        ...(safePrUrl ? { pr_url: safePrUrl } : {}),
+        ...(prDetails?.prNumber ? { pr_number: prDetails.prNumber } : {}),
         validation_count: params.result.validation?.length ?? 0,
         ...(status === 'failed' ? { failure_code: 'CLOUD_AGENT_FAILED' } : {}),
         ...(status === 'blocked' ? { blocked_reason_code: 'blocked' } : {}),
@@ -2481,7 +2485,7 @@ async function emitRemediationTerminalLifecycleEvent(params: {
     findingId: params.attempt.finding_id,
     event,
     remediationId: params.attempt.remediation_id,
-    prUrl: params.prUrl ?? undefined,
+    prUrl: toSafeRemediationPrUrl(params.status, params.prUrl) ?? undefined,
     ctx: params.ctx,
   });
 }
@@ -2627,6 +2631,16 @@ export async function finalizeRemediationCallbackFromEnv(params: {
       status: 'failed',
     });
     return { status: 'failed-finalized' };
+  }
+  if (result.status !== 'pr_opened') {
+    result = {
+      ...result,
+      prUrl: null,
+      prNumber: null,
+      draft: null,
+      headBranch: null,
+      baseBranch: null,
+    };
   }
   const applied = await finalizeAttemptOutcome({
     db,

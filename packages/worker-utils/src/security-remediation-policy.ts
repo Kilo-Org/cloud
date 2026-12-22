@@ -20,8 +20,11 @@ export {
   isAutomaticRemediationDedupeStatus,
   isPrOpenedRemediationStatus,
   isRetryableRemediationTerminalStatus,
+  parseSecurityRemediationPrUrl,
+  toSafeRemediationPrUrl,
   type ActiveRemediationAttemptStatus,
   type AutomaticRemediationDedupeStatus,
+  type ParsedSecurityRemediationPrUrl,
   type RetryableRemediationTerminalStatus,
 } from '@kilocode/app-shared/security-agent';
 

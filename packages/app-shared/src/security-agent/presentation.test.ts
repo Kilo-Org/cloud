@@ -33,6 +33,8 @@ import {
   getEffectiveRemediationStatus,
   isAutomaticRemediationDedupeStatus,
   isRetryableRemediationTerminalStatus,
+  parseSecurityRemediationPrUrl,
+  toSafeRemediationPrUrl,
 } from './remediation-status';
 import {
   SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
@@ -1005,5 +1007,54 @@ describe('formatValidationEvidenceEntry', () => {
     expect(formatValidationEvidenceEntry({ command: 'pnpm test', status: 'ok' }, 0)).toBe(
       'pnpm test: ok'
     );
+  });
+});
+
+describe('parseSecurityRemediationPrUrl', () => {
+  it('accepts canonical https GitHub pull request URLs', () => {
+    expect(parseSecurityRemediationPrUrl('https://github.com/kilo/repo/pull/123')).toEqual({
+      repoFullName: 'kilo/repo',
+      number: 123,
+    });
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'http://github.com/kilo/repo/pull/123',
+    'https://github.com.evil.example/kilo/repo/pull/123',
+    'https://evil.example/kilo/repo/pull/123',
+    'https://user:@github.com/kilo/repo/pull/123',
+    'https://:pass!@github.com/kilo/repo/pull/123',
+    'https://github.com:8443/kilo/repo/pull/123',
+    'https://github.com/kilo/repo/pull/0',
+    'https://github.com/kilo/repo/pull/-1',
+    'https://github.com/kilo/repo/pull/abc',
+    'https://github.com/kilo/repo/issues/123',
+  ])('rejects unsafe or non-PR URL %s', url => {
+    expect(parseSecurityRemediationPrUrl(url)).toBeNull();
+  });
+});
+
+describe('toSafeRemediationPrUrl', () => {
+  it('returns the URL only for pr_opened with a safe GitHub PR URL', () => {
+    expect(toSafeRemediationPrUrl('pr_opened', 'https://github.com/kilo/repo/pull/123')).toBe(
+      'https://github.com/kilo/repo/pull/123'
+    );
+  });
+
+  it.each(['failed', 'blocked', 'no_changes_needed', 'cancelled', null, undefined])(
+    'hides a safe URL when status is %s',
+    status => {
+      expect(toSafeRemediationPrUrl(status, 'https://github.com/kilo/repo/pull/123')).toBeNull();
+    }
+  );
+
+  it.each([
+    'javascript:alert(1)',
+    'https://evil.example/kilo/repo/pull/123',
+    'http://github.com/kilo/repo/pull/123',
+  ])('rejects unsafe URL %s even for pr_opened', url => {
+    expect(toSafeRemediationPrUrl('pr_opened', url)).toBeNull();
   });
 });

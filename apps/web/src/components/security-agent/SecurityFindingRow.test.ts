@@ -1,4 +1,6 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   SecurityFindingWithRemediation,
   SecurityRemediationCapability,
@@ -8,6 +10,41 @@ import {
   getDeadlinePresentation,
   getFindingAnalysisState,
 } from './security-finding-list-presentation';
+import { SecurityFindingRow } from './SecurityFindingRow';
+
+Object.assign(globalThis, { React });
+
+jest.mock(
+  'lucide-react',
+  () =>
+    new Proxy(
+      {},
+      {
+        get: () => (props: Record<string, unknown>) => {
+          const ReactActual = jest.requireActual('react') as typeof React;
+          return ReactActual.createElement('span', { 'data-lucide-icon': 'true', ...props });
+        },
+      }
+    )
+);
+
+jest.mock('@/components/ui/badge', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    Badge: ({ children, ...props }: { children?: React.ReactNode }) =>
+      ReactActual.createElement('span', props, children),
+  };
+});
+
+jest.mock('@/components/ui/button', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    Button: ({ children, asChild, ...props }: { children?: React.ReactNode; asChild?: boolean }) =>
+      asChild
+        ? ReactActual.createElement(ReactActual.Fragment, null, children)
+        : ReactActual.createElement('button', props, children),
+  };
+});
 
 const baseRemediationCapability: SecurityRemediationCapability = {
   canStart: false,
@@ -152,5 +189,57 @@ describe('Security Finding list presentation', () => {
       detail: 'Fixed Jun 17, 2026',
       tone: 'success',
     });
+  });
+});
+
+describe('SecurityFindingRow remediation PR link', () => {
+  const rowFinding = (overrides: Partial<SecurityFindingWithRemediation>) =>
+    findingWith({
+      remediationSummary: {
+        id: 'remediation-1',
+        status: 'pr_opened',
+        latestAttemptId: 'attempt-1',
+        prUrl: 'https://github.com/kilo/repo/pull/1',
+        prNumber: 1,
+        prDraft: false,
+        prHeadBranch: 'fix/security',
+        prBaseBranch: 'main',
+        failureCode: null,
+        blockedReason: null,
+        outcomeSummary: 'PR opened',
+        completedAt: '2026-01-01T00:01:00.000Z',
+        updatedAt: '2026-01-01T00:01:00.000Z',
+        latestAttempt: null,
+      },
+      ...overrides,
+    });
+
+  it('renders a safe GitHub pull request URL', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SecurityFindingRow, { finding: rowFinding({}), onClick: () => {} })
+    );
+
+    expect(html).toContain('href="https://github.com/kilo/repo/pull/1"');
+  });
+
+  it.each([
+    ['javascript URL', 'javascript:alert(1)', 'pr_opened'],
+    ['http URL', 'http://github.com/kilo/repo/pull/1', 'pr_opened'],
+    ['foreign origin', 'https://evil.example/kilo/repo/pull/1', 'pr_opened'],
+    ['non-pr_opened status', 'https://github.com/kilo/repo/pull/1', 'failed'],
+  ])('does not render a PR link for %s', (_label, prUrl, status) => {
+    const finding = rowFinding({
+      remediationSummary: {
+        ...rowFinding({}).remediationSummary!,
+        status,
+        prUrl,
+      },
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(SecurityFindingRow, { finding, onClick: () => {} })
+    );
+
+    expect(html).not.toContain('View PR');
+    expect(html).not.toContain(String(prUrl));
   });
 });

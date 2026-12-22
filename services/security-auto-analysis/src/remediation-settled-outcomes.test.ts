@@ -12,7 +12,9 @@ import {
   platform_integrations,
   security_findings,
   security_remediation_attempts,
+  security_remediations,
 } from '@kilocode/db/schema';
+import { insertSecurityFindingAuditEvent } from '@kilocode/worker-utils/security-finding-audit';
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import type * as QueriesModule from './db/queries.js';
 import { getAnalysisActorById, getSecurityFindingById } from './db/queries.js';
@@ -353,15 +355,19 @@ function callbackDb(params: {
       })),
     })),
   }));
+  const updates: Array<{ table: unknown; values: Record<string, unknown> }> = [];
   const tx = {
-    update: vi.fn(() => ({
-      set: vi.fn(() => ({
-        where: vi.fn(() => Promise.resolve()),
-      })),
+    update: vi.fn((table: unknown) => ({
+      set: vi.fn((values: Record<string, unknown>) => {
+        updates.push({ table, values });
+        return {
+          where: vi.fn(() => Promise.resolve()),
+        };
+      }),
     })),
   };
   const transaction = vi.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx));
-  return { select, transaction } as never;
+  return { select, transaction, updates } as never;
 }
 
 async function callbackAttempt(overrides: Record<string, unknown> = {}) {
@@ -569,6 +575,135 @@ describe('security remediation callback settle wiring', () => {
       'https://api.github.com/repositories/4242/pulls/123',
       expect.anything()
     );
+  });
+
+  it('strips PR metadata from non-pr_opened callback outcomes before persistence and audit', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(settleOperation).mockResolvedValue({
+      settled: true,
+      row: { id: 'ledger-row-1' },
+    } as never);
+    const db = callbackDb({
+      attempts: [await callbackAttempt()],
+      ledgerRows: [{ id: 'ledger-row-1' }],
+      userRows: [{ email: 'owner@example.com' }],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+
+    const result = await finalizeRemediationCallbackFromEnv({
+      env: callbackEnv(),
+      attemptId: ATTEMPT_ID,
+      attemptToken: ATTEMPT_TOKEN,
+      payload: callbackPayload({
+        status: 'completed',
+        lastAssistantMessageText: [
+          'SECURITY_REMEDIATION_RESULT',
+          JSON.stringify({
+            status: 'blocked',
+            prUrl: 'https://github.com/evil/repo/pull/999',
+            prNumber: 999,
+            draft: true,
+            headBranch: 'evil-branch',
+            baseBranch: 'main',
+            summary: 'Blocked',
+            validation: [],
+            riskNotes: null,
+            draftReason: null,
+            errorReason: 'unsafe change',
+          }),
+          'END_SECURITY_REMEDIATION_RESULT',
+        ].join('\n'),
+      }),
+    });
+
+    expect(result).toEqual({ status: 'blocked-finalized' });
+    const updates = (
+      db as unknown as {
+        updates: Array<{ table: unknown; values: Record<string, unknown> }>;
+      }
+    ).updates;
+    const attemptUpdate = updates.find(update => update.table === security_remediation_attempts);
+    const remediationUpdate = updates.find(update => update.table === security_remediations);
+    for (const update of [attemptUpdate, remediationUpdate]) {
+      expect(update?.values).toMatchObject({
+        pr_url: null,
+        pr_number: null,
+        pr_draft: null,
+        pr_head_branch: null,
+        pr_base_branch: null,
+      });
+    }
+    expect(attemptUpdate?.values.structured_result).toMatchObject({
+      status: 'blocked',
+      prUrl: null,
+      prNumber: null,
+      draft: null,
+      headBranch: null,
+      baseBranch: null,
+    });
+    const auditCall = vi.mocked(insertSecurityFindingAuditEvent).mock.calls.at(-1);
+    expect(auditCall?.[1]).not.toHaveProperty('metadata.pr_url');
+    expect(auditCall?.[1]).not.toHaveProperty('metadata.pr_number');
+  });
+
+  it('rejects a GitHub API PR response whose html_url is not a safe GitHub PR URL', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(getAnalysisActorById).mockResolvedValue({ id: 'user-1' } as never);
+    vi.mocked(settleOperation).mockResolvedValue({
+      settled: true,
+      row: { id: 'ledger-row-1' },
+    } as never);
+    const getTokenForRepo = vi.fn().mockResolvedValue({ success: true, token: 'gh-token' });
+    const fetchSpy = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/pulls/123')) {
+        return Response.json({
+          number: 123,
+          html_url: 'http://github.com/kilo/repo/pull/123',
+          draft: false,
+          base: { ref: 'main' },
+          head: { ref: 'security-remediation/test-1', repo: { full_name: 'kilo/repo' } },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.mocked(getWorkerDb).mockReturnValue(
+      callbackDb({
+        attempts: [await callbackAttempt()],
+        ledgerRows: [{ id: 'ledger-row-1' }],
+        userRows: [{ email: 'owner@example.com' }],
+        findingRows: [{ platformIntegrationId: 'integration-a' }],
+      })
+    );
+
+    const result = await finalizeRemediationCallbackFromEnv({
+      env: callbackEnv(getTokenForRepo),
+      attemptId: ATTEMPT_ID,
+      attemptToken: ATTEMPT_TOKEN,
+      payload: callbackPayload({
+        status: 'completed',
+        lastAssistantMessageText: [
+          'SECURITY_REMEDIATION_RESULT',
+          JSON.stringify({
+            status: 'pr_opened',
+            prUrl: 'https://github.com/kilo/repo/pull/123',
+            prNumber: 123,
+            draft: false,
+            headBranch: 'security-remediation/test-1',
+            baseBranch: 'main',
+            summary: 'Opened PR',
+            validation: [],
+            riskNotes: null,
+            draftReason: null,
+            errorReason: null,
+          }),
+          'END_SECURITY_REMEDIATION_RESULT',
+        ].join('\n'),
+      }),
+    });
+
+    expect(result).toEqual({ status: 'failed-finalized' });
   });
 
   it('settles the admitted row as failed on a failed callback', async () => {

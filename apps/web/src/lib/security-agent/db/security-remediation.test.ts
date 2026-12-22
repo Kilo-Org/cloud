@@ -595,3 +595,78 @@ describe('decorateFindingsWithRemediation', () => {
     await expect(promise).rejects.toThrow('summary query failed');
   });
 });
+
+describe('serialized remediation PR URL validation', () => {
+  it('normalizes invalid or non-pr_opened persisted PR URLs to null in summaries', async () => {
+    mockSelect.mockReturnValue(
+      createSelectChain([
+        {
+          findingId: 'finding-javascript',
+          remediation: {
+            ...makeRemediationRow(),
+            status: 'pr_opened',
+            pr_url: 'javascript:alert(1)',
+          },
+          attempt: null,
+        },
+        {
+          findingId: 'finding-non-github',
+          remediation: {
+            ...makeRemediationRow(),
+            status: 'pr_opened',
+            pr_url: 'https://evil.example/kilo/repo/pull/1',
+          },
+          attempt: null,
+        },
+        {
+          findingId: 'finding-blocked',
+          remediation: {
+            ...makeRemediationRow(),
+            status: 'blocked',
+            pr_url: 'https://github.com/kilo/repo/pull/1',
+          },
+          attempt: null,
+        },
+      ])
+    );
+
+    const summaries = await getLatestRemediationSummaries([
+      'finding-javascript',
+      'finding-non-github',
+      'finding-blocked',
+    ]);
+
+    expect(summaries.get('finding-javascript')?.prUrl).toBeNull();
+    expect(summaries.get('finding-non-github')?.prUrl).toBeNull();
+    expect(summaries.get('finding-blocked')?.prUrl).toBeNull();
+  });
+
+  it('normalizes invalid or non-pr_opened persisted PR URLs to null in attempt history', async () => {
+    mockSelect.mockReturnValue(
+      createSelectChain([
+        {
+          ...makeAttemptRow(),
+          id: 'attempt-javascript',
+          status: 'pr_opened',
+          pr_url: 'javascript:alert(1)',
+        },
+        {
+          ...makeAttemptRow(),
+          id: 'attempt-http',
+          status: 'pr_opened',
+          pr_url: 'http://github.com/kilo/repo/pull/1',
+        },
+        {
+          ...makeAttemptRow(),
+          id: 'attempt-blocked',
+          status: 'blocked',
+          pr_url: 'https://github.com/kilo/repo/pull/1',
+        },
+      ])
+    );
+
+    const attempts = await getRemediationAttemptHistory('finding-1');
+
+    expect(attempts.map(attempt => attempt.prUrl)).toEqual([null, null, null]);
+  });
+});

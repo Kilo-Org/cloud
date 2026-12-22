@@ -61,3 +61,54 @@ export function getEffectiveRemediationStatus(
 ): string | null {
   return summary?.latestAttempt?.status ?? summary?.status ?? null;
 }
+
+export type ParsedSecurityRemediationPrUrl = {
+  repoFullName: string;
+  number: number;
+};
+
+/**
+ * Parses a GitHub pull request URL for a remediation outcome. Only canonical
+ * https://github.com/<owner>/<repo>/pull/<positive-int> URLs are accepted;
+ * credentials, custom ports, other hosts, and other schemes are rejected.
+ */
+export function parseSecurityRemediationPrUrl(
+  url: string | null | undefined
+): ParsedSecurityRemediationPrUrl | null {
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'github.com' ||
+    parsed.port !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    return null;
+  }
+  const match = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/pull\/([1-9][0-9]*)\/?$/);
+  const owner = match?.[1];
+  const repo = match?.[2];
+  const number = match?.[3];
+  if (!owner || !repo || !number) return null;
+  const prNumber = Number(number);
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
+  return { repoFullName: `${owner}/${repo}`, number: prNumber };
+}
+
+/**
+ * Returns the URL only when the remediation status is pr_opened and the URL is
+ * a safe GitHub pull request URL; otherwise returns null.
+ */
+export function toSafeRemediationPrUrl(
+  status: string | null | undefined,
+  url: string | null | undefined
+): string | null {
+  if (!isPrOpenedRemediationStatus(status)) return null;
+  return parseSecurityRemediationPrUrl(url) ? (url ?? null) : null;
+}

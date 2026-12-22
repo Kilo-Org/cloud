@@ -87,6 +87,7 @@ import {
   isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh as remediationNeedsAnalysisRefreshShared,
+  toSafeRemediationPrUrl,
 } from '@kilocode/app-shared/security-agent';
 
 type FindingAnalysis = SecurityFinding['analysis'];
@@ -1858,7 +1859,7 @@ function getRemediationPresentation({
 }): RemediationPresentation {
   const cancellationRequested = Boolean(latestAttempt?.cancellationRequestedAt);
   const requester = latestAttempt?.origin === 'manual' ? 'User request' : 'Security Agent';
-  const prUrl = latestAttempt?.prUrl ?? summary.prUrl;
+  const prUrl = toSafeRemediationPrUrl(status, latestAttempt?.prUrl ?? summary.prUrl);
   const prNumber = latestAttempt?.prNumber ?? summary.prNumber;
   const prDraft = latestAttempt?.prDraft ?? summary.prDraft;
   const failureCode = latestAttempt?.failureCode ?? summary.failureCode;
@@ -2797,11 +2798,12 @@ function getAttemptTone(attempt: RemediationAttempt): Tone {
   return 'neutral';
 }
 
-function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
+export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
   const tone = getAttemptTone(attempt);
   const requestedBy = attempt.origin === 'manual' ? 'Kilo user' : 'Security Agent';
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
   const validation = attempt.validationEvidence?.map(formatValidationEvidence) ?? [];
+  const safePrUrl = toSafeRemediationPrUrl(attempt.status, attempt.prUrl);
 
   return (
     <section className="border-border bg-surface-inset rounded-lg border p-4">
@@ -2878,9 +2880,9 @@ function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
         </div>
       )}
 
-      {attempt.prUrl && (
+      {safePrUrl && (
         <Button variant="link" size="sm" className="h-control-default mt-2 px-0" asChild>
-          <a href={attempt.prUrl} target="_blank" rel="noopener noreferrer">
+          <a href={safePrUrl} target="_blank" rel="noopener noreferrer">
             Open {attempt.prDraft ? 'draft ' : ''}pull request
             {attempt.prNumber ? ` #${attempt.prNumber}` : ''}
             <ExternalLink className="size-3" aria-hidden="true" />
@@ -3069,8 +3071,10 @@ export function FindingDetailDialog({
   const effectiveRemediationStatus =
     latestHistoryAttempt?.status ?? remediationSummary?.status ?? null;
   const isEffectiveRemediationActive = isActiveRemediationStatus(effectiveRemediationStatus);
-  const effectiveRemediationPrUrl =
-    remediationSummary?.prUrl ?? latestHistoryAttempt?.prUrl ?? null;
+  const effectiveRemediationPrUrl = toSafeRemediationPrUrl(
+    effectiveRemediationStatus,
+    remediationSummary?.prUrl ?? latestHistoryAttempt?.prUrl ?? null
+  );
   const effectiveRemediationOutcomeSummary = isEffectiveRemediationActive
     ? null
     : (remediationSummary?.outcomeSummary ?? null);
@@ -3365,7 +3369,10 @@ export function FindingDetailDialog({
               finding={finding}
               status={effectiveRemediationStatus}
               summary={{
-                prUrl: remediationSummary?.prUrl ?? null,
+                prUrl: toSafeRemediationPrUrl(
+                  effectiveRemediationStatus,
+                  remediationSummary?.prUrl ?? null
+                ),
                 prNumber: remediationSummary?.prNumber ?? null,
                 prDraft: remediationSummary?.prDraft ?? null,
                 failureCode: remediationSummary?.failureCode ?? null,

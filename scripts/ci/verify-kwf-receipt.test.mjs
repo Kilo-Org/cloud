@@ -1,0 +1,536 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { verifyKwfReceipt } from './verify-kwf-receipt.mjs';
+
+const HEAD_SHA = 'a'.repeat(40);
+const FIRST_SHA = 'd'.repeat(40);
+const BASE_SHA = 'b'.repeat(40);
+const TRAILER_BASE = 'c'.repeat(40);
+
+const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
+const WEB_SCOPES = [
+  ...STATIC_SCOPES,
+  'package.json#web:dependency-cycle-check',
+  'apps/web/package.json#test',
+  'apps/web/package.json#build',
+];
+const UTS_SCOPES = [
+  ...STATIC_SCOPES,
+  'services/uts/package.json#test:postgres',
+  'services/uts/package.json#test',
+  'services/uts/package.json#test:migration-gate',
+  'services/uts/package.json#test:issuance-receipts',
+];
+
+const baseEnv = {
+  eventName: 'pull_request',
+  repository: 'Kilo-Org/cloud',
+  token: 'test-token',
+  prNumber: 1,
+  prHeadSha: HEAD_SHA,
+  apiBase: 'https://api.github.test',
+};
+
+function trailer(scopes = WEB_SCOPES, base = TRAILER_BASE) {
+  return `Kwf-Verified: v1 base=${base} patch=0123456789abcdef scopes=${scopes.join(',')}`;
+}
+
+function makeCommit(sha, message = 'feat: change', overrides = {}) {
+  const { commit: commitOverrides, ...rest } = overrides;
+  return {
+    sha,
+    commit: {
+      message,
+      author: { email: 'igor@kilocode.ai' },
+      committer: { email: 'igor@kilocode.ai' },
+      verification: { verified: true, reason: 'valid' },
+      ...(commitOverrides ?? {}),
+    },
+    author: { login: 'iscekic' },
+    ...rest,
+  };
+}
+
+function jsonResponse(data, status = 200) {
+  return { ok: status >= 200 && status < 300, status, json: async () => data };
+}
+
+function makeDeps(overrides = {}) {
+  const affected = {
+    base: BASE_SHA,
+    base_valid: true,
+    full: false,
+    full_checks: [],
+    dirs: ['apps/web'],
+    test_only_dirs: [],
+    ...(overrides.affected ?? {}),
+  };
+  return {
+    fetchImpl: overrides.fetchImpl ?? makeFetch(overrides.fetchOverrides),
+    localPrBase: overrides.localPrBase ?? (() => BASE_SHA),
+    detectAffected: overrides.detectAffected ?? (() => affected),
+    ...(overrides.filtersLoader ? { filtersLoader: overrides.filtersLoader } : {}),
+  };
+}
+
+function makeFetch(overrides = {}) {
+  const filesPages = overrides.filesPages ?? [[{ filename: 'apps/web/src/app/page.tsx' }]];
+  const totalFiles = filesPages.reduce((sum, page) => sum + page.length, 0);
+  const pr = overrides.pr ?? {
+    user: { login: 'kilo-kwf-publisher[bot]' },
+    head: { sha: HEAD_SHA, repo: { full_name: 'Kilo-Org/cloud' } },
+    base: { ref: 'main', sha: BASE_SHA },
+    changed_files: totalFiles,
+  };
+  const commits = overrides.commits ?? [
+    makeCommit(FIRST_SHA),
+    makeCommit(HEAD_SHA, `feat: change\n\n${trailer()}\n`),
+  ];
+  const prCompare = overrides.prCompare ?? {
+    status: 'diverged',
+    ahead_by: 2,
+    behind_by: 3,
+    merge_base_commit: { sha: TRAILER_BASE },
+  };
+  const mainCompare = overrides.mainCompare ?? { status: 'ahead', ahead_by: 3 };
+  const graphqlSigners = overrides.graphqlSigners;
+
+  return async url => {
+    if (overrides.status) return jsonResponse({}, overrides.status);
+    if (url.endsWith('/graphql')) {
+      if (overrides.graphqlErrors) return jsonResponse({ errors: [{ message: 'boom' }] });
+      const repository = {};
+      const count = Array.isArray(commits) ? commits.length : 0;
+      for (let index = 0; index < count; index += 1) {
+        const signer = graphqlSigners ? graphqlSigners[index] : { login: 'iscekic' };
+        repository[`c${index}`] = {
+          signature: { isValid: signer !== null, signer },
+        };
+      }
+      return jsonResponse({ data: { repository } });
+    }
+    const filesMatch = url.match(/\/pulls\/1\/files\?per_page=100&page=(\d+)$/);
+    if (filesMatch) {
+      const pageIndex = Number(filesMatch[1]) - 1;
+      return jsonResponse(filesPages[pageIndex] ?? []);
+    }
+    if (url.endsWith('/pulls/1/commits?per_page=100')) return jsonResponse(commits);
+    if (url.endsWith('/pulls/1')) return jsonResponse(pr);
+    if (url.endsWith(`/compare/${BASE_SHA}...${HEAD_SHA}`)) return jsonResponse(prCompare);
+    if (url.endsWith(`/compare/${TRAILER_BASE}...main`)) return jsonResponse(mainCompare);
+    return jsonResponse({}, 404);
+  };
+}
+
+test('reuses a verified KWF receipt for web (including diverged main), extension, mobile, and uts workspaces', async () => {
+  const seenBases = [];
+  const webRes = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: base => {
+        seenBases.push(base);
+        return {
+          base,
+          base_valid: true,
+          full: false,
+          full_checks: [],
+          dirs: ['apps/web'],
+          test_only_dirs: [],
+        };
+      },
+    })
+  );
+  assert.equal(webRes.reused, true);
+  assert.equal(webRes.reason, 'verified-kwf-receipt');
+  assert.deepEqual(seenBases, [BASE_SHA]);
+
+  for (const [dir, file, scopes] of [
+    [
+      'apps/extension',
+      'apps/extension/src/bg.ts',
+      [...STATIC_SCOPES, 'apps/extension/package.json#test'],
+    ],
+    ['apps/mobile', 'apps/mobile/src/App.tsx', [...STATIC_SCOPES, 'apps/mobile/package.json#test']],
+    ['services/uts', 'services/uts/src/worker.ts', UTS_SCOPES],
+  ]) {
+    const out = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({
+        affected: { dirs: [dir] },
+        fetchOverrides: {
+          filesPages: [[{ filename: file }]],
+          commits: [makeCommit(HEAD_SHA, `feat: ${dir}\n\n${trailer(scopes)}\n`)],
+        },
+      })
+    );
+    assert.equal(out.reused, true, dir);
+  }
+
+  // Realistic affected-workspaces.mjs outputs:
+  // - apps/web with packages/db in test_only_dirs + apps/storybook + packages/trpc succeeds when all scopes are attested.
+  // - indirect services/cloud-agent-next in affected.dirs fails closed (ci.yml runs cloud-agent-next `other` + webhook-execution-callbacks).
+  // - packages/db in affected.dirs fails closed (only allowed in test_only_dirs).
+  const webWithDbTestOnly = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: {
+        dirs: [
+          'apps/extension',
+          'apps/mobile',
+          'apps/storybook',
+          'apps/web',
+          'packages/trpc',
+          'services/uts',
+        ],
+        test_only_dirs: ['packages/db'],
+      },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/web/src/app/page.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: web\n\n${trailer([
+              ...WEB_SCOPES,
+              'apps/extension/package.json#test',
+              'apps/mobile/package.json#test',
+              'packages/db/package.json#test',
+              ...UTS_SCOPES,
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(webWithDbTestOnly.reused, true);
+
+  const webWithIndirectCloudAgent = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: {
+        dirs: ['apps/web', 'services/cloud-agent-next'],
+        test_only_dirs: ['packages/db'],
+      },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/web/src/app/page.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: web\n\n${trailer([
+              ...WEB_SCOPES,
+              'packages/db/package.json#test',
+              'services/cloud-agent-next/package.json#test:all',
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(
+    webWithIndirectCloudAgent.reason,
+    'uncovered-affected-workspace:services/cloud-agent-next'
+  );
+
+  const directDbInDirs = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: ['apps/web', 'packages/db'], test_only_dirs: [] },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/web/src/app/page.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: web\n\n${trailer([...WEB_SCOPES, 'packages/db/package.json#test'])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(directDbInDirs.reason, 'uncovered-affected-workspace:packages/db');
+
+  const realisticMobile = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: {
+        dirs: ['apps/mobile'],
+        test_only_dirs: ['services/latency-ingest'],
+      },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/mobile/src/App.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: mobile\n\n${trailer([
+              ...STATIC_SCOPES,
+              'apps/mobile/package.json#test',
+              'services/latency-ingest/package.json#test',
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(realisticMobile.reused, true);
+});
+
+test('paginates /pulls/{n}/files across multiple pages and enforces >=300 cap and rename checks', async () => {
+  const page1 = Array.from({ length: 100 }, (_, i) => ({ filename: `apps/web/src/f${i}.ts` }));
+  const page2 = [{ filename: 'apps/web/src/last.ts' }];
+  const ok = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({ fetchOverrides: { filesPages: [page1, page2] } })
+  );
+  assert.equal(ok.reused, true);
+
+  const page3 = Array.from({ length: 100 }, (_, i) => ({ filename: `apps/web/src/g${i}.ts` }));
+  const tooMany = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({ fetchOverrides: { filesPages: [page1, page1, page3] } })
+  );
+  assert.equal(tooMany.reason, 'too-many-files');
+
+  const renamed = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      fetchOverrides: {
+        filesPages: [
+          [{ filename: 'apps/web/src/a.ts', previous_filename: 'services/uts/wrangler.jsonc' }],
+        ],
+      },
+    })
+  );
+  assert.equal(renamed.reason, 'filter-gated-path:wiring');
+});
+
+test('fails closed on env/input validation, forks, non-bot author, unsigned commits, and GraphQL errors', async () => {
+  for (const [envPatch, expected] of [
+    [{ eventName: 'merge_group' }, 'not-pull-request'],
+    [{ eventName: 'push' }, 'not-pull-request'],
+    [{ repository: 'attacker/cloud' }, 'non-canonical-repo'],
+    [{ token: '' }, 'missing-token'],
+    [{ prNumber: '0' }, 'invalid-pr-number'],
+    [{ prHeadSha: 'not-a-sha' }, 'invalid-head-sha'],
+  ]) {
+    const out = await verifyKwfReceipt({ ...baseEnv, ...envPatch }, makeDeps());
+    assert.equal(out.reused, false, expected);
+    assert.equal(out.reason, expected);
+  }
+
+  for (const [prPatch, expected] of [
+    [{ head: { sha: HEAD_SHA, repo: { full_name: 'attacker/cloud' } } }, 'fork-head-repo'],
+    [{ user: { login: 'iscekic' } }, 'non-publisher-author'],
+    [{ head: { sha: 'f'.repeat(40), repo: { full_name: 'Kilo-Org/cloud' } } }, 'head-sha-mismatch'],
+    [{ base: { ref: 'release', sha: BASE_SHA } }, 'non-main-base'],
+    [{ changed_files: undefined }, 'too-many-files'],
+    [{ changed_files: 5 }, 'too-many-files'],
+  ]) {
+    const out = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({
+        fetchOverrides: {
+          pr: {
+            user: { login: 'kilo-kwf-publisher[bot]' },
+            head: { sha: HEAD_SHA, repo: { full_name: 'Kilo-Org/cloud' } },
+            base: { ref: 'main', sha: BASE_SHA },
+            changed_files: 1,
+            ...prPatch,
+          },
+        },
+      })
+    );
+    assert.equal(out.reason, expected);
+  }
+
+  const unsigned = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      fetchOverrides: {
+        commits: [
+          makeCommit(FIRST_SHA, 'x', {
+            commit: { verification: { verified: false, reason: 'unsigned' } },
+          }),
+          makeCommit(HEAD_SHA, `feat\n\n${trailer()}\n`),
+        ],
+      },
+    })
+  );
+  assert.equal(unsigned.reason, 'unverified-commit');
+
+  const wrongSigner = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({ fetchOverrides: { graphqlSigners: [{ login: 'iscekic' }, { login: 'other' }] } })
+  );
+  assert.equal(wrongSigner.reason, 'unverified-graphql-signer');
+
+  const gqlErr = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({ fetchOverrides: { graphqlErrors: true } })
+  );
+  assert.equal(gqlErr.reason, 'api-error');
+});
+
+test('fails closed on trailers, compare status, stale main, local merge head, and affected-workspaces checks', async () => {
+  for (const message of ['no trailer', `dup\n\n${trailer()}\n${trailer()}\n`]) {
+    const out = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({ fetchOverrides: { commits: [makeCommit(HEAD_SHA, message)] } })
+    );
+    assert.equal(out.reason, 'invalid-trailer-count');
+  }
+
+  const zeroAhead = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      fetchOverrides: {
+        prCompare: { status: 'identical', ahead_by: 0, merge_base_commit: { sha: TRAILER_BASE } },
+      },
+    })
+  );
+  assert.equal(zeroAhead.reason, 'invalid-pr-compare-status');
+
+  const baseMismatch = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      fetchOverrides: {
+        prCompare: { status: 'ahead', ahead_by: 1, merge_base_commit: { sha: 'e'.repeat(40) } },
+      },
+    })
+  );
+  assert.equal(baseMismatch.reason, 'trailer-base-mismatch');
+
+  const stale = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({ fetchOverrides: { mainCompare: { status: 'ahead', ahead_by: 51 } } })
+  );
+  assert.equal(stale.reason, 'stale-trailer-base');
+
+  const badLocal = await verifyKwfReceipt(baseEnv, makeDeps({ localPrBase: () => '' }));
+  assert.equal(badLocal.reason, 'invalid-local-merge-head');
+
+  const noAffected = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: [], test_only_dirs: [] },
+      fetchOverrides: { filesPages: [[{ filename: 'assets/logo.png' }]] },
+    })
+  );
+  assert.equal(noAffected.reason, 'no-affected-workspaces');
+
+  for (const [affected, expected] of [
+    [{ base_valid: false }, 'affected-full-or-invalid'],
+    [{ full: true }, 'affected-full-or-invalid'],
+    [{ full_checks: ['lint'] }, 'affected-full-or-invalid'],
+    [{ dirs: ['apps/web', 'services/sts'] }, 'uncovered-affected-workspace:services/sts'],
+    [
+      { dirs: [], test_only_dirs: ['packages/env-config'] },
+      'uncovered-affected-workspace:packages/env-config',
+    ],
+  ]) {
+    const out = await verifyKwfReceipt(baseEnv, makeDeps({ affected }));
+    assert.equal(out.reason, expected);
+  }
+});
+
+test('fails closed on filter-gated paths, kilocode_backend non-web triggers, missing filters, docs-only, and API/thrown errors', async () => {
+  for (const [filename, expectedReason] of [
+    ['services/uts/wrangler.jsonc', 'filter-gated-path:wiring'],
+    ['pnpm-lock.yaml', 'filter-gated-path:wiring'],
+    ['apps/mobile/modules/kilo-ssh/rust/src/lib.rs', 'filter-gated-path:mobile_ssh_rust'],
+    ['apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'filter-gated-path:mobile_ssh_rust'],
+    [
+      'apps/mobile/src/components/agents/markdown-mermaid.ts',
+      'filter-gated-path:mobile_diagram_host',
+    ],
+    ['packages/sts-contracts/src/index.ts', 'filter-gated-path:sts_db_lease'],
+    ['apps/extension/wxt.config.ts', 'filter-gated-path:test_scripts'],
+    ['packages/harness-sdk/src/index.ts', 'filter-gated-path:harness_sdk'],
+    ['apps/web/.env', 'filter-gated-path:ai_gateway'],
+    ['services/cloud-agent-next/src/index.ts', 'filter-gated-path:cloud_agent_next'],
+  ]) {
+    const gated = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({ fetchOverrides: { filesPages: [[{ filename }]] } })
+    );
+    assert.equal(gated.reason, expectedReason, filename);
+  }
+
+  // tools/lib/ast.mjs matches kilocode_backend -> requires apps/web scopes even if affected only names apps/mobile.
+  const toolsLib = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: ['apps/mobile'] },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'tools/lib/ast.mjs' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat\n\n${trailer([...STATIC_SCOPES, 'apps/mobile/package.json#test'])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(toolsLib.reason, 'missing-required-scope');
+
+  const missingFilter = await verifyKwfReceipt(baseEnv, makeDeps({ filtersLoader: () => ({}) }));
+  assert.equal(missingFilter.reason, 'missing-filter-definition');
+
+  // .jsx/.cjs/.cts/.jsonc and workspace markdown still enforce static + workspace scopes.
+  for (const filename of [
+    'apps/web/src/components/Legacy.jsx',
+    'apps/web/src/config.cjs',
+    'apps/web/src/components/template.md',
+  ]) {
+    const out = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({
+        fetchOverrides: {
+          filesPages: [[{ filename }]],
+          commits: [
+            makeCommit(
+              HEAD_SHA,
+              `feat\n\n${trailer(WEB_SCOPES.filter(s => s !== 'package.json#lint'))}\n`
+            ),
+          ],
+        },
+      })
+    );
+    assert.equal(out.reason, 'missing-required-scope', filename);
+  }
+
+  const docsOnly = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: [] },
+      fetchOverrides: { filesPages: [[{ filename: 'docs/guide.md' }, { filename: 'README.md' }]] },
+    })
+  );
+  assert.equal(docsOnly.reason, 'no-required-scopes');
+
+  const urls = [];
+  const inner = makeFetch();
+  const ghe = await verifyKwfReceipt(
+    { ...baseEnv, apiBase: 'https://ghe.example.test/api/v3' },
+    makeDeps({
+      fetchImpl: async (url, init) => {
+        urls.push(url);
+        return inner(url, init);
+      },
+    })
+  );
+  assert.equal(ghe.reused, true);
+  assert.ok(urls.includes('https://ghe.example.test/api/graphql'));
+
+  const http500 = await verifyKwfReceipt(baseEnv, makeDeps({ fetchOverrides: { status: 500 } }));
+  assert.equal(http500.reason, 'api-error');
+
+  const thrown = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      fetchImpl: async () => {
+        throw new Error('network down');
+      },
+    })
+  );
+  assert.equal(thrown.reason, 'api-error');
+});

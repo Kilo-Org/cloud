@@ -3480,6 +3480,59 @@ describe('organization admin router', () => {
       }
     });
 
+    it('refuses to reparent or detach a directory-bound child', async () => {
+      const { parent, child, directoryId } = await createDirectoryChild();
+      const otherParent = await createTestOrganization(
+        `Other directory parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: `idp_group_${crypto.randomUUID()}`,
+        directoryId,
+        name: 'Kilo users',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await caller.organizations.admin.bindDirectoryGroup({
+          organizationId: child.id,
+          directoryGroupId,
+        });
+
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: otherParent.id,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: null,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+        const [row] = await db
+          .select({
+            parent_organization_id: organizations.parent_organization_id,
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(row).toEqual({
+          parent_organization_id: parent.id,
+          directory_id: directoryId,
+          directory_group_id: directoryGroupId,
+        });
+      } finally {
+        await cleanupDirectoryChild([child.id, parent.id, otherParent.id]);
+      }
+    });
+
     it('rejects non-admin users', async () => {
       const { parent, child } = await createDirectoryChild();
       const caller = await createSessionCallerForUser(nonAdminUser.id);

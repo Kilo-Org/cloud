@@ -3052,6 +3052,7 @@
         "permissions": {
           "actions": "read",
           "contents": "read",
+          "deployments": "read",
           "pull_requests": "read"
         },
         "maxPerHour": 30
@@ -3213,7 +3214,8 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
-          "contents": "read"
+          "contents": "read",
+          "deployments": "read"
         },
         "maxPerHour": 60
       }

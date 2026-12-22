@@ -22,6 +22,7 @@ import {
   isKiloOwnedAutoTopUpInvoice,
   SERVICE_FEE_FAILURE_APPLICATION,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
+import { applyDeferredServiceFeeRefunds } from '@/lib/service-fees/refunds';
 import {
   getInvoiceLineInvoiceItemId,
   isEligibleKiloPassInvoiceLine,
@@ -201,7 +202,12 @@ export async function handleKiloPassInvoiceCreated(params: {
           stripeIds,
           now,
         });
-        return { status: 'assessed', assessment: settled };
+        const reconciled = await applyDeferredServiceFeeRefunds({
+          store: params.store,
+          assessment: settled,
+          now,
+        });
+        return { status: 'assessed', assessment: reconciled };
       }
       return { status: 'assessed', assessment: record };
     }

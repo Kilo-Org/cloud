@@ -304,26 +304,49 @@ const activeOidcFamily = and(
   sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`
 );
 
-const EXPIRED_CANDIDATE_HEADROOM = MAX_BACKCHANNEL_LOGOUT_TARGETS * 4;
-
 async function backchannelLogoutCandidates(
   tx: UtsDb,
   accountId: string,
   sessionIds: readonly string[]
 ): Promise<Array<{ sid: string; clientId: string; uri: string }>> {
   const family = thirdPartyGrantFamilies;
+  // Validate each distinct client's `backchannel_logout_uri` once through the single canonical
+  // validator before ranking families: non-canonical valid URIs (e.g. mixed-case scheme) stay
+  // eligible and arbitrary numbers of malformed stored URIs can never starve valid expired ones.
+  const clients = await tx
+    .selectDistinct({
+      clientId: thirdPartyClients.clientId,
+      document: thirdPartyClients.document,
+    })
+    .from(family)
+    .innerJoin(
+      thirdPartyClients,
+      and(eq(thirdPartyClients.clientId, family.clientId), eq(thirdPartyClients.status, 'active'))
+    )
+    .where(
+      and(
+        eq(family.accountId, accountId),
+        sql`${family.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
+        activeOidcFamily,
+        sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
+      )
+    );
+  const validUriByClient = new Map<string, string>();
+  for (const client of clients) {
+    const uri = backchannelLogoutUriOfDocument(client.document);
+    if (uri !== null) validUriByClient.set(client.clientId, uri);
+  }
+  if (validUriByClient.size === 0) return [];
+  const validClientIds = [...validUriByClient.keys()];
+
   // Families within feed grace must all be revoked. Older families can accumulate while a
-  // client reuses remembered consent, so keep only the newest valid ones per issuer session at
-  // logout. Filter obviously malformed URIs in SQL and read headroom before validating in JS so
-  // invalid stored `backchannel_logout_uri` rows cannot starve valid expired families.
+  // client reuses remembered consent, so keep only the newest valid ones per issuer session.
   const withinGrace = gt(family.expiresAt, grantFeedCutoff);
   const candidates = tx
     .select({
       sid: family.id,
       clientId: family.clientId,
-      issuerBrowserSessionId: family.issuerBrowserSessionId,
       createdAt: family.createdAt,
-      document: thirdPartyClients.document,
       withinGrace: sql<boolean>`${withinGrace}`.as('within_grace'),
       rank: sql<number>`row_number() over (
         partition by ${family.issuerBrowserSessionId}, ${withinGrace}
@@ -331,21 +354,12 @@ async function backchannelLogoutCandidates(
       )`.as('rank'),
     })
     .from(family)
-    .innerJoin(
-      thirdPartyClients,
-      and(
-        eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
-        eq(thirdPartyClients.status, 'active')
-      )
-    )
     .where(
       and(
-        eq(thirdPartyGrantFamilies.accountId, accountId),
-        sql`${thirdPartyGrantFamilies.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
-        activeOidcFamily,
-        sql`jsonb_typeof(${thirdPartyClients.document} -> 'backchannel_logout_uri') = 'string'`,
-        sql`${thirdPartyClients.document} ->> 'backchannel_logout_uri' LIKE 'https://%'`,
-        sql`char_length(${thirdPartyClients.document} ->> 'backchannel_logout_uri') <= 2048`
+        eq(family.accountId, accountId),
+        sql`${family.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
+        sql`${family.clientId} = ANY(${sql.param(validClientIds)}::text[])`,
+        activeOidcFamily
       )
     )
     .as('candidates');
@@ -353,28 +367,15 @@ async function backchannelLogoutCandidates(
     .select({
       sid: candidates.sid,
       clientId: candidates.clientId,
-      issuerBrowserSessionId: candidates.issuerBrowserSessionId,
-      withinGrace: candidates.withinGrace,
-      document: candidates.document,
     })
     .from(candidates)
-    .where(or(candidates.withinGrace, sql`${candidates.rank} <= ${EXPIRED_CANDIDATE_HEADROOM}`))
+    .where(or(candidates.withinGrace, sql`${candidates.rank} <= ${MAX_BACKCHANNEL_LOGOUT_TARGETS}`))
     .orderBy(desc(candidates.withinGrace), desc(candidates.createdAt), candidates.sid);
 
-  const selected: Array<{ sid: string; clientId: string; uri: string }> = [];
-  const expiredBySession = new Map<string, number>();
-  for (const row of rows) {
-    const uri = backchannelLogoutUriOfDocument(row.document);
-    if (uri === null) continue;
-    if (!row.withinGrace) {
-      const sessionKey = row.issuerBrowserSessionId ?? '';
-      const count = expiredBySession.get(sessionKey) ?? 0;
-      if (count >= MAX_BACKCHANNEL_LOGOUT_TARGETS) continue;
-      expiredBySession.set(sessionKey, count + 1);
-    }
-    selected.push({ sid: row.sid, clientId: row.clientId, uri });
-  }
-  return selected;
+  return rows.flatMap(row => {
+    const uri = validUriByClient.get(row.clientId);
+    return uri === undefined ? [] : [{ sid: row.sid, clientId: row.clientId, uri }];
+  });
 }
 
 /**

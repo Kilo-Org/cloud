@@ -3832,8 +3832,19 @@ describe('relying-party sessions of an issuer browser session', () => {
     const accountId = await insertAccount(owner);
     const issuer = await issuerSession(accountId);
     const valid = await expiredFamily(accountId, issuer.id);
+    const mixedCase = await expiredFamily(accountId, issuer.id);
     const badHttp = await expiredFamily(accountId, issuer.id);
     const badLoopback = await expiredFamily(accountId, issuer.id);
+    await owner.query(
+      `UPDATE uts.third_party_clients
+       SET document = jsonb_set(
+         document,
+         '{backchannel_logout_uri}',
+         to_jsonb(' ' || replace(document ->> 'backchannel_logout_uri', 'https://', 'HTTPS://'))
+       )
+       WHERE client_id = $1`,
+      [mixedCase.clientId]
+    );
     await owner.query(
       `UPDATE uts.third_party_clients
        SET document = jsonb_set(document, '{backchannel_logout_uri}', '"http://evil.example/logout"'::jsonb)
@@ -3855,12 +3866,13 @@ describe('relying-party sessions of an issuer browser session', () => {
     const badHttpClones = await repeatExpiredFamily(badHttp.id, MAX_BACKCHANNEL_LOGOUT_TARGETS);
     const badLoopbackClones = await repeatExpiredFamily(
       badLoopback.id,
-      MAX_BACKCHANNEL_LOGOUT_TARGETS
+      MAX_BACKCHANNEL_LOGOUT_TARGETS * 5
     );
 
     await signIn.endSession(environment, issuer.hash);
     expect((await familyRow(valid.id)).status).toBe('revoked');
-    expect(await queuedLogouts([valid.id])).toEqual([valid.id]);
+    expect((await familyRow(mixedCase.id)).status).toBe('revoked');
+    expect(await queuedLogouts([valid.id, mixedCase.id])).toEqual([valid.id, mixedCase.id].sort());
     const invalidIds = [badHttp.id, ...badHttpClones, badLoopback.id, ...badLoopbackClones];
     expect(await queuedLogouts(invalidIds)).toEqual([]);
   });

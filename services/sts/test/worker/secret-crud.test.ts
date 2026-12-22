@@ -914,7 +914,7 @@ describe('axiom delete gate', () => {
         `| mv-expand Logs`,
         `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
         `| where tostring(event.stream) startswith 'sts:production:bundle:'`,
-        `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
+        `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
       ].join(' ')
     );
   });
@@ -1049,6 +1049,32 @@ describe('axiom delete gate', () => {
         { status: 200 }
       );
     };
+
+  it('fails closed when the relay logs a terminal batch_delivery_lost event', async () => {
+    const clean = fetcherFor(0, NOW - 60_000);
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        fetcher: async (_input, init) => {
+          const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+          const apl =
+            typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+          if (apl.includes('summarize signals')) {
+            // Mirror Axiom countif: only count the emitted terminal event name.
+            return new Response(
+              tabular('signals', apl.includes(`'audit_relay.batch_delivery_lost'`) ? 1 : 0)
+            );
+          }
+          return clean('', init);
+        },
+        now: NOW,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+  });
 
   it('refuses a fresh custody registration failure even when the latest sweep looks clean', async () => {
     const freshFailure = `(tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h))`;

@@ -240,28 +240,12 @@ function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
 }
 
 /**
- * Starts the organization's input guardrail scans. A null scan (no organization, or the guardrail
- * is off) makes no Enkrypt call. Blocking detectors and log-only detectors are scanned separately,
- * each over every tool definition, the system prompt, and the conversation; only the blocking calls
- * gate the request, so log-only detectors never reject it.
+ * Start the passes described in this directory's AGENTS.md. A null scan skips setup entirely.
+ * The shared deadline starts after preparation and limit loading; an in-flight Redis lookup
+ * still has its own timeout. Only a block waits for the blocking pass's cache writes.
  *
- * The input guardrail's Enkrypt calls run strictly one at a time, so its scans never hold more than
- * one call of the shared Enkrypt service: the blocking scan's first, then the log-only scan's, which
- * starts only once the blocking scan finished. The request waits only for the blocking scan, so
- * running it first means log-only work never delays the verdict. All calls share one deadline,
- * started once the scan is prepared, so the log-only scan gets what the blocking scan leaves of
- * it. A call with no time left or refused by the shared rate limit is not made and fails open.
- * The log-only scan also runs when the blocking scan blocked the request, so the report still
- * shows what its detectors would have flagged.
- *
- * Usage records are written in an `after()` callback registered now, so a request that returns
- * early still accounts for a scan Enkrypt performed. A request's verdict cache entries, each for
- * one segment or slice of one, are written as soon as the call that scanned it finishes, while the
- * scan goes on, so concurrent requests of the organization and the agent's next step can already
- * use them, and `after()` keeps the function alive until the writes finish. The cached verdicts a
- * scan found have their TTLs renewed as soon as its lookups finish, through the deferred Redis
- * client, since on an sfo1 gateway that write goes to the fra1 primary; nothing waits for it but
- * `after()`.
+ * Register `after()` here so an early return still keeps log-only work, accounting,
+ * verdict writes, allow TTL renewals and call counting alive.
  */
 export function startEnkryptInputGuardrail(
   scan: Promise<EnkryptGuardrailRequest | null> | null,
@@ -283,7 +267,8 @@ export function startEnkryptInputGuardrail(
     let acquiredApiKey: string | undefined;
     const runScan = async (
       request: EnkryptGuardrailRequest | null,
-      writes: CacheWrites
+      writes: CacheWrites,
+      completedUsage: EnkryptUsageRecord[]
     ): Promise<EnkryptCachedScanResult[]> => {
       if (!request) return [];
       // With a previously acquired key the scan planner can still report calls the deadline
@@ -325,6 +310,7 @@ export function startEnkryptInputGuardrail(
         maxScanCharacters: limits.max_scan_characters,
         admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
         store,
+        onUsage: usageRecords => completedUsage.push(...usageRecords),
         onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
         onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
         requestLog: {
@@ -336,7 +322,10 @@ export function startEnkryptInputGuardrail(
     };
     const blockingWrites: CacheWrites = new Map();
     const logOnlyWrites: CacheWrites = new Map();
-    const blockingResults = runScan(blocking, blockingWrites).catch(
+    // Used only when a scan throws: a scan that returns has the same records in its results.
+    const blockingUsage: EnkryptUsageRecord[] = [];
+    const logOnlyUsage: EnkryptUsageRecord[] = [];
+    const blockingResults = runScan(blocking, blockingWrites, blockingUsage).catch(
       (error: unknown): EnkryptCachedScanResult[] => {
         console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
           error: error instanceof Error ? error.message : String(error),
@@ -344,7 +333,7 @@ export function startEnkryptInputGuardrail(
         return [
           {
             verdict: { action: 'unavailable', reason: 'failed' },
-            usageRecords: [],
+            usageRecords: blockingUsage,
             report: null,
             cacheEntries: [],
           },
@@ -353,12 +342,19 @@ export function startEnkryptInputGuardrail(
     );
     const logOnlyResults = (async (): Promise<EnkryptCachedScanResult[]> => {
       await blockingResults;
-      return runScan(logOnly, logOnlyWrites);
+      return runScan(logOnly, logOnlyWrites, logOnlyUsage);
     })().catch((error: unknown): EnkryptCachedScanResult[] => {
       console.error('[enkrypt-guardrail] log-only scan failed unexpectedly', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return [];
+      return [
+        {
+          verdict: { action: 'allow' },
+          usageRecords: logOnlyUsage,
+          report: null,
+          cacheEntries: [],
+        },
+      ];
     });
     /**
      * The outcome of each result's cache writes, which started as each call finished. Settles once

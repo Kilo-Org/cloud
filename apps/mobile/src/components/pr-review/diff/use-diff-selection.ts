@@ -4,7 +4,7 @@
 // the selection. Extracted to keep `pr-diff-file-list.tsx` under the
 // max-lines limit.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { type LineTapArgs } from '@/components/pr-review/diff/pr-diff-file-list-render';
 import {
@@ -28,17 +28,10 @@ type UseDiffSelectionArgs = {
 
 type UseDiffSelectionResult = {
   selection: SelectionState | null;
-  selectionView: SelectionView;
+  selectionView: SelectionState | null;
   handleLineTap: (args: LineTapArgs) => void;
   clearSelection: () => void;
 };
-
-type SelectionView = {
-  filePath: string;
-  side: 'LEFT' | 'RIGHT';
-  startLine: number;
-  line: number;
-} | null;
 
 export function useDiffSelection({
   owner,
@@ -106,21 +99,9 @@ export function useDiffSelection({
     [owner, repo, number, ref]
   );
 
-  const selectionView: SelectionView = useMemo(() => {
-    if (!selection) {
-      return null;
-    }
-    return {
-      filePath: selection.path,
-      side: selection.side,
-      startLine: selection.startLine,
-      line: selection.line,
-    };
-  }, [selection]);
-
   const clearSelection = useCallback(() => {
     setSelectionState(null);
   }, []);
 
-  return { selection, selectionView, handleLineTap, clearSelection };
+  return { selection, selectionView: selection, handleLineTap, clearSelection };
 }

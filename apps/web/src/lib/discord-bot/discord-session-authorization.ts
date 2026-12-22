@@ -7,18 +7,12 @@ import {
   organizations,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import type { OrganizationRole } from '@kilocode/db/schema-types';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Owner } from '@/lib/integrations/core/types';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
-
-/**
- * Organization roles whose members may start a Cloud Agent session from a
- * Discord guild. Billing managers are excluded: the role carries no code access.
- */
-const SESSION_ORGANIZATION_ROLES: OrganizationRole[] = ['owner', 'admin', 'member'];
 
 const directMemberships = organization_memberships;
 
@@ -27,7 +21,7 @@ const LINKED_USER_JOIN_CONDITION = eq(kilocode_users.id, user_auth_provider.kilo
 const DIRECT_MEMBERSHIP_JOIN_CONDITION = and(
   eq(directMemberships.organization_id, organizations.id),
   eq(directMemberships.kilo_user_id, user_auth_provider.kilo_user_id),
-  inArray(directMemberships.role, SESSION_ORGANIZATION_ROLES)
+  inArray(directMemberships.role, ORGANIZATION_SESSION_ACCESS_ROLES)
 );
 
 const USER_OWNER_FIELDS = {

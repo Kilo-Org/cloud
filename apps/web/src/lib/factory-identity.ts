@@ -33,6 +33,7 @@ import {
 import { hasScopedBrowserAuthorityCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hasBrowserBinding } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { deploymentId } from './factory-workflows/approval-state';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
@@ -361,7 +362,7 @@ export const access = route(true, async (request, config) => {
   const results = members.map(({ id, name, role }) => {
     const policy = policies.get(id);
     const ssoMet = !!policy && admitsSsoPolicy(policy, live.sso);
-    const eligible = ['owner', 'admin', 'member'].includes(role);
+    const eligible = ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === role);
     const matches = connections.filter(connection => connection.org === id);
     const integrationId = eligible && ssoMet && matches.length === 1 ? matches[0]?.id : null;
     return { id, name: name.trim().slice(0, 120), eligible, ssoMet, integrationId };

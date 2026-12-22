@@ -29,9 +29,9 @@ export function validateEmbeddingDimensions(
 }
 
 /**
- * Forward new provider fields by default. The gateway controls routing and usage
- * reporting, replaces `user` with `safety_identifier`, and doesn't send native
- * Mistral options to OpenRouter or Vercel.
+ * Exclude individual controls, not unknown provider fields. See packages/web-shared/AGENTS.md,
+ * “AI gateway request compatibility”. The gateway replaces `user` with `safety_identifier`
+ * and doesn't send native Mistral options to OpenRouter or Vercel.
  */
 export function buildUpstreamBody(
   body: EmbeddingProxyRequest & { user?: string },

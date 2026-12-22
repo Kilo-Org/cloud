@@ -9,7 +9,11 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { KiloPassTier, isKiloPassSubscriptionEndedStatus } from '@kilocode/app-shared/commerce';
+import {
+  KILO_PASS_TIER_CONFIG,
+  type KiloPassTier,
+  isKiloPassSubscriptionEndedStatus,
+} from '@kilocode/app-shared/commerce';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 
@@ -93,16 +97,10 @@ function formatUsd(amount: number): string {
 }
 
 function formatTier(tier: string | null): string {
-  switch (tier) {
-    case KiloPassTier.Tier19:
-      return '$19 monthly tier';
-    case KiloPassTier.Tier49:
-      return '$49 monthly tier';
-    case KiloPassTier.Tier199:
-      return '$199 monthly tier';
-    default:
-      return 'monthly tier';
+  if (tier && Object.hasOwn(KILO_PASS_TIER_CONFIG, tier)) {
+    return `$${KILO_PASS_TIER_CONFIG[tier as KiloPassTier].monthlyPriceUsd} monthly tier`;
   }
+  return 'monthly tier';
 }
 
 function roleLabel(role: 'referrer' | 'referee'): string {

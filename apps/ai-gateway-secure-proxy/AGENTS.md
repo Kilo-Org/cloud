@@ -1,9 +1,9 @@
 # ai-gateway-secure-proxy
 
 Minimal Next.js app that relays custom LLM requests from the AI gateway to an
-upstream. It deploys to the `kilocode-ai-gateway-secure-proxy` Vercel project, whose
-functions run in `sfo1` only (`vercel.json`), via the manually triggered
-`deploy-ai-gateway-secure-proxy.yml`.
+upstream. Deploy `kilocode-ai-gateway-secure-proxy` manually via
+`deploy-ai-gateway-secure-proxy.yml`. Keep `vercel.json` aligned with the
+[function regions](../../AGENTS.md#vercel-function-regions).
 
 - The STS check uses `@kilocode/verify` with `STS_SECURE_PROXY_FORWARD` from
   `@kilocode/sts-contracts` (audience `ai-gateway-secure-proxy`, scope

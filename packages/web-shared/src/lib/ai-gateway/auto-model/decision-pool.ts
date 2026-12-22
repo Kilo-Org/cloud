@@ -17,8 +17,7 @@ import { and, eq } from 'drizzle-orm';
  * statement costs one round trip whether or not the pool has an alias, because the
  * `ai_gateway_config` row is a singleton joined by primary key.
  *
- * This lives in its own module so the two dispatch paths share one read, and a test can replace
- * exactly that boundary without replaying a query builder.
+ * Signed decisions are rechecked separately in `auto-decision.ts` (`checkSavedPool`).
  */
 export async function findDecisionPool(
   owner: CustomRouterOwner,

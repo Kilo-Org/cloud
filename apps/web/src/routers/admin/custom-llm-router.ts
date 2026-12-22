@@ -22,6 +22,7 @@ import {
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { getPrivateProviderOrigin } from '@/lib/byok/private-provider-origin';
+import { formatZodIssues } from '@/lib/zod/format-zod-error';
 
 const publicIdSchema = z.string().trim().min(1, 'public_id is required');
 
@@ -245,18 +246,23 @@ export const adminCustomLlmRouter = createTRPCRouter({
       if (source.definition.partner) {
         badRequest('A partner custom LLM cannot be copied');
       }
-      await assertPricingMatchesPublicId(input.public_id, source.definition);
+      const parsedDefinition = CustomLlmDefinitionSchema.safeParse({
+        ...source.definition,
+        display_name: input.display_name,
+        internal_id: input.internal_id,
+      });
+      if (!parsedDefinition.success) {
+        badRequest(formatZodIssues(parsedDefinition.error.issues).join('; '));
+      }
+      const definition = parsedDefinition.data;
+      await assertPricingMatchesPublicId(input.public_id, definition);
       await assertPublicIdIsClaimable(input.public_id);
 
       const [inserted] = await db
         .insert(custom_llm2)
         .values({
           public_id: input.public_id,
-          definition: {
-            ...source.definition,
-            display_name: input.display_name,
-            internal_id: input.internal_id,
-          },
+          definition,
           encrypted_api_key: source.encrypted_api_key,
         })
         .onConflictDoNothing()

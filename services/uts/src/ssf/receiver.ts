@@ -1,7 +1,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { IdentityStoreError } from '../db/client';
-import type { JwksDocument } from '../oidc-exchange/ssrf-jwks';
+import type { IssuerJwksResult } from '../oidc-exchange/ssrf-jwks';
 import { decodeUnverifiedOidcIssuer } from '../oidc-exchange/verify-jwt';
 import { type MediaBodyRead, readMediaBody } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -75,7 +75,7 @@ export type SsfDeps = {
   /** The `aud` every SET names: this UTS issuer. */
   audience: string;
   transmitters: readonly SsfTransmitter[];
-  jwks(issuer: string, forceRefresh: boolean): Promise<JwksDocument>;
+  jwks(issuer: string, forceRefresh: boolean): Promise<IssuerJwksResult>;
   /** Null until the identity store is bound: a SET that would end sessions answers 503. */
   store: SsfStore | null;
   /** Each writer's refused SETs this minute, per isolate (`REFUSALS_PER_MINUTE`). */
@@ -378,16 +378,24 @@ async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
   if (transmitter === undefined) {
     return setError('invalid_issuer', 'the SET issuer is not a trusted transmitter');
   }
-  const verify = async (forceRefresh: boolean) =>
-    verifySet(token, await deps.jwks(transmitter.issuer, forceRefresh), {
+  const verify = (jwks: IssuerJwksResult['jwks']) =>
+    verifySet(token, jwks, {
       issuer: transmitter.issuer,
       audience: deps.audience,
       nowSeconds: deps.nowSeconds?.(),
     });
   let verified: SetVerification;
   try {
-    verified = await verify(false);
-    if (!verified.ok && verified.refreshable) verified = await verify(true);
+    const initial = await deps.jwks(transmitter.issuer, false);
+    verified = await verify(initial.jwks);
+    if (!verified.ok && verified.refreshable && !initial.refreshed) {
+      const refreshed = await deps.jwks(transmitter.issuer, true);
+      if (!refreshed.refreshed) {
+        log({ outcome: 'jwks_unavailable', issuer: transmitter.issuer });
+        return unavailable();
+      }
+      verified = await verify(refreshed.jwks);
+    }
   } catch {
     log({ outcome: 'jwks_unavailable', issuer: transmitter.issuer });
     return unavailable();

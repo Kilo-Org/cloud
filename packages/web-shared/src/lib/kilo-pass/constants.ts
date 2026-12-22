@@ -5,7 +5,8 @@ export {
   KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
   KILO_PASS_TIER_CONFIG,
   KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
-} from '@kilocode/worker-utils/kilo-pass-bonus-projection';
+  type KiloPassTierConfig,
+} from '@kilocode/app-shared/commerce';
 
 export const KILO_PASS_FIRST_MONTH_PROMO_BONUS_PERCENT = 0.5;
 

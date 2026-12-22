@@ -172,8 +172,7 @@ async function getGatewayRoutedByokCandidateProviders(
 
 /**
  * The providers whose keys may serve the model through a gateway. Keys for providers outside the
- * organization allow-list are never decrypted, so a later route that honors the allow-list takes
- * the request, and an undecryptable allowed key still fails closed.
+ * organization allow-list are never decrypted. Selection handles failures of eligible keys.
  */
 export async function getAllowedGatewayRoutedByokProviders(
   requestedModel: string,
@@ -342,8 +341,7 @@ export function isKeyPlanStep(step: RoutePlanStep): step is KeyPlanStep {
  *   Responses request. For other gateway APIs the same step checks whether using Kilo credits
  *   requires fallback permission. The request's `provider.ignore` does not move it.
  * - A key the request ignores serves after every other key.
- * - BYOK requests are never billed to Kilo, so when no key serves a catalog id that a catalog-mode
- *   key serves over another API kind, the request fails with the unsupported-API error.
+ * - An API mismatch is a plan step: `selectProvider` decides whether fallback is permitted.
  * - Kilo's paid route comes last.
  */
 export async function planRoutes(inputs: RoutePlanInputs): Promise<RoutePlanStep[]> {

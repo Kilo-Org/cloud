@@ -1,3 +1,4 @@
+import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 import {
   ENVIRONMENT_SETUP_RUN_STATUSES,
   OPEN_SETUP_RUN_STATUSES,
@@ -3205,8 +3206,10 @@ export const microdollar_usage_v2 = pgTable(
     parent_session_numeric_id: bigint({ mode: 'number' }),
     machine_numeric_id: bigint({ mode: 'number' }),
     id: uuid().notNull(),
-    // Both null for anonymous usage or a missing account. Organization bots have only an org.
+    // Retired in v2. Keep the nullable UUID for existing rows and older deployments only.
     organization_id: uuid(),
+    // Both numeric ids are null for anonymous usage. Organization bots have only an org.
+    organization_numeric_id: integer(),
     user_numeric_id: integer(),
     provider_id: integer(),
     model_id: integer(),
@@ -13695,9 +13698,8 @@ export const enkrypt_usage_v2 = pgTable(
     // How long this Enkrypt call took, from sending the request until the response was read or the
     // call failed. Null when not measured.
     latency_ms: integer(),
-    // UTF-16 code units this call sent to Enkrypt: segments no cached verdict covers, packed into
-    // one call, with their separators and the headers of split segments. Parts that the verdict
-    // cache covers entirely make no call and have no row. Null on rows that predate it.
+    // UTF-16 length of this call's text, including headers and any slice overlap.
+    // Cache hits have no row. Null on rows that predate this measurement.
     scanned_characters: integer(),
     decision_id: smallint().notNull(),
     guardrail_id: smallint().notNull(),
@@ -14754,7 +14756,7 @@ export const user_terms_acceptances = pgTable(
       .notNull(),
     kilo_user_id: text().notNull(),
     terms_version: text().notNull(),
-    age_posture: text().notNull().default('13_plus'),
+    age_posture: text().notNull().default(UGC_AGE_POSTURE),
     accepted_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   table => [

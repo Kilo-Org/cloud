@@ -17,79 +17,19 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { and, count, desc, eq } from 'drizzle-orm';
 import {
-  CREDIT_CAMPAIGN_SLUG_FORMAT,
+  createCampaignInputSchema,
+  updateCampaignInputSchema,
   credit_categoryForSlug,
   getCampaignStats,
   isCreditCategoryCollision,
 } from '@/lib/credit-campaigns';
 
-/**
- * Shared input schema for create/update. Matches the form on the admin
- * UI (which imports these schemas via `z.infer`) so client + server
- * validation can't drift. Money is transported as dollars to match the
- * admin-facing mental model; we convert to microdollars at the
- * storage boundary.
- */
-const campaignInputShape = {
-  slug: z
-    .string()
-    .regex(CREDIT_CAMPAIGN_SLUG_FORMAT, 'Slug must be 5-40 lowercase alphanumerics or hyphens'),
-  amount_usd: z.number().min(0.01).max(1000),
-  credit_expiry_hours: z.number().int().positive().max(87_600).nullable().optional(),
-  campaign_ends_at: z
-    .string()
-    .datetime({ offset: true })
-    .nullable()
-    .optional()
-    .refine(v => v == null || new Date(v).getTime() > Date.now(), {
-      message: 'Campaign end date must be in the future',
-    })
-    .transform(v => v ?? null),
-  total_redemptions_allowed: z.number().int().positive().max(1_000_000),
-  active: z.boolean().default(true),
-  description: z
-    .string()
-    .min(1)
-    .max(1000)
-    .refine(v => v.trim().length > 0, 'Notes cannot be empty or whitespace-only'),
-};
-
-export const createCampaignInputSchema = z.object(campaignInputShape);
-
-/**
- * Update schema omits `slug` (and therefore `credit_category`) because a
- * campaign's category is written into `credit_transactions` at grant time.
- * Changing it after redemptions exist orphans those rows from the cap
- * counter and the admin stats, which would allow over-granting and hide
- * real spend. We make slug immutable rather than trying to migrate
- * historical `credit_transactions` rows to a new category.
- *
- * Also drops the future-only refine on `campaign_ends_at` — on update the
- * current value may already be in the past (a naturally-expired campaign)
- * and blocking edits would force admins to clear the date before touching
- * anything else.
- */
-const campaignUpdateShape = {
-  amount_usd: campaignInputShape.amount_usd,
-  credit_expiry_hours: campaignInputShape.credit_expiry_hours,
-  campaign_ends_at: z
-    .string()
-    .datetime({ offset: true })
-    .nullable()
-    .optional()
-    .transform(v => v ?? null),
-  total_redemptions_allowed: campaignInputShape.total_redemptions_allowed,
-  active: campaignInputShape.active,
-  description: campaignInputShape.description,
-};
-
-export const updateCampaignInputSchema = z.object({
-  id: z.number().int().positive(),
-  ...campaignUpdateShape,
-});
-
-export type CreateCampaignInput = z.infer<typeof createCampaignInputSchema>;
-export type UpdateCampaignInput = z.infer<typeof updateCampaignInputSchema>;
+export {
+  createCampaignInputSchema,
+  updateCampaignInputSchema,
+  type CreateCampaignInput,
+  type UpdateCampaignInput,
+} from '@/lib/credit-campaigns-shared';
 
 export type CampaignWithStats = CreditCampaign & {
   redemption_count: number;

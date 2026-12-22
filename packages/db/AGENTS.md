@@ -160,12 +160,19 @@ future changes. Do not use v2 as a read fallback.
   `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for
   repeating strings. Resolve distinct keys before inserting misses, in that
   writer's lock order. Never advance serials on every request.
+- Write only `organization_numeric_id` for v2 organization attribution. The v2
+  UUID `organization_id` is temporary for existing rows and older deployments;
+  never populate it in new writers or backfills. Legacy usage keeps the UUID.
+  Before switching organization reads, build the partial index on
+  `(organization_numeric_id, created_at)` online, separately from the column
+  migration. PostgreSQL cannot build a partitioned parent index concurrently.
 - `user_numeric_id` is null for anonymous usage. If the user is missing,
   soft-deleted or being deleted, or a supplied organization is missing or deleted,
   clear both account fields on the new v2 row. A matching `org-bot-key:<orgId>`
   represents a live organization without a personal account: retain only the
-  organization. Personal usage keeps the live user and has a null `organization_id`. Like the legacy ledger,
-  existing v2 rows are billing records retained on soft deletion.
+  organization. Personal usage keeps the live user and has a null
+  `organization_numeric_id`. Like the legacy ledger, existing v2 rows are billing
+  records retained on soft deletion.
 - Keep the row narrow: nullable when absent, smallest adequate numeric type,
   no foreign keys, no new raw text, JSON, arrays, request bodies or duplicated
   diagnostics. `client_request_id` is the existing per-request exception.
@@ -230,8 +237,9 @@ column:
 
 Added columns go at the end of the physical row, so check row size with
 `pg_column_size`. Add no foreign keys and no index without a reader. Resolve new
-lookups in the single id statement of `recordEnkryptUsageLocally`. A proposal
-for a new column states its measured bytes per row.
+lookups in the existing lookup statements of both `recordEnkryptUsageLocally`
+and `recordEnkryptUsageBatchLocally`. A proposal for a new column states its
+measured bytes per row.
 
 ## User IDs
 

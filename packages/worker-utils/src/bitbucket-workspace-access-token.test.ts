@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_OAUTH_SCOPES,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
@@ -8,8 +9,12 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
   BitbucketIntegrationMetadataSchema,
+  BitbucketCachedRepositoryListResultSchema,
   BitbucketOAuthCredentialRowSchema,
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
+  BitbucketRepositorySchema,
   CachedBitbucketRepositorySchema,
   CachedBitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
@@ -59,6 +64,51 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(CachedBitbucketRepositorySchema.safeParse(nonUuidId).success).toBe(false);
     expect(CachedBitbucketRepositorySchema.safeParse(withExtraKey).success).toBe(false);
     expect(CachedBitbucketRepositoryListSchema.safeParse([row]).success).toBe(true);
+  });
+
+  it('shares one Bitbucket repository API and list-result contract', () => {
+    const repository = {
+      id: '00000000-0000-0000-0000-000000000000',
+      workspaceUuid: '00000000-0000-0000-0000-000000000000',
+      name: 'widgets',
+      fullName: 'acme/widgets',
+      private: true,
+      defaultBranch: 'main',
+    };
+
+    expect(BitbucketRepositorySchema.parse(repository)).toEqual(repository);
+    expect(BitbucketRepositorySchema.safeParse({ ...repository, unexpected: true }).success).toBe(
+      false
+    );
+    expect(
+      BitbucketRepositoryListSchema.safeParse(
+        Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS }, () => repository)
+      ).success
+    ).toBe(true);
+    expect(
+      BitbucketRepositoryListSchema.safeParse(
+        Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, () => repository)
+      ).success
+    ).toBe(false);
+    expect(
+      BitbucketRepositoryListResultSchema.safeParse({
+        status: 'available',
+        repositories: [repository],
+      }).success
+    ).toBe(true);
+    expect(
+      BitbucketCachedRepositoryListResultSchema.safeParse({
+        status: 'available',
+        repositories: [repository],
+        syncedAt: '2026-07-13T12:00:00.000Z',
+      }).success
+    ).toBe(true);
+    expect(
+      BitbucketCachedRepositoryListResultSchema.safeParse({
+        status: 'available',
+        repositories: [repository],
+      }).success
+    ).toBe(false);
   });
 
   it('requires the complete legacy Bitbucket OAuth credential profile', () => {

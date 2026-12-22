@@ -469,8 +469,10 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
   /**
    * Two-transaction safe revocation:
    * 1. Commit `block_lease` (`NOLOGIN`, `VALID UNTIL '-infinity'`, terminate current sessions).
-   * 2. Run `drop_lease` in a fresh transaction (re-terminate any in-flight login, reassign owned
-   *    objects to the migration owner role, revoke direct grants, drop the role).
+   * 2. Run `drop_lease` in a fresh transaction (re-terminate any in-flight login, drop the role).
+   *    Migration targets reassign owned objects to the migration owner role before `DROP OWNED BY`;
+   *    operator targets (`app-readonly`, `app-dml`) use `DROP OWNED BY` without reassignment.
+   *    Roles that still have active sessions or cannot be dropped are kept without login.
    */
   async dropLease(
     connection: DbMigrationIssuerConnection,

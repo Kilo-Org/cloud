@@ -1,4 +1,8 @@
 import * as z from 'zod';
+import {
+  CloudAgentExecutionStatusSchema,
+  CloudAgentMessageResultStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
@@ -1270,9 +1274,9 @@ export const SessionHealthExecutionSchema = z
   .enum(['healthy', 'unknown', 'stale', 'none'])
   .describe('Health status for active execution-compatible work, or none when no work is active');
 
-export const ActiveExecutionStatusSchema = z
-  .enum(['pending', 'running', 'completed', 'failed', 'interrupted'])
-  .describe('Current status of active legacy execution or message-native work');
+export const ActiveExecutionStatusSchema = CloudAgentExecutionStatusSchema.describe(
+  'Current status of active legacy execution or message-native work'
+);
 
 export const GetSessionHealthInput = z.object({
   cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID to inspect'),
@@ -1307,9 +1311,7 @@ export type GetSessionHealthResponse = z.infer<typeof GetSessionHealthOutput>;
 export const ExecutionStatusSchema = z
   .object({
     id: z.string().describe('Compatibility identity for current message-native work'),
-    status: z
-      .enum(['pending', 'running', 'completed', 'failed', 'interrupted'])
-      .describe('Current message-native activity status'),
+    status: CloudAgentExecutionStatusSchema.describe('Current message-native activity status'),
     startedAt: z.number().describe('Compatibility activity timestamp'),
     lastHeartbeat: z
       .number()
@@ -1514,7 +1516,7 @@ export const GetMessageResultOutput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
     messageId: MessageIdSchema,
-    status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+    status: CloudAgentMessageResultStatusSchema,
     createdAt: z.number(),
     queuedAt: z.number().optional(),
     acceptedAt: z.number().optional(),

@@ -1,13 +1,6 @@
 /**
- * What a balance read must do for one request, decided without touching a database.
- *
- * A benchmark case is special in two ways, and both are money:
- * - `fresh` reads the primary. The same payer may have been debited by an earlier case request
- *   in the same run, and a replica lag would admit the next request on a stale balance.
- * - `noAutoTopUp` never requests the usage funding mode, so no purchase starts on the payer's
- *   behalf.
- *
- * Every other request keeps the existing replica read and usage-funded top-up.
+ * Only benchmark cases pay the primary-read latency to see earlier committed debits.
+ * This cannot see pending queue events. Neither benchmarks nor free models initiate purchases.
  */
 export type GatewayBalanceRead = {
   /** Read the primary rather than the replica. */

@@ -4,6 +4,7 @@ import { IdentityStoreError } from '../../src/db/client';
 import {
   clearOidcJwksCache,
   fetchIssuerJwks,
+  fetchIssuerJwksWithStatus,
   type JwksDocument,
 } from '../../src/oidc-exchange/ssrf-jwks';
 import type { FeedEntry } from '../../src/revocation/entries';
@@ -48,7 +49,7 @@ beforeAll(async () => {
 
 async function signSet(
   claims: JWTPayload = {},
-  header: { typ?: string; key?: CryptoKey } = {}
+  header: { typ?: string; key?: CryptoKey; kid?: string } = {}
 ): Promise<string> {
   return new SignJWT({
     iss: ISSUER,
@@ -59,7 +60,11 @@ async function signSet(
     events: { [CAEP_SESSION_REVOKED]: { event_timestamp: NOW - 20 } },
     ...claims,
   })
-    .setProtectedHeader({ alg: 'ES256', kid: 'k1', typ: header.typ ?? 'secevent+jwt' })
+    .setProtectedHeader({
+      alg: 'ES256',
+      kid: header.kid ?? 'k1',
+      typ: header.typ ?? 'secevent+jwt',
+    })
     .sign(header.key ?? signingKey);
 }
 
@@ -95,6 +100,7 @@ function harness(
     noStore?: true;
     transmitter?: SsfTransmitter;
     storeFailure?: 'retryable' | 'permanent';
+    jwksFresh?: (forceRefresh: boolean) => boolean;
   } = {}
 ) {
   const lookups: SubjectLookup[] = [];
@@ -108,7 +114,10 @@ function harness(
     transmitters: [options.transmitter ?? { issuer: ISSUER, provider: 'google' }],
     jwks: async (_issuer, forceRefresh) => {
       jwksRefreshes.push(forceRefresh);
-      return jwks;
+      return {
+        jwks,
+        refreshed: options.jwksFresh ? options.jwksFresh(forceRefresh) : true,
+      };
     },
     store: options.noStore
       ? null
@@ -343,7 +352,7 @@ describe('SSF push receiver: RFC 8935 errors for invalid SETs', () => {
   });
 
   it('refuses a SET signed by another key after one key-set refresh', async () => {
-    const h = harness();
+    const h = harness({ jwksFresh: forceRefresh => forceRefresh });
     const token = await signSet({}, { key: strangerKey });
     expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
       err: 'invalid_key',
@@ -614,6 +623,132 @@ describe('SSF transmitter configuration and discovery', () => {
     });
     expect(meta.events_supported).not.toContain(RISC_SESSIONS_REVOKED);
     expect('issuer' in meta).toBe(false);
+  });
+});
+
+describe('SSF push receiver: transient JWKS failures and refresh cooldown', () => {
+  afterEach(() => clearOidcJwksCache());
+
+  it('answers 503 for rotated-key SETs during a 502 and refresh cooldown, then accepts them once cooldown expires', async () => {
+    clearOidcJwksCache();
+    const initialPair = await generateKeyPair('ES256', { extractable: true });
+    const rotatedPair = await generateKeyPair('ES256', { extractable: true });
+    const initialJwk = await exportJWK(initialPair.publicKey);
+    const rotatedJwk = await exportJWK(rotatedPair.publicKey);
+    const initialJwks: JwksDocument = {
+      keys: [
+        {
+          kty: 'EC',
+          crv: initialJwk.crv,
+          x: initialJwk.x,
+          y: initialJwk.y,
+          kid: 'k1',
+          alg: 'ES256',
+        },
+      ],
+    };
+    const rotatedJwks: JwksDocument = {
+      keys: [
+        ...initialJwks.keys,
+        {
+          kty: 'EC',
+          crv: rotatedJwk.crv,
+          x: rotatedJwk.x,
+          y: rotatedJwk.y,
+          kid: 'k2',
+          alg: 'ES256',
+        },
+      ],
+    };
+    let nowMs = NOW * 1000;
+    let jwksStatus = 200;
+    let servedJwks = initialJwks;
+    const fetched: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      fetched.push(url);
+      if (url === `${ISSUER}/.well-known/ssf-configuration`) {
+        return Response.json({ issuer: ISSUER, jwks_uri: `${ISSUER}/jwks` });
+      }
+      if (url === `${ISSUER}/jwks`) {
+        if (jwksStatus !== 200) {
+          return new Response('upstream error', { status: jwksStatus });
+        }
+        return Response.json(servedJwks);
+      }
+      throw new Error(`unexpected local fault stub URL: ${url}`);
+    }) as typeof fetch;
+
+    const seeded = await fetchIssuerJwksWithStatus(ISSUER, {
+      fetcher,
+      now: () => nowMs,
+      metadata: 'ssf-configuration',
+    });
+    expect(seeded.refreshed).toBe(true);
+
+    const h = harness();
+    const deps: SsfDeps = {
+      ...h.deps,
+      jwks: (issuer, forceRefresh) =>
+        fetchIssuerJwksWithStatus(issuer, {
+          fetcher,
+          now: () => nowMs,
+          forceRefresh,
+          metadata: 'ssf-configuration',
+        }),
+      nowSeconds: () => NOW,
+    };
+    const rotatedToken = await signSet(
+      {
+        jti: 'rotated-set-1',
+        events: {
+          [CAEP_CREDENTIAL_CHANGE]: { credential_type: 'password', change_type: 'revoke' },
+        },
+      },
+      { key: rotatedPair.privateKey, kid: 'k2' }
+    );
+
+    // A transient 502 during the forced refresh is retryable, never a permanent 400.
+    jwksStatus = 502;
+    const during502 = await handleSsfEvents(post(rotatedToken), deps);
+    expect(during502.status).toBe(503);
+    expect(during502.headers.get('Retry-After')).toBe('2');
+    expect(await during502.json()).toMatchObject({ err: 'temporarily_unavailable' });
+
+    // The upstream recovers, but the 30s forced-refresh cooldown suppresses the refresh.
+    jwksStatus = 200;
+    servedJwks = rotatedJwks;
+    nowMs += 1_000;
+    const fetchesBeforeCooldown = fetched.length;
+    const duringCooldown = await handleSsfEvents(post(rotatedToken), deps);
+    expect(duringCooldown.status).toBe(503);
+    expect(duringCooldown.headers.get('Retry-After')).toBe('2');
+    expect(fetched).toHaveLength(fetchesBeforeCooldown);
+    expect(h.applied).toEqual([]);
+
+    // Once the cooldown expires, a fresh network fetch verifies the rotated key and applies it.
+    nowMs += 30_000;
+    const recovered = await handleSsfEvents(post(rotatedToken), deps);
+    expect(recovered.status).toBe(202);
+    expect(h.applied.map(input => input.operation)).toEqual(['revoke']);
+    expect(h.published.flat()).toHaveLength(1);
+
+    // None of the 503 answers spent the writer's refusal-window quota.
+    const untrusted = await signSet({ iss: 'https://attacker.example.com' });
+    for (let refused = 0; refused < 30; refused += 1) {
+      expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(400);
+    }
+    expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(429);
+  });
+
+  it('does not force a redundant JWKS refresh when the initial load was already fresh', async () => {
+    const h = harness();
+    const token = await signSet({}, { key: strangerKey });
+    expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+      err: 'invalid_key',
+    });
+    expect(h.jwksRefreshes).toEqual([false]);
+    expect(h.applied).toEqual([]);
   });
 });
 

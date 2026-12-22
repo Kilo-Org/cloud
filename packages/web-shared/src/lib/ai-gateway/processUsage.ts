@@ -532,9 +532,9 @@ async function logMicrodollarUsageWithTransport(
       });
       return { status: 'queued', usageId: core.id, createdAt: core.created_at };
     }
+    // Do not add status-based fallback here. See packages/web-shared/AGENTS.md, “Usage transport”.
     if (isNothingSentOutcome(outcome)) {
       if (outcome.reason === PUBLISHER_NOT_CONFIGURED_REASON) {
-        // Nothing was attempted, so a direct write cannot duplicate the event.
         reportPublisherNotConfigured(core.id);
         console.warn('usage accounting queue publisher not configured', {
           usageId: core.id,
@@ -545,7 +545,6 @@ async function logMicrodollarUsageWithTransport(
       }
       if (outcome.reason === REGISTRATION_FAILED_REASON) {
         // No request scope or `waitUntil`, so `after()` could not track the publication.
-        // Nothing was published, so the direct write cannot duplicate it.
         console.warn('usage accounting queue unavailable without a request lifetime', {
           usageId: core.id,
           execution_region: getVercelExecutionRegion(),
@@ -554,7 +553,6 @@ async function logMicrodollarUsageWithTransport(
         });
         return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
       }
-      // STS gave no token before any request was launched, so the direct write cannot duplicate it.
       console.warn('usage accounting queue sent nothing without an STS token', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
@@ -600,28 +598,9 @@ async function recordUsageDirectly(
 }
 
 /**
- * Direct (unselected or safe before-send fallback) usage write dispatch.
- *
- * Selected usage normally goes through `enqueueUsage` and the configured queue
- * transport; the production Cloudflare consumer then calls the existing
- * Frankfurt `/api/internal/usage/record` writer. This path is for unselected
- * accounting, plus the pre-publication fallbacks where nothing was sent:
- * missing/unparseable publisher configuration, failed lifetime registration,
- * and `not_sent` (no STS token before any request was launched). It is not
- * used after any publication attempt, because the event may already be queued.
- *
- * SFO instances hand this write to Frankfurt through
- * `recordUsageInPrimaryRegion`; Frankfurt instances write locally.
- *
- * `kilocode-ai-gateway` executes in both Frankfurt and SFO while the primary is
- * Frankfurt-only. This write holds row locks on `kilocode_users`,
- * `organizations` and `organization_user_usage` across several sequential
- * statements, so from SFO the lock hold is dominated by transatlantic round
- * trips rather than by database work — which is what turns a contended counter
- * row into a lock backlog and, downstream, exhausts the connection pool.
- *
- * Frankfurt instances keep writing directly: a Frankfurt-to-Frankfurt HTTP hop
- * would be pure overhead and a pointless new failure mode.
+ * Direct writes only. Run multi-statement billing transactions near the primary so
+ * contended payer rows aren't locked across transatlantic round trips. In Frankfurt
+ * the HTTP handoff would only add a failure mode.
  */
 async function saveUsageRelatedData(
   coreUsageFields: CoreUsage,
@@ -1709,6 +1688,11 @@ const chatUsageResponseSchema = chatUsageFieldsSchema.extend({
     .nullish(),
 });
 
+/** Upstream codes are unvalidated, and `status_code` is stored in a Postgres smallint. */
+function fitsSmallint(value: number): boolean {
+  return Number.isInteger(value) && value >= -32768 && value <= 32767;
+}
+
 export async function parseMicrodollarUsageFromStream(
   stream: ReadableStream<Uint8Array>,
   kiloUserId: string,
@@ -1727,7 +1711,7 @@ export async function parseMicrodollarUsageFromStream(
   });
   let messageId: string | null = null;
   let model: string | null = null;
-  let responseContent = ''; // for abuse investigation
+  let responseContent = '';
   let reportedError = statusCode >= 400;
   let effectiveStatusCode = statusCode;
   let usage: z.infer<typeof openRouterUsageSchema> | null = null;
@@ -1751,7 +1735,7 @@ export async function parseMicrodollarUsageFromStream(
     if (json.error != null) {
       const error = json.error;
       reportedError = true;
-      if (typeof error.code === 'number') {
+      if (typeof error.code === 'number' && fitsSmallint(error.code)) {
         effectiveStatusCode = error.code;
       }
       reportUpstreamStreamError({

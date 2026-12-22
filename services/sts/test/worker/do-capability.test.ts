@@ -92,6 +92,28 @@ describe('capability verdicts', () => {
     }
   });
 
+  it('refuses non-canonical v1 capability tokens with non-zero trailing pad bits', async () => {
+    const now = 7 * DO_CAPABILITY_BUCKET_MS;
+    const args = ['BundleDO', 'get', 'bundle'] as const;
+    const v1 = createHmac('sha256', configured.STS_DO_CAPABILITY_KEY)
+      .update(`sts-do-v1\nBundleDO\nget\nbundle\n7`)
+      .digest('base64url');
+    await expect(verifyDoCapability(configured, ...args, v1, now)).resolves.toEqual({
+      mode: 'verified',
+    });
+
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const lastIndex = alphabet.indexOf(v1.at(-1)!);
+    expect(lastIndex & 3).toBe(0);
+    for (const padBits of [1, 2, 3]) {
+      const mutated = `${v1.slice(0, -1)}${alphabet[lastIndex | padBits]}`;
+      expect(mutated).not.toBe(v1);
+      await expect(verifyDoCapability(configured, ...args, mutated, now)).resolves.toEqual({
+        mode: 'refused',
+      });
+    }
+  });
+
   const now = 1_700_000_100_000;
 
   it.each(['http://localhost:8825', 'http://localhost:8825///', 'https://sts.sts-test.invalid'])(

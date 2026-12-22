@@ -788,6 +788,56 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
       );
     });
 
+    test.each([-32768, -1, 0, 429, 32767])(
+      'records in-stream error code %p that fits a smallint',
+      async code => {
+        const result = await parseChunks([{ error: { code, message: 'Upstream failure' } }]);
+
+        expect(result).toMatchObject({ hasError: true, status_code: code });
+      }
+    );
+
+    test.each([-32769, 32768, 2147483648, 502.5, -0.5])(
+      'skips only the status override for in-stream error code %p',
+      async code => {
+        const chunksBefore = [
+          { id: 'gen-code', model: 'test-model', choices: [{ delta: { content: 'Hello' } }] },
+        ];
+        const invalidError = { error: { code, message: 'Upstream failure' } };
+        const chunksAfter = [
+          {
+            choices: [{ delta: { content: ' world' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.001, is_byok: false },
+          },
+        ];
+        const expected = {
+          messageId: 'gen-code',
+          model: 'test-model',
+          hasError: true,
+          responseContent: 'Hello world',
+          finish_reason: 'stop',
+          inputTokens: 10,
+          outputTokens: 2,
+          cost_mUsd: 1000,
+        };
+
+        expect(await parseChunks([...chunksBefore, invalidError, ...chunksAfter])).toMatchObject({
+          ...expected,
+          status_code: 200,
+        });
+        expect(console.warn).toHaveBeenCalledWith(
+          'OpenRouter error: Upstream failure',
+          expect.objectContaining({ code })
+        );
+
+        const validError = { error: { code: 502, message: 'Bad gateway' } };
+        expect(
+          await parseChunks([...chunksBefore, validError, invalidError, ...chunksAfter])
+        ).toMatchObject({ ...expected, status_code: 502 });
+        expect(captureMessage).not.toHaveBeenCalled();
+      }
+    );
+
     test('preserves partial content and usage across multiple upstream errors', async () => {
       const result = await parseChunks([
         { id: 'gen-partial', model: 'test-model', choices: [{ delta: { content: 'Hello' } }] },
@@ -2223,7 +2273,12 @@ describe('logMicrodollarUsage', () => {
         await db.query.microdollar_usage_v2.findFirst({
           where: eq(microdollar_usage_v2.id, core.id),
         })
-      ).toMatchObject({ user_numeric_id: null, organization_id: null, cost: 1000 });
+      ).toMatchObject({
+        user_numeric_id: null,
+        organization_numeric_id: null,
+        organization_id: null,
+        cost: 1000,
+      });
     } finally {
       consoleErrorSpy.mockRestore();
     }
@@ -2239,14 +2294,19 @@ describe('logMicrodollarUsage', () => {
     ).toMatchObject({ organization_id, kilo_user_id: user.id });
     expect(
       await db.query.microdollar_usage_v2.findFirst({ where: eq(microdollar_usage_v2.id, core.id) })
-    ).toMatchObject({ user_numeric_id: null, organization_id: null, cost: core.cost });
+    ).toMatchObject({
+      user_numeric_id: null,
+      organization_numeric_id: null,
+      organization_id: null,
+      cost: core.cost,
+    });
   });
 
   test('only a matching organization bot retains its payer without a user account', async () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Bot usage', owner.id, 10_000);
-    for (const [kilo_user_id, expectedOrg] of [
-      [organizationBotUsageUserId(org.id), org.id],
+    for (const [kilo_user_id, expectedOrgNumericId] of [
+      [organizationBotUsageUserId(org.id), org.organization_numeric_id],
       [organizationBotUsageUserId(crypto.randomUUID()), null],
       [`missing-${crypto.randomUUID()}`, null],
     ] as const) {
@@ -2257,7 +2317,12 @@ describe('logMicrodollarUsage', () => {
         await db.query.microdollar_usage_v2.findFirst({
           where: eq(microdollar_usage_v2.id, core.id),
         })
-      ).toMatchObject({ user_numeric_id: null, organization_id: expectedOrg, cost: core.cost });
+      ).toMatchObject({
+        user_numeric_id: null,
+        organization_numeric_id: expectedOrgNumericId,
+        organization_id: null,
+        cost: core.cost,
+      });
     }
   });
 
@@ -2327,7 +2392,7 @@ describe('logMicrodollarUsage', () => {
       })
     );
     const { rows } = await db.execute(sql`
-      SELECT v.id, v.user_numeric_id, v.organization_id, v.machine_numeric_id,
+      SELECT v.id, v.user_numeric_id, v.organization_numeric_id, v.machine_numeric_id,
         model.usage_model AS model, requested.usage_model AS requested_model,
         provider.usage_provider AS provider, inference.usage_provider AS inference_provider,
         project.usage_project AS project_id, machine.machine_id, s.session_id, parent.session_id AS parent_session_id,
@@ -2353,7 +2418,7 @@ describe('logMicrodollarUsage', () => {
       const secondary = i === 2 ? primary : values[1 - i];
       expect(rows.find(row => row.id === id)).toMatchObject({
         user_numeric_id: user.user_numeric_id,
-        organization_id: null,
+        organization_numeric_id: null,
         model: primary,
         requested_model: secondary,
         provider: primary,
@@ -2501,7 +2566,8 @@ describe('logMicrodollarUsage', () => {
         where: eq(microdollar_usage_v2.id, metadataRecord!.id),
       })
     ).toMatchObject({
-      organization_id: organization.id,
+      organization_numeric_id: organization.organization_numeric_id,
+      organization_id: null,
       user_numeric_id: user.user_numeric_id,
       cost: 500,
     });

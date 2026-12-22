@@ -161,8 +161,7 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  // 429/502/503 are refusals: the function provably did not run, so re-sending
-  // cannot produce a second write.
+  // These are direct handoff retries, not permission to bypass queue publication.
   test.each([429, 502, 503])('retries a %i refusal and succeeds', async status => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, status))
@@ -174,8 +173,7 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  // A 500 means our handler threw, possibly after the transaction committed. This
-  // was the dominant source of primary-key collisions, so it must not retry.
+  // The handler may have committed before failing to respond.
   test.each([500, 504])('does not retry an ambiguous %i', async status => {
     mockFetch.mockResolvedValue(jsonResponse({ error: 'boom' }, status));
 
@@ -185,8 +183,6 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  // The regression this branch exists to prevent: a 10s timeout against a p95 of
-  // ~50s meant roughly 20% of deliveries were re-sent with the same core.id.
   test('never retries a timeout, because the write may still be in flight', async () => {
     const timeout = new Error('The operation was aborted due to timeout');
     timeout.name = 'TimeoutError';
@@ -198,8 +194,6 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  // Guards the invariant the incident violated: the attempt budget has to clear the
-  // endpoint's tail, and stay inside its maxDuration of 150s.
   test('keeps the attempt timeout above the observed p95 and below maxDuration', () => {
     expect(ATTEMPT_TIMEOUT_MS).toBeGreaterThan(50_000);
     expect(ATTEMPT_TIMEOUT_MS).toBeLessThan(150_000);

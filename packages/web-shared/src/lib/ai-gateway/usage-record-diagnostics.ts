@@ -476,17 +476,8 @@ const USAGE_PRIMARY_KEY_CONSTRAINTS = new Set([
 ]);
 
 /**
- * True when the failure is this exact usage row colliding with itself.
- *
- * Retrying is futile: `id` is fixed for the delivery, so every attempt collides
- * again, and each one rebuilds and re-logs the same ~30KB statement. The caller
- * should stop and recover the committed row's identity instead.
- *
- * Deliberately narrower than "any unique violation". A collision on one of the
- * twelve deduplicated lookup tables IS worth retrying — two concurrent writes can
- * both pass the `WHERE NOT EXISTS` guard for a new value, and on the retry the
- * value exists and the insert is skipped. That is the race the retry loop was
- * built for, and it must keep working.
+ * Only an identity conflict warrants recovering an existing usage row. Retrying the
+ * same ID would collide again. A lookup-table conflict does not prove a prior debit.
  */
 export function isUsageRowConflict(error: unknown): boolean {
   const described = describeDatabaseError(error);

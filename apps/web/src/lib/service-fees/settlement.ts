@@ -18,7 +18,11 @@ import {
   getNetPretaxLineAmountMinor,
 } from '@kilocode/web-shared/lib/service-fees/calculation';
 import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
-import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/service-fees/checkout';
+import {
+  createInvoiceServiceFeeAssessmentKey,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+} from '@kilocode/web-shared/lib/service-fees/checkout';
 import { applyDeferredServiceFeeRefunds } from '@/lib/service-fees/refunds';
 import {
   getInvoiceLineInvoiceItemId,
@@ -37,8 +41,7 @@ import {
 
 export const SERVICE_FEE_RATE_DEVIATION_THRESHOLD_MINOR = 1;
 export const SERVICE_FEE_FAILURE_RATE_DEVIATION = 'service_fee_rate_deviation' as const;
-export const SERVICE_FEE_FAILURE_MISSING_ASSESSMENT = 'missing_assessment' as const;
-export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
+export { SERVICE_FEE_FAILURE_APPLICATION, SERVICE_FEE_FAILURE_MISSING_ASSESSMENT };
 
 export type ServiceFeeSettlementStore = ServiceFeeAssessmentStore & {
   findByStripeInvoiceId?(stripeInvoiceId: string): Promise<ServiceFeeAssessmentRecord | null>;

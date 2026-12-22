@@ -19,7 +19,10 @@ import {
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -86,7 +89,7 @@ import {
   type EnrichedCapturedRequest,
 } from '@/lib/webhook-agent/webhook-agent-client';
 
-const TRIGGER_WRITE_ROLES: OrganizationRole[] = ['owner', 'admin', 'member'];
+const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
 // `list` reads the worker once per row to answer editability. The cap keeps a
 // large organization's list from turning one query into an unbounded burst.

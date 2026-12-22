@@ -129,15 +129,52 @@ describe('scanRequest', () => {
     });
   });
 
-  it('does not send a request with a malformed API key', async () => {
-    const dependencies = deps(async () => detectResponse({ summary: {} }), {
-      apiKey: 'enkrypt-fixture-first\r\nenkrypt-fixture-second',
-    });
+  it.each<[string, Partial<EnkryptGuardrailScan>, EnkryptGuardrailScanResult['verdict'], string]>([
+    ['rejects a blocking', {}, { action: 'unavailable', reason: 'failed' }, 'error_fail_closed'],
+    [
+      'allows a log-only',
+      { config: { ...config, blockingDetectors: [] } },
+      { action: 'allow' },
+      'error_logged',
+    ],
+  ])(
+    '%s scan with a malformed API key before admitting a call',
+    async (_name, overrides, verdict, decision) => {
+      const admitCall = jest.fn(() => true);
+      const capture = jest.fn();
+      const dependencies = deps(async () => detectResponse({ summary: {} }), {
+        apiKey: 'enkrypt-fixture-first\r\nenkrypt-fixture-second',
+        admitCall,
+        requestLog: { guardrail: 'input', capture },
+      });
 
-    await scanRequest(makeScan(), dependencies);
+      const result = await scanRequest(makeScan(overrides), dependencies);
 
-    expect(dependencies.fetch).not.toHaveBeenCalled();
-  });
+      expect(result).toEqual({ report: expect.any(Object), verdict, usageRecords: [] });
+      expect(result.report).toMatchObject({
+        decision,
+        error: 'invalid_api_key',
+        // The verdict cache never stores a result without attempts.
+        attempts: 0,
+        credits_cost: null,
+        scanned_characters: 0,
+      });
+      expect(admitCall).not.toHaveBeenCalled();
+      expect(dependencies.fetch).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+      expect(mockedWarnExceptInTest).toHaveBeenCalledTimes(1);
+      expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+        '[enkrypt-guardrail] decision',
+        expect.objectContaining({ decision, error: 'invalid_api_key' })
+      );
+      const exposed = JSON.stringify([
+        result,
+        mockedWarnExceptInTest.mock.calls,
+        jest.mocked(console.debug).mock.calls,
+      ]);
+      expect(exposed).not.toContain('enkrypt-fixture');
+    }
+  );
 
   it.each([
     ['an implausibly large', '1e40', MAX_ENKRYPT_CREDITS_PER_CALL],

@@ -170,10 +170,8 @@ function selectDetectors(
 }
 
 /**
- * Log-only detectors never gate a request, so they are scanned in their own Enkrypt call that the
- * request does not wait for. Enkrypt bills each enabled detector per call, so the extra call only
- * adds the per-call minimums of its detectors. An invalid configuration stays blocking, so it keeps
- * failing closed.
+ * Split detectors into separate passes, each of which may scan many units. Invalid saved
+ * detectors stay in the blocking pass so a configuration error cannot silently disable scanning.
  */
 export function splitEnkryptInputGuardrail(
   config: EnkryptGuardrailConfig

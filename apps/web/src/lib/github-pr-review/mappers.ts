@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { providerPrCheckRollupStatus } from '@kilocode/app-shared/provider-review';
 import { z } from 'zod';
 
@@ -407,7 +408,7 @@ export type GraphQlReviewThreadInput = {
   startLine?: number | null;
   originalLine?: number | null;
   originalStartLine?: number | null;
-  diffSide?: 'LEFT' | 'RIGHT' | null;
+  diffSide?: ReviewSide | null;
   diffHunk?: string | null;
   comments: GraphQlReviewCommentInput[];
 };

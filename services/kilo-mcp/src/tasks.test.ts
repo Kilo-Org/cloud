@@ -15,6 +15,12 @@ import {
   MODERN_PROTOCOL_VERSION,
 } from './protocol-2026';
 import type { Catalog, ForwardedAuth } from './types';
+import {
+  CLOUD_AGENT_EXECUTION_STATUSES,
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentTaskGetMessageResultOutputSchema,
+  CloudAgentTaskGetSessionOutputSchema,
+} from '../../../packages/session-ingest-contracts/src/cloud-agent-task-contracts';
 
 const CATALOG = catalogJson as Catalog;
 const CHILD_ID_1 = 'workspace_33333333-3333-4333-8333-333333333333';
@@ -99,6 +105,51 @@ function realMessageResultPayload(
 }
 
 describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
+  it('accepts every shared Cloud Agent status and rejects unknown statuses', () => {
+    for (const status of CLOUD_AGENT_EXECUTION_STATUSES) {
+      expect(
+        CloudAgentTaskGetSessionOutputSchema.safeParse({
+          sessionId: CHILD_ID_1,
+          execution: {
+            id: MSG_ID_1,
+            status,
+            startedAt: 1,
+            lastHeartbeat: null,
+            error: null,
+          },
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      CloudAgentTaskGetSessionOutputSchema.safeParse({
+        sessionId: CHILD_ID_1,
+        execution: {
+          id: MSG_ID_1,
+          status: 'unknown',
+          startedAt: 1,
+          lastHeartbeat: null,
+          error: null,
+        },
+      }).success
+    ).toBe(false);
+
+    for (const status of CLOUD_AGENT_MESSAGE_RESULT_STATUSES) {
+      expect(
+        CloudAgentTaskGetMessageResultOutputSchema.safeParse({
+          cloudAgentSessionId: CHILD_ID_1,
+          messageId: MSG_ID_1,
+          status,
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      CloudAgentTaskGetMessageResultOutputSchema.safeParse({
+        cloudAgentSessionId: CHILD_ID_1,
+        messageId: MSG_ID_1,
+        status: 'unknown',
+      }).success
+    ).toBe(false);
+  });
   it('maps real getMessageResult statuses to SEP-1686 TaskStatus', () => {
     expect(mapExecutionStatus('queued')).toBe('working');
     expect(mapExecutionStatus('running')).toBe('working');

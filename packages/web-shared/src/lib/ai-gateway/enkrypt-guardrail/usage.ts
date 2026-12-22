@@ -111,16 +111,9 @@ function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
 }
 
 /**
- * The write goes only to the usage queue, in every region, like queued LLM accounting: it is
- * written directly only when nothing was sent, and is dropped after a failed send because the
- * queue may already hold it.
- *
- * When nothing was sent — a missing/unparseable publisher configuration, a failed request-
- * lifetime registration, or `not_sent` (no STS token before any request) — the write takes the
- * direct path: in a US region it is handed to Frankfurt, next to the primary, so its transaction
- * neither pays cross-region round trips nor holds a primary pool connection for them. A failed
- * handoff falls back to a local write; the usage id makes a repeated delivery a no-op. Gateway
- * callers must defer it with `after()`.
+ * Defer with `after()`. Enkrypt attempts publication in every environment, independently
+ * of LLM transport selection. The same no-send rule governs direct fallback; see
+ * packages/web-shared/AGENTS.md, “Usage transport”.
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
   const { usageWrite, guardrail } = buildUsageWrite(usageRecord);

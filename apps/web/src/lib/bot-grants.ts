@@ -39,6 +39,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { webStsDeployment } from '@/lib/internal-api-auth';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 
 export type BotPlatform = BotRuntimePlatform;
@@ -84,7 +85,7 @@ function currentInstallation(input: Installation) {
                   eq(organizations.id, input.organizationId),
                   isNull(organizations.deleted_at),
                   eq(organization_memberships.kilo_user_id, input.subject),
-                  inArray(organization_memberships.role, ['owner', 'admin', 'member'])
+                  inArray(organization_memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES)
                 )
               )
           )

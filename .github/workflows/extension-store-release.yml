@@ -419,7 +419,7 @@ jobs:
             --arg packageContent "$(base64 -w0 apps/extension/package.json)" \
             --arg changelog apps/extension/CHANGELOG.md \
             --arg changelogContent "$(base64 -w0 apps/extension/CHANGELOG.md)" \
-            '{branch: {repository: $repository, branchName: $branch},
+            '{branch: {repositoryNameWithOwner: $repository, branchName: $branch},
               expectedHeadOid: $parent,
               fileChanges: {additions: [
                 {path: $package, contents: $packageContent},

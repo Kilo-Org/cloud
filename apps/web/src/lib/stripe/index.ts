@@ -1482,9 +1482,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         return settledInvoiceChargeId;
       };
       const isSubscriptionInvoice = invoice.parent?.subscription_details != null;
-      const isAutoTopUpInvoice =
-        invoice.metadata?.type === AUTO_TOP_UP_METADATA_TYPE ||
-        invoice.metadata?.type === ORG_AUTO_TOP_UP_METADATA_TYPE;
+      const isAutoTopUpInvoice = isKiloOwnedAutoTopUpInvoice(invoice);
       if (invoice.amount_paid > 0 && (isSubscriptionInvoice || isAutoTopUpInvoice)) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
         const invoiceChargeId = await resolveSettledInvoiceChargeId();

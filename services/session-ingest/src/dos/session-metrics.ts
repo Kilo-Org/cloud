@@ -1,6 +1,12 @@
-import { z } from 'zod';
-
 import type { SessionDataItem } from '../types/session-sync';
+import {
+  storedAssistantMessageSchema,
+  storedCompactionPartSchema,
+  storedKiloMetaSchema,
+  storedSessionSchema,
+  storedToolPartSchema,
+  storedUserMessageSchema,
+} from './stored-session-items';
 
 const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 // Short delay after session_close to let late-arriving data drain before emitting metrics.
@@ -55,66 +61,6 @@ export type SessionMetrics = {
    */
   metricsBounded: boolean;
 };
-
-// -- Zod schemas for the subset of CLI types we need for metrics --
-
-const KiloMetaSchema = z.object({
-  platform: z.string(),
-  orgId: z.string().optional(),
-});
-
-const SessionSchema = z.object({
-  time: z.object({
-    created: z.number(),
-    updated: z.number(),
-  }),
-});
-
-const UserMessageSchema = z.object({
-  role: z.literal('user'),
-  time: z.object({
-    created: z.number(),
-  }),
-});
-
-const AssistantErrorSchema = z.object({
-  name: z.string().min(1),
-});
-
-const AssistantMessageSchema = z.object({
-  role: z.literal('assistant'),
-  time: z.object({
-    created: z.number(),
-    completed: z.number().optional(),
-  }),
-  tokens: z.object({
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }),
-  }),
-  cost: z.number(),
-  error: AssistantErrorSchema.optional(),
-});
-
-const ToolStateWithStatusSchema = z.object({
-  status: z.enum(['pending', 'running', 'completed', 'error']),
-  input: z.record(z.string(), z.unknown()),
-});
-
-const ToolPartSchema = z.object({
-  type: z.literal('tool'),
-  tool: z.string(),
-  state: ToolStateWithStatusSchema,
-});
-
-const CompactionPartSchema = z.object({
-  type: z.literal('compaction'),
-  auto: z.boolean(),
-});
 
 // -- Core aggregation --
 
@@ -185,14 +131,14 @@ export function clampAssistantCostUsd(cost: number): number {
 }
 
 function processKiloMeta(acc: Accumulator, raw: unknown) {
-  const parsed = KiloMetaSchema.safeParse(raw);
+  const parsed = storedKiloMetaSchema.safeParse(raw);
   if (!parsed.success) return;
   if (parsed.data.platform) acc.platform = parsed.data.platform;
   if (parsed.data.orgId) acc.organizationId = parsed.data.orgId;
 }
 
 function processSession(acc: Accumulator, raw: unknown) {
-  const parsed = SessionSchema.safeParse(raw);
+  const parsed = storedSessionSchema.safeParse(raw);
   if (!parsed.success) return;
   acc.sessionCreatedAt = parsed.data.time.created;
   acc.sessionUpdatedAt = parsed.data.time.updated;
@@ -206,7 +152,7 @@ function processMessage(acc: Accumulator, raw: unknown) {
   if (!isRecord(raw)) return;
 
   if (raw.role === 'user') {
-    const parsed = UserMessageSchema.safeParse(raw);
+    const parsed = storedUserMessageSchema.safeParse(raw);
     if (parsed.success) {
       acc.totalTurns++;
       const t = parsed.data.time.created;
@@ -218,23 +164,25 @@ function processMessage(acc: Accumulator, raw: unknown) {
   }
 
   if (raw.role === 'assistant') {
-    const parsed = AssistantMessageSchema.safeParse(raw);
+    const parsed = storedAssistantMessageSchema.safeParse(raw);
     if (parsed.success) {
       const msg = parsed.data;
-      const t = msg.time.created;
+      const t = msg.time?.created;
       if (
-        acc.firstAssistantMessageCreatedAt === undefined ||
-        t < acc.firstAssistantMessageCreatedAt
+        t !== undefined &&
+        (acc.firstAssistantMessageCreatedAt === undefined || t < acc.firstAssistantMessageCreatedAt)
       ) {
         acc.firstAssistantMessageCreatedAt = t;
       }
 
-      acc.totalTokens.input += nonNegative(msg.tokens.input);
-      acc.totalTokens.output += nonNegative(msg.tokens.output);
-      acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning);
-      acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache.read);
-      acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache.write);
-      acc.totalCost += clampAssistantCostUsd(msg.cost);
+      if (msg.tokens) {
+        acc.totalTokens.input += nonNegative(msg.tokens.input ?? 0);
+        acc.totalTokens.output += nonNegative(msg.tokens.output ?? 0);
+        acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning ?? 0);
+        acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache?.read ?? 0);
+        acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache?.write ?? 0);
+      }
+      if (msg.cost !== undefined) acc.totalCost += clampAssistantCostUsd(msg.cost);
 
       if (msg.error) {
         acc.totalErrors++;
@@ -253,7 +201,7 @@ function processPart(acc: Accumulator, raw: unknown) {
       break;
     }
     case 'tool': {
-      const parsed = ToolPartSchema.safeParse(raw);
+      const parsed = storedToolPartSchema.safeParse(raw);
       if (!parsed.success) break;
       const { tool, state } = parsed.data;
 
@@ -265,13 +213,13 @@ function processPart(acc: Accumulator, raw: unknown) {
       }
 
       if (state.status === 'completed' || state.status === 'error') {
-        const sig = `${tool}:${JSON.stringify(state.input)}`;
+        const sig = `${tool}:${JSON.stringify(state.input ?? {})}`;
         acc.toolCallSignatures.set(sig, (acc.toolCallSignatures.get(sig) ?? 0) + 1);
       }
       break;
     }
     case 'compaction': {
-      const parsed = CompactionPartSchema.safeParse(raw);
+      const parsed = storedCompactionPartSchema.safeParse(raw);
       if (!parsed.success) break;
       acc.compactionCount++;
       if (parsed.data.auto) acc.autoCompactionCount++;
@@ -375,8 +323,10 @@ export function computeSessionMetrics(
  */
 export function assistantMessageCostUsd(data: unknown): number {
   if (!isRecord(data) || data.role !== 'assistant') return 0;
-  const parsed = AssistantMessageSchema.safeParse(data);
-  return parsed.success ? clampAssistantCostUsd(parsed.data.cost) : 0;
+  const parsed = storedAssistantMessageSchema.safeParse(data);
+  return parsed.success && parsed.data.cost !== undefined
+    ? clampAssistantCostUsd(parsed.data.cost)
+    : 0;
 }
 
 /**

@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import census
 import census_panel
 import modern_panel
 import study
@@ -631,6 +633,42 @@ class EndpointPriceEvidence(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "^Public endpoint price evidence is missing or mismatched; the quote fails$"):
                 study.catalog(self.out, cfg=cfg)
         self.assertFalse((self.out / "pricing-endpoints").exists())
+
+
+class RolloutOutcomeClassification(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.out = Path(self.temp.name)
+
+    def receipt(self, name, *, route_unavailable=False):
+        path = self.out / f"{name}.json"
+        body = {"dispatch_entered": True, "http_status": 404, "response": {"error": {"message": "No allowed providers"}}} if route_unavailable else {}
+        path.write_text(json.dumps(body))
+        return str(path)
+
+    def ledger(self, rows):
+        with sqlite3.connect(self.out / "budget.sqlite") as db:
+            db.execute("CREATE TABLE requests (id TEXT PRIMARY KEY, run TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT NOT NULL)")
+            db.executemany("INSERT INTO requests (id, run, state, receipt) VALUES (?, ?, ?, ?)", rows)
+
+    def test_globally_unresolved_request_blocks_even_settled_run(self):
+        self.ledger([("settled", "run-1", "settled", self.receipt("settled")), ("unknown", "run-2", "unknown", self.receipt("unknown"))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+        self.assertEqual(study.classify_rollout(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+
+    def test_current_run_accounted_unknown_route_outage_classifies_provider_unavailable(self):
+        self.ledger([("unknown", "run-1", "accounted_unknown", self.receipt("outage", route_unavailable=True))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "provider_unavailable")
+
+    def test_current_run_accounted_unknown_without_route_outage_is_transport_unknown(self):
+        self.ledger([("unknown", "run-1", "accounted_unknown", self.receipt("opaque"))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+        self.assertEqual(study.classify_rollout(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+
+    def test_other_run_accounted_unknown_does_not_block_current_run(self):
+        self.ledger([("settled", "run-1", "settled", self.receipt("settled")), ("unknown", "run-2", "accounted_unknown", self.receipt("opaque"))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "completed")
 
 
 if __name__ == "__main__":

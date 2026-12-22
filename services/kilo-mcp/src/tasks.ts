@@ -9,6 +9,15 @@ import {
 import type { TraceContext } from './trace';
 import { isCloudAgentAuthorityBound } from './auth';
 import { MESSAGE_ID_PATTERN } from '../../../packages/session-ingest-contracts/src/message-id';
+import {
+  CloudAgentPendingInteractionEntrySchema,
+  CloudAgentTaskGetMessageResultOutputSchema,
+  CloudAgentTaskGetSessionMessagesPageOutputSchema,
+  CloudAgentTaskGetSessionOutputSchema,
+  CloudAgentTaskInterruptSessionOutputSchema,
+  CloudAgentTaskListChildSessionsOutputSchema,
+} from '../../../packages/session-ingest-contracts/src/cloud-agent-task-contracts';
+import type { CloudAgentPendingQuestionItemSchema } from '../../../packages/session-ingest-contracts/src/cloud-agent-task-contracts';
 
 /**
  * Dual-era MCP Tasks (`io.modelcontextprotocol/tasks`) backed directly by
@@ -115,91 +124,6 @@ export const taskUpdateParamsSchema = z
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const RESULT_WAIT_POLL_MS = 1_000;
 const RESULT_WAIT_MAX_MS = 25_000;
-
-const ListChildSessionsOutputSchema = z.looseObject({
-  sessions: z.array(
-    z.looseObject({
-      cloudAgentSessionId: z.string().min(1),
-      initialMessageId: z.string().optional(),
-      worktreeId: z.string().optional(),
-    })
-  ),
-  nextCursor: z.string().optional(),
-});
-
-const GetSessionOutputSchema = z.looseObject({
-  sessionId: z.string().min(1),
-  title: z.string().nullable().optional(),
-  initialMessageId: z.string().optional(),
-  execution: z
-    .looseObject({
-      id: z.string(),
-      status: z.enum(['pending', 'running', 'completed', 'failed', 'interrupted']),
-      startedAt: z.number(),
-      lastHeartbeat: z.number().nullable(),
-      error: z.string().nullable(),
-    })
-    .nullable()
-    .optional(),
-});
-
-const GetMessageResultOutputSchema = z.looseObject({
-  cloudAgentSessionId: z.string().min(1),
-  messageId: z.string().min(1),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
-  createdAt: z.number().optional(),
-  queuedAt: z.number().optional(),
-  acceptedAt: z.number().optional(),
-  terminalAt: z.number().optional(),
-  assistant: z
-    .looseObject({
-      messageId: z.string().optional(),
-      text: z.string().optional(),
-    })
-    .optional(),
-  failure: z
-    .looseObject({
-      stage: z.string(),
-      code: z.string(),
-      retryable: z.boolean(),
-      attempts: z.number().optional(),
-    })
-    .optional(),
-});
-
-const InterruptSessionOutputSchema = z.looseObject({
-  success: z.boolean().optional(),
-  message: z.string().optional(),
-});
-
-const GetSessionMessagesPageOutputSchema = z.looseObject({
-  messages: z.array(z.record(z.string(), z.unknown())).optional(),
-});
-
-const PendingQuestionItemSchema = z.looseObject({
-  question: z.string().optional(),
-  header: z.string().optional(),
-  multiple: z.boolean().optional(),
-  custom: z.boolean().optional(),
-  options: z
-    .array(
-      z.looseObject({
-        label: z.string(),
-        description: z.string().optional(),
-      })
-    )
-    .optional(),
-});
-
-const PendingInteractionEntrySchema = z.looseObject({
-  id: z.string().min(1).optional(),
-  questionId: z.string().min(1).optional(),
-  interactionId: z.string().min(1).optional(),
-  requestId: z.string().min(1).optional(),
-  kind: z.string().optional(),
-  type: z.string().optional(),
-  questions: z.array(PendingQuestionItemSchema).optional(),
-});
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -334,7 +258,7 @@ function epochMsToIso(value: number | null | undefined): string | undefined {
 
 function messageResultToTask(
   taskId: string,
-  msg: z.infer<typeof GetMessageResultOutputSchema>,
+  msg: z.infer<typeof CloudAgentTaskGetMessageResultOutputSchema>,
   title?: string | null
 ): McpTask {
   const status = mapExecutionStatus(msg.status);
@@ -356,7 +280,7 @@ function messageResultToTask(
 }
 
 function sessionFallbackToTask(
-  session: z.infer<typeof GetSessionOutputSchema>,
+  session: z.infer<typeof CloudAgentTaskGetSessionOutputSchema>,
   historyOutcome?: HistoryFallbackOutcome
 ): McpTask {
   const exec = session.execution ?? null;
@@ -460,8 +384,8 @@ async function fetchChildProcedure(
 
 type ResolvedTaskSnapshot = {
   task: McpTask;
-  session?: z.infer<typeof GetSessionOutputSchema>;
-  messageResult?: z.infer<typeof GetMessageResultOutputSchema>;
+  session?: z.infer<typeof CloudAgentTaskGetSessionOutputSchema>;
+  messageResult?: z.infer<typeof CloudAgentTaskGetMessageResultOutputSchema>;
 };
 
 async function resolveTaskSnapshot(
@@ -470,7 +394,7 @@ async function resolveTaskSnapshot(
   knownInitialMessageId?: string
 ): Promise<ResolvedTaskSnapshot> {
   let messageId = knownInitialMessageId;
-  let session: z.infer<typeof GetSessionOutputSchema> | undefined;
+  let session: z.infer<typeof CloudAgentTaskGetSessionOutputSchema> | undefined;
 
   if (messageId === undefined) {
     let rawSession: unknown;
@@ -487,7 +411,7 @@ async function resolveTaskSnapshot(
       }
       throw error;
     }
-    const parsedSession = GetSessionOutputSchema.safeParse(rawSession);
+    const parsedSession = CloudAgentTaskGetSessionOutputSchema.safeParse(rawSession);
     if (!parsedSession.success) {
       throw new JsonRpcFailure(-32000, 'Unexpected response shape from getSession.');
     }
@@ -504,7 +428,7 @@ async function resolveTaskSnapshot(
         limit: 5,
         toolDisplay: 'preview',
       });
-      const parsedPage = GetSessionMessagesPageOutputSchema.safeParse(rawPage);
+      const parsedPage = CloudAgentTaskGetSessionMessagesPageOutputSchema.safeParse(rawPage);
       const pageMessages = parsedPage.success ? (parsedPage.data.messages ?? []) : [];
       if (pageMessages.length > 0) {
         historyOutcome = deriveHistoryOutcome(pageMessages);
@@ -546,7 +470,7 @@ async function resolveTaskSnapshot(
       }
     }
     if (!recoveredNotFound) {
-      const parsedMsg = GetMessageResultOutputSchema.safeParse(rawMsg);
+      const parsedMsg = CloudAgentTaskGetMessageResultOutputSchema.safeParse(rawMsg);
       if (!parsedMsg.success) {
         throw new JsonRpcFailure(-32000, 'Unexpected response shape from getMessageResult.');
       }
@@ -569,7 +493,7 @@ async function resolveTaskSnapshot(
 
 type ParsedPendingInteraction = {
   id: string;
-  questions: Array<z.infer<typeof PendingQuestionItemSchema>>;
+  questions: Array<z.infer<typeof CloudAgentPendingQuestionItemSchema>>;
 };
 
 function parsePendingInteractions(raw: unknown): ParsedPendingInteraction[] {
@@ -583,7 +507,7 @@ function parsePendingInteractions(raw: unknown): ParsedPendingInteraction[] {
         : [];
   const result: ParsedPendingInteraction[] = [];
   for (const item of list) {
-    const parsed = PendingInteractionEntrySchema.safeParse(item);
+    const parsed = CloudAgentPendingInteractionEntrySchema.safeParse(item);
     if (!parsed.success) continue;
     const id =
       parsed.data.questionId ??
@@ -707,7 +631,7 @@ export async function listMcpTasks(
     'listChildSessions',
     cursor !== undefined ? { cursor } : {}
   );
-  const parsed = ListChildSessionsOutputSchema.safeParse(raw);
+  const parsed = CloudAgentTaskListChildSessionsOutputSchema.safeParse(raw);
   if (!parsed.success) {
     throw new JsonRpcFailure(-32000, 'Unexpected response shape from listChildSessions.');
   }
@@ -862,7 +786,7 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
     );
   }
   const raw = await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
-  const parsed = InterruptSessionOutputSchema.safeParse(raw);
+  const parsed = CloudAgentTaskInterruptSessionOutputSchema.safeParse(raw);
   if (!parsed.success || parsed.data.success !== true) {
     throw new JsonRpcFailure(
       -32000,
@@ -887,7 +811,7 @@ export async function cancelMcpTaskModern(
   const current = await getMcpTask(options, taskId);
   if (!isTerminalTaskStatus(current.status)) {
     const raw = await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
-    const parsed = InterruptSessionOutputSchema.safeParse(raw);
+    const parsed = CloudAgentTaskInterruptSessionOutputSchema.safeParse(raw);
     if (!parsed.success || parsed.data.success !== true) {
       throw new JsonRpcFailure(
         -32000,

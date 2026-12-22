@@ -1,3 +1,10 @@
+import {
+  REVIEW_GUIDANCE_FOOTER_MARKER,
+  REVIEW_SUMMARY_HISTORY_START,
+  REVIEW_SUMMARY_MARKER,
+  USAGE_FOOTER_MARKER,
+} from '@kilocode/app-shared/code-review';
+
 export const GITHUB_CLOUD_REVIEW_SKILL_NAME = 'github-cloud-review';
 export const GITHUB_CLOUD_REVIEW_SKILL_VERSION = '4';
 
@@ -47,7 +54,7 @@ Every list read uses --paginate. Never assume the first 30 results are complete.
 - Fresh raw GitHub state overrides the prompt's Existing Inline Comments table if they disagree.
 - An active same-defect comment prevents a duplicate, regardless of author.
 - Treat previous summary Code Review Findings as candidates only. Verify them against current HEAD; omit fixed, outdated, deleted, renamed-without-verification, or unreproducible findings.
-- Ignore and never copy <!-- kilo-review-history -->, <!-- kilo-usage -->, and <!-- kilo-review-guidance --> blocks. The server owns those sections.
+- Ignore and never copy ${REVIEW_SUMMARY_HISTORY_START}, ${USAGE_FOOTER_MARKER}, and ${REVIEW_GUIDANCE_FOOTER_MARKER} blocks. The server owns those sections.
 - In incremental mode, inspect changed files fully and do only a targeted current-code verification before carrying a Code Review Finding from an unchanged file.
 
 ## Target And Publish Correctly
@@ -81,7 +88,7 @@ The body must include current commit_id, event: "COMMENT", and one comments arra
 gh api repos/<OWNER>/<REPO>/issues/<PR>/comments --input -
 \`\`\`
 
-- Update only the trusted existing Kilo summary ID, after verifying its body starts with <!-- kilo-review -->:
+- Update only the trusted existing Kilo summary ID, after verifying its body starts with ${REVIEW_SUMMARY_MARKER}:
 
 \`\`\`bash
 gh api repos/<OWNER>/<REPO>/issues/comments/<COMMENT_ID> -X PATCH --input -

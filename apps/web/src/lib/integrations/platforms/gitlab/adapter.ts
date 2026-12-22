@@ -1,6 +1,7 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE,
+  REVIEW_SUMMARY_MARKER,
   buildGitLabProjectAccessTokenDisabledMessage,
   buildGitLabProjectAccessTokenGroupPlanMessage,
   buildGitLabProjectAccessTokenMaintainerRoleMessage,
@@ -1731,11 +1732,8 @@ export async function fetchGitLabMergeRequestPipelines(params: {
   return readGitLabList<GitLabMergeRequestPipeline>(response, 'MR pipelines fetch');
 }
 
-/** Canonical marker that identifies a Kilo review summary note. */
-const KILO_REVIEW_NOTE_MARKER = '<!-- kilo-review -->';
-
 /**
- * Looks for the <!-- kilo-review --> marker in MR notes.
+ * Looks for the canonical Kilo review summary marker in MR notes.
  *
  * Only notes authored by the GitLab account that owns the access token are
  * candidates, so the note Kilo reuses is always one it can attribute to its
@@ -1892,7 +1890,7 @@ async function scanKiloReviewNotes(
       let trustedOnPage = false;
       for (const note of data) {
         if (note.system) continue;
-        if (!note.body?.includes(KILO_REVIEW_NOTE_MARKER)) continue;
+        if (!note.body?.includes(REVIEW_SUMMARY_MARKER)) continue;
         if (note.author.id !== tokenUser.id) {
           otherAuthorMarker = true;
           continue;

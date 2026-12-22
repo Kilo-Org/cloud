@@ -57,6 +57,8 @@ export type SignalBaselineRecord = {
   startedAtMs: number;
   backfilledFromMs: number;
   backfillFailures: number;
+  /** Start of the last UTC hour whose invariant check completed; null until one does. */
+  lastInvariantCompletedHourMs: number | null;
 };
 
 export type SignalRunLease =
@@ -175,10 +177,11 @@ export class SignalStateDO extends DurableObject<Env> {
       baseline:
         baseline === undefined
           ? null
-          : {
+          :             {
               startedAtMs: baseline.started_at_ms,
               backfilledFromMs: baseline.backfilled_from_ms,
               backfillFailures: baseline.backfill_failures,
+              lastInvariantCompletedHourMs: baseline.last_invariant_completed_hour_ms,
             },
       episodes,
       servedRoutes: this.db
@@ -232,6 +235,7 @@ export class SignalStateDO extends DurableObject<Env> {
         started_at_ms: commit.baseline.startedAtMs,
         backfilled_from_ms: commit.baseline.backfilledFromMs,
         backfill_failures: commit.baseline.backfillFailures,
+        last_invariant_completed_hour_ms: commit.baseline.lastInvariantCompletedHourMs,
       };
       this.db
         .insert(signalBaseline)

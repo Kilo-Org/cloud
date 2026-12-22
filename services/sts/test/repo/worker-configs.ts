@@ -145,9 +145,6 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   ['internal-read-proxy', 'internal-read-proxy'],
   ['internal-read-proxy-local', 'internal-read-proxy'],
   ['internal-read-proxy-test', 'internal-read-proxy-test'],
-  // `o11y` binds the reserved replica Hyperdrive below, so only its own
-  // config may deploy under that name.
-  ['o11y', 'o11y'],
 ]);
 
 /**
@@ -200,11 +197,8 @@ const isAuditRelayName = (name: string) =>
   name === 'audit-relay' || name.startsWith('audit-relay-');
 const isInternalName = (name: string) =>
   isStsName(name) || isAuditRelayName(name) || isInternalReadProxyName(name);
-// The read-replica Hyperdrive configuration, by deployed Worker name of each
-// Worker allowed to bind it. `o11y` runs its hourly invariant checks as the
-// same read-only replica role, behind its own `pg_is_in_recovery()` gate.
-const RESERVED_HYPERDRIVE_IDS: Readonly<Record<string, readonly string[]>> = {
-  '001d353b5f8241fa888b66056e674db1': ['internal-read-proxy', 'o11y'],
+const RESERVED_HYPERDRIVE_IDS: Readonly<Record<string, string>> = {
+  '001d353b5f8241fa888b66056e674db1': 'internal-read-proxy',
 };
 const isArchiveBucket = (bucket: string) =>
   bucket === 'kilo-audit-archive' || bucket.startsWith('kilo-audit-archive-');
@@ -1179,14 +1173,13 @@ function internalReferenceProblems(block: Block): string[] {
   }
   for (const hd of bindings.hyperdrive ?? []) {
     const normalizedId = hd.id.toLowerCase();
-    const allowedOwners = RESERVED_HYPERDRIVE_IDS[normalizedId];
     if (
-      allowedOwners !== undefined &&
+      Object.hasOwn(RESERVED_HYPERDRIVE_IDS, normalizedId) &&
       (block.deployedName === undefined ||
-        !allowedOwners.includes(DEPLOYMENT_OWNERS.get(block.deployedName) ?? ''))
+        DEPLOYMENT_OWNERS.get(block.deployedName) !== RESERVED_HYPERDRIVE_IDS[normalizedId])
     ) {
       problems.push(
-        `${block.where}: hyperdrive ${hd.binding} binds reserved id ${hd.id}, which only ${allowedOwners.join(' and ')} may use`
+        `${block.where}: hyperdrive ${hd.binding} binds reserved id ${hd.id}, which only ${RESERVED_HYPERDRIVE_IDS[normalizedId]} may use`
       );
     }
   }

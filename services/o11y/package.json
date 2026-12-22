@@ -15,7 +15,6 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@types/node": "catalog:",
-    "@types/pg": "8.23.1",
     "@typescript/native-preview": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",
@@ -31,7 +30,6 @@
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
-    "pg": "8.23.1",
     "zod": "catalog:"
   }
 }

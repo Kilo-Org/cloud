@@ -775,7 +775,6 @@ describe('worker config rules', () => {
       },
     });
     expect(problemsOf(config)).toEqual([
-      `${PATH} (env.preview) deploys as o11y, which only the o11y config deploys`,
       `${PATH} (env.local) deploys as consumer; a config that binds STS as consumer names it consumer-local or leaves it out`,
       `${PATH} (env.preview) deploys as o11y; a config that binds STS as consumer names it consumer-preview or leaves it out`,
     ]);

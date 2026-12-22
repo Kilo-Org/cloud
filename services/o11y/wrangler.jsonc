@@ -82,19 +82,6 @@
     },
   ],
   /**
-   * Hyperdrive — the read-replica configuration the internal read proxy binds
-   * as `DB_REPLICA`. The hourly invariant checks connect as its read-only
-   * role and verify `pg_is_in_recovery()` before running any query, so a
-   * primary behind this binding can never be read by accident.
-   */
-  "hyperdrive": [
-    {
-      "binding": "DB_REPLICA",
-      "id": "001d353b5f8241fa888b66056e674db1",
-      "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
-    },
-  ],
-  /**
    * Durable Objects — strongly consistent alert config storage, and the product-signal episode
    * state and route history (one `global` SignalStateDO, written only by the cron)
    */

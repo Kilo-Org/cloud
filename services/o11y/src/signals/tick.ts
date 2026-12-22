@@ -1,7 +1,7 @@
 /**
  * The scheduled signal tick: read state, read telemetry, evaluate the four
- * telemetry detectors (plus, on the hour, the database invariants), run
- * episodes through the runner, persist the result.
+ * telemetry detectors (plus, once an hour completes, the stuck-job
+ * invariant), run episodes through the runner, persist the result.
  *
  * Fails closed at every step and never throws into the cron: a missing Axiom
  * token or an unreadable query leaves that detector's episodes untouched
@@ -34,10 +34,9 @@ import {
   type SignalFinding,
 } from './detectors';
 import {
-  createPostgresInvariantSource,
-  isInvariantRunMinute,
-  runInvariants,
-  type InvariantPostgresSource,
+  invariantHourStartMs,
+  isInvariantCheckDue,
+  runInvariantChecks,
 } from './invariant-runner';
 import { isFailureStatus, isNotFoundOrMethodNotAllowed } from './noise-filters';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
@@ -147,8 +146,6 @@ export type EvaluatedRefusalSighting = RefusalKeySighting & { fingerprint?: stri
 export type SignalEvaluation = {
   findings: SignalFinding[];
   observedDetectors: Set<DetectorId>;
-  /** Fingerprints one failed invariant check produced no verdict for: never fed `below`. */
-  unobservedFingerprints: Set<string>;
   /** Per query: `ok` or `unavailable:<reason>`, for the run log. */
   detectorStatus: Record<string, string>;
   servedSightings: ServedRouteSighting[];
@@ -167,20 +164,21 @@ function statusOf(result: AxiomQueryResult<unknown>): string {
 
 /**
  * Read every detector's telemetry and evaluate it against the stored history.
- * Invariant checks are separate deps so replay runs leave `invariant`
- * unobserved: they run only when the caller supplies deps and the run falls
- * on the hourly boundary.
+ * The stuck-job invariant is opt-in so replay runs leave `invariant`
+ * unobserved: it runs only when the caller enables it and the current hour
+ * has not completed a check yet.
  */
 export async function evaluateSignals(
   client: AxiomClient,
   state: SignalStateSnapshot,
   nowMs: number,
-  invariantDeps?: { postgres?: InvariantPostgresSource }
+  invariantsEnabled = false
 ): Promise<SignalEvaluation> {
   const baseline = state.baseline ?? {
     startedAtMs: nowMs,
     backfilledFromMs: nowMs,
     backfillFailures: 0,
+    lastInvariantCompletedHourMs: null,
   };
   const historyTargetMs = baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
   const backfillWindow =
@@ -202,7 +200,6 @@ export async function evaluateSignals(
   const evaluation: SignalEvaluation = {
     findings: [],
     observedDetectors: new Set(),
-    unobservedFingerprints: new Set(),
     detectorStatus: {
       zero_success: statusOf(routeFailures),
       repetition_loop: statusOf(actorLoops),
@@ -394,20 +391,19 @@ export async function evaluateSignals(
       backfillFailures: 0,
     };
   }
-  if (invariantDeps !== undefined && isInvariantRunMinute(nowMs)) {
-    const invariants = await runInvariants({
-      postgres: invariantDeps.postgres,
-      axiomClient: client,
-      nowMs,
-    });
-    addFindings('invariant', invariants.findings);
-    for (const [invariantId, status] of Object.entries(invariants.statuses)) {
-      evaluation.detectorStatus[`invariant:${invariantId}`] = status;
+  if (invariantsEnabled && isInvariantCheckDue(baseline.lastInvariantCompletedHourMs, nowMs)) {
+    const invariants = await runInvariantChecks(client, nowMs);
+    evaluation.detectorStatus.invariant = invariants.status;
+    if (invariants.completed) {
+      addFindings('invariant', invariants.findings);
+      evaluation.observedDetectors.add('invariant');
+      // Only a completed check marks the hour done; an unavailable one
+      // retries on the next tick of the same hour.
+      evaluation.baseline = {
+        ...evaluation.baseline,
+        lastInvariantCompletedHourMs: invariantHourStartMs(nowMs),
+      };
     }
-    for (const fingerprint of invariants.unobservedFingerprints) {
-      evaluation.unobservedFingerprints.add(fingerprint);
-    }
-    evaluation.observedDetectors.add('invariant');
   }
 
   for (const detectorId of capped) {
@@ -510,32 +506,13 @@ export async function runScheduledSignals(
       return;
     }
     let committed = false;
-    // Hourly runs open one replica connection for the invariant checks and
-    // close it with the evaluation; other runs never touch the binding. A
-    // binding that cannot even be read leaves the Postgres checks
-    // unavailable instead of failing the whole tick.
-    let invariantPostgres: InvariantPostgresSource | undefined;
-    if (isInvariantRunMinute(nowMs)) {
-      try {
-        if (env.DB_REPLICA !== undefined) {
-          invariantPostgres = createPostgresInvariantSource(env.DB_REPLICA.connectionString);
-        }
-      } catch (error) {
-        log(
-          JSON.stringify({
-            event: 'o11y.signal.invariant_source_error',
-            errorClass: error instanceof Error ? error.name : typeof error,
-          })
-        );
-      }
-    }
     try {
       const state = await stub.loadSignalState();
       const evaluation = await evaluateSignals(
         createAxiomClient(fetchImpl, axiomToken),
         state,
         nowMs,
-        isInvariantRunMinute(nowMs) ? { postgres: invariantPostgres } : undefined
+        true
       );
 
       let intakeToken: string | undefined;
@@ -560,7 +537,6 @@ export async function runScheduledSignals(
         {
           findings: evaluation.findings,
           observedDetectors: evaluation.observedDetectors,
-          unobservedFingerprints: evaluation.unobservedFingerprints,
           baselineDetectors: new Set(baselineComplete ? [] : DETECTORS),
           episodes,
         },
@@ -607,7 +583,6 @@ export async function runScheduledSignals(
         })
       );
     } finally {
-      await invariantPostgres?.close();
       if (!committed) await stub.releaseSignalRun(lease.runId).catch(() => undefined);
     }
   } catch (error) {

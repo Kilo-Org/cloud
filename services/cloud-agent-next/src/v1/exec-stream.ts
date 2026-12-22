@@ -3,6 +3,17 @@ import type { V1Auth } from './auth.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
 const CAPACITY_WAIT_TIMEOUT_MS = 30_000;
+const OUTPUT_READ_TIMEOUT_MS = 30_000;
+const REVALIDATION_TIMEOUT_MS = 10_000;
+const CAPACITY_POLL_INTERVAL_MS = 50;
+const IDLE_POLL_INTERVAL_MS = 250;
+const HEARTBEAT_INTERVAL_MS = 15_000;
+
+type LimitedResult<T> =
+  | { kind: 'value'; value: T }
+  | { kind: 'error'; error: unknown }
+  | { kind: 'timeout' }
+  | { kind: 'cancelled' };
 
 export function streamExec(
   control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput'>,
@@ -11,10 +22,18 @@ export function streamExec(
   headers: Record<string, string> = {}
 ): Response {
   const encoder = new TextEncoder();
+  const abort = new AbortController();
   let cancelled = false;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   const body = new ReadableStream<Uint8Array>({
     cancel() {
+      if (cancelled) return;
       cancelled = true;
+      if (heartbeat !== undefined) {
+        clearInterval(heartbeat);
+        heartbeat = undefined;
+      }
+      abort.abort();
     },
     async start(controller) {
       const hasCapacity = () => {
@@ -24,13 +43,78 @@ export function streamExec(
       const send = (frame: unknown) => {
         if (!cancelled) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
       };
+      // Waits for a timer or stream cancellation; abort clears the pending timer synchronously
+      // so cancelling a stream leaves no poll timer behind.
+      const sleep = (ms: number) =>
+        new Promise<void>(resolve => {
+          if (cancelled || abort.signal.aborted) {
+            resolve();
+            return;
+          }
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const onAbort = () => {
+            if (timer !== undefined) clearTimeout(timer);
+            timer = undefined;
+            resolve();
+          };
+          timer = setTimeout(() => {
+            timer = undefined;
+            abort.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          abort.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      // Races one backend call against a bounded deadline and stream cancellation, and keeps a
+      // rejection handler attached after settling so a late rejection never goes unhandled.
+      const limited = <T>(startWork: () => Promise<T>, timeoutMs: number) =>
+        new Promise<LimitedResult<T>>(resolve => {
+          if (cancelled || abort.signal.aborted) {
+            resolve({ kind: 'cancelled' });
+            return;
+          }
+          let settled = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          function finish(result: LimitedResult<T>) {
+            if (settled) return;
+            settled = true;
+            if (timer !== undefined) clearTimeout(timer);
+            timer = undefined;
+            abort.signal.removeEventListener('abort', onAbort);
+            resolve(result);
+          }
+          const onAbort = () => finish({ kind: 'cancelled' });
+          abort.signal.addEventListener('abort', onAbort, { once: true });
+          timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
+          let work: Promise<T>;
+          try {
+            work = startWork();
+          } catch (error) {
+            finish({ kind: 'error', error });
+            return;
+          }
+          work.then(
+            value => finish({ kind: 'value', value }),
+            error => finish({ kind: 'error', error })
+          );
+        });
       let from = 0;
       let lastCheck = Date.now();
       const authorized = async () => {
         if (cancelled) return false;
         if (Date.now() - lastCheck >= 5_000 || Date.now() >= auth.previewCredential.exp * 1000) {
           lastCheck = Date.now();
-          if (!(await auth.revalidate().catch(() => false))) {
+          const result = await limited(() => auth.revalidate(), REVALIDATION_TIMEOUT_MS);
+          if (cancelled || result.kind === 'cancelled') return false;
+          if (result.kind !== 'value') {
+            logControlDiagnostic(
+              'cloud_agent_sandbox_v1_stream_terminated',
+              { route: 'exec', reason: 'revalidation_unavailable' },
+              'warn'
+            );
+            send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
+            return false;
+          }
+          if (!result.value) {
             logControlDiagnostic(
               'cloud_agent_sandbox_v1_stream_terminated',
               { route: 'exec', reason: 'credential_revoked' },
@@ -61,25 +145,32 @@ export function streamExec(
             send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
             return false;
           }
-          await new Promise(resolve => setTimeout(resolve, 50));
+          await sleep(CAPACITY_POLL_INTERVAL_MS);
         }
         return false;
       };
       send({ type: 'start', pid });
       // A heartbeat is a liveness signal for a client that is reading; while the stream is
       // full it would only grow the same buffer the producer is holding back.
-      const heartbeat = setInterval(() => {
-        if (hasCapacity()) send({ type: 'heartbeat' });
-      }, 15_000);
+      heartbeat = setInterval(() => {
+        if (!cancelled && hasCapacity()) send({ type: 'heartbeat' });
+      }, HEARTBEAT_INTERVAL_MS);
       try {
         const drain = async () => {
           if (!(await waitForCapacity())) return null;
-          const output = await control.readWorkspaceProcessOutput({
-            processId: pid,
-            fromSeq: from,
-            maxBytes: 1024 * 1024,
-          });
+          const read = await limited(
+            () =>
+              control.readWorkspaceProcessOutput({
+                processId: pid,
+                fromSeq: from,
+                maxBytes: 1024 * 1024,
+              }),
+            OUTPUT_READ_TIMEOUT_MS
+          );
+          if (cancelled || read.kind === 'cancelled') return null;
+          if (read.kind !== 'value') throw new Error('Process output unavailable');
           if (!(await authorized())) return null;
+          const output = read.value;
           if (!output.ok) throw new Error('Process output unavailable');
           const previous = from;
           for (const chunk of output.chunks) {
@@ -125,7 +216,7 @@ export function streamExec(
             break;
           }
           if (page.progressed) continue;
-          await new Promise(resolve => setTimeout(resolve, 250));
+          await sleep(IDLE_POLL_INTERVAL_MS);
         }
       } catch {
         logControlDiagnostic(
@@ -135,7 +226,10 @@ export function streamExec(
         );
         send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
       } finally {
-        clearInterval(heartbeat);
+        if (heartbeat !== undefined) {
+          clearInterval(heartbeat);
+          heartbeat = undefined;
+        }
         if (!cancelled) controller.close();
       }
     },

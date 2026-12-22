@@ -69,7 +69,7 @@ An early test backfill limits what the value says. If a few routing hours were b
 
 The MCP catalog does not publish output schemas, so this contract is appended to the MCP summaries of the three procedures (`TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION`), and not to the task dimension descriptions.
 
-With the same source data, scope, filters, window and cost source, the totals of a complete read without task labels equal `usageAnalytics.getSummary`, including the usage of deleted accounts. Reads without task labels use the general `usageSourceSql` row source, as `usageAnalytics` does: whole built days come from `usage_daily` and the rest from `usage_hourly`. Reads that need task labels use `taskRowSource` and read `usage_hourly` only, because labels are checked per hour; for rebuilt routing hours (see [Requirements](#requirements)), that includes the usage of deleted accounts, counted under the account like in Usage reads.
+With the same source data, scope, filters, window and cost source, the totals of a complete read without task labels equal `usageAnalytics.getSummary`, including the usage of deleted accounts. Reads without task labels use the general `usageSourceSql` row source, as `usageAnalytics` does: hour-grouped requests (`granularity: 'hour'`) read `usage_hourly` only, while other reads use `usage_daily` for whole built days and `usage_hourly` for the rest. Reads that need task labels use `taskRowSource` and read `usage_hourly` only, because labels are checked per hour; for rebuilt routing hours (see [Requirements](#requirements)), that includes the usage of deleted accounts, counted under the account like in Usage reads.
 
 ## Row source
 

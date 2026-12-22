@@ -955,8 +955,10 @@ bundles are `/ci/<workload>`:
 | `ci-kilocode-release-push` | `release-commit-push` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-macos` | `release-macos` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml` | `workflow_dispatch` |
+| `ci-kilocode-publish-version` | `release-draft` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-app-key` | `automation` | `nix-hashes.yml`, `prepare-jetbrains-release.yml` | `push`, `workflow_dispatch` |
 | `ci-kilocode-app-key-v2` | `automation` | `kilo-v2.yml` at `refs/heads/v2` (its `progress-commit` job) | `push` |
+| `ci-kilocode-v2-port-tracker` | `agent` | `v2-port-tracker.yml` | `push`, `workflow_dispatch` |
 | `ci-kilocode-scan-notify` | `automation` | `security-findings-notify.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `publish.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
@@ -2133,6 +2135,9 @@ workflow; changing a credential selector does not affect them.
 |---|---|---|---|---|---|---|
 | `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 36 per run |
 | `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
+| `ci-deploy-sts` | production | `production` | `deploy-sts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `sts`; Queues Write; Workers Routes Write and Zone Read on `kilo-sts.dev` | 30 min, 2 active, 12/h, 2 per run |
+| `ci-deploy-uts` | production | `production` | `deploy-uts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-uts-feed` | production | `production` | `deploy-uts-feed.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts-feed`; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
@@ -2143,7 +2148,9 @@ workflow; changing a credential selector does not affect them.
   out of production and alone in its list, because STS cannot see the upstream run.
   `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT`
   (`src/policy/schema.ts`) lets the deploy-only policies of `deploy-workers.yml`,
-  `deploy-o11y.yml` and `cloud-agent-runtime-publish.yml` list it with `schedule` and
+  `deploy-o11y.yml`, `deploy-sts.yml`, `deploy-uts.yml`, `deploy-uts-feed.yml`,
+  `deploy-audit-relay.yml`, `deploy-internal-read-proxy.yml`, `deploy-cloud-agent-next.yml` and
+  `cloud-agent-runtime-publish.yml` list it with `schedule` and
   `workflow_dispatch` and grant production: their jobs receive the stored `CLOUDFLARE_API_TOKEN`
   on the same trigger today, run
   main's workflow code, and deploy a commit that `check-deployment-changes.yml` (or the publisher's
@@ -2975,9 +2982,9 @@ Local Durable Object state from a revision before the KV key storage cannot move
 The deploy workflow discovers `services/sts` on its own, so merging this Worker deploys `sts` to
 production. Complete and verify every item below before merging.
 
-1. **Zone and route.** The `kiloapps.io` zone is in account `e115e769bcdd4c3d66af59d3332cb394`,
+1. **Zone and route.** The `kilo-sts.dev` zone is in account `e115e769bcdd4c3d66af59d3332cb394`,
    and no DNS record named `sts.kilo-sts.dev` exists (the deploy creates the custom domain and fails
-   on a conflicting record). Verify: Cloudflare dashboard → `kiloapps.io` → DNS shows no
+   on a conflicting record). Verify: Cloudflare dashboard → `kilo-sts.dev` → DNS shows no
    `sts` record.
 2. **Audit queue.** `kilo-audit` exists (a producer binding to a missing queue fails the deploy),
    with a message retention of 14 days. The `*/5` cron starts the refresher within 5 minutes of

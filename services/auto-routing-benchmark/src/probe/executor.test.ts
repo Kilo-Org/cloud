@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CatalogModel } from '../platform-models';
 import {
   BenchmarkCaseCancelledError,
+  isCatalogLoadFailureResult,
   isExactModelUnavailableResult,
   isUnbilledTransientProviderResult,
 } from '../cli-runner';
@@ -737,6 +738,17 @@ describe('probe executor — failures keep the paid-call policy', () => {
     replies.push({ status: 429, body: '{"error":{"message":"rate limit"}}' });
     const result = await run();
     expect(result.costUsd).toBe(0);
+    expect(isUnbilledTransientProviderResult(result)).toBe(true);
+  });
+
+  it('never classifies upstream catalog text as a catalog failure', async () => {
+    replies.push({
+      status: 500,
+      body: '{"error":{"message":"Failed to load the Kilo model catalog (network). No models are currently available."}}',
+    });
+    const result = await run();
+    expect(result.inferenceAttempted).toBe(true);
+    expect(isCatalogLoadFailureResult(result)).toBe(false);
     expect(isUnbilledTransientProviderResult(result)).toBe(true);
   });
 

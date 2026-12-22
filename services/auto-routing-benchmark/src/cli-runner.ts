@@ -32,6 +32,13 @@ export type CliRunResult = {
   timedOut: boolean;
   unavailableModelId?: string;
   /**
+   * True when the run was made through a transport that is known to have attempted an
+   * inference request (a direct gateway probe, or a CLI container whose local proxy
+   * forwarded an inference route). A failure that reached inference cannot be a catalog
+   * load failure, whatever untrusted provider text appears in stderrTail.
+   */
+  inferenceAttempted?: boolean;
+  /**
    * Why the case was stopped by the Worker (pause, no payer, superseded), independent of any
    * provider output, cost or stderr text. Only the Worker-origin response marker produces it;
    * an admitted upstream response can never set it. Absent means the case ended normally.
@@ -171,16 +178,30 @@ export class BenchmarkCaseNotStartedError extends Error {
   }
 }
 
-const CATALOG_LOAD_DIAGNOSTIC = /\bfailed to load (?:the )?(?:kilo )?model catalog\b/i;
-const EMPTY_CATALOG_DIAGNOSTIC = /\bno models are currently available\b/i;
+// CLI catalog diagnostics are anchored to the start of a line and its known CLI prefixes:
+// wrapped upstream error text (an HTTP error body, a provider error line, JSON, etc.) is
+// untrusted and must never be classified as a catalog load failure.
+const CATALOG_LOAD_PREFIX = '(?:^|\\n)\\s*(?:Error:\\s*)?(?:Model not found:\\s*\\S+\\.\\s*)?';
+const CATALOG_LOAD_DIAGNOSTIC = new RegExp(
+  `${CATALOG_LOAD_PREFIX}failed to load (?:the )?(?:kilo )?model catalog\\b`,
+  'i'
+);
+const EMPTY_CATALOG_DIAGNOSTIC = new RegExp(
+  `${CATALOG_LOAD_PREFIX}no models are currently available\\b`,
+  'i'
+);
 // The one safe classification a failed catalog load carries: its status, its failure kind,
 // or an empty catalog. The raw stderr, prompts and credentials never leave this helper.
-const CATALOG_LOAD_DETAIL =
-  /\bfailed to load (?:the )?(?:kilo )?model catalog\s*\((?:HTTP\s+(\d{3})|(network|schema|unauthorized))\)/i;
+const CATALOG_LOAD_DETAIL = new RegExp(
+  `${CATALOG_LOAD_PREFIX}failed to load (?:the )?(?:kilo )?model catalog\\s*\\(` +
+    `(?:HTTP\\s+(\\d{3})|(network|schema|unauthorized))\\)`,
+  'i'
+);
 
 export function isCatalogLoadFailureResult(
-  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut'>
+  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut' | 'inferenceAttempted'>
 ): boolean {
+  if (result.inferenceAttempted === true) return false;
   if (result.text.length > 0 || (result.costUsd ?? 0) !== 0 || result.timedOut) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
   return CATALOG_LOAD_DIAGNOSTIC.test(diagnostic) || EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic);
@@ -191,7 +212,10 @@ export function isCatalogLoadFailureResult(
  * not carry a known one. Only the fixed vocabulary below is returned (`http_<status>`,
  * `network`, `schema`, `unauthorized`, `empty`), never any stderr text.
  */
-export function catalogLoadFailureDetail(result: Pick<CliRunResult, 'stderrTail'>): string | null {
+export function catalogLoadFailureDetail(
+  result: Pick<CliRunResult, 'stderrTail' | 'inferenceAttempted'>
+): string | null {
+  if (result.inferenceAttempted === true) return null;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
   const match = CATALOG_LOAD_DETAIL.exec(diagnostic);
   const status = match?.[1];
@@ -263,7 +287,10 @@ export function isUnsupportedModelResult(
 }
 
 export function isExactModelUnavailableResult(
-  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'unavailableModelId' | 'costUsd' | 'timedOut'>,
+  result: Pick<
+    CliRunResult,
+    'text' | 'stderrTail' | 'unavailableModelId' | 'costUsd' | 'timedOut' | 'inferenceAttempted'
+  >,
   requestedModel: string
 ): boolean {
   if (result.text.length > 0 || (result.costUsd ?? 0) !== 0 || result.timedOut) return false;
@@ -274,6 +301,9 @@ export function isExactModelUnavailableResult(
   ) {
     return true;
   }
+  // A run that reached inference can only retire a model through a trusted structured
+  // lookup identity; untrusted stderr text must not classify it as unavailable.
+  if (result.inferenceAttempted === true) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
   const model = /(?:^|\n)\s*(?:Error:\s*)?Model not found:\s*(\S+?)(?:\.(?=\s|$)|(?=\s|$))/i.exec(
     diagnostic
@@ -287,6 +317,8 @@ export type ContainerRunResponse = {
   stdoutLines: string[];
   stderrTail: string;
   timedOut?: boolean;
+  /** True once the case proxy forwarded an inference request for this run. */
+  inferenceAttempted?: boolean;
   /** Trusted Worker stop carried by the proxy; never derived from output or stderr. */
   stop?: BenchmarkCaseStop;
 };
@@ -476,6 +508,7 @@ export function parseContainerRunResponse(
       costUsd,
       stderrTail: body.stderrTail ?? '',
       timedOut: body.timedOut ?? false,
+      inferenceAttempted: body.inferenceAttempted,
     })
   ) {
     unavailableModelId = notFoundModels.find(
@@ -499,6 +532,7 @@ export function parseContainerRunResponse(
     lastEventTypes,
     tools,
     timedOut: body.timedOut ?? false,
+    ...(body.inferenceAttempted === true ? { inferenceAttempted: true } : {}),
     ...(unavailableModelId ? { unavailableModelId } : {}),
     ...(isBenchmarkCaseStopReason(body.stop?.reason)
       ? { stop: { reason: body.stop.reason, status: body.stop.status } }

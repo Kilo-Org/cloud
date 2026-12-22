@@ -326,6 +326,12 @@ async function proxyRequest(req, res, proxy) {
     sendJson(res, 404, { error: 'benchmark proxy route not allowed' });
     return;
   }
+  if (api !== undefined) {
+    // A recognized inference route is only reached after catalog loading has succeeded.
+    // Record it on the trusted case proxy so the worker never classifies a later failure
+    // from untrusted provider text as a catalog load failure.
+    proxy.inferenceAttempted = true;
+  }
   if (api !== undefined && proxy.revoked === true) {
     sendJson(res, 503, { error: 'benchmark case grant revoked' });
     return;
@@ -1666,7 +1672,11 @@ const server = createServer(
             );
             // A trusted stop belongs to the result on both the live and callback deliveries.
             stop = proxy?.stop ?? null;
-            const caseResponse = stop === null ? response : { ...response, stop };
+            const caseResponse = {
+              ...response,
+              ...(proxy?.inferenceAttempted === true ? { inferenceAttempted: true } : {}),
+              ...(stop === null ? {} : { stop }),
+            };
             if (response.cancelled) {
               cancelled = true;
               category = 'cancelled';

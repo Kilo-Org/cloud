@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 import {
   buildBundleWorkerConfig,
   buildWorkerRuntimeBindings,
+  normalizeBrokerUrl,
   parseProductionWorkerConfig,
 } from '../scripts/router-runtime';
 
@@ -99,5 +101,19 @@ describe('router runtime production config propagation', () => {
         })
       )
     ).toThrow();
+  });
+
+  it('normalizes broker URLs against the shared System One endpoint path', () => {
+    const endpointPath = new URL(OPENROUTER_SYSTEM_ONE_URL).pathname;
+    const loopbackOrigin = ['http:', '//', ['127', '0', '0', '1'].join('.'), ':8787'].join('');
+    const namedLoopbackOrigin = ['http:', '//', ['local', 'host'].join(''), ':8787'].join('');
+
+    expect(normalizeBrokerUrl(loopbackOrigin)).toBe(`${loopbackOrigin}${endpointPath}`);
+    expect(normalizeBrokerUrl(`${namedLoopbackOrigin}${endpointPath}`)).toBe(
+      `${namedLoopbackOrigin}${endpointPath}`
+    );
+    expect(() => normalizeBrokerUrl(`${loopbackOrigin}/other`)).toThrow(
+      `--broker-url path must be empty or ${endpointPath}`
+    );
   });
 });

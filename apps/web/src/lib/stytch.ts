@@ -2,10 +2,10 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client, envs } from 'stytch';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db/schema';
 import { stytch_fingerprints } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { blockUser } from '@/lib/user/block';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { captureException } from '@sentry/nextjs';
@@ -86,9 +86,10 @@ export async function getStoredFingerprint(kiloUserId: string) {
 
 export async function isKnownFingerprintOfOtherUser(
   kiloUserId: string,
-  visitorFingerprint: string
+  visitorFingerprint: string,
+  connection: DrizzleConnection = db
 ): Promise<boolean> {
-  const existingFingerprints = await db.query.stytch_fingerprints.findMany({
+  const existingFingerprints = await connection.query.stytch_fingerprints.findMany({
     where: eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
     columns: { kilo_user_id: true },
   });
@@ -142,30 +143,46 @@ export async function saveFingerprints(
     );
   }
 
-  const kilo_free_tier_allowed = inDevModeAndStytchFailEmail
-    ? false
-    : inDevModeAndStytchPassEmail ||
-      (verdict.action === 'ALLOW' &&
-        !emailLocalPartHasTooManyDigits(user.google_user_email) &&
-        !(await isKnownFingerprintOfOtherUser(user.id, fingerprints.visitor_fingerprint)) &&
-        !(await domainIsRestrictedFromStytchFreeCredits(user)));
+  // Evaluate non-fingerprint eligibility rules before taking the advisory
+  // lock so it guards only the visitor-fingerprint check and insert.
+  const nonFingerprintChecksPassed =
+    !inDevModeAndStytchFailEmail &&
+    !inDevModeAndStytchPassEmail &&
+    verdict.action === 'ALLOW' &&
+    !emailLocalPartHasTooManyDigits(user.google_user_email) &&
+    !(await domainIsRestrictedFromStytchFreeCredits(user));
 
-  const stytchFingerprint = {
-    ...fraudDetectionHeaders,
-    ...fingerprints,
-    kilo_user_id: user.id,
-    verdict_action: verdict.action,
-    detected_device_type: verdict.detected_device_type,
-    is_authentic_device: verdict.is_authentic_device,
-    reasons: verdict.reasons,
-    created_at: new Date(fingerprintData.created_at).toISOString(),
-    status_code: fingerprintData.status_code,
-    fingerprint_data: fingerprintData,
-    kilo_free_tier_allowed,
-  };
-  if (process.env.NODE_ENV !== 'test')
-    console.log('SECURITY: saving fingerprint:', stytchFingerprint);
-  await db.insert(stytch_fingerprints).values(stytchFingerprint);
+  const visitorFingerprintLockKey = `stytch-visitor-fingerprint:${fingerprints.visitor_fingerprint}`;
+  const { kilo_free_tier_allowed, stytchFingerprint } = await db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${visitorFingerprintLockKey}, 0))`
+    );
+
+    const kilo_free_tier_allowed = inDevModeAndStytchFailEmail
+      ? false
+      : inDevModeAndStytchPassEmail ||
+        (nonFingerprintChecksPassed &&
+          !(await isKnownFingerprintOfOtherUser(user.id, fingerprints.visitor_fingerprint, tx)));
+
+    const stytchFingerprint = {
+      ...fraudDetectionHeaders,
+      ...fingerprints,
+      kilo_user_id: user.id,
+      verdict_action: verdict.action,
+      detected_device_type: verdict.detected_device_type,
+      is_authentic_device: verdict.is_authentic_device,
+      reasons: verdict.reasons,
+      created_at: new Date(fingerprintData.created_at).toISOString(),
+      status_code: fingerprintData.status_code,
+      fingerprint_data: fingerprintData,
+      kilo_free_tier_allowed,
+    };
+    if (process.env.NODE_ENV !== 'test')
+      console.log('SECURITY: saving fingerprint:', stytchFingerprint);
+    await tx.insert(stytch_fingerprints).values(stytchFingerprint);
+
+    return { kilo_free_tier_allowed, stytchFingerprint };
+  });
 
   const updatedValidation = await updateStytchValidation(user, {
     ...user,

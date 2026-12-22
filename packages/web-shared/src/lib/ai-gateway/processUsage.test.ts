@@ -3853,6 +3853,46 @@ describe('logMicrodollarUsage', () => {
     }
   );
 
+  test('bills terminal usage beyond 64 MiB even while the client branch is paused', async () => {
+    const user = await insertTestUser({ id: 'test-large-stream', microdollars_used: 0 });
+    const context = createBaseUsageContext(user);
+    const encoder = new TextEncoder();
+    const largeEvent = encoder.encode(`data: ${' '.repeat(16 * 1024 * 1024)}{"choices":[]}\n\n`);
+    const terminal = {
+      id: 'gen-large-stream',
+      model: context.requested_model,
+      provider: 'Anthropic',
+      choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 2,
+        total_tokens: 12,
+        cost: 0.001,
+        is_byok: false,
+      },
+    };
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < 4; i++) controller.enqueue(largeEvent);
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify(terminal)}\n\ndata: [DONE]\n\n`)
+          );
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const result = await countAndStoreUsage(response.clone(), context, undefined).usagePromise;
+    await response.body?.cancel();
+    assert(result);
+    const record = await db.query.microdollar_usage.findFirst({
+      where: eq(microdollar_usage.id, result.usageId),
+    });
+    expect(record).toMatchObject({ cost: 1000, input_tokens: 10, output_tokens: 2 });
+    expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
+  }, 20_000);
+
   test('stores latency and generation_time measured from the response body', async () => {
     const user = await insertTestUser({
       id: 'test-measured-timing-user',

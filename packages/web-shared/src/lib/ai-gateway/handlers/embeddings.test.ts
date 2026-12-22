@@ -50,7 +50,6 @@ import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type * as UsageAccounting from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
-import { MAX_JSON_RESPONSE_BYTES } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import {
   archivedUpstreamIdRecord,
@@ -755,13 +754,11 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     expect(response.status).toBe(200);
     expect(getUpstreamBody().provider).toEqual(provider);
-    // The bounded response reads the upstream body once and accounting reads that response.
+    // The accounting reads the upstream body once, for the ledger and the response.
     expect(cloneSpy).not.toHaveBeenCalled();
     expect(getReaderSpy).toHaveBeenCalledTimes(1);
     expect(countAndStoreEmbeddingUsage).toHaveBeenCalledTimes(1);
-    const accountedResponse = jest.mocked(countAndStoreEmbeddingUsage).mock.calls[0]?.[0];
-    expect(accountedResponse).toBeInstanceOf(Response);
-    expect(accountedResponse).not.toBe(upstreamResponse);
+    expect(jest.mocked(countAndStoreEmbeddingUsage).mock.calls[0]?.[0]).toBe(upstreamResponse);
     expect(emitApiMetricsForResponse).toHaveBeenCalledWith(
       expect.objectContaining({ statusCode: 200 }),
       expect.any(Promise),
@@ -774,31 +771,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
     expect(jest.mocked(countAndStoreEmbeddingUsage).mock.calls[0]?.[3]).toBe(OPENROUTER);
   });
-
-  it('answers an oversized upstream body with a bounded 502', async () => {
-    const upstreamBody = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new Uint8Array(MAX_JSON_RESPONSE_BYTES + 1));
-      },
-    });
-    mockedFetch.mockResolvedValue(
-      new Response(upstreamBody, {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    );
-
-    const { handleEmbeddingsRequest } = await import('./embeddings');
-    const response = await handleEmbeddingsRequest(makeRequest());
-    await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
-
-    expect(response.status).toBe(502);
-    await expect(response.json()).resolves.toEqual({
-      error: expect.stringContaining('maximum allowed size'),
-      error_type: 'upstream_response_too_large',
-      message: expect.stringContaining('maximum allowed size'),
-    });
-  }, 20_000);
 
   it('emits gateway metrics before accounting a platform-funded upstream error', async () => {
     mockedFetch.mockResolvedValue(
@@ -1457,6 +1429,30 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
   });
 
   describe('ledger and response cost', () => {
+    it('delivers and bills an embedding whose usage follows 32 MiB of data', async () => {
+      const size = 32 * 1024 * 1024;
+      const body = JSON.stringify({
+        object: 'list',
+        data: [{ object: 'embedding', index: 0, embedding: 'A'.repeat(size) }],
+        model: 'upstream/model',
+        usage: { prompt_tokens: 12, cost: 0.000004, is_byok: false },
+      });
+      mockedFetch.mockResolvedValue(
+        new Response(body, {
+          headers: { 'content-type': 'application/json', 'content-length': String(body.length) },
+        })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      expect(response.status).toBe(200);
+      const reported = await response.json();
+      expect(reported.data[0].embedding.length).toBe(size);
+      expect(reported.usage.cost).toBe(0.000004);
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      const [billed] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0] ?? [];
+      expect(billed).toMatchObject({ inputTokens: 12, cost_mUsd: 4, hasError: false });
+    }, 20_000);
+
     const vercelByok = {
       provider: VERCEL_AI_GATEWAY,
       userByok: [{ providerId: 'openai' as const, decryptedAPIKey: 'test-byok-key' }],

@@ -13,10 +13,6 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { getDynamicRequestLoggingMode } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { stripNulBytesInPlace } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import {
-  MAX_JSON_RESPONSE_BYTES,
-  UpstreamResponseTooLargeError,
-} from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -25,11 +21,12 @@ import {
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { after, type NextResponse } from 'next/server';
-import type {
-  RequestLogCapture,
-  ResponseIdRewrite,
-  ResponseUsageContext,
-  StreamObserver,
+import {
+  MAX_CAPTURED_RESPONSE_BYTES,
+  type RequestLogCapture,
+  type ResponseIdRewrite,
+  type ResponseUsageContext,
+  type StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
@@ -98,6 +95,7 @@ async function createRequestLogCapture(
     return null;
   }
   const status = response.status;
+  let responseTruncated = false;
   let generationId: string | null = null;
   let responseFormat: 'unset' | 'sse' | 'json' = 'unset';
   let toolErrorAccumulator: ToolCallArgumentErrorAccumulator | null = null;
@@ -132,7 +130,7 @@ async function createRequestLogCapture(
           ? null
           : responseFormat === 'sse'
             ? (toolErrorAccumulator?.finalize() ?? null)
-            : responseFormat === 'json'
+            : responseFormat === 'json' || responseTruncated
               ? null
               : detectToolCallArgumentErrors(responseText, request);
       const responseError =
@@ -166,6 +164,7 @@ async function createRequestLogCapture(
       const uploadError = await uploadApiRequestLogBlob(apiRequestLogBlobKey(row), {
         request: redactApiRequestLogRequest(request),
         response: responseText ?? null,
+        response_truncated: responseTruncated,
         error: detectedError,
         enkrypt: await logging.enkrypt?.(),
       });
@@ -194,6 +193,9 @@ async function createRequestLogCapture(
       generationId ??= id;
     },
     setBody: text => settleOnce({ text }),
+    onTruncated: () => {
+      responseTruncated = true;
+    },
     setReadError: (error, partialBody) =>
       settleOnce(
         partialBody !== undefined && partialBody.length > 0
@@ -221,7 +223,10 @@ async function createRequestLogCapture(
   };
 }
 
-async function readBoundedUnrewrittenText(response: Response): Promise<string> {
+async function readBoundedUnrewrittenText(
+  response: Response,
+  capture: RequestLogCapture
+): Promise<string> {
   const body = response.body;
   if (!body) return '';
   const reader = body.getReader();
@@ -232,14 +237,14 @@ async function readBoundedUnrewrittenText(response: Response): Promise<string> {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
-        const error = new UpstreamResponseTooLargeError(
-          `The upstream response exceeded the maximum allowed size of ${MAX_JSON_RESPONSE_BYTES} bytes.`
-        );
-        void reader.cancel(error).catch(() => undefined);
-        throw error;
+      const remaining = MAX_CAPTURED_RESPONSE_BYTES - totalBytes;
+      if (value.byteLength > remaining) {
+        // This branch is exclusively for logging. Never wait for its accounting peer.
+        void reader.cancel().catch(() => undefined);
+        capture.onTruncated?.();
+        return text + decoder.decode(value.subarray(0, remaining), { stream: true });
       }
+      totalBytes += value.byteLength;
       text += decoder.decode(value, { stream: true });
     }
     return text + decoder.decode();
@@ -271,7 +276,7 @@ export async function logUnrewrittenResponse({
     return;
   }
   try {
-    capture.setBody(await readBoundedUnrewrittenText(response));
+    capture.setBody(await readBoundedUnrewrittenText(response, capture));
   } catch (error) {
     capture.setReadError(error);
   }

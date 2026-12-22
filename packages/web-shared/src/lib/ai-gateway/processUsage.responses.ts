@@ -12,7 +12,6 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayResponsesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
-  appendResponseContent,
   contentPartSchema,
   createSseUsageStreamState,
   processSseUsageStream,
@@ -172,9 +171,7 @@ export async function parseResponsesMicrodollarUsageFromStream(
     }
 
     if (json.type === 'response.output_text.delta' && typeof json.delta === 'string') {
-      if (json.delta) {
-        state.responseContent = appendResponseContent(state.responseContent, json.delta);
-      }
+      if (json.delta) state.responseContent += json.delta;
     }
 
     // Extract metadata whenever json.response is present so that aborted

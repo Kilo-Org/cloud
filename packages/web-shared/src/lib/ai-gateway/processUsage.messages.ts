@@ -11,7 +11,6 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayMessagesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
-  appendResponseContent,
   contentPartSchema,
   createSseUsageStreamState,
   processSseUsageStream,
@@ -211,7 +210,7 @@ export async function parseMessagesMicrodollarUsageFromStream(
         generatedOutput = isGeneratedOutputDelta(delta);
       }
       if (delta.type === 'text_delta' && delta.text) {
-        state.responseContent = appendResponseContent(state.responseContent, delta.text);
+        state.responseContent += delta.text;
       }
     } else if (!firstOutputObserved && json.type === 'content_block_start') {
       generatedOutput = isGeneratedOutputContentBlock(json.content_block);

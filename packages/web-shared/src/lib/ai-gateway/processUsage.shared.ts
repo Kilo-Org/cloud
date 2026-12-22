@@ -17,30 +17,6 @@ import type {
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 
-/** Caps the in-memory buffers used while reading upstream usage responses. */
-export const MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024;
-export const MAX_SSE_EVENT_BYTES = 16 * 1024 * 1024;
-export const MAX_RESPONSE_CONTENT_CHARS = 64 * 1024;
-const SSE_PARSE_CHUNK_BYTES = 64 * 1024;
-const SSE_CR = 0x0d;
-const SSE_LF = 0x0a;
-const SSE_CR_BYTES = new Uint8Array([SSE_CR]);
-const SSE_CRLF_BYTES = new Uint8Array([SSE_CR, SSE_LF]);
-
-export class UpstreamResponseTooLargeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'UpstreamResponseTooLargeError';
-  }
-}
-
-/** Appends streamed response text without retaining more than the abuse-investigation cap. */
-export function appendResponseContent(current: string, addition: string): string {
-  if (addition === '' || current.length >= MAX_RESPONSE_CONTENT_CHARS) return current;
-  const remaining = MAX_RESPONSE_CONTENT_CHARS - current.length;
-  return current + (addition.length > remaining ? addition.slice(0, remaining) : addition);
-}
-
 export const vercelProviderMetadataSchema = z.looseObject({
   gateway: z
     .looseObject({
@@ -665,18 +641,8 @@ export async function drainSseStream(
   let finalEventAt: number | null = null;
   let malformedEventCount = 0;
   let firstMalformedEventError: unknown;
-  let bufferedEventBytes = 0;
-  const checkEventBytes = (additionalBytes: number) => {
-    bufferedEventBytes += additionalBytes;
-    if (bufferedEventBytes > MAX_SSE_EVENT_BYTES) {
-      throw new UpstreamResponseTooLargeError(
-        `The upstream SSE event exceeded the maximum allowed size of ${MAX_SSE_EVENT_BYTES} bytes.`
-      );
-    }
-  };
   const sseStreamParser = createParser({
     onEvent(event) {
-      bufferedEventBytes = 0;
       const now = performance.now();
       finalEventAt = now;
       let generatedOutput = false;
@@ -700,100 +666,14 @@ export async function drainSseStream(
   const decoder = new TextDecoder();
   let wasAborted = false;
   let reachedEof = false;
-  let pendingCR = false;
-  let lineEmpty = true;
-
-  // Count the bytes of each event rather than each incoming slice, and feed only
-  // up to event boundaries so bytes after one boundary count toward the next event.
-  const feedEventBytes = (bytes: Uint8Array, byteLength: number) => {
-    checkEventBytes(byteLength);
-    sseStreamParser.feed(decoder.decode(bytes, { stream: true }));
-  };
-
-  const processSlice = (value: Uint8Array, start: number, end: number): number => {
-    let index = start;
-    if (pendingCR) {
-      if (index >= end) return index;
-      if (value[index] === SSE_LF) {
-        feedEventBytes(SSE_CRLF_BYTES, 2);
-        index += 1;
-      } else {
-        feedEventBytes(SSE_CR_BYTES, 1);
-      }
-      pendingCR = false;
-      lineEmpty = true;
-      if (index >= end) return index;
-    }
-
-    let segmentStart = index;
-    while (index < end) {
-      const byte = value[index];
-      if (byte === SSE_CR) {
-        if (index + 1 >= end) {
-          if (index > segmentStart) {
-            const segment = value.subarray(segmentStart, index);
-            feedEventBytes(segment, segment.byteLength);
-          }
-          pendingCR = true;
-          return end;
-        }
-        const terminatorLength = value[index + 1] === SSE_LF ? 2 : 1;
-        const terminatorEnd = index + terminatorLength;
-        if (lineEmpty) {
-          const segment = value.subarray(segmentStart, terminatorEnd);
-          feedEventBytes(segment, segment.byteLength);
-          lineEmpty = true;
-          index = terminatorEnd;
-          segmentStart = terminatorEnd;
-          continue;
-        }
-        lineEmpty = true;
-        index = terminatorEnd;
-        continue;
-      }
-      if (byte === SSE_LF) {
-        if (lineEmpty) {
-          const segmentEnd = index + 1;
-          const segment = value.subarray(segmentStart, segmentEnd);
-          feedEventBytes(segment, segment.byteLength);
-          lineEmpty = true;
-          index = segmentEnd;
-          segmentStart = segmentEnd;
-          continue;
-        }
-        lineEmpty = true;
-        index += 1;
-        continue;
-      }
-      lineEmpty = false;
-      index += 1;
-    }
-    if (index > segmentStart) {
-      const segment = value.subarray(segmentStart, index);
-      feedEventBytes(segment, segment.byteLength);
-    }
-    return index;
-  };
-
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
-        if (pendingCR) {
-          feedEventBytes(SSE_CR_BYTES, 1);
-          pendingCR = false;
-          lineEmpty = true;
-          // Resolve the parser's deferred trailing CR without counting a fake byte.
-          sseStreamParser.feed('\n');
-        }
-        sseStreamParser.reset({ consume: true });
         reachedEof = true;
         break;
       }
-      for (let offset = 0; offset < value.byteLength; offset += SSE_PARSE_CHUNK_BYTES) {
-        const sliceEnd = Math.min(offset + SSE_PARSE_CHUNK_BYTES, value.byteLength);
-        processSlice(value, offset, sliceEnd);
-      }
+      sseStreamParser.feed(decoder.decode(value, { stream: true }));
     }
   } catch (error) {
     errorExceptInTest('[processUsage] treating stream processing error as aborted', error);
@@ -945,34 +825,10 @@ export async function readResponseText(
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = '';
-  let totalBytes = 0;
-  let tooLarge: UpstreamResponseTooLargeError | undefined;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
-        tooLarge = new UpstreamResponseTooLargeError(
-          `The upstream response exceeded the maximum allowed size of ${MAX_JSON_RESPONSE_BYTES} bytes.`
-        );
-        // Start cancellation without waiting for it: cancelling a teed body can
-        // remain pending until the other branch finishes.
-        try {
-          void reader.cancel(tooLarge).catch(cancelError => {
-            errorExceptInTest(
-              '[processUsage] failed to cancel oversized upstream response',
-              cancelError
-            );
-          });
-        } catch (cancelError) {
-          errorExceptInTest(
-            '[processUsage] failed to cancel oversized upstream response',
-            cancelError
-          );
-        }
-        break;
-      }
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();
@@ -980,10 +836,9 @@ export async function readResponseText(
       }
       text += chunk;
     }
-    if (!tooLarge) text += decoder.decode();
+    text += decoder.decode();
   } finally {
     reader.releaseLock();
   }
-  if (tooLarge) throw tooLarge;
   return { text, timing: responseTiming(firstChunkAt, finalChunkAt, requestStartedAt) };
 }

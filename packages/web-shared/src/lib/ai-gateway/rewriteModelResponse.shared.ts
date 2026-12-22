@@ -2,9 +2,6 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
-  MAX_JSON_RESPONSE_BYTES,
-  MAX_SSE_EVENT_BYTES,
-  UpstreamResponseTooLargeError,
   computeUsageQuote,
   vercelUsageQuote,
   getUpstreamBodyTermination,
@@ -30,8 +27,6 @@ import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id
 import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
-export { MAX_JSON_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES };
-
 /**
  * Handle passed to the response pipeline so the upstream response body can be
  * captured for request logging while the response is being processed anyway.
@@ -43,6 +38,8 @@ export type RequestLogCapture = {
   setGenerationId(id: string): void;
   setBody(text: string): void;
   setReadError(error: unknown, partialBody?: string): void;
+  /** Only the log's copy was shortened. This is independent of response read errors. */
+  onTruncated?(): void;
   /** Called when an SSE response body starts being rewritten. */
   onSseStreamStart?(): void;
   /** Called once per parsed SSE event payload while rewriting the stream. */
@@ -192,8 +189,8 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
   delete value.generationId;
 }
 
-/** Caps the in-memory buffers used while reading committed upstream responses. */
-export const MAX_CAPTURED_STREAM_BYTES = 32 * 1024 * 1024;
+/** Bound only the diagnostic copy. Delivery and accounting need the full upstream response. */
+export const MAX_CAPTURED_RESPONSE_BYTES = 32 * 1024 * 1024;
 const SSE_PARSE_CHUNK_BYTES = 64 * 1024;
 const CAPTURE_BLOCK_CHARS = 64 * 1024;
 const SSE_CR = 0x0d;
@@ -202,7 +199,7 @@ const SSE_CR_BYTES = new Uint8Array([SSE_CR]);
 const SSE_CRLF_BYTES = new Uint8Array([SSE_CR, SSE_LF]);
 
 type ResponseReadError = {
-  errorType: 'timeout' | 'upstream_disconnect' | 'upstream_response_too_large';
+  errorType: 'timeout' | 'upstream_disconnect';
   /** Already carries the request id suffix when one is available. */
   message: string;
 };
@@ -214,13 +211,6 @@ function getResponseReadError(
 ): ResponseReadError | null {
   if (typeof error !== 'object' || error === null || !('name' in error)) {
     return null;
-  }
-
-  if (error instanceof UpstreamResponseTooLargeError) {
-    return {
-      errorType: 'upstream_response_too_large',
-      message: withRequestId(error.message, vercelRequestId),
-    };
   }
 
   const upstreamBodyTermination = getUpstreamBodyTermination(error);
@@ -271,61 +261,19 @@ export async function readResponseText(
   reasoningEffort: string | null
 ): Promise<{ text: string } | { error: unknown; errorResponse: NextResponse }> {
   try {
-    const body = response.body;
-    if (!body) return { text: '' };
-
-    const reader = body.getReader();
-    const decoder = new TextDecoder();
-    let totalBytes = 0;
-    let text = '';
-    let tooLarge: UpstreamResponseTooLargeError | undefined;
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        totalBytes += value.byteLength;
-        if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
-          tooLarge = new UpstreamResponseTooLargeError(
-            `The upstream response exceeded the maximum allowed size of ${MAX_JSON_RESPONSE_BYTES} bytes.`
-          );
-          // Start cancellation without waiting for it: cancelling a teed body can
-          // remain pending until the other branch finishes, which must not delay
-          // the bounded error response or leave the capture unsettled.
-          try {
-            void reader.cancel(tooLarge).catch(cancelError => {
-              errorExceptInTest(
-                '[rewriteModelResponse] failed to cancel oversized upstream response',
-                cancelError
-              );
-            });
-          } catch (cancelError) {
-            errorExceptInTest(
-              '[rewriteModelResponse] failed to cancel oversized upstream response',
-              cancelError
-            );
-          }
-          break;
-        }
-        text += decoder.decode(value, { stream: true });
-      }
-    } finally {
-      reader.releaseLock();
-    }
-
-    if (tooLarge) {
-      capture?.setReadError(tooLarge);
-      const errorResponse = responseReadErrorResponse(
-        tooLarge,
-        headers,
-        vercelRequestId,
-        reasoningEffort
+    if (!capture) return { text: await response.text() };
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const text = new TextDecoder().decode(bytes);
+    invokeCaptureHook(() => capture.onJsonResponse?.(text));
+    if (bytes.byteLength > MAX_CAPTURED_RESPONSE_BYTES) {
+      invokeCaptureHook(() => capture.onTruncated?.());
+      // Leave out a partial UTF-8 character at the end of the prefix.
+      capture.setBody(
+        new TextDecoder().decode(bytes.subarray(0, MAX_CAPTURED_RESPONSE_BYTES), { stream: true })
       );
-      if (!errorResponse) throw tooLarge;
-      return { error: tooLarge, errorResponse };
+    } else {
+      capture.setBody(text);
     }
-
-    text += decoder.decode();
     return { text };
   } catch (error) {
     const errorResponse = responseReadErrorResponse(
@@ -343,8 +291,8 @@ export async function readResponseText(
 }
 
 /**
- * The response for a body read that failed because the upstream disconnected, timed out, or
- * exceeded the response size limit, or null for any other read error.
+ * The response for a body read that failed because the upstream disconnected or timed out, or
+ * null for any other read error.
  */
 export function responseReadErrorResponse(
   error: unknown,
@@ -360,7 +308,7 @@ export function responseReadErrorResponse(
       error_type: responseReadError.errorType,
       message: responseReadError.message,
     },
-    { status: responseReadError.errorType === 'upstream_response_too_large' ? 502 : 503, headers }
+    { status: 503, headers }
   );
 }
 
@@ -416,9 +364,6 @@ export async function rewriteJsonResponse<Body extends object>({
     return textResult.errorResponse;
   }
   const { text } = textResult;
-  // Notify before settling the capture, since hooks are ignored once it has settled.
-  invokeCaptureHook(() => capture?.onJsonResponse?.(text));
-  capture?.setBody(text);
   return rewriteJsonBody(
     { text, json: parseJson(text) },
     { status: response.status, statusText: response.statusText, headers },
@@ -565,6 +510,7 @@ export function rewriteSseStream({
   let captureBlockParts: string[] = [];
   let captureBlockLength = 0;
   let capturedBytes = 0;
+  let captureTruncated = false;
   let captureSettled = false;
   const keepAliveAbort = new AbortController();
   let cancelled = false;
@@ -578,7 +524,6 @@ export function rewriteSseStream({
   let terminalEvent: string | undefined;
   let generationId: string | undefined;
   let eventCount = 0;
-  let bufferedEventBytes = 0;
   let pendingChunk: { value: Uint8Array; offset: number } | null = null;
   let pendingCR = false;
   let lineEmpty = true;
@@ -617,22 +562,22 @@ export function rewriteSseStream({
   const pushCapturedPiece = (text: string, bytes: number) => {
     if (!capturedBlocks) return;
     if (text !== '') {
-      const remaining = MAX_CAPTURED_STREAM_BYTES - capturedBytes;
-      const piece = text.length > remaining ? text.slice(0, remaining) : text;
-      if (piece !== '') {
-        captureBlockParts.push(piece);
-        captureBlockLength += piece.length;
-      }
+      captureBlockParts.push(text);
+      captureBlockLength += text.length;
     }
     capturedBytes += bytes;
     if (captureBlockLength >= CAPTURE_BLOCK_CHARS) flushCaptureBlock();
   };
   const captureUpstreamChunk = (raw: Uint8Array) => {
-    if (!capturedBlocks || !captureDecoder) return;
+    if (!capturedBlocks || !captureDecoder || captureTruncated) return;
     let offset = 0;
     while (offset < raw.byteLength) {
-      const remaining = MAX_CAPTURED_STREAM_BYTES - capturedBytes;
-      if (remaining <= 0) return;
+      const remaining = MAX_CAPTURED_RESPONSE_BYTES - capturedBytes;
+      if (remaining <= 0) {
+        captureTruncated = true;
+        invokeCaptureHook(() => capture?.onTruncated?.());
+        return;
+      }
       const end = Math.min(raw.byteLength, offset + SSE_PARSE_CHUNK_BYTES, offset + remaining);
       const slice = raw.subarray(offset, end);
       pushCapturedPiece(captureDecoder.decode(slice, { stream: true }), slice.byteLength);
@@ -641,7 +586,7 @@ export function rewriteSseStream({
   };
   const flushCapture = () => {
     if (!capturedBlocks || !captureDecoder) return;
-    if (capturedBytes < MAX_CAPTURED_STREAM_BYTES) {
+    if (!captureTruncated) {
       const tail = captureDecoder.decode();
       if (tail !== '') pushCapturedPiece(tail, 0);
     }
@@ -650,14 +595,6 @@ export function rewriteSseStream({
   const feedUpstream = (raw: Uint8Array) => {
     if (raw.byteLength === 0) return;
     parser?.feed(decoder.decode(raw, { stream: true }));
-  };
-  const checkEventBytes = (additionalBytes: number) => {
-    bufferedEventBytes += additionalBytes;
-    if (bufferedEventBytes > MAX_SSE_EVENT_BYTES) {
-      throw new UpstreamResponseTooLargeError(
-        `The upstream SSE event exceeded the maximum allowed size of ${MAX_SSE_EVENT_BYTES} bytes.`
-      );
-    }
   };
   const cancelReader = (
     current: ReadableStreamDefaultReader<Uint8Array> | undefined,
@@ -742,7 +679,6 @@ export function rewriteSseStream({
       parser = createParser({
         onEvent(event) {
           if (terminalEvent !== undefined) return;
-          bufferedEventBytes = 0;
           eventCount += 1;
           if (acceptsDone && event.data === '[DONE]') {
             terminalEvent = '[DONE]';
@@ -808,11 +744,9 @@ export function rewriteSseStream({
           if (index >= end) return index;
           const boundary = lineEmpty;
           if (value[index] === SSE_LF) {
-            checkEventBytes(2);
             feedUpstream(SSE_CRLF_BYTES);
             index += 1;
           } else {
-            checkEventBytes(1);
             feedUpstream(SSE_CR_BYTES);
           }
           pendingCR = false;
@@ -831,7 +765,6 @@ export function rewriteSseStream({
             if (index + 1 >= end) {
               if (index > segmentStart) {
                 const segment = value.subarray(segmentStart, index);
-                checkEventBytes(segment.byteLength);
                 feedUpstream(segment);
               }
               pendingCR = true;
@@ -841,7 +774,6 @@ export function rewriteSseStream({
             const terminatorEnd = index + terminatorLength;
             if (lineEmpty) {
               const segment = value.subarray(segmentStart, terminatorEnd);
-              checkEventBytes(segment.byteLength);
               feedUpstream(segment);
               lineEmpty = true;
               index = terminatorEnd;
@@ -859,7 +791,6 @@ export function rewriteSseStream({
             if (lineEmpty) {
               const segmentEnd = index + 1;
               const segment = value.subarray(segmentStart, segmentEnd);
-              checkEventBytes(segment.byteLength);
               feedUpstream(segment);
               lineEmpty = true;
               index = segmentEnd;
@@ -878,15 +809,14 @@ export function rewriteSseStream({
         }
         if (index > segmentStart) {
           const segment = value.subarray(segmentStart, index);
-          checkEventBytes(segment.byteLength);
           feedUpstream(segment);
         }
         return index;
       };
 
       try {
-        // Only read and process upstream data while the client has demand; a paused
-        // client applies backpressure to the upstream stream instead of buffering it.
+        // Pause this branch when the client stops reading. Accounting can still
+        // drain its clone independently through the terminal usage event.
         while (
           terminalEvent === undefined &&
           !cancelled &&
@@ -899,7 +829,6 @@ export function rewriteSseStream({
             if (cancelled) return;
             if (done) {
               if (pendingCR) {
-                checkEventBytes(1);
                 feedUpstream(SSE_CR_BYTES);
                 lineEmpty = true;
                 pendingCR = false;
@@ -929,20 +858,6 @@ export function rewriteSseStream({
       } catch (error) {
         if (cancelled) return;
         streamObserver?.onReadError();
-        if (error instanceof UpstreamResponseTooLargeError) {
-          pendingChunk = null;
-          const responseReadError: ResponseReadError = {
-            errorType: 'upstream_response_too_large',
-            message: withRequestId(error.message, vercelRequestId),
-          };
-          cancelUpstream(error);
-          settleReadError(error);
-          currentWriter.send(makeReadError(responseReadError, generationId), readErrorEventName);
-          controller.close();
-          stopTimers();
-          releaseReader();
-          return;
-        }
         const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
         if (!responseReadError) {
           settleReadError(error);

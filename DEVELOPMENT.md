@@ -157,7 +157,7 @@ own: add it to the target environment's `secrets:` in `services/sts/policy/<work
 it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
 in `apps/web/src/production-secret-names.ts`), and use
 an STS-backed read path. A credential that has not been migrated
-stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
+stays where its reader reads it; non-secret environment variables belong in tracked repository files (`apps/web/.env`, `services/*/wrangler.jsonc`, and `ENVIRONMENT.md`), not set ad hoc on the Vercel project.
 Never commit a secret value to a dotenv file. See
 [`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
 

@@ -160,6 +160,19 @@ describe('ClaudeBillingCardView', () => {
     );
   });
 
+  it.each([
+    ['personal', 'not_connected'],
+    ['personal', 'connected'],
+    ['organization', 'not_connected'],
+    ['organization', 'connected'],
+  ] as const)('shows the %s settings note outside the disclosure when %s', (scope, state) => {
+    const { document } = parseHTML(render({ status: status(state), scope }));
+    document.querySelector('details')?.remove();
+    expect(document.documentElement.textContent).toContain(
+      'if your account has zero data retention (ZDR), a HIPAA agreement, or customer-managed encryption keys, those do not apply.'
+    );
+  });
+
   it.each(['personal', 'organization'] as const)(
     'keeps the %s billing terms behind one disclosure',
     scope => {
@@ -178,7 +191,7 @@ describe('ClaudeBillingCardView', () => {
       expect(details[0].textContent).toContain('and billing members when Kilo is linked');
       expect(details[0].textContent).toContain('HIPAA-covered organizations are not supported');
       expect(details[0].textContent).toContain(
-        'who pays and which Anthropic account your requests run under'
+        'Requests still run in Kilo’s Anthropic organization under Kilo’s settings'
       );
       expect(details[0].textContent).toContain('data retention settings (including ZDR)');
       expect(details[0].textContent).toContain('use a direct Anthropic API key instead');

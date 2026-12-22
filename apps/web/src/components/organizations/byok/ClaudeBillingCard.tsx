@@ -43,7 +43,9 @@ const CREDITS_NOTE =
 const EMAIL_NOTE =
   'Anthropic usually emails your Claude organization’s owners, admins, and billing members when Kilo is linked or unlinked, and emails admins when usage reaches 80% and 100% of a spend limit.';
 const DATA_NOTE =
-  'Linking changes who pays and which Anthropic account your requests run under. Requests are processed in Kilo’s Anthropic organization under Kilo’s settings, so your organization’s data retention settings (including ZDR), BAA, and customer-managed keys do not apply. HIPAA-covered organizations are not supported. If you have requirements like these, use a direct Anthropic API key instead.';
+  'Linking only changes who gets billed. Requests still run in Kilo’s Anthropic organization under Kilo’s settings, so your organization’s data retention settings (including ZDR), BAA, and customer-managed keys do not apply. HIPAA-covered organizations are not supported. If you have requirements like these, use a direct Anthropic API key instead.';
+const SETTINGS_NOTE =
+  'Your Anthropic account’s settings are not applied. The only thing that changes is billing. For example, if your account has zero data retention (ZDR), a HIPAA agreement, or customer-managed encryption keys, those do not apply. If you need them, use a direct Anthropic API key instead.';
 const REFUSED_BILLING_NOTE =
   'If Anthropic declines billing, Claude requests pause unless "Fall back to Kilo credits" is turned on.';
 
@@ -204,6 +206,11 @@ export function ClaudeBillingCardView({
               {status.connectedAt && status.sharedWith.length > 0 ? ' ' : null}
               {status.sharedWith.length > 0 ? `Shared with ${status.sharedWith.join(', ')}.` : null}
             </p>
+          ) : null}
+          {status.canManage ? (
+            <Alert role="note">
+              <AlertDescription>{SETTINGS_NOTE}</AlertDescription>
+            </Alert>
           ) : null}
           {!status.canManage && linkingAvailable ? (
             <p className="type-body text-muted-foreground">

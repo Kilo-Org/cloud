@@ -3,6 +3,7 @@ import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import {
   GLANCEABLE_STATUS_KINDS,
   GLANCEABLE_TITLE_LIMIT,
+  SESSION_LIVE_ACTIVITY_NAME,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   SESSION_LIVE_COMMAND_LIMIT,
@@ -31,12 +32,7 @@ import { nonEmptyStringSchema } from './non-empty-string';
  * never appears here.
  */
 
-/**
- * The session card's registered Live Activity type name. The notifications
- * service puts it in each APNs content-state envelope, and the mobile widget
- * extension registers its factory under the same name.
- */
-export const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
+export { SESSION_LIVE_ACTIVITY_NAME };
 
 /**
  * The card's status kinds: the shared glanceable vocabulary plus a turn that

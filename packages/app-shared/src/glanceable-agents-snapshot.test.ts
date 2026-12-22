@@ -15,12 +15,72 @@ import {
   newestGlanceableResult,
   oldestNeedsInputSince,
   primaryGlanceableStatusKind,
+  SESSION_CARD_FINISHED_DISMISS_MS,
+  SESSION_LIVE_ACTIVITY_NAME,
+  sessionCardSourceSchema,
   shouldDiscardGlanceableRevision,
   soonestScheduledAt,
 } from './glanceable-agents-snapshot';
 import { parseTimestamp } from './utils';
 
 const NOW = 1_750_000_000_000;
+
+describe('session card wire contract', () => {
+  const KEY = 'a'.repeat(64);
+  const row = {
+    title: 'Fix login',
+    status: 'busy',
+    statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+    scheduledAt: null,
+    approvalKey: null,
+  };
+
+  it('parses the full producer shape and preserves optional fields', () => {
+    const source = {
+      sessionId: 'ses_1',
+      row: {
+        ...row,
+        approvalKey: KEY,
+        summary: null,
+        permissionCommand: 'pnpm test',
+        lastActivityAt: '2026-10-12T09:59:00.000Z',
+        costMicrodollars: 12,
+        startedAt: '2026-10-12T08:00:00.000Z',
+        prOpened: true,
+      },
+    };
+    expect(sessionCardSourceSchema.parse(source)).toEqual(source);
+    expect(sessionCardSourceSchema.parse({ sessionId: 'ses_1', row })).toEqual({
+      sessionId: 'ses_1',
+      row,
+    });
+    expect(sessionCardSourceSchema.parse({ sessionId: 'ses_1', row: null })).toEqual({
+      sessionId: 'ses_1',
+      row: null,
+    });
+  });
+
+  it('rejects malformed approval keys and overlong permission commands', () => {
+    expect(
+      sessionCardSourceSchema.safeParse({
+        sessionId: 'ses_1',
+        row: { ...row, approvalKey: 'not-a-key' },
+      }).success
+    ).toBe(false);
+    expect(
+      sessionCardSourceSchema.safeParse({
+        sessionId: 'ses_1',
+        row: { ...row, permissionCommand: 'x'.repeat(61) },
+      }).success
+    ).toBe(false);
+    expect(sessionCardSourceSchema.safeParse({ sessionId: '', row: null }).success).toBe(false);
+  });
+
+  it('pins the shared card name and dismissal window', () => {
+    expect(SESSION_LIVE_ACTIVITY_NAME).toBe('SessionLiveActivity');
+    expect(SESSION_CARD_FINISHED_DISMISS_MS).toBe(15 * 60_000);
+  });
+});
 
 describe('status kind presentation rank', () => {
   it('ranks needs-input, running, scheduled, then idle and picks the first positive count', () => {

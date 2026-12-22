@@ -1,5 +1,10 @@
+import {
+  SESSION_LIVE_COMMAND_LIMIT,
+  sessionLiveSummarySchema,
+} from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
 
+import { approvalKeySchema } from './approval-key';
 import { epochMsToIso, timestampMs } from './utils';
 
 /**
@@ -49,6 +54,44 @@ export const GLANCEABLE_STALE_MS = 1_800_000;
  */
 export const GLANCEABLE_TITLE_LIMIT = 120;
 export const ACTIVE_AGENTS_LIVE_ACTIVITY_NAME = 'ActiveAgentsLiveActivity';
+/**
+ * The session card's registered Live Activity type name. The notifications
+ * service puts it in each APNs content-state envelope, and the mobile widget
+ * extension registers its factory under the same name.
+ */
+export const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
+/** A finished session card stays on the Lock Screen this long (spec "Ending" rule 1). */
+export const SESSION_CARD_FINISHED_DISMISS_MS = 15 * 60_000;
+
+/**
+ * The facts the web snapshot route reads for one followed session. `row` is
+ * null when the session is gone or no longer in the scope.
+ */
+export const sessionCardSourceSchema = z.object({
+  sessionId: z.string().min(1),
+  row: z
+    .object({
+      title: z.string().nullable(),
+      status: z.string(),
+      statusUpdatedAt: z.string().nullable(),
+      scheduledAt: z.string().nullable(),
+      approvalKey: approvalKeySchema,
+      /** The small derived summary the ingest service stored, or null. */
+      summary: sessionLiveSummarySchema.nullable().optional(),
+      /** The command of the request Approve answers, trimmed; null without one. */
+      permissionCommand: z.string().max(SESSION_LIVE_COMMAND_LIMIT).nullable().optional(),
+      /** ISO 8601; the last activity the server saw. */
+      lastActivityAt: z.string().nullable().optional(),
+      /** The cost so far, in microdollars. */
+      costMicrodollars: z.number().int().nonnegative().nullable().optional(),
+      /** ISO 8601; when the session started. */
+      startedAt: z.string().nullable().optional(),
+      /** True when the session has an open pull request. */
+      prOpened: z.boolean().optional(),
+    })
+    .nullable(),
+});
+export type SessionCardSource = z.infer<typeof sessionCardSourceSchema>;
 
 export const GLANCEABLE_SNAPSHOT_STATUSES = [
   'waiting',

@@ -4,6 +4,7 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_GRANT_TYPES,
   UTS_WORK_GRANT_TOKEN_TYPE,
+  type BotRuntimePlatform,
 } from '@kilocode/uts-contracts';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { lookupBotGrant } from '@/lib/bot-grants';
@@ -13,6 +14,12 @@ import {
   clearBotInferenceTokenCache,
   evictBotInferenceTokens,
 } from './inference-authorization';
+import {
+  cachedInferenceToken,
+  inferenceBindingKey,
+  startInferenceExchange,
+  type InferenceToken,
+} from './inference-token-cache';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsCallerToken: jest.fn(),
@@ -213,6 +220,102 @@ it('does not contact STS, UTS or Gateway without the linked actor’s exact gran
   );
   expect(stsCallerToken).not.toHaveBeenCalled();
   expect(net).not.toHaveBeenCalled();
+});
+
+it('returns null for platforms without an inference scope and rejects a mismatched adapter', async () => {
+  const net = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP request'));
+  await expect(
+    botInferenceAuthorization({ ...binding, platform: 'discord', adapter: 'discord' })
+  ).resolves.toBeNull();
+  await expect(
+    botInferenceAuthorization({ ...binding, platform: 'discord', adapter: 'slack' })
+  ).resolves.toBeNull();
+  await expect(botInferenceAuthorization({ ...binding, adapter: 'github' })).rejects.toThrow(
+    'unavailable'
+  );
+  expect(jest.mocked(lookupBotGrant)).not.toHaveBeenCalled();
+  expect(stsCallerToken).not.toHaveBeenCalled();
+  expect(net).not.toHaveBeenCalled();
+});
+
+it('authorizes any platform the contract grants an inference scope', async () => {
+  const exchangeBotWorkGrant = jest.fn().mockResolvedValue({
+    value: 'discord-token',
+    expiresAt: Math.floor(now / 1000) + 300,
+    resource: gateway,
+  });
+  jest.doMock('@kilocode/uts-contracts', () => {
+    const actual = jest.requireActual<{
+      BOT_INFERENCE_SCOPES: Record<string, string | null>;
+    }>('@kilocode/uts-contracts');
+    return {
+      ...actual,
+      BOT_INFERENCE_SCOPES: {
+        ...actual.BOT_INFERENCE_SCOPES,
+        discord: 'kilo-gateway:discord.inference',
+      },
+    };
+  });
+  jest.doMock('./work-grant-authorization', () => ({ exchangeBotWorkGrant }));
+  try {
+    await jest.isolateModulesAsync(async () => {
+      const { botInferenceAuthorization } = await import('./inference-authorization');
+      const sender = await botInferenceAuthorization({
+        ...binding,
+        platform: 'discord',
+        adapter: 'discord',
+      });
+      expect(sender).not.toBeNull();
+      expect(exchangeBotWorkGrant).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platform: 'discord',
+          scope: 'kilo-gateway:discord.inference',
+        })
+      );
+    });
+  } finally {
+    jest.dontMock('./work-grant-authorization');
+    jest.dontMock('@kilocode/uts-contracts');
+  }
+});
+
+it('keys cached bindings for every bot runtime platform and bounds the cache', async () => {
+  const platforms: BotRuntimePlatform[] = ['slack', 'github', 'discord'];
+  const keys = platforms.map(platform =>
+    inferenceBindingKey({
+      platform,
+      integrationId: installation,
+      providerAccountId: binding.providerAccountId,
+      subject: binding.subject,
+      organizationId: binding.organizationId,
+    })
+  );
+  expect(new Set(keys).size).toBe(platforms.length);
+
+  const cacheBinding = (providerAccountId: string) => ({
+    platform: 'slack' as const,
+    integrationId: installation,
+    providerAccountId,
+    subject: binding.subject,
+    organizationId: binding.organizationId,
+  });
+  const token: InferenceToken = {
+    value: 'bounded-token',
+    expiresAt: Math.floor(now / 1000) + 300,
+    resource: gateway,
+  };
+  const first = cacheBinding('bounded-0');
+  const firstKey = inferenceBindingKey(first);
+  let lastKey = firstKey;
+  for (let index = 0; index < 1025; index += 1) {
+    const current = cacheBinding(`bounded-${index}`);
+    lastKey = inferenceBindingKey(current);
+    await startInferenceExchange(lastKey, current, async () => token);
+  }
+  expect(cachedInferenceToken(firstKey)).toBeUndefined();
+  expect(cachedInferenceToken(lastKey)).toBe(token);
 });
 
 it('treats an issuer-confirmed revoked grant as reconnect, not as permission to sign a legacy token', async () => {

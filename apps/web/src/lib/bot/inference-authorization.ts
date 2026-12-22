@@ -4,6 +4,7 @@ import {
   BOT_INFERENCE_SCOPES,
   BOT_SESSION_APPLICATIONS,
   KILO_GATEWAY_AUDIENCE,
+  type BotRuntimePlatform,
   type BotSessionApplication,
 } from '@kilocode/uts-contracts';
 import {
@@ -29,7 +30,7 @@ const inference = Object.fromEntries(
     if (scope === null) return [];
     return [[BOT_SESSION_APPLICATIONS[application].platform, scope] as const];
   })
-) as Partial<Record<'slack' | 'github', string>>;
+) as Partial<Record<BotRuntimePlatform, string>>;
 /**
  * The Gateway's refusal body. `access_denied` is the refusal a bot grant gets once its link is no
  * longer live, the only refusal of that class on this route.
@@ -59,14 +60,18 @@ export async function botInferenceAuthorization(input: {
   organizationId: string | null;
 }): Promise<{ baseURL: string; fetch: typeof fetch } | null> {
   const { platform, adapter, integrationId, providerAccountId, subject, organizationId } = input;
-  if (platform !== 'slack' && platform !== 'github') return null;
-  const scope = inference[platform];
-  if (!scope || adapter !== platform) {
+  const botPlatform = Object.hasOwn(inference, platform)
+    ? (platform as BotRuntimePlatform)
+    : undefined;
+  if (botPlatform === undefined) return null;
+  const scope = inference[botPlatform];
+  if (!scope) return null;
+  if (adapter !== platform) {
     throw unavailable();
   }
 
   const binding: InferenceBinding = {
-    platform,
+    platform: botPlatform,
     integrationId,
     providerAccountId,
     subject,
@@ -76,7 +81,7 @@ export async function botInferenceAuthorization(input: {
 
   const exchange = () =>
     exchangeBotWorkGrant({
-      platform,
+      platform: botPlatform,
       integrationId,
       providerAccountId,
       subject,

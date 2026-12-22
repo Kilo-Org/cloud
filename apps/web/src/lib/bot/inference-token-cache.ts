@@ -1,10 +1,11 @@
 import 'server-only';
+import type { BotRuntimePlatform } from '@kilocode/uts-contracts';
 
 const refreshMarginSeconds = 15;
 const maxCachedTokens = 1024;
 
 export type InferenceBinding = {
-  platform: 'slack' | 'github';
+  platform: BotRuntimePlatform;
   integrationId: string;
   providerAccountId: string | undefined;
   subject: string;

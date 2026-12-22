@@ -10,7 +10,6 @@ import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { type ReplacedSession, sessionCookieValue } from '../session';
 import type { BrowserSession, SignInStore, StoredPasskey } from '../store';
-import { stepUpRefusesPasskey } from './hardware';
 import type { StaffStepUpPurpose } from './step-up-purpose';
 
 /**
@@ -165,7 +164,7 @@ export async function verifyAssertion(
   }
 }
 
-/** Verifies a step-up assertion with the shared hardware-passkey refusals and failure auditing. */
+/** Verifies a step-up assertion and records failure auditing. */
 export async function verifyStepUpAssertion(
   response: AuthenticationResponse,
   challenge: string,
@@ -173,22 +172,18 @@ export async function verifyStepUpAssertion(
   deps: SignInDeps,
   store: SignInStore
 ): Promise<
-  | { outcome: 'verified'; newCount: bigint; backedUp: boolean }
-  | { outcome: 'hardware_passkey_required' | 'passkey_refused' }
+  { outcome: 'verified'; newCount: bigint; backedUp: boolean } | { outcome: 'passkey_refused' }
 > {
-  const refuse = async (
-    outcome: 'hardware_passkey_required' | 'passkey_refused',
-    reason: string
-  ) => {
-    await store.recordPasskeyFailure(deps.config.environment, passkey.passkeyId, 'step_up', reason);
-    return { outcome };
-  };
-  if (stepUpRefusesPasskey(deps.config, passkey))
-    return refuse('hardware_passkey_required', 'hardware passkey required');
   const result = await verifyAssertion(response, challenge, passkey, deps, 'step_up');
-  if (result === null) return refuse('passkey_refused', 'assertion invalid');
-  if (stepUpRefusesPasskey(deps.config, result))
-    return refuse('hardware_passkey_required', 'hardware passkey required');
+  if (result === null) {
+    await store.recordPasskeyFailure(
+      deps.config.environment,
+      passkey.passkeyId,
+      'step_up',
+      'assertion invalid'
+    );
+    return { outcome: 'passkey_refused' };
+  }
   return { outcome: 'verified', newCount: result.newCount, backedUp: result.backedUp };
 }
 

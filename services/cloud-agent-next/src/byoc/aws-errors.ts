@@ -97,3 +97,17 @@ export function awsEc2RequestRejected(error: unknown): boolean {
     error.status !== EC2_POST_RESPONSE_CHECK_STATUS && error.status !== EC2_PROXY_TIMEOUT_STATUS
   );
 }
+
+/**
+ * A definitive rejection that may succeed on a later attempt: throttling (429 or a throttling
+ * error code) or a capacity response. Permanent rejections such as 400 validation errors and
+ * 403 authorization errors are not retryable.
+ */
+export function awsEc2RetryableRejection(error: unknown): boolean {
+  if (!(error instanceof AwsRequestError) || !awsEc2RequestRejected(error)) return false;
+  return (
+    isTransientAwsRequestError(error) ||
+    error.code === 'RequestLimitExceeded' ||
+    /throttl/i.test(error.code)
+  );
+}

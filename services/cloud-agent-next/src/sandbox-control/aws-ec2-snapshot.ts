@@ -7,7 +7,7 @@ import {
   awsEc2InstanceIdSchema,
 } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsEc2Client, AwsEc2Image } from '@kilocode/worker-utils/aws-ec2-client';
-import { awsEc2RequestRejected } from '../byoc/aws-errors.js';
+import { awsEc2RequestRejected, awsEc2RetryableRejection } from '../byoc/aws-errors.js';
 import { logger } from '../logger.js';
 import type { SnapshotCaptureResult } from './snapshots.js';
 
@@ -135,8 +135,12 @@ export function createAwsEc2SnapshotCapture(deps: {
         return 'accepted';
       } catch (error) {
         if (awsEc2RequestRejected(error)) {
-          // AWS definitively rejected CreateImage, so no image exists. Clear the reservation so a
-          // retry can issue CreateImage again and discard does not wait for a missing image.
+          if (!awsEc2RetryableRejection(error)) throw error;
+          // AWS definitively rejected CreateImage without creating an image, and a retry may
+          // succeed. Clear the reservation so the next capture pass can issue CreateImage again.
+          // A permanent rejection keeps the reservation so the next pass reconciles by tag and
+          // fails after settlement instead of reissuing CreateImage every tick until the build
+          // deadline.
           await deps.storage.delete(captureId).catch(writeError => {
             logger
               .withFields({

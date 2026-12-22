@@ -1150,15 +1150,30 @@ describe('EC2 environment images', () => {
 
   it.each([
     new AwsRequestError(429, 'RequestLimitExceeded'),
-    new AwsRequestError(403, 'UnauthorizedOperation'),
+    new AwsRequestError(429, 'Throttling'),
+    new AwsRequestError(400, 'RequestLimitExceeded'),
     new AwsRequestError(503, 'InsufficientInstanceCapacity'),
-  ])('clears the reservation after a definitive rejection (%s)', async rejection => {
+  ])('clears the reservation after a retryable rejection (%s)', async rejection => {
     const f = captureFixture();
     f.ec2.createImage.mockRejectedValueOnce(rejection);
     await expect(f.controller().start(captureId, source)).rejects.toBe(rejection);
     expect(f.operations.has(captureId)).toBe(false);
     expect(await f.controller().start(captureId, source)).toBe('accepted');
     expect(f.ec2.createImage).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    new AwsRequestError(403, 'UnauthorizedOperation'),
+    new AwsRequestError(400, 'InvalidParameterValue'),
+  ])('keeps the reservation after a permanent rejection (%s)', async rejection => {
+    const f = captureFixture();
+    f.ec2.findImage.mockResolvedValue(null as unknown as AwsEc2Image);
+    f.ec2.createImage.mockRejectedValueOnce(rejection);
+    await expect(f.controller().start(captureId, source)).rejects.toBe(rejection);
+    expect(f.operations.has(captureId)).toBe(true);
+    expect(await f.controller().start(captureId, source)).toBe('uncertain');
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
+    expect(f.ec2.findImage).toHaveBeenCalledWith(config, { captureId });
   });
 
   it('discards at once after a definitive rejection without waiting for a missing image', async () => {

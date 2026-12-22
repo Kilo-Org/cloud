@@ -235,7 +235,7 @@ describe('EC2 environment builder snapshot lifecycle', () => {
     expect(f.ec2.createImage).not.toHaveBeenCalled();
   });
 
-  it('reissues CreateImage on the next capture tick after a definitive AWS rejection', async () => {
+  it('reissues CreateImage on the next capture tick after a retryable AWS rejection', async () => {
     const f = fixture(true);
     const rejection = new AwsRequestError(429, 'RequestLimitExceeded');
     f.ec2.createImage.mockRejectedValueOnce(rejection);
@@ -252,7 +252,7 @@ describe('EC2 environment builder snapshot lifecycle', () => {
     });
   });
 
-  it('destroys the builder without waiting to reconcile an image after a definitive capture rejection', async () => {
+  it('destroys the builder without waiting to reconcile an image after a retryable capture rejection', async () => {
     const f = fixture(true);
     f.ec2.findImage = vi.fn(async () => null);
     f.ec2.createImage.mockRejectedValueOnce(new AwsRequestError(429, 'RequestLimitExceeded'));
@@ -263,6 +263,23 @@ describe('EC2 environment builder snapshot lifecycle', () => {
     expect(await f.restart().stop(f.allocation, f.state, false)).toBe('retryable');
     expect(await f.restart().stop(f.allocation, f.state, false)).toBe('terminal');
     expect(f.ec2.findImage).not.toHaveBeenCalled();
+  });
+
+  it('does not reissue CreateImage on the next capture tick after a permanent AWS rejection', async () => {
+    const f = fixture(true);
+    f.ec2.findImage = vi.fn(async () => null);
+    const rejection = new AwsRequestError(403, 'UnauthorizedOperation');
+    f.ec2.createImage.mockRejectedValueOnce(rejection);
+    await expect(f.restart().capture(f.allocation, f.captureId, f.state)).rejects.toBe(rejection);
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toEqual({
+      status: 'in_progress',
+    });
+    f.afterReconciliationWindow();
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toEqual({
+      status: 'failed',
+      reason: 'uncertain',
+    });
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
   });
 });
 

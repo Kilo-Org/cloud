@@ -1121,6 +1121,20 @@
       "when": 1800002000000,
       "tag": "0159_backchannel_logout_outbox_access",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1800002400000,
+      "tag": "0160_workos_relink_email_hash",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1800002800000,
+      "tag": "0161_uts_import_backchannel_logout",
+      "breakpoints": true
     }
   ]
 }

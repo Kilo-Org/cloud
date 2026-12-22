@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
+import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 
 /**
  * The WorkOS IdP-initiated sign-in (the application's Initiate Login URI): an employee clicks the
@@ -76,6 +77,26 @@ function startUnavailable(
     setCookies,
     title: 'Sign-in could not start',
     message: 'Could not start the sign-in. Reload this page to try again.',
+    tone: 'warning',
+    primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+    secondaryAction: {
+      label: 'Sign in with SSO',
+      href: appOrigin ? `${appOrigin}/users/sign_in?sso=true` : '/users/sign_in?sso=true',
+    },
+    appOrigin: appOrigin ?? null,
+  });
+}
+
+function startRateLimited(
+  setCookies: readonly string[] = [],
+  retryHref = '/users/sign_in?sso=true',
+  appOrigin?: string
+): Response {
+  return browserProblemResponse({
+    status: 429,
+    setCookies,
+    title: 'Too many sign-in attempts',
+    message: 'Too many sign-in attempts. Wait a moment and try again.',
     tone: 'warning',
     primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
     secondaryAction: {
@@ -157,6 +178,9 @@ export async function GET(request: NextRequest): Promise<Response> {
     // second hop is needed, the cookie is emitted only after the atomic insert succeeds, and there
     // is no authority row yet whose live reservation could belong to another tab.
     if (selected.kind === 'unbound' || selected.kind === 'stale') {
+      if (await isUtsBrowserStartRateLimited(request)) {
+        return startRateLimited(expiryCookies, retryHref, setup.appOrigin);
+      }
       const started = startBrowserSignIn(setup, null, undefined, connectionId);
       const created = await createBrowserBindingWithContinuation(secure, started.state, 600);
       expiryCookies = [...expiryCookies, created.cookie];
@@ -186,6 +210,9 @@ export async function GET(request: NextRequest): Promise<Response> {
     // A recovery here is a tile click, never an explicit reauth: the authority is reconciled to an
     // ended generation, and the transaction is the ordinary sign-in the callback consumes. Only
     // `/api/auth/uts/start`'s `reauth` sends a signed recovery request.
+    if (await isUtsBrowserStartRateLimited(request)) {
+      return startRateLimited(expiryCookies, retryHref, setup.appOrigin);
+    }
     const started = startBrowserSignIn(setup, null, undefined, connectionId);
     if (recovering !== null) {
       const recovered = await recoverBrowserAuthority(
@@ -199,7 +226,15 @@ export async function GET(request: NextRequest): Promise<Response> {
       expiryCookies = recovered.setCookies;
     } else {
       // The callback consumes this continuation and publishes the browser session under it.
-      await storeBrowserContinuation(started.state, authority, { kind: 'uts_start' }, 600);
+      const stored = await storeBrowserContinuation(
+        started.state,
+        authority,
+        { kind: 'uts_start' },
+        600
+      );
+      if (stored === false) {
+        return startRateLimited(expiryCookies, retryHref, setup.appOrigin);
+      }
     }
     // The final handoff to UTS only: register this request's JA4, fail-open, location unchanged.
     await registerSignupJa4(request, started.location, setup);

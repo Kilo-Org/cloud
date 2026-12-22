@@ -1,6 +1,12 @@
-import { getRegistryDOStub } from './dos/RegistryDO';
+import { getRegistryDOStub, REGISTRY_DO_NAME } from './dos/RegistryDO';
 import { getStreamDOStub } from './dos/StreamDO';
-import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
+import {
+  getVerifierCoordinatorStub,
+  getVerifierDOStub,
+  VERIFIER_COORDINATOR_NAME,
+  verifierName,
+} from './dos/VerifierDO';
+import { mintDoCapability } from './dos/capability-auth';
 import { UNKNOWN_STREAM_OBJECT } from './dos/stream/dead-letter-backup';
 import type { Env } from './env';
 import { runInfisicalAuditExport } from './infisical-audit-export';
@@ -36,7 +42,13 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     return;
   }
   if (controller.cron !== '0 * * * *') return;
-  let cursor = await getVerifierCoordinatorStub(env).readSweepCursor();
+  const readCursorCap = await mintDoCapability(
+    env,
+    'VerifierDO',
+    'readSweepCursor',
+    VERIFIER_COORDINATOR_NAME
+  );
+  let cursor = await getVerifierCoordinatorStub(env).readSweepCursor(readCursorCap);
   let checked = 0;
   let failures = 0;
   const checkedStreams = new Set<string>();
@@ -55,7 +67,13 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
           if (!stream) return;
           try {
             // A page can reach Slack before its cooldown marker is stored.
-            await getVerifierDOStub(env, stream).check(stream);
+            const checkCap = await mintDoCapability(
+              env,
+              'VerifierDO',
+              'check',
+              verifierName(stream)
+            );
+            await getVerifierDOStub(env, stream).check(stream, checkCap);
             checked += 1;
             checkedStreams.add(stream);
           } catch (error) {
@@ -76,11 +94,23 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     cursor = page.truncated ? page.cursor : undefined;
     if (cursor === undefined) break;
   }
-  await getVerifierCoordinatorStub(env).writeSweepCursor(cursor);
+  const writeCursorCap = await mintDoCapability(
+    env,
+    'VerifierDO',
+    'writeSweepCursor',
+    VERIFIER_COORDINATOR_NAME
+  );
+  await getVerifierCoordinatorStub(env).writeSweepCursor(cursor, writeCursorCap);
   // Periodically activate every registered custody actor (and the unknown-stream actor) so a
   // dormant actor holding only parked rows still has its retention expiry wake armed.
   try {
-    const registered = await getRegistryDOStub(env).listCustodyStreams();
+    const listCap = await mintDoCapability(
+      env,
+      'RegistryDO',
+      'listCustodyStreams',
+      REGISTRY_DO_NAME
+    );
+    const registered = await getRegistryDOStub(env).listCustodyStreams(listCap);
     const pending = new Set(registered);
     pending.add(UNKNOWN_STREAM_OBJECT);
     for (const stream of checkedStreams) pending.delete(stream);
@@ -89,7 +119,8 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
       await Promise.all(
         ordered.slice(at, at + CONCURRENT_STREAMS).map(async stream => {
           try {
-            await getStreamDOStub(env, stream).resumeLegacyDrain(stream);
+            const resumeCap = await mintDoCapability(env, 'StreamDO', 'resumeLegacyDrain', stream);
+            await getStreamDOStub(env, stream).resumeLegacyDrain(stream, resumeCap);
           } catch (error) {
             if (error instanceof Error && error.message === 'custody_registration_failed') return;
             console.error(
@@ -120,7 +151,13 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     sts_bundle_streams: number;
   } | null = null;
   try {
-    const totals = await getRegistryDOStub(env).stsBundleCustody();
+    const custodyCap = await mintDoCapability(
+      env,
+      'RegistryDO',
+      'stsBundleCustody',
+      REGISTRY_DO_NAME
+    );
+    const totals = await getRegistryDOStub(env).stsBundleCustody(custodyCap);
     custody = {
       hot_copy_parked: totals.hotCopyParked,
       dead_letter_axiom_owed: totals.deadLetterAxiomOwed,

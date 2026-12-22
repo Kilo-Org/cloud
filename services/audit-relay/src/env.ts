@@ -1,3 +1,4 @@
+import type { DoCapabilityEnv } from './dos/capability-auth';
 import type { RegistryDO } from './dos/RegistryDO';
 import type { SignerDO } from './dos/SignerDO';
 import type { StreamDO } from './dos/StreamDO';
@@ -20,30 +21,31 @@ export function resolveAuditEnvironment(value: string | undefined): AuditEnviron
 /** Workers native `oidc_tokens` binding. */
 export type OidcTokenBinding = { getToken(): Promise<string> };
 
-export type Env = SecretsEnv & {
-  AUDIT_ARCHIVE: R2Bucket;
-  AUDIT_STREAM: DurableObjectNamespace<StreamDO>;
-  AUDIT_REGISTRY: DurableObjectNamespace<RegistryDO>;
-  AUDIT_SIGNER: DurableObjectNamespace<SignerDO>;
-  AUDIT_VERIFIER: DurableObjectNamespace<VerifierDO>;
-  /**
-   * Durable Object jurisdiction. Absent, `''`, and `'none'` all name the base namespace
-   * (zero behavior change); `'eu'` routes every stub and identity check through the
-   * `'eu'` sub-namespace. Any other value fails closed in `auditDoJurisdiction`.
-   */
-  AUDIT_DO_JURISDICTION?: string;
-  AXIOM_DATASET: string;
-  AXIOM_URL: string;
-  AUDIT_ENVIRONMENT: AuditEnvironment;
-  /** Base URL of the Infisical deployment whose organization audit log is exported. */
-  INFISICAL_AUDIT_URL?: string;
-  /** `false` pauses the scheduled Infisical audit export without removing its cron. */
-  INFISICAL_AUDIT_EXPORT_ENABLED?: string;
-  /** OIDC token whose audience is the Infisical machine identity; bound in production only. */
-  INFISICAL_AUDIT_OIDC?: OidcTokenBinding;
-  /** The Infisical machine identity the OIDC token logs in as (JWT Auth). */
-  INFISICAL_AUDIT_IDENTITY_ID?: string;
-};
+export type Env = SecretsEnv &
+  DoCapabilityEnv & {
+    AUDIT_ARCHIVE: R2Bucket;
+    AUDIT_STREAM: DurableObjectNamespace<StreamDO>;
+    AUDIT_REGISTRY: DurableObjectNamespace<RegistryDO>;
+    AUDIT_SIGNER: DurableObjectNamespace<SignerDO>;
+    AUDIT_VERIFIER: DurableObjectNamespace<VerifierDO>;
+    /**
+     * Durable Object jurisdiction. Absent, `''`, and `'none'` all name the base namespace
+     * (zero behavior change); `'eu'` routes every stub and identity check through the
+     * `'eu'` sub-namespace. Any other value fails closed in `auditDoJurisdiction`.
+     */
+    AUDIT_DO_JURISDICTION?: string;
+    AXIOM_DATASET: string;
+    AXIOM_URL: string;
+    AUDIT_ENVIRONMENT: AuditEnvironment;
+    /** Base URL of the Infisical deployment whose organization audit log is exported. */
+    INFISICAL_AUDIT_URL?: string;
+    /** `false` pauses the scheduled Infisical audit export without removing its cron. */
+    INFISICAL_AUDIT_EXPORT_ENABLED?: string;
+    /** OIDC token whose audience is the Infisical machine identity; bound in production only. */
+    INFISICAL_AUDIT_OIDC?: OidcTokenBinding;
+    /** The Infisical machine identity the OIDC token logs in as (JWT Auth). */
+    INFISICAL_AUDIT_IDENTITY_ID?: string;
+  };
 
 /** The jurisdictions an audit Durable Object namespace can be opened in. */
 export const AUDIT_DO_JURISDICTIONS = ['none', 'eu'] as const;

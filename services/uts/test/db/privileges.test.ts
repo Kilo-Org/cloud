@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { eq } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { IdentityStore } from '../../src/db/client';
+import { thirdPartyGrantFamilies } from '../../src/db/schema';
+import { revokeThirdPartyFamilies } from '../../src/grants/end';
 import { LOGIN_ROLES } from './connection';
 import {
   RELAY_READ,
@@ -1625,6 +1629,110 @@ describe('relation privileges', () => {
       { column_name: 'status', privilege: 'SELECT' },
       { column_name: 'consumed_at', privilege: 'UPDATE' },
       { column_name: 'status', privilege: 'UPDATE' },
+    ]);
+  });
+
+  it('grants uts_import minimal column privileges to enqueue backchannel logouts on conservative revokes', async () => {
+    const admin = await db.connect();
+    const colGrants = async (table: string) =>
+      (
+        await admin.query<{ column_name: string; privilege: string }>(
+          `SELECT attribute.attname::text AS column_name, acl.privilege_type::text AS privilege
+           FROM pg_attribute AS attribute
+           JOIN pg_class AS class ON class.oid = attribute.attrelid
+           JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
+           CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+           JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
+           WHERE namespace.nspname = 'uts'
+             AND class.relname = $1
+             AND grantee.rolname = 'uts_import'
+           ORDER BY privilege, column_name`,
+          [table]
+        )
+      ).rows;
+
+    expect(await colGrants('third_party_clients')).toEqual([
+      { column_name: 'client_id', privilege: 'SELECT' },
+      { column_name: 'document', privilege: 'SELECT' },
+      { column_name: 'status', privilege: 'SELECT' },
+    ]);
+    expect(await colGrants('backchannel_logout_outbox')).toEqual([
+      { column_name: 'client_id', privilege: 'INSERT' },
+      { column_name: 'logout_uri', privilege: 'INSERT' },
+      { column_name: 'sid', privilege: 'INSERT' },
+      { column_name: 'subject_id', privilege: 'INSERT' },
+      { column_name: 'client_id', privilege: 'SELECT' },
+      { column_name: 'id', privilege: 'SELECT' },
+      { column_name: 'sid', privilege: 'SELECT' },
+    ]);
+    expect(await colGrants('third_party_grant_families')).toEqual(
+      expect.arrayContaining([
+        { column_name: 'client_id', privilege: 'SELECT' },
+        { column_name: 'scopes', privilege: 'SELECT' },
+        { column_name: 'service_account_id', privilege: 'SELECT' },
+      ])
+    );
+
+    const owner = await db.connectAsOwner();
+    const accountId = await insertAccount(owner);
+    const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
+    const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+       VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+      [
+        clientId,
+        JSON.stringify({
+          client_id: clientId,
+          client_name: 'OIDC RP',
+          redirect_uris: ['https://rp.example.com/cb'],
+          backchannel_logout_uri: logoutUri,
+          backchannel_logout_session_required: true,
+        }),
+      ]
+    );
+    const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+    const {
+      rows: [{ id: consentId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, ARRAY['uts:openid', 'uts:openid.email']::text[], $3)
+       RETURNING id`,
+      [accountId, clientId, gatePassId]
+    );
+    const {
+      rows: [{ id: familyId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families
+         (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+       VALUES ($1, $2, $3, ARRAY['uts:openid', 'uts:openid.email']::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days')
+       RETURNING id`,
+      [accountId, clientId, consentId]
+    );
+
+    const importer = await db.connect('uts_import');
+    const importStore = new IdentityStore(importer);
+    await importStore.transaction(tx =>
+      revokeThirdPartyFamilies(
+        tx,
+        eq(thirdPartyGrantFamilies.id, familyId),
+        'account_blocked',
+        'conservative'
+      )
+    );
+
+    const { rows: outbox } = await owner.query<{
+      client_id: string;
+      subject_id: string;
+      sid: string;
+      logout_uri: string;
+    }>(
+      `SELECT client_id, subject_id, sid, logout_uri FROM uts.backchannel_logout_outbox WHERE sid = $1`,
+      [familyId]
+    );
+    expect(outbox).toEqual([
+      { client_id: clientId, subject_id: accountId, sid: familyId, logout_uri: logoutUri },
     ]);
   });
 

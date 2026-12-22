@@ -14,6 +14,7 @@ import {
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
 import { AckConflictError, noteAxiomAcked, noteCustodyStream } from './RegistryDO';
+import { assertDoCapability } from './capability-auth';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -174,7 +175,8 @@ export class StreamDO extends DurableObject<Env> {
    * optional so previous-build fixtures keep calling it bare; when supplied it must name this
    * object, and a misrouted call changes and marks nothing.
    */
-  resumeLegacyDrain(stream?: string): Promise<void> {
+  async resumeLegacyDrain(stream?: string, capability?: string): Promise<void> {
+    await assertDoCapability(this.env, 'StreamDO', 'resumeLegacyDrain', stream ?? '', capability);
     return this.serialiseDrain(async () => {
       if (stream !== undefined) {
         if (!this.ownsStream(stream)) {
@@ -919,8 +921,11 @@ export class StreamDO extends DurableObject<Env> {
    * the stream and arms an immediate alarm, so the shared drain writes the exact bytes to R2.
    */
   async holdDeadLetterBackup(
-    input: backup.DeadLetterBackupInput
+    input: backup.DeadLetterBackupInput,
+    capability?: string
   ): Promise<backup.DeadLetterBackupAdmission> {
+    const objectName = input.owner ?? backup.UNKNOWN_STREAM_OBJECT;
+    await assertDoCapability(this.env, 'StreamDO', 'holdDeadLetterBackup', objectName, capability);
     const outcome = await backup.hold(this.backupContext(), input);
     if (outcome.kind === 'held') {
       try {
@@ -938,7 +943,14 @@ export class StreamDO extends DurableObject<Env> {
    * proven — owed hot copies, held pending batches and dead-letter backup rows. Counts
    * are capped; only zero-vs-nonzero is consumed.
    */
-  async custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+  async custodyCounts(
+    stream?: string,
+    capability?: string
+  ): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+    await assertDoCapability(this.env, 'StreamDO', 'custodyCounts', stream ?? '', capability);
+    if (stream !== undefined && !this.ownsStream(stream)) {
+      throw new Error('wrong stream object');
+    }
     const [parked, pendingParked, hot, pending, counters] = await Promise.all([
       this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
       this.ctx.storage.list({ prefix: PENDING_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),

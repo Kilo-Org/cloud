@@ -73,6 +73,7 @@ const SESSION_MARKER = new RegExp(`(?:^|;)\\s*(?:__Host-)?${SCOPED_AUTHORITY_COO
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
 const MAX_LIVE_SIGN_OUT_CONTINUATIONS = 4;
+const MAX_LIVE_UTS_START_CONTINUATIONS = 8;
 // A deletion has no ordinary end receipt, whose SHA-256 hash is always hex.
 const ACCOUNT_DELETION_SETTLED = 'account-deleted';
 const BROWSER_START_RECOVERY = 'browser-start-recovery';
@@ -822,7 +823,7 @@ export async function endInitialBrowserSession(
   return ended;
 }
 
-/** Answers false when the generation already holds its limit of live sign-out receipts. */
+/** Answers false when the generation already holds its limit of live continuations for the kind. */
 export async function storeBrowserContinuation(
   proof: string,
   authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
@@ -830,30 +831,42 @@ export async function storeBrowserContinuation(
     Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
   lifetimeSeconds = PROOF_LIFETIME_SECONDS
 ): Promise<boolean> {
-  // A subject-less `uts_start` needs no subject-availability read, so the authority lock and
-  // the insert are one autocommit CTE in the same authority → continuation order. No locked
-  // authority row inserts nothing, which keeps the exact refusal the transaction threw.
+  // A subject-less `uts_start` needs no subject-availability read, so it locks the authority
+  // first and then counts live `uts_start` rows and inserts in a second statement under the
+  // same transaction (matching `sign_out` so READ COMMITTED sees concurrent starts).
   if (init.kind === 'uts_start' && init.user_id == null && init.captcha_guid == null) {
-    const facts = init.facts == null ? sql`NULL` : sql`${JSON.stringify(init.facts)}::jsonb`;
-    const result = await db.execute(sql`
-      WITH locked_auth AS (
+    const facts = init.facts == null ? null : JSON.stringify(init.facts);
+    return db.transaction(async tx => {
+      const locked = await tx.execute<{ binding_hash: string }>(sql`
         SELECT binding_hash, generation
         FROM web_browser_authorities
         WHERE binding_hash = ${authority.binding_hash}
           AND generation = ${authority.generation}::uuid
           AND binding_expires_at > now()
         FOR NO KEY UPDATE
-      )
-      INSERT INTO web_browser_continuations
-        (proof_hash, binding_hash, generation, kind, user_id, captcha_guid, facts, expires_at)
-      SELECT ${hash(proof)}, locked_auth.binding_hash, locked_auth.generation, 'uts_start',
-        NULL, NULL, ${facts}, ${deadline(lifetimeSeconds)}::timestamptz
-      FROM locked_auth
-      RETURNING proof_hash
-    `);
-    if (result.rowCount === 0)
-      throw new Error('Browser continuation authority is no longer current');
-    return true;
+      `);
+      if (locked.rows.length === 0) {
+        throw new Error('Browser continuation authority is no longer current');
+      }
+      const stored = await tx.execute<{ proof_hash: string }>(sql`
+        WITH live AS (
+          SELECT count(*)::int AS count
+          FROM web_browser_continuations c
+          WHERE c.binding_hash = ${authority.binding_hash}
+            AND c.generation = ${authority.generation}::uuid
+            AND c.kind = 'uts_start'
+            AND c.expires_at > now()
+        )
+        INSERT INTO web_browser_continuations
+          (proof_hash, binding_hash, generation, kind, user_id, captcha_guid, facts, expires_at)
+        SELECT ${hash(proof)}, ${authority.binding_hash}, ${authority.generation}::uuid, 'uts_start',
+          NULL, NULL, ${facts}::jsonb, ${deadline(lifetimeSeconds)}::timestamptz
+        FROM live
+        WHERE live.count < ${MAX_LIVE_UTS_START_CONTINUATIONS}
+        RETURNING proof_hash
+      `);
+      return stored.rows.length > 0;
+    });
   }
   // A `sign_out` preparation with a subject locks the user first (the account-deletion order)
   // and the authority second, then counts live receipts and inserts, all parameterized. The
@@ -915,7 +928,11 @@ export async function storeBrowserContinuation(
     ) {
       throw new Error('Browser continuation authority is no longer current');
     }
-    if (init.kind === 'sign_out') {
+    if (init.kind === 'sign_out' || init.kind === 'uts_start') {
+      const maxLive =
+        init.kind === 'sign_out'
+          ? MAX_LIVE_SIGN_OUT_CONTINUATIONS
+          : MAX_LIVE_UTS_START_CONTINUATIONS;
       // The generation lock above serializes this count with every concurrent prepare.
       const [live] = await tx
         .select({ count: sql<number>`count(*)::int` })
@@ -924,11 +941,11 @@ export async function storeBrowserContinuation(
           and(
             eq(web_browser_continuations.binding_hash, authority.binding_hash),
             eq(web_browser_continuations.generation, authority.generation),
-            eq(web_browser_continuations.kind, 'sign_out'),
+            eq(web_browser_continuations.kind, init.kind),
             gt(web_browser_continuations.expires_at, sql`now()`)
           )
         );
-      if ((live?.count ?? 0) >= MAX_LIVE_SIGN_OUT_CONTINUATIONS) return false;
+      if ((live?.count ?? 0) >= maxLive) return false;
     }
     const common = {
       binding_hash: authority.binding_hash,

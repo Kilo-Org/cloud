@@ -2,6 +2,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
   getBrowserSessionStateWithAuthority: jest.fn(),
 }));
+jest.mock('@/lib/auth/firewall-rate-limit', () => ({
+  checkFirewallRateLimit: jest.fn(async () => 'allowed'),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -60,6 +63,7 @@ import {
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
 import { GET, POST } from './route';
 
 const state = jest.mocked(getBrowserSessionStateWithAuthority);
@@ -269,5 +273,44 @@ describe('start liveness', () => {
     expect(createBinding).toHaveBeenCalledTimes(1);
     expect(createBinding.mock.calls[0]?.[1]).toBe(location.searchParams.get('state'));
     expect(createBinding.mock.calls[0]?.[2]).toBe(600);
+  });
+
+  test('returns 429 before DB insert when uts-browser-start is limited, and fails open on unavailable', async () => {
+    authority.mockResolvedValueOnce({ kind: 'unbound' });
+    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('limited');
+    const limited = await GET(trustedStart());
+    expect(limited.status).toBe(429);
+    expect(createBinding).not.toHaveBeenCalled();
+
+    authority.mockResolvedValueOnce({ kind: 'unbound' });
+    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('unavailable');
+    const failedOpen = await GET(trustedStart());
+    expect(failedOpen.status).toBe(303);
+    expect(createBinding).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns 429 when storeBrowserContinuation rejects at the uts_start live cap', async () => {
+    authority.mockResolvedValueOnce({
+      kind: 'initial',
+      authority: {
+        binding_hash: 'a'.repeat(64),
+        generation: '00000000-0000-4000-8000-000000000001',
+        state: 'initial',
+        family: null,
+        user_id: null,
+        credential_hash: null,
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+        reservation_rotated: false,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        binding_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        last_end_hash: null,
+      },
+    });
+    store.mockResolvedValueOnce(false);
+    const response = await GET(trustedStart());
+    expect(response.status).toBe(429);
+    expect(store).toHaveBeenCalledTimes(1);
   });
 });

@@ -37,6 +37,7 @@ import {
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
+import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 
 const START_PATH = '/api/auth/uts/start';
 
@@ -333,6 +334,23 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           appOrigin: setup.appOrigin,
         });
       }
+      const rateLimitedResponse = () =>
+        browserProblemResponse({
+          status: 429,
+          setCookies: expiryCookies,
+          title: 'Too many sign-in attempts',
+          message: 'Too many sign-in attempts. Wait a moment and try again.',
+          tone: 'warning',
+          primaryAction: tryAgainAction,
+          ...(isPost
+            ? { formActionOrigins: [setup.appOrigin], referrerPolicy: 'same-origin' as const }
+            : {}),
+          secondaryAction: { label: 'Return to Kilo', href: '/' },
+          appOrigin: setup.appOrigin,
+        });
+      if (await isUtsBrowserStartRateLimited(request)) {
+        return rateLimitedResponse();
+      }
       const state = pending.state;
       if (recover) {
         const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
@@ -357,7 +375,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       } else {
         // Entered only on the established-authority condition above, so the row is present.
         if (authority === undefined) throw new Error('Browser authority is unavailable');
-        await storeBrowserContinuation(
+        const stored = await storeBrowserContinuation(
           state,
           authority,
           {
@@ -366,6 +384,9 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           },
           600
         );
+        if (stored === false) {
+          return rateLimitedResponse();
+        }
       }
       started = pending;
     }

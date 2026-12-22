@@ -20,6 +20,7 @@ export const WEB_FIREWALL_RATE_LIMIT_IDS = [
   'native-admission-challenge',
   'native-token-address',
   'native-token-user',
+  'uts-browser-start',
 ] as const;
 
 export type WebFirewallRateLimitId = (typeof WEB_FIREWALL_RATE_LIMIT_IDS)[number];

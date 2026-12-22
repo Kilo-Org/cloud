@@ -35,7 +35,7 @@ type RelinkAttributes = {
   deletePasskeys: boolean;
   workosKept: boolean;
   workosAdded: boolean;
-  workosEmail: string;
+  workosEmailSha256: string;
   workosConnectionId: string | null;
   workosReplacedConnectionId: string | null;
   recoveryRequired: boolean;
@@ -101,7 +101,7 @@ export async function syncWorkosRelink(
     deletePasskeys,
     workosKept: false,
     workosAdded: false,
-    workosEmail: email,
+    workosEmailSha256: createHash('sha256').update(email, 'utf8').digest('hex'),
     workosConnectionId: connectionId,
     workosReplacedConnectionId: null,
     recoveryRequired: false,

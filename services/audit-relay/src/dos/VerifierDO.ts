@@ -5,15 +5,16 @@ import { auditVerifierNs } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
 import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
-import { getRegistryDOStub } from './RegistryDO';
+import { getRegistryDOStub, REGISTRY_DO_NAME } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
+import { assertDoCapability, mintDoCapability } from './capability-auth';
 
 const STATE = 'sequence_holes';
 const RETIRED_SCAN_COMPLETE = 'scan_complete';
 const LEGACY_FLOOR = 'legacy_floor';
 const LAST_PAGE = 'last_hole_page';
 const SWEEP_CURSOR = 'sequence_sweep_cursor';
-const COORDINATOR_NAME = 'verifier';
+export const VERIFIER_COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
 
 export type HoleCustody = {
@@ -63,7 +64,7 @@ function reconcileHolesToFloor(
 }
 
 /** The per-stream object name, shared by the stub helper and the `check` identity guard. */
-function verifierName(stream: string): string {
+export function verifierName(stream: string): string {
   return `holes:${stream}`;
 }
 
@@ -78,7 +79,8 @@ export class VerifierDO extends DurableObject<Env> {
 
   private checking: Promise<HoleCustody> | undefined;
 
-  async check(stream: string): Promise<HoleCustody> {
+  async check(stream: string, capability?: string): Promise<HoleCustody> {
+    await assertDoCapability(this.env, 'VerifierDO', 'check', verifierName(stream), capability);
     if (!this.ctx.id.equals(auditVerifierNs(this.env).idFromName(verifierName(stream)))) {
       throw new Error('wrong stream object');
     }
@@ -130,11 +132,18 @@ export class VerifierDO extends DurableObject<Env> {
     }
     // Every hourly check activates the stream actor: an actor holding only parked retained rows
     // gets its expiry wake re-armed even after eviction, not just on its first scan.
-    await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
+    const resumeCap = await mintDoCapability(this.env, 'StreamDO', 'resumeLegacyDrain', stream);
+    await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream, resumeCap);
     if (state === undefined) {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
       if (savedFloor === undefined) {
-        const legacyHead = await getRegistryDOStub(this.env).legacyHead(stream);
+        const headCap = await mintDoCapability(
+          this.env,
+          'RegistryDO',
+          'legacyHead',
+          REGISTRY_DO_NAME
+        );
+        const legacyHead = await getRegistryDOStub(this.env).legacyHead(stream, headCap);
         legacyFloor = Math.max(legacyFloor, legacyHead ?? 0);
       }
       const listing = await this.listLegacyFloor(stream, legacyFloor);
@@ -218,7 +227,15 @@ export class VerifierDO extends DurableObject<Env> {
     return { floor, truncated: true };
   }
 
-  async legacyFloor(): Promise<number> {
+  async legacyFloor(stream?: string, capability?: string): Promise<number> {
+    const objectName = stream !== undefined ? verifierName(stream) : '';
+    await assertDoCapability(this.env, 'VerifierDO', 'legacyFloor', objectName, capability);
+    if (
+      stream !== undefined &&
+      !this.ctx.id.equals(auditVerifierNs(this.env).idFromName(objectName))
+    ) {
+      throw new Error('wrong stream object');
+    }
     const [stored, savedFloor] = await Promise.all([
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
@@ -232,7 +249,15 @@ export class VerifierDO extends DurableObject<Env> {
    * listing cut short, no forward cursor, no in-flight recheck. Absent state is never
    * reported as zero holes proven.
    */
-  async holeCustody(): Promise<HoleCustody> {
+  async holeCustody(stream?: string, capability?: string): Promise<HoleCustody> {
+    const objectName = stream !== undefined ? verifierName(stream) : '';
+    await assertDoCapability(this.env, 'VerifierDO', 'holeCustody', objectName, capability);
+    if (
+      stream !== undefined &&
+      !this.ctx.id.equals(auditVerifierNs(this.env).idFromName(objectName))
+    ) {
+      throw new Error('wrong stream object');
+    }
     return this.summarizeHoleCustody();
   }
 
@@ -257,11 +282,25 @@ export class VerifierDO extends DurableObject<Env> {
     };
   }
 
-  async readSweepCursor(): Promise<string | undefined> {
+  async readSweepCursor(capability?: string): Promise<string | undefined> {
+    await assertDoCapability(
+      this.env,
+      'VerifierDO',
+      'readSweepCursor',
+      VERIFIER_COORDINATOR_NAME,
+      capability
+    );
     return this.ctx.storage.get<string>(SWEEP_CURSOR);
   }
 
-  async writeSweepCursor(cursor: string | undefined): Promise<void> {
+  async writeSweepCursor(cursor: string | undefined, capability?: string): Promise<void> {
+    await assertDoCapability(
+      this.env,
+      'VerifierDO',
+      'writeSweepCursor',
+      VERIFIER_COORDINATOR_NAME,
+      capability
+    );
     if (cursor === undefined) await this.ctx.storage.delete(SWEEP_CURSOR);
     else await this.ctx.storage.put(SWEEP_CURSOR, cursor);
   }
@@ -284,5 +323,5 @@ export function getVerifierDOStub(
 export function getVerifierCoordinatorStub(
   env: Pick<Env, 'AUDIT_VERIFIER' | 'AUDIT_DO_JURISDICTION'>
 ): DurableObjectStub<VerifierDO> {
-  return auditVerifierNs(env).getByName(COORDINATOR_NAME);
+  return auditVerifierNs(env).getByName(VERIFIER_COORDINATOR_NAME);
 }

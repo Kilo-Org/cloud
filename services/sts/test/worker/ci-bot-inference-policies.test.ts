@@ -60,6 +60,7 @@ const CASES: Case[] = [
     workflow: 'eval.yml',
     events: ['workflow_dispatch'],
     secrets: BENCH_INGEST_SECRETS,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-deepswe',
@@ -69,6 +70,7 @@ const CASES: Case[] = [
     workflow: 'deepswe.yml',
     events: ['workflow_dispatch'],
     secrets: BENCH_INGEST_SECRETS,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-frontier',
@@ -78,6 +80,7 @@ const CASES: Case[] = [
     workflow: 'frontier-bench.yml',
     events: ['workflow_dispatch'],
     secrets: BENCH_INGEST_SECRETS,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-smoke',
@@ -86,6 +89,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'smoke-test.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
     // The release tag and asset download live in Kilo-Org/kilocode.
     dynamic: [
       {

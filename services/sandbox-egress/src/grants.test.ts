@@ -139,4 +139,52 @@ describe('stack proxy grants by source address', () => {
     (await grants.acquire('10.0.1.20', 'example.com', () => {}, signal())).release();
     grants.close();
   });
+
+  it('refuses renewals after expiry and requires a fresh snapshot to restore grants', async () => {
+    vi.useFakeTimers();
+    const onExpired = vi.fn();
+    const grants = createGrantRegistry({ ...registry().authority, onExpired });
+    grants.replace([grant()], 30_000);
+    const close = vi.fn();
+    const lease = await grants.acquire('10.0.1.20', 'example.com', close, signal());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(close).toHaveBeenCalledOnce();
+    expect(grants.fresh()).toBe(false);
+    expect(grants.renew(30_000)).toBe(false);
+    expect(onExpired).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(grants.renew(30_000)).toBe(false);
+    expect(onExpired).toHaveBeenCalledOnce();
+    expect(() => lease.policy()).toThrow();
+
+    grants.replace([grant()], 12_000);
+    expect(grants.fresh()).toBe(true);
+    expect(grants.lookup('10.0.1.20')?.sandboxId).toBe('sbx_test');
+    expect(grants.renew(12_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(grants.lookup('10.0.1.20')).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(onExpired).toHaveBeenCalledTimes(2);
+    grants.close();
+  });
+
+  it('rejects a renewal that lands on the exact expiry boundary before the timer callback', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const onExpired = vi.fn();
+    const grants = createGrantRegistry({ ...registry().authority, onExpired });
+    grants.replace([grant()], 30_000);
+    vi.setSystemTime(start + 30_000);
+    expect(grants.fresh()).toBe(false);
+    expect(grants.renew(30_000)).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(onExpired).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(grants.renew(30_000)).toBe(false);
+    expect(onExpired).toHaveBeenCalledOnce();
+    grants.close();
+  });
 });

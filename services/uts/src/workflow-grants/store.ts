@@ -48,7 +48,7 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
+import { lockSubject } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
   browserSessionSatisfiesOrgSso,
@@ -1014,10 +1014,7 @@ export function identityStoreWorkflowGrants(
     return store.transaction(async tx => {
       const { workload, scope, purposes } = input;
       const grantId = input.grantId.toLowerCase();
-      if (binding !== null && binding.orgId === null)
-        await lockSubjectShared(tx, binding.accountId);
-      if (binding !== null && binding.orgId !== null)
-        await assertAuthorityFence(tx, binding.accountId, authority);
+      if (binding !== null) await assertAuthorityFence(tx, binding.accountId, authority);
       const [grant] =
         binding === null
           ? []

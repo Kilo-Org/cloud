@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
+  ENVIRONMENT_LIMITS,
   bitbucketCloneUrl,
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
@@ -146,8 +147,6 @@ function repositoryFor(member: EnvironmentReferenceRepository): BuildRepository 
 
 type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
 
-/** The most repositories an environment holds; the environment API enforces the same limit. */
-const MAX_BUILD_REPOSITORIES = 100;
 /** Broker issuance calls one build makes at the same time. */
 const BROKER_ISSUE_CONCURRENCY = 8;
 /**
@@ -219,9 +218,9 @@ export async function issueBuildScmGrant(input: {
   assertActive?: () => void;
 }): Promise<BuildScmGrant> {
   if (!input.members.length) throw new Error('Invalid build repositories');
-  if (input.members.length > MAX_BUILD_REPOSITORIES)
+  if (input.members.length > ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
     throw new BuildRepositoryUnsupportedError(
-      `The environment has more than ${MAX_BUILD_REPOSITORIES} repositories`
+      `The environment has more than ${ENVIRONMENT_LIMITS.MAX_REPOSITORIES} repositories`
     );
   const repositories = input.members.map(repositoryFor);
   // The AWS stack proxy certificate covers the standard SCM hosts only.

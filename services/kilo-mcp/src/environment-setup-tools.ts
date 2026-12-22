@@ -90,7 +90,6 @@ const environmentSetupOperationByName = new Map<
 const environmentSetupUpdateDraftToolSchema =
   environmentSetupAgentOperations.updateDraft.schema.omit({
     runId: true,
-    requiredHosts: true,
   });
 
 const environmentSetupToolSchemaCache = createToolSchemaCache({

@@ -248,6 +248,29 @@ describe('sanitizeAnalyticsUrl', () => {
     );
   });
 
+  it('preserves non-sensitive fragments when sanitizing full URL values', () => {
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/profile?state=secret&foo=bar#section')
+    ).toBe('https://app.kilo.ai/profile?foo=bar#section');
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/profile?state=secret#note=hello%20world')
+    ).toBe('https://app.kilo.ai/profile#note=hello%20world');
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/profile#note=hello%20world')).toBe(
+      'https://app.kilo.ai/profile#note=hello%20world'
+    );
+    expect(sanitizeAnalyticsUrlValue('/profile?state=secret#section')).toMatch(
+      /\/profile#section$/
+    );
+    expect(
+      sanitizeAnalyticsUrl(
+        'https://app.kilo.ai',
+        '/profile',
+        'state=secret&foo=bar',
+        'token=secret&section=help'
+      )
+    ).toBe('https://app.kilo.ai/profile?foo=bar#section=help');
+  });
+
   it('leaves non-URL property values unchanged', () => {
     expect(sanitizeAnalyticsUrlValue('not a url')).toBe('not a url');
     expect(sanitizeAnalyticsUrlValue(null)).toBeNull();

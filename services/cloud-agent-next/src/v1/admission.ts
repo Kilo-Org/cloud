@@ -105,6 +105,39 @@ export async function assertAccountHealthy(env: Env, userId: string): Promise<vo
   }
 }
 
+type LiveIdentityAdmission = { ok: true } | { ok: false; reason: string; retryable: boolean };
+
+/**
+ * The shared live identity gate: a blocked account or a revoked organization member
+ * cannot keep launching or renewing compute. A lookup outage is retryable, not a denial.
+ */
+async function assertOrganizationAccess(
+  env: Env,
+  principal: V1Principal
+): Promise<LiveIdentityAdmission> {
+  try {
+    await assertAccountHealthy(env, principal.userId);
+  } catch (error) {
+    if (error instanceof V1Failure) {
+      return { ok: false, reason: error.code, retryable: error.status === 503 };
+    }
+    throw error;
+  }
+  if (principal.orgId !== null) {
+    let member: boolean;
+    try {
+      member = await hasEffectiveOrganizationAccess(getPgDb(env), {
+        kiloUserId: principal.userId,
+        organizationId: principal.orgId,
+      });
+    } catch {
+      return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
+    }
+    if (!member) return { ok: false, reason: 'organization_access_revoked', retryable: false };
+  }
+  return { ok: true };
+}
+
 /** The billing service a managed containers allocation is metered under. */
 export function managedComputeService(allocation: SandboxAllocation | undefined): string | null {
   const instance = getSandboxAllocationInstance(
@@ -586,18 +619,11 @@ export async function admitWorkspaceCompute(input: {
         return { ok: false, reason: 'workflow_not_authorized' };
       }
     }
-    await assertAccountHealthy(input.env, input.owner.userId);
-    if (principal.orgId !== null) {
-      let member: boolean;
-      try {
-        member = await hasEffectiveOrganizationAccess(getPgDb(input.env), {
-          kiloUserId: principal.userId,
-          organizationId: principal.orgId,
-        });
-      } catch {
-        return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
-      }
-      if (!member) return { ok: false, reason: 'organization_access_revoked' };
+    const identity = await assertOrganizationAccess(input.env, principal);
+    if (!identity.ok) {
+      return identity.retryable
+        ? { ok: false, reason: identity.reason, retryable: true }
+        : { ok: false, reason: identity.reason };
     }
     const recordedAdmission = input.loadRecordedAdmission
       ? await input.loadRecordedAdmission()
@@ -761,6 +787,8 @@ export async function admitLiveEnvironmentBuildTarget(
   if (target.provider === 'vercel') {
     return { ok: false, reason: 'provider_retired', retryable: false };
   }
+  const identity = await assertOrganizationAccess(env, principal);
+  if (!identity.ok) return identity;
   // A launched build reused its recorded admission; keep the live BYOC check for BYOC targets.
   if (options?.recordedAdmission === true && target.provider === 'cloudflare-containers') {
     return { ok: true };

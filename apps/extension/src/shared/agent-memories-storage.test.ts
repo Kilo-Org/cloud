@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH, agentMemoryInputSchema } from './agent-memories';
+import {
+  MAX_MEMORY_COUNT,
+  MAX_MEMORY_NOTE_LENGTH,
+  MAX_MEMORY_PAGE_TITLE_LENGTH,
+  agentMemoryInputSchema,
+  sanitizeMemoryPageTitle,
+} from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
   AGENT_MEMORIES_STORAGE_KEY,
@@ -57,6 +63,40 @@ describe('agent memories storage', () => {
       { ...valid, id: 'note-too-long', note: 'n'.repeat(MAX_MEMORY_NOTE_LENGTH + 1) },
     ]);
     await expect(loadAgentMemories(storage)).resolves.toStrictEqual([valid]);
+  });
+
+  it('normalizes legacy stored page titles without dropping the memory', async () => {
+    const storage = createStorage();
+    const legacyTitle = `\u202E  Legacy\u0007\nTitle  ${'t'.repeat(250)}`;
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [
+      { ...baseInput, id: 'legacy', pageTitle: legacyTitle },
+    ]);
+
+    const loaded = await loadAgentMemories(storage);
+
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]?.id).toBe('legacy');
+    expect(loaded[0]?.pageTitle).toBe(sanitizeMemoryPageTitle(legacyTitle));
+    expect(loaded[0]?.pageTitle).toHaveLength(MAX_MEMORY_PAGE_TITLE_LENGTH);
+    expect(loaded[0]?.pageTitle).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  });
+
+  it('sanitizes page titles when adding a memory and saving a pending draft', async () => {
+    const storage = createStorage();
+    const rawTitle = `\u202EDraft\u0007  Title ${'x'.repeat(250)}`;
+    const saved = await addAgentMemory(storage, { ...baseInput, pageTitle: rawTitle });
+    expect(saved.pageTitle).toBe(sanitizeMemoryPageTitle(rawTitle));
+    expect(saved.pageTitle).toHaveLength(MAX_MEMORY_PAGE_TITLE_LENGTH);
+
+    await savePendingAgentMemoryDraft(storage, {
+      createdAt: 1,
+      pageTitle: rawTitle,
+      pageUrl: 'https://example.com',
+      text: 'pending',
+    });
+    const loadedDraft = await loadPendingAgentMemoryDraft(storage);
+    expect(loadedDraft?.pageTitle).toBe(sanitizeMemoryPageTitle(rawTitle));
+    expect(loadedDraft?.pageTitle).toHaveLength(MAX_MEMORY_PAGE_TITLE_LENGTH);
   });
 
   it('assigns id, copies createdAt, and trims blank notes', async () => {

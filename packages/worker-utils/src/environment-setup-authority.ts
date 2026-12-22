@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
-import { egressDomainSchema } from './egress-allowlist';
 import { setupScriptSchema } from './setup-script';
 
 export const environmentSetupClaimSchema = z
@@ -43,7 +42,6 @@ export const environmentSetupAgentOperations = {
           .max(50)
           .optional(),
         sandboxAllocation: z.string().min(1).max(100).nullable().optional(),
-        requiredHosts: z.array(egressDomainSchema).max(50).optional(),
       })
       .strict(),
   },
@@ -78,22 +76,7 @@ export const environmentSetupAgentOperations = {
       })
       .strict(),
   },
-  requestNetworkHosts: {
-    kind: 'mutation',
-    schema: z
-      .object({
-        runId,
-        childSessionId: childSessionIdSchema.optional(),
-        auditCursor,
-        hosts: z
-          .array(
-            z.object({ host: egressDomainSchema, reason: z.string().min(1).max(500) }).strict()
-          )
-          .min(1)
-          .max(20),
-      })
-      .strict(),
-  },
+
   startVerification: {
     kind: 'mutation',
     schema: z.object({ runId, checks: z.array(checkSchema).min(1).max(10) }).strict(),

@@ -1,9 +1,15 @@
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IdentityStore, UtsDb } from '../../src/db/client';
+import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
+import { newExchangeWindows } from '../../src/exchange/limits';
 import type * as SsoAuthorityPorts from '../../src/sso-authority/ports';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import {
+  handleWorkflowTokenRequest,
+  type WorkflowTokenDeps,
+} from '../../src/workflow-grants/routes';
 import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +32,9 @@ const GRANT_ID = '22222222-2222-4222-8222-222222222222';
 const CONNECTION = 'conn_workflow';
 const SCOPE = 'cloud-agent-next:slack.session.launch';
 const WORKLOAD = 'cloud-agent-next';
+const ROUTE_WORKLOAD = 'web';
+const ROUTE_PURPOSE = 'code-review';
+const ROUTE_SCOPE = 'cloud-agent-next:sessions.read';
 
 const dialect = new PgDialect();
 
@@ -37,7 +46,7 @@ type SelectQuery = {
   sql: string;
 };
 
-type ExecuteQuery = { phase: 'drizzle' | 'transaction'; sql: string };
+type ExecuteQuery = { phase: 'drizzle' | 'transaction'; sql: string; params: unknown[] };
 
 type BindingRow = { accountId: string; orgId: string | null; ssoConnectionId: string | null };
 
@@ -64,11 +73,19 @@ const state = {
   grant: undefined as GrantRow | undefined,
 };
 
+/** Deterministic local fault seed for the stub database; no live system receives faults. */
+const seededFaults = {
+  preparedHold: false,
+  exclusiveSubjectLock: false,
+};
+
 function reset() {
   state.queries.length = 0;
   state.executes.length = 0;
   state.binding = undefined;
   state.grant = undefined;
+  seededFaults.preparedHold = false;
+  seededFaults.exclusiveSubjectLock = false;
 }
 
 function deferred<T>() {
@@ -127,10 +144,20 @@ function makeDb(phase: SelectQuery['phase']): UtsDb {
     },
     async execute(query: SQL) {
       const compiled = dialect.sqlToQuery(query);
-      state.executes.push({ phase, sql: compiled.sql });
+      state.executes.push({ phase, sql: compiled.sql, params: compiled.params });
       if (compiled.sql.includes('pg_try_advisory_xact_lock_shared'))
-        return { rows: [{ locked: true }] };
-      if (compiled.sql.includes('fenced')) return { rows: [{ fenced: false }] };
+        return { rows: [{ locked: !seededFaults.exclusiveSubjectLock }] };
+      if (compiled.sql.includes('pg_advisory_xact_lock_shared')) {
+        if (seededFaults.exclusiveSubjectLock)
+          throw new IdentityStoreError('retryable', {
+            sqlState: '55P03',
+            constraint: undefined,
+            table: undefined,
+            systemCode: undefined,
+          });
+        return { rows: [] };
+      }
+      if (compiled.sql.includes('fenced')) return { rows: [{ fenced: seededFaults.preparedHold }] };
       return { rows: [] };
     },
   } as unknown as UtsDb;
@@ -199,6 +226,37 @@ function grantRow(overrides: Partial<GrantRow> = {}): GrantRow {
   };
 }
 
+const PERSONAL_BINDING: BindingRow = { accountId: ACCOUNT, orgId: null, ssoConnectionId: null };
+
+function personalGrant(overrides: Partial<GrantRow> = {}): GrantRow {
+  return grantRow({
+    orgId: null,
+    ssoConnectionId: null,
+    ssoOrganizationId: null,
+    ...overrides,
+  });
+}
+
+function transactionExecutes(): ExecuteQuery[] {
+  return state.executes.filter(execute => execute.phase === 'transaction');
+}
+
+function transactionQueries(): SelectQuery[] {
+  return state.queries.filter(query => query.phase === 'transaction');
+}
+
+function workflowTokenAudits(): string[] {
+  const audits: string[] = [];
+  for (const execute of state.executes) {
+    if (!execute.sql.includes('audit_events')) continue;
+    for (const param of execute.params) {
+      if (typeof param === 'string' && param.startsWith('ai.kilo.uts.workflow_token.'))
+        audits.push(param);
+    }
+  }
+  return audits;
+}
+
 describe('workflow grant mint prefetch', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -239,13 +297,9 @@ describe('workflow grant mint prefetch', () => {
     ).toBe(true);
   });
 
-  it('keeps the shared subject lock and skips the authority fence for a personal grant', async () => {
-    state.binding = { accountId: ACCOUNT, orgId: null, ssoConnectionId: null };
-    state.grant = grantRow({
-      orgId: null,
-      ssoConnectionId: null,
-      ssoOrganizationId: null,
-    });
+  it('enforces the shared subject lock and prepared-hold fence for a personal grant', async () => {
+    state.binding = PERSONAL_BINDING;
+    state.grant = personalGrant();
     mocks.resolveOrgAuthorityOrNull.mockResolvedValue(null);
     mocks.ssoAuthorityForConnection.mockResolvedValue({ kind: 'absent' });
 
@@ -254,13 +308,147 @@ describe('workflow grant mint prefetch', () => {
 
     expect(result.outcome).toBe('issued');
     expect(mocks.ssoAuthorityForConnection).not.toHaveBeenCalled();
-    const txExecutes = state.executes.filter(execute => execute.phase === 'transaction');
+    const txExecutes = transactionExecutes();
     expect(txExecutes.some(execute => execute.sql.includes('pg_advisory_xact_lock_shared'))).toBe(
-      true
+      false
     );
     expect(
       txExecutes.some(execute => execute.sql.includes('pg_try_advisory_xact_lock_shared'))
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      txExecutes.some(
+        execute => execute.sql.includes('fenced') && execute.sql.includes('authority_holds')
+      )
+    ).toBe(true);
+    expect(txExecutes.some(execute => execute.sql.includes('subject_operations'))).toBe(false);
+  });
+
+  it('seeded fault: a prepared authority hold refuses a personal mint retryably with no denied audit', async () => {
+    state.binding = PERSONAL_BINDING;
+    state.grant = personalGrant({ accountStatus: 'blocked' });
+    seededFaults.preparedHold = true;
+    mocks.resolveOrgAuthorityOrNull.mockResolvedValue(null);
+    mocks.ssoAuthorityForConnection.mockResolvedValue({ kind: 'absent' });
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+
+    await expect(grants.mint(mintInput)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(transactionQueries()).toEqual([]);
+    expect(
+      transactionExecutes().some(execute =>
+        execute.sql.includes('pg_try_advisory_xact_lock_shared')
+      )
+    ).toBe(true);
+    expect(workflowTokenAudits()).toEqual([]);
+  });
+
+  it('seeded fault: an exclusive subject lock refuses a personal mint fast with retryable 40001', async () => {
+    state.binding = PERSONAL_BINDING;
+    state.grant = personalGrant();
+    seededFaults.exclusiveSubjectLock = true;
+    mocks.resolveOrgAuthorityOrNull.mockResolvedValue(null);
+    mocks.ssoAuthorityForConnection.mockResolvedValue({ kind: 'absent' });
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+
+    await expect(grants.mint(mintInput)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    // The try-lock refuses before reading the grant row or writing an audit event.
+    expect(transactionQueries()).toEqual([]);
+    expect(workflowTokenAudits()).toEqual([]);
+  });
+
+  it('recovers personal minting after a transient prepared hold clears', async () => {
+    state.binding = PERSONAL_BINDING;
+    state.grant = personalGrant({ accountStatus: 'blocked' });
+    seededFaults.preparedHold = true;
+    mocks.resolveOrgAuthorityOrNull.mockResolvedValue(null);
+    mocks.ssoAuthorityForConnection.mockResolvedValue({ kind: 'absent' });
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+    await expect(grants.mint(mintInput)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(workflowTokenAudits()).toEqual([]);
+
+    // The hold aborts (or commits restoring active): the prepared row is gone and status is active.
+    seededFaults.preparedHold = false;
+    state.grant = personalGrant({ accountStatus: 'active' });
+    await expect(grants.mint(mintInput)).resolves.toMatchObject({ outcome: 'issued' });
+    expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.issued']);
+  });
+
+  it('keeps a genuinely blocked personal account terminal when no prepared hold exists', async () => {
+    state.binding = PERSONAL_BINDING;
+    state.grant = personalGrant({ accountStatus: 'blocked' });
+    mocks.resolveOrgAuthorityOrNull.mockResolvedValue(null);
+    mocks.ssoAuthorityForConnection.mockResolvedValue({ kind: 'absent' });
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+    const result = await grants.mint(mintInput);
+
+    expect(result).toEqual({ outcome: 'account_inactive' });
+    expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.denied']);
+  });
+
+  it('answers 503 under a prepared hold and 403 for a genuinely blocked personal grant', async () => {
+    state.binding = PERSONAL_BINDING;
+    state.grant = personalGrant({
+      accountStatus: 'blocked',
+      purpose: ROUTE_PURPOSE,
+      requestingWorkload: ROUTE_WORKLOAD,
+      scopes: [ROUTE_SCOPE],
+    });
+    mocks.resolveOrgAuthorityOrNull.mockResolvedValue(null);
+    mocks.ssoAuthorityForConnection.mockResolvedValue({ kind: 'absent' });
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+    const deps = (): WorkflowTokenDeps => ({
+      config: {
+        environment: 'development',
+        endpoints: { issuer: 'https://uts.test' },
+      } as unknown as WorkflowTokenDeps['config'],
+      callers: async () => ({ status: 'verified' as const, workload: ROUTE_WORKLOAD }),
+      scopes: utsScopeEntry,
+      sign: async () => {
+        throw new Error('unexpected signer call');
+      },
+      grants: work => work(grants),
+      policies: {
+        status: 'on',
+        policies: [{ workload: ROUTE_WORKLOAD, purpose: ROUTE_PURPOSE, scopes: [ROUTE_SCOPE] }],
+      },
+      nowSeconds: () => 1_700_000_000,
+      windows: newExchangeWindows(),
+    });
+    const request = () =>
+      new Request('https://uts.test/internal/workflow-tokens', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ grant_id: GRANT_ID, scope: ROUTE_SCOPE }),
+      });
+
+    seededFaults.preparedHold = true;
+    const held = await handleWorkflowTokenRequest(request(), deps());
+    expect(held.status).toBe(503);
+    expect(held.headers.get('Retry-After')).toBe('2');
+    expect(await held.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(workflowTokenAudits()).toEqual([]);
+
+    seededFaults.preparedHold = false;
+    const blocked = await handleWorkflowTokenRequest(request(), deps());
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toEqual({
+      error: 'access_denied',
+      error_description: 'account_inactive',
+    });
+    expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.denied']);
   });
 
   it('skips both authority prefetches when the grant binding is absent', async () => {

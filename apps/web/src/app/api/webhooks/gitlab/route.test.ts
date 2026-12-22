@@ -92,11 +92,12 @@ function integration(overrides: Partial<GitLabWebhookIntegration> = {}): GitLabW
 function gitlabRequest(
   token: string | null,
   body: unknown = mergeRequestPayload(),
-  query = ''
+  query = '',
+  eventUuid: string | null = 'event-uuid-1'
 ): NextRequest {
   const headers = new Headers({ 'content-type': 'application/json' });
   headers.set('x-gitlab-event', 'Merge Request Hook');
-  headers.set('x-gitlab-event-uuid', 'event-uuid-1');
+  if (eventUuid !== null) headers.set('x-gitlab-event-uuid', eventUuid);
   if (token !== null) headers.set('x-gitlab-token', token);
   return new NextRequest(`https://app.example.com/api/webhooks/gitlab${query}`, {
     method: 'POST',
@@ -192,12 +193,102 @@ describe('GitLab webhook route', () => {
   });
 
   it('releases a retryable delivery without marking it processed', async () => {
-    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+    const row = integration();
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(row);
     mockHandleMergeRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
     const response = await POST(gitlabRequest(WEBHOOK_SECRET));
     expect(response.status).toBe(503);
-    expect(mockReleaseWebhookEvent).toHaveBeenCalledWith(STORED_WEBHOOK_EVENT, 'event-uuid-1');
+    expect(mockReleaseWebhookEvent).toHaveBeenCalledWith(
+      STORED_WEBHOOK_EVENT,
+      `gitlab:${row.id}:legacy:event-uuid-1`
+    );
     expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+  });
+
+  it('scopes legacy delivery signatures to the integration', async () => {
+    const row = integration();
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(row);
+
+    const response = await POST(
+      gitlabRequest(WEBHOOK_SECRET, mergeRequestPayload(), '', '123:event-uuid-1')
+    );
+
+    expect(response.status).toBe(202);
+    expect(mockLogWebhookEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event_signature: `gitlab:${row.id}:legacy:123:event-uuid-1`,
+      })
+    );
+  });
+
+  it('generates distinct random signatures when X-Gitlab-Event-Uuid is absent', async () => {
+    const row = integration();
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(row);
+
+    expect(
+      (await POST(gitlabRequest(WEBHOOK_SECRET, mergeRequestPayload(), '', null))).status
+    ).toBe(202);
+    expect(
+      (await POST(gitlabRequest(WEBHOOK_SECRET, mergeRequestPayload(), '', null))).status
+    ).toBe(202);
+
+    const signatures = mockLogWebhookEvent.mock.calls.map(
+      call => (call[0] as { event_signature: string }).event_signature
+    );
+    const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+    expect(signatures).toHaveLength(2);
+    for (const signature of signatures) {
+      expect(signature).toMatch(new RegExp(`^gitlab:${row.id}:legacy:${uuid}$`));
+    }
+    expect(signatures[0]).not.toBe(signatures[1]);
+  });
+
+  it('keeps project-scoped delivery signatures disjoint from legacy signatures', async () => {
+    const row = {
+      ...integration(),
+      platform: 'gitlab',
+      metadata: { webhook_secret: WEBHOOK_SECRET },
+    };
+    const read = jest.fn(async (name: string) =>
+      name === 'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY' ? 'a'.repeat(64) : ''
+    );
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+    mockGetIntegrationById.mockResolvedValue(row);
+    mockVerifyGitLabWebhookToken.mockImplementation((received, expected) => received === expected);
+    const token = deriveGitLabProjectWebhookToken(
+      await readGitLabProjectWebhookSigningKey(),
+      WEBHOOK_SECRET,
+      row.id,
+      123,
+      'https://gitlab.com'
+    );
+    let claimDelivery: (() => Promise<boolean>) | undefined;
+    mockHandleMergeRequest.mockImplementationOnce(
+      async (
+        _payload: unknown,
+        _integration: unknown,
+        options: { claimDelivery: () => Promise<boolean> }
+      ) => {
+        claimDelivery = options.claimDelivery;
+        return Response.json(
+          { message: 'Code review queued', reviewId: 'review-1' },
+          { status: 202 }
+        );
+      }
+    );
+
+    const response = await POST(
+      gitlabRequest(token, mergeRequestPayload(), `?integration=${row.id}&project=123`)
+    );
+
+    expect(response.status).toBe(202);
+    if (!claimDelivery) throw new Error('expected claimDelivery to be provided');
+    await expect(claimDelivery()).resolves.toBe(true);
+    expect(mockLogWebhookEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event_signature: `gitlab:${row.id}:123:event-uuid-1`,
+      })
+    );
   });
 
   it('rejects repeated project-routing parameters before looking up an integration', async () => {

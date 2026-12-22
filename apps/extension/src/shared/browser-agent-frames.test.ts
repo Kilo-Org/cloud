@@ -974,18 +974,18 @@ describe('console and network filtering', () => {
     expect(filterAgentConsoleMessages(messages, [])).toBe(messages);
   });
 
-  it('drops network requests by the frame id the buffer records', () => {
+  it('drops network requests whose frame is withheld or unattributed', () => {
     const requests = [
       { frameId: 'f1', requestId: '1', url: 'https://pay.example.com/charge' },
       { frameId: 'main', requestId: '2', url: 'https://app.example.com/app.js' },
       { requestId: '3', url: 'https://cdn.example.com/x.js' },
     ];
+    const withheld = [{ frameId: 'f1', origin: 'https://pay.example.com' }];
 
     expect(
-      filterAgentNetworkRequests(requests, [
-        { frameId: 'f1', origin: 'https://pay.example.com' },
-      ]).map(request => request.requestId)
-    ).toStrictEqual(['2', '3']);
+      filterAgentNetworkRequests(requests, withheld).map(request => request.requestId)
+    ).toStrictEqual(['2']);
+    expect(filterAgentNetworkRequests(requests, [])).toBe(requests);
   });
 });
 

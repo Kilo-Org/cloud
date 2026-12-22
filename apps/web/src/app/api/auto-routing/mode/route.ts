@@ -70,7 +70,10 @@ async function resolveOwner(
   // not be checked, its 401 when the session ended.
   if (
     auth.authFailedResponse &&
-    (auth.utsRefusal || auth.utsDiscoveryChallenge === true || auth.utsBrowserRefusal === true)
+    (auth.utsRefusal ||
+      auth.utsDiscoveryChallenge === true ||
+      auth.utsBrowserRefusal === true ||
+      auth.sessionCheckUnavailable !== undefined)
   ) {
     return { response: auth.authFailedResponse };
   }

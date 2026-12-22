@@ -1,5 +1,7 @@
 import {
   canReuseDownloadCodeChallenge,
+  DOWNLOAD_CODE_LENGTH,
+  DOWNLOAD_CODE_PATTERN,
   findActiveExport,
   findReadyExport,
   getDisplayStatus,
@@ -7,8 +9,30 @@ import {
   hasActiveExports,
   isActiveUserExportStatus,
   USER_EXPORTS_POLL_INTERVAL_MS,
+  USER_EXPORT_STATUSES,
   type UserExport,
 } from './data-export-contract';
+
+describe('shared user data export contract', () => {
+  it('keeps the canonical ordered status list', () => {
+    expect(USER_EXPORT_STATUSES).toEqual([
+      'queued',
+      'processing',
+      'finalizing',
+      'ready',
+      'failed',
+      'expired',
+    ]);
+  });
+
+  it('derives download-code validation from the shared length', () => {
+    expect(DOWNLOAD_CODE_LENGTH).toBe(8);
+    expect(DOWNLOAD_CODE_PATTERN.source).toBe(`^\\d{${DOWNLOAD_CODE_LENGTH}}$`);
+    expect(DOWNLOAD_CODE_PATTERN.test('12345678')).toBe(true);
+    expect(DOWNLOAD_CODE_PATTERN.test('1234567')).toBe(false);
+    expect(DOWNLOAD_CODE_PATTERN.test('123456789')).toBe(false);
+  });
+});
 
 describe('canReuseDownloadCodeChallenge', () => {
   const challenge = {

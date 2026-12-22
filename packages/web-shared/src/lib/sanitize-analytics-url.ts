@@ -96,11 +96,15 @@ export function sanitizeAnalyticsText(value: string): string {
 export function sanitizeAnalyticsFragment(fragment: string): string {
   if (!fragment.includes('=')) return fragment;
   const sanitized = new URLSearchParams();
+  let removedSensitive = false;
   new URLSearchParams(fragment).forEach((value, key) => {
-    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return;
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+      removedSensitive = true;
+      return;
+    }
     sanitized.append(key, value);
   });
-  return sanitized.toString();
+  return removedSensitive ? sanitized.toString() : fragment;
 }
 
 /** A path with its own query and fragment sanitized. */
@@ -135,23 +139,29 @@ function sanitizeSearchParams(searchParams: string, depth = 0): string {
   return sanitizedParams.toString();
 }
 
-function sanitizeUrlParts(origin: string, pathname: string, searchParams: string): string {
+function sanitizeUrlParts(
+  origin: string,
+  pathname: string,
+  searchParams: string,
+  fragment = ''
+): string {
   const sanitizedPathname = redactCapabilityPaths(pathname);
   const baseUrl = `${origin}${sanitizedPathname}`;
-  if (isSensitivePath(sanitizedPathname) || !searchParams) {
-    return baseUrl;
-  }
-
-  const sanitizedSearch = sanitizeSearchParams(searchParams);
-  return sanitizedSearch ? `${baseUrl}?${sanitizedSearch}` : baseUrl;
+  const sanitizedSearch =
+    isSensitivePath(sanitizedPathname) || !searchParams ? '' : sanitizeSearchParams(searchParams);
+  const sanitizedFragment = sanitizeAnalyticsFragment(fragment);
+  return `${baseUrl}${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
+    sanitizedFragment ? `#${sanitizedFragment}` : ''
+  }`;
 }
 
 export function sanitizeAnalyticsUrl(
   origin: string,
   pathname: string,
-  searchParams: string
+  searchParams: string,
+  fragment = ''
 ): string {
-  return sanitizeUrlParts(origin, pathname, searchParams);
+  return sanitizeUrlParts(origin, pathname, searchParams, fragment);
 }
 
 export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
@@ -168,7 +178,12 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
     const baseOrigin = typeof window === 'undefined' ? 'http://localhost' : window.origin;
     const url = new URL(value, baseOrigin);
     if (isHttp || isRootRelative) {
-      return sanitizeUrlParts(url.origin, url.pathname, url.searchParams.toString());
+      return sanitizeUrlParts(
+        url.origin,
+        url.pathname,
+        url.searchParams.toString(),
+        url.hash.slice(1)
+      );
     }
 
     const sanitizedPathname = redactCapabilityPaths(url.pathname);

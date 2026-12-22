@@ -48,19 +48,16 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { worktreeBranchOperationResultSchema } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
-import {
-  CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
-  CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
-  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
-  CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
-  isActiveAttachmentContentType,
-} from '@/lib/cloud-agent/constants';
+import { CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES } from '@/lib/cloud-agent/constants';
 import {
   AttachmentsSchema,
+  attachmentExtensionSchema,
   attachmentFilenameSchema,
-  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
+  CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
-  isDeniedAttachmentExtension,
+  CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
+  isActiveAttachmentContentType,
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
@@ -117,19 +114,7 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
     attachmentId: z.uuid(),
     contentType: z.string().min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH),
     contentLength: z.number().int().positive().max(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES),
-    extension: z
-      .string()
-      .regex(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX)
-      .superRefine((extension, ctx) => {
-        if (isDeniedAttachmentExtension(extension)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Attachment extension "${extension}" is not allowed`,
-            path: [],
-          });
-        }
-      })
-      .optional(),
+    extension: attachmentExtensionSchema.optional(),
   })
   .superRefine((data, ctx) => {
     if (data.extension) {

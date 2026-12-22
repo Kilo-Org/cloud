@@ -597,6 +597,7 @@ function database(rootCount = 1, descendantCount = 0) {
     notifySessionEvent: async (event: SessionEventPayload) => {
       notifications.push({ kiloUserId, event });
       events.push('notifySessionEvent');
+      return { delivered: 1 };
     },
   }));
   return {

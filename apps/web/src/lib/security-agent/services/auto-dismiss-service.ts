@@ -293,7 +293,7 @@ async function safeWritebackDependabotDismissal(
 }
 
 async function resolveGitHubInstallationId(owner: Owner): Promise<string | null> {
-  const integration = await getIntegrationForOwner(owner, 'github');
+  const integration = await getIntegrationForOwner(owner, 'github', 'active');
   return integration?.platform_installation_id ?? null;
 }
 

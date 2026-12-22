@@ -232,6 +232,78 @@ describe('browser-tool-page-actions', () => {
       expect(sends).toHaveLength(0);
     });
 
+    it.each([
+      ['file:///etc/passwd', 'Refusing to navigate to a file: URL.'],
+      ['chrome-extension://abcdef/page.html', 'Refusing to navigate to a chrome-extension: URL.'],
+      ['chrome://settings', 'Refusing to navigate to a chrome: URL.'],
+      ['data:text/html,<p>hi</p>', 'Refusing to navigate to a data: URL.'],
+      [['javascript', 'alert(1)'].join(':'), 'Refusing to navigate to a javascript: URL.'],
+      ['/relative/path', 'Refusing to navigate to a relative or malformed URL: /relative/path'],
+      ['not a url', 'Refusing to navigate to a relative or malformed URL: not a url'],
+    ])('refuses %s without sending Page.navigate', async (url, error) => {
+      const tabs = tabsWithOnePage();
+      const { session, sends } = createFakeSession();
+
+      const result = await runPageBrowserTool('browser_navigate', { url }, session, {
+        tabId: 1,
+        tabsApi: tabs.tabsApi,
+      });
+
+      expect(result).toStrictEqual({ error, ok: false });
+      expect(sends).toHaveLength(0);
+    });
+
+    it('allows a file navigation for an agent with a file navigate grant', async () => {
+      const tabs = tabsWithOnePage();
+      const { emitPageLoad, handlers, session, sends } = createFakeSession();
+
+      handlers.set('Page.navigate', () => {
+        emitPageLoad({ kind: 'load', mainFrameId: 'main' });
+        return { frameId: 'main', loaderId: 'loader-1' };
+      });
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'file:///tmp/page.html' },
+        session,
+        {
+          agentAccess: {
+            actOrigins: [],
+            navigateOrigins: ['file://'],
+            readableOrigins: [],
+          },
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(sends).toContainEqual({
+        method: 'Page.navigate',
+        params: { url: 'file:///tmp/page.html' },
+      });
+    });
+
+    it('reports the missing navigate grant for an ungranted agent destination', async () => {
+      const tabs = tabsWithOnePage();
+      const { session, sends } = createFakeSession();
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'file:///tmp/page.html' },
+        session,
+        {
+          agentAccess: { actOrigins: [], navigateOrigins: [], readableOrigins: [] },
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: false });
+      expect(JSON.stringify(result)).toContain('navigate grant');
+      expect(sends).toHaveLength(0);
+    });
+
     it('reports a navigation error instead of the previous page identity', async () => {
       const tabs = tabsWithOnePage();
       const { handlers, session, methods } = createFakeSession();
@@ -839,6 +911,64 @@ describe('browser-tool-page-actions', () => {
         ok: true,
         value: { selected: true, tabId: 99, title: 'New tab', url: 'https://new.example.com/' },
       });
+    });
+
+    it('opens a blank inactive tab when the url is omitted', async () => {
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool('kilo_browser_tabs', { action: 'new' }, undefined, {
+        tabId: 1,
+        tabsApi: tabs.tabsApi,
+      });
+
+      expect(tabs.creates).toStrictEqual([{ active: false }]);
+      expect(result).toStrictEqual({
+        ok: true,
+        value: { selected: true, tabId: 99, title: 'New tab', url: 'https://new.example.com/' },
+      });
+    });
+
+    it.each([
+      ['file:///etc/passwd', 'Refusing to navigate to a file: URL.'],
+      ['chrome-extension://abcdef/page.html', 'Refusing to navigate to a chrome-extension: URL.'],
+      ['chrome://settings', 'Refusing to navigate to a chrome: URL.'],
+      ['data:text/html,<p>hi</p>', 'Refusing to navigate to a data: URL.'],
+      [['javascript', 'alert(1)'].join(':'), 'Refusing to navigate to a javascript: URL.'],
+      ['relative/path', 'Refusing to navigate to a relative or malformed URL: relative/path'],
+    ])('refuses a new tab at %s without calling tabs.create', async (url, error) => {
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_tabs',
+        { action: 'new', url },
+        undefined,
+        { tabId: 1, tabsApi: tabs.tabsApi }
+      );
+
+      expect(result).toStrictEqual({ error, ok: false });
+      expect(tabs.creates).toStrictEqual([]);
+    });
+
+    it('allows a new file tab for an agent with a file navigate grant', async () => {
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_tabs',
+        { action: 'new', url: 'file:///tmp/page.html' },
+        undefined,
+        {
+          agentAccess: {
+            actOrigins: [],
+            navigateOrigins: ['file://'],
+            readableOrigins: [],
+          },
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(tabs.creates).toStrictEqual([{ active: false, url: 'file:///tmp/page.html' }]);
     });
 
     it('closes the current tab when the index is omitted', async () => {

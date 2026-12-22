@@ -1,3 +1,4 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
@@ -178,6 +179,26 @@ describe('the /v1 idempotency contract', () => {
 
 describe('the /v1 repository path contract', () => {
   const environmentId = '11111111-1111-4111-8111-111111111111';
+
+  it('bounds repository lists at the environment repository limit', () => {
+    const repositories = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        platform: 'github' as const,
+        fullName: `acme/repo-${index}`,
+      }));
+    expect(
+      createSandboxSchema.safeParse({
+        environmentId,
+        repositories: repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES),
+      }).success
+    ).toBe(true);
+    expect(
+      createSandboxSchema.safeParse({
+        environmentId,
+        repositories: repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES + 1),
+      }).success
+    ).toBe(false);
+  });
 
   it('accepts a nested GitLab project path as a branch override', () => {
     expect(

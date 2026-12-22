@@ -459,6 +459,50 @@ describe('OAuth 2.1 standards compliance', () => {
     });
   });
 
+  it('rejects repeated authorization_details parameters on POST /device_authorization', async () => {
+    const store = fakeSignIn();
+    const thirdPartyClientId = 'https://app.example.com/client.json';
+    const deviceDeps = {
+      config,
+      signIn: store.deps.signIn,
+      methods: noSignInMethods,
+      userCodeSecret: 'A'.repeat(43),
+      scopes: testScopes,
+      thirdParty: {
+        clients: async () => ({
+          kind: 'client' as const,
+          client: {
+            clientId: thirdPartyClientId,
+            name: 'Example App',
+            deviceGrant: true,
+            redirectUris: [],
+            refreshable: true,
+          },
+        }),
+        store: unexpectedStore,
+      },
+    };
+    const repeated = [
+      JSON.stringify([{ type: 'kilo_mcp_tool', server: 'github' }]),
+      JSON.stringify([{ type: 'kilo_mcp_tool', server: 'linear' }]),
+    ];
+
+    for (const clientId of ['kilo-cli', thirdPartyClientId]) {
+      const response = await handleDeviceAuthorization(
+        formRequest('/device_authorization', {
+          client_id: clientId,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          authorization_details: repeated,
+        }),
+        deviceDeps as never
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+    }
+
+    expect(store.calls.filter(call => call.method === 'createDeviceCode')).toEqual([]);
+  });
+
   it('validates requested_token_type, resource, and audience on Workload OIDC token exchange', async () => {
     const deps = oauthDeps(fakeGrants().access, {
       workloadOidc: async () => {

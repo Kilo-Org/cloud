@@ -121,6 +121,38 @@ describe('activeSessionSchema capabilities', () => {
   });
 });
 
+describe('activeSessionSchema scheduledAt', () => {
+  it('accepts a session row with an ISO scheduledAt', () => {
+    const row = {
+      id: 's1',
+      status: 'scheduled',
+      title: 'Fix bug',
+      connectionId: 'cli-1',
+      scheduledAt: '2026-09-24T09:00:00.000Z',
+    };
+    const result = activeSessionSchema.safeParse(row);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.scheduledAt).toBe('2026-09-24T09:00:00.000Z');
+    }
+  });
+
+  it('treats an explicit null scheduledAt as absent', () => {
+    const row = {
+      id: 's1',
+      status: 'scheduled',
+      title: 'Fix bug',
+      connectionId: 'cli-1',
+      scheduledAt: null,
+    };
+    const result = activeSessionSchema.safeParse(row);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.scheduledAt).toBeUndefined();
+    }
+  });
+});
+
 describe('activeSessionSchema totalCostMicrodollars', () => {
   it('accepts a session row with totalCostMicrodollars as a number', () => {
     const row = {

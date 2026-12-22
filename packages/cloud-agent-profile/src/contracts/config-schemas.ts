@@ -97,7 +97,7 @@ export const environmentRepositorySelectionSchema = z.discriminatedUnion('platfo
 export const environmentRepositorySelectionListSchema = z
   .array(environmentRepositorySelectionSchema)
   .min(1)
-  .max(100);
+  .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES);
 
 export const createEnvironmentBodySchema = z
   .object({

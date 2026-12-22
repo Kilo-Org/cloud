@@ -1697,6 +1697,8 @@ describe('UserConnectionDO', () => {
     });
 
     it('keeps organization live-state away from subscription-only web sockets', async () => {
+      const organizationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      setupOrganizationMembership(true);
       const { doInstance, mockCtx } = setup();
       const browser = addWebSocket(mockCtx, 'browser');
       const restricted = createMockWs(['web'], {
@@ -1710,7 +1712,7 @@ describe('UserConnectionDO', () => {
       const data = {
         v: 1 as const,
         cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-        organizationId: 'org-1',
+        organizationId,
       };
 
       const result = await doInstance.notifySessionEvent({ type: 'cloud.wakeup.updated', data });
@@ -1723,12 +1725,137 @@ describe('UserConnectionDO', () => {
       });
       expect(restricted.send).not.toHaveBeenCalled();
 
+      vi.mocked(getWorkerDb).mockClear();
       const personal = await doInstance.notifySessionEvent({
         type: 'cloud.wakeup.updated',
         data: { ...data, organizationId: null },
       });
       expect(personal).toEqual({ delivered: 2 });
       expect(restricted.send).toHaveBeenCalledTimes(1);
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for session and live-state events to a removed organization member', async () => {
+      const organizationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      setupOrganizationMembership(false);
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+      const session = {
+        source: 'v2' as const,
+        sessionId: 'ses_12345678901234567890123456',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        title: 'Org session',
+        createdOnPlatform: 'web',
+        organizationId,
+        gitUrl: null,
+        gitBranch: null,
+        parentSessionId: null,
+        worktreeId: null,
+        status: 'idle' as const,
+        statusUpdatedAt: null,
+      };
+
+      const sessionResult = await doInstance.notifySessionEvent({
+        type: 'session.created',
+        data: { source: 'v2', session, changedAt: session.updatedAt },
+      });
+      const liveStateResult = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId,
+        },
+      });
+
+      expect(sessionResult).toEqual({ delivered: 0 });
+      expect(liveStateResult).toEqual({ delivered: 0 });
+      expect(webWs.send).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for an invalid organization id without querying membership', async () => {
+      setupOrganizationMembership(true);
+      vi.mocked(getWorkerDb).mockClear();
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      const result = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: 'org-1',
+        },
+      });
+
+      expect(result).toEqual({ delivered: 0 });
+      expect(webWs.send).not.toHaveBeenCalled();
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('skips membership lookup for an organization event with no eligible web socket', async () => {
+      setupOrganizationMembership(false);
+      vi.mocked(getWorkerDb).mockClear();
+      const { doInstance, mockCtx } = setup();
+      const restricted = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'restricted',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        replaced: 'subscription',
+      });
+      mockCtx.addSocket(restricted);
+
+      const result = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        },
+      });
+
+      expect(result).toEqual({ delivered: 0 });
+      expect(restricted.send).not.toHaveBeenCalled();
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('broadcasts an organization session event to an active member', async () => {
+      const organizationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      setupOrganizationMembership(true);
+      vi.mocked(getWorkerDb).mockClear();
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+      const session = {
+        source: 'v2' as const,
+        sessionId: 'ses_12345678901234567890123456',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        title: 'Org session',
+        createdOnPlatform: 'web',
+        organizationId,
+        gitUrl: null,
+        gitBranch: null,
+        parentSessionId: null,
+        worktreeId: null,
+        status: 'idle' as const,
+        statusUpdatedAt: null,
+      };
+      const event = {
+        type: 'session.created' as const,
+        data: { source: 'v2' as const, session, changedAt: session.updatedAt },
+      };
+
+      const result = await doInstance.notifySessionEvent(event);
+
+      expect(result).toEqual({ delivered: 1 });
+      expect(parseSent(webWs)).toEqual({
+        type: 'system',
+        event: 'session.created',
+        data: event.data,
+      });
+      expect(getWorkerDb).toHaveBeenCalledTimes(1);
     });
 
     it('does not send session frames after a viewer grant expires', async () => {

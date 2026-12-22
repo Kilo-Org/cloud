@@ -3,12 +3,48 @@ import { sanitizeTabContextText, sanitizeTabContextUrl } from './tab-context-san
 
 export const MAX_MEMORY_TEXT_LENGTH = 8000;
 export const MAX_MEMORY_NOTE_LENGTH = 200;
+export const MAX_MEMORY_PAGE_TITLE_LENGTH = 200;
 export const MAX_MEMORY_COUNT = 200;
 export const MEMORY_INDEX_ENTRY_COUNT = 20;
 export const MEMORY_SEARCH_RESULT_COUNT = 10;
 
 const MEMORY_INDEX_PREVIEW_LENGTH = 80;
 const MEMORY_SNIPPET_LENGTH = 200;
+
+const collapseWhitespace = (value: string): string => value.trim().replaceAll(/\s+/g, ' ');
+
+const URL_PREFIX_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
+
+const stripUrlDetailsFromTitle = (value: string): string => {
+  if (!URL_PREFIX_PATTERN.test(value)) {
+    return value;
+  }
+
+  try {
+    const parsedUrl = new URL(value);
+    parsedUrl.username = '';
+    parsedUrl.password = '';
+    parsedUrl.search = '';
+    parsedUrl.hash = '';
+    return parsedUrl.toString();
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * Strips control/format characters, collapses whitespace, strips URL details from
+ * URL-valued titles, and caps untrusted tab titles.
+ */
+export const sanitizeMemoryPageTitle = (value: string): string => {
+  const collapsed = collapseWhitespace(value.replaceAll(/[\p{Cc}\p{Cf}]/gu, ' '));
+  const normalized = stripUrlDetailsFromTitle(collapsed);
+  if (normalized.length <= MAX_MEMORY_PAGE_TITLE_LENGTH) {
+    return normalized;
+  }
+
+  return collapseWhitespace(normalized.slice(0, MAX_MEMORY_PAGE_TITLE_LENGTH));
+};
 
 export interface AgentMemory {
   id: string;
@@ -36,7 +72,7 @@ export const agentMemorySchema = z
     createdAt: z.number(),
     id: z.string().min(1),
     note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string(),
+    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
     pageUrl: z.string(),
     text: z.string(),
     truncated: z.boolean().optional(),
@@ -47,7 +83,7 @@ export const agentMemoryInputSchema = z
   .object({
     createdAt: z.number(),
     note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string(),
+    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
     pageUrl: z.string(),
     text: z.string(),
     truncated: z.boolean().optional(),
@@ -60,14 +96,12 @@ export const pendingAgentMemoryDraftSchema = z
   .object({
     createdAt: z.number(),
     note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
-    pageTitle: z.string(),
+    pageTitle: z.string().transform(sanitizeMemoryPageTitle),
     pageUrl: z.string(),
     text: z.string(),
     truncated: z.boolean().optional(),
   })
   .strip();
-
-const collapseWhitespace = (value: string): string => value.trim().replaceAll(/\s+/g, ' ');
 
 const singleLinePreview = (value: string, maxLength: number): string => {
   const collapsed = collapseWhitespace(value);
@@ -103,7 +137,7 @@ const memoryTokenMatches = (queryToken: string, storedToken: string): boolean =>
 export const parseMemorySearchTokens = (query: string): string[] => tokenizeMemoryText(query);
 
 export const extractMemorySearchTokens = (memory: AgentMemory): string[] =>
-  tokenizeMemoryText(`${memory.text} ${memory.note ?? ''} ${memory.pageTitle} ${memory.pageUrl}`);
+  tokenizeMemoryText(`${memory.text} ${memory.note ?? ''} ${memory.pageUrl}`);
 
 export const memoryTokensMatchSearchTokens = (
   tokens: readonly string[],
@@ -168,7 +202,7 @@ export const buildPendingMemoryDraft = ({
 
   return {
     createdAt: now,
-    pageTitle,
+    pageTitle: sanitizeMemoryPageTitle(pageTitle),
     pageUrl: pageUrl === '' ? '' : sanitizeTabContextUrl(pageUrl),
     text,
     ...(truncated ? { truncated: true } : {}),

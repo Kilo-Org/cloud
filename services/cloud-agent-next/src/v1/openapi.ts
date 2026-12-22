@@ -1,3 +1,4 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { z } from 'zod';
 import { FACTORY_WORKFLOW_ROUTES, V1_ROUTES, type V1RouteId } from './scopes.js';
 import {
@@ -173,7 +174,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     input: createSandboxSchema.extend({
       repositories: z
         .array(repositorySchema.extend({ platform: z.enum(['github', 'gitlab']) }))
-        .max(100)
+        .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
         .optional(),
     }),
     success: CREATED_SANDBOX,

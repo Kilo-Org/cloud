@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import {
-  AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_HEARTBEAT_MS,
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
@@ -380,7 +379,14 @@ export function createStackLink(input: {
   const pending = new Map<string, Pending>();
   const pendingEgressDiagnostics: EgressDiagnosticsMessage[] = [];
   let ready: LinkSocket | undefined;
-  const grants = createGrantRegistry({ audit, forwardScm, resolveSecret, now });
+  let closeExpiredSession: (() => void) | undefined;
+  const grants = createGrantRegistry({
+    audit,
+    forwardScm,
+    resolveSecret,
+    now,
+    onExpired: () => closeExpiredSession?.(),
+  });
   /** The proxy runs one link, so these counters are the process-wide in-flight count. */
   let bodyDecisions = 0;
   const bodyDecisionsBySandbox = new Map<string, number>();
@@ -426,7 +432,6 @@ export function createStackLink(input: {
     let state: 'challenge' | 'proving' | 'ready' = 'challenge';
     let phase: 'connecting' | 'challenge' | 'proving' | 'snapshot' | 'ready' =
       socket.readyState === SOCKET_OPEN ? 'challenge' : 'connecting';
-    let renewedAt = now();
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let terminalFailure = false;
     let finished = false;
@@ -474,25 +479,24 @@ export function createStackLink(input: {
         if (state !== 'proving') return fail('unexpected_message');
         clearTimeout(handshakeTimeout);
         grants.replace(message.grants, message.freshForMs);
-        renewedAt = now();
         state = 'ready';
         phase = 'ready';
+        closeExpiredSession = closeStale;
         failureWindows.clear();
         ready = socket;
         flushPendingEgressDiagnostics(socket);
         input.onReady?.();
         heartbeat = setInterval(() => {
-          // A socket without renewals is dead even if it has not closed; the grants have expired.
-          if (now() - renewedAt > AWS_STACK_PROXY_FRESHNESS_MS) {
-            reportFailure('stale_link');
-            socket.close(4408, 'stale link');
-          } else send(socket, { type: 'heartbeat' });
+          // The grant registry is the single source of truth for link freshness.
+          if (!grants.fresh()) return closeStale();
+          send(socket, { type: 'heartbeat' });
         }, AWS_STACK_PROXY_HEARTBEAT_MS);
         return;
       }
       if (state !== 'ready') return fail('unexpected_message');
       switch (message.type) {
         case 'grant':
+          if (!grants.fresh()) return closeStale();
           grants.put(message.grant);
           return;
         case 'revoke':
@@ -504,8 +508,7 @@ export function createStackLink(input: {
           });
           return;
         case 'renew':
-          grants.renew(message.freshForMs);
-          renewedAt = now();
+          if (!grants.renew(message.freshForMs)) return closeStale();
           return;
         case 'audit_result':
         case 'scm_result':
@@ -545,6 +548,7 @@ export function createStackLink(input: {
       proving.abort();
       signal.removeEventListener('abort', abort);
       if (ready === socket) ready = undefined;
+      if (closeExpiredSession === closeStale) closeExpiredSession = undefined;
       if (!signal.aborted && !terminalFailure) {
         terminalFailure = true;
         logLinkFailure('socket_closed', closeEventDetail(event));
@@ -552,6 +556,16 @@ export function createStackLink(input: {
       if (reachedReady) input.onDisconnected?.();
       for (const entry of pending.values()) entry.reject(new ControlPlaneUnavailable());
       closed.resolve(reachedReady);
+    };
+    const closeStale = () => {
+      if (finished || state !== 'ready') return;
+      reportFailure('stale_link');
+      try {
+        socket.close(4408, 'stale link');
+      } catch {
+        // A half-open socket may refuse close; finish still releases the session below.
+      }
+      finish();
     };
     const onSocketError = (event?: unknown) => {
       if (finished) return;

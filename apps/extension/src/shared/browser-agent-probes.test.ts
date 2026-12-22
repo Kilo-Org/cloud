@@ -10,6 +10,7 @@ import {
   invalidateIsolatedWorldCache,
   readFrameAgentProbes,
   sensitiveTargetsOf,
+  targetArgumentsOf,
 } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 
@@ -146,6 +147,22 @@ describe('sensitive target arguments', () => {
         target: 'e1',
       })
     ).toStrictEqual(['e1', 'e3', 'e2']);
+  });
+
+  it('extracts fill_form targets despite non-string properties and malformed entries', () => {
+    const args = {
+      fields: [
+        { element: 7, name: false, target: 'e2', type: null, value: true },
+        { target: 'e1', value: 42 },
+        'not-a-field',
+        null,
+        { target: '', value: 'x' },
+        { target: 'e2', value: { nested: true } },
+      ],
+    };
+
+    expect(targetArgumentsOf(args, ['target'])).toStrictEqual(['e2', 'e1']);
+    expect(sensitiveTargetsOf('browser_fill_form', args)).toStrictEqual(['e2', 'e1']);
   });
 });
 

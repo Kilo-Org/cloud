@@ -13,6 +13,12 @@ const model = z.object({ id: z.string(), providerID: z.string(), variant: z.stri
  * schema drops it instead of carrying it.
  */
 export const KILO2_ERROR_BODY_MAX_LENGTH = 4096;
+/**
+ * Upper bound for every Kilo v2 identifier that becomes a storage key segment
+ * or SQLite entity id. Normal ids are far shorter; the bound keeps a hostile
+ * sandbox from minting an unbounded index key.
+ */
+export const KILO2_IDENTIFIER_MAX_LENGTH = 256;
 const error = z.object({
   type: z.string(),
   message: z.string(),
@@ -82,7 +88,7 @@ const content = z
   .passthrough();
 export const kilo2MessageSchema = z
   .object({
-    id: z.string().startsWith(MESSAGE_ID_PREFIX),
+    id: z.string().startsWith(MESSAGE_ID_PREFIX).max(KILO2_IDENTIFIER_MAX_LENGTH),
     type: z.string(),
     time: z.object({ created: timestamp, completed: timestamp.optional() }).passthrough(),
     text: z.string().optional(),
@@ -109,8 +115,8 @@ export type Kilo2Message = z.infer<typeof kilo2MessageSchema>;
  * no workspace packages.
  */
 export const kilo2SessionSchema = z.object({
-  id: z.string().startsWith(KILO_SESSION_ID_PREFIX),
-  parentID: z.string().optional(),
+  id: z.string().startsWith(KILO_SESSION_ID_PREFIX).max(KILO2_IDENTIFIER_MAX_LENGTH),
+  parentID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH).optional(),
   location: z.object({ directory: z.string() }),
   title: z.string().optional(),
   agent: z.string().optional(),
@@ -151,7 +157,7 @@ export const kilo2PermissionSchema = z.object({
   source: z.object({ type: z.literal('tool'), messageID: z.string(), id: z.string() }).optional(),
 });
 export const kilo2EventSchema = z.object({
-  id: z.string(),
+  id: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
   type: z.string(),
   created: timestamp.optional(),
   location: z.object({ directory: z.string() }).optional(),
@@ -165,15 +171,15 @@ export const kilo2ConversationSourceSchema = z.object({
 });
 export const kilo2ConversationMessageSchema = z
   .object({
-    sessionID: z.string(),
+    sessionID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
     source: kilo2ConversationSourceSchema,
     message: kilo2MessageSchema,
-    parentID: z.string().optional(),
+    parentID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH).optional(),
   })
   .refine(value => value.sessionID === value.source.session.id);
 export const kilo2ConversationEventSchema = z
   .object({
-    sessionID: z.string(),
+    sessionID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
     source: z.object({ version: z.literal('v2') }),
     event: kilo2EventSchema,
   })

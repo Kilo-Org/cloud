@@ -54,7 +54,14 @@ import {
   verifyKiloTokenForResource,
 } from './kilo-token-policy';
 import { verifyKiloToken } from './kilo-token';
-import { AttachmentsSchema, CLOUD_AGENT_ATTACHMENT_MAX_COUNT } from './cloud-agent-attachments';
+import {
+  AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  getPromptMimeForExtension,
+  getPromptMimeForFilename,
+} from './cloud-agent-attachments';
 
 const now = 1_900_000_000;
 const secret = 'fixture-only-cloud-agent-authority-secret';
@@ -886,7 +893,6 @@ describe('environment setup authority', () => {
   const updateDraft = {
     runId: setupRunId,
     expectedRevision: 3,
-    requiredHosts: ['registry.npmjs.org'],
   };
   const verificationLaunch = {
     ...launch,
@@ -961,6 +967,25 @@ describe('environment setup authority', () => {
     expect(schema).toMatchObject({ additionalProperties: false });
     expect(schema).not.toHaveProperty('properties.runId');
     expect(schema).toHaveProperty('required', expect.arrayContaining(['expectedRevision']));
+  });
+
+  it('rejects agent network host requests and required host updates', () => {
+    const requestNetworkHosts = 'cloudEnvironments.setupRuns.agent.requestNetworkHosts';
+    const updateDraftProcedure = 'cloudEnvironments.setupRuns.agent.updateDraft';
+    expect(cloudAgentAuthorityProcedures(setupScope)).not.toContain(requestNetworkHosts);
+    expect(() => cloudAgentAuthorityInputSchema(setupScope, requestNetworkHosts)).toThrow();
+    expect(() =>
+      validateCloudAgentAuthorityRequest(setupScope, requestNetworkHosts, {
+        runId: setupRunId,
+        hosts: [{ host: 'registry.npmjs.org', reason: 'Install dependencies' }],
+      })
+    ).toThrow();
+    expect(() =>
+      validateCloudAgentAuthorityRequest(setupScope, updateDraftProcedure, {
+        ...updateDraft,
+        requiredHosts: ['registry.npmjs.org'],
+      })
+    ).toThrow();
   });
 
   it('allows only a matching draft and verification launch pair', () => {
@@ -1482,6 +1507,16 @@ describe('cloud agent attachment policy', () => {
       ).toBe(false);
     }
   );
+
+  it('resolves prompt and download MIME from the single canonical extension table', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.html).toBe('text/plain');
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.xml).toBe('text/plain');
+    expect(getPromptMimeForExtension('HTML')).toBe('text/plain');
+    expect(getPromptMimeForFilename(filename('html'))).toBe('text/plain');
+    expect(getPromptMimeForFilename(filename('svg'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(getPromptMimeForFilename(filename('bin'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(getPromptMimeForFilename(filename('zip'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+  });
 
   it('enforces the per-message count limit', () => {
     const files = Array.from(

@@ -1882,6 +1882,115 @@ describe('stack proxy link fault injection', () => {
       await f.stop();
     }
   });
+
+  for (const scenario of seededOrder(
+    [
+      { freshForMs: 30_000, halfOpen: true },
+      { freshForMs: 12_000, halfOpen: false },
+    ],
+    FAULT_SEED
+  )) {
+    const { freshForMs, halfOpen } = scenario;
+    it(`closes stale link on delayed renewal after expiry for freshForMs=${freshForMs} and restores grants on reconnect`, async () => {
+      vi.useFakeTimers();
+      const lines: string[] = [];
+      const onReady = vi.fn();
+      const onDisconnected = vi.fn();
+      const sockets: FakeSocket[] = [];
+      const f = link({
+        log: line => lines.push(line),
+        onReady,
+        onDisconnected,
+        connect: url => {
+          const socket = new FakeSocket(url);
+          socket.dropCloseHandshake = halfOpen && sockets.length === 0;
+          sockets.push(socket);
+          return socket;
+        },
+      });
+      const first = sockets[0];
+      if (!first) throw new Error('Missing socket');
+      first.receive({ type: 'challenge', nonce });
+      await flushMicrotasks();
+      expect(first.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+      first.receive({ type: 'snapshot', grants: [grant], freshForMs });
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(f.stack.grants.fresh()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(freshForMs);
+      expect(f.stack.grants.fresh()).toBe(false);
+      expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+      expect(first.closed).toBe(4408);
+      expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link' });
+      expect(onDisconnected).toHaveBeenCalledTimes(1);
+
+      // A delayed renewal on the stale socket never resurrects the wiped grants.
+      first.receive({ type: 'renew', freshForMs });
+      await flushMicrotasks();
+      expect(f.stack.grants.fresh()).toBe(false);
+      expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+      expect(first.closed).toBe(4408);
+
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      const second = sockets[1];
+      if (!second) throw new Error('Missing reconnected socket');
+      second.receive({ type: 'challenge', nonce });
+      await flushMicrotasks();
+      expect(second.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+      second.receive({ type: 'snapshot', grants: [grant], freshForMs });
+      expect(f.stack.grants.fresh()).toBe(true);
+      expect(f.stack.grants.lookup(grant.address)?.sandboxId).toBe(grant.sandboxId);
+      expect(onReady).toHaveBeenCalledTimes(2);
+      await f.stop();
+    });
+  }
+
+  it('closes a half-open link when a same-tick renewal lands on the grant expiry boundary', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const lines: string[] = [];
+    const onReady = vi.fn();
+    const onDisconnected = vi.fn();
+    const sockets: FakeSocket[] = [];
+    const f = link({
+      log: line => lines.push(line),
+      onReady,
+      onDisconnected,
+      connect: url => {
+        const socket = new FakeSocket(url);
+        socket.dropCloseHandshake = sockets.length === 0;
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const first = sockets[0];
+    if (!first) throw new Error('Missing socket');
+    first.receive({ type: 'challenge', nonce });
+    await flushMicrotasks();
+    first.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    expect(onReady).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(start + 30_000);
+    first.receive({ type: 'renew', freshForMs: 30_000 });
+    await flushMicrotasks();
+    expect(first.closed).toBe(4408);
+    expect(f.stack.grants.fresh()).toBe(false);
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link' });
+
+    // The session finishes despite the dropped close handshake and reconnects for a fresh snapshot.
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    const second = sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    second.receive({ type: 'challenge', nonce });
+    await flushMicrotasks();
+    second.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    expect(f.stack.grants.fresh()).toBe(true);
+    expect(f.stack.grants.lookup(grant.address)?.sandboxId).toBe(grant.sandboxId);
+    expect(onReady).toHaveBeenCalledTimes(2);
+    await f.stop();
+  });
 });
 
 describe('stack proxy egress over real sockets', () => {

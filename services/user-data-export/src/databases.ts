@@ -1,5 +1,9 @@
 import { databaseTypeParsers, getWorkerDb, pg } from '@kilocode/db/client';
 import { organizationExportAccess } from '@kilocode/db/organization-export-access';
+import {
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  type UserDataExportStatus,
+} from '@kilocode/worker-uts-auth';
 import { sql } from 'drizzle-orm';
 import { logExportEvent, safeError, setSpanFields, withSpan } from './observability';
 import type { ReplicaQuery } from './source-adapters';
@@ -17,6 +21,7 @@ export type PendingOutboxClaim = OutboxClaim & { export_id: string; generation: 
 // available_at is the retry time or the current dispatch lease deadline. Keep updated_at
 // monotonic across every update so its exact PostgreSQL value fences older producers.
 const nextOutboxVersion = sql`GREATEST(clock_timestamp(), outbox.updated_at + interval '1 microsecond')`;
+const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 
 function liveOutboxClaim(claim: OutboxClaim) {
   return sql`outbox.id = ${claim.id} AND outbox.updated_at = ${claim.version}
@@ -30,7 +35,7 @@ export type ExportJob = {
   subject_type: 'user' | 'organization';
   /** Set exactly when subject_type is 'organization'; a CHECK constraint enforces it. */
   organization_id: string | null;
-  status: 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
+  status: UserDataExportStatus;
   snapshot_at: string;
   requested_at: string;
   current_source: string | null;
@@ -93,7 +98,7 @@ export function createStateDb(binding: HyperdriveBinding) {
             lease_token = ${leaseToken}, lease_expires_at = now() + interval '16 minutes',
             attempt_count = attempt_count + 1, started_at = COALESCE(started_at, now()), updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
+          AND status IN (${activeStatusesSql})
           AND (lease_expires_at IS NULL OR lease_expires_at < now())
         RETURNING id, kilo_user_id, subject_type, organization_id, status, snapshot_at, requested_at,
           current_source, source_cursor, multipart_upload_id,
@@ -222,7 +227,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           last_error_redacted = ${redactedMessage},
           lease_token = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
+          AND status IN (${activeStatusesSql})
       `);
     },
     async markLeasedExportFailed(input: {
@@ -247,7 +252,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         INNER JOIN user_data_exports exports
           ON exports.id = outbox.export_id
           AND exports.dispatch_generation = outbox.generation
-          AND exports.status IN ('queued', 'processing', 'finalizing')
+          AND exports.status IN (${activeStatusesSql})
         WHERE outbox.sent_at IS NULL AND outbox.available_at <= now()
         ORDER BY outbox.created_at, outbox.id
         LIMIT 100
@@ -263,7 +268,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           INNER JOIN user_data_exports exports
             ON exports.id = outbox.export_id
             AND exports.dispatch_generation = outbox.generation
-            AND exports.status IN ('queued', 'processing', 'finalizing')
+            AND exports.status IN (${activeStatusesSql})
           WHERE outbox.sent_at IS NULL AND outbox.available_at <= now()
           ORDER BY outbox.created_at, outbox.id
           LIMIT 100
@@ -275,7 +280,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         WHERE outbox.id = due.id
           AND user_data_exports.id = outbox.export_id
           AND user_data_exports.dispatch_generation = outbox.generation
-          AND user_data_exports.status IN ('queued', 'processing', 'finalizing')
+          AND user_data_exports.status IN (${activeStatusesSql})
         RETURNING outbox.id, outbox.export_id, outbox.generation, outbox.updated_at::text AS version
       `);
       return rows.rows;
@@ -299,7 +304,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         FROM user_data_exports
         WHERE user_data_exports.id = outbox.export_id
           AND user_data_exports.dispatch_generation = outbox.generation
-          AND user_data_exports.status IN ('queued', 'processing', 'finalizing')
+          AND user_data_exports.status IN (${activeStatusesSql})
           AND outbox.export_id = ${input.exportId}
           AND outbox.generation = ${input.generation}
           AND outbox.operation = ${input.operation}

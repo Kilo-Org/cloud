@@ -165,5 +165,6 @@ export type SlashCommandCatalogStatus = {
   overLimit: boolean;
 };
 
+export * from './active-session';
 export * from './pr-observations';
 export * from './session-associated-pr';

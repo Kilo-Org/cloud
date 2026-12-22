@@ -64,18 +64,13 @@ export function notifyUserSessionEvent(
         : event.type === 'session.deleted'
           ? event.data
           : undefined;
-    const events: SessionEventPayload[] = [event];
-    if (session?.parentSessionId === null && session.worktreeId) {
-      events.push({ type: 'workspace.updated', data: { worktreeId: session.worktreeId } });
-    }
-    for (const notification of events) {
+    const send = async (notification: SessionEventPayload, retire?: true) => {
       try {
         const stub = getUserConnectionDO(env, { kiloUserId });
-        if (retireSession && notification === event) {
-          await stub.notifySessionEvent(notification, retireSession);
-        } else {
-          await stub.notifySessionEvent(notification);
+        if (retire) {
+          return await stub.notifySessionEvent(notification, retire);
         }
+        return await stub.notifySessionEvent(notification);
       } catch (error) {
         console.error('Failed to notify session event (non-fatal)', {
           event: notification.type,
@@ -88,8 +83,17 @@ export function notifyUserSessionEvent(
                 : { worktreeId: notification.data.worktreeId }),
           error: error instanceof Error ? error.message : String(error),
         });
+        return null;
       }
-    }
+    };
+
+    const primary = await send(event, retireSession ? true : undefined);
+    if (session?.parentSessionId !== null || !session.worktreeId) return;
+
+    // An organization-scoped session must not leak a derived unscoped workspace
+    // update when its primary event was refused or reached no socket.
+    if (session.organizationId !== null && !(primary && primary.delivered > 0)) return;
+    await send({ type: 'workspace.updated', data: { worktreeId: session.worktreeId } });
   };
 
   const promise = notify();

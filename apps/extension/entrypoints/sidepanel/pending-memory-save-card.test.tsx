@@ -86,6 +86,25 @@ describe('memory save card selection preview', () => {
     cleanup();
   });
 
+  it('shows the full sanitized page title before approval and hides empty titles', () => {
+    const rawTitle = `  Evil\u202E\u0007\nPage Title  ${'x'.repeat(250)}`;
+    const expectedTitle = `Evil Page Title ${'x'.repeat(200 - 'Evil Page Title '.length)}`;
+    setDraft(memoryDraft({ pageTitle: rawTitle }));
+
+    const { container, getByText, queryByText, rerender } = render(
+      createElement(PendingMemorySaveCard),
+      { wrapper: createWrapper(store) }
+    );
+
+    expect(getByText('Page title')).toBeDefined();
+    expect(container.textContent).toContain(expectedTitle);
+    expect(container.textContent).not.toContain('\u202E');
+
+    setDraft(memoryDraft({ pageTitle: '  \u202E  ' }));
+    rerender(createElement(PendingMemorySaveCard));
+    expect(queryByText('Page title')).toBeNull();
+  });
+
   it('renders short drafts without a truncation notice or toggle', () => {
     setDraft(memoryDraft({ text: 'Line one\nLine two\nLine three' }));
 

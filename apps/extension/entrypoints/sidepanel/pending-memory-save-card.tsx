@@ -2,7 +2,7 @@ import { storage } from '#imports';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
+import { MAX_MEMORY_NOTE_LENGTH, sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import {
   decidePendingApproval,
@@ -152,6 +152,8 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   const noteCount = deriveNoteCharacterCount(note);
   const selectionPreview =
     pendingDraft === undefined ? undefined : buildDraftSelectionPreview(pendingDraft.text);
+  const pageTitle =
+    pendingDraft === undefined ? '' : sanitizeMemoryPageTitle(pendingDraft.pageTitle);
 
   return (
     <div
@@ -211,6 +213,12 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
 
                 {pendingDraft === undefined || selectionPreview === undefined ? null : (
                   <>
+                    {pageTitle === '' ? null : (
+                      <div className="space-y-1">
+                        <p className="type-label text-foreground-muted">Page title</p>
+                        <p className="type-body break-words text-foreground">{pageTitle}</p>
+                      </div>
+                    )}
                     <div className="space-y-1">
                       <p className="type-label text-foreground-muted">Selection</p>
                       <p className="type-body whitespace-pre-wrap break-words text-foreground">

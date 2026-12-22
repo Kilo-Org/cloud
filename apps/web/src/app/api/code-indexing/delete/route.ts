@@ -92,7 +92,12 @@ export async function POST(request: NextRequest) {
       ...(uts && { uts }),
     });
     // Keep the selected session's refusal; tRPC error mapping loses its response headers.
-    if ((auth.utsBrowserRefusal === true || auth.utsRefusal) && auth.authFailedResponse) {
+    if (
+      (auth.utsBrowserRefusal === true ||
+        auth.utsRefusal ||
+        auth.sessionCheckUnavailable !== undefined) &&
+      auth.authFailedResponse
+    ) {
       return auth.authFailedResponse;
     }
     const refusal = contextAuthRefusal(auth, request.headers);

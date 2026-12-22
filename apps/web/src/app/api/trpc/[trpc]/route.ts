@@ -2,7 +2,10 @@ import { TRPCError, getErrorShape, transformTRPCResponse, type ProcedureType } f
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { UtsBrowserSessionRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { KILO_API_UTS_REFUSAL_HEADERS } from '@kilocode/web-shared/lib/trpc/transport';
-import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  SessionCheckUnavailableError,
+  sessionCheckResponseHeaders,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { sessionIngestResponseHeaders } from '@/lib/session-ingest-client';
 import { rootRouter } from '@/routers/root-router';
 import {
@@ -41,6 +44,12 @@ function contextRefusalMeta(
   contextError: TRPCError | null
 ): { status?: number; headers: Record<string, string> } | null {
   if (!(contextError instanceof UtsBrowserSessionRefusal)) {
+    if (contextError?.cause instanceof SessionCheckUnavailableError) {
+      return {
+        status: 503,
+        headers: { 'cache-control': 'no-store', ...sessionCheckResponseHeaders([contextError]) },
+      };
+    }
     return kiloApiUtsResponseMeta(contextError);
   }
   const headers: Record<string, string> = {};

@@ -276,7 +276,9 @@ async function postSystemOne(
   try {
     return await fetch(OPENROUTER_SYSTEM_ONE_URL, {
       method: 'POST',
-      redirect: 'error',
+      // Both routing Workers reject 'error' without fetch_redirect_error. Let requestSystemOne
+      // reject the 3xx response without forwarding credentials or the prompt to another URL.
+      redirect: 'manual',
       headers: {
         ...client.attributionHeaders,
         Authorization: `Bearer ${client.apiKey}`,

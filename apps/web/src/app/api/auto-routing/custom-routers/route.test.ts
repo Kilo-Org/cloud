@@ -44,7 +44,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { NextRequest, type NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { staffStepUpRefusal } from '@/tests/helpers/staff-refusal.helper';
 import { MAX_CUSTOM_ROUTER_BODY_BYTES, lockOwner } from '@/lib/auto-routing-custom-routers';
@@ -363,6 +363,26 @@ describe('/api/auto-routing/custom-routers', () => {
     );
 
     expect(response.status).toBe(201);
+  });
+
+  test('an unchecked legacy bearer keeps its 503 and Retry-After', async () => {
+    const refused = NextResponse.json(
+      { success: false, error: 'Account check unavailable' },
+      { status: 503, headers: { 'retry-after': '60' } }
+    );
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: refused,
+      sessionCheckUnavailable: { retryAfterSeconds: 60 },
+      authorizationRefused: true,
+      credentialsRejected: false,
+    } as never);
+
+    const response = await listRouters(request(''));
+
+    expect(response).toBe(refused);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
   });
 
   test('explains how to add a personal model whose only provider requires BYOK', async () => {

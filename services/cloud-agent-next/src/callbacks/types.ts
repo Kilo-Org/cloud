@@ -1,12 +1,42 @@
-import type {
-  CallbackTextTruncation,
-  ExecutionCallbackPayload,
+import {
+  ExecutionCallbackPayloadSchema,
+  CallbackTextTruncationSchema,
+  type CallbackTextTruncation,
+  type ExecutionCallbackPayload,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { isWorkspaceCallbackTargetUrl } from '@kilocode/worker-utils/cloud-agent-authority';
 import { ChildQuestionSchema } from '@kilocode/worker-utils/cloud-agent-child-callback';
+import {
+  SECURITY_CALLBACK_BINDING_TARGET,
+  SecurityCallbackAttemptSchema,
+  type SecurityCallbackAttempt,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { z } from 'zod';
-import type { SecurityCallbackAttempt } from '@kilocode/worker-utils/security-callback-binding';
+import { isCanonicalMessageId } from '../shared/message-id.js';
 
-export type { CallbackTextTruncation, ExecutionCallbackPayload };
+export {
+  ExecutionCallbackPayloadSchema,
+  CallbackTextTruncationSchema,
+  type CallbackTextTruncation,
+  type ExecutionCallbackPayload,
+};
+
+export const CallbackTargetSchema = z
+  .object({
+    url: z.string().url(),
+    headers: z.record(z.string(), z.string()).optional(),
+    launchingSessionId: z.string().optional(),
+    securityCallback: SecurityCallbackAttemptSchema.optional(),
+  })
+  .refine(
+    target =>
+      target.url === SECURITY_CALLBACK_BINDING_TARGET
+        ? target.securityCallback !== undefined &&
+          target.headers === undefined &&
+          target.launchingSessionId === undefined
+        : target.securityCallback === undefined,
+    'Invalid security callback binding target'
+  );
 
 export type CallbackTarget = {
   url: string;
@@ -22,6 +52,26 @@ export type CallbackJob = {
   /** Server-owned routing context. Persisted once so queue retries reuse the same parent turn. */
   parentSession?: { userId: string; messageId: string };
 };
+
+export const CallbackJobSchema: z.ZodType<CallbackJob> = z
+  .object({
+    target: CallbackTargetSchema.passthrough(),
+    payload: ExecutionCallbackPayloadSchema.passthrough(),
+    webhookAuth: z.enum(['sts', 'legacy']).optional(),
+    /** Server-owned routing context. Persisted once so queue retries reuse the same parent turn. */
+    parentSession: z
+      .object({
+        userId: z.string().min(1),
+        messageId: z.string().refine(isCanonicalMessageId),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .refine(job => !isWorkspaceCallbackTargetUrl(job.target.url) || job.parentSession !== undefined, {
+    message: 'Workspace callback target requires valid parentSession routing context',
+    path: ['parentSession'],
+  })
+  .passthrough();
 
 export const interactionCallbackJobSchema = z.object({
   type: z.literal('interaction'),

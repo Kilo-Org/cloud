@@ -64,21 +64,6 @@ export function assertBuildActive(
   return assertBuildRowActive(deps, current, environmentId);
 }
 
-/** The stored grant names this build's provider, allocation, actor, owner and outbound identity. */
-export function grantMatchesIssue(grant: BuildScmGrant, issue: BuildScmIssue): boolean {
-  const { owner } = issue;
-  return (
-    grant.provider === issue.provider &&
-    grant.environmentId === owner.environmentId &&
-    grant.buildId === owner.buildId &&
-    grant.allocationId === owner.allocationId &&
-    grant.sandboxId === owner.sandboxId &&
-    grant.userId === owner.userId &&
-    grant.orgId === owner.orgId &&
-    grant.outboundContainerId === issue.outboundContainerId
-  );
-}
-
 function aliasSources(grant: BuildScmGrant): EnvironmentBuildGit[] {
   return grantScmEntries(grant).map(entry => {
     if (entry.repository.type === 'git' || !entry.scm.alias) throw new BuilderStateInvalidError();

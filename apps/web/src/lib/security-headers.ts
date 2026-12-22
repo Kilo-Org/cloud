@@ -1,3 +1,5 @@
+import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
+
 export type ContentSecurityPolicyOptions = {
   isDevelopment?: boolean;
   connectSrcUrls?: Array<string | undefined>;
@@ -146,7 +148,7 @@ export function buildContentSecurityPolicy({
       'https://openrouter.ai',
       'https://t0.gstatic.com/faviconV2',
       'https://placehold.co/100',
-      'https://7nyt0uhk7sse4zvn.public.blob.vercel-storage.com/docs-assets/static/docs/ai-gateway/logos/',
+      VERCEL_LOGO_BASE,
       KILO_CHAT_R2_ATTACHMENT_ORIGIN,
     ],
     'style-src': ["'self'", "'unsafe-inline'"],

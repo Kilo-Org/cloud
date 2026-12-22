@@ -16,6 +16,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import type { Endpoint } from '@kilocode/db/schema-types';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
 
 const MODEL_SLUG = 'nvidia/nemotron-3-super-120b-a12b';
 
@@ -385,6 +386,33 @@ describe('injectVercelModels with providers only Vercel lists', () => {
       },
     ];
   }
+
+  test('uses synced logos only for Vercel-only providers and keeps initials on a miss', async () => {
+    const providers: ProviderModelData = nvidiaProviderModelData();
+    const logo = `${VERCEL_LOGO_BASE}different-name.png?v=42`;
+    await injectVercelModels({
+      vercelModels: {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: 'NVIDIA Nemotron',
+          endpoints: ['nvidia', 'runinfra', 'boundless'].map(provider_name => ({ provider_name })),
+        },
+      },
+      openRouterCatalogModels: [],
+      openRouterModelIds: [MODEL_SLUG],
+      providerModelData: providers,
+      vercelModelIdOverrides: new Map(),
+      vercelProviderLogos: new Map([
+        ['runinfra', logo],
+        ['nvidia', logo],
+      ]),
+      updatedAt: '2026-11-02T00:00:00.000Z',
+    });
+    const icons = new Map(providers.map(({ provider }) => [provider.slug, provider.icon?.url]));
+    expect(icons.get('runinfra')).toBe(logo);
+    expect(icons.get('boundless')).toBe('https://placehold.co/100?text=BO&font=roboto');
+    expect(icons.get('nvidia')).toBeUndefined();
+  });
 
   test('adds providers that only serve snapshot models through Vercel', async () => {
     const providerModelData = nvidiaProviderModelData();

@@ -18,6 +18,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-provider-models-with-aliases';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import { vercelProviderLogosSource } from './vercel-provider-logos';
+import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
 import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import {
@@ -96,6 +98,25 @@ function modelsDevCatalog() {
   );
 }
 
+function logoCatalog() {
+  return Object.fromEntries(
+    Array.from({ length: 60 }, (_, i) => [
+      `provider-${i}`,
+      `${VERCEL_LOGO_BASE}brand-${i}.png?v=123`,
+    ])
+  );
+}
+
+function logoPage(logoUrls: Record<string, unknown>) {
+  const record = `6a:${JSON.stringify(['$', 'component', null, { children: ['$', { logoUrls }] }])}\n`;
+  const split = record.indexOf('brand-0') + 3;
+  return new Response(
+    [record.slice(0, split), record.slice(split)]
+      .map(chunk => `<script>self.__next_f.push(${JSON.stringify([1, chunk])})</script>`)
+      .join('')
+  );
+}
+
 function hoursAgo(hours: number) {
   return new Date(Date.now() - hours * HOUR_MS).toISOString();
 }
@@ -137,6 +158,7 @@ beforeEach(async () => {
     ],
     [openRouterGatewayModelsSource.url, () => Response.json(gatewayModels())],
     [vercelGatewayModelsSource.url, () => Response.json(gatewayModels())],
+    [vercelProviderLogosSource.url, () => logoPage(logoCatalog())],
     [openRouterProvidersSource.url, () => Response.json({ data: providers(10) })],
     [
       openRouterZdrSource.url,
@@ -173,6 +195,36 @@ afterEach(() => {
 });
 
 describe('refreshMetadataCache', () => {
+  it('caches only trusted logo URLs from the split Vercel page and keeps them on a failed refresh', async () => {
+    const { url, parse } = vercelProviderLogosSource;
+    const logos = logoCatalog();
+    respond(url, () =>
+      logoPage({
+        ...logos,
+        'display name': logos['provider-0'],
+        external: 'https://untrusted.invalid/logo.png',
+        outside: `${VERCEL_LOGO_BASE}../other.png`,
+        malformed: { url: 'invalid' },
+      })
+    );
+    await refreshMetadataCache();
+    const stored = await readRow(url);
+    expect(stored.data).toEqual(logos);
+    expect(parse(stored.data).get('provider-0')).toBe(logos['provider-0']);
+
+    for (const broken of [
+      () => new Response('<html>changed layout</html>'),
+      () => logoPage({ only: logos['provider-0'] }),
+    ]) {
+      respond(url, broken);
+      await expect(refreshMetadataCache()).resolves.toMatchObject({
+        failed_count: 1,
+        stale_count: 0,
+      });
+      expect(await readRow(url)).toEqual(stored);
+    }
+  });
+
   it('does not log a credential echoed by metadata transport errors', async () => {
     const url = openRouterGatewayModelsSource.url;
     respond(url, () => {

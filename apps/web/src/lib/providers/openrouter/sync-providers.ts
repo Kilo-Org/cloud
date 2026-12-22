@@ -3,6 +3,7 @@ import { openRouterModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gate
 import {
   assertMinimumCount,
   getMetadata,
+  readStoredMetadata,
   type MetadataSource,
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
@@ -91,6 +92,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
+import { vercelProviderLogosSource } from '@/lib/providers/metadata-cache/vercel-provider-logos';
 
 export const openRouterProvidersSource: MetadataSource<OpenRouterProvider[]> = {
   url: 'https://openrouter.ai/api/frontend/v1/all-providers',
@@ -274,6 +276,7 @@ export async function renderProviders(params: {
   zdrRoutes: ZdrRoutes | null;
   openRouterCatalogModels: OpenRouterCatalogModel[];
   vercelModels: GatewayModelMap;
+  vercelProviderLogos?: ReadonlyMap<string, string> | null;
   vercelModelIdOverrides: VercelModelIdOverrides;
   customLlms: CustomLlm[];
 }): Promise<NormalizedOpenRouterResponse> {
@@ -298,6 +301,7 @@ export async function renderProviders(params: {
 
   await injectVercelModels({
     vercelModels,
+    vercelProviderLogos: params.vercelProviderLogos,
     openRouterCatalogModels,
     openRouterModelIds: [
       ...Object.keys(openRouterModels),
@@ -666,7 +670,11 @@ export async function syncAndStoreProviders() {
   const openRouterModels = await fetchGatewayModels(OPENROUTER, openRouterGatewayModelsSource);
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
 
-  const openrouterProviders = await getMetadata(openRouterProvidersSource, readDb);
+  // Logos are optional: a cold cache must never trigger a website fetch during provider sync.
+  const [openrouterProviders, vercelProviderLogos] = await Promise.all([
+    getMetadata(openRouterProvidersSource, readDb),
+    readStoredMetadata(vercelProviderLogosSource, readDb),
+  ]);
   const zdrRoutes = await getMetadata(openRouterZdrSource, readDb).catch((err: unknown) => {
     captureException(err, { tags: { component: 'sync-providers-zdr-endpoints' } });
     console.warn('[sync-providers] ZDR endpoints unavailable; using provider and card policies');
@@ -705,6 +713,7 @@ export async function syncAndStoreProviders() {
       openRouterModels: applyLatestAliasTargets(openRouterModels, targets),
       openRouterCatalogModels: openRouterCatalog.data,
       vercelModels,
+      vercelProviderLogos,
       vercelModelIdOverrides,
       customLlms,
     });

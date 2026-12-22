@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
 import { NormalizedProvider, OpenRouterProvider } from '@kilocode/db/schema-types';
+import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
 import { parseHTML } from 'linkedom';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -110,7 +111,7 @@ it('uses the catalog’s monochrome hint only for trusted provider logos', async
   expect(logos[1].classList.contains('invert')).toBe(false);
 });
 
-it('uses verified Vercel assets only for known providers with placeholder icons', async () => {
+it('renders synced Vercel URLs without guessing asset names from the slug', async () => {
   const { ProviderLogo } = await import('./ProviderLogo');
   const placeholder = 'https://placehold.co/100?text=SC&font=roboto';
   const logo = (providerSlug: string, url: string) =>
@@ -122,7 +123,9 @@ it('uses verified Vercel assets only for known providers with placeholder icons'
     )
       .querySelector('img')
       ?.getAttribute('src');
-  expect(logo('scx-ai', placeholder)).toMatch(/\/ai-gateway\/logos\/scx\.png$/);
+  const synced = `${VERCEL_LOGO_BASE}renamed%20brand.png?v=123`;
+  expect(logo('new-provider', synced)).toBe(synced);
+  expect(logo('scx-ai', placeholder)).toBe(placeholder);
   expect(logo('unknown', placeholder)).toBe(placeholder);
   expect(logo('scx-ai', '/images/custom.svg')).toBe('https://openrouter.ai/images/custom.svg');
 });

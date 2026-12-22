@@ -24,6 +24,7 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://www.edenai.co/',
+    iconTreatment: 'mono',
     training: true,
     retainsPrompts: true,
     termsOfServiceURL: 'https://www.edenai.co/terms',

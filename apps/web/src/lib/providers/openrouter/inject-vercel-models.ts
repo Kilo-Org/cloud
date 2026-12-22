@@ -20,7 +20,7 @@ import {
   maxEndpointPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
-import { providerInitialsUrl } from '@/lib/providers/vercel-logo-url';
+import { vercelProviderIcon } from '@/lib/providers/vercel-provider-logos';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
 export type ProviderModelData = Array<{
@@ -104,10 +104,7 @@ function createVercelOnlyProvider(providerId: string, logoUrl?: string): OpenRou
         privacyPolicyURL: metadata.privacyPolicyURL,
       }),
     },
-    icon: {
-      url: logoUrl ?? providerInitialsUrl(providerId),
-      className: 'rounded-sm',
-    },
+    icon: vercelProviderIcon(providerId, logoUrl),
   };
 }
 

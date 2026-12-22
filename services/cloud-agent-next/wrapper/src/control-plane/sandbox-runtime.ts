@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { fstatSync, opendirSync, readSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,16 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import { SandboxPrepareError, type PreparationManager } from './prepare.js';
 import { SandboxExec } from './sandbox-exec.js';
-import { SandboxFiles, pinWorkspaceDirectory } from './sandbox-files.js';
+import {
+  closePinnedDescriptor,
+  lstatPinnedChildAt,
+  openPinnedDirectory,
+  openPinnedDirectoryAtResult,
+  openPinnedFileAtResult,
+  pinnedDescriptorPath,
+  SandboxFiles,
+  pinWorkspaceDirectory,
+} from './sandbox-files.js';
 import { SandboxTerminals, type SandboxTerminalResult } from './sandbox-terminals.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 
@@ -55,10 +64,7 @@ export type SandboxRuntimeOptions = {
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const MAX_CHANGES_TIMEOUT_MS = 30_000;
 const MAX_GIT_PROBE_BYTES = 16 * 1024;
-const EMPTY_TREE_HASH = {
-  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
-  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
-} as const;
+const MAX_REPOSITORY_ENTRIES = 4096;
 const GIT_CHANGES_ARGS = [
   '--no-pager',
   '--no-optional-locks',
@@ -563,35 +569,88 @@ function killProcessGroup(child: ReturnType<typeof Bun.spawn>): void {
   }
 }
 
-function isMissing(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
-}
-
-async function linkIfPresent(target: string, linkPath: string): Promise<boolean> {
+async function workspaceRoots(directory: string): Promise<string[]> {
+  const roots = new Set([path.resolve(directory)]);
   try {
-    await fs.lstat(target);
-  } catch (error) {
-    if (isMissing(error)) return false;
-    throw error;
+    roots.add(await fs.realpath(directory));
+  } catch {
+    // The pinned open below reports a missing or unreadable workspace.
   }
-  await fs.symlink(target, linkPath);
-  return true;
+  return [...roots];
 }
 
-async function readSmallRepositoryFile(file: string, maxBytes = 4096): Promise<Buffer> {
-  const handle = await fs.open(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+function workspaceRelativePath(directory: string, target: string): string | null {
+  const relative = path.relative(directory, target);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
+  }
+  return relative;
+}
+
+function isSafeEntryName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
   );
+}
+
+function listPinnedDirectoryNames(
+  fd: number,
+  signal: AbortSignal,
+  include: (name: string) => boolean
+): string[] {
+  const directory = opendirSync(pinnedDescriptorPath(fd));
   try {
-    const stat = await handle.stat();
+    const names: string[] = [];
+    let total = 0;
+    for (;;) {
+      if (signal.aborted) throw new Error('Workspace changes were aborted');
+      const entry = directory.readSync();
+      if (entry === null) break;
+      total += 1;
+      if (total > MAX_REPOSITORY_ENTRIES) throw new Error('Invalid repository metadata');
+      if (isSafeEntryName(entry.name) && include(entry.name)) names.push(entry.name);
+    }
+    return names;
+  } finally {
+    directory.closeSync();
+  }
+}
+
+function readPinnedSmallFile(parentFd: number, name: string, maxBytes = 4096): Buffer {
+  const opened = openPinnedFileAtResult(parentFd, name);
+  if (!opened.ok) throw new Error('Invalid repository metadata');
+  try {
+    const stat = fstatSync(opened.fd);
     if (!stat.isFile() || stat.size > maxBytes) throw new Error('Invalid repository metadata');
     const buffer = Buffer.alloc(maxBytes);
-    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+    const bytesRead = readSync(opened.fd, buffer, 0, maxBytes, 0);
     return buffer.subarray(0, bytesRead);
   } finally {
-    await handle.close();
+    closePinnedDescriptor(opened.fd);
   }
+}
+
+async function linkPinnedIfPresent(
+  parentFd: number,
+  name: string,
+  target: string,
+  linkPath: string,
+  signal: AbortSignal
+): Promise<boolean> {
+  if (signal.aborted) throw new Error('Workspace changes were aborted');
+  const pinned = lstatPinnedChildAt(parentFd, name);
+  if (!pinned.ok) {
+    if (pinned.code === 'ENOENT') return false;
+    throw new Error('Invalid repository metadata');
+  }
+  if (pinned.stat.isSymbolicLink()) throw new Error('Invalid repository metadata');
+  await fs.symlink(target, linkPath);
+  return true;
 }
 
 /**
@@ -599,21 +658,47 @@ async function readSmallRepositoryFile(file: string, maxBytes = 4096): Promise<B
  * without repository-controlled attribute, config, or hook lookup paths.
  */
 async function createIsolatedGitDir(
+  directory: string,
   gitDir: string,
   commonDir: string,
-  objectFormat: 'sha1' | 'sha256'
+  objectFormat: 'sha1' | 'sha256',
+  signal: AbortSignal
 ): Promise<string> {
+  if (signal.aborted) throw new Error('Workspace changes were aborted');
   const shadow = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-workspace-git-'));
+  let gitDirFd: number | null = null;
+  let commonDirFd: number | null = null;
+  let infoFd: number | null = null;
   try {
     await fs.chmod(shadow, 0o755);
+    const roots = await workspaceRoots(directory);
+    if (signal.aborted) throw new Error('Workspace changes were aborted');
+    const locate = (target: string): { root: string; relative: string } | null => {
+      for (const root of roots) {
+        const relative = workspaceRelativePath(root, target);
+        if (relative !== null) return { root, relative };
+      }
+      return null;
+    };
+    const gitLocation = locate(gitDir);
+    const commonLocation = locate(commonDir);
+    if (gitLocation === null || commonLocation === null) {
+      throw new Error('Invalid repository metadata');
+    }
+    gitDirFd = openPinnedDirectory(gitLocation.root, gitLocation.relative);
+    commonDirFd = openPinnedDirectory(commonLocation.root, commonLocation.relative);
+    if (gitDirFd === null || commonDirFd === null) {
+      throw new Error('Invalid repository metadata');
+    }
     const headPath = path.join(shadow, 'HEAD');
-    await fs.writeFile(headPath, await readSmallRepositoryFile(path.join(gitDir, 'HEAD')), {
-      mode: 0o644,
-    });
+    await fs.writeFile(headPath, readPinnedSmallFile(gitDirFd, 'HEAD'), { mode: 0o644 });
     await fs.chmod(headPath, 0o644);
-    const reftable = await linkIfPresent(
+    const reftable = await linkPinnedIfPresent(
+      commonDirFd,
+      'reftable',
       path.join(commonDir, 'reftable'),
-      path.join(shadow, 'reftable')
+      path.join(shadow, 'reftable'),
+      signal
     );
     const config = ['[core]', '\trepositoryformatversion = 1'];
     if (objectFormat === 'sha256' || reftable) {
@@ -625,26 +710,64 @@ async function createIsolatedGitDir(
     await fs.writeFile(configPath, `${config.join('\n')}\n`, { mode: 0o644 });
     await fs.chmod(configPath, 0o644);
     for (const name of ['objects', 'refs', 'packed-refs', 'shallow']) {
-      await linkIfPresent(path.join(commonDir, name), path.join(shadow, name));
+      await linkPinnedIfPresent(
+        commonDirFd,
+        name,
+        path.join(commonDir, name),
+        path.join(shadow, name),
+        signal
+      );
     }
-    await linkIfPresent(path.join(gitDir, 'index'), path.join(shadow, 'index'));
+    await linkPinnedIfPresent(
+      gitDirFd,
+      'index',
+      path.join(gitDir, 'index'),
+      path.join(shadow, 'index'),
+      signal
+    );
+    const hashLength = objectFormat === 'sha256' ? 64 : 40;
+    const sharedIndexes = listPinnedDirectoryNames(gitDirFd, signal, name => {
+      if (!name.startsWith('sharedindex.')) return false;
+      const hash = name.slice('sharedindex.'.length);
+      return hash.length === hashLength && /^[0-9a-f]+$/.test(hash);
+    });
+    for (const name of sharedIndexes) {
+      await linkPinnedIfPresent(
+        gitDirFd,
+        name,
+        path.join(gitDir, name),
+        path.join(shadow, name),
+        signal
+      );
+    }
     const info = path.join(shadow, 'info');
     await fs.mkdir(info, { mode: 0o755 });
     await fs.chmod(info, 0o755);
-    let entries: string[] = [];
-    try {
-      entries = await fs.readdir(path.join(commonDir, 'info'));
-    } catch (error) {
-      if (!isMissing(error)) throw error;
+    const openedInfo = openPinnedDirectoryAtResult(commonDirFd, 'info');
+    if (openedInfo.ok) {
+      infoFd = openedInfo.fd;
+      const infoEntries = listPinnedDirectoryNames(infoFd, signal, name => name !== 'attributes');
+      for (const name of infoEntries) {
+        await linkPinnedIfPresent(
+          infoFd,
+          name,
+          path.join(commonDir, 'info', name),
+          path.join(info, name),
+          signal
+        );
+      }
+    } else if (openedInfo.code !== 'ENOENT') {
+      throw new Error('Invalid repository metadata');
     }
-    for (const name of entries) {
-      if (name === 'attributes') continue;
-      await fs.symlink(path.join(commonDir, 'info', name), path.join(info, name));
-    }
+    if (signal.aborted) throw new Error('Workspace changes were aborted');
     return shadow;
   } catch (error) {
     await fs.rm(shadow, { recursive: true, force: true });
     throw error;
+  } finally {
+    if (infoFd !== null) closePinnedDescriptor(infoFd);
+    if (commonDirFd !== null) closePinnedDescriptor(commonDirFd);
+    if (gitDirFd !== null) closePinnedDescriptor(gitDirFd);
   }
 }
 
@@ -706,7 +829,6 @@ async function workspaceChanges(
         cwd: string,
         spawnEnv: Record<string, string>,
         args: readonly string[],
-        attributeSource?: string,
         safeDirectory?: string
       ): RunningGitProcess => {
         if (controller.signal.aborted) throw new Error('Workspace changes were aborted');
@@ -714,7 +836,6 @@ async function workspaceChanges(
           cmd: [
             'git',
             ...GIT_CHANGES_ARGS,
-            ...(attributeSource === undefined ? [] : [`--attr-source=${attributeSource}`]),
             ...(safeDirectory === undefined ? [] : ['-c', `safe.directory=${safeDirectory}`]),
             ...args,
           ],
@@ -769,9 +890,14 @@ async function workspaceChanges(
           (objectFormat !== 'sha1' && objectFormat !== 'sha256')
         )
           throw new Error('git changes failed');
-        shadow = await createIsolatedGitDir(gitDir, commonDir, objectFormat);
-        const attributeSource = EMPTY_TREE_HASH[objectFormat];
-        const isolatedEnv = { ...env, GIT_DIR: shadow, GIT_ATTR_SOURCE: attributeSource };
+        shadow = await createIsolatedGitDir(
+          directory,
+          gitDir,
+          commonDir,
+          objectFormat,
+          controller.signal
+        );
+        const isolatedEnv = { ...env, GIT_DIR: shadow };
         const prefix = relative === '' ? '' : `${relative}/`;
         if (!truncated) {
           diffProcess = spawn(
@@ -779,6 +905,7 @@ async function workspaceChanges(
             isolatedEnv,
             [
               'diff',
+              '--ignore-submodules=all',
               '--no-color',
               '--no-ext-diff',
               '--no-textconv',
@@ -786,15 +913,20 @@ async function workspaceChanges(
               `--src-prefix=a/${prefix}`,
               `--dst-prefix=b/${prefix}`,
             ],
-            attributeSource,
             shadow
           );
         }
         statusProcess = spawn(
           pin.cwd,
           isolatedEnv,
-          ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'],
-          attributeSource,
+          [
+            'status',
+            '--porcelain',
+            '-z',
+            '--no-renames',
+            '--ignore-submodules=all',
+            '--untracked-files=all',
+          ],
           shadow
         );
         const diff = diffProcess;

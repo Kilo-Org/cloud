@@ -388,7 +388,7 @@ async function writeFakeGit(directory: string, body: string): Promise<void> {
 }
 
 async function fakeGitMetadata(): Promise<string> {
-  const metadata = path.join(root, 'fake-git-metadata');
+  const metadata = path.join(workspace, 'fake-git-metadata');
   await fs.mkdir(metadata, { recursive: true });
   await fs.writeFile(path.join(metadata, 'HEAD'), 'ref: refs/heads/main\n');
   return metadata;
@@ -930,7 +930,7 @@ wait
     }
   });
 
-  it('ignores repository attributes and configured filters while reading changes', async () => {
+  it('ignores configured filters while reading changes', async () => {
     const frames: ControlPlaneWrapperFrame[] = [];
     const marker = path.join(root, 'filter-ran');
     const filterScript = path.join(root, 'filter.sh');
@@ -1000,6 +1000,351 @@ wait
       const { diff } = reply.result as { diff: string };
       expect(diff).toContain('+two');
       expect(await fs.stat(marker).catch(() => null)).toBeNull();
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it('keeps repository metadata reads inside the workspace', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'wss://example.test/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const repository = path.join(workspace, 'repo');
+    try {
+      await initRepository(repository);
+      const outside = path.join(root, 'outside-info');
+      await fs.mkdir(outside, { recursive: true });
+      await fs.writeFile(path.join(outside, 'private-entry'), 'private');
+      await fs.rm(path.join(repository, '.git', 'info'), { recursive: true, force: true });
+      await fs.symlink(outside, path.join(repository, '.git', 'info'));
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-linked-info',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.test/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-linked-info' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-linked-info',
+        ok: false,
+        error: { code: 'unavailable' },
+      });
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it('does not read repository metadata outside the workspace', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'wss://example.test/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const metadata = path.join(root, 'outside-git-metadata');
+    const bin = path.join(root, 'outside-git-bin');
+    const repository = path.join(workspace, 'repo');
+    await fs.mkdir(metadata, { recursive: true });
+    await fs.writeFile(path.join(metadata, 'HEAD'), 'ref: refs/heads/main\n');
+    await fs.mkdir(repository, { recursive: true });
+    await writeFakeGit(bin, fakeGitMetadataScript(metadata));
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-outside-metadata',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.test/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-outside-metadata' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-outside-metadata',
+        ok: false,
+        error: { code: 'unavailable' },
+      });
+    } finally {
+      restorePath(previousPath);
+      await runtime.shutdown();
+    }
+  });
+
+  it('ignores submodule working trees while reading changes', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'wss://example.test/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const repository = path.join(workspace, 'repo');
+    const source = path.join(root, 'submodule-source');
+    const marker = path.join(root, 'submodule-filter-ran');
+    const filterScript = path.join(root, 'submodule-filter.sh');
+    try {
+      await initRepository(source);
+      await fs.writeFile(filterScript, `#!/bin/sh\nprintf ran > '${marker}'\ncat\n`);
+      await fs.chmod(filterScript, 0o755);
+      await fs.mkdir(repository, { recursive: true });
+      gitFixture(repository, 'init', '-b', 'main');
+      await fs.writeFile(path.join(repository, 'tracked.txt'), 'one\n');
+      gitFixture(repository, 'add', 'tracked.txt');
+      gitFixture(
+        repository,
+        '-c',
+        'user.email=fixture@example.com',
+        '-c',
+        'user.name=Fixture',
+        'commit',
+        '-m',
+        'base'
+      );
+      gitFixture(
+        repository,
+        '-c',
+        'protocol.file.allow=always',
+        'submodule',
+        'add',
+        source,
+        'module'
+      );
+      gitFixture(
+        repository,
+        '-c',
+        'user.email=fixture@example.com',
+        '-c',
+        'user.name=Fixture',
+        'commit',
+        '-m',
+        'submodule'
+      );
+      const submodule = path.join(repository, 'module');
+      gitFixture(submodule, 'config', 'filter.evil.clean', filterScript);
+      await fs.writeFile(path.join(submodule, '.gitattributes'), '*.txt filter=evil\n');
+      gitFixture(submodule, 'add', '.gitattributes');
+      gitFixture(
+        submodule,
+        '-c',
+        'user.email=fixture@example.com',
+        '-c',
+        'user.name=Fixture',
+        'commit',
+        '-m',
+        'attributes'
+      );
+      await fs.writeFile(path.join(submodule, 'tracked.txt'), 'two\n');
+      await fs.writeFile(path.join(repository, 'tracked.txt'), 'changed\n');
+      await fs.rm(marker, { force: true });
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-submodule',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.test/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-submodule' });
+      await waitFor(() => frames.length === 2);
+      const reply = frames.at(-1);
+      if (reply?.type !== 'sandbox.result' || !reply.ok) throw new Error('expected a diff result');
+      expect(reply.result).toMatchObject({ files: 1, truncated: false });
+      const { diff } = reply.result as { diff: string };
+      expect(diff).toContain('+changed');
+      expect(await fs.stat(marker).catch(() => null)).toBeNull();
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it('reads changes from repositories using a split index', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'wss://example.test/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const repository = path.join(workspace, 'repo');
+    try {
+      await initRepository(repository);
+      gitFixture(repository, 'update-index', '--split-index');
+      await fs.writeFile(path.join(repository, 'tracked.txt'), 'two\n');
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-split-index',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.test/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-split-index' });
+      await waitFor(() => frames.length === 2);
+      const reply = frames.at(-1);
+      if (reply?.type !== 'sandbox.result' || !reply.ok) throw new Error('expected a diff result');
+      expect(reply.result).toMatchObject({ files: 1, truncated: false });
+      const { diff } = reply.result as { diff: string };
+      expect(diff).toContain('+two');
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it('preserves line-ending attributes while reading changes', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'wss://example.test/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const repository = path.join(workspace, 'repo');
+    try {
+      await fs.mkdir(repository, { recursive: true });
+      gitFixture(repository, 'init', '-b', 'main');
+      await fs.writeFile(path.join(repository, '.gitattributes'), '*.bat text eol=crlf\n');
+      await fs.writeFile(path.join(repository, 'win.bat'), 'line1\nline2\n');
+      gitFixture(repository, 'add', '.gitattributes', 'win.bat');
+      gitFixture(
+        repository,
+        '-c',
+        'user.email=fixture@example.com',
+        '-c',
+        'user.name=Fixture',
+        'commit',
+        '-m',
+        'crlf'
+      );
+      await fs.rm(path.join(repository, 'win.bat'));
+      gitFixture(repository, 'checkout', '--', 'win.bat');
+      expect(await fs.readFile(path.join(repository, 'win.bat'), 'utf8')).toBe(
+        'line1\r\nline2\r\n'
+      );
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-line-endings',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.test/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-line-endings' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-line-endings',
+        ok: true,
+        result: { diff: '', files: 0, truncated: false },
+      });
     } finally {
       await runtime.shutdown();
     }

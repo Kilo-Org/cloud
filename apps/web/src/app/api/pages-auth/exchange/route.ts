@@ -4,6 +4,15 @@ import { z } from 'zod';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -77,6 +86,23 @@ function parseExchange(body: unknown): Exchange | null {
   }
   const parsed = TokenExchangeSchema.safeParse(body);
   return parsed.success ? { kind: 'token', ...parsed.data } : null;
+}
+
+/** Verified SSO provenance carried by the exchange, in the space `admitsSsoPolicy` reads. */
+function ssoProofFromBrowserSso(browserSso: PagesMemberSearchBrowserSso): SsoProof {
+  if (browserSso.amr !== undefined) {
+    return interactiveSsoProof({
+      amr: browserSso.amr,
+      workosOrganizationId: browserSso.workosOrganizationId,
+    });
+  }
+  if (browserSso.ssoOrganizationId !== undefined || browserSso.workosOrganizationId !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: browserSso.ssoOrganizationId,
+      workosOrganizationId: browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
 }
 
 /** The user a Pages token names, or null when it is not a valid, unexpired token for `audience`. */
@@ -242,6 +268,22 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     getUserAuthProviders(user.id),
     readAccountMailboxProofQuarantine(user.id),
   ]);
+  let ssoPolicies = new Map<string, EffectiveOrganizationSsoPolicy>();
+  try {
+    if (organizations.length > 0) {
+      const organizationIds = [
+        ...new Set(organizations.map(organization => organization.id.toLowerCase())),
+      ];
+      ssoPolicies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
+    }
+  } catch {
+    return refuse(503, 'temporarily_unavailable');
+  }
+  const proof = ssoProofFromBrowserSso(browserSso);
+  const admittedOrganizations = organizations.filter(organization => {
+    const policy = ssoPolicies.get(organization.id.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
   const verified =
     !quarantine.quarantined &&
     hasPagesVerifiedPrimaryAddress(user.google_user_email, providers, {
@@ -262,7 +304,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         ...(verified ? { verified_email: user.google_user_email } : {}),
         image_url: imageUrl,
       },
-      organizations,
+      organizations: admittedOrganizations,
       directory: { capabilities },
       ...(memberSearchProof === null ? {} : { member_search_proof: memberSearchProof }),
     },

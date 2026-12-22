@@ -32,7 +32,6 @@ import {
   completedBrowserEnd,
   consumeBrowserContinuation,
   deletedBrowserCookies,
-  endInitialBrowserSession,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   markBrowserEndRotation,
@@ -50,7 +49,6 @@ import { authAuditRequestFromHeaders } from '@/lib/auth/auth-audit';
 import {
   endUtsBrowserSessionsOf,
   recordSignOut,
-  requiresUtsSignOutConfirmation,
   signOutEndedSession,
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
@@ -195,8 +193,6 @@ export async function POST(request: Request): Promise<Response> {
     if (selected.kind === 'unbound' || selected.kind === 'initial' || selected.kind === 'stale') {
       if (pendingEndOnly) return nothingPending();
       if (body.data.action !== 'prepare' || tagged) return refused();
-      const rollback = scoped && browserSessionSetup() === null;
-      if (rollback && selected.kind !== 'initial') return refused();
       if (cookieValues(cookieHeader, setup.cookies.session).length !== 0) {
         // A browser holding only the bare UTS session cookie predates scoped authority. It ends
         // through its own handle, as a scoped UTS browser does.
@@ -265,17 +261,7 @@ export async function POST(request: Request): Promise<Response> {
           // revokes every step-up proof before UTS is asked, and a failure here leaves the UTS
           // handle untouched for a retry.
           const pepper = auth.webSessionPepper;
-          const rotated =
-            rollback && selected.kind === 'initial'
-              ? await endInitialBrowserSession(
-                  cookieHeader,
-                  secure,
-                  selected.authority,
-                  auth.user.id,
-                  pepper,
-                  true
-                )
-              : await revokeCurrentWebSessions(auth.user.id, pepper);
+          const rotated = await revokeCurrentWebSessions(auth.user.id, pepper);
           if (!rotated) return retry();
         }
         const finished = await endThroughHandle();
@@ -305,29 +291,7 @@ export async function POST(request: Request): Promise<Response> {
         // Ending now would sign the newer account out, so answer before any cookie or pepper move.
         return sessionChanged();
       }
-      if (rollback && selected.kind === 'initial') {
-        // A rollback deployment reaches its registered UTS (always configured outside local
-        // development), so the end is confirmed before the pepper rotates. Only a deployment with
-        // no reachable UTS at all skips it, where the rotation is the whole sign-out.
-        if (body.data.revokeAllBrowsers && requiresUtsSignOutConfirmation()) {
-          const endedSession = signOutEndedSession(auth);
-          // UTS ends the account's sessions before the local pepper rotates; an unconfirmed end
-          // keeps the cookie, the pepper and every expired cookie untouched for a retry.
-          if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
-            return retry();
-        }
-        if (
-          !(await endInitialBrowserSession(
-            cookieHeader,
-            secure,
-            selected.authority,
-            auth.user.id,
-            auth.webSessionPepper,
-            body.data.revokeAllBrowsers
-          ))
-        )
-          return retry();
-      } else if (body.data.revokeAllBrowsers) {
+      if (body.data.revokeAllBrowsers) {
         // No UTS handle here: UTS ends the account's other browser sessions by subject, and
         // only its confirmation lets the sign-out succeed. It repeats safely, so it goes first.
         const endedSession = signOutEndedSession(auth);
@@ -477,12 +441,8 @@ export async function POST(request: Request): Promise<Response> {
     // everywhere replays the same UTS batch until UTS confirms it (a subject UTS does not hold, or
     // one without browser sessions, confirms as a no-op). Outside production the Web workload has
     // no grant for that call: a UTS browser ends the others only through its own handle, and
-    // succeeds only once that end-all ends them. A bridge browser there asks UTS by subject while
-    // UTS_BROWSER_SESSIONS is on, or once its sign-out everywhere has rotated the pepper.
-    const bySubject =
-      action === 'end_all' &&
-      (production ||
-        (authority.family !== 'uts' && (browserSessionSetup() !== null || rotatedAll)));
+    // succeeds only once that end-all ends them, while a bridge browser asks UTS by subject.
+    const bySubject = action === 'end_all' && (production || authority.family !== 'uts');
     if (authority.family === 'uts' && !bySubject) {
       if (selected.kind !== 'current') {
         if (action === 'end_all') return settledAfterLoss(retry);

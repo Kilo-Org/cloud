@@ -258,9 +258,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest
     .mocked(browserSessionSetup)
-    .mockImplementation((_runtime, _fetch, mode) =>
-      mode === 'existing' || utsBrowserSessionEnvironment() !== null ? setup : null
-    );
+    .mockImplementation(() => (utsBrowserSessionEnvironment() !== null ? setup : null));
   jest.mocked(getImpactTrackingContextFromAuthFlow).mockResolvedValue({
     affiliateTrackingId: null,
     trackingContext: {},
@@ -300,9 +298,9 @@ beforeEach(() => {
 
 test.each([
   ['uts-rollout-refused', true, 200],
-  ['uts-rollout-refused', false, 200],
+  ['uts-rollout-refused', false, 404],
   ['end-operation-hash', true, 409],
-  ['end-operation-hash', false, 200],
+  ['end-operation-hash', false, 404],
   ['account-deleted', true, 409],
 ] as const)(
   'scoped fallback proof on an ended binding (%s, UTS serves the browser: %s)',
@@ -978,7 +976,7 @@ test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
   }
 );
 
-test('a parked guided proof is refused, not settled as a sign-in, once the move is paused', async () => {
+test('a parked guided proof is rejected with 404 on an unregistered deployment', async () => {
   setUtsBrowserSessionsServed(false);
   try {
     const guided = {
@@ -988,8 +986,7 @@ test('a parked guided proof is refused, not settled as a sign-in, once the move 
     jest.mocked(readBrowserContinuation).mockResolvedValue(guided);
     jest.mocked(consumeBrowserContinuation).mockResolvedValue(guided);
     const response = await complete();
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: 'fresh_sign_in_required' });
+    expect(response.status).toBe(404);
     expect(response.headers.getSetCookie()).toEqual([]);
     expect(consumeBrowserContinuation).not.toHaveBeenCalled();
     expect(createOrUpdateUser).not.toHaveBeenCalled();
@@ -1206,151 +1203,129 @@ test('rollback requires a fresh ended-generation proof and never adopts an older
 });
 
 // A browser whose UTS session was ended (`/api/auth/uts/end`) keeps an ended generation without
-// the rollout marker. Where the ramp keeps it on NextAuth, its provider sign-in is a scoped
-// reauth: the start, the parked callback and the completion must all accept it.
-test.each([
-  [false, 200],
-  [true, 409],
-] as const)(
-  'a reauth from an ended generation runs start, callback park and completion (UTS serves: %s)',
-  async (utsServes, status) => {
-    const ended = {
-      ...authority,
-      state: 'ended',
-      last_end_hash: 'end-operation-hash',
-      reservation_action: null,
-      reservation_expires_at: null,
-      reservation_rotated: false,
-    } as BrowserAuthority;
-    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
-    setUtsBrowserSessionsServed(utsServes);
-    const store = new Map<string, BrowserContinuation>();
-    jest
-      .mocked(storeBrowserContinuation)
-      .mockImplementation(async (key, original, init, lifetime = 120) => {
-        store.set(key, {
-          proof_hash: createHash('sha256').update(key).digest('hex'),
-          binding_hash: original.binding_hash,
-          generation: original.generation,
-          user_id: null,
-          captcha_guid: null,
-          facts: null,
-          expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
-          ...init,
-        });
-        return true;
+// the rollout marker; when UTS serves the browser, completion refuses the legacy reauth with 409.
+test('a reauth from an ended generation runs start, callback park and completion refusal', async () => {
+  const ended = {
+    ...authority,
+    state: 'ended',
+    last_end_hash: 'end-operation-hash',
+    reservation_action: null,
+    reservation_expires_at: null,
+    reservation_rotated: false,
+  } as BrowserAuthority;
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
+  setUtsBrowserSessionsServed(true);
+  const store = new Map<string, BrowserContinuation>();
+  jest
+    .mocked(storeBrowserContinuation)
+    .mockImplementation(async (key, original, init, lifetime = 120) => {
+      store.set(key, {
+        proof_hash: createHash('sha256').update(key).digest('hex'),
+        binding_hash: original.binding_hash,
+        generation: original.generation,
+        user_id: null,
+        captcha_guid: null,
+        facts: null,
+        expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
+        ...init,
       });
-    jest
-      .mocked(deleteBrowserContinuation)
-      .mockImplementation(async (key, bindingHash, generation, kind) => {
-        const row = store.get(key);
-        if (row?.binding_hash !== bindingHash || row.generation !== generation || row.kind !== kind)
-          return undefined;
-        store.delete(key);
-        return row;
-      });
-    jest
-      .mocked(readBrowserContinuation)
-      .mockImplementation(async (key, kind) =>
-        store.get(key)?.kind === kind ? store.get(key) : undefined
-      );
-    jest
-      .mocked(replaceOAuthStartWithVerification)
-      .mockImplementation(async (key, next, expected, facts, captcha, userId) => {
-        const row = store.get(key);
-        if (row?.binding_hash !== expected.binding_hash || row.generation !== expected.generation)
-          return false;
-        store.delete(key);
-        store.set(next, {
-          ...row,
-          proof_hash: createHash('sha256').update(next).digest('hex'),
-          kind: 'legacy_sign_in',
-          facts,
-          captcha_guid: captcha,
-          user_id: userId,
-        });
-        return true;
-      });
-    jest.mocked(consumeBrowserContinuation).mockImplementation(async key => {
+      return true;
+    });
+  jest
+    .mocked(deleteBrowserContinuation)
+    .mockImplementation(async (key, bindingHash, generation, kind) => {
       const row = store.get(key);
+      if (row?.binding_hash !== bindingHash || row.generation !== generation || row.kind !== kind)
+        return undefined;
       store.delete(key);
       return row;
     });
-
-    const state = 'ended-generation-reauth-state';
-    const base = { providers: [] } as NextAuthOptions;
-    const started = await withLegacyBrowserAttempt(
-      new NextRequest(`${origin}/api/auth/signin/google`, {
-        method: 'POST',
-        headers: { origin, cookie: 'binding-marker=fixture' },
-        body: new URLSearchParams({ callbackUrl: '/profile' }),
-      }),
-      ['signin', 'google'],
-      async (oauth, secure = false) => {
-        if (!oauth) throw new Error('Expected a checked provider start');
-        const name = legacyOAuthAttemptOptions(base, oauth, secure).cookies?.state?.name;
-        return Response.json(
-          { url: `https://accounts.example.test/authorize?state=${state}` },
-          { headers: { 'set-cookie': `${name}=sealed-state; Path=/; HttpOnly; Secure` } }
-        );
-      },
-      'reauth'
+  jest
+    .mocked(readBrowserContinuation)
+    .mockImplementation(async (key, kind) =>
+      store.get(key)?.kind === kind ? store.get(key) : undefined
     );
-    expect(started.status).toBe(200);
-
-    const stateCookie = started.headers
-      .getSetCookie()
-      .map(value => value.split(';')[0])
-      .join('; ');
-    const callback = await withLegacyBrowserAttempt(
-      new NextRequest(`${origin}/api/auth/callback/google?state=${state}&code=synthetic-code`, {
-        headers: { origin, cookie: `binding-marker=fixture; ${stateCookie}` },
-      }),
-      ['callback', 'google'],
-      async () => {
-        const location = await parkLegacyBrowserVerification(
-          { ...proof.facts, account: { ...proof.facts.account, provider: 'google' } },
-          captchaGuid,
-          account.id
-        );
-        return new Response(null, { status: 302, headers: location === null ? {} : { location } });
-      },
-      'reauth'
-    );
-    const finish = new URL(callback.headers.get('location') ?? '', origin);
-    expect(finish.pathname).toBe('/users/sign_in/finish');
-    const proofCookie = callback.headers
-      .getSetCookie()
-      .map(value => value.split(';')[0])
-      .join('; ');
-
-    const response = await POST(
-      new NextRequest(
-        `${origin}/api/auth/uts/legacy-complete?attempt=${finish.searchParams.get('attempt')}`,
-        { method: 'POST', headers: { origin, cookie: `binding-marker=fixture; ${proofCookie}` } }
-      )
-    );
-    expect(response.status).toBe(status);
-    if (status === 200) {
-      expect(response.headers.getSetCookie()).toEqual(publishedCookies);
-      expect(await response.json()).toEqual({
-        outcome: 'browser_session_signed_in',
-        location: '/profile',
+  jest
+    .mocked(replaceOAuthStartWithVerification)
+    .mockImplementation(async (key, next, expected, facts, captcha, userId) => {
+      const row = store.get(key);
+      if (row?.binding_hash !== expected.binding_hash || row.generation !== expected.generation)
+        return false;
+      store.delete(key);
+      store.set(next, {
+        ...row,
+        proof_hash: createHash('sha256').update(next).digest('hex'),
+        kind: 'legacy_sign_in',
+        facts,
+        captcha_guid: captcha,
+        user_id: userId,
       });
-      expect(publishBrowserAuthority).toHaveBeenCalledWith(
-        ended,
-        expect.any(String),
-        expect.objectContaining({ family: 'nextauth', userId: account.id }),
-        true,
-        `binding-marker=fixture; ${proofCookie}`
+      return true;
+    });
+  jest.mocked(consumeBrowserContinuation).mockImplementation(async key => {
+    const row = store.get(key);
+    store.delete(key);
+    return row;
+  });
+
+  const state = 'ended-generation-reauth-state';
+  const base = { providers: [] } as NextAuthOptions;
+  const started = await withLegacyBrowserAttempt(
+    new NextRequest(`${origin}/api/auth/signin/google`, {
+      method: 'POST',
+      headers: { origin, cookie: 'binding-marker=fixture' },
+      body: new URLSearchParams({ callbackUrl: '/profile' }),
+    }),
+    ['signin', 'google'],
+    async (oauth, secure = false) => {
+      if (!oauth) throw new Error('Expected a checked provider start');
+      const name = legacyOAuthAttemptOptions(base, oauth, secure).cookies?.state?.name;
+      return Response.json(
+        { url: `https://accounts.example.test/authorize?state=${state}` },
+        { headers: { 'set-cookie': `${name}=sealed-state; Path=/; HttpOnly; Secure` } }
       );
-    } else {
-      expect(await response.json()).toEqual({
-        status: 'refused',
-        error: 'fresh_sign_in_required',
-      });
-      expect(createOrUpdateUser).not.toHaveBeenCalled();
-      expect(publishBrowserAuthority).not.toHaveBeenCalled();
-    }
-  }
-);
+    },
+    'reauth'
+  );
+  expect(started.status).toBe(200);
+
+  const stateCookie = started.headers
+    .getSetCookie()
+    .map(value => value.split(';')[0])
+    .join('; ');
+  const callback = await withLegacyBrowserAttempt(
+    new NextRequest(`${origin}/api/auth/callback/google?state=${state}&code=synthetic-code`, {
+      headers: { origin, cookie: `binding-marker=fixture; ${stateCookie}` },
+    }),
+    ['callback', 'google'],
+    async () => {
+      const location = await parkLegacyBrowserVerification(
+        { ...proof.facts, account: { ...proof.facts.account, provider: 'google' } },
+        captchaGuid,
+        account.id
+      );
+      return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+    },
+    'reauth'
+  );
+  const finish = new URL(callback.headers.get('location') ?? '', origin);
+  expect(finish.pathname).toBe('/users/sign_in/finish');
+  const proofCookie = callback.headers
+    .getSetCookie()
+    .map(value => value.split(';')[0])
+    .join('; ');
+
+  const response = await POST(
+    new NextRequest(
+      `${origin}/api/auth/uts/legacy-complete?attempt=${finish.searchParams.get('attempt')}`,
+      { method: 'POST', headers: { origin, cookie: `binding-marker=fixture; ${proofCookie}` } }
+    )
+  );
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});

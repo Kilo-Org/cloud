@@ -3,6 +3,10 @@ import { chmod, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from './aws-stack-proxy-constants.mjs';
 
 const MAX_DOCUMENT_BYTES = 262_144;
 
@@ -158,16 +162,18 @@ async function startRuntime(document, stdin, trust) {
   child.on('exit', code => process.exit(code ?? 1));
 }
 
-const STACK_PROXY_PORT = 3129;
 const POLL_MS = 1_000;
 
 /** The stack's DHCP options name the proxy as the only DNS server, so its address is the VM's DNS. */
 export async function stackProxyAddress(path = '/run/systemd/resolve/resolv.conf') {
-  const match = /^nameserver\s+(10\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*$/m.exec(
-    await readFile(path, 'utf8')
-  );
-  if (!match) throw new Error('AWS stack proxy address unavailable');
-  return match[1];
+  const content = await readFile(path, 'utf8');
+  const nameservers = [...content.matchAll(/^nameserver\s+(\S+)\s*$/gm)].map(match => match[1]);
+  if (
+    nameservers.length === 0 ||
+    nameservers.some(address => address !== AWS_STACK_PROXY_VM_ADDRESS)
+  )
+    throw new Error('AWS stack proxy address unavailable');
+  return AWS_STACK_PROXY_VM_ADDRESS;
 }
 
 async function readBounded(response) {
@@ -187,7 +193,8 @@ export async function loadLaunchFromProxy(input = {}) {
   const now = input.now ?? Date.now;
   for (;;) {
     try {
-      const base = `http://${await (input.address ?? stackProxyAddress)()}:${STACK_PROXY_PORT}`;
+      const address = await (input.address ?? stackProxyAddress)();
+      const base = `http://${address}:${AWS_STACK_PROXY_VM_PORT}`;
       const get = path =>
         fetcher(base + path, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
       const authority = await get('/ca.pem');

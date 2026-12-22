@@ -140,6 +140,10 @@ test('a sandbox VM finds the stack proxy as its DHCP DNS server', async () => {
     assert.equal(await stackProxyAddress(path), '10.84.0.10');
     await writeFile(path, 'nameserver 8.8.8.8\n');
     await assert.rejects(stackProxyAddress(path), /proxy address unavailable/);
+    await writeFile(path, 'nameserver 10.84.0.11\n');
+    await assert.rejects(stackProxyAddress(path), /proxy address unavailable/);
+    await writeFile(path, 'nameserver 10.84.0.10\nnameserver 8.8.8.8\n');
+    await assert.rejects(stackProxyAddress(path), /proxy address unavailable/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

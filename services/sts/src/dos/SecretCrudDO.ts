@@ -92,6 +92,13 @@ const SECRET_CHANGE_FIELD_COLUMNS = {
 const SECRET_CHANGE_FIELD_NAMES = Object.keys(
   SECRET_CHANGE_FIELD_COLUMNS
 ) as (keyof SecretChangeRow)[];
+/**
+ * Protocol-v2 claim paths (`consumeSlot`/`claimDelete`) record the claim attempt id here
+ * alongside `claim_attempt_id`; `fromStored` derives `settlementAuthRequired` only when both
+ * match. Legacy no-requester settlement paths (`target`, `markExecuted`, `#settlementRow`)
+ * refuse while that flag is set, so an old Worker can drain its own legacy claims but cannot
+ * settle a protocol-v2 claim. Release paths write `null` to re-enable legacy settlement.
+ */
 const SETTLEMENT_AUTH_ATTEMPT_COLUMN = ['settlement_auth_attempt_id', 'TEXT', true] as const;
 const SECRET_CHANGE_COLUMNS = [
   ...SECRET_CHANGE_FIELD_NAMES.map(field => SECRET_CHANGE_FIELD_COLUMNS[field]),
@@ -118,6 +125,8 @@ export type CrudDoResult =
 
 type StoredChangeRow = SecretChangeRow & { settlementAuthRequired: boolean };
 
+// `settlementAuthRequired` is true only when this row was claimed under protocol v2 and the
+// marker still matches the claim attempt; it gates the legacy no-requester settlement paths.
 function fromStored(row: StoredRow): StoredChangeRow {
   const change = Object.fromEntries(
     SECRET_CHANGE_FIELD_NAMES.map(field => [
@@ -300,6 +309,11 @@ export class SecretCrudDO extends DurableObject<Env> {
     return rows.length === 0 ? null : fromStored(rows[0]);
   }
 
+  /**
+   * Upserts a row. `settlementAuthAttemptId` is tri-state: a string records that attempt id as
+   * the settlement-auth marker, `null` clears the marker, and `undefined` preserves the stored
+   * marker so unrelated updates (approval, slot opening, failures) do not drop it.
+   */
   #save(row: SecretChangeRow, settlementAuthAttemptId?: string | null): void {
     this.ctx.storage.sql.exec(
       SECRET_CHANGE_UPSERT_SQL,
@@ -1038,6 +1052,8 @@ export class SecretCrudDO extends DurableObject<Env> {
       // The claim and its audit row commit atomically BEFORE the Worker may call
       // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
       // the slot token nor its hash ever enters the record.
+      // Protocol v2 records the same attempt id as both the claim and the settlement-auth marker,
+      // so legacy no-requester settlement refuses this claim; legacy callers write null here.
       const attemptId = params.protocolVersion === 2 ? crypto.randomUUID() : null;
       await this.#commitAudit(
         [this.#rowRecord('production_write_claimed', params.requesterSub, result.row, 'success')],
@@ -1085,6 +1101,8 @@ export class SecretCrudDO extends DurableObject<Env> {
       if (!deleteGate.ok) return { ok: false, reason: deleteGate.reason };
       await this.#commitAudit(
         [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
+        // Mirror the attempt id into the settlement-auth marker for protocol v2; legacy
+        // callers write null so an old Worker can still settle them.
         () =>
           this.#save(result.row, params.protocolVersion === 2 ? result.row.claimAttemptId : null)
       );
@@ -1178,6 +1196,7 @@ export class SecretCrudDO extends DurableObject<Env> {
             'success'
           ),
         ],
+        // Clearing the settlement-auth marker re-enables legacy settlement for the release.
         () => this.#save(result.row, null)
       );
       return undefined;
@@ -1209,6 +1228,7 @@ export class SecretCrudDO extends DurableObject<Env> {
             'success'
           ),
         ],
+        // Clearing the settlement-auth marker re-enables legacy settlement for the release.
         () => this.#save(result.row, null)
       );
       return { ok: true, request: toView(result.row) };
@@ -1247,6 +1267,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       const row = this.#get(params.requestId);
       if (row === null) return null;
       if (params.staffSub === undefined) {
+        // The no-requester legacy readback refuses protocol-v2 claims.
         if (row.settlementAuthRequired || this.#staffRefusal(row.requesterSub) !== null) {
           return null;
         }
@@ -1283,6 +1304,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       const row = this.#get(params.requestId);
       if (row === null) return { ok: false, reason: 'not_found' };
       if (params.requesterSub === undefined) {
+        // The no-requester legacy settlement path refuses protocol-v2 claims.
         if (row.settlementAuthRequired) return { ok: false, reason: 'not_staff' };
         const reason = this.#staffRefusal(row.requesterSub);
         if (reason !== null) return { ok: false, reason };
@@ -1358,6 +1380,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     const row = this.#get(params.requestId);
     if (row === null) return { reason: 'not_found' };
     if (params.requesterSub === undefined) {
+      // The no-requester legacy settlement path refuses protocol-v2 claims.
       if (row.status !== 'executing' || row.settlementAuthRequired) return { reason: 'not_staff' };
       const reason = this.#staffRefusal(row.requesterSub);
       if (reason !== null) return { reason };

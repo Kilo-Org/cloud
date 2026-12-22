@@ -896,8 +896,8 @@ export const basePreviewOptionsNextSchema = z.intersection(
  * one field; this narrows the union for the ownership check and ticket payload.
  */
 export function previewTargetFromInput(input: {
-  worktreeId?: `worktree_${string}`;
-  cloudAgentSessionId?: `workspace_${string}`;
+  worktreeId?: string;
+  cloudAgentSessionId?: string;
 }): PreviewTarget | null {
   if (input.worktreeId !== undefined) return { worktreeId: input.worktreeId };
   if (input.cloudAgentSessionId !== undefined) {

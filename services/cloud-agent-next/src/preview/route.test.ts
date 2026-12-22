@@ -1361,6 +1361,44 @@ describe('preview open hop on the worker host', () => {
     expect(response.status).toBe(405);
   });
 
+  it('accepts a canonical selected target but rejects an uppercase target id', async () => {
+    const ticket = 'a'.repeat(43);
+    const selected = new URLSearchParams({ ticket, target: WORKTREE_ID, port: String(PORT) });
+    const ok = await handlePreviewOpen(
+      new Request(`https://example.test/preview/open?${selected.toString()}`),
+      env
+    );
+    expect(ok.status).toBe(303);
+    const location = new URL(ok.headers.get('location') ?? '');
+    expect(location.origin).toBe(WORKTREE_ORIGIN);
+    expect(location.searchParams.get('issuer')).toBe('uts');
+    expect(location.searchParams.get('ticket')).toBe(ticket);
+
+    const uppercase = new URLSearchParams({
+      ticket,
+      target: 'worktree_BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      port: String(PORT),
+    });
+    const rejected = await handlePreviewOpen(
+      new Request(`https://example.test/preview/open?${uppercase.toString()}`),
+      env
+    );
+    expect(rejected.status).toBe(401);
+  });
+
+  it('rejects a malformed opaque ticket on the selected form', async () => {
+    const selected = new URLSearchParams({
+      ticket: 'short',
+      target: WORKTREE_ID,
+      port: String(PORT),
+    });
+    const response = await handlePreviewOpen(
+      new Request(`https://example.test/preview/open?${selected.toString()}`),
+      env
+    );
+    expect(response.status).toBe(401);
+  });
+
   it('rejects a non-HTTPS preview open hop on a non-loopback host', async () => {
     const response = await handlePreviewOpen(
       openRequest(entryTicket(), 'http://worker.example.test'),

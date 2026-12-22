@@ -2,7 +2,6 @@ import type { CaptureResult, Properties } from 'posthog-js';
 import {
   SENSITIVE_PATHS,
   SENSITIVE_QUERY_PARAMS,
-  sanitizeAnalyticsFragment,
   sanitizeAnalyticsPathname,
   sanitizeAnalyticsText,
   sanitizeAnalyticsUrl,
@@ -36,7 +35,14 @@ const ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['attr__href', 'attr__src', 'attr__ac
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
 // Embedded absolute, custom-scheme, and root-relative URLs in text fields.
-const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+|(^|[\s"'=(:,\[])(\/[^\s"'<>]+)/gi;
+const EMBEDDED_URL_PATTERN =
+  /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`{}|\\^]+|(^|[^a-z0-9])(\/[^\s"'<>`{}|\\^]+)/gi;
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?']);
+const TRAILING_CLOSERS = new Map([
+  [')', '('],
+  [']', '['],
+  ['}', '{'],
+]);
 const NESTED_PATH_QUERY_PARAM = 'callbackpath';
 const MAX_NESTED_PATH_DEPTH = 4;
 
@@ -58,7 +64,11 @@ function isSensitivePath(path: string): boolean {
 }
 
 function hasSensitiveFragment(fragment: string): boolean {
-  return fragment.includes('=') && sanitizeAnalyticsFragment(fragment) !== fragment;
+  if (!fragment.includes('=')) return false;
+  for (const [key] of new URLSearchParams(fragment)) {
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return true;
+  }
+  return false;
 }
 
 function hasSensitiveNestedPath(value: string, depth: number): boolean {
@@ -97,13 +107,46 @@ function hasSensitiveUrlData(value: string): boolean {
   }
 }
 
+function hasUnmatchedCloser(value: string, closer: string, opener: string): boolean {
+  let balance = 0;
+  for (const char of value) {
+    if (char === opener) balance++;
+    else if (char === closer) balance--;
+  }
+  return balance < 0;
+}
+
+function splitTrailingPunctuation(value: string): [string, string] {
+  let end = value.length;
+  while (end > 0) {
+    const char = value.charAt(end - 1);
+    const opener = TRAILING_CLOSERS.get(char);
+    if (
+      TRAILING_PUNCTUATION.has(char) ||
+      (opener && hasUnmatchedCloser(value.slice(0, end), char, opener))
+    ) {
+      end--;
+      continue;
+    }
+    break;
+  }
+  return [value.slice(0, end), value.slice(end)];
+}
+
 function sanitizeEmbeddedUrl(value: string): string {
   if (!hasSensitiveUrlData(value)) return value;
 
-  if (value.startsWith('/')) {
+  const isProtocolRelative = value.startsWith('//');
+  if (isProtocolRelative || value.startsWith('/')) {
     try {
       const url = new URL(value, 'https://example.test');
-      return sanitizeAnalyticsUrl('', url.pathname, url.searchParams.toString());
+      const origin = isProtocolRelative ? `//${url.host}` : '';
+      return sanitizeAnalyticsUrl(
+        origin,
+        url.pathname,
+        url.searchParams.toString(),
+        url.hash.slice(1)
+      );
     } catch {
       return value;
     }
@@ -117,10 +160,12 @@ function sanitizeEmbeddedUrls(value: string): string {
   return value.replace(
     EMBEDDED_URL_PATTERN,
     (match, prefix: string | undefined, rootRelative: string | undefined) => {
-      if (rootRelative !== undefined) {
-        return `${prefix ?? ''}${sanitizeEmbeddedUrl(rootRelative)}`;
-      }
-      return sanitizeEmbeddedUrl(match);
+      const raw = rootRelative ?? match;
+      const [url, suffix] = splitTrailingPunctuation(raw);
+      const sanitized = sanitizeEmbeddedUrl(url);
+      return rootRelative !== undefined
+        ? `${prefix ?? ''}${sanitized}${suffix}`
+        : `${sanitized}${suffix}`;
     }
   );
 }

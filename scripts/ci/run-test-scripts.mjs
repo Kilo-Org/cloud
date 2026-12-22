@@ -29,6 +29,7 @@ const SUITES = [
   ['test:pqc-attest', ['pnpm', 'run', 'test:pqc-attest']],
   ['js-yaml-version', ['node', '--test', 'scripts/js-yaml-version.test.mjs']],
   ['dependency-cruiser-version', ['node', '--test', 'scripts/dependency-cruiser-version.test.mjs']],
+  ['storybook-version', ['node', '--test', 'scripts/storybook-version.test.mjs']],
   ['test:validate', ['pnpm', 'run', 'test:validate']],
 ];
 

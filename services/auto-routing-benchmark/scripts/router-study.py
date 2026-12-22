@@ -167,24 +167,51 @@ def _node_binary():
     return str(Path(node).resolve(strict=True))
 
 
-def resolve_snapshot(snapshot):
+SNAPSHOT_BRIDGE_TIMEOUT_SECONDS = 60
+
+
+def _snapshot_runtime(runtime):
+    """Bind snapshot resolution to the verified prepared runtime when given."""
+    if runtime is None:
+        return _node_binary(), _tsx_esm_api()
+    if isinstance(runtime, dict) and isinstance(runtime.get("runtime"), dict):
+        runtime = runtime["runtime"]
+    if not isinstance(runtime, dict):
+        raise ValueError("Router snapshot runtime binding must be an execution identity or runtime mapping")
+    node = runtime.get("node")
+    if isinstance(node, dict):
+        node = node.get("path")
+    tsx_esm_api = runtime.get("tsx_esm_api")
+    if not isinstance(node, str) or not node or not isinstance(tsx_esm_api, str) or not tsx_esm_api:
+        raise ValueError("Router snapshot runtime binding lacks Node or tsx ESM API")
+    node_path, tsx_path = Path(node), Path(tsx_esm_api)
+    if not node_path.is_absolute() or not tsx_path.is_absolute():
+        raise ValueError("Router snapshot runtime binding must use absolute paths")
+    return str(node_path), tsx_path
+
+
+def resolve_snapshot(snapshot, runtime=None):
     """Validate a frozen snapshot through the serving contract resolver."""
-    node = _node_binary()
+    node, tsx_esm_api = _snapshot_runtime(runtime)
     bridge = Path(__file__).with_name("router-snapshot.ts")
     program = (
         "process.env.TSX_DISABLE_CACHE='1';"
-        f"const {{register}} = await import({json.dumps(_tsx_esm_api().as_uri())});"
+        f"const {{register}} = await import({json.dumps(tsx_esm_api.as_uri())});"
         "register({tsconfig:false});"
         f"await import({json.dumps(bridge.as_uri())});"
     )
     environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL") if key in os.environ}
-    completed = subprocess.run(
-        [node, "--input-type=module", "--eval", program],
-        input=json.dumps(snapshot),
-        text=True,
-        capture_output=True,
-        env=environment,
-    )
+    try:
+        completed = subprocess.run(
+            [node, "--input-type=module", "--eval", program],
+            input=json.dumps(snapshot),
+            text=True,
+            capture_output=True,
+            env=environment,
+            timeout=SNAPSHOT_BRIDGE_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"Router snapshot validation timed out after {SNAPSHOT_BRIDGE_TIMEOUT_SECONDS} seconds") from error
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip() or f"bridge exited {completed.returncode}"
         raise ValueError(f"Router snapshot validation failed: {detail}")
@@ -194,8 +221,8 @@ def resolve_snapshot(snapshot):
         raise ValueError("Router snapshot bridge returned invalid JSON") from error
 
 
-def mode_pairs(snapshot, mode):
-    resolved = resolve_snapshot(snapshot)
+def mode_pairs(snapshot, mode, runtime=None):
+    resolved = resolve_snapshot(snapshot, runtime)
     return {
         tuple(pair)
         for version in ("baseline", "candidate")
@@ -203,9 +230,9 @@ def mode_pairs(snapshot, mode):
     }
 
 
-def classifier_model(snapshot):
+def classifier_model(snapshot, runtime=None):
     """Classifier model named by the frozen baseline KV, resolved by the serving contract."""
-    return resolve_snapshot(snapshot)["baseline"]["classifierModel"]
+    return resolve_snapshot(snapshot, runtime)["baseline"]["classifierModel"]
 
 
 def router_fingerprint(mode):
@@ -213,13 +240,13 @@ def router_fingerprint(mode):
     return digest({"arm": "router", "gateway_model": GATEWAY_MODELS[mode]})
 
 
-def snapshot_contract(snapshot):
+def snapshot_contract(snapshot, runtime=None):
     """Frozen pool pairs from the baseline/candidate routing tables.
 
     The snapshot defines the unchanged pool only. Paid router dispatch goes
     to the live gateway model; no classifier is selected or priced here.
     """
-    return sorted({tuple(pair) for pair in resolve_snapshot(snapshot)["pairs"]})
+    return sorted({tuple(pair) for pair in resolve_snapshot(snapshot, runtime)["pairs"]})
 
 
 def arm_slug(model):
@@ -413,10 +440,12 @@ def catalog_coverage(catalog, pairs):
 
 def freeze_inputs(panel_out, kind, directory, spec, modules):
     validate_spec(spec, modules)
+    execution = helper("router-proof").execution_identity(spec["execution_manifest"])
+    runtime = execution["runtime"]
     bindings, tasks = panel_inputs(panel_out, kind, modules, spec)
     raw = {item["id"]: Path(item["snapshot"]).read_bytes() for item in spec["configurations"]}
     snapshots = {key: json.loads(value) for key, value in raw.items()}
-    resolved = {key: resolve_snapshot(value) for key, value in snapshots.items()}
+    resolved = {key: resolve_snapshot(value, runtime) for key, value in snapshots.items()}
     baseline = next(iter(snapshots.values()))["baseline"]
     pairs = set()
     pools = {}
@@ -442,7 +471,6 @@ def freeze_inputs(panel_out, kind, directory, spec, modules):
     catalog = load(spec["variant_catalog"])
     catalog_coverage(catalog, pairs)
     plan = make_plan(spec, tasks)
-    execution = helper("router-proof").execution_identity(spec["execution_manifest"])
     fingerprints = {mode: router_fingerprint(mode) for mode in MODES}
     with CAMPAIGN.readonly(spec["campaign_ledger"]) as db:
         campaign = CAMPAIGN.metadata(db)

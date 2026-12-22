@@ -96,6 +96,7 @@ function resolveVersion(version: 'baseline' | 'candidate', kv: Record<string, st
   }
   const capabilityRows = new Map<string, ModelCapabilitiesCacheRow>();
   for (const [id, row] of Object.entries(capabilities)) {
+    if (id.length === 0) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} has an empty model id`);
     const parsed = ModelCapabilitiesCacheRowSchema.safeParse(row);
     if (!parsed.success) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} row ${id} is invalid`);
     capabilityRows.set(id, parsed.data);

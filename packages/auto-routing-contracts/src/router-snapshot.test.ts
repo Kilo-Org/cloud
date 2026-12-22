@@ -221,6 +221,18 @@ describe('resolveRouterSnapshot', () => {
     expect(() =>
       resolveRouterSnapshot(
         snapshot({
+          baseline: {
+            [MODEL_CAPABILITIES_KV_KEY]: JSON.stringify({
+              '': { inputModalities: ['text'], contextLength: 1000 },
+            }),
+          },
+        })
+      )
+    ).toThrow(/empty model id/);
+
+    expect(() =>
+      resolveRouterSnapshot(
+        snapshot({
           baseline: { [CLASSIFIER_WINNER_KV_KEY]: '{not-json' },
         })
       )

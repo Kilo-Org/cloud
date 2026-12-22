@@ -169,11 +169,12 @@ rollback.
   cross-database foreign keys or shared storage connections. For an account erasure request, an
   operator with direct Factory database access uses the opaque Kilo user ID to remove that owner's
   unreferenced pending uploads, then in one transaction removes the owner's configuration rows in
-  dependency order—`configuration_revision_skills` first, then `configuration_revisions`, then
-  `configurations`; and for tasks, `task_revision_unit_checklist` and
+  dependency order—for tasks, `task_revision_unit_checklist` and
   `task_revision_unit_conditions` first, then `task_revision_units`, then
-  `task_revision_milestones`, then `task_revisions`, then `tasks`, so the deferred
-  current-revision constraints are checked at commit—before deleting owner-scoped content,
+  `task_revision_milestones`, then `task_revisions`, then `tasks`; then for configurations,
+  `configuration_revision_skills` first, then `configuration_revisions`, then `configurations`,
+  so the deferred current-revision constraints are checked at commit and task revisions no longer
+  reference deleted configuration revisions—before deleting owner-scoped content,
   instruction rows and their Blob objects only after verifying they are unreferenced, and finally
   owner-scoped idempotency records. For `content_versions`, deleting an owner's configuration
   revision/skill rows and task revision rows removes their FK references; also verify no retained

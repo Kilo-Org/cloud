@@ -1299,14 +1299,24 @@ async function validateConfigurationPin(
   return row !== undefined;
 }
 
+const TASK_INSERT_BATCH_ROWS = 2000;
+
+function chunkTaskRows<T>(rows: readonly T[]): T[][] {
+  const batches: T[][] = [];
+  for (let index = 0; index < rows.length; index += TASK_INSERT_BATCH_ROWS) {
+    batches.push(rows.slice(index, index + TASK_INSERT_BATCH_ROWS));
+  }
+  return batches;
+}
+
 async function insertTaskStructure(
   tx: FactoryTransaction,
   revisionId: string,
   resolved: ResolvedTask
 ) {
-  if (resolved.milestones.length > 0) {
+  for (const batch of chunkTaskRows(resolved.milestones)) {
     await tx.insert(taskRevisionMilestones).values(
-      resolved.milestones.map(milestone => ({
+      batch.map(milestone => ({
         revisionId,
         milestoneId: milestone.id,
         position: milestone.position,
@@ -1317,17 +1327,19 @@ async function insertTaskStructure(
     );
   }
   if (resolved.units.length > 0) {
-    await tx.insert(taskRevisionUnits).values(
-      resolved.units.map(unit => ({
-        revisionId,
-        unitId: unit.id,
-        milestoneId: unit.milestoneId,
-        position: unit.position,
-        descriptionContentId: unit.descriptionContentId,
-        machineVersion: unit.machineVersion,
-        state: unit.state,
-      }))
-    );
+    for (const batch of chunkTaskRows(resolved.units)) {
+      await tx.insert(taskRevisionUnits).values(
+        batch.map(unit => ({
+          revisionId,
+          unitId: unit.id,
+          milestoneId: unit.milestoneId,
+          position: unit.position,
+          descriptionContentId: unit.descriptionContentId,
+          machineVersion: unit.machineVersion,
+          state: unit.state,
+        }))
+      );
+    }
     const conditionRows = resolved.units.flatMap(unit =>
       unit.conditions.map(condition => ({
         revisionId,
@@ -1338,8 +1350,8 @@ async function insertTaskStructure(
         prerequisiteState: condition.prerequisiteState,
       }))
     );
-    if (conditionRows.length > 0) {
-      await tx.insert(taskRevisionUnitConditions).values(conditionRows);
+    for (const batch of chunkTaskRows(conditionRows)) {
+      await tx.insert(taskRevisionUnitConditions).values(batch);
     }
     const checklistRows = resolved.units.flatMap(unit =>
       unit.checklist.map(item => ({
@@ -1353,8 +1365,8 @@ async function insertTaskStructure(
         completedAt: item.completedAt,
       }))
     );
-    if (checklistRows.length > 0) {
-      await tx.insert(taskRevisionUnitChecklist).values(checklistRows);
+    for (const batch of chunkTaskRows(checklistRows)) {
+      await tx.insert(taskRevisionUnitChecklist).values(batch);
     }
   }
 }
@@ -1856,6 +1868,19 @@ function diffTaskSnapshots(
   for (const unit of previous.units) {
     if (!proposedUnits.has(unit.id)) {
       changes.push({ kind: 'unit', id: unit.id, action: 'removed' });
+      for (const item of unit.checklist) {
+        changes.push({ kind: 'checklist', unitId: unit.id, id: item.id, action: 'removed' });
+      }
+      for (const condition of unit.conditions) {
+        changes.push({
+          kind: 'condition',
+          unitId: unit.id,
+          condition: condition.condition,
+          workItemId: condition.workItemId,
+          state: condition.state,
+          action: 'removed',
+        });
+      }
     }
   }
   return changes;

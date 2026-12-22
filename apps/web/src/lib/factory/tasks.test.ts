@@ -16,11 +16,11 @@ import {
   getFactoryTask,
   getFactoryTaskSummary,
   listFactoryTasks,
+  MAX_FACTORY_TASK_CHECKLIST_ITEMS,
   MAX_FACTORY_TASK_CHECKLIST_LABEL_CHARS,
   MAX_FACTORY_TASK_MILESTONE_TEXT_CHARS,
   MAX_FACTORY_TASK_MILESTONES,
   MAX_FACTORY_TASK_PROMPT_CHARS,
-  MAX_FACTORY_TASK_REQUEST_TEXT_CHARS,
   MAX_FACTORY_TASK_UNIT_CONDITIONS,
   MAX_FACTORY_TASK_UNITS,
   previewFactoryTask,
@@ -643,10 +643,25 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
     expect(
       createFactoryTaskInputSchema.safeParse({
         ...validCreate,
-        prompt: 'p'.repeat(MAX_FACTORY_TASK_REQUEST_TEXT_CHARS),
-        units: [{ id: 'A', description: 'extra' }],
+        units: [],
+        prompt: 'p'.repeat(MAX_FACTORY_TASK_PROMPT_CHARS),
+        milestones: Array.from({ length: 10 }, (_, index) => ({
+          id: `budget-${index}`,
+          plan: 'x'.repeat(MAX_FACTORY_TASK_MILESTONE_TEXT_CHARS),
+        })),
       }).success
     ).toBe(false);
+    expect(
+      createFactoryTaskInputSchema.safeParse({
+        ...validCreate,
+        units: [],
+        prompt: 'p'.repeat(MAX_FACTORY_TASK_PROMPT_CHARS),
+        milestones: Array.from({ length: 9 }, (_, index) => ({
+          id: `budget-${index}`,
+          plan: 'x'.repeat(MAX_FACTORY_TASK_MILESTONE_TEXT_CHARS),
+        })),
+      }).success
+    ).toBe(true);
     expect(
       createFactoryTaskInputSchema.safeParse({
         ...validCreate,
@@ -904,7 +919,12 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
       prompt: 'Original prompt.',
       units: [
         { id: 'A', description: 'Original unit A.' },
-        { id: 'B', description: 'Original unit B.', conditions: [condition('A')] },
+        {
+          id: 'B',
+          description: 'Original unit B.',
+          conditions: [condition('A')],
+          checklist: [{ id: 'b-check', label: 'B checklist.' }],
+        },
       ],
     });
     const contentCountBefore = await db
@@ -935,6 +955,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
       changes: [
         { kind: 'prompt', action: 'updated' },
         { kind: 'unit', id: 'A', action: 'updated', fields: ['description'] },
+        { kind: 'checklist', unitId: 'B', id: 'b-check', action: 'removed' },
       ],
     });
     expect(preview.preview.graph).toEqual({
@@ -954,6 +975,35 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
           },
         ],
       },
+    });
+    const removalPreview = await previewFactoryTask(db, store, {
+      ownerId,
+      taskId: created.id,
+      input: {
+        expectedVersion: 1,
+        units: [{ id: 'A', description: 'Original unit A.' }],
+      },
+    });
+    expect(removalPreview).toEqual({
+      status: 'preview',
+      preview: expect.objectContaining({
+        taskId: created.id,
+        currentVersion: 1,
+        proposedVersion: 2,
+        changed: true,
+        changes: [
+          { kind: 'unit', id: 'B', action: 'removed' },
+          { kind: 'checklist', unitId: 'B', id: 'b-check', action: 'removed' },
+          {
+            kind: 'condition',
+            unitId: 'B',
+            condition: FACTORY_WORK_ITEM_STATE_CONDITION,
+            workItemId: 'A',
+            state: 'complete',
+            action: 'removed',
+          },
+        ],
+      }),
     });
     const afterPreview = await taskOrThrow(db, store, ownerId, created.id);
     expect(afterPreview).toMatchObject({
@@ -1231,6 +1281,55 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
       pin.configurationId
     );
   });
+
+  it('chunks large condition and checklist inserts below the PostgreSQL bind-parameter limit', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const states: Array<'pending' | 'in_progress' | 'complete'> = [
+      'pending',
+      'in_progress',
+      'complete',
+    ];
+    const checklist = Array.from({ length: MAX_FACTORY_TASK_CHECKLIST_ITEMS }, (_, index) => ({
+      id: `c${index}`,
+      label: `label ${index}`,
+    }));
+    const units: NonNullable<CreateFactoryTaskInput['units']> = [];
+    for (let index = 0; index < 40; index += 1) {
+      units.push({ id: `r${index}`, description: `root ${index}`, checklist });
+    }
+    for (let index = 0; index < 110; index += 1) {
+      units.push({
+        id: `d${index}`,
+        description: `dependent ${index}`,
+        checklist,
+        conditions: Array.from({ length: 100 }, (_, conditionIndex) => ({
+          condition: FACTORY_WORK_ITEM_STATE_CONDITION,
+          workItemId: `r${Math.floor(conditionIndex / 3)}`,
+          state: states[conditionIndex % 3] ?? 'pending',
+        })),
+      });
+    }
+    for (let index = 0; index < 50; index += 1) {
+      units.push({ id: `x${index}`, description: `extra ${index}`, checklist });
+    }
+    expect(units).toHaveLength(MAX_FACTORY_TASK_UNITS);
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Large structured task.',
+      units,
+    });
+    const read = await taskOrThrow(db, store, ownerId, created.id);
+    expect(read.units).toHaveLength(MAX_FACTORY_TASK_UNITS);
+    expect(read.units.find(unit => unit.id === 'd0')?.conditions).toHaveLength(100);
+    expect(read.units.find(unit => unit.id === 'd0')?.checklist).toHaveLength(
+      MAX_FACTORY_TASK_CHECKLIST_ITEMS
+    );
+    expect(read.units.find(unit => unit.id === 'x0')?.checklist).toHaveLength(
+      MAX_FACTORY_TASK_CHECKLIST_ITEMS
+    );
+  }, 180000);
 
   it('enforces deferred task constraints and rejects direct invalid task reference rows', async () => {
     const { store } = memoryStore();

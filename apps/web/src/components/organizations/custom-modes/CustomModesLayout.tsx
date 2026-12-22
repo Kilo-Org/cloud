@@ -37,11 +37,11 @@ import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 
 type CustomModesLayoutProps = {
   organizationId: string;
   role: OrganizationRole;
-  isGlobalAdmin: boolean;
 };
 
 type DisplayMode = OrganizationMode & {
@@ -195,7 +195,8 @@ function ModesList({
   );
 }
 
-export function CustomModesLayout({ organizationId, role, isGlobalAdmin }: CustomModesLayoutProps) {
+export function CustomModesLayout({ organizationId, role }: CustomModesLayoutProps) {
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data, isLoading, error } = useOrganizationModes(organizationId);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const deleteMutation = useDeleteOrganizationMode();
@@ -208,7 +209,7 @@ export function CustomModesLayout({ organizationId, role, isGlobalAdmin }: Custo
   const isDefaultModelFeatureEnabled = useFeatureFlagEnabled(ORGANIZATION_AUTO_MODEL_FLAG);
   const isDevelopment = process.env.NODE_ENV === 'development';
   const isDefaultModelConfigEnabled = isDevelopment || isDefaultModelFeatureEnabled === true;
-  const canMaintainRoutedMode = canManageOrganization(role) || isGlobalAdmin;
+  const canMaintainRoutedMode = canManageOrganization(currentRole) || isKiloAdmin;
   const canSetDefaultModel =
     organizationData?.plan === 'enterprise' && isDefaultModelConfigEnabled && canMaintainRoutedMode;
   const isOrganizationAutoDefaultActive =

@@ -9,12 +9,8 @@ export default async function OrganizationCustomModesPage({
   return (
     <OrganizationByPageLayout
       params={params}
-      render={({ organization, role, isGlobalAdmin }) => (
-        <CustomModesLayout
-          organizationId={organization.id}
-          role={role}
-          isGlobalAdmin={isGlobalAdmin}
-        />
+      render={({ organization, role }) => (
+        <CustomModesLayout organizationId={organization.id} role={role} />
       )}
     />
   );

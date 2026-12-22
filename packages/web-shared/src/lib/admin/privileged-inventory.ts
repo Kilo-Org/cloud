@@ -824,13 +824,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
   },
   {
-    id: 'internal.app.organizations.customModes',
-    file: 'apps/web/src/app/(app)/organizations/[id]/custom-modes/page.tsx',
-    actionClass: 'support_read',
-    surface: 'server-component',
-    reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
-  },
-  {
     id: 'internal.app.organizations.welcome',
     file: 'apps/web/src/app/(app)/organizations/[id]/welcome/layout.tsx',
     actionClass: 'support_read',

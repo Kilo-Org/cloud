@@ -34,6 +34,7 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'user_auth_provider',
   'orb_customer',
   'impact_advocate_participants',
+  'user_feedback',
 ]);
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
@@ -422,6 +423,27 @@ const CLOUD_AGENT_FEEDBACK_COLUMNS = ['id', ...Object.keys(CLOUD_AGENT_FEEDBACK_
 const cloudAgentFeedbackQueries = subjectPageQueries({
   table: 'cloud_agent_feedback',
   columns: CLOUD_AGENT_FEEDBACK_COLUMNS.join(', '),
+});
+
+/**
+ * Free-form feedback submitted directly by a person, including its arbitrary
+ * context JSON. User-only: the table has no organization column. See
+ * `USER_ONLY_SOURCES`.
+ */
+const USER_FEEDBACK_FIELDS: Record<string, (value: unknown) => string | number | boolean | null> = {
+  feedback_text: warehouseText,
+  feedback_for: warehouseText,
+  feedback_batch: warehouseText,
+  source: warehouseText,
+  context_json: jsonValue,
+};
+
+const USER_FEEDBACK_COLUMNS = ['id', ...Object.keys(USER_FEEDBACK_FIELDS)];
+
+const userFeedbackQuery = singleKeyPageQuery({
+  table: 'user_feedback',
+  columns: USER_FEEDBACK_COLUMNS.join(', '),
+  scope: 'user',
 });
 
 /**
@@ -1733,6 +1755,42 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
+      name: 'user_feedback',
+      warehouseTable: 'user_feedback',
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. user_feedback has no organization column.
+        if (input.subject.type !== 'user') {
+          throw new Error('user_feedback has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(userFeedbackQuery, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(USER_FEEDBACK_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'user_feedback',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
       name: 'system_prompt_prefix',
       warehouseTable: 'system_prompt_prefix',
       async readPage(input): Promise<SourcePage> {
@@ -2502,6 +2560,8 @@ const warehouseSourceDefinitions = {
     query: cloudAgentFeedbackQueries.user,
     scope: 'kilo_user_id = $1',
   },
+  // No org counterpart, deliberately. See `USER_ONLY_SOURCES`.
+  userFeedbackUserQuery: { query: userFeedbackQuery, scope: 'kilo_user_id = $1' },
   cloudAgentFeedbackOrgQuery: {
     query: cloudAgentFeedbackQueries.organization,
     scope: 'organization_id = $1',
@@ -2700,6 +2760,7 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
     'least_significant_position',
   ],
   cloud_agent_feedback: CLOUD_AGENT_FEEDBACK_COLUMNS,
+  user_feedback: USER_FEEDBACK_COLUMNS,
   system_prompt_prefix: ['system_prompt_prefix_id', 'system_prompt_prefix'],
   microdollar_usage_metadata: ['id', 'user_prompt_prefix'],
   // Every column the query reads, and only those. The two owner columns are covered by

@@ -182,6 +182,7 @@ describe('warehouse scoping guard', () => {
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
+    'userFeedbackUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -361,6 +362,7 @@ describe('warehouse availability probe', () => {
       'cli_sessions',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'user_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -430,6 +432,7 @@ describe('source adapters', () => {
       'cli_sessions',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'user_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -807,6 +810,70 @@ describe('source adapters', () => {
       },
     ]);
     expect(page?.nextCursor).toBeNull();
+  });
+
+  it('exports user feedback fields and serializes context JSON for the user subject', async () => {
+    const row = {
+      id: 'feedback-1',
+      feedback_text: 'Synthetic feedback canary',
+      feedback_for: 'cloud-agent',
+      feedback_batch: 'batch-1',
+      source: 'web',
+      context_json: { channel: 'synthetic context canary' },
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'user_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM user_feedback'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'Synthetic feedback canary',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_for',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_batch',
+        value: 'batch-1',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'source',
+        value: 'web',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'context_json',
+        value: '{"channel":"synthetic context canary"}',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('refuses an organization read of user feedback rather than returning nothing', async () => {
+    const { adapters } = harness();
+
+    await expect(
+      requireAdapter(adapters, 'user_feedback').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
   });
 
   it('scopes cloud agent feedback to the organization and pages on its id', async () => {

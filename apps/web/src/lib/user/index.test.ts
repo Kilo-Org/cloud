@@ -9374,19 +9374,29 @@ describe('User', () => {
       expect(otherUserRun.data.requirements).toBe('Other user requirements.');
     });
 
-    it('should nullify user_feedback FK', async () => {
+    it('should delete user_feedback content for the deleted user and preserve other users', async () => {
       const user = await insertTestUser();
-      await db.insert(user_feedback).values({
-        kilo_user_id: user.id,
-        feedback_text: 'Great product!',
-      });
+      const otherUser = await insertTestUser();
+      await db.insert(user_feedback).values([
+        {
+          kilo_user_id: user.id,
+          feedback_text: 'Synthetic feedback canary do-not-leak',
+          context_json: { detail: 'synthetic context canary do-not-leak' },
+        },
+        {
+          kilo_user_id: otherUser.id,
+          feedback_text: 'Other user synthetic feedback',
+          context_json: { detail: 'other user synthetic context' },
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const feedback = await db.select().from(user_feedback);
       expect(feedback).toHaveLength(1);
-      expect(feedback[0].kilo_user_id).toBeNull();
-      expect(feedback[0].feedback_text).toBe('Great product!');
+      expect(feedback[0].kilo_user_id).toBe(otherUser.id);
+      expect(feedback[0].feedback_text).toBe('Other user synthetic feedback');
+      expect(feedback[0].context_json).toEqual({ detail: 'other user synthetic context' });
     });
 
     it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {

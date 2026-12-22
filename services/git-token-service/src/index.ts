@@ -447,10 +447,7 @@ function isGitTokenRoute(path: string): path is GitTokenRoute {
   return Object.hasOwn(GIT_TOKEN_LEGACY_AUDIENCES, path);
 }
 
-type ServiceHttpEnv = CloudflareEnv &
-  GitAssertionEnv & {
-    GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED?: string;
-  };
+type ServiceHttpEnv = CloudflareEnv & GitAssertionEnv;
 
 async function verifyLegacyGitAssertion(
   token: string,
@@ -2888,15 +2885,7 @@ export default {
             { status: 403, headers: { 'Cache-Control': 'no-store' } }
           );
         }
-        const payload =
-          result.connected &&
-          result.credentialSource === 'github_app' &&
-          env.GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED !== 'true'
-            ? (() => {
-                const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = result;
-                return GitHubUserAccessTokenResponseSchema.parse(legacy);
-              })()
-            : GitHubUserAccessTokenResponseSchema.parse(result);
+        const payload = GitHubUserAccessTokenResponseSchema.parse(result);
         return Response.json(payload, { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
         if (error instanceof Error && error.message === 'temporarily_unavailable') {

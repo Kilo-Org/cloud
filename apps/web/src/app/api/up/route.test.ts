@@ -135,7 +135,6 @@ describe('GET /api/up', () => {
         : nativeFetch(input, init)) as typeof fetch;
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    process.env.UPTIME_PROBE_RECEIVER_AUTH = 'dual';
 
     try {
       mockFindFirst.mockResolvedValue({ id: 'usage-1' });
@@ -157,7 +156,6 @@ describe('GET /api/up', () => {
       else process.env.VERCEL_ENV = vercel;
       if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
       else process.env.VERCEL_TARGET_ENV = target;
-      delete process.env.UPTIME_PROBE_RECEIVER_AUTH;
     }
   });
 

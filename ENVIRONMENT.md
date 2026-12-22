@@ -64,11 +64,9 @@ Keep credentials out of tracked defaults. For local monitor development, generat
 a separate value with `openssl rand -base64 32` and set it in the local environment;
 ordinary local startup does not require this credential.
 
-Production also accepts a scoped `web:code-reviews-health.read` token from the `web-health-check`
-Worker (`services/web-health-check`), which probes this endpoint every minute. The legacy bearer
-stays accepted in production until that Worker's alerts are verified and the external monitor is
-disabled; `CODE_REVIEW_HEALTH_RECEIVER_AUTH` selects the arm outside production only (unset, empty
-or `legacy` keeps the bearer, `dual` also accepts the token, `sts` accepts only the token).
+Production accepts both a scoped `web:code-reviews-health.read` token from the `web-health-check`
+Worker (`services/web-health-check`) and the Infisical/STS-managed `CODE_REVIEW_HEALTH_SECRET`
+external monitor bearer.
 
 ### Cloud agent dispatch health monitor
 
@@ -125,11 +123,8 @@ Keep the credential out of tracked defaults. For local probing, generate a separ
 with `openssl rand -base64 32` and set it in the local environment; ordinary local startup
 does not require this credential.
 
-Production also accepts a scoped `web:uptime.read` token from the `web-health-check` Worker,
-which probes this endpoint every minute. The legacy bearer stays accepted in production until that
-Worker's alerts are verified and the external monitor is disabled; `UPTIME_PROBE_RECEIVER_AUTH`
-selects the arm outside production only (unset, empty or `legacy` keeps the bearer, `dual` also
-accepts the token, `sts` accepts only the token).
+Production accepts both a scoped `web:uptime.read` token from the `web-health-check` Worker and the
+Infisical/STS-managed `UPTIME_PROBE_SECRET` external monitor bearer.
 
 ### Configuration & Constant URLs
 
@@ -217,7 +212,6 @@ Confirmed Vercel production publishes LLM, Enkrypt, and Exa usage only with an S
 - `USAGE_WRITER_URL` - Complete LLM usage-writer endpoint (`/api/internal/usage/record`) used by the Cloudflare `usage-ingest` consumer. Production pins the Frankfurt-only `kilocode-app` writer. Development uses a loopback writer. The consumer derives the sibling Exa and Enkrypt writer endpoints by replacing the path suffix. No default. [SERVER]
 - `USAGE_WRITER_SECRET` - Removed. The Cloudflare `usage-ingest` consumer authenticates to the writer with STS in production and development. `[SECRET]`
 - Web usage record routes require each writer's scoped STS token in production. The token must match the writer's workload, route, and exact `x-usage-write-source`. Local and preview writers can still use the internal API secret instead. Do not send both credentials. [SERVER]
-- `*_RECEIVER_AUTH` - `UPTIME_PROBE_RECEIVER_AUTH` and `CODE_REVIEW_HEALTH_RECEIVER_AUTH` apply only outside production. Unset, empty or `legacy` accepts the legacy credential; `dual` also accepts the scoped STS token; `sts` requires the token. Production accepts either credential on these two routes. Graduated receivers require STS in production; local and preview callers can still use legacy credentials on edges that support them. [SERVER]
 - `USAGE_WRITER_PROTECTION_BYPASS` - Optional target-writer deployment-protection automation bypass read by the Cloudflare `usage-ingest` consumer. When configured, it sends `x-vercel-protection-bypass`. Set it only when the target writer requires deployment protection. `[SECRET]`
 - `USAGE_INGEST_PUBLISH_SECRET` - Optional dedicated Bearer secret for the gateway usage publisher helper outside confirmed production; not used for STS requests. Must match the usage-ingest Worker's setting of the same name. Separate from `INTERNAL_API_SECRET` and user credentials. Use only a synthetic matching value in local fixtures. `[SECRET]`
 - The MCP broker's exchange-only scopes are verified like every other UTS route. A read token
@@ -299,7 +293,6 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 
 - `GITHUB_ADMIN_STATS_TOKEN` - Token for admin GitHub API stats lookups in local development and previews, and for `apps/web/src/scripts/backfill-pr-author-github-ids.ts`. A Vercel production deployment mints the Kilo Maintainer installation token from STS instead and never reads this value. `[SECRET]`
 - `GH_TOKEN` - Short alias used by GitHub CLI processes. `[SECRET]`
-- `GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED` - Enables App source/refresh metadata in git-token-service responses after tolerant web readers deploy. Defaults to disabled; provided-token responses always carry this metadata. `[SERVER]`
 - `GIT_TOKEN` - Dynamic git credential token (often a GitHub App installation token) scoped for git clone/push; consumed by the Cloud Agent Next wrapper in `services/cloud-agent-next/wrapper/src/control-plane/prepare.ts`. `[SECRET]`
 - `GOOGLE_WORKSPACE_OAUTH_CLIENT_ID` - Google Workspace OAuth client ID; used in tests and integration code. [PUBLIC]
 - `GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET` - Google Workspace OAuth client secret. `[SECRET]`
@@ -441,7 +434,6 @@ admission responses within the same slot and deadline.
 - `SECURITY_SYNC_WORKER_URL`, `SECURITY_AUTO_ANALYSIS_WORKER_URL`, `SESSION_SYNC_WORKER_URL` - the web app's senders to these Workers always send STS in Vercel production (no sender switch remains), so each must name its Worker's exact origin there, with or without one trailing slash: `https://security-sync.kilosessions.ai`, `https://security-auto-analysis.kilosessions.ai` and `https://session-sync.kiloapps.io`. [SERVER]
 - `SESSION_INGEST_WORKER_URL` - URL for the session ingest worker. In Vercel production the STS sender requires `https://ingest.kilosessions.ai`, with or without one trailing slash. [SERVER]
 - Session Ingest Worker: the scoped `session-ingest:sessions.delete-personal` bearer is always admitted beside the legacy credentials. It deletes only the caller's own personal subtree. To stop new scoped deletes, disable issuance first and wait for already-admitted deletes and pending erase work to finish. Retire the legacy bearer path only after every caller issues scoped credentials. **Do not retire the legacy bearer path in production** until organization sessions, workspace-managed fallbacks, and non-interactive DELETE callers have their own authorized path. The account-erasure credential must not be used for those callers. A committed delete with unfinished storage cleanup returns success with `cleanup: 'pending'`; cleanup resumes automatically. [SERVER]
-- `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH` - Web sender selector for active reads, rename notifications, and `POST /api/workspaces/notify`. Confirmed Vercel production always sends route-scoped STS proof beside the user credential and does not follow redirects. Outside production, unset, empty, or `legacy` sends the user credential alone; `sts` is for local development against a loopback Worker. [SERVER]
 - Session Ingest requires route-scoped Web STS proof and separate user proof in production. Local development accepts the user proof alone and can also verify STS proof with its loopback issuer.
 - `NOTIFICATIONS_WORKER_URL` - URL for the push-notifications worker internal dispatch endpoint. [SERVER]
 - `AUTO_ROUTING_DECISION_SECRET` - HMAC secret the AI gateway uses to verify `x-kilo-auto-decision` custom router decisions signed by the auto-routing worker (ADR 0005). Must match the worker's `AUTO_ROUTING_DECISION_SECRET` Secrets Store binding. When unset, the gateway answers requests that carry the header with HTTP 503. `[SECRET]`

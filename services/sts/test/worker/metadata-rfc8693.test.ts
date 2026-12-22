@@ -1,4 +1,10 @@
-import { createExecutionContext, SELF, waitOnExecutionContext } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  SELF,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
 import {
   STS_AUTHORIZATION_SERVER_METADATA_PATH,
   STS_OAUTH_TOKEN_HTTP_PATH,
@@ -8,9 +14,11 @@ import {
   secretCrudResultHttpStatus,
 } from '@kilocode/sts-contracts';
 import { UTS_ACR_AAL2, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { createLocalJWKSet, jwtVerify } from 'jose';
+import { createLocalJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { clearDenialBuffers } from '../../src/audit/denials';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
+import { getDenialStub } from '../../src/dos/stubs';
 import { readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { IdentityVerifier } from '../../src/identity/verify';
@@ -26,6 +34,7 @@ import {
 } from '../../src/oauth-token-exchange';
 import { loadPolicies } from '../../src/policy/load';
 import { resetMintRateBuckets, type MintAuthority } from '../../src/tokens/mint';
+import { resetDenialObject } from './reset';
 import { createProvider, providerFetch, signToken } from './support';
 import { env } from './test-env';
 
@@ -51,6 +60,18 @@ identity:
   appId: '2222'
 secrets: []
 scopes: ['gateway:models.read', 'sts:secret-crud']
+`,
+    'fly-app-prod.yaml': `
+workload: fly-app-prod
+environments: [production]
+identity:
+  kind: fly-oidc
+  org: acme
+  orgId: '1111'
+  app: fly-app-prod
+  appId: '3333'
+secrets: []
+scopes: ['gateway:models.read']
 `,
   },
   { scopeRegistry: TEST_SCOPES }
@@ -131,23 +152,79 @@ describe('STS RFC 8414 & RFC 9728 metadata endpoints', () => {
 });
 
 describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () => {
+  beforeEach(async () => {
+    clearDenialBuffers();
+    await resetDenialObject(getDenialStub(env, config));
+  });
+
+  afterEach(async () => {
+    clearDenialBuffers();
+    await resetDenialObject(getDenialStub(env, config));
+  });
+
+  async function closeDenialWindows(): Promise<void> {
+    await runInDurableObject(getDenialStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(`UPDATE denial_window SET minute = '2020-01-01T00:00'`);
+    });
+  }
+
+  type DenialEvent = {
+    type: string;
+    data: {
+      outcome: string;
+      actor: { id: string };
+      attributes: Record<string, unknown>;
+    };
+  };
+
+  function denialEvents(): Promise<DenialEvent[]> {
+    return runInDurableObject(getDenialStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
+        .map(row => JSON.parse(row.event))
+    );
+  }
+
+  function denialRows(): Promise<Array<Record<string, unknown>>> {
+    return runInDurableObject(getDenialStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ denial: string }>('SELECT denial FROM denial_window')
+        .toArray()
+        .map(row => JSON.parse(row.denial))
+    );
+  }
+
   async function exchange(
     body: URLSearchParams,
-    options?: { method?: string; contentType?: string }
+    options?: {
+      method?: string;
+      contentType?: string;
+      claims?: JWTPayload;
+      verifier?: IdentityVerifier;
+    }
   ) {
-    const provider = await createProvider(FLY_ISSUER, config.issuer);
-    const subjectToken = await signToken(
-      provider,
-      { org_id: '1111', org_name: 'acme', app_id: '2222', app_name: 'fly-app' },
-      { audience: config.issuer }
-    );
-    if (body.get('subject_token') === '__VALID__') body.set('subject_token', subjectToken);
-    const verifier = new IdentityVerifier({
-      policies: TEST_POLICIES.all(),
-      environment: config.environment,
-      audience: config.issuer,
-      fetch: providerFetch([provider]).fetch,
-    });
+    let verifier = options?.verifier;
+    if (verifier === undefined) {
+      const provider = await createProvider(FLY_ISSUER, config.issuer);
+      const subjectToken = await signToken(
+        provider,
+        options?.claims ?? {
+          org_id: '1111',
+          org_name: 'acme',
+          app_id: '2222',
+          app_name: 'fly-app',
+        },
+        { audience: config.issuer }
+      );
+      if (body.get('subject_token') === '__VALID__') body.set('subject_token', subjectToken);
+      verifier = new IdentityVerifier({
+        policies: TEST_POLICIES.all(),
+        environment: config.environment,
+        audience: config.issuer,
+        fetch: providerFetch([provider]).fetch,
+      });
+    }
     const ctx = createExecutionContext();
     const request = new Request(`${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`, {
       method: options?.method ?? 'POST',
@@ -346,5 +423,152 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     });
     expect(repeated.status).toBe(400);
     expect(await repeated.json()).toMatchObject({ error: 'invalid_request' });
+  });
+
+  it('audits a verified provider subject_token whose workload is unknown', async () => {
+    const response = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      }),
+      {
+        claims: {
+          org_id: '1111',
+          org_name: 'acme',
+          app_id: '9999',
+          app_name: 'unknown-app',
+        },
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('pragma')).toBe('no-cache');
+    expect(await response.json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'subject_token was rejected',
+    });
+
+    await closeDenialWindows();
+    expect(await runDurableObjectAlarm(getDenialStub(env, config))).toBe(true);
+    const events = await denialEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe('ai.kilo.sts.token.denied');
+    expect(events[0]?.data.outcome).toBe('denied');
+    expect(events[0]?.data.actor.id).toBe('fly:1111/9999');
+    expect(events[0]?.data.attributes).toMatchObject({
+      channel: 'http',
+      reason: 'unknown_workload',
+      workload: 'fly:1111/9999',
+      count: 1,
+      overflow: true,
+    });
+  });
+
+  it('audits a verified provider subject_token matching another environment', async () => {
+    const response = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      }),
+      {
+        claims: {
+          org_id: '1111',
+          org_name: 'acme',
+          app_id: '3333',
+          app_name: 'fly-app-prod',
+        },
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'subject_token was rejected',
+    });
+
+    await closeDenialWindows();
+    expect(await runDurableObjectAlarm(getDenialStub(env, config))).toBe(true);
+    const events = await denialEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe('ai.kilo.sts.token.denied');
+    expect(events[0]?.data.outcome).toBe('denied');
+    expect(events[0]?.data.actor.id).toBe('fly-app-prod');
+    expect(events[0]?.data.attributes).toMatchObject({
+      channel: 'http',
+      reason: 'environment_mismatch',
+      workload: 'fly-app-prod',
+      count: 1,
+      overflow: false,
+      claims: [
+        'app_id=3333',
+        'app_name=fly-app-prod',
+        'org_id=1111',
+        'org_name=acme',
+        'provider=fly',
+      ],
+    });
+  });
+
+  it('does not record a denial for an unverified malformed subject_token', async () => {
+    const response = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: 'not.a.jwt',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      })
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('pragma')).toBe('no-cache');
+    expect(await response.json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'subject_token was rejected',
+    });
+    expect(await denialRows()).toEqual([]);
+  });
+
+  it('rejects mismatched and repeated resource parameters before verifying identity', async () => {
+    let verifierCalls = 0;
+    const verifier = {
+      verify: async () => {
+        verifierCalls += 1;
+        throw new Error('resource validation must run before identity verification');
+      },
+    } as unknown as IdentityVerifier;
+
+    const cases: Array<{ scope: string; resources: string[] }> = [
+      { scope: 'gateway:models.read', resources: ['urn:kilo:service:other'] },
+      { scope: 'gateway:models.read', resources: ['other'] },
+      { scope: 'gateway:models.read', resources: [config.issuer] },
+      { scope: 'gateway:models.read', resources: ['gateway', 'gateway'] },
+      { scope: 'gateway:models.read', resources: ['gateway', ''] },
+      { scope: 'gateway:models.read', resources: ['gateway', 'other'] },
+    ];
+
+    for (const testCase of cases) {
+      const body = new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: 'not-a-jwt',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: testCase.scope,
+      });
+      for (const resource of testCase.resources) body.append('resource', resource);
+
+      const response = await exchange(body, { verifier });
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      expect(await response.json()).toEqual({
+        error: 'invalid_target',
+        error_description: 'resource must match the requested scope audience',
+      });
+    }
+
+    expect(verifierCalls).toBe(0);
+    expect(await denialRows()).toEqual([]);
   });
 });

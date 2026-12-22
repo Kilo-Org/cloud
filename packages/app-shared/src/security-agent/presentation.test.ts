@@ -21,6 +21,7 @@ import {
   isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh,
+  SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
   type SecurityFinding,
   type SecurityFindingAnalysis,
   type SecurityRemediationSignal,
@@ -826,6 +827,14 @@ describe('getRemediationUnavailableCopy', () => {
     ['pr_already_opened', 'A remediation PR is already open.'],
   ])('maps %s to its copy', (reason, copy) => {
     expect(getRemediationUnavailableCopy(reason)).toBe(copy);
+  });
+
+  it('has dedicated copy for every admission rejection reason', () => {
+    for (const reason of SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS) {
+      expect(getRemediationUnavailableCopy(reason)).not.toBe(
+        'Remediation is unavailable for this finding.'
+      );
+    }
   });
 
   it('falls back to a generic message for an unrecognized reason', () => {

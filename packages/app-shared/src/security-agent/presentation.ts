@@ -763,14 +763,37 @@ export function formatValidationEvidenceEntry(
   return result ? `${label}: ${result}` : label;
 }
 
-// Ported verbatim from remediation-unavailable-copy.ts:6-33. Mobile doesn't
-// depend on @kilocode/worker-utils, so the reason union is derived locally
-// from this table's own keys rather than importing
-// SecurityRemediationAdmissionRejectionReason — this table is still the only
-// copy in the mobile tree (use-security-findings.ts imports it from here).
-// Exported so the mobile security-agent copy test derives its expected reasons
-// from this table instead of a hand-maintained fixture that cannot notice a
-// reason added here.
+export const SECURITY_REMEDIATION_REJECTION_REASONS = [
+  'finding_not_open',
+  'repo_not_in_scope',
+  'analysis_required',
+  'sandbox_analysis_required',
+  'stale_analysis',
+  'not_exploitable',
+  'exploitability_unknown',
+  'manual_review_required',
+  'monitor_required',
+  'triage_only',
+  'action_not_concrete',
+  'remediation_active',
+  'pr_already_opened',
+  'duplicate_analysis_result',
+  'retry_not_allowed',
+  'security_agent_disabled',
+  'auto_remediation_disabled',
+  'include_existing_disabled',
+  'below_threshold',
+  'before_enablement',
+] as const;
+export type SecurityRemediationRejectionReason =
+  (typeof SECURITY_REMEDIATION_REJECTION_REASONS)[number];
+export const SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS = [
+  ...SECURITY_REMEDIATION_REJECTION_REASONS,
+  'finding_not_found',
+  'approval_required',
+] as const;
+export type SecurityRemediationAdmissionRejectionReason =
+  (typeof SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS)[number];
 export const REMEDIATION_UNAVAILABLE_COPY = {
   finding_not_found: 'Security finding no longer exists.',
   approval_required:
@@ -800,7 +823,7 @@ export const REMEDIATION_UNAVAILABLE_COPY = {
     'Finding is below automatic severity threshold. Manual remediation can still start when safety gates pass.',
   before_enablement:
     'Analysis completed before Auto Remediation was enabled. Manual remediation can still start when safety gates pass.',
-} as const;
+} as const satisfies Record<SecurityRemediationAdmissionRejectionReason, string>;
 
 export function getRemediationUnavailableCopy(reason: string | null | undefined): string | null {
   if (!reason || reason === 'eligible') {

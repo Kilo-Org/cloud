@@ -50,7 +50,7 @@ import { toast } from 'sonner';
 import { ChevronRight, Copy as CopyIcon, Globe, Handshake, Lock, Plus, Pencil } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
-import Editor, { type EditorProps } from '@monaco-editor/react';
+import { Editor, type EditorProps } from '@/components/monaco-editor';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
 const StrictCustomLlmCredentialsSchema = deepStrict(CustomLlmCredentialsSchema);

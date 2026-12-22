@@ -185,6 +185,15 @@ const nextConfig = {
         ],
       },
       {
+        source: '/monaco/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=31536000, immutable',
+          },
+        ],
+      },
+      {
         // Apply to all routes. Default `X-Frame-Options` and `Referrer-Policy` are set in
         // `src/proxy.ts` on the decoded pathname so percent-encoded auth/UTS aliases
         // (e.g. `/api/%61uth/callback/google`, `/pages-%61uth`) never inherit generic

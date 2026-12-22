@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { useLayoutEffect, useRef } from 'react';
-import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
+import type { DiffEditorProps, DiffOnMount } from '@/components/monaco-editor';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { cn } from '@/lib/utils';
 import { getFilename } from './toolCardUtils';
@@ -15,10 +15,13 @@ import {
   type ToolFileChanges,
 } from './toolDiffUtils';
 
-const DiffEditor = dynamic(() => import('@monaco-editor/react').then(module => module.DiffEditor), {
-  ssr: false,
-  loading: () => <div className="text-muted-foreground p-2 text-xs">Loading diff…</div>,
-});
+const DiffEditor = dynamic(
+  () => import('@/components/monaco-editor').then(module => module.DiffEditor),
+  {
+    ssr: false,
+    loading: () => <div className="text-muted-foreground p-2 text-xs">Loading diff…</div>,
+  }
+);
 
 function MountedDiffEditor(props: DiffEditorProps) {
   const editorRef = useRef<Parameters<DiffOnMount>[0] | null>(null);

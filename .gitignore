@@ -63,6 +63,7 @@ docs/superpowers/
 # generated assets
 /apps/web/public/api-docs/
 /apps/web/public/cloud-agent/ghostty/
+/apps/web/public/monaco/
 /apps/storybook/stories/generated/
 /apps/storybook/public/screenshots/
 

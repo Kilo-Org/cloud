@@ -56,3 +56,12 @@ for (const [name, env, expected] of cases) {
     assert.equal(await loadIgnoreBuildErrors(env), expected);
   });
 }
+
+test('serves versioned Monaco assets with immutable caching', async () => {
+  const { default: nextConfig } = await import(`${configURL}?case=${caseIndex++}`);
+  const headers = await nextConfig.headers();
+  const monaco = headers.find(entry => entry.source === '/monaco/:path*');
+  assert.deepEqual(monaco?.headers, [
+    { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+  ]);
+});

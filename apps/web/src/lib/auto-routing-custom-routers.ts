@@ -199,7 +199,12 @@ async function resolveRequestContext(
     }),
   });
   if (!auth.user) {
-    if (auth.utsRefusal || auth.utsDiscoveryChallenge || auth.utsBrowserRefusal) {
+    if (
+      auth.utsRefusal ||
+      auth.utsDiscoveryChallenge ||
+      auth.utsBrowserRefusal ||
+      auth.sessionCheckUnavailable !== undefined
+    ) {
       return auth.authFailedResponse;
     }
     const status = auth.authFailedResponse.status;

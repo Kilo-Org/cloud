@@ -86,6 +86,7 @@ import { contextAuthRefusal } from '@kilocode/web-shared/lib/trpc/init';
 import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { KILO_API_UTS_MIXED_SCOPES, KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import {
   createKiloApiUserVerifier,
@@ -1423,6 +1424,7 @@ describe('a database failure while a legacy bearer is admitted', () => {
     expectNoFailureDetail(logs.text(), subject);
     const refusal = contextAuthRefusal(result, null);
     expect(refusal?.code).toBe('SERVICE_UNAVAILABLE');
+    expect(refusal?.message).toBe('The credential could not be checked; retry later');
     expect(refusal?.cause).toBeInstanceOf(SessionCheckUnavailableError);
     expect(refusal?.cause).not.toBeInstanceOf(AuthContextError);
     expect(
@@ -1478,6 +1480,39 @@ describe('a database failure while a legacy bearer is admitted', () => {
     );
 
     await expectRetryable503(result, user.id);
+  });
+
+  test.each<[string, (headers: Headers) => Promise<GetAuthResponse>]>([
+    ['an account bearer', headers => getUserFromAccountBearer(headers)],
+    [
+      'a credential exchange',
+      headers => getUserFromBearerForCredentialExchange(headers, { legacy: 'deny' }),
+    ],
+  ])('%s gets the retryable 503 while its verifier is unavailable', async (_label, run) => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('STS denied'));
+    installServerSecretRead(read);
+    try {
+      const result = await run(new Headers({ authorization: `Bearer ${legacyToken(user)}` }));
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(503);
+      expect(result.authFailedResponse?.headers.get('retry-after')).toBe('60');
+      expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      expect(result.authorizationRefused).toBe(true);
+      expect(result.credentialsRejected).toBeFalsy();
+      await expect(result.authFailedResponse?.json()).resolves.toEqual({
+        success: false,
+        error: 'Token verification unavailable',
+      });
+      expect(
+        resolveGatewayCaller(result, { allowAnonymous: true, ipAddress: '192.0.2.1' }).kind
+      ).toBe('rejected');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 });
 

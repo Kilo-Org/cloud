@@ -376,12 +376,12 @@ export function contextAuthRefusal(
   },
   headersList: Pick<Headers, 'get'> | null | undefined
 ): TRPCError | null {
-  // A UTS browser session that could not be checked is neither signed in nor signed out: a
+  // A presented credential that could not be checked is neither signed in nor signed out: a
   // retryable 503, never the AuthContextError that makes a client sign out.
   if (auth.sessionCheckUnavailable) {
     return new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
-      message: 'The browser session could not be checked; retry later',
+      message: 'The credential could not be checked; retry later',
       cause: new SessionCheckUnavailableError(auth.sessionCheckUnavailable.retryAfterSeconds),
     });
   }

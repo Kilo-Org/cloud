@@ -73,19 +73,33 @@ it('a context that could not check the credential answers 503 for JSONL and plai
   mockCreateTRPCContext.mockRejectedValue(
     new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
+      message: 'The credential could not be checked; retry later',
       cause: new SessionCheckUnavailableError(60),
     })
   );
   const { GET } = await import('./route');
 
-  const headerSets: Record<string, string>[] = [{ accept: 'application/jsonl' }, {}];
-  for (const headers of headerSets) {
+  const jsonlHeaderSets: Record<string, string>[] = [
+    { 'trpc-accept': 'application/jsonl' },
+    { accept: 'application/jsonl' },
+  ];
+  for (const headers of jsonlHeaderSets) {
     const response = await GET(new Request('http://localhost/api/trpc/ok?batch=1', { headers }));
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('60');
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.text()).toContain('SERVICE_UNAVAILABLE');
+    const parsed: unknown = JSON.parse(await response.text());
+    expect(Array.isArray(parsed)).toBe(false);
+    const shape = parsed as { error: { message: string; data: { code: string } } };
+    expect(shape.error.data.code).toBe('SERVICE_UNAVAILABLE');
+    expect(shape.error.message).toBe('The credential could not be checked; retry later');
   }
+
+  const plain = await GET(new Request('http://localhost/api/trpc/ok?batch=1'));
+  expect(plain.status).toBe(503);
+  expect(plain.headers.get('retry-after')).toBe('60');
+  expect(plain.headers.get('cache-control')).toBe('no-store');
+  expect(await plain.text()).toContain('SERVICE_UNAVAILABLE');
 });
 
 it('an unchecked UTS browser session answers 503 with its Retry-After; nothing else carries one', async () => {

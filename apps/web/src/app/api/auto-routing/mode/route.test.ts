@@ -176,6 +176,31 @@ describe('/api/auto-routing/mode', () => {
     expect(mockedUpdateMode).not.toHaveBeenCalled();
   });
 
+  test('an unchecked legacy bearer keeps its 503 and Retry-After', async () => {
+    const refused = NextResponse.json(failureResult('Account check unavailable'), {
+      status: 503,
+      headers: { 'retry-after': '60' },
+    });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: refused,
+      sessionCheckUnavailable: { retryAfterSeconds: 60 },
+      authorizationRefused: true,
+      credentialsRejected: false,
+    } as never);
+
+    const getResponse = await GET(request());
+    const putResponse = await PUT(request('', { mode: 'best_accuracy' }));
+
+    for (const response of [getResponse, putResponse]) {
+      expect(response).toBe(refused);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
   test('passes the selected bearer refusal through without reading or changing routing mode', async () => {
     const refused = NextResponse.json(failureResult('temporarily_unavailable'), {
       status: 503,

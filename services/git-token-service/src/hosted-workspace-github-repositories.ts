@@ -97,19 +97,36 @@ export class HostedWorkspaceGitHubRepositories {
     if (!page.success) return unavailable('repository_unavailable');
 
     return this.withInstallation(scope.data, async installation => {
-      const token = await this.tokens.getToken(
-        installation.installationId,
-        installation.githubAppType,
-        AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
-      );
-      const { repositories, hasNextPage } = await this.readPage(
-        token,
-        page.data,
-        installation.installationId
-      );
-      const primary =
-        findPrimary(repositories, scope.data.primaryRepo) ??
-        (await this.readPrimary(installation, scope.data.primaryRepo));
+      const pagePromise = (async () => {
+        const token = await this.tokens.getToken(
+          installation.installationId,
+          installation.githubAppType,
+          AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
+        );
+        return this.readPage(token, page.data, installation.installationId);
+      })();
+      let primary: Repository | undefined;
+      let repositories: Repository[];
+      let hasNextPage: boolean;
+      if (page.data === 1) {
+        const result = await pagePromise;
+        repositories = result.repositories;
+        hasNextPage = result.hasNextPage;
+        primary =
+          findPrimary(repositories, scope.data.primaryRepo) ??
+          (await this.readPrimary(installation, scope.data.primaryRepo));
+      } else {
+        const primaryPromise = this.readPrimary(installation, scope.data.primaryRepo);
+        const [pageResult, primaryResult] = await Promise.allSettled([pagePromise, primaryPromise]);
+        if (pageResult.status === 'rejected') throw pageResult.reason;
+        repositories = pageResult.value.repositories;
+        hasNextPage = pageResult.value.hasNextPage;
+        primary = findPrimary(repositories, scope.data.primaryRepo);
+        if (!primary) {
+          if (primaryResult.status === 'rejected') throw primaryResult.reason;
+          primary = primaryResult.value;
+        }
+      }
       if (!primary || !isEligible(primary, installation))
         return unavailable('repository_unavailable');
       if (hasNextPage && page.data === MAX_PAGE) return unavailable('temporarily_unavailable');
@@ -140,7 +157,30 @@ export class HostedWorkspaceGitHubRepositories {
     }
 
     return this.withInstallation(scope.data, async installation => {
-      const primary = await this.readPrimary(installation, scope.data.primaryRepo);
+      const primaryPromise = this.readPrimary(installation, scope.data.primaryRepo);
+      if (ids.data.length === 0) {
+        const primary = await primaryPromise;
+        if (!primary || !isEligible(primary, installation)) {
+          return unavailable('repository_unavailable');
+        }
+        return { success: true, primary: identity(primary), additional: [] };
+      }
+
+      const additionalPromise = (async () => {
+        const token = await this.tokens.getFreshTokenForRepositorySelection(
+          installation.installationId,
+          installation.githubAppType,
+          { repositoryIds: ids.data },
+          AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
+        );
+        return this.readPage(token, 1, installation.installationId);
+      })();
+      const [primaryResult, additionalResult] = await Promise.allSettled([
+        primaryPromise,
+        additionalPromise,
+      ]);
+      if (primaryResult.status === 'rejected') throw primaryResult.reason;
+      const primary = primaryResult.value;
       if (!primary || !isEligible(primary, installation)) {
         return unavailable('repository_unavailable');
       }
@@ -150,21 +190,11 @@ export class HostedWorkspaceGitHubRepositories {
         return {
           success: true,
           primary: identity(primary),
-          additional: ids.data.length === 0 ? [] : [identity(primary)],
+          additional: [identity(primary)],
         };
       }
-
-      const token = await this.tokens.getFreshTokenForRepositorySelection(
-        installation.installationId,
-        installation.githubAppType,
-        { repositoryIds: otherIds },
-        AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
-      );
-      const { repositories, hasNextPage } = await this.readPage(
-        token,
-        1,
-        installation.installationId
-      );
+      if (additionalResult.status === 'rejected') throw additionalResult.reason;
+      const { repositories, hasNextPage } = additionalResult.value;
       const additional: RepositoryIdentity[] = [];
       for (const id of ids.data) {
         const repo =

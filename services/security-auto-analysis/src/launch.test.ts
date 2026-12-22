@@ -4,6 +4,25 @@ import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import {
+  buildSecurityAnalysisCallbackUrl,
+  buildSecurityRemediationCallbackUrl,
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER,
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_SCOPE,
+  SECURITY_ANALYSIS_CALLBACK_PATH,
+  SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN,
+  SECURITY_ANALYSIS_CALLBACK_SCOPE,
+  SECURITY_ANALYSIS_WEB_CALLBACK_PATH,
+  SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
+  SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  SECURITY_CALLBACK_TOKEN_HEADER_LOWER,
+  SECURITY_REMEDIATION_CALLBACK_PATH,
+  SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN,
+  SECURITY_REMEDIATION_CALLBACK_SCOPE,
+  securityCallbackResourceParts,
+} from '@kilocode/worker-utils/security-callback-binding';
+import {
   clearSupersededAnalysisStatus,
   getSecurityAgentConfigForOwner,
   getSecurityFindingById,
@@ -200,6 +219,46 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
     },
   };
 }
+
+describe('legacy security callback wire contract', () => {
+  it('pins canonical scopes, headers, paths, and resource binding', () => {
+    expect(SECURITY_ANALYSIS_CALLBACK_SCOPE).toBe('security-analysis-callback');
+    expect(SECURITY_REMEDIATION_CALLBACK_SCOPE).toBe('security-remediation-callback');
+    expect(SECURITY_ANALYSIS_ATTEMPT_PROOF_SCOPE).toBe('security-analysis-attempt-proof');
+    expect(SECURITY_CALLBACK_TOKEN_HEADER).toBe('X-Callback-Token');
+    expect(SECURITY_CALLBACK_TOKEN_HEADER_LOWER).toBe('x-callback-token');
+    expect(SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER).toBe('X-Security-Analysis-Attempt-Proof');
+    expect(SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER).toBe('x-security-analysis-attempt-proof');
+    expect(SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM).toBe('attempt');
+
+    expect(SECURITY_ANALYSIS_CALLBACK_PATH).toBe('/internal/security-analysis-callback');
+    expect(SECURITY_REMEDIATION_CALLBACK_PATH).toBe('/internal/security-remediation-callback');
+    expect(SECURITY_ANALYSIS_WEB_CALLBACK_PATH).toBe('/api/internal/security-analysis-callback');
+    expect(buildSecurityAnalysisCallbackUrl('https://worker.test/', '0f0e-1', 'proof 1')).toBe(
+      'https://worker.test/internal/security-analysis-callback/0f0e-1?attempt=proof%201'
+    );
+    expect(buildSecurityRemediationCallbackUrl('https://worker.test', '0f0e-1', 'proof-1')).toBe(
+      'https://worker.test/internal/security-remediation-callback/0f0e-1?attempt=proof-1'
+    );
+    expect(
+      SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN.test('/internal/security-analysis-callback/0f0e-1')
+    ).toBe(true);
+    expect(
+      SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN.test(
+        '/internal/security-remediation-callback/0f0e-1'
+      )
+    ).toBe(true);
+    expect(
+      SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN.test(
+        '/api/internal/security-analysis-callback/finding-1'
+      )
+    ).toBe(true);
+    expect(securityCallbackResourceParts('finding-1', 'attempt-proof')).toEqual([
+      'finding-1',
+      'attempt-proof',
+    ]);
+  });
+});
 
 describe('buildSecurityAnalysisCallbackTarget', () => {
   it('keeps deployment callback routing defaults on durable Worker ingress', () => {

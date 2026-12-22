@@ -62,7 +62,13 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { SecurityCallbackTarget } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  buildSecurityRemediationCallbackUrl,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  SECURITY_REMEDIATION_CALLBACK_SCOPE,
+  securityCallbackResourceParts,
+  type SecurityCallbackTarget,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { hashToken, remediationAttemptState } from './callback-attempt.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
@@ -1314,12 +1320,12 @@ function buildRemediationCallbackTarget(
   attemptToken: string
 ): {
   url: string;
-  headers: { 'X-Callback-Token': string };
+  headers: { [SECURITY_CALLBACK_TOKEN_HEADER]: string };
 } {
   const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
   return {
-    url: `${baseUrl}/internal/security-remediation-callback/${attemptId}?attempt=${encodeURIComponent(attemptToken)}`,
-    headers: { 'X-Callback-Token': callbackToken },
+    url: buildSecurityRemediationCallbackUrl(baseUrl, attemptId, attemptToken),
+    headers: { [SECURITY_CALLBACK_TOKEN_HEADER]: callbackToken },
   };
 }
 
@@ -1382,8 +1388,8 @@ async function launchAttempt(params: {
           'CALLBACK_TOKEN_SECRET',
           params.ctx
         ),
-        scope: 'security-remediation-callback',
-        resourceParts: [params.attempt.id, attemptToken],
+        scope: SECURITY_REMEDIATION_CALLBACK_SCOPE,
+        resourceParts: securityCallbackResourceParts(params.attempt.id, attemptToken),
       }),
       attemptToken
     );

@@ -414,29 +414,35 @@ describe('the last good set while the issuer is unreachable', () => {
 
   it('does not retry the issuer on every request during the backoff', async () => {
     await verifyUts();
+    await drain(h.background);
     h.utsJwks.mode = 'fail';
     advance(JWKS_TTL_MS);
     await verifyUts();
     await verifyUts();
+    await drain(h.background);
     expect(h.utsJwks.calls).toBe(2);
     advance(JWKS_RETRY_MS);
     await verifyUts();
+    await drain(h.background);
     expect(h.utsJwks.calls).toBe(3);
   });
 
   it('doubles the retry wait per failure while the last good set serves, up to 60 s', async () => {
     await verifyUts();
+    await drain(h.background);
     h.utsJwks.mode = 'fail';
     advance(JWKS_TTL_MS);
     const waits: number[] = [];
     for (let failures = 1; failures <= 6; failures++) {
       const calls = h.utsJwks.calls;
       expect(await verifyUts()).toMatchObject({ ok: true });
+      await drain(h.background);
       expect(h.utsJwks.calls).toBe(calls + 1);
       // The wait: no fetch one millisecond before it, the next fetch at it.
       const wait = Math.min(JWKS_MAX_RETRY_MS, JWKS_RETRY_MS * 2 ** (failures - 1));
       advance(wait - 1);
       await verifyUts();
+      await drain(h.background);
       expect(h.utsJwks.calls).toBe(calls + 1);
       advance(1);
       waits.push(wait);

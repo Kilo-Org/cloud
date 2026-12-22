@@ -6,7 +6,6 @@ import { type UserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-conne
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
-import { clearActiveToken, getActiveToken, setActiveToken } from '@/lib/auth/token-owner';
 import {
   beginAuthenticatedOwner,
   getAuthenticatedOwner,
@@ -88,6 +87,7 @@ const renderers: TestRenderer.ReactTestRenderer[] = [];
 const connections: UserWebConnection[] = [];
 const identityCredentials: (string | undefined)[] = [];
 const ticketCredentials: (string | undefined)[] = [];
+let activeCredential: string | undefined = undefined;
 
 function Consumer() {
   connections.push(useUserWebConnection());
@@ -147,11 +147,11 @@ function beginReplacement() {
   setSignOutActive(true);
   bumpAuthEpoch();
   beginAuthenticatedOwner();
-  clearActiveToken();
+  activeCredential = undefined;
 }
 
 function commitCredentials() {
-  setActiveToken('account-b-token', null);
+  activeCredential = 'account-b-token';
   setSignOutActive(false);
   mocks.auth.token = 'account-b-token';
   mocks.auth.isSigningOut = false;
@@ -171,15 +171,15 @@ beforeEach(() => {
   setSignOutActive(false);
   bumpAuthEpoch();
   beginAuthenticatedOwner();
-  setActiveToken('account-a-token', null);
+  activeCredential = 'account-a-token';
   mocks.getMe.mockReset().mockImplementation(async () => {
-    const token = getActiveToken()?.token;
+    const token = activeCredential;
     identityCredentials.push(token);
     await Promise.resolve();
     return { id: token === 'account-b-token' ? 'user-b' : 'user-a' };
   });
   mocks.mutate.mockReset().mockImplementation(async () => {
-    const token = getActiveToken()?.token;
+    const token = activeCredential;
     ticketCredentials.push(token);
     await Promise.resolve();
     return { token: token === 'account-b-token' ? 'ticket-b' : 'ticket-a' };
@@ -322,7 +322,7 @@ describe('UserWebConnectionProvider ownership', () => {
       events.push(event.event);
     });
 
-    setActiveToken('account-a-refreshed-token', null);
+    activeCredential = 'account-a-refreshed-token';
     mocks.auth.token = 'account-a-refreshed-token';
     await updateConnection(renderer);
     socket.receive({ type: 'system', event: 'sessions.list', data: { sessions: [] } });

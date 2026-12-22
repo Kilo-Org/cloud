@@ -35,14 +35,17 @@ import { clearOrganizationSelection } from '@/lib/organization-selection-storage
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { clearActiveToken } from '@/lib/auth/token-owner';
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
-import { isProtectedDataAvailable, whenProtectedDataAvailable } from '@/lib/protected-data';
+import {
+  isProtectedDataAvailable,
+  ProtectedDataUnavailableError,
+  whenProtectedDataAvailable,
+} from '@/lib/protected-data';
 import { clearAgentModelPreference } from '@/lib/hooks/use-persisted-agent-model';
 import { clearCollapsedConnectCtasPreference } from '@/lib/hooks/use-collapsed-connect-ctas-preference';
 import { clearCondenseToolCallsPreference } from '@/lib/hooks/use-condense-tool-calls-preference';
@@ -214,18 +217,18 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // Offline identity: a cold start with no network names the restored account.
         await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
       }
-    } catch {
+    } catch (error) {
       if (sequence !== restoreSequence.current) {
         return;
       }
-      if (isProtectedDataAvailable()) {
+      if (!isProtectedDataAvailable() || error instanceof ProtectedDataUnavailableError) {
+        // A lock interrupted the restore (or cleared its in-flight session): retry once the
+        // keychain is available again instead of reading a locked pick as a lost session.
+        lockedDuringRead = true;
+      } else if (!isSignedOutReference.current && isCurrentAuthEpoch(epoch)) {
         // Every read exhausted its retries. The session is not known to be
         // gone, so NEVER fall through to the signed-out path.
-        if (!isSignedOutReference.current && isCurrentAuthEpoch(epoch)) {
-          setRestoreFailed(true);
-        }
-      } else {
-        lockedDuringRead = true;
+        setRestoreFailed(true);
       }
     } finally {
       if (!lockedDuringRead && sequence === restoreSequence.current) {
@@ -281,7 +284,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         writeSignedOutSnapshotAndEnd();
         setAuthEpoch(currentAuthEpoch());
         setToken(undefined);
-        clearActiveToken();
         const epoch = currentAuthEpoch();
         // A sign-in superseded by a newer sign-in or sign-out while its
         // credential write was fenced must not clear the signed-out guard.
@@ -401,7 +403,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         beginAuthenticatedOwner();
         setAuthEpoch(currentAuthEpoch());
         setCurrentDeepLinkUserId(null);
-        clearActiveToken();
         try {
           await Promise.allSettled([
             // The next sign-in can belong to a different account.

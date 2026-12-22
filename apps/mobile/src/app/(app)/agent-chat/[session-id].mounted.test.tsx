@@ -26,7 +26,6 @@ import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { Button } from '@/components/ui/button';
 import { i18n } from '@/i18n';
-import { clearActiveToken, setActiveToken } from '@/lib/auth/token-owner';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -468,13 +467,11 @@ function beginReplacement() {
   bumpAuthEpoch();
   authState.authEpoch = currentAuthEpoch();
   beginAuthenticatedOwner();
-  clearActiveToken();
 }
 
 function commitCredentials(account: 'A' | 'B') {
   requestAccount = account;
   authState.token = account === 'A' ? 'account-a-token' : 'account-b-token';
-  setActiveToken(authState.token, null);
   authState.isSigningOut = false;
   setSignOutActive(false);
 }

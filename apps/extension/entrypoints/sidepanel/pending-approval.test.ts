@@ -1226,7 +1226,9 @@ describe(requestApproval, () => {
     storage.values.set('local:kiloAgentMemories', []);
     storage.values.set('local:kiloMemorySettings', { autoApproveMemorySaves: false });
 
-    const promise = requestApproval(storage, 'memory', memoryDraft(), abortSignal());
+    const promise = requestApproval(storage, 'memory', memoryDraft(), abortSignal(), {
+      mode: 'dangerous',
+    });
     await new Promise(resolve => {
       setTimeout(resolve, 0);
     });
@@ -1251,7 +1253,9 @@ describe(requestApproval, () => {
     storage.values.set('local:kiloAgentMemories', []);
     failGetItemForKey(storage, 'local:kiloMemorySettings');
 
-    const promise = requestApproval(storage, 'memory', memoryDraft(), abortSignal());
+    const promise = requestApproval(storage, 'memory', memoryDraft(), abortSignal(), {
+      mode: 'dangerous',
+    });
     await new Promise(resolve => {
       setTimeout(resolve, 0);
     });

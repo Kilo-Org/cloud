@@ -865,7 +865,10 @@ describe('save_workflow', () => {
     const controller = new AbortController();
     const values = new Map<string, unknown>([
       [AGENT_WORKFLOWS_STORAGE_KEY, []],
-      [WORKFLOW_SETTINGS_STORAGE_KEY, { autoApproveWorkflowChanges: true }],
+      [
+        WORKFLOW_SETTINGS_STORAGE_KEY,
+        { allowWorkflowsInSafeMode: false, autoApproveWorkflowChanges: true },
+      ],
     ]);
     const storage = {
       getItem: (key: string): Promise<unknown> => Promise.resolve(values.get(key)),

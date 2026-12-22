@@ -1075,7 +1075,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
       ],
       // Turn 1 continuation after the stored save.
       secondCompletionEvents: contentOnlyCompletion('Workflow saved.'),
-      toolNames: safeToolNames,
+      toolNames: dangerousToolNames,
     });
 
     const sidePanel = await openAuthenticatedSidePanel(context, extensionId);

@@ -1,4 +1,10 @@
 import { TRPCError } from '@trpc/server';
+import {
+  hostedWorkspacePullRequestRefreshResultSchema,
+  hostedWorkspacePullRequestRefreshSchema,
+  type HostedWorkspacePullRequestRefreshRequest,
+  type HostedWorkspacePullRequestRefreshResult,
+} from '@kilocode/app-shared/cloud-agent';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
@@ -23,24 +29,7 @@ import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
 const REFRESH_TIMEOUT_MS = 110_000;
 
-const refreshStatusSchema = z.enum([
-  'refreshed',
-  'no_pr',
-  'no_integration',
-  'rate_limited',
-  'throttled',
-  'unavailable',
-  'failed',
-]);
-
-const internalRefreshResultSchema = z
-  .object({
-    status: refreshStatusSchema,
-    retryAt: z.string().min(1).nullable(),
-  })
-  .strict();
-
-type RefreshResult = z.infer<typeof internalRefreshResultSchema>;
+type RefreshResult = HostedWorkspacePullRequestRefreshResult;
 
 export const refreshHostedWorkspacePullRequestInput = z
   .object({ workspaceId: cloudAgentWorktreeIdSchema })
@@ -50,12 +39,7 @@ export const refreshHostedWorkspacePullRequestOutput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
     pullRequest: workspacePullRequestSummarySchema.nullable(),
-    refresh: z
-      .object({
-        status: refreshStatusSchema,
-        retryAt: z.string().nullable(),
-      })
-      .strict(),
+    refresh: hostedWorkspacePullRequestRefreshSchema,
   })
   .strict();
 
@@ -106,7 +90,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
 
 async function requestWorkspacePullRequestRefresh(
   env: Env,
-  body: { workspaceId: string; userId: string; organizationId: string | null },
+  body: HostedWorkspacePullRequestRefreshRequest,
   ctx?: SecretsExecutionContext
 ): Promise<RefreshResult> {
   const backendUrl = (env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL)
@@ -158,7 +142,7 @@ async function requestWorkspacePullRequestRefresh(
       return { status: 'failed', retryAt: null };
     }
 
-    const parsed = internalRefreshResultSchema.safeParse(await response.json());
+    const parsed = hostedWorkspacePullRequestRefreshResultSchema.safeParse(await response.json());
     if (!parsed.success) {
       logger.error('hosted workspace PR refresh returned an invalid result');
       return { status: 'failed', retryAt: null };

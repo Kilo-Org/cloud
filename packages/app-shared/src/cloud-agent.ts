@@ -165,5 +165,6 @@ export type SlashCommandCatalogStatus = {
   overLimit: boolean;
 };
 
+export * from './hosted-workspace-pull-request';
 export * from './pr-observations';
 export * from './session-associated-pr';

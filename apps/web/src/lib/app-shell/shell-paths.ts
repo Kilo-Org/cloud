@@ -1,14 +1,23 @@
-import * as z from 'zod';
+import {
+  APP_SHELL_HANDOFF_PATH,
+  APP_SHELL_PREFIX,
+  isAppShellPlatform,
+  type AppShellTarget,
+  type AppShellPlatform,
+} from '@kilocode/app-shared/auth';
 
-/**
- * The app-shell URL space. Every route in `src/app/(app-shell)/app-shell` lives
- * under this prefix, and the shell session cookie is set with `Path` equal to
- * it, so the browser never presents that cookie outside the shell.
- */
-export const APP_SHELL_PREFIX = '/app-shell';
-
-/** The shell entry point the native app opens with a one-time hand-off token. */
-export const APP_SHELL_HANDOFF_PATH = `${APP_SHELL_PREFIX}/handoff`;
+export {
+  APP_SHELL_HANDOFF_PATH,
+  APP_SHELL_HANDOFF_START_PATH,
+  APP_SHELL_PLATFORMS,
+  APP_SHELL_PREFIX,
+  appShellHandoffStartPath,
+  appShellHandoffTargetQuery,
+  appShellTargetSchema,
+  isAppShellPlatform,
+  type AppShellPlatform,
+  type AppShellTarget,
+} from '@kilocode/app-shared/auth';
 
 /** The terminal shell page for a missing, used, or expired hand-off. */
 export const APP_SHELL_EXPIRED_PATH = `${APP_SHELL_PREFIX}/expired`;
@@ -18,9 +27,6 @@ export const APP_SHELL_EXPIRED_PATH = `${APP_SHELL_PREFIX}/expired`;
  * outside this origin. Its button starts the same-origin navigation that mints.
  */
 export const APP_SHELL_CONTINUE_PATH = `${APP_SHELL_HANDOFF_PATH}/continue`;
-
-/** The route that mints a hand-off from the browser's own session. */
-export const APP_SHELL_HANDOFF_START_PATH = `${APP_SHELL_HANDOFF_PATH}/start`;
 
 /**
  * The terminal shell page for a hand-off whose account the web session path
@@ -34,14 +40,6 @@ export const APP_SHELL_ACCOUNT_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/account-u
  */
 export const APP_SHELL_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/unavailable`;
 
-/**
- * The providers whose connect/manage page the shell hosts. Bitbucket is absent
- * on purpose: the app connects Bitbucket natively.
- */
-export const APP_SHELL_PLATFORMS = ['github', 'gitlab', 'slack', 'linear', 'discord'] as const;
-
-export type AppShellPlatform = (typeof APP_SHELL_PLATFORMS)[number];
-
 /** The provider names the shell pages show. */
 export const APP_SHELL_PLATFORM_LABELS = {
   github: 'GitHub',
@@ -50,35 +48,6 @@ export const APP_SHELL_PLATFORM_LABELS = {
   linear: 'Linear',
   discord: 'Discord',
 } as const satisfies Record<AppShellPlatform, string>;
-
-export function isAppShellPlatform(value: string): value is AppShellPlatform {
-  return (APP_SHELL_PLATFORMS as readonly string[]).includes(value);
-}
-
-const organizationIdSchema = z.uuid();
-const platformSchema = z.enum(APP_SHELL_PLATFORMS);
-
-/**
- * Every page the native app may hand off to, with the identifiers each one
- * needs. The hand-off mutation validates against this union, so a target the
- * app never asked for is refused before a token exists.
- */
-export const appShellTargetSchema = z.discriminatedUnion('page', [
-  z.object({ page: z.literal('github-app'), organizationId: organizationIdSchema.optional() }),
-  z.object({
-    page: z.literal('integration'),
-    platform: platformSchema,
-    organizationId: organizationIdSchema.optional(),
-  }),
-  z.object({ page: z.literal('connected-accounts') }),
-  z.object({ page: z.literal('organization-sso'), organizationId: organizationIdSchema }),
-  z.object({
-    page: z.literal('organization-data-collection'),
-    organizationId: organizationIdSchema,
-  }),
-]);
-
-export type AppShellTarget = z.infer<typeof appShellTargetSchema>;
 
 /**
  * The organization whose membership the hand-off must verify before minting a

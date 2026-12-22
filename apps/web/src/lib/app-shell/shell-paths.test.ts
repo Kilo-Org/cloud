@@ -1,7 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
 import {
   APP_SHELL_EXPIRED_PATH,
+  APP_SHELL_HANDOFF_START_PATH,
   APP_SHELL_PREFIX,
+  appShellHandoffStartPath,
   appShellTargetSchema,
   buildAppShellIntegrationPath,
   buildAppShellSignInPath,
@@ -87,6 +89,23 @@ describe('appShellTargetSchema', () => {
       appShellTargetSchema.safeParse({ page: 'github-app', organizationId: '../../credits' })
         .success
     ).toBe(false);
+  });
+});
+
+describe('appShellHandoffStartPath', () => {
+  it('serializes the target onto the shared hand-off start path', () => {
+    expect(appShellHandoffStartPath({ page: 'github-app' })).toBe(
+      `${APP_SHELL_HANDOFF_START_PATH}?page=github-app`
+    );
+    expect(
+      appShellHandoffStartPath({
+        page: 'integration',
+        platform: 'github',
+        organizationId: ORGANIZATION_ID,
+      })
+    ).toBe(
+      `${APP_SHELL_HANDOFF_START_PATH}?page=integration&platform=github&organizationId=${ORGANIZATION_ID}`
+    );
   });
 });
 

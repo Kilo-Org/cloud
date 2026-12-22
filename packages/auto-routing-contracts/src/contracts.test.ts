@@ -440,14 +440,18 @@ describe('resolveBenchmarkIdentity', () => {
     });
   });
 
-  it.each(['override-user', 'bot-code-review-org-1', 'xbot-internal-x'])(
-    'rejects a %s override instead of falling back to the default user',
-    benchmarkUserId => {
-      expect(() => resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toThrow(
-        /is not an internal bot user/
-      );
-    }
-  );
+  it.each([
+    'override-user',
+    'bot-code-review-org-1',
+    'xbot-internal-x',
+    'bot-internal-',
+    'bot-internal-Upper',
+    'bot-internal-bad_slug',
+  ])('rejects a %s override instead of falling back to the default user', benchmarkUserId => {
+    expect(() => resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toThrow(
+      /is not an internal bot user/
+    );
+  });
 });
 
 describe('BenchmarkConfigSchema duplicate model ids', () => {

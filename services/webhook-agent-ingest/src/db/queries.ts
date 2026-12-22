@@ -6,6 +6,12 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import { eq, and, isNull } from 'drizzle-orm';
+import {
+  BOT_EMAIL_DOMAIN,
+  getBotDisplayName,
+  webhookBotUserEmail,
+  webhookBotUserId,
+} from '@kilocode/uts-contracts';
 
 export { getWorkerDb, type WorkerDb };
 
@@ -21,20 +27,15 @@ export type BotUserForToken = {
   blocked_reason: string | null;
 };
 
-// Bot user constants — must match kilocode-backend's src/lib/bot-users/types.ts
-const WEBHOOK_BOT_ID_PREFIX = 'bot-webhook';
-const WEBHOOK_BOT_EMAIL_SUFFIX = 'webhook-bot';
-const WEBHOOK_BOT_EMAIL_DOMAIN = 'kilocode.internal';
-const WEBHOOK_BOT_DISPLAY_NAME = 'Webhook Bot';
 const BOT_AVATAR_PLACEHOLDER =
   'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==';
 
 export function generateBotUserId(organizationId: string): string {
-  return `${WEBHOOK_BOT_ID_PREFIX}-${organizationId}`;
+  return webhookBotUserId(organizationId);
 }
 
 export function generateBotUserEmail(organizationId: string): string {
-  return `${WEBHOOK_BOT_EMAIL_SUFFIX}-${organizationId}@${WEBHOOK_BOT_EMAIL_DOMAIN}`;
+  return webhookBotUserEmail(organizationId);
 }
 
 function generateApiTokenPepper(): string {
@@ -177,8 +178,8 @@ export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<
     id: botId,
     google_user_email: botEmail,
     normalized_email: botEmail.toLowerCase(),
-    email_domain: WEBHOOK_BOT_EMAIL_DOMAIN,
-    google_user_name: WEBHOOK_BOT_DISPLAY_NAME,
+    email_domain: BOT_EMAIL_DOMAIN,
+    google_user_name: getBotDisplayName('webhook-bot'),
     google_user_image_url: BOT_AVATAR_PLACEHOLDER,
     stripe_customer_id: stripeCustomerId,
     is_bot: true,

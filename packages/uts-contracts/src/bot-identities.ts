@@ -3,6 +3,64 @@ import { z } from 'zod';
 /** The shared synthetic email domain for managed service accounts and internal bots. */
 export const BOT_EMAIL_DOMAIN = 'kilocode.internal';
 
+/** The Code Reviewer bot account id prefix. */
+export const CODE_REVIEWER_SUBJECT_PREFIX = 'bot-code-review';
+
+/**
+ * The product bots an organization owns: every per-organization account id, email local part and
+ * display name is derived from this one table.
+ */
+export const PRODUCT_BOT_PATTERNS = {
+  'code-review': {
+    idPrefix: CODE_REVIEWER_SUBJECT_PREFIX,
+    emailSuffix: 'code-review-bot',
+    displayName: 'Code Review Bot',
+  },
+  'security-scan': {
+    idPrefix: 'bot-security-scan',
+    emailSuffix: 'security-scan-bot',
+    displayName: 'Security Scan Bot',
+  },
+  'slack-bot': {
+    idPrefix: 'bot-slack',
+    emailSuffix: 'slack-bot',
+    displayName: 'Slack Bot',
+  },
+  'discord-bot': {
+    idPrefix: 'bot-discord',
+    emailSuffix: 'discord-bot',
+    displayName: 'Discord Bot',
+  },
+  'webhook-bot': {
+    idPrefix: 'bot-webhook',
+    emailSuffix: 'webhook-bot',
+    displayName: 'Webhook Bot',
+  },
+} as const;
+
+export type BotType = keyof typeof PRODUCT_BOT_PATTERNS;
+
+export function generateBotUserId(organizationId: string, botType: BotType): string {
+  return `${PRODUCT_BOT_PATTERNS[botType].idPrefix}-${organizationId}`;
+}
+
+export function generateBotUserEmail(organizationId: string, botType: BotType): string {
+  return `${PRODUCT_BOT_PATTERNS[botType].emailSuffix}-${organizationId}@${BOT_EMAIL_DOMAIN}`;
+}
+
+export function getBotDisplayName(botType: BotType): string {
+  return PRODUCT_BOT_PATTERNS[botType].displayName;
+}
+
+/** The per-organization Webhook bot's account id and email. */
+export function webhookBotUserId(organizationId: string): string {
+  return generateBotUserId(organizationId, 'webhook-bot');
+}
+
+export function webhookBotUserEmail(organizationId: string): string {
+  return generateBotUserEmail(organizationId, 'webhook-bot');
+}
+
 /** The fixed payer organization of internal workload bots (the Kilo organization). */
 export const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 
@@ -54,9 +112,14 @@ export function isServiceAccountUserId(userId: string): boolean {
  * letter or digit; or a per-organization webhook or CI bot with the organization's lower-case UUID.
  * A policy names the whole account string, never a prefix.
  */
+const WEBHOOK_BOT_ID_PREFIX = PRODUCT_BOT_PATTERNS['webhook-bot'].idPrefix;
+const CI_BOT_ID_PREFIX = 'bot-ci';
 export const UTS_BOT_ACCOUNT_PATTERN = new RegExp(
-  `^(?:${INTERNAL_BOT_USER_ID_PREFIX}${INTERNAL_BOT_SLUG_SOURCE}|bot-(?:webhook|ci)-${SERVICE_ACCOUNT_UUID_SOURCE})$`
+  `^(?:${INTERNAL_BOT_USER_ID_PREFIX}${INTERNAL_BOT_SLUG_SOURCE}|${WEBHOOK_BOT_ID_PREFIX}-${SERVICE_ACCOUNT_UUID_SOURCE}|${CI_BOT_ID_PREFIX}-${SERVICE_ACCOUNT_UUID_SOURCE})$`
 );
+
+/** The reserved CI bot account id prefix used by bot-token policy validation. */
+export const CI_BOT_USER_ID_PREFIX = `${CI_BOT_ID_PREFIX}-`;
 
 /** The default benchmark bot identity: its slug, account and fixed payer organization. */
 export const DEFAULT_BENCHMARK_BOT_SLUG = 'benchmark';

@@ -192,6 +192,7 @@ import {
   INTERNAL_BOT_USER_ID_PATTERN,
   INTERNAL_BOT_USER_ID_PREFIX,
   InternalBotUserIdSchema,
+  PRODUCT_BOT_PATTERNS,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PATTERN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
@@ -199,11 +200,16 @@ import {
   UTS_BOT_ACCOUNT_PATTERN,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
+  generateBotUserEmail,
+  generateBotUserId,
+  getBotDisplayName,
   internalBotUserEmail,
   internalBotUserId,
   isServiceAccountUserId,
   serviceAccountEmail,
   serviceAccountUserId,
+  webhookBotUserEmail,
+  webhookBotUserId,
 } from './index';
 import {
   HomeWidgetGrantResponseSchema,
@@ -2676,7 +2682,7 @@ describe('the canonical bot identity contract', () => {
     expect(INTERNAL_BOT_SLUG_PATTERN.source).toBe('^[a-z0-9][a-z0-9-]{0,40}$');
     expect(INTERNAL_BOT_USER_ID_PATTERN.source).toBe('^bot-internal-[a-z0-9][a-z0-9-]{0,40}$');
     expect(UTS_BOT_ACCOUNT_PATTERN.source).toBe(
-      '^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+      '^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-webhook-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|bot-ci-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
     );
     expect(internalBotUserId('deploy-bot')).toBe('bot-internal-deploy-bot');
     expect(internalBotUserEmail('deploy-bot')).toBe('deploy-bot-internal-bot@kilocode.internal');
@@ -2687,6 +2693,26 @@ describe('the canonical bot identity contract', () => {
     expect(InternalBotUserIdSchema.parse(userId)).toBe(userId);
     expect(InternalBotUserIdSchema.safeParse('bot-internal-').success).toBe(false);
     expect(InternalBotUserIdSchema.safeParse('bot-internal--bad').success).toBe(false);
+  });
+
+  it('derives every product bot account from the canonical identity table', () => {
+    expect(Object.keys(PRODUCT_BOT_PATTERNS)).toEqual([
+      'code-review',
+      'security-scan',
+      'slack-bot',
+      'discord-bot',
+      'webhook-bot',
+    ]);
+    expect(generateBotUserId('org-1', 'code-review')).toBe('bot-code-review-org-1');
+    expect(generateBotUserEmail('org-1', 'code-review')).toBe(
+      'code-review-bot-org-1@kilocode.internal'
+    );
+    expect(getBotDisplayName('code-review')).toBe('Code Review Bot');
+    expect(generateBotUserId('org-1', 'webhook-bot')).toBe('bot-webhook-org-1');
+    expect(webhookBotUserId('org-1')).toBe('bot-webhook-org-1');
+    expect(webhookBotUserEmail('org-1')).toBe('webhook-bot-org-1@kilocode.internal');
+    expect(generateBotUserEmail('org-1', 'webhook-bot')).toBe(webhookBotUserEmail('org-1'));
+    expect(getBotDisplayName('webhook-bot')).toBe('Webhook Bot');
   });
 
   it('accepts internal, webhook and CI bot accounts through the canonical pattern', () => {

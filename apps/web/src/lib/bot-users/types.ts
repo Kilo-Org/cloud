@@ -1,68 +1,28 @@
 import {
   BOT_EMAIL_DOMAIN,
-  CODE_REVIEWER_SUBJECT_PREFIX,
   GATEWAY_CI_BOTS,
   INTERNAL_BOT_SLUG_PATTERN,
   INTERNAL_BOT_USER_ID_PREFIX,
+  generateBotUserEmail,
+  generateBotUserId,
+  getBotDisplayName,
   internalBotUserEmail,
   internalBotUserId,
+  type BotType,
   type GatewayCiBot,
 } from '@kilocode/uts-contracts';
-
-export type BotType = 'code-review' | 'security-scan' | 'slack-bot' | 'discord-bot' | 'webhook-bot';
-
-/**
- * Bot user naming patterns
- */
-const BOT_USER_PATTERNS = {
-  'code-review': {
-    idPrefix: CODE_REVIEWER_SUBJECT_PREFIX,
-    emailSuffix: 'code-review-bot',
-    displayName: 'Code Review Bot',
-  },
-  'security-scan': {
-    idPrefix: 'bot-security-scan',
-    emailSuffix: 'security-scan-bot',
-    displayName: 'Security Scan Bot',
-  },
-  'slack-bot': {
-    idPrefix: 'bot-slack',
-    emailSuffix: 'slack-bot',
-    displayName: 'Slack Bot',
-  },
-  'discord-bot': {
-    idPrefix: 'bot-discord',
-    emailSuffix: 'discord-bot',
-    displayName: 'Discord Bot',
-  },
-  'webhook-bot': {
-    idPrefix: 'bot-webhook',
-    emailSuffix: 'webhook-bot',
-    displayName: 'Webhook Bot',
-  },
-} as const;
-
-export function generateBotUserId(organizationId: string, botType: BotType): string {
-  const pattern = BOT_USER_PATTERNS[botType];
-  return `${pattern.idPrefix}-${organizationId}`;
-}
-
-export function generateBotUserEmail(organizationId: string, botType: BotType): string {
-  const pattern = BOT_USER_PATTERNS[botType];
-  return `${pattern.emailSuffix}-${organizationId}@${BOT_EMAIL_DOMAIN}`;
-}
-
-export function getBotDisplayName(botType: BotType): string {
-  return BOT_USER_PATTERNS[botType].displayName;
-}
 
 /** Internal bots are platform-owned workload users, not per-org product bots. */
 export {
   BOT_EMAIL_DOMAIN,
   INTERNAL_BOT_SLUG_PATTERN,
   INTERNAL_BOT_USER_ID_PREFIX,
+  generateBotUserEmail,
+  generateBotUserId,
+  getBotDisplayName,
   internalBotUserEmail,
   internalBotUserId,
+  type BotType,
 };
 
 /** The per-job Gateway CI bots, in registry order, for admin provisioning. */

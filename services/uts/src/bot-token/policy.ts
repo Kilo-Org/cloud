@@ -1,4 +1,5 @@
 import {
+  CI_BOT_USER_ID_PREFIX,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotAccountId,
@@ -74,7 +75,7 @@ function botTokenPolicyProblems(
   for (const policy of policies) {
     const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
     const claimsCiSubject =
-      isGatewayCiBotAccountId(policy.account) || policy.account.startsWith('bot-ci-');
+      isGatewayCiBotAccountId(policy.account) || policy.account.startsWith(CI_BOT_USER_ID_PREFIX);
     if (isCiWorkload || claimsCiSubject) {
       if (
         !isCiWorkload ||

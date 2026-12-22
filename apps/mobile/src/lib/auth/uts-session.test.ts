@@ -849,6 +849,77 @@ describe('mobile UTS grant ownership', () => {
     }
   });
 
+  it('keeps retrying deferred staging while unlocked after the backoff is spent', async () => {
+    vi.useFakeTimers();
+    try {
+      const epoch = currentAuthEpoch();
+      publishMobileGrant(newSession(), epoch);
+      deps.writeStoredValue.mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      });
+      for (let failure = 0; failure < 6; failure += 1) {
+        deps.writeStoredValue.mockRejectedValueOnce(new Error('store busy'));
+      }
+      deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+      await retireMobileGrant();
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(1);
+      setProtectedDataAvailable(true);
+
+      // Every earlier retry fails; the obligation must still be staged without waiting for a
+      // lock/unlock transition that may never come.
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+        kind: 'revoking',
+        refreshToken,
+      });
+    } finally {
+      vi.useRealTimers();
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('skips a deferred revoking record once a newer sign-in owns the store', async () => {
+    vi.useFakeTimers();
+    try {
+      const epoch = currentAuthEpoch();
+      publishMobileGrant(newSession(), epoch);
+      deps.writeStoredValue.mockRejectedValue(new Error('store busy'));
+      deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+      await retireMobileGrant();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const newerToken = `kilo_rt_${'B'.repeat(65)}`;
+      const newerSession = { ...newSession(), refreshToken: newerToken };
+      deps.store.set(grantKey, JSON.stringify({ kind: 'grant', key, refreshToken: newerToken }));
+      publishMobileGrant(newerSession, epoch);
+      deps.writeStoredValue.mockImplementation(async (storageKey, value) => {
+        await Promise.resolve();
+        deps.store.set(storageKey, value);
+      });
+      const writesBefore = deps.writeStoredValue.mock.calls.length;
+
+      // The old obligation must not overwrite the newer sign-in on its next retry or a
+      // subsequent unlock.
+      setProtectedDataAvailable(false);
+      setProtectedDataAvailable(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+        kind: 'grant',
+        key,
+        refreshToken: newerToken,
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(writesBefore);
+    } finally {
+      vi.useRealTimers();
+      setProtectedDataAvailable(true);
+    }
+  });
+
   it('removes a malformed stored record when staging fails and revocation succeeds', async () => {
     const epoch = currentAuthEpoch();
     deps.store.set(grantKey, '{not-json');

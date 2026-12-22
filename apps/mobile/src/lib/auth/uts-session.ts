@@ -20,8 +20,8 @@ import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import {
   isProtectedDataAvailable,
   ProtectedDataUnavailableError,
-  subscribeToProtectedDataAvailable,
   subscribeToProtectedDataChange,
+  whenProtectedDataAvailable,
 } from '@/lib/protected-data';
 import { MOBILE_SCOPES, MOBILE_STARTUP_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
@@ -617,66 +617,93 @@ export function clearActiveMobileGrant(): void {
  */
 async function retireHeldGrant(held: Active): Promise<void> {
   const { refreshToken, key } = held.session;
-  const stageRevokingRecord = () =>
-    writeStoredValue(
+  const nativeKey = nativeWidgetKeySchema.safeParse(key).data;
+  let staged = false;
+  let superseded = false;
+
+  /**
+   * Stages the `revoking` record unless a replacement session owns the store now. A deferred
+   * retirement runs after sign-out settled, so it must not overwrite a newer sign-in's record.
+   */
+  async function stageRevokingRecordIfCurrent(): Promise<'staged' | 'superseded'> {
+    let current: { refreshToken: string } | null = null;
+    try {
+      current = await readRecord();
+    } catch (error) {
+      if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
+        throw error;
+      }
+      // A malformed record can never restore and cannot belong to a replacement session;
+      // replace it with this durable obligation.
+      current = null;
+    }
+    if (active !== undefined && active.session.refreshToken !== refreshToken) {
+      return 'superseded';
+    }
+    if (current !== null && current.refreshToken !== refreshToken) {
+      return 'superseded';
+    }
+    await writeStoredValue(
       storeKey(),
       JSON.stringify({
         kind: 'revoking',
         refreshToken,
-        key: nativeWidgetKeySchema.safeParse(key).data,
+        key: nativeKey,
       }),
       storageOptions()
     );
-  let staged = false;
+    return 'staged';
+  }
   try {
-    await stageRevokingRecord();
-    staged = true;
+    const outcome = await stageRevokingRecordIfCurrent();
+    staged = outcome === 'staged';
+    superseded = outcome === 'superseded';
   } catch {
     // Staging can fail (for example the keychain locks during the write). The held grant may be
     // the only copy of the refresh token, so still drop it and attempt the revocation below.
   } finally {
     dropActiveMobileGrant();
   }
-  const RESTAGE_BACKOFF_MS = [250, 500, 1000] as const;
+  const RESTAGE_BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
 
-  function armRestageOnUnlock(): void {
-    // A locked keychain refuses every write, so keep the obligation and stage it once protected
-    // data is available again.
-    const release = subscribeToProtectedDataAvailable(() => {
-      release();
-      void restageRevokingRecord();
-    });
-  }
-
-  async function restageRevokingRecord(attempt = 0): Promise<void> {
+  async function attemptRestage(): Promise<'staged' | 'superseded' | 'retry'> {
     if (!isProtectedDataAvailable()) {
-      armRestageOnUnlock();
-      return;
+      return 'retry';
     }
     try {
-      await stageRevokingRecord();
+      return await stageRevokingRecordIfCurrent();
     } catch {
       // A write can fail because the device locked mid-write or because the store refused
-      // transiently. Retry immediately once, then back off while unlocked; if the store keeps
-      // refusing, re-arm the unlock listener so the only copy of the refresh token is never
-      // dropped.
+      // transiently; the caller decides how long to wait before trying again.
+      return 'retry';
+    }
+  }
+
+  async function continueRestage(initialMisses: number): Promise<void> {
+    let misses = initialMisses;
+    for (;;) {
       if (!isProtectedDataAvailable()) {
-        armRestageOnUnlock();
-        return;
+        // eslint-disable-next-line no-await-in-loop -- a locked keychain pauses retries until unlock
+        await whenProtectedDataAvailable();
+      } else {
+        // Serialize the deferred write with sign-in/sign-out so the ownership check still holds
+        // when it runs. The inline retry is skipped here because sign-out already owns the
+        // auth-transition slot while that call runs.
+        // eslint-disable-next-line no-await-in-loop -- each attempt settles before the next backoff
+        const outcome = await chainSave('auth-transition', () => attemptRestage());
+        if (outcome !== 'retry') {
+          return;
+        }
+        // Keep retrying while the device stays unlocked: subscribing only to the unlock
+        // transition would never fire again once protected data is already available and would
+        // drop the only copy of the refresh token at app exit.
+        const delayMs = RESTAGE_BACKOFF_MS[Math.min(misses, RESTAGE_BACKOFF_MS.length - 1)] ?? 0;
+        // eslint-disable-next-line no-await-in-loop -- backoff between retries
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, delayMs);
+        });
+        misses += 1;
       }
-      if (attempt === 0) {
-        await restageRevokingRecord(1);
-        return;
-      }
-      const delayMs = RESTAGE_BACKOFF_MS[attempt - 1];
-      if (delayMs === undefined) {
-        armRestageOnUnlock();
-        return;
-      }
-      await new Promise(resolve => {
-        setTimeout(resolve, delayMs);
-      });
-      await restageRevokingRecord(attempt + 1);
     }
   }
   try {
@@ -684,8 +711,13 @@ async function retireHeldGrant(held: Active): Promise<void> {
   } catch {
     // Staging failed and revocation was not attempted either: keep the revocation obligation by
     // trying again now that the failed request has settled.
-    if (!staged) {
-      await restageRevokingRecord();
+    if (!staged && !superseded) {
+      const outcome = await attemptRestage();
+      if (outcome === 'retry') {
+        // The first retry runs inline so a transient failure settles before sign-out returns;
+        // later retries continue in the background rather than holding the caller indefinitely.
+        void continueRestage(0);
+      }
     }
   }
 }

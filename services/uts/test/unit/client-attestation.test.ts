@@ -359,6 +359,20 @@ describe('attestationChallengeIsValid', () => {
     expect(await attestationChallengeIsValid(key, previous, NOW_S)).toBe(true);
   });
 
+  it('rejects an untampered challenge from a future 5-minute bucket until time reaches it', async () => {
+    const key = await hmacKey(11);
+    const nextBucketStart =
+      NOW_S - (NOW_S % ATTESTATION_CHALLENGE_BUCKET_SECONDS) + ATTESTATION_CHALLENGE_BUCKET_SECONDS;
+    const next = await issueAttestationChallenge(key, nextBucketStart);
+    const later = await issueAttestationChallenge(
+      key,
+      nextBucketStart + ATTESTATION_CHALLENGE_BUCKET_SECONDS
+    );
+    expect(await attestationChallengeIsValid(key, next, NOW_S)).toBe(false);
+    expect(await attestationChallengeIsValid(key, later, NOW_S)).toBe(false);
+    expect(await attestationChallengeIsValid(key, next, nextBucketStart)).toBe(true);
+  });
+
   it('rejects an in-window challenge whose HMAC tag was tampered with', async () => {
     const key = await hmacKey(11);
     const [bucket, salt, tag] = (await issueAttestationChallenge(key, NOW_S)).split('.');

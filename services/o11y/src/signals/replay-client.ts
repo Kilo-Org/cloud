@@ -356,7 +356,7 @@ export function createPacedTransport(
   } = {}
 ): PacedTransport {
   const minIntervalMs = options.minIntervalMs ?? 1_050;
-  const maxInFlight = options.maxInFlight ?? 4;
+  const maxInFlight = options.maxInFlight ?? 2;
   const maxRetries = options.maxRetries ?? 3;
   const sleep =
     options.sleep ??

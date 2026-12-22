@@ -283,6 +283,7 @@ type KiloPassCaller = {
       amountUsd: number;
       kind: KiloPassIssuanceItemKind;
       description: string;
+      expiryDate: string | null;
     }>;
     hasMore: boolean;
     cursor: string | null;

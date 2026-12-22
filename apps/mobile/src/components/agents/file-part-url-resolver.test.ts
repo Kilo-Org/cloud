@@ -452,6 +452,23 @@ describe('presign URL validation', () => {
     expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewing');
     expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('resolveFailed');
   });
+
+  it('marks the entry failed when the presigned URL is a data URL', async () => {
+    getAttachmentDownloadUrlMutate.mockResolvedValue({
+      signedUrl: 'data:image/png;base64,QUJD',
+      key: 'k',
+      expiresAt: '2099-01-01T00:00:00Z',
+    });
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheFilePart(part.id, part);
+
+    const renderer = await mountProbe(part);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('error||false');
+    expect(getFilePartCacheEntry('part-1')?.resolveFailed).toBe(true);
+    expect(getFilePartCacheEntry('part-1')?.url).toBeUndefined();
+  });
 });
 
 describe('refreshFilePartUrl', () => {

@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { trpcClient } from '@/lib/trpc';
+import { isAllowedArtifactUrl } from '@/lib/url-authority';
 import { parseTimestamp } from '@/lib/utils';
 
 import {
@@ -77,7 +78,7 @@ async function presignAttachment(
     if (!isCurrent()) {
       return false;
     }
-    if (!isUsableFilePartUrl(result.signedUrl)) {
+    if (!isAllowedArtifactUrl(result.signedUrl)) {
       if (renewing) {
         clearFilePartRenewing(partId);
       } else {

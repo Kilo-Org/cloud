@@ -268,8 +268,9 @@ export function useFilePartCache(partId: string): FilePartCacheEntry | undefined
 }
 
 /**
- * True only for `data:` URLs and `https` URLs on the R2 attachment storage
- * origin family. Untrusted `http(s)` URLs (arbitrary hosts, cleartext HTTP,
+ * True only for `data:` URLs and URLs allowed by the artifact origin check: R2
+ * `https` storage in release builds, plus the configured development origin in
+ * development. Other `http(s)` URLs (arbitrary hosts, cleartext HTTP,
  * loopback/LAN/link-local addresses, userinfo, or non-default ports) are never
  * cached or rendered.
  */

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one cohesive transfer module: redirect resolution, the byte cap, deadlines, and safe cache naming share the same failure contract */
 import { withDeadline } from '@kilocode/event-service';
 import { Directory, File, Paths } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
@@ -5,8 +6,8 @@ import * as Sharing from 'expo-sharing';
 
 import { registerTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
-import { truncateUtf8, utf8ByteLength } from './utf8-utils';
 import { resolveAllowedRedirectTarget } from './url-authority';
+import { truncateUtf8, utf8ByteLength } from './utf8-utils';
 
 const MAX_CACHE_FILENAME_BYTES = 255;
 
@@ -156,12 +157,17 @@ function capWrites(sink: WritableStream<Uint8Array>, maxBytes: number): Writable
  * hop stays allowed. A disallowed target or excessive redirect chain cancels
  * the response body and rejects as `download-url-blocked`.
  */
-async function fetchAllowedResponse(
-  url: string,
-  init: RequestInit,
-  isAllowedUrl: ((url: string) => boolean) | undefined,
-  hop = 0
-): Promise<Response> {
+async function fetchAllowedResponse({
+  url,
+  init,
+  isAllowedUrl,
+  hop = 0,
+}: {
+  url: string;
+  init: RequestInit;
+  isAllowedUrl: ((url: string) => boolean) | undefined;
+  hop?: number;
+}): Promise<Response> {
   const response = await fetch(
     url,
     isAllowedUrl === undefined ? init : { ...init, redirect: 'manual' }
@@ -195,7 +201,7 @@ async function fetchAllowedResponse(
   } catch {
     // The body is released only for cleanup; following the allowed hop still wins.
   }
-  return fetchAllowedResponse(next, init, isAllowedUrl, hop + 1);
+  return fetchAllowedResponse({ url: next, init, isAllowedUrl, hop: hop + 1 });
 }
 
 /**
@@ -215,7 +221,7 @@ async function fetchIntoFile({
   maxBytes: number | null;
   isAllowedUrl?: (url: string) => boolean;
 }): Promise<void> {
-  const response = await fetchAllowedResponse(url, { signal }, isAllowedUrl);
+  const response = await fetchAllowedResponse({ url, init: { signal }, isAllowedUrl });
   if (!response.ok) {
     // The caller keeps no bytes from a failed status, so release the body
     // rather than leaving the connection's stream unread.

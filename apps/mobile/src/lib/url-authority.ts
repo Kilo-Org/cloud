@@ -106,10 +106,41 @@ const ALLOWED_ARTIFACT_HOST_SUFFIX = '.r2.cloudflarestorage.com';
 /** An R2 account id is the endpoint's only host label: 32 lowercase hex digits. */
 const R2_ACCOUNT_LABEL = /^[0-9a-f]{32}$/;
 
-/** True only for an `https` URL on the artifact storage origin family. */
+/**
+ * Optional development-only origin accepted for attachment downloads. Release
+ * builds ignore it and accept only the storage origin family above.
+ */
+function isAllowedDevOrigin(authority: HttpUrlAuthority): boolean {
+  if (!__DEV__) {
+    return false;
+  }
+  const configuredValue = process.env.EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN;
+  const configured = configuredValue?.trim();
+  if (!configured) {
+    return false;
+  }
+  const origin = parseHttpUrlAuthority(configured);
+  if (origin === null || origin.hasUserInfo) {
+    return false;
+  }
+  return (
+    authority.protocol === origin.protocol &&
+    authority.hostname === origin.hostname &&
+    authority.port === origin.port
+  );
+}
+
+/** True only for an `https` URL on the artifact storage origin family, or the
+ *  configured development origin when development builds allow one. */
 export function isAllowedArtifactUrl(url: string): boolean {
   const authority = parseHttpUrlAuthority(url);
-  if (authority?.protocol !== 'https' || authority.hasUserInfo) {
+  if (authority === null || authority.hasUserInfo) {
+    return false;
+  }
+  if (isAllowedDevOrigin(authority)) {
+    return true;
+  }
+  if (authority.protocol !== 'https') {
     return false;
   }
   // A non-default port would reach a service this allowlist says nothing about.
@@ -202,9 +233,13 @@ export function resolveAllowedRedirectTarget(
     return isAllowed(target) ? target : null;
   }
   const origin = parseHttpUrlAuthority(from);
-  if (origin === null) {
+  if (origin === null || origin.hasUserInfo) {
+    return null;
+  }
+  if (!isAllowed(from)) {
     return null;
   }
   const authority = origin.port === '' ? origin.hostname : `${origin.hostname}:${origin.port}`;
-  return `${origin.protocol}://${authority}${resolveRelativePath(from, target)}`;
+  const resolved = `${origin.protocol}://${authority}${resolveRelativePath(from, target)}`;
+  return isAllowed(resolved) ? resolved : null;
 }

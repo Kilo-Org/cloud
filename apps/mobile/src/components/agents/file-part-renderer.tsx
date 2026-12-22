@@ -235,6 +235,8 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       if (outcome === 'unavailable') {
         setPreviewUnavailable(true);
         toast.error(t('agentChat.filePart.previewUnavailable'));
+      } else if (outcome === 'file-unavailable') {
+        toast.error(t('common.fileUnavailable'));
       } else if (outcome === 'failed') {
         toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       }
@@ -635,7 +637,7 @@ function FilePreviewModal({
   const { id, mime, filename } = part;
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error' | 'unavailable'>('loading');
   const [text, setText] = useState('');
   const [attempt, setAttempt] = useState(0);
 
@@ -650,11 +652,11 @@ function FilePreviewModal({
         }
         setText(resolved);
         setStatus('ready');
-      } catch {
+      } catch (error) {
         if (cancelled) {
           return;
         }
-        setStatus('error');
+        setStatus(getShareFailureKind(error) === 'file-unavailable' ? 'unavailable' : 'error');
       }
     }
     void load();
@@ -666,6 +668,9 @@ function FilePreviewModal({
   function renderBody() {
     if (status === 'loading') {
       return <ActivityIndicator />;
+    }
+    if (status === 'unavailable') {
+      return <Text className="text-sm text-muted-foreground">{t('common.fileUnavailable')}</Text>;
     }
     if (status === 'error') {
       return (
@@ -728,7 +733,7 @@ function FilePreviewModal({
         topInset="ios-page-sheet"
       />
       <AccessibleStatus message={shareError} className="px-4 pt-2 text-sm" />
-      {status === 'error' || (status === 'ready' && text === '') ? (
+      {status === 'error' || status === 'unavailable' || (status === 'ready' && text === '') ? (
         <CenteredState contentContainerClassName="px-4">
           <View className="items-center py-6">{renderBody()}</View>
         </CenteredState>

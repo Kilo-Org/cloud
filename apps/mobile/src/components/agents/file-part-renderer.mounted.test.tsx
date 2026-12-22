@@ -1116,6 +1116,28 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
+  it('shows an unavailable message without retry when the text download cannot succeed', async () => {
+    shareRemoteFileMock.downloadRemoteFile.mockRejectedValue(new Error('download-too-large'));
+    shareRemoteFileMock.getShareFailureKind.mockReturnValue('file-unavailable');
+    const renderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: `${R2_URL}/readme.md`,
+      })
+    );
+    const root = renderer.root;
+
+    await press(first(pressableByLabel(root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(texts(root)).toContain('This file is no longer available to download');
+    expect(pressableByLabel(root, 'Retry loading file')).toHaveLength(0);
+
+    await unmount(renderer);
+  });
+
   it('shows an unavailable row for an image with no usable URL', async () => {
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
@@ -1256,6 +1278,30 @@ describe('FilePartRenderer mounted', () => {
     await flushAsync();
 
     expect(toastMock.error).toHaveBeenCalledWith('Could not load this file. Try again.');
+    expect(findByType(root, 'ActivityIndicator')).toHaveLength(0);
+
+    await unmount(renderer);
+  });
+
+  it('toasts a terminal message when the document download cannot succeed', async () => {
+    shareRemoteFileMock.downloadRemoteFile.mockRejectedValue(new Error('download-too-large'));
+    shareRemoteFileMock.getShareFailureKind.mockReturnValue('file-unavailable');
+    const renderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'application/pdf',
+        filename: 'report.pdf',
+        url: `${R2_URL}/report.pdf`,
+      })
+    );
+    const root = renderer.root;
+
+    await press(first(pressableByLabel(root, 'Open report.pdf')));
+    await selectActionSheetOption('Preview report.pdf');
+    await flushAsync();
+
+    expect(toastMock.error).toHaveBeenCalledWith('This file is no longer available to download');
+    expect(toastMock.error).not.toHaveBeenCalledWith('Could not load this file. Try again.');
     expect(findByType(root, 'ActivityIndicator')).toHaveLength(0);
 
     await unmount(renderer);

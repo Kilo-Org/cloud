@@ -418,7 +418,7 @@ export async function stagePaidBenchmarkRequest(
             reps: repList,
             includePayers: false,
           })
-        : Promise.resolve(new Map());
+        : Promise.resolve(new Map<string, OpenCaseRun[]>());
     const [drawsByPair, pendingsByPair, runsByPair] = await Promise.all([
       readPairsStoredDraws(db, shared),
       readPairsPendingOutputs(db, shared),
@@ -495,7 +495,6 @@ export async function stagePaidBenchmarkRequest(
       number,
       {
         bits: DecodedPlanPairBits;
-        resolvedPair: { model: string; variant: string | null };
         reusable: Set<number>;
         openBySlot: Map<number, OpenCaseRun>;
         ownershipKey: string;
@@ -542,7 +541,7 @@ export async function stagePaidBenchmarkRequest(
       const ownershipKey = `${resolvedPair.model}\u001f${resolvedPair.variant}`;
       if (needsOwnership && !platformOwnership.has(ownershipKey))
         ownershipNeeded.set(ownershipKey, resolvedPair);
-      pairStates.set(pairIndex, { bits, resolvedPair, reusable, openBySlot, ownershipKey });
+      pairStates.set(pairIndex, { bits, reusable, openBySlot, ownershipKey });
     }
     if (ownershipNeeded.size > 0) {
       const owned = await readPlatformRequestedPairs(db, {
@@ -574,7 +573,7 @@ export async function stagePaidBenchmarkRequest(
       }
       const state = pairStates.get(pairIndex);
       if (!state) throw new Error('paid benchmark plan slice lost its pair state');
-      const { bits, resolvedPair, reusable, openBySlot, ownershipKey } = state;
+      const { bits, reusable, openBySlot, ownershipKey } = state;
       // Covered slots join the same batch as measurable ones: the store's enqueue writes
       // the row either way, and the quote's covered bit rides on the case itself.
       const measurable: (PaidCaseKey & { coveredByKilo?: boolean })[] = [];

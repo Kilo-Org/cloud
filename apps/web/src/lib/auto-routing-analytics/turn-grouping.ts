@@ -1,3 +1,4 @@
+import { AUTO_ROUTER_MODEL_IDS } from '@kilocode/auto-routing-contracts';
 import { type SessionClosedTurnReason } from '@kilocode/db/schema';
 import { TASK_TYPE_CODES, TASK_TYPE_LABELS, type TaskTypeLabel } from '@kilocode/usage-contracts';
 
@@ -267,8 +268,8 @@ export type TurnGrouping = {
 };
 
 const AUTO_ALIAS_SELECTION: ReadonlyMap<string, TurnSelection> = new Map([
-  ['kilo-auto/efficient', 'autoEfficient'],
-  ['kilo-auto/frontier', 'autoFrontier'],
+  [AUTO_ROUTER_MODEL_IDS.efficient, 'autoEfficient'],
+  [AUTO_ROUTER_MODEL_IDS.frontier, 'autoFrontier'],
 ]);
 
 const SELECTION_ORDER: readonly TurnSelection[] = [

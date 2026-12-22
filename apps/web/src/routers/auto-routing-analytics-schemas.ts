@@ -1,6 +1,6 @@
 import * as z from 'zod';
 
-import { AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
+import { AUTO_ROUTER_MODEL_IDS, AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
 import { SUBTASK_TYPE_LABELS, TASK_TYPE_LABELS } from '@kilocode/usage-contracts';
 import {
   BreakdownOutputSchema,
@@ -131,7 +131,10 @@ export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
 });
 
 /** The Auto aliases the summary counts as Auto: the built-in Efficient and Frontier strategies. */
-export const AUTO_SELECTION_MODELS = ['kilo-auto/efficient', 'kilo-auto/frontier'] as const;
+export const AUTO_SELECTION_MODELS = [
+  AUTO_ROUTER_MODEL_IDS.efficient,
+  AUTO_ROUTER_MODEL_IDS.frontier,
+] as const;
 
 /**
  * How the summary splits usage by selection, published with it so API and MCP

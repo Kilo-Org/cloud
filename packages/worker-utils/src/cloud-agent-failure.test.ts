@@ -7,8 +7,10 @@ import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CLOUD_AGENT_FAILURE_STAGES,
   CLOUD_AGENT_PROVIDER_OWNERSHIPS,
+  CallbackTextTruncationSchema,
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureReasonSchema,
+  ExecutionCallbackPayloadSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentSafeFailureSchema,
   CloudAgentSessionFailureSchema,
@@ -81,6 +83,102 @@ describe('CloudAgentCallbackFailureSchema', () => {
     { message: 'x'.repeat(4_097) },
   ])('discards unsupported or malformed structured failures: %o', failure => {
     expect(CloudAgentCallbackFailureSchema.parse(failure)).toBeUndefined();
+  });
+});
+
+describe('CallbackTextTruncationSchema', () => {
+  it('accepts non-negative integer UTF-8 byte length pairs', () => {
+    const truncation = { originalUtf8ByteLength: 200, retainedUtf8ByteLength: 120 };
+    expect(CallbackTextTruncationSchema.parse(truncation)).toEqual(truncation);
+  });
+
+  it.each([
+    { originalUtf8ByteLength: -1, retainedUtf8ByteLength: 0 },
+    { originalUtf8ByteLength: 10, retainedUtf8ByteLength: 1.5 },
+    { originalUtf8ByteLength: 10 },
+    { originalUtf8ByteLength: 10, retainedUtf8ByteLength: 5, extra: true },
+  ])('rejects malformed truncation metadata: %o', truncation => {
+    expect(CallbackTextTruncationSchema.safeParse(truncation).success).toBe(false);
+  });
+});
+
+describe('ExecutionCallbackPayloadSchema', () => {
+  const canonicalPayload = {
+    sessionId: 'session-1',
+    cloudAgentSessionId: 'agent-1',
+    executionId: 'execution-1',
+    messageId: 'message-1',
+    status: 'failed',
+    errorMessage: 'Repository clone timed out',
+    failure: {
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'git_clone_timeout',
+      attempts: 2,
+      message: 'Repository clone timed out',
+    },
+    modelNotFoundRuntimeDiagnostics: {
+      requestedModel: 'kilo/retired-model',
+      availableModelCount: 0,
+      availableModels: [],
+      suggestedModels: [],
+      suggestionSource: 'none',
+    },
+    failureStage: 'pre_dispatch',
+    clientError: {
+      code: 'WORKSPACE_SETUP_FAILED',
+      message: 'Repository clone timed out',
+      retryable: false,
+    },
+    errorMessageTruncation: { originalUtf8ByteLength: 200, retainedUtf8ByteLength: 100 },
+    lastSeenBranch: 'main',
+    kiloSessionId: 'kilo-session-1',
+    gateResult: 'fail',
+    lastAssistantMessageText: 'Partial analysis',
+    recentActivity: 'Assistant: checking dependencies',
+    lastAssistantMessageTextTruncation: {
+      originalUtf8ByteLength: 400,
+      retainedUtf8ByteLength: 200,
+    },
+    idempotencyKey: 'message-1',
+  };
+
+  it('accepts and preserves every canonical producer field', () => {
+    expect(ExecutionCallbackPayloadSchema.parse(canonicalPayload)).toEqual(canonicalPayload);
+  });
+
+  it('accepts legacy executionId-only payloads without requiring messageId', () => {
+    const legacyPayload = {
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'completed',
+    };
+    expect(ExecutionCallbackPayloadSchema.parse(legacyPayload)).toEqual(legacyPayload);
+  });
+
+  it('discards an incompatible structured failure while retaining the legacy payload', () => {
+    const parsed = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'failed',
+      errorMessage: 'legacy error',
+      failure: { code: 'future_failure_code' },
+    });
+    expect(parsed.errorMessage).toBe('legacy error');
+    expect(parsed.failure).toBeUndefined();
+  });
+
+  it('rejects payloads with an unsupported terminal status', () => {
+    expect(
+      ExecutionCallbackPayloadSchema.safeParse({
+        sessionId: 'session-1',
+        cloudAgentSessionId: 'agent-1',
+        executionId: 'execution-1',
+        status: 'running',
+      }).success
+    ).toBe(false);
   });
 });
 

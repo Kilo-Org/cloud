@@ -147,6 +147,7 @@ import {
 import { isCloudAgentNextBillingErrorBody } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   CloudAgentCallbackFailureSchema,
+  ExecutionCallbackPayloadSchema,
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
@@ -185,43 +186,24 @@ import { mintRetryWorkflowToken } from '@/lib/code-reviews/workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 
-const CallbackTextTruncationSchema = z
-  .object({
-    originalUtf8ByteLength: z.number().int().nonnegative(),
-    retainedUtf8ByteLength: z.number().int().nonnegative(),
-  })
-  .strict();
-
-const StatusUpdatePayloadSchema = z
-  .object({
-    sessionId: z.string().optional(),
-    cliSessionId: z.string().optional(),
-    cloudAgentSessionId: z.string().optional(),
-    executionId: z.string().optional(),
-    messageId: z.string().optional(),
-    kiloSessionId: z.string().optional(),
-    idempotencyKey: z.string().optional(),
-    status: z.enum(['running', 'completed', 'failed', 'cancelled', 'interrupted']),
-    errorMessage: z.string().optional(),
-    terminalReason: z.enum(CODE_REVIEW_TERMINAL_REASONS).optional(),
-    modelNotFoundRuntimeDiagnostics: z.unknown().optional(),
-    failure: z.unknown().optional(),
-    failureStage: z.unknown().optional(),
-    clientError: z.unknown().optional(),
-    errorMessageTruncation: CallbackTextTruncationSchema.optional(),
-    lastSeenBranch: z.string().optional(),
-    gateResult: z.enum(['pass', 'fail']).optional(),
-    lastAssistantMessageText: z.string().optional(),
-    lastAssistantMessageTextTruncation: CallbackTextTruncationSchema.optional(),
-  })
-  .refine(
-    payload =>
-      !(
-        payload.lastAssistantMessageText !== undefined &&
-        payload.lastAssistantMessageTextTruncation?.retainedUtf8ByteLength === 0
-      ),
-    { message: 'Assistant text cannot be present when it was omitted' }
-  );
+const StatusUpdatePayloadSchema = ExecutionCallbackPayloadSchema.extend({
+  sessionId: z.string().optional(),
+  cliSessionId: z.string().optional(),
+  cloudAgentSessionId: z.string().optional(),
+  status: z.enum(['running', 'completed', 'failed', 'cancelled', 'interrupted']),
+  terminalReason: z.enum(CODE_REVIEW_TERMINAL_REASONS).optional(),
+  modelNotFoundRuntimeDiagnostics: z.unknown().optional(),
+  failure: z.unknown().optional(),
+  failureStage: z.unknown().optional(),
+  clientError: z.unknown().optional(),
+}).refine(
+  payload =>
+    !(
+      payload.lastAssistantMessageText !== undefined &&
+      payload.lastAssistantMessageTextTruncation?.retainedUtf8ByteLength === 0
+    ),
+  { message: 'Assistant text cannot be present when it was omitted' }
+);
 
 type StatusUpdatePayload = z.infer<typeof StatusUpdatePayloadSchema>;
 

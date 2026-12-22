@@ -52,7 +52,13 @@ type SwiftExpr =
   | { kind: 'literal'; value: unknown }
   | { kind: 'ident'; name: string }
   | { kind: 'member'; object: SwiftExpr; name: string; optional: boolean }
-  | { kind: 'call'; callee: SwiftExpr; args: SwiftExpr[]; labels: (string | undefined)[] }
+  | {
+      kind: 'call';
+      callee: SwiftExpr;
+      args: SwiftExpr[];
+      labels: (string | undefined)[];
+      trailingClosure?: boolean;
+    }
   | { kind: 'subscript'; object: SwiftExpr; index: SwiftExpr }
   | { kind: 'unary'; op: string; value: SwiftExpr }
   | { kind: 'binary'; op: string; left: SwiftExpr; right: SwiftExpr }
@@ -499,7 +505,13 @@ function parseSwift(text: string): SwiftClass[] {
         expectSymbol(']');
         node = { kind: 'subscript', object: node, index: subscript };
       } else if (isSymbol('{') && allowTrailingClosure && node.kind === 'member') {
-        node = { kind: 'call', callee: node, args: [parseClosure()], labels: [undefined] };
+        node = {
+          kind: 'call',
+          callee: node,
+          args: [parseClosure()],
+          labels: [undefined],
+          trailingClosure: true,
+        };
       } else if (isSymbol('!')) {
         advance();
         node = { kind: 'force', value: node };
@@ -817,6 +829,9 @@ function isErrorConstructor(value: unknown): value is ErrorConstructor {
   if (typeof value !== 'function') {
     return false;
   }
+  if (value === Error) {
+    return true;
+  }
   const prototype: unknown = value.prototype;
   return prototype instanceof Error;
 }
@@ -875,22 +890,24 @@ function setMember(object: unknown, name: string, value: unknown): void {
 function validateCallLabels(
   name: string,
   params: SwiftParam[],
-  labels: (string | undefined)[]
+  call: { labels: (string | undefined)[]; trailingClosure?: boolean }
 ): void {
-  for (const [index, label] of labels.entries()) {
+  for (const [index, label] of call.labels.entries()) {
     const param = params[index];
     if (param === undefined) {
       throw new Error(`too many arguments for ${name}`);
     }
-    const expected = param.external === '_' ? undefined : param.external;
-    if (label !== expected) {
-      throw new Error(
-        `argument ${index + 1} of ${name} has label ${label ?? '_'}, expected ${expected ?? '_'}`
-      );
+    if (!(call.trailingClosure === true && index === call.labels.length - 1)) {
+      const expected = param.external === '_' ? undefined : param.external;
+      if (label !== expected) {
+        throw new Error(
+          `argument ${index + 1} of ${name} has label ${label ?? '_'}, expected ${expected ?? '_'}`
+        );
+      }
     }
   }
-  if (labels.length < params.length) {
-    throw new Error(`${name} expects ${params.length} arguments, received ${labels.length}`);
+  if (call.labels.length < params.length) {
+    throw new Error(`${name} expects ${params.length} arguments, received ${call.labels.length}`);
   }
 }
 
@@ -937,10 +954,7 @@ class SwiftRuntime {
           ? value
           : null,
       Int: (value: unknown) => (typeof value === 'number' ? Math.trunc(value) : Number(value)),
-      String: (value: unknown) =>
-        value instanceof Error && 'detail' in value
-          ? (value as Error & { detail: string }).detail
-          : String(value),
+      String,
       ...globals,
     };
     for (const [name, value] of Object.entries(builtins)) {
@@ -1198,11 +1212,14 @@ class SwiftRuntime {
   }
 
   private matchesCastType(value: unknown, typeName: string): boolean {
-    if (typeName === 'Int' || typeName === 'UInt' || typeName === 'UInt32') {
-      if (typeof value !== 'number' || !Number.isInteger(value)) {
+    if (typeName === 'Int') {
+      return typeof value === 'number' && Number.isInteger(value);
+    }
+    if (typeName === 'UInt' || typeName === 'UInt32') {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
         return false;
       }
-      return typeName !== 'UInt32' || (value >= 0 && value <= 4_294_967_295);
+      return typeName !== 'UInt32' || value <= 4_294_967_295;
     }
     if (typeName === 'String') {
       return typeof value === 'string';
@@ -1263,7 +1280,7 @@ class SwiftRuntime {
           if (object instanceof SwiftObject) {
             const fn = object.cls.functions.get(expr.callee.name);
             if (fn !== undefined) {
-              validateCallLabels(expr.callee.name, fn.params, expr.labels);
+              validateCallLabels(expr.callee.name, fn.params, expr);
             }
           }
           const callee = this.getMember(object, expr.callee.name);
@@ -1275,16 +1292,16 @@ class SwiftRuntime {
           if (this.classes.has(className)) {
             const init = this.classes.get(className)?.functions.get('init');
             if (init !== undefined) {
-              validateCallLabels(className, init.params, expr.labels);
+              validateCallLabels(className, init.params, expr);
             }
             const args = expr.args.map(arg => this.evaluate(arg, env, state));
             return this.instantiate(className, args);
           }
           const self = selfBinding(env);
-          if (self !== undefined) {
+          if (self !== undefined && !env.lookup(expr.callee.name).found) {
             const fn = self.cls.functions.get(expr.callee.name);
             if (fn !== undefined) {
-              validateCallLabels(expr.callee.name, fn.params, expr.labels);
+              validateCallLabels(expr.callee.name, fn.params, expr);
             }
           }
         }
@@ -1674,6 +1691,38 @@ it('reports write and resize channel errors on an open shell with the Swift erro
   expect(resizeTerminations).toBe(1);
 });
 
+it('reports non-SshError channel failures with a distinguishable description', () => {
+  class OtherError extends Error {
+    readonly detail: string;
+
+    constructor(detail: string) {
+      super(detail);
+      this.name = 'OtherError';
+      this.detail = detail;
+    }
+  }
+  const runtime = new SwiftRuntime(source, { SshError: TestSshError, OtherError });
+  const timeline: string[] = [];
+  let terminations = 0;
+  const delivery = createDelivery(runtime, () => {
+    timeline.push('terminated');
+    terminations += 1;
+  });
+  const sshSource = createSource(runtime, delivery, {
+    write: () => {
+      throw new OtherError('write failed');
+    },
+    resize: () => undefined,
+    shutdown: () => undefined,
+  });
+  const sink = createSink(timeline);
+  runtime.callMethod(sshSource, 'setSink', [sink]);
+  runtime.callMethod(sshSource, 'write', [data('a')]);
+  expect(sink.events).toEqual(['close:nil:OtherError: write failed', 'terminated']);
+  expect(runtime.getProperty(sshSource, 'terminated')).toBe(true);
+  expect(terminations).toBe(1);
+});
+
 it('forwards live data to a bound sink without buffering it', () => {
   const runtime = createRuntime();
   let terminations = 0;
@@ -1726,6 +1775,38 @@ it('rejects a Swift initializer call whose argument label does not match its dec
   );
 });
 
+it('accepts a trailing closure for a labeled Swift method parameter', () => {
+  const runtime = new SwiftRuntime(
+    `class TrailingClosureExample {
+       func run(block: () -> Void) { block() }
+       func call() -> Int {
+         var ran = 0
+         self.run { ran = 1 }
+         return ran
+       }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('TrailingClosureExample');
+  expect(runtime.callMethod(example, 'call')).toBe(1);
+});
+
+it('validates implicit self calls only when the callee resolves through self', () => {
+  const runtime = new SwiftRuntime(
+    `class ShadowedCalleeExample {
+       func accept(value: Int) -> Int { return value }
+       func call(accept: (Int) -> Int) -> Int { return accept(1) }
+       func invalid() -> Int { return accept(other: 1) }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('ShadowedCalleeExample');
+  expect(runtime.callMethod(example, 'call', [(value: number) => value + 1])).toBe(2);
+  expect(() => runtime.callMethod(example, 'invalid')).toThrow(
+    'argument 1 of accept has label other, expected value'
+  );
+});
+
 it('lets later if conditions read earlier if let bindings', () => {
   const runtime = new SwiftRuntime(
     `class ConditionExample {
@@ -1749,6 +1830,28 @@ it('lets later if conditions read earlier if let bindings', () => {
   expect(runtime.callMethod(example, 'bound', [-1])).toBe(0);
   expect(runtime.callMethod(example, 'shadow', [7, -10])).toBe(7);
   expect(runtime.callMethod(example, 'shadow', [-1, 10])).toBe(0);
+});
+
+it('rejects negative values when casting to unsigned integer types', () => {
+  const runtime = new SwiftRuntime(
+    `class UnsignedCastExample {
+       func optional(value: Int) -> Int {
+         if let cast = value as? UInt {
+           return cast
+         }
+         return 99
+       }
+       func forced(value: Int) -> Int {
+         return value as! UInt
+       }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('UnsignedCastExample');
+  expect(runtime.callMethod(example, 'optional', [7])).toBe(7);
+  expect(runtime.callMethod(example, 'optional', [-1])).toBe(99);
+  expect(runtime.callMethod(example, 'forced', [7])).toBe(7);
+  expect(() => runtime.callMethod(example, 'forced', [-1])).toThrow('cannot cast value to UInt');
 });
 
 it('fails casts to unknown types instead of treating the value as matching', () => {
@@ -1791,21 +1894,37 @@ it('binds casting looser than addition', () => {
 });
 
 it('evaluates nil coalescing with Swift precedence and right associativity', () => {
-  const runtime = new SwiftRuntime(
-    `class NilCoalescingExample {
+  const swiftSource = `class NilCoalescingExample {
        func check(value: Int?) -> Bool {
          return value ?? 0 == 5
        }
        func chain(left: Int?, middle: Int?, right: Int) -> Int {
          return left ?? middle ?? right
        }
-     }`,
-    {}
-  );
+     }`;
+  const runtime = new SwiftRuntime(swiftSource, {});
   const example = runtime.instantiate('NilCoalescingExample');
   expect(runtime.callMethod(example, 'check', [5])).toBe(true);
   expect(runtime.callMethod(example, 'check', [3])).toBe(false);
   expect(runtime.callMethod(example, 'chain', [null, null, 9])).toBe(9);
+
+  const chainFunction = parseSwift(swiftSource)[0]?.functions.get('chain');
+  expect(chainFunction?.body).toEqual([
+    {
+      kind: 'return',
+      value: {
+        kind: 'binary',
+        op: '??',
+        left: { kind: 'ident', name: 'left' },
+        right: {
+          kind: 'binary',
+          op: '??',
+          left: { kind: 'ident', name: 'middle' },
+          right: { kind: 'ident', name: 'right' },
+        },
+      },
+    },
+  ]);
 });
 
 it('rethrows harness failures instead of routing them into Swift catch or try?', () => {
@@ -1832,6 +1951,33 @@ it('rethrows harness failures instead of routing them into Swift catch or try?',
   };
   expect(() => runtime.callMethod(example, 'guarded', [channel])).toThrow('harness failure');
   expect(() => runtime.callMethod(example, 'optional', [channel])).toThrow('harness failure');
+});
+
+it('routes built-in Error instances into Swift catch and try?', () => {
+  const runtime = new SwiftRuntime(
+    `class BuiltinErrorExample {
+       func guarded(channel: Channel) -> Bool {
+         do {
+           try channel.fail()
+         } catch {
+           return true
+         }
+         return false
+       }
+       func optional(channel: Channel) -> Bool {
+         return (try? channel.fail()) == nil
+       }
+     }`,
+    { SshError: Error }
+  );
+  const example = runtime.instantiate('BuiltinErrorExample');
+  const channel = {
+    fail: () => {
+      throw new Error('swift failure');
+    },
+  };
+  expect(runtime.callMethod(example, 'guarded', [channel])).toBe(true);
+  expect(runtime.callMethod(example, 'optional', [channel])).toBe(true);
 });
 
 it('throws instead of looping when a Swift class or catch header is truncated', () => {

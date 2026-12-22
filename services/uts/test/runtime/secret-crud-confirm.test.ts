@@ -188,6 +188,7 @@ describe('secret-crud confirmation', () => {
       '<span class="secret-key"><span class="sr-only">Key: </span>APP_SECRET</span>'
     );
     expect(html).toContain('<details class="disclosure">');
+    expect(html.match(/<dl class="details">/g)).toHaveLength(1);
     expect(html).toContain(`<dt>Request</dt><dd><code>${REQUEST_ID}</code></dd>`);
     expect(html).not.toContain('<dt>Requester</dt>');
     expect(html).not.toContain('<dt>Reason</dt>');

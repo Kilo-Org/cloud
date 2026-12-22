@@ -132,40 +132,7 @@ strong { color: var(--foreground); font-weight: 600; }
 code { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--foreground); }
 .card noscript { margin: 0; }
 .card form { display: grid; gap: 0.75rem; }
-.card-header { display: grid; gap: 0.375rem; }
-.card-header-row { display: flex; align-items: center; gap: 0.75rem; }
-.header-icon {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  inline-size: 2.25rem;
-  block-size: 2.25rem;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
-  background: var(--surface-inset);
-  color: var(--foreground);
-}
-.header-icon.tone-brand { border-color: #ffdd0038; background: #ffdd0014; color: var(--primary); }
-.header-icon.tone-success { border-color: var(--success-border); background: var(--success-surface); color: var(--success-icon); }
-.header-icon.tone-warning { border-color: var(--warning-border); background: var(--warning-surface); color: var(--warning-icon); }
-.header-icon.tone-error { border-color: var(--error-border); background: var(--error-surface); color: var(--error-icon); }
-.header-icon.tone-info { border-color: var(--info-border); background: var(--info-surface); color: var(--info-icon); }
-.eyebrow {
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  line-height: 1.2;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--subtle-foreground);
-}
-.eyebrow.tone-warning { color: var(--warning); }
-.eyebrow.tone-error { color: var(--error); }
-.eyebrow.tone-info { color: var(--info); }
-.lead { font-size: 0.875rem; line-height: 1.5; color: var(--muted-foreground); }
-.stack, .stack-sm { display: grid; gap: 0.75rem; }
-.stack-sm { gap: 0.5rem; }
+.stack { display: grid; gap: 0.75rem; }
 button, .button {
   position: relative;
   overflow: visible;
@@ -192,7 +159,7 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
 /* A disabled primary is no longer the primary action: a secondary fill and a muted label,
    rather than the brand fill at half opacity. Outline and link controls keep the dimmed
    treatment, so a disabled Deny still reads as the outline button it was. */
-button:disabled:not(.button-outline, .button-ghost, .button-danger-outline, .account button, .app-list button, .is-busy, [aria-busy='true']) {
+button:disabled:not(.button-outline, .button-ghost, .account button, .app-list button, .is-busy, [aria-busy='true']) {
   opacity: 1;
   border-color: var(--border);
   background: var(--secondary);
@@ -242,17 +209,8 @@ button.is-busy, button[aria-busy='true'] {
 .button-ghost:hover:not(:disabled) { background: #ffffff0d; color: var(--foreground); }
 .button-destructive { background: var(--destructive); color: #ffffff; }
 .button-destructive:hover:not(:disabled) { background: var(--destructive-hover); color: #ffffff; }
-.button-danger-outline {
-  border-color: var(--border-strong);
-  background: transparent;
-  color: var(--foreground);
-  font-weight: 500;
-}
-.button-danger-outline:hover:not(:disabled) { border-color: var(--error-border); background: var(--error-surface); color: var(--error); }
-.button-compact { inline-size: auto; min-block-size: 2rem; padding: 0.25rem 0.625rem; font-size: 0.75rem; }
 a { color: var(--link); text-underline-offset: 0.2em; }
 a:hover { color: var(--link-hover); }
-.card-footer-link { display: flex; justify-content: center; }
 .back-link {
   display: inline-flex;
   align-items: center;
@@ -283,16 +241,14 @@ a:hover { color: var(--link-hover); }
 }
 .notice-warning { border-color: var(--warning-border); background: var(--warning-surface); color: #fde68a; }
 .notice-error { border-color: var(--error-border); background: var(--error-surface); color: #fecaca; }
-.notice-success { border-color: var(--success-border); background: var(--success-surface); color: #bbf7d0; }
 /* A notice's own paragraphs keep the notice's color on the dark card; its <strong> keeps the
    foreground emphasis. The card's spacing rule skips [hidden], so a hidden notice adds none. */
 .notice > p { color: inherit; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.625rem; }
 .actions > :is(button, a, form) { flex: 1 1 9rem; min-inline-size: 0; }
-.actions-stack { display: grid; gap: 0.5rem; }
 @media (any-pointer: coarse) {
   :root { --control-height: var(--control-size-touch); }
-  .back-link, .button-compact { min-block-size: var(--control-size-touch); }
+  .back-link { min-block-size: var(--control-size-touch); }
 }
 @media (max-width: 30rem) {
   .card { padding: 1.25rem; }

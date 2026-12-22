@@ -113,7 +113,8 @@ ${SIGNIN_BASE_CSS}
   line-height: 1.3;
   pointer-events: none;
 }
-:is(button, .button):not(:disabled, .button-outline, .button-ghost, .button-danger-outline, .button-destructive) .badge {
+:is(button, .button):has(.badge) { padding-inline: 4.75rem; }
+:is(button, .button):not(:disabled, .button-outline, .button-ghost, .button-destructive) .badge {
   border-color: #1f1f1f40;
   background: #1f1f1f1a;
   color: var(--primary-foreground);
@@ -436,11 +437,11 @@ details.disclosure > :not(summary), .card > details > :not(summary) {
 }
 @media (max-width: 24rem) {
   .providers .button { justify-content: flex-start; padding-inline: 0.875rem; }
-  :is(button, .button):has(.badge) { justify-content: flex-start; padding-inline: 0.875rem 4.75rem; }
 }
 
 @media (max-width: 30rem) {
   input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }
+  :is(button, .button):has(.badge) { justify-content: flex-start; padding-inline: 0.875rem 4.75rem; }
 }
 /* Mouse screens get 40px sign-in tiles; any touch pointer keeps the 44px touch target. */
 @media (pointer: fine) {

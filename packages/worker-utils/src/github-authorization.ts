@@ -140,7 +140,8 @@ export type GitAuthorConfig = {
 
 /**
  * The public half of a personal commit-signing grant. The private key and GitHub user id stay in
- * git-token-service; older service builds may include a `githubUserId` property at runtime.
+ * git-token-service, which projects the public RPC result down to these five fields; older service
+ * builds may include a `githubUserId` property at runtime.
  */
 export type GitHubCommitSigningGrant = {
   authorizationId: string;
@@ -320,13 +321,15 @@ export type GitLabSessionIdentity = {
 };
 
 export type GitLabCapabilityCredentialSource =
-  | { type: 'integration'; credentialId?: string; credentialVersion?: number }
+  | { type: 'integration' }
+  | { type: 'integration'; credentialId: string }
+  | { type: 'integration'; credentialId: string; credentialVersion: number }
+  | { type: 'project'; projectId: number; tokenDigest: string }
   | {
       type: 'project';
       projectId: number;
-      tokenDigest?: string;
-      credentialId?: string;
-      credentialVersion?: number;
+      credentialId: string;
+      credentialVersion: number;
     };
 
 export type GetGitLabTokenSuccess = {

@@ -246,13 +246,26 @@ type ReadOnlyGitHubScope = { readOnly: true; integrationId: string; repositoryId
 
 type InternalGetCloudAgentAuthForRepoSuccess = Omit<
   GetCloudAgentAuthForRepoSuccess,
-  'gitSigning'
+  'gitSigning' | 'ownedByOrganizationId'
 > & {
+  ownedByOrganizationId: string | null;
   gitSigning?: InternalGitHubCommitSigningGrant;
 };
 type InternalGetCloudAgentAuthForRepoResult =
   | InternalGetCloudAgentAuthForRepoSuccess
   | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>;
+
+function projectPublicGitHubCommitSigningGrant(
+  grant: InternalGitHubCommitSigningGrant
+): NonNullable<GetCloudAgentAuthForRepoSuccess['gitSigning']> {
+  return {
+    authorizationId: grant.authorizationId,
+    connectionGeneration: grant.connectionGeneration,
+    signingKeyVersion: grant.signingKeyVersion,
+    publicKey: grant.publicKey,
+    email: grant.email,
+  };
+}
 
 export type GitCommitSigningRequest = {
   capability: string;
@@ -982,7 +995,11 @@ export class GitTokenRPCEntrypoint
         reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
       };
     }
-    return guardRpc('getCloudAgentAuthForRepo', () => this.#resolveCloudAgentAuthForRepo(params));
+    return guardRpc('getCloudAgentAuthForRepo', async () => {
+      const result = await this.#resolveCloudAgentAuthForRepo(params);
+      if (!result.success || result.gitSigning === undefined) return result;
+      return { ...result, gitSigning: projectPublicGitHubCommitSigningGrant(result.gitSigning) };
+    });
   }
 
   /**
@@ -1423,15 +1440,7 @@ export class GitTokenRPCEntrypoint
             gitAuthor: auth.gitAuthor,
             ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
             ...(signing !== undefined
-              ? {
-                  gitSigning: {
-                    authorizationId: signing.authorizationId,
-                    connectionGeneration: signing.connectionGeneration,
-                    signingKeyVersion: signing.signingKeyVersion,
-                    publicKey: signing.publicKey,
-                    email: signing.email,
-                  },
-                }
+              ? { gitSigning: projectPublicGitHubCommitSigningGrant(signing) }
               : {}),
             ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
           };

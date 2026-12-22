@@ -22,11 +22,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('injects the canonical case TTL on creation and after a state reset', async () => {
+it('injects the canonical case TTL and wire values on creation and after a state reset', async () => {
   const storage = fakeStorage();
   const container = createContainer({ storage });
-  const ttl = String(BENCHMARK_CASE_TTL_MS);
-  expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
+  const canonicalEnv = {
+    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    KILO_BENCHMARK_CASE_INFERENCE_PATH: '/case-inference',
+    KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER: 'x-kilo-benchmark-model-request-id',
+    KILO_BENCHMARK_CASE_STOP_HEADER: 'x-kilo-benchmark-stop',
+    KILO_BENCHMARK_ADMISSION_HEADER: 'x-kilo-benchmark-admission',
+  };
+  expect(container.envVars).toMatchObject(canonicalEnv);
 
   await storage.put(
     'container-isolation-scope',
@@ -36,7 +42,7 @@ it('injects the canonical case TTL on creation and after a state reset', async (
     new Request('http://container/admin/destroy', { method: 'POST' })
   );
   expect(destroyed.status).toBe(200);
-  expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
+  expect(container.envVars).toMatchObject(canonicalEnv);
 });
 
 it('relays the caller cancellation of a case through a signal of its own', async () => {

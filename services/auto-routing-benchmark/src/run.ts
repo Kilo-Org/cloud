@@ -15,6 +15,7 @@ import {
   resolveBenchmarkIdentity,
   resolveEffectivePolicy,
   ComplexityLabelsSchema,
+  BenchmarkKindSchema,
   type BenchmarkDeciderModel,
   type BenchmarkKind,
   type BenchmarkModelSummary,
@@ -317,7 +318,7 @@ export type BenchmarkJobMessage = {
 
 export const BenchmarkJobMessageSchema = z.object({
   runId: z.string().min(1),
-  kind: z.enum(['classifier', 'decider']),
+  kind: BenchmarkKindSchema,
   model: z.string().min(1),
   variant: z.string().trim().min(1).nullable().optional(),
   caseIds: z.array(z.string().min(1)).optional(),

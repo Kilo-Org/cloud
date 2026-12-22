@@ -22,6 +22,9 @@ import {
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
+  BenchmarkPayerSchema,
+  BenchmarkPayerTypeSchema,
+  BenchmarkUsageReceiptSchema,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
 
@@ -58,6 +61,13 @@ describe('benchmark inference wire contract', () => {
     expect(BenchmarkInferenceApiSchema.options).toEqual([...BENCHMARK_INFERENCE_APIS]);
     expect(BENCHMARK_CASE_INFERENCE_PATH).toBe('/case-inference');
     expect(BENCHMARK_CASE_INFERENCE_GATEWAY_PATH).toBe('/internal/benchmark/case-inference');
+  });
+
+  it('keeps one canonical payer type across assignments and receipts', () => {
+    expect(BenchmarkPayerTypeSchema.options).toEqual(['user', 'organization']);
+    expect(BenchmarkPayerSchema.shape.type).toBe(BenchmarkPayerTypeSchema);
+    expect(BenchmarkUsageReceiptSchema.shape.payerType.unwrap()).toBe(BenchmarkPayerTypeSchema);
+    expect(() => BenchmarkPayerTypeSchema.parse('org')).toThrow();
   });
 
   it('keeps one canonical case credential validity policy', () => {

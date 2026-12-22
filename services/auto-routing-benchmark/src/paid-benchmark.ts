@@ -24,6 +24,7 @@ import {
   PAID_BENCHMARK_PATH,
   PaidBenchmarkWorkerRequestSchema,
   benchmarkProjectId,
+  type BenchmarkPayerType,
   type CustomRouterBenchmarkContext,
   type PaidBenchmarkProgress,
   type PaidBenchmarkQuote,
@@ -1406,7 +1407,7 @@ export async function reconcilePaidUsageReceipts(
       continue;
     }
     const platformOrgId = platformCovered ? row.platform_organization_id : null;
-    const expectedPayerType: 'user' | 'organization' | null = platformCovered
+    const expectedPayerType: BenchmarkPayerType | null = platformCovered
       ? 'organization'
       : row.owner_type;
     const expectedPayerId = platformCovered ? platformOrgId : row.owner_id;
@@ -1484,7 +1485,7 @@ export async function reconcilePaidPayerReceipts(
   // without casting to this worker's full `Env`.
   env: UsageReceiptsEnv,
   input: {
-    ownerType: 'user' | 'organization';
+    ownerType: BenchmarkPayerType;
     ownerId: string;
     limit?: number;
     fetchImpl?: typeof fetch;
@@ -1522,7 +1523,7 @@ type UsageReceipt = {
   usageId: string;
   status: 'recorded' | 'pending';
   microdollars: number | null;
-  payerType: 'user' | 'organization' | null;
+  payerType: BenchmarkPayerType | null;
   payerId: string | null;
   projectId: string | null;
   requestedModel: string | null;

@@ -1,6 +1,8 @@
 import { Container } from '@cloudflare/containers';
 import {
+  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BenchmarkInferenceApiSchema,
@@ -9,7 +11,6 @@ import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
 import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import {
-  BENCHMARK_CASE_STOP_HEADER,
   CONTAINER_NOT_REACHED_PREFIX,
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
@@ -145,6 +146,19 @@ async function readCapped(response: Response, signal: AbortSignal): Promise<Capp
   return { bytes };
 }
 
+// The container server validates and consumes these injected wire values, so the canonical
+// contracts remain the single source for both producer and consumer.
+function containerRuntimeEnvVars(env: Env): Record<string, string> {
+  return {
+    KILO_CLI_API_URL: env.KILO_CLI_API_URL,
+    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    KILO_BENCHMARK_CASE_INFERENCE_PATH: BENCHMARK_CASE_INFERENCE_PATH,
+    KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+    KILO_BENCHMARK_CASE_STOP_HEADER: BENCHMARK_CASE_STOP_HEADER,
+    KILO_BENCHMARK_ADMISSION_HEADER: BENCHMARK_ADMISSION_HEADER,
+  };
+}
+
 export class BenchRunnerContainer extends Container<Env> {
   defaultPort = 3000;
   // Only requests into the container renew this timer; the container's own result posts do
@@ -153,10 +167,7 @@ export class BenchRunnerContainer extends Container<Env> {
   // The CLI resolves every gateway endpoint from KILO_API_URL. Production
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.
-  envVars: Record<string, string> = {
-    KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
-    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
-  };
+  envVars: Record<string, string> = containerRuntimeEnvVars(this.env);
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
@@ -524,10 +535,7 @@ export class BenchRunnerContainer extends Container<Env> {
   private async clearPersistedContainerStateLocked(): Promise<void> {
     this.controlToken = null;
     for (const release of [...this.activeResponseStreams]) release();
-    this.envVars = {
-      KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
-      KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
-    };
+    this.envVars = containerRuntimeEnvVars(this.env);
     await Promise.all([
       this.serializeWorkDeadlineTransaction(async () => {
         this.containerWorkDeadlines.clear();

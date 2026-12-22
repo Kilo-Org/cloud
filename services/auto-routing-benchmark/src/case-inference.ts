@@ -42,6 +42,7 @@ import {
   type BenchmarkCaseStopReason,
   type BenchmarkGatewayAssignment,
   type BenchmarkInferenceApi,
+  type BenchmarkPayerType,
 } from '@kilocode/auto-routing-contracts';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
@@ -150,7 +151,7 @@ export type CaseInferenceFailure = {
 };
 
 export type CaseInferencePayer = {
-  ownerType: 'user' | 'organization';
+  ownerType: BenchmarkPayerType;
   ownerId: string;
   modelRequestId: string;
   assignmentId: string;

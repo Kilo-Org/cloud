@@ -140,14 +140,32 @@ function parseCaseCapabilityWindowMs() {
   const value = Number(raw);
   return Number.isSafeInteger(value) ? value : null;
 }
-// The contract constant is `BENCHMARK_MODEL_REQUEST_ID_HEADER` in
-// packages/auto-routing-contracts/src/benchmark-inference.ts. This file is plain JS, so the
-// literal is repeated here with the exact same spelling; the worker rejects anything that
-// is not a UUID.
-const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
+// Benchmark wire values are owned by @kilocode/auto-routing-contracts and injected by
+// BenchRunnerContainer. Missing or invalid configuration fails closed instead of falling back
+// to a duplicated literal.
+function parseHeaderNameEnv(name) {
+  const raw = process.env[name];
+  if (typeof raw !== 'string' || !/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(raw)) {
+    throw new Error(`${name} must be a lowercase HTTP header name`);
+  }
+  return raw;
+}
+
+function parsePathEnv(name) {
+  const raw = process.env[name];
+  if (typeof raw !== 'string' || !/^\/[a-z0-9/_-]*$/.test(raw)) {
+    throw new Error(`${name} must be a rooted path`);
+  }
+  return raw;
+}
+
+const CASE_INFERENCE_PATH = parsePathEnv('KILO_BENCHMARK_CASE_INFERENCE_PATH');
+// The worker rejects anything that is not a UUID for this id.
+const MODEL_REQUEST_ID_HEADER = parseHeaderNameEnv('KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER');
 // The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
 // upstream reply), never taken from provider text, and it is never forwarded to the CLI.
-const CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+const CASE_STOP_HEADER = parseHeaderNameEnv('KILO_BENCHMARK_CASE_STOP_HEADER');
+const ADMISSION_HEADER = parseHeaderNameEnv('KILO_BENCHMARK_ADMISSION_HEADER');
 // The case-result capability headers. The bearer token is signed over the execution claim in
 // the second header; both are sent on the callback, never logged, and verified by the Worker
 // before it reads the callback body or queries D1.
@@ -157,7 +175,6 @@ const PERMANENT_RESULT_REJECTION_STATUSES = new Set([400, 401, 403, 404, 413]);
 // has no callback delivery pending) from one answered early while `deliverResult` retries in
 // the background. The worker only arms its prompt idle shutdown on the former.
 const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
-const ADMISSION_HEADER = 'x-kilo-benchmark-admission';
 const CASE_STOP_REASONS = new Set([
   'paused',
   'no_payer',
@@ -191,10 +208,10 @@ const PROXY_DROPPED_HEADERS = new Set([
   'expect',
   'x-kilo-benchmark-case',
   // Set by this proxy only: a CLI value must never choose the billing identity.
-  'x-kilo-benchmark-model-request-id',
+  MODEL_REQUEST_ID_HEADER,
   // Never accepted inbound: a stop is a Worker-origin refusal marker only.
-  'x-kilo-benchmark-stop',
-  'x-kilo-benchmark-admission',
+  CASE_STOP_HEADER,
+  ADMISSION_HEADER,
 ]);
 // Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
 // credentials; no legitimate CLI protocol header uses them.
@@ -268,7 +285,7 @@ function forwardResponseHeaders(upstream) {
 }
 
 function proxyTargetPath(requestUrl, api) {
-  return `/case-inference/${api}`;
+  return `${CASE_INFERENCE_PATH}/${api}`;
 }
 
 function revokeCaseProxy(proxy, reason) {

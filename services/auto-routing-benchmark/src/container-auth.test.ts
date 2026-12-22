@@ -8,6 +8,7 @@ import {
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
   DEFAULT_BENCHMARK_ORG_ID,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -250,6 +251,10 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
   vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  vi.stubEnv('KILO_BENCHMARK_CASE_INFERENCE_PATH', BENCHMARK_CASE_INFERENCE_PATH);
+  vi.stubEnv('KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER', BENCHMARK_MODEL_REQUEST_ID_HEADER);
+  vi.stubEnv('KILO_BENCHMARK_CASE_STOP_HEADER', BENCHMARK_CASE_STOP_HEADER);
+  vi.stubEnv('KILO_BENCHMARK_ADMISSION_HEADER', BENCHMARK_ADMISSION_HEADER);
   vi.stubEnv('KILO_BENCHMARK_CHILD_UID', '10001');
   vi.stubEnv('KILO_BENCHMARK_CHILD_GID', '10001');
   mocks.handler = undefined;
@@ -296,6 +301,46 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it.each([
+  ['KILO_BENCHMARK_CASE_INFERENCE_PATH', ''],
+  ['KILO_BENCHMARK_CASE_INFERENCE_PATH', '/bad path'],
+  ['KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER', ''],
+  ['KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER', 'Bad_Header'],
+  ['KILO_BENCHMARK_CASE_STOP_HEADER', ''],
+  ['KILO_BENCHMARK_CASE_STOP_HEADER', 'bad header'],
+  ['KILO_BENCHMARK_ADMISSION_HEADER', ''],
+  ['KILO_BENCHMARK_ADMISSION_HEADER', 'Upper'],
+])('fails closed on invalid container wire configuration (%s %j)', async (name, value) => {
+  vi.stubEnv(name, value);
+  await expect(loadServer()).rejects.toThrow(name);
+});
+
+it('uses the injected case-inference path and model request id header', async () => {
+  vi.stubEnv('KILO_BENCHMARK_CASE_INFERENCE_PATH', '/custom-case-inference');
+  vi.stubEnv('KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER', 'x-kilo-benchmark-custom-request-id');
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  const inference = proxyRequest(
+    'POST',
+    '/api/gateway/v1/chat/completions',
+    '{"model":"test-model"}'
+  );
+  await flushServer();
+  const [target, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  expect(String(target)).toBe('https://worker.test/custom-case-inference/chat/completions');
+  const headers = init.headers as Record<string, string>;
+  expect(headers['x-kilo-benchmark-custom-request-id']).toBeDefined();
+  expect(headers['x-kilo-benchmark-model-request-id']).toBeUndefined();
+
+  expect(await inference).toEqual({ status: 200, body: '{}' });
+  mocks.children[0].emit('close', 0);
+  await running.done;
 });
 
 it('/health answers without the control-plane token', async () => {

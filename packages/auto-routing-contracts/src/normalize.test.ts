@@ -1082,4 +1082,11 @@ describe('foldInputModalities', () => {
     expect(foldInputModalities(null).size).toBe(0);
     expect(foldInputModalities(undefined).size).toBe(0);
   });
+
+  it('ignores Object.prototype properties', () => {
+    expect(
+      foldInputModalities(['constructor', 'toString', '__proto__', 'hasOwnProperty']).size
+    ).toBe(0);
+    expect([...foldInputModalities(['image', 'constructor', 'file'])]).toEqual(['image', 'file']);
+  });
 });

@@ -602,7 +602,7 @@ export function foldInputModalities(
   const out = new Set<MediaPartModality>();
   if (!raw) return out;
   for (const value of raw) {
-    const folded = MODALITY_SYNONYMS[value];
+    const folded = Object.hasOwn(MODALITY_SYNONYMS, value) ? MODALITY_SYNONYMS[value] : undefined;
     if (folded !== undefined) {
       out.add(folded);
     }

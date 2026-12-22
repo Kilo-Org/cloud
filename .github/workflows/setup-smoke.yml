@@ -122,11 +122,15 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
-      # No --with-deps: the runner image already ships the Chromium system
-      # libraries, and the apt-get behind --with-deps can hang until the job
-      # timeout when the fleet's apt egress degrades.
+      # Skip apt-get when the runner image already ships Chromium system libs
+      # (x86 images); install bounded deps when missing (ARM64 images lack
+      # libatk-1.0.so.0).
       - name: Install Playwright Chromium
-        run: pnpm --filter web exec playwright install chromium
+        run: |
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -q 'libatk-1\.0\.so\.0'; then
+            timeout 180 pnpm --filter web exec playwright install-deps chromium
+          fi
+          pnpm --filter web exec playwright install chromium
 
       - name: Start dev stack
         run: pnpm dev:start --no-attach

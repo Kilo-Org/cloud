@@ -337,8 +337,12 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright Chromium
-        # No --with-deps: the runner image already ships the Chromium system libraries, and the apt-get behind --with-deps hangs until the job timeout whenever the runner fleet's apt egress degrades (measured: four 20-minute hangs on 2026-08-12). A missing library would fail the browser launch with an explicit list instead.
-        run: pnpm --filter kilo-extension exec playwright install chromium
+        # Skip apt-get when the runner image already ships Chromium system libs and xvfb (x86 images); install bounded deps when missing (ARM64 images lack libatk-1.0.so.0).
+        run: |
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -q 'libatk-1\.0\.so\.0' || ! command -v xvfb-run >/dev/null; then
+            timeout 180 pnpm --filter kilo-extension exec playwright install-deps chromium
+          fi
+          pnpm --filter kilo-extension exec playwright install chromium
 
       # The download specs start Chrome itself, as a child process with a real
       # download folder, because Playwright's own launch sends

@@ -36,6 +36,7 @@ import {
 } from '../../src/oauth-token-exchange';
 import { loadPolicies } from '../../src/policy/load';
 import { resetMintRateBuckets, type MintAuthority } from '../../src/tokens/mint';
+import type { BodyReadResult } from '../../src/types';
 import { resetDenialObject } from './reset';
 import { createProvider, providerFetch, signToken } from './support';
 import { env } from './test-env';
@@ -201,10 +202,11 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     body: URLSearchParams,
     options?: {
       method?: string;
-      contentType?: string;
+      contentType?: string | null;
       claims?: JWTPayload;
       verifier?: IdentityVerifier;
       expiresAt?: number;
+      readBody?: (request: Request, limit: number) => Promise<BodyReadResult>;
     }
   ) {
     let verifier = options?.verifier;
@@ -232,11 +234,21 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       });
     }
     const ctx = createExecutionContext();
+    const contentType =
+      options?.contentType === undefined
+        ? 'application/x-www-form-urlencoded'
+        : options.contentType;
     const request = new Request(`${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`, {
       method: options?.method ?? 'POST',
-      headers: { 'content-type': options?.contentType ?? 'application/x-www-form-urlencoded' },
+      headers: contentType === null ? undefined : { 'content-type': contentType },
       body: options?.method === 'GET' ? undefined : body.toString(),
     });
+    if (contentType === null) {
+      // A string Request body defaults to `text/plain;charset=UTF-8`; remove it so the
+      // missing-header branch is actually exercised.
+      request.headers.delete('content-type');
+      expect(request.headers.get('content-type')).toBeNull();
+    }
     const response = await handleOAuthTokenExchange({
       request,
       env,
@@ -244,7 +256,7 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       config,
       authority: AUTHORITY,
       verifier,
-      readBody: async req => ({ status: 'ok', text: await req.text() }),
+      readBody: options?.readBody ?? (async req => ({ status: 'ok', text: await req.text() })),
     });
     await waitOnExecutionContext(ctx);
     return response;
@@ -345,6 +357,104 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     );
     expect(actor.status).toBe(400);
     expect(await actor.json()).toMatchObject({ error: 'invalid_request' });
+  });
+
+  it('accepts form Content-Type values with parameters, whitespace, and case variations', async () => {
+    for (const contentType of [
+      'application/x-www-form-urlencoded; charset=utf-8',
+      'APPLICATION/X-WWW-FORM-URLENCODED',
+      '  Application/X-Www-Form-Urlencoded ; charset=UTF-8  ',
+    ]) {
+      const response = await exchange(
+        new URLSearchParams({
+          grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: '__VALID__',
+          subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+          scope: 'gateway:models.read',
+        }),
+        { contentType }
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        issued_token_type: OAUTH_TOKEN_TYPE_ACCESS_TOKEN,
+        token_type: 'Bearer',
+        scope: 'gateway:models.read',
+      });
+      expect(typeof body.access_token).toBe('string');
+    }
+  });
+
+  it('rejects a missing Content-Type before reading the body or verifying identity without recording a denial', async () => {
+    let readBodyCalls = 0;
+    let verifierCalls = 0;
+    const verifier = {
+      verify: async () => {
+        verifierCalls += 1;
+        throw new Error('content-type validation must run before identity verification');
+      },
+    } as unknown as IdentityVerifier;
+
+    const response = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: 'not-a-jwt',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      }),
+      {
+        contentType: null,
+        verifier,
+        readBody: async () => {
+          readBodyCalls += 1;
+          return { status: 'ok', text: '' };
+        },
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('pragma')).toBe('no-cache');
+    expect(await response.json()).toEqual({
+      error: 'invalid_request',
+      error_description: 'content-type must be application/x-www-form-urlencoded',
+    });
+    expect(readBodyCalls).toBe(0);
+    expect(verifierCalls).toBe(0);
+    expect(await denialRows()).toEqual([]);
+  });
+
+  it('maps a timed out body read to 408 invalid_request before verifying identity without recording a denial', async () => {
+    let verifierCalls = 0;
+    const verifier = {
+      verify: async () => {
+        verifierCalls += 1;
+        throw new Error('body timeout must be handled before identity verification');
+      },
+    } as unknown as IdentityVerifier;
+
+    const response = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: 'not-a-jwt',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      }),
+      {
+        verifier,
+        readBody: async () => ({ status: 'timed_out' }),
+      }
+    );
+    expect(response.status).toBe(408);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('pragma')).toBe('no-cache');
+    expect(await response.json()).toEqual({
+      error: 'invalid_request',
+      error_description: 'request body timed out',
+    });
+    expect(verifierCalls).toBe(0);
+    expect(await denialRows()).toEqual([]);
   });
 
   it('rejects disallowed subject_token_type values before verifying identity without recording a denial', async () => {

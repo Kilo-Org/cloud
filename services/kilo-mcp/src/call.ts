@@ -8,6 +8,7 @@ import {
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
   MCP_ORG_PENDING_INTERACTIONS_PATH,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -793,7 +794,7 @@ function utsAuthorityRefusal(
           ? null
           : 'This connection cannot call that procedure. Omit input when calling this read-only model endpoint.';
       }
-      return 'This connection cannot call that procedure. This connection only holds catalog.read scope (limited to models.preferred and models.providerNames); reconnect with kilo-mcp:catalog.invoke scope to call other procedures.';
+      return `This connection cannot call that procedure. This connection only holds catalog.read scope (limited to ${Object.keys(MCP_DELEGATED_READ_PATHS).join(' and ')}); reconnect with kilo-mcp:catalog.invoke scope to call other procedures.`;
   }
 }
 

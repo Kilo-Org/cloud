@@ -3452,6 +3452,7 @@ export const OpenRouterProvider = z.object({
       url: z.string(),
       className: z.string().optional(),
       treatment: z.string().optional().catch(undefined),
+      darkUrl: z.string().optional().catch(undefined),
     })
     .optional(),
 });

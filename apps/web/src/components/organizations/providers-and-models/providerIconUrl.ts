@@ -1,5 +1,35 @@
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
+// Vercel's public AI Gateway assets. Only substitute known files for generated initials.
+const VERCEL_LOGOS = new Map(
+  Object.entries({
+    boundless: 'boundless',
+    callstack: 'callstack',
+    elorian: 'elorian',
+    humansand: 'humansand',
+    interfaze: 'interfaze',
+    meituan: 'meituan',
+    mixedbread: 'mixedbread',
+    'nace-ai': 'nace',
+    novita: 'novita',
+    piris: 'piris',
+    quiverai: 'quiverai',
+    runinfra: 'runinfra',
+    runware: 'runware',
+    'scx-ai': 'scx',
+    stealth: 'stealth',
+    subconscious: 'subconc',
+    telnyx: 'telnyx',
+    thinkingmachines: 'thinkingmachines',
+  })
+);
+
+export function vercelProviderLogo(slug: string): string | undefined {
+  const file = VERCEL_LOGOS.get(slug);
+  if (!file) return undefined;
+  return `https://7nyt0uhk7sse4zvn.public.blob.vercel-storage.com/docs-assets/static/docs/ai-gateway/logos/${file}.png`;
+}
+
 /**
  * Catalog icon hosts, taken from the provider data the sync stores: OpenRouter
  * serves most icons as relative `/images/...` paths and the rest as Google

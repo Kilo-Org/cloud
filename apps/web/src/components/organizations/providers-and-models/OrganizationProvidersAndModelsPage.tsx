@@ -16,6 +16,7 @@ import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { providerLocations, sortedCountries } from './ProviderCountry';
+import { buildProviderRows } from './providerRows';
 import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
@@ -376,30 +377,10 @@ function EnterpriseModelAccess({
     [openRouterProviders]
   );
 
-  const providerRows = useMemo((): ProviderRow[] => {
-    const rows: ProviderRow[] = [];
-    for (const provider of openRouterProviders) {
-      const providerModels = provider.models.filter(m => m.endpoint);
-      if (providerModels.length === 0) {
-        continue;
-      }
-
-      rows.push({
-        providerSlug: normalizeInferenceProviderId(provider.slug),
-        providerDisplayName: provider.displayName,
-        providerIcon: provider.icon,
-        modelCount: providerModels.length,
-        trains: provider.dataPolicy.training,
-        retainsPrompts: provider.dataPolicy.retainsPrompts,
-        headquarters: provider.headquarters,
-        datacenters: provider.datacenters,
-        byokOnly: provider.byokOnly,
-      });
-    }
-
-    rows.sort((a, b) => a.providerDisplayName.localeCompare(b.providerDisplayName));
-    return rows;
-  }, [openRouterProviders]);
+  const providerRows = useMemo(
+    () => buildProviderRows(openRouterProviders, normalizeInferenceProviderId),
+    [openRouterProviders]
+  );
 
   const providerLocationOptions = useMemo(
     () => sortedCountries(providerRows.flatMap(providerLocations)),

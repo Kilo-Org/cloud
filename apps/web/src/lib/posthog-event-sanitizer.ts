@@ -35,6 +35,8 @@ const BARE_ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['href', 'src', 'action']);
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
 const URL_STOP_CHAR = /[\s"'<>`]/;
+const URL_WHITESPACE_CHAR = /[ \t\r\n]/;
+const URL_CONTROL_WHITESPACE_CHAR = /[\t\n\r]/;
 const RELATIVE_URL_BOUNDARY = /[\s"'`<>()[\]{},;:|\\=^]/;
 const RELATIVE_PATH_CHAR = /[^\s"'`<>()[\]{},;|\\/?#:]/;
 const EMBEDDED_URL_DELIMITERS = new Set([',', ';', '|', '\\', '^', ':']);
@@ -48,6 +50,7 @@ const TRAILING_CLOSERS = new Map([
 ]);
 const NESTED_PATH_QUERY_PARAM = 'callbackpath';
 const MAX_NESTED_PATH_DEPTH = 4;
+const MAX_EMBEDDED_URL_DEPTH = 6;
 
 function isRecord(value: unknown): value is Properties {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -64,6 +67,45 @@ function isSensitivePath(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+function resolvePathnameForCapabilityMatch(path: string): string {
+  let pathname = path;
+  try {
+    pathname = new URL(path, 'https://example.test').pathname;
+  } catch {
+    pathname = path;
+  }
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // Keep the encoded pathname when it contains malformed escapes.
+  }
+  return pathname.startsWith('/') ? pathname : `/${pathname}`;
+}
+
+function hasCapabilityPathname(pathname: string): boolean {
+  const resolved = resolvePathnameForCapabilityMatch(pathname);
+  return sanitizeAnalyticsText(resolved) !== resolved;
+}
+
+function sanitizeRootPathname(pathname: string): string {
+  const resolved = resolvePathnameForCapabilityMatch(pathname);
+  const redacted = sanitizeAnalyticsText(resolved);
+  return redacted !== resolved ? redacted : sanitizeAnalyticsText(pathname);
+}
+
+function sanitizeRelativePath(path: string): string {
+  const resolved = resolvePathnameForCapabilityMatch(path);
+  const redacted = sanitizeAnalyticsText(resolved);
+  if (redacted !== resolved) {
+    return path.startsWith('/') ? redacted : redacted.replace(/^\/+/, '');
+  }
+  return sanitizeAnalyticsText(path);
+}
+
+function stripUrlControlWhitespace(value: string): string {
+  return value.replace(/[\t\n\r]/g, '');
 }
 
 function hasSensitiveFragment(fragment: string): boolean {
@@ -102,6 +144,7 @@ function hasSensitiveUrlData(value: string): boolean {
   try {
     const url = new URL(value, 'https://example.test');
     if (sanitizeAnalyticsText(url.pathname) !== url.pathname) return true;
+    if (hasCapabilityPathname(url.pathname)) return true;
     if (isSensitivePath(url.pathname)) return true;
     if (url.search && hasSensitiveQuery(url.search.slice(1), 0)) return true;
     const fragment = url.hash.slice(1);
@@ -141,47 +184,53 @@ function sanitizeEmbeddedUrl(value: string): string {
   if (!hasSensitiveUrlData(value)) return value;
 
   const isProtocolRelative = value.startsWith('//');
-  if (isProtocolRelative || value.startsWith('/')) {
-    try {
-      const url = new URL(value, 'https://example.test');
-      const origin = isProtocolRelative ? `//${url.host}` : '';
-      return sanitizeAnalyticsUrl(
-        origin,
-        url.pathname,
-        url.searchParams.toString(),
-        url.hash.slice(1)
-      );
-    } catch {
-      return value;
-    }
+  try {
+    const url = new URL(value, 'https://example.test');
+    const origin = isProtocolRelative
+      ? `//${url.host}`
+      : value.startsWith('/')
+        ? ''
+        : `${url.protocol}//${url.host}`;
+    return sanitizeAnalyticsUrl(
+      origin,
+      sanitizeRootPathname(url.pathname),
+      url.searchParams.toString(),
+      url.hash.slice(1)
+    );
+  } catch {
+    return value;
   }
-
-  const sanitized = sanitizeAnalyticsUrlValue(value);
-  return typeof sanitized === 'string' ? sanitized : value;
 }
 
 function sanitizeRelativeUrl(value: string): string {
-  if (value.startsWith('?')) {
-    const fragmentStart = value.indexOf('#');
-    const searchParams = fragmentStart === -1 ? value.slice(1) : value.slice(1, fragmentStart);
-    const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
-    if (!hasSensitiveQuery(searchParams, 0) && !hasSensitiveFragment(fragment)) return value;
+  const originalValue = value;
+  const normalizedValue = stripUrlControlWhitespace(value);
+
+  if (normalizedValue.startsWith('?')) {
+    const fragmentStart = normalizedValue.indexOf('#');
+    const searchParams =
+      fragmentStart === -1 ? normalizedValue.slice(1) : normalizedValue.slice(1, fragmentStart);
+    const fragment = fragmentStart === -1 ? '' : normalizedValue.slice(fragmentStart + 1);
+    if (!hasSensitiveQuery(searchParams, 0) && !hasSensitiveFragment(fragment)) {
+      return originalValue;
+    }
     return sanitizeAnalyticsUrl('', '', searchParams, fragment);
   }
 
-  if (value.startsWith('#')) {
-    const fragment = value.slice(1);
-    if (!hasSensitiveFragment(fragment)) return value;
+  if (normalizedValue.startsWith('#')) {
+    const fragment = normalizedValue.slice(1);
+    if (!hasSensitiveFragment(fragment)) return originalValue;
     return sanitizeAnalyticsUrl('', '', '', fragment);
   }
 
-  const fragmentStart = value.indexOf('#');
-  const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
-  const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
+  const fragmentStart = normalizedValue.indexOf('#');
+  const beforeFragment =
+    fragmentStart === -1 ? normalizedValue : normalizedValue.slice(0, fragmentStart);
+  const fragment = fragmentStart === -1 ? '' : normalizedValue.slice(fragmentStart + 1);
   const queryStart = beforeFragment.indexOf('?');
   const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
   const searchParams = queryStart === -1 ? '' : beforeFragment.slice(queryStart + 1);
-  const sanitizedPath = sanitizeAnalyticsText(path);
+  const sanitizedPath = sanitizeRelativePath(path);
   const isSensitive = isSensitivePath(path);
   if (
     sanitizedPath === path &&
@@ -189,12 +238,18 @@ function sanitizeRelativeUrl(value: string): string {
     !hasSensitiveQuery(searchParams, 0) &&
     !hasSensitiveFragment(fragment)
   ) {
-    return value;
+    return originalValue;
   }
   return sanitizeAnalyticsUrl('', sanitizedPath, searchParams, fragment);
 }
 
 type EmbeddedUrlKind = 'absolute' | 'root' | 'relative';
+
+interface EmbeddedUrlScanContext {
+  nextStop: Int32Array;
+  nextMarker: Int32Array;
+  relativeEnd: Int32Array;
+}
 
 function isLetter(char: string | undefined): boolean {
   return char !== undefined && /[a-z]/i.test(char);
@@ -204,54 +259,85 @@ function isSchemeChar(char: string | undefined): boolean {
   return char !== undefined && /[a-z0-9+.-]/i.test(char);
 }
 
-function hasSchemePrefix(value: string, start: number): boolean {
-  if (!isLetter(value[start])) return false;
-  let index = start + 1;
-  while (isSchemeChar(value[index])) index++;
-  return value[index] === ':' && value[index + 1] === '/' && value[index + 2] === '/';
-}
-
 function isRootRelativeStart(value: string, index: number): boolean {
   if (value[index] !== '/') return false;
   if (index === 0) return true;
   return !/[a-z0-9]/i.test(value[index - 1]);
 }
 
-function isRelativeUrlStart(value: string, start: number): boolean {
-  if (value[start] === '?' || value[start] === '#') return true;
-  let index = start;
-  while (RELATIVE_PATH_CHAR.test(value[index] ?? '')) index++;
-  if (index === start) return false;
-  while (value[index] === '/') {
-    index++;
-    while (RELATIVE_PATH_CHAR.test(value[index] ?? '')) index++;
+function createEmbeddedUrlScanContext(value: string): EmbeddedUrlScanContext {
+  const length = value.length;
+  const nextStop = new Int32Array(length + 1);
+  const nextMarker = new Int32Array(length + 1);
+  const relativeEnd = new Int32Array(length + 1);
+  nextStop[length] = length;
+  nextMarker[length] = length;
+  relativeEnd[length] = length;
+  let runEnd = length;
+
+  for (let index = length - 1; index >= 0; index--) {
+    const char = value[index];
+    nextStop[index] = URL_STOP_CHAR.test(char) ? index : nextStop[index + 1];
+    const isMarker = char === '?' || char === '#' || (char === '/' && value[index + 1] === '/');
+    nextMarker[index] = isMarker ? index : nextMarker[index + 1];
+    if (RELATIVE_PATH_CHAR.test(char) || char === '/') {
+      relativeEnd[index] = runEnd;
+    } else {
+      runEnd = index;
+      relativeEnd[index] = index;
+    }
   }
-  return value[index] === '?' || value[index] === '#';
+
+  return { nextStop, nextMarker, relativeEnd };
+}
+
+function isRelativeUrlStart(
+  value: string,
+  context: EmbeddedUrlScanContext,
+  start: number
+): boolean {
+  if (value[start] === '?' || value[start] === '#') return true;
+  if (!RELATIVE_PATH_CHAR.test(value[start] ?? '')) return false;
+  const end = context.relativeEnd[start];
+  return value[end] === '?' || value[end] === '#';
 }
 
 function findEmbeddedUrlStart(
   value: string,
+  context: EmbeddedUrlScanContext,
   from: number
 ): { start: number; kind: EmbeddedUrlKind } | null {
-  for (let index = from; index < value.length; index++) {
-    if (hasSchemePrefix(value, index)) return { start: index, kind: 'absolute' };
+  const length = value.length;
+
+  for (let index = from; index < length; index++) {
+    if (isLetter(value[index])) {
+      let schemeEnd = index + 1;
+      while (isSchemeChar(value[schemeEnd])) schemeEnd++;
+      if (
+        value[schemeEnd] === ':' &&
+        value[schemeEnd + 1] === '/' &&
+        value[schemeEnd + 2] === '/'
+      ) {
+        return { start: index, kind: 'absolute' };
+      }
+      const boundary = index === 0 || RELATIVE_URL_BOUNDARY.test(value[index - 1]);
+      if (boundary && isRelativeUrlStart(value, context, index)) {
+        return { start: index, kind: 'relative' };
+      }
+      index = schemeEnd - 1;
+      continue;
+    }
     if (isRootRelativeStart(value, index)) return { start: index, kind: 'root' };
     const boundary = index === 0 || RELATIVE_URL_BOUNDARY.test(value[index - 1]);
-    if (boundary && isRelativeUrlStart(value, index)) {
+    if (boundary && isRelativeUrlStart(value, context, index)) {
       return { start: index, kind: 'relative' };
     }
   }
   return null;
 }
 
-function remainderContainsUrl(value: string, from: number): boolean {
-  for (let index = from; index < value.length; index++) {
-    const char = value[index];
-    if (URL_STOP_CHAR.test(char)) return false;
-    if (char === '?' || char === '#') return true;
-    if (char === '/' && value[index + 1] === '/') return true;
-  }
-  return false;
+function remainderContainsUrl(context: EmbeddedUrlScanContext, from: number): boolean {
+  return context.nextMarker[from] < context.nextStop[from];
 }
 
 const AUTHORITY_STOP_CHAR = /[/?#\s"'<>`]/;
@@ -261,7 +347,117 @@ function skipAuthority(value: string, index: number): number {
   return index;
 }
 
-function findEmbeddedUrlEnd(value: string, start: number): number {
+function findContinuationTokenEnd(value: string, start: number): number {
+  let end = start;
+  while (
+    end < value.length &&
+    !URL_STOP_CHAR.test(value[end]) &&
+    !TRAILING_CLOSERS.has(value[end])
+  ) {
+    end++;
+  }
+  return end;
+}
+
+function isQueryContinuationToken(token: string): boolean {
+  if (token.startsWith('&')) return true;
+  if (token.startsWith('/') || token.startsWith('?') || token.startsWith('#')) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(token)) return false;
+  const separator = token.indexOf('&');
+  if (separator === -1) return false;
+  const head = token.slice(0, separator);
+  return !head.includes('?') && !head.includes('#');
+}
+
+function findWhitespaceQueryContinuationEnd(value: string, spaceIndex: number): number {
+  let tokenStart = spaceIndex;
+  while (tokenStart < value.length && URL_WHITESPACE_CHAR.test(value[tokenStart])) tokenStart++;
+  if (tokenStart >= value.length) return -1;
+
+  let cursor = tokenStart;
+  while (cursor < value.length) {
+    const tokenEnd = findContinuationTokenEnd(value, cursor);
+    if (tokenEnd === cursor) return -1;
+    const token = value.slice(cursor, tokenEnd);
+    if (isQueryContinuationToken(token)) return tokenEnd;
+    if (
+      token.startsWith('?') ||
+      token.startsWith('#') ||
+      token.startsWith('/') ||
+      /^[a-z][a-z0-9+.-]*:/i.test(token)
+    ) {
+      return -1;
+    }
+    if (tokenEnd < value.length && TRAILING_CLOSERS.has(value[tokenEnd])) {
+      let next = tokenEnd;
+      while (
+        next < value.length &&
+        (TRAILING_CLOSERS.has(value[next]) || TRAILING_PUNCTUATION.has(value[next]))
+      ) {
+        next++;
+      }
+      if (next < value.length) {
+        if (URL_WHITESPACE_CHAR.test(value[next])) {
+          while (next < value.length && URL_WHITESPACE_CHAR.test(value[next])) next++;
+          if (next < value.length) {
+            cursor = next;
+            continue;
+          }
+        } else if (!URL_STOP_CHAR.test(value[next])) {
+          cursor = next;
+          continue;
+        }
+      }
+      return -1;
+    }
+    if (tokenEnd >= value.length || !URL_WHITESPACE_CHAR.test(value[tokenEnd])) return -1;
+    cursor = tokenEnd;
+    while (cursor < value.length && URL_WHITESPACE_CHAR.test(value[cursor])) cursor++;
+    if (cursor >= value.length) return -1;
+  }
+  return -1;
+}
+
+function findCloserContinuation(
+  value: string,
+  from: number
+): { prefixEnd: number; tokenEnd: number } | null {
+  let index = from;
+  while (
+    index < value.length &&
+    (TRAILING_CLOSERS.has(value[index]) || TRAILING_PUNCTUATION.has(value[index]))
+  ) {
+    index++;
+  }
+  if (index >= value.length || URL_STOP_CHAR.test(value[index])) return null;
+
+  while (index < value.length && !URL_STOP_CHAR.test(value[index])) {
+    const char = value[index];
+    if (char === '&') {
+      const tokenEnd = findContinuationTokenEnd(value, index);
+      return tokenEnd > index ? { prefixEnd: index, tokenEnd } : null;
+    }
+    if (char === '?' || char === '#') return null;
+    if (char === '/' && value[index + 1] === '/') return null;
+    if (isLetter(char)) {
+      let schemeEnd = index + 1;
+      while (isSchemeChar(value[schemeEnd])) schemeEnd++;
+      if (
+        value[schemeEnd] === ':' &&
+        value[schemeEnd + 1] === '/' &&
+        value[schemeEnd + 2] === '/'
+      ) {
+        return null;
+      }
+      index = schemeEnd;
+      continue;
+    }
+    index++;
+  }
+  return null;
+}
+
+function findEmbeddedUrlEnd(value: string, context: EmbeddedUrlScanContext, start: number): number {
   let parenDepth = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
@@ -270,7 +466,20 @@ function findEmbeddedUrlEnd(value: string, start: number): number {
 
   while (index < value.length) {
     const char = value[index];
-    if (URL_STOP_CHAR.test(char)) break;
+    if (inQueryOrFragment && URL_CONTROL_WHITESPACE_CHAR.test(char)) {
+      index++;
+      continue;
+    }
+    if (URL_STOP_CHAR.test(char)) {
+      if (inQueryOrFragment && URL_WHITESPACE_CHAR.test(char)) {
+        const continuationEnd = findWhitespaceQueryContinuationEnd(value, index);
+        if (continuationEnd > index) {
+          index = continuationEnd;
+          continue;
+        }
+      }
+      break;
+    }
     if (char === '(') {
       parenDepth++;
     } else if (char === ')') {
@@ -291,7 +500,12 @@ function findEmbeddedUrlEnd(value: string, start: number): number {
     } else if (EMBEDDED_URL_DELIMITERS.has(char)) {
       const isSchemeSeparator =
         char === ':' && value[index + 1] === '/' && value[index + 2] === '/';
-      if (!isSchemeSeparator && !inQueryOrFragment && remainderContainsUrl(value, index + 1)) {
+      if (
+        !isSchemeSeparator &&
+        !inQueryOrFragment &&
+        index > start &&
+        remainderContainsUrl(context, index + 1)
+      ) {
         break;
       }
     }
@@ -311,21 +525,65 @@ function findNestedUrlScanStart(value: string, kind: EmbeddedUrlKind): number {
   return 1;
 }
 
-function sanitizeEmbeddedUrls(value: string, from = 0): string {
+function hasQueryOrFragment(value: string): boolean {
+  return value.includes('?') || value.includes('#');
+}
+
+function sanitizeQueryContinuation(continuation: string): string {
+  const fragmentStart = continuation.indexOf('#');
+  const querySegment = fragmentStart === -1 ? continuation : continuation.slice(0, fragmentStart);
+  const rawFragment = fragmentStart === -1 ? '' : continuation.slice(fragmentStart + 1);
+  const searchParams = querySegment.startsWith('&') ? querySegment.slice(1) : querySegment;
+  if (!hasSensitiveQuery(searchParams, 0) && !hasSensitiveFragment(rawFragment)) {
+    return continuation;
+  }
+  const sanitizedQuery = sanitizeAnalyticsUrl('', '', searchParams, '');
+  const sanitizedFragment = sanitizeAnalyticsUrl('', '', '', rawFragment);
+  const queryPrefix = sanitizedQuery.startsWith('?') ? `&${sanitizedQuery.slice(1)}` : '';
+  const fragmentSuffix = sanitizedFragment.startsWith('#') ? sanitizedFragment : '';
+  return `${queryPrefix}${fragmentSuffix}`;
+}
+
+function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
+  const context = createEmbeddedUrlScanContext(value);
   let result = value.slice(0, from);
   let cursor = from;
 
   while (cursor < value.length) {
-    const candidate = findEmbeddedUrlStart(value, cursor);
+    const candidate = findEmbeddedUrlStart(value, context, cursor);
     if (!candidate) break;
-    const end = findEmbeddedUrlEnd(value, candidate.start);
-    const [rawUrl, suffix] = splitTrailingPunctuation(value.slice(candidate.start, end));
+    const rawEnd = findEmbeddedUrlEnd(value, context, candidate.start);
+    const end = Math.max(rawEnd, candidate.start + 1);
+    const [rawUrl, suffix] = splitTrailingPunctuation(value.slice(candidate.start, rawEnd));
     const nestedStart = findNestedUrlScanStart(rawUrl, candidate.kind);
-    const url = nestedStart < rawUrl.length ? sanitizeEmbeddedUrls(rawUrl, nestedStart) : rawUrl;
+    const url =
+      depth < MAX_EMBEDDED_URL_DEPTH && nestedStart < rawUrl.length
+        ? sanitizeEmbeddedUrls(rawUrl, nestedStart, depth + 1)
+        : rawUrl;
     const sanitized =
       candidate.kind === 'relative' ? sanitizeRelativeUrl(url) : sanitizeEmbeddedUrl(url);
-    result += `${value.slice(cursor, candidate.start)}${sanitized}${suffix}`;
-    cursor = end;
+    let nextCursor = end;
+    let closerContinuation = '';
+    if (
+      hasQueryOrFragment(rawUrl) &&
+      nextCursor < value.length &&
+      TRAILING_CLOSERS.has(value[nextCursor])
+    ) {
+      while (nextCursor < value.length && TRAILING_CLOSERS.has(value[nextCursor])) {
+        const continuation = findCloserContinuation(value, nextCursor);
+        if (!continuation) break;
+        const prefix = value.slice(nextCursor, continuation.prefixEnd);
+        const continuationValue = value.slice(continuation.prefixEnd, continuation.tokenEnd);
+        const nestedContinuation =
+          depth < MAX_EMBEDDED_URL_DEPTH
+            ? sanitizeEmbeddedUrls(continuationValue, 0, depth + 1)
+            : continuationValue;
+        closerContinuation += `${prefix}${sanitizeQueryContinuation(nestedContinuation)}`;
+        nextCursor = continuation.tokenEnd;
+      }
+    }
+    result += `${value.slice(cursor, candidate.start)}${sanitized}${suffix}${closerContinuation}`;
+    cursor = nextCursor;
   }
 
   return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
@@ -340,12 +598,57 @@ function sanitizeTextValue(value: unknown): unknown {
 }
 
 function isDirectUrlAttributeValue(value: string): boolean {
-  if (value.startsWith('/')) return true;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return true;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
-    return !value.includes('://') && !/[()[\]{}|\\]/.test(value);
+  const normalized = stripUrlControlWhitespace(value);
+  if (normalized.startsWith('/')) return true;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(normalized)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(normalized)) {
+    return !normalized.includes('://') && !/[()[\]{}|\\]/.test(normalized);
   }
-  return PATH_RELATIVE_URL_PATTERN.test(value);
+  return PATH_RELATIVE_URL_PATTERN.test(normalized);
+}
+
+function isSrcsetAttributeKey(key: string): boolean {
+  return (
+    key === 'srcset' ||
+    key === 'imagesrcset' ||
+    key === 'attr__srcset' ||
+    key === 'attr__imagesrcset'
+  );
+}
+
+function sanitizeSrcsetValue(value: string): string {
+  let result = '';
+  let index = 0;
+
+  while (index < value.length) {
+    const separatorStart = index;
+    while (index < value.length && (value[index] === ',' || /\s/.test(value[index]))) index++;
+    result += value.slice(separatorStart, index);
+    if (index >= value.length) break;
+
+    const urlStart = index;
+    while (index < value.length && !/\s/.test(value[index])) index++;
+    let urlEnd = index;
+    let trailingCommas = '';
+    while (urlEnd > urlStart && value[urlEnd - 1] === ',') {
+      urlEnd--;
+      trailingCommas += ',';
+    }
+    const rawUrl = value.slice(urlStart, urlEnd);
+    result += rawUrl ? sanitizeDirectUrlValue(rawUrl) : '';
+    result += trailingCommas;
+    if (trailingCommas) continue;
+
+    const descriptorStart = index;
+    while (index < value.length && value[index] !== ',') index++;
+    result += value.slice(descriptorStart, index);
+    if (index < value.length) {
+      result += ',';
+      index++;
+    }
+  }
+
+  return result;
 }
 
 function sanitizeDirectUrlValue(value: string): string {
@@ -367,10 +670,18 @@ function sanitizeDirectUrlValue(value: string): string {
   return sanitizeRelativeUrl(withNested);
 }
 
-function sanitizeAttributeValue(value: unknown): unknown {
+function sanitizeAttributeValue(key: string, value: unknown): unknown {
   if (typeof value !== 'string') return value;
-  if (!isDirectUrlAttributeValue(value)) return sanitizeTextString(value);
-  return sanitizeTextString(sanitizeDirectUrlValue(value));
+  const trimmedStart = value.trimStart();
+  const leading = value.slice(0, value.length - trimmedStart.length);
+  const trimmed = trimmedStart.trimEnd();
+  const trailing = trimmedStart.slice(trimmed.length);
+  if (!trimmed) return sanitizeTextString(value);
+  if (isSrcsetAttributeKey(key)) {
+    return `${leading}${sanitizeTextString(sanitizeSrcsetValue(trimmed))}${trailing}`;
+  }
+  if (!isDirectUrlAttributeValue(trimmed)) return sanitizeTextString(value);
+  return `${leading}${sanitizeTextString(sanitizeDirectUrlValue(trimmed))}${trailing}`;
 }
 
 function sanitizeAttributes(attributes: Properties): Properties {
@@ -379,7 +690,7 @@ function sanitizeAttributes(attributes: Properties): Properties {
 
   for (const [key, attributeValue] of Object.entries(attributes)) {
     if (!key.startsWith('attr__')) continue;
-    const value = sanitizeAttributeValue(attributeValue);
+    const value = sanitizeAttributeValue(key, attributeValue);
     if (value !== attributeValue) {
       sanitized[key] = value;
       changed = true;
@@ -405,8 +716,12 @@ function sanitizeElement(element: unknown): unknown {
 
   for (const [key, elementValue] of Object.entries(element)) {
     if (key === 'attributes') continue;
-    if (key.startsWith('attr__') || BARE_ELEMENT_URL_ATTRIBUTE_KEYS.has(key)) {
-      const value = sanitizeAttributeValue(elementValue);
+    if (
+      key.startsWith('attr__') ||
+      BARE_ELEMENT_URL_ATTRIBUTE_KEYS.has(key) ||
+      isSrcsetAttributeKey(key)
+    ) {
+      const value = sanitizeAttributeValue(key, elementValue);
       if (value !== elementValue) {
         sanitized[key] = value;
         changed = true;
@@ -522,7 +837,7 @@ function sanitizeProperty(key: string, value: unknown): unknown {
     return sanitizeAnalyticsUrlValue(value);
   }
   if (key.startsWith('attr__')) {
-    return sanitizeAttributeValue(value);
+    return sanitizeAttributeValue(key, value);
   }
   if (PATH_PROPERTY_KEYS.has(key)) {
     return typeof value === 'string' ? sanitizeAnalyticsPathname(value) : value;

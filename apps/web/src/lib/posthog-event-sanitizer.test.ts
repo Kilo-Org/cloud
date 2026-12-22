@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 import { DEFAULT_EDITOR, EDITOR_OPTIONS } from '@/lib/editorOptions';
 import { buildOpenInEditorUrl } from '@/app/share/[shareId]/open-in-editor-url';
 import { sanitizePostHogEvent } from './posthog-event-sanitizer';
@@ -804,6 +806,284 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attributes.attr__style).toBe(
       'background:url(https://app.kilo.ai/a.png?v=1);background-image:url(https://app.kilo.ai/b.png)'
     );
+  });
+
+  it('handles repeated path characters in relative URL candidates', () => {
+    const canarySecret = 'canary-secret-marker-1f4a8c';
+    const repeated = `${'='.repeat(5000)}?token=${canarySecret}`;
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: repeated,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe('='.repeat(5000));
+  });
+
+  it('scans delimiter-prefixed relative URL candidates without stalling', () => {
+    const canarySecret = 'canary-secret-marker-1f4a8c';
+    const input = `^profile?token=${canarySecret} Pattern ^https?://`;
+    const script = `import { sanitizePostHogEvent } from './src/lib/posthog-event-sanitizer.ts';
+const event = sanitizePostHogEvent({
+  uuid: 'test-event',
+  event: '$autocapture',
+  properties: { $el_text: ${JSON.stringify(input)} },
+});
+process.stdout.write(JSON.stringify(event));`;
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], {
+      cwd: join(__dirname, '../..'),
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const sanitized = JSON.parse(result.stdout) as { properties: { $el_text: string } };
+    expect(sanitized.properties.$el_text).toBe('^profile Pattern ^https?://');
+  }, 10_000);
+
+  it('scans long delimiter runs without rescanning suffixes', () => {
+    const delimiters = `https://a/${';'.repeat(5000)}`;
+    const equals = '='.repeat(5000);
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `${delimiters} ${equals}`,
+      },
+    });
+
+    expect(event.properties.$el_text).toBe(`${delimiters} ${equals}`);
+  });
+
+  it('removes params that follow closing brackets in query and fragment values', () => {
+    const canarySecret = 'canary-secret-marker-9a2c4e';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: [
+          `Open https://app.kilo.ai/profile?x=1)&token=${canarySecret}`,
+          `?tab=usage}&confirm_code=${canarySecret}`,
+          `?filter=items]&token=${canarySecret}`,
+        ].join(' '),
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe(
+      'Open https://app.kilo.ai/profile?x=1) ?tab=usage} ?filter=items]'
+    );
+  });
+
+  it('removes params after spaces inside embedded query values', () => {
+    const canarySecret = 'canary-secret-marker-5d8e2b';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `See https://app.kilo.ai/profile?q=hello world&token=${canarySecret}`,
+        attr__style: `background:url('img.png?q=hello world&token=${canarySecret}')`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe('See https://app.kilo.ai/profile?q=hello+world');
+    expect(event.properties.attr__style).toBe("background:url('img.png?q=hello+world')");
+  });
+
+  it('removes params after closer-followed text, bracket tokens, and control breaks', () => {
+    const canarySecret = 'canary-secret-marker-4f8a2c';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: [
+          `Open https://app.kilo.ai/profile?x=1)extra&token=${canarySecret}&tab=usage`,
+          `See https://app.kilo.ai/profile?q=hello (world)&token=${canarySecret}`,
+          `profile?to\nken=${canarySecret}`,
+          `https://app.kilo.ai/profile?confirm_\ncode=${canarySecret}`,
+        ].join(' '),
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe(
+      [
+        'Open https://app.kilo.ai/profile?x=1)extra&tab=usage',
+        'See https://app.kilo.ai/profile?q=hello+%28world%29',
+        'profile',
+        'https://app.kilo.ai/profile',
+      ].join(' ')
+    );
+  });
+
+  it('removes params after repeated or control whitespace inside queries', () => {
+    const canarySecret = 'canary-value-6a4c2e';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `See https://app.kilo.ai/profile?q=hello beautiful world&token=${canarySecret} and ?q=hello\tworld&token=${canarySecret}`,
+        attr__href: ` https://app.kilo.ai/profile?q=hello\tworld&token=${canarySecret}`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe(
+      'See https://app.kilo.ai/profile?q=hello+beautiful+world and ?q=helloworld'
+    );
+    expect(event.properties.attr__href).toBe(' https://app.kilo.ai/profile?q=helloworld');
+  });
+
+  it('removes params after repeated closers and punctuation', () => {
+    const canarySecret = 'canary-value-2b8d4f';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: [
+          `Open https://app.kilo.ai/profile?x=1))&token=${canarySecret}`,
+          `?tab=usage},&confirm_code=${canarySecret}`,
+          `https://app.kilo.ai/profile?x=1)&tab=usage#confirm_code=${canarySecret}&request_id=req_1`,
+        ].join(' '),
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe(
+      [
+        'Open https://app.kilo.ai/profile?x=1))',
+        '?tab=usage},',
+        'https://app.kilo.ai/profile?x=1)&tab=usage#request_id=req_1',
+      ].join(' ')
+    );
+  });
+
+  it('trims leading whitespace when classifying direct URL attributes', () => {
+    const canarySecret = 'canary-secret-marker-3c7e1a';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: ` https://app.kilo.ai/profile?q=hello world&token=${canarySecret}`,
+        $elements: [
+          {
+            tag_name: 'a',
+            attributes: {
+              attr__href: `\nhttps://app.kilo.ai/profile?q=hello world&token=${canarySecret}`,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.attr__href).toBe(' https://app.kilo.ai/profile?q=hello+world');
+    expect(event.properties.$elements[0].attributes.attr__href).toBe(
+      '\nhttps://app.kilo.ai/profile?q=hello+world'
+    );
+  });
+
+  it('ignores ASCII tabs and line breaks inside relative URL keys', () => {
+    const canarySecret = 'canary-secret-marker-7e2d5f';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `profile?tab=usage&to\nken=${canarySecret}`,
+        $elements: [
+          {
+            tag_name: 'a',
+            attributes: {
+              attr__href: `#section=help&confirm_\ncode=${canarySecret}`,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.attr__href).toBe('profile?tab=usage');
+    expect(event.properties.$elements[0].attributes.attr__href).toBe('#section=help');
+  });
+
+  it('redacts normalized and encoded capability paths in relative attributes', () => {
+    const inviteSecret = 'canary-invite-marker-4c8b1d';
+    const shareSecret = 'canary-share-marker-2d6f9a';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `users/accept-invite/${inviteSecret}`,
+        $elements: [
+          {
+            tag_name: 'a',
+            href: `s/./${shareSecret}`,
+            attributes: {
+              attr__href: '%73/share-secret?tab=1',
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(inviteSecret);
+    expect(JSON.stringify(event)).not.toContain('share-secret');
+    expect(event.properties.attr__href).toBe('users/accept-invite/:token');
+    expect(event.properties.$elements[0].href).toBe('s/:share_token');
+    expect(event.properties.$elements[0].attributes.attr__href).toBe('s/:share_token?tab=1');
+  });
+
+  it('redacts encoded and normalized capability paths in absolute attributes', () => {
+    const shareSecret = 'canary-share-marker-c3e5a7';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `vscode://kilocode.kilo-code/kilocode/%73/${shareSecret}?tab=1`,
+        $elements: [
+          {
+            tag_name: 'a',
+            href: `https://app.kilo.ai/%73/${shareSecret}?token=${shareSecret}`,
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(shareSecret);
+    expect(event.properties.attr__href).toBe(
+      'vscode://kilocode.kilo-code/kilocode/s/:share_token?tab=1'
+    );
+    expect(event.properties.$elements[0].href).toBe('https://app.kilo.ai/s/:share_token');
+  });
+
+  it('sanitizes each srcset candidate independently', () => {
+    const canarySecret = 'canary-secret-marker-8f2c6d';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__srcset: `/a.png?token=${canarySecret} 1x, /b.png 2x`,
+        $elements: [
+          {
+            tag_name: 'img',
+            attributes: {
+              attr__srcset: `/c.png?token=${canarySecret} 1x, /d.png 2x`,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.attr__srcset).toBe('/a.png 1x, /b.png 2x');
+    expect(event.properties.$elements[0].attributes.attr__srcset).toBe('/c.png 1x, /d.png 2x');
   });
 
   it('preserves benign attributes and avoids adding attributes to elements without one', () => {

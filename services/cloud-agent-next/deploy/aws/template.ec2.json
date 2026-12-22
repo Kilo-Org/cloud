@@ -431,7 +431,7 @@
               "ExpirationInDays": 1
             },
             {
-              "Prefix": "kilo/stopped/",
+              "Prefix": "kilo/stopped/arn:",
               "Status": "Enabled",
               "ExpirationInDays": 1
             }

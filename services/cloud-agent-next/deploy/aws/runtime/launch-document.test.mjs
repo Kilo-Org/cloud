@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import {
   parseLaunchEnvelope,
   readLaunchDocument,
   stackProxyAddress,
+  startLaunchFromProxy,
 } from './launch-document.mjs';
 
 function fixture(override = {}) {
@@ -167,6 +169,92 @@ test('the loader keeps the stop header out of the launch environment', async () 
     false,
     'the stop token must never enter document.env'
   );
+});
+
+test('the loader stops polling when the allocation is no longer available', async () => {
+  let waited = false;
+  await assert.rejects(
+    loadLaunchFromProxy({
+      address: async () => '10.84.0.10',
+      wait: async () => {
+        waited = true;
+      },
+      fetch: async url =>
+        url.endsWith('/ca.pem')
+          ? new Response('proxy-ca-fixture')
+          : new Response(null, { status: 410 }),
+    }),
+    /no longer available/
+  );
+  assert.equal(waited, false);
+});
+
+async function runCleanStop(stopHeader) {
+  const { bytes } = fixture();
+  const ca = rootCertificates[1];
+  const calls = [];
+  const tempRoot = await mkdtemp(join(tmpdir(), 'kilo-stop-test-'));
+  let signal;
+  let spawned;
+  const spawnedChild = new Promise(resolve => {
+    spawned = resolve;
+  });
+  let exitCode;
+  const spawn = command => {
+    const child = new EventEmitter();
+    if (command === 'sync') {
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    }
+    child.kill = () => queueMicrotask(() => child.emit('exit', 0, null));
+    spawned();
+    return child;
+  };
+  try {
+    const pending = startLaunchFromProxy({
+      address: async () => '10.84.0.10',
+      wait: async () => assert.fail('must not wait for a launch document'),
+      tempRoot,
+      drain: async () => {},
+      spawn,
+      onSignal: handler => {
+        signal = handler;
+        return () => {};
+      },
+      exit: code => {
+        exitCode = code;
+      },
+      fetch: async (url, init = {}) => {
+        calls.push({ url, init });
+        if (url.endsWith('/ca.pem')) return new Response(ca);
+        if (url.endsWith('/launch'))
+          return new Response(bytes, {
+            headers: stopHeader ? { [STOP_HEADER]: stopHeader } : {},
+          });
+        return new Response(null, { status: 204 });
+      },
+    });
+    await spawnedChild;
+    signal();
+    await pending;
+    assert.equal(exitCode, 0);
+    const stopped = calls.find(call => call.url.endsWith('/stopped'));
+    assert.ok(stopped);
+    assert.equal(stopped.init.method, 'POST');
+    return new Headers(stopped.init.headers);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+}
+
+test('a clean stop forwards the launch stop header', async () => {
+  const headers = await runCleanStop('v1.stop-fixture');
+  assert.equal(headers.get(STOP_HEADER), 'v1.stop-fixture');
+});
+
+test('a clean stop sends no stop header when the launch had none', async () => {
+  const headers = await runCleanStop(undefined);
+  assert.equal(headers.get(STOP_HEADER), null);
 });
 
 test('a sandbox VM polls the proxy until its grant and launch document exist', async () => {

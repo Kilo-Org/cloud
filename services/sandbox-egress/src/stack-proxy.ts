@@ -243,6 +243,7 @@ async function startStackProxy() {
     lookup: source => link.grants.lookup(source),
     certificateAuthority: () => certificates.authority,
     launch: (grant, signal) => aws.readLaunch(grant, signal),
+    consumeLaunch: (grant, signal) => aws.consumeLaunch(grant, signal),
     stopped: (grant, signal) => aws.recordStop(grant, signal),
     stopMac: deriveStopMac(authority.privateKey),
     consumedLaunchDir: `${RUNTIME}/launch-consumed`,

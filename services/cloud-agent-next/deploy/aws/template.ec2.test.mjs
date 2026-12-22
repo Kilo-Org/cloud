@@ -254,6 +254,17 @@ test('the proxy role reads launch documents, secrets, release param, and claims 
   });
 });
 
+test('the artifacts bucket expires host objects but keeps launch delivery records', () => {
+  const rules = resources.Artifacts.Properties.LifecycleConfiguration.Rules;
+  assert.deepEqual(
+    rules.map(rule => [rule.Prefix, rule.ExpirationInDays]),
+    [
+      ['kilo/launch/', 1],
+      ['kilo/stopped/arn:', 1],
+    ]
+  );
+});
+
 test('the controller writes secrets and images but never reads secrets or passes a role', () => {
   const granted = actions(controller);
   for (const action of ['iam:PassRole', 'ssm:GetParameter', 'kms:Decrypt', 'ec2:CreateSnapshot'])

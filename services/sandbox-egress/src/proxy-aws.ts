@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   awsCredentialsSchema,
@@ -229,6 +230,12 @@ export function createProxyAws(input: {
       instanceId: grant.instanceId,
       allocationId: grant.allocationId,
     })}`;
+  const consumedObjectUrl = (grant: AwsStackProxyGrant) => {
+    const key = createHash('sha256')
+      .update(`${grant.instanceId}\0${grant.allocationId}`)
+      .digest('hex');
+    return `https://${bucket}.s3.${region}.amazonaws.com/kilo/stopped/launch-consumed/${key}.json`;
+  };
   async function ssm(action: string, body: object, signal?: AbortSignal) {
     const response = await (
       await client('ssm')
@@ -256,6 +263,27 @@ export function createProxyAws(input: {
       } catch (error) {
         if (error instanceof AwsRequestError && [403, 404].includes(error.status))
           return new Response(null, { status: 404 });
+        throw error;
+      }
+    },
+    /**
+     * Durably records that this allocation's launch document was delivered. The conditional create
+     * returns false when another proxy instance already recorded the allocation.
+     */
+    async consumeLaunch(grant: AwsStackProxyGrant, signal: AbortSignal): Promise<boolean> {
+      try {
+        const response = await (
+          await client('s3')
+        ).request(consumedObjectUrl(grant), {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json', 'if-none-match': '*' },
+          body: '{}',
+          signal,
+        });
+        await response.body?.cancel();
+        return true;
+      } catch (error) {
+        if (error instanceof AwsRequestError && error.status === 412) return false;
         throw error;
       }
     },

@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -41,6 +42,7 @@ async function serve(
     consumedLaunchDir?: string;
     maxConsumedLaunches?: number;
     isAllocationActive?: (instanceId: string, allocationId: string) => boolean;
+    consumeLaunch?: (grant: AwsStackProxyGrant, signal: AbortSignal) => Promise<boolean>;
   } = {}
 ) {
   const launch = vi.fn(async (_grant: AwsStackProxyGrant, _signal: AbortSignal) =>
@@ -75,6 +77,7 @@ async function serve(
     consumedLaunchDir: options.consumedLaunchDir,
     maxConsumedLaunches: options.maxConsumedLaunches,
     isAllocationActive: options.isAllocationActive,
+    consumeLaunch: options.consumeLaunch,
     gitSign,
   });
   server.listen(0, '127.0.0.1');
@@ -172,7 +175,7 @@ describe('stack proxy VM endpoints', () => {
         (await f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof! } })).status
       ).toBe(204);
       expect(f.stopped).toHaveBeenCalledWith(grant, expect.anything());
-      expect((await f.call('/launch')).status).toBe(403);
+      expect((await f.call('/launch')).status).toBe(410);
       expect(f.launch).toHaveBeenCalledOnce();
       expect((await f.call('/stopped', 'POST')).status).toBe(401);
       expect((await f.call('/stopped')).status).toBe(405);
@@ -299,9 +302,9 @@ describe('stack proxy VM endpoints', () => {
       expect(await f.callFrom('127.0.0.2', '/launch')).toBe(200);
       release();
       const statuses = (await Promise.all(pending)).map(response => response.status);
-      expect(statuses.sort()).toEqual([200, 403, 403, 403]);
+      expect(statuses.sort()).toEqual([200, 410, 410, 410]);
       expect(f.launch).toHaveBeenCalledTimes(2);
-      expect((await f.call('/launch')).status).toBe(403);
+      expect((await f.call('/launch')).status).toBe(410);
     } finally {
       f.server.close();
     }
@@ -348,7 +351,7 @@ describe('stack proxy VM endpoints', () => {
       expect(await f.callFrom('127.0.0.2', '/ca.pem')).toBe(200);
       release();
       const statuses = (await Promise.all(pending)).map(response => response.status);
-      expect(statuses.sort()).toEqual([200, 403, 403, 403]);
+      expect(statuses.sort()).toEqual([200, 410, 410, 410]);
       expect((await f.call('/ca.pem')).status).toBe(200);
     } finally {
       f.server.close();
@@ -502,14 +505,14 @@ describe('stack proxy VM endpoints', () => {
       const first = await serve(true, { consumedLaunchDir: directory });
       try {
         expect((await first.call('/launch')).status).toBe(200);
-        expect((await first.call('/launch')).status).toBe(403);
+        expect((await first.call('/launch')).status).toBe(410);
         expect(first.launch).toHaveBeenCalledOnce();
       } finally {
         await new Promise(resolve => first.server.close(resolve));
       }
       const second = await serve(true, { consumedLaunchDir: directory });
       try {
-        expect((await second.call('/launch')).status).toBe(403);
+        expect((await second.call('/launch')).status).toBe(410);
         expect(second.launch).not.toHaveBeenCalled();
       } finally {
         await new Promise(resolve => second.server.close(resolve));
@@ -548,7 +551,7 @@ describe('stack proxy VM endpoints', () => {
       await vi.waitFor(() => expect(aborted).toBe(true));
       expect((await f.call('/launch')).status).toBe(200);
       expect(f.launch).toHaveBeenCalledTimes(4);
-      expect((await f.call('/launch')).status).toBe(403);
+      expect((await f.call('/launch')).status).toBe(410);
     } finally {
       f.server.close();
     }
@@ -607,8 +610,141 @@ describe('stack proxy VM endpoints', () => {
       f.setGrant(third);
       expect((await f.call('/launch')).status).toBe(200);
       f.setGrant(grant);
-      expect((await f.call('/launch')).status).toBe(403);
+      expect((await f.call('/launch')).status).toBe(410);
       expect(f.launch).toHaveBeenCalledTimes(3);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('keeps a delivered launch consumed across proxy instances', async () => {
+    const used = new Set<string>();
+    const consumeLaunch = vi.fn(async (g: AwsStackProxyGrant) => {
+      const key = `${g.instanceId}:${g.allocationId}`;
+      if (used.has(key)) return false;
+      used.add(key);
+      return true;
+    });
+    const first = await serve(true, { consumeLaunch });
+    try {
+      expect((await first.call('/launch')).status).toBe(200);
+      expect(consumeLaunch).toHaveBeenCalledOnce();
+    } finally {
+      await new Promise(resolve => first.server.close(resolve));
+    }
+    const second = await serve(true, { consumeLaunch });
+    try {
+      const response = await second.call('/launch');
+      expect(response.status).toBe(410);
+      expect(await response.text()).toBe('');
+      expect(second.launch).toHaveBeenCalledTimes(1);
+      expect(consumeLaunch).toHaveBeenCalledTimes(2);
+    } finally {
+      await new Promise(resolve => second.server.close(resolve));
+    }
+  });
+
+  it('does not deliver a launch when durable persistence fails', async () => {
+    const consumeLaunch = vi
+      .fn(async (_g: AwsStackProxyGrant, _signal: AbortSignal) => true)
+      .mockRejectedValueOnce(new Error('store failed'));
+    const f = await serve(true, { consumeLaunch });
+    try {
+      expect((await f.call('/launch')).status).toBe(503);
+      expect(f.launch).toHaveBeenCalledTimes(1);
+      expect((await f.call('/launch')).status).toBe(200);
+      expect(f.launch).toHaveBeenCalledTimes(2);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('does not deliver a launch when the request aborts during durable persistence', async () => {
+    let abortRequest = () => {};
+    let used = false;
+    const consumeLaunch = vi.fn(async (_g: AwsStackProxyGrant, signal: AbortSignal) => {
+      if (used) return false;
+      used = true;
+      abortRequest();
+      await new Promise<void>(resolve => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return true;
+    });
+    const f = await serve(true, { consumeLaunch });
+    try {
+      const req = httpRequest({ host: '127.0.0.1', port: f.port, path: '/launch', method: 'GET' });
+      req.on('error', () => {});
+      abortRequest = () => req.destroy();
+      req.end();
+      await vi.waitFor(() => expect(consumeLaunch).toHaveBeenCalledOnce());
+      expect((await f.call('/launch')).status).toBe(410);
+      expect(f.launch).toHaveBeenCalledTimes(2);
+      expect(consumeLaunch).toHaveBeenCalledTimes(2);
+    } finally {
+      await new Promise(resolve => f.server.close(resolve));
+    }
+  });
+
+  it('retries consumed marker loading after a filesystem error', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'vm-endpoints-'));
+    const directory = join(root, 'launch-consumed');
+    try {
+      await writeFile(directory, 'not a directory');
+      const f = await serve(true, { consumedLaunchDir: directory });
+      try {
+        expect((await f.call('/launch')).status).toBe(503);
+        expect(f.launch).not.toHaveBeenCalled();
+        await rm(directory);
+        await mkdir(directory);
+        expect((await f.call('/launch')).status).toBe(200);
+      } finally {
+        await new Promise(resolve => f.server.close(resolve));
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses launch delivery while a consumed marker cannot be read', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'vm-endpoints-'));
+    const name = `${createHash('sha256')
+      .update(`${grant.instanceId}\0${grant.allocationId}`)
+      .digest('hex')}.json`;
+    try {
+      await writeFile(join(directory, name), '{');
+      const f = await serve(true, { consumedLaunchDir: directory });
+      try {
+        expect((await f.call('/launch')).status).toBe(503);
+        expect(f.launch).not.toHaveBeenCalled();
+        await writeFile(
+          join(directory, name),
+          JSON.stringify({ instanceId: grant.instanceId, allocationId: grant.allocationId })
+        );
+        expect((await f.call('/launch')).status).toBe(410);
+        expect(f.launch).not.toHaveBeenCalled();
+      } finally {
+        await new Promise(resolve => f.server.close(resolve));
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds stop attempts before checking the stop header', async () => {
+    let current = 0;
+    const f = await serve(true, { now: () => current });
+    try {
+      for (let i = 0; i < 20; i++) expect((await f.call('/stopped', 'POST')).status).toBe(401);
+      const limited = await f.call('/stopped', 'POST');
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('retry-after')).toBeTruthy();
+      current += 10_000;
+      const proof = await f.launchProof();
+      expect((await f.call('/stopped', 'POST', { headers: { [STOP_HEADER]: proof } })).status).toBe(
+        204
+      );
     } finally {
       f.server.close();
     }

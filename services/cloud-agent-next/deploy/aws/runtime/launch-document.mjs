@@ -161,6 +161,10 @@ async function startRuntime(document, stdin, trust) {
 const STACK_PROXY_PORT = 3129;
 const POLL_MS = 1_000;
 const STOP_HEADER = 'x-kilo-stop-token';
+const FINAL_LAUNCH_ERRORS = new Set([
+  'Invalid AWS launch document',
+  'AWS launch allocation is no longer available',
+]);
 
 /** The stack's DHCP options name the proxy as the only DNS server, so its address is the VM's DNS. */
 export async function stackProxyAddress(path = '/run/systemd/resolve/resolv.conf') {
@@ -208,9 +212,13 @@ export async function loadLaunchFromProxy(input = {}) {
           },
         };
       }
+      if (launch.status === 410) {
+        await launch.body?.cancel().catch(() => {});
+        throw new Error('AWS launch allocation is no longer available');
+      }
       await launch.body?.cancel();
     } catch (error) {
-      if (error instanceof Error && error.message === 'Invalid AWS launch document') throw error;
+      if (error instanceof Error && FINAL_LAUNCH_ERRORS.has(error.message)) throw error;
     }
     await pause(POLL_MS);
   }
@@ -291,34 +299,46 @@ export async function drainUnitProcesses(input = {}) {
 /** The sandbox VM unit. A stop forwards SIGTERM, and a clean exit after it records a clean stop. */
 export async function startLaunchFromProxy(input = {}) {
   const fetcher = input.fetch ?? fetch;
+  const spawnChild = input.spawn ?? spawn;
+  const exit = input.exit ?? (code => process.exit(code));
+  const registerSignal =
+    input.onSignal ??
+    (handler => {
+      process.on('SIGTERM', handler);
+      return () => process.removeListener('SIGTERM', handler);
+    });
   const { base, stopProof, document } = await loadLaunchFromProxy(input);
-  const child = spawn(document.argv[0], document.argv.slice(1), {
+  const child = spawnChild(document.argv[0], document.argv.slice(1), {
     env: await installProxyTrust(document.env, { tempRoot: input.tempRoot ?? '/run/kilo-boot' }),
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   let stopping = false;
-  process.on('SIGTERM', () => {
+  const removeSignal = registerSignal(() => {
     stopping = true;
     child.kill('SIGTERM');
   });
-  const code = await new Promise(resolve => {
-    child.on('error', () => resolve(1));
-    child.on('exit', exitCode => resolve(exitCode));
-  });
-  if (!stopping) process.exit(code ?? 1);
-  // A clean stop means every workload process exited before systemd's kill timeout. Processes
-  // that outlived the runtime get SIGTERM too; if they do not exit, systemd kills the unit and no
-  // marker is written. Flush the workspace first: the Worker captures images only after a clean stop.
-  await (input.drain ?? drainUnitProcesses)();
-  await new Promise(resolve =>
-    spawn('sync', { stdio: 'ignore' }).on('close', resolve).on('error', resolve)
-  );
-  const response = await fetcher(base + '/stopped', {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
-    ...(stopProof ? { headers: { [STOP_HEADER]: stopProof } } : {}),
-  }).catch(() => undefined);
-  await response?.body?.cancel();
-  process.exit(0);
+  try {
+    const code = await new Promise(resolve => {
+      child.on('error', () => resolve(1));
+      child.on('exit', exitCode => resolve(exitCode));
+    });
+    if (!stopping) return exit(code ?? 1);
+    // A clean stop means every workload process exited before systemd's kill timeout. Processes
+    // that outlived the runtime get SIGTERM too; if they do not exit, systemd kills the unit and no
+    // marker is written. Flush the workspace first: the Worker captures images only after a clean stop.
+    await (input.drain ?? drainUnitProcesses)();
+    await new Promise(resolve =>
+      spawnChild('sync', { stdio: 'ignore' }).on('close', resolve).on('error', resolve)
+    );
+    const response = await fetcher(base + '/stopped', {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+      ...(stopProof ? { headers: { [STOP_HEADER]: stopProof } } : {}),
+    }).catch(() => undefined);
+    await response?.body?.cancel();
+    exit(0);
+  } finally {
+    removeSignal();
+  }
 }

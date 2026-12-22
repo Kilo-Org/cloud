@@ -34,6 +34,8 @@ const LAUNCH_RATE_CAPACITY = 20;
 const LAUNCH_RATE_REFILL_MS = 1_000;
 const STOPPED_RATE_CAPACITY = 5;
 const STOPPED_RATE_REFILL_MS = 10_000;
+const STOPPED_ATTEMPT_CAPACITY = 20;
+const STOPPED_ATTEMPT_REFILL_MS = 10_000;
 /** Bounds remembered rate-limit sources per endpoint so the maps cannot grow without bound. */
 const MAX_RATE_SOURCES = 1024;
 
@@ -237,6 +239,11 @@ export function createVmEndpointServer(input: {
   maxConsumedLaunches?: number;
   /** Whether an allocation is still active in the grant registry and must not be evicted. */
   isAllocationActive?(instanceId: string, allocationId: string): boolean;
+  /**
+   * Durably records that this allocation's launch document was delivered. Resolves false when
+   * another instance already recorded it. Without it, only the local markers guard delivery.
+   */
+  consumeLaunch?: (grant: AwsStackProxyGrant, signal: AbortSignal) => Promise<boolean>;
   /** Signs one commit through the Worker link. The VM's grant and its bearer decide admission. */
   gitSign(
     grant: AwsStackProxyGrant,
@@ -249,13 +256,14 @@ export function createVmEndpointServer(input: {
   const maxConsumedLaunches = input.maxConsumedLaunches ?? MAX_CONSUMED_LAUNCHES;
   const isAllocationActive = (instanceId: string, allocationId: string) =>
     input.isAllocationActive?.(instanceId, allocationId) ?? false;
+  const consumeLaunch = input.consumeLaunch;
   const consumed = new Map<string, ConsumedLaunch>();
   const launchLocks = new Map<string, Promise<void>>();
   let consumedLoaded: Promise<void> | undefined;
 
   function loadedConsumed(): Promise<void> {
     if (consumedLoaded) return consumedLoaded;
-    consumedLoaded = (async () => {
+    const loading = (async () => {
       const directory = input.consumedLaunchDir;
       if (!directory) return;
       let names: string[];
@@ -267,31 +275,39 @@ export function createVmEndpointServer(input: {
       }
       for (const name of names) {
         if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+        let parsed: unknown;
         try {
-          const parsed: unknown = JSON.parse(await readFile(join(directory, name), 'utf8'));
-          if (
-            !parsed ||
-            typeof parsed !== 'object' ||
-            typeof (parsed as ConsumedLaunch).instanceId !== 'string' ||
-            typeof (parsed as ConsumedLaunch).allocationId !== 'string'
-          )
-            continue;
-          const entry = parsed as ConsumedLaunch;
-          consumed.set(launchKey(entry.instanceId, entry.allocationId), entry);
+          parsed = JSON.parse(await readFile(join(directory, name), 'utf8'));
         } catch {
-          // Ignore torn or unreadable markers; a launch marker is only trusted when well-formed.
+          throw new Error('Unreadable consumed launch marker');
         }
+        if (
+          !parsed ||
+          typeof parsed !== 'object' ||
+          typeof (parsed as ConsumedLaunch).instanceId !== 'string' ||
+          typeof (parsed as ConsumedLaunch).allocationId !== 'string'
+        )
+          throw new Error('Malformed consumed launch marker');
+        const entry = parsed as ConsumedLaunch;
+        if (consumedFilename(entry.instanceId, entry.allocationId) !== name)
+          throw new Error('Mismatched consumed launch marker');
+        consumed.set(launchKey(entry.instanceId, entry.allocationId), entry);
       }
     })();
-    return consumedLoaded;
+    consumedLoaded = loading;
+    void loading.catch(() => {
+      if (consumedLoaded === loading) consumedLoaded = undefined;
+    });
+    return loading;
   }
 
   let rememberTail: Promise<void> = Promise.resolve();
 
-  function rememberLaunch(entry: ConsumedLaunch): Promise<void> {
+  function rememberLaunch(entry: ConsumedLaunch, signal: AbortSignal): Promise<boolean> {
     const run = async () => {
       const key = launchKey(entry.instanceId, entry.allocationId);
-      if (consumed.has(key)) return;
+      if (consumed.has(key)) return false;
+      if (signal.aborted) return false;
       let evicted: [string, ConsumedLaunch] | undefined;
       if (consumed.size >= maxConsumedLaunches) {
         for (const [candidateKey, candidate] of consumed) {
@@ -310,6 +326,10 @@ export function createVmEndpointServer(input: {
         try {
           await mkdir(directory, { recursive: true, mode: 0o700 });
           await writeFile(temporary, JSON.stringify(entry), { mode: 0o600 });
+          if (signal.aborted) {
+            await rm(temporary, { force: true }).catch(() => {});
+            return false;
+          }
           await rename(temporary, path);
         } catch (error) {
           await rm(temporary, { force: true }).catch(() => {});
@@ -323,10 +343,12 @@ export function createVmEndpointServer(input: {
             { force: true }
           ).catch(() => {});
         }
-      } else if (evicted) {
-        consumed.delete(evicted[0]);
+      } else {
+        if (signal.aborted) return false;
+        if (evicted) consumed.delete(evicted[0]);
       }
       consumed.set(key, entry);
+      return true;
     };
     const result = rememberTail.then(run, run);
     rememberTail = result.then(
@@ -362,6 +384,11 @@ export function createVmEndpointServer(input: {
   const caRate = createRateLimiter(CA_RATE_CAPACITY, CA_RATE_REFILL_MS, now);
   const launchRate = createRateLimiter(LAUNCH_RATE_CAPACITY, LAUNCH_RATE_REFILL_MS, now);
   const stoppedRate = createRateLimiter(STOPPED_RATE_CAPACITY, STOPPED_RATE_REFILL_MS, now);
+  const stoppedAttemptRate = createRateLimiter(
+    STOPPED_ATTEMPT_CAPACITY,
+    STOPPED_ATTEMPT_REFILL_MS,
+    now
+  );
 
   /** One per-source key for both IPv4 and IPv4-mapped IPv6 forms of the same address. */
   function sourceKey(request: IncomingMessage): string {
@@ -397,9 +424,10 @@ export function createVmEndpointServer(input: {
         const retryAfter = launchRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
         const key = launchKey(grant.instanceId, grant.allocationId);
+        const consumedResponse = () => new Response(null, { status: 410 });
         return await serializeLaunch(key, async () => {
           await loadedConsumed();
-          if (consumed.has(key)) return new Response(null, { status: 403 });
+          if (consumed.has(key)) return consumedResponse();
           if (signal.aborted) return new Response(null, { status: 503 });
           const response = await input.launch(grant, signal);
           if (signal.aborted) {
@@ -407,14 +435,44 @@ export function createVmEndpointServer(input: {
             return new Response(null, { status: 503 });
           }
           if (response.status !== 200) return response;
+          let durable = false;
+          if (consumeLaunch) {
+            let accepted: boolean;
+            try {
+              accepted = await consumeLaunch(grant, signal);
+            } catch (error) {
+              await response.body?.cancel().catch(() => {});
+              throw error;
+            }
+            if (!accepted) {
+              await response.body?.cancel().catch(() => {});
+              return consumedResponse();
+            }
+            durable = true;
+            if (signal.aborted) {
+              await response.body?.cancel().catch(() => {});
+              return consumedResponse();
+            }
+          }
+          let remembered: boolean;
           try {
-            await rememberLaunch({
-              instanceId: grant.instanceId,
-              allocationId: grant.allocationId,
-            });
+            remembered = await rememberLaunch(
+              { instanceId: grant.instanceId, allocationId: grant.allocationId },
+              signal
+            );
           } catch (error) {
             await response.body?.cancel().catch(() => {});
             throw error;
+          }
+          if (!remembered) {
+            await response.body?.cancel().catch(() => {});
+            return durable || consumed.has(key)
+              ? consumedResponse()
+              : new Response(null, { status: 503 });
+          }
+          if (signal.aborted) {
+            await response.body?.cancel().catch(() => {});
+            return consumedResponse();
           }
           const headers = new Headers(response.headers);
           headers.set(STOP_HEADER, mintStopProof(input.stopMac, grant));
@@ -431,15 +489,17 @@ export function createVmEndpointServer(input: {
     const bodyless =
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
     if (path === '/stopped') {
-      if (request.method !== 'POST' || !bodyless) return new Response(null, { status: 405 });
-      const verdict = verifyStopProof(input.stopMac, grant, request.headers[STOP_HEADER]);
-      if (verdict === 'missing' || verdict === 'malformed')
-        return new Response(null, { status: 401 });
-      if (verdict === 'invalid') return new Response(null, { status: 403 });
       const source = sourceKey(request);
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
       try {
+        const attemptRetry = stoppedAttemptRate.take(source);
+        if (attemptRetry !== null) return tooManyRequests(attemptRetry);
+        if (request.method !== 'POST' || !bodyless) return new Response(null, { status: 405 });
+        const verdict = verifyStopProof(input.stopMac, grant, request.headers[STOP_HEADER]);
+        if (verdict === 'missing' || verdict === 'malformed')
+          return new Response(null, { status: 401 });
+        if (verdict === 'invalid') return new Response(null, { status: 403 });
         const retryAfter = stoppedRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
         await input.stopped(grant, signal);

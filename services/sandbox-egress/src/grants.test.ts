@@ -139,4 +139,26 @@ describe('stack proxy grants by source address', () => {
     (await grants.acquire('10.0.1.20', 'example.com', () => {}, signal())).release();
     grants.close();
   });
+
+  it('keeps an allocation protected across a freshness lapse until revoked or replaced', async () => {
+    vi.useFakeTimers();
+    const { grants } = registry();
+    const current = grant();
+    grants.replace([current], 30_000);
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(grants.lookup(current.address)).toBeUndefined();
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(true);
+    grants.replace([], 30_000);
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(false);
+    grants.replace([current], 30_000);
+    grants.replace([{ ...current, audit: false }], 30_000);
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(true);
+    grants.put(grant({ ...next, address: current.address }));
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(false);
+    expect(grants.hasAllocation(next.instanceId, next.allocationId)).toBe(true);
+    grants.revoke(current.address, next.allocationId);
+    expect(grants.hasAllocation(next.instanceId, next.allocationId)).toBe(false);
+    grants.close();
+  });
 });

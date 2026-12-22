@@ -550,6 +550,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
+  'services/sandbox-egress/src/vm-endpoints.ts': {
+    reason:
+      'The stack proxy checks its own per-stack stop-record digest for the sandbox VM endpoint; it accepts no externally issued API key, so it is not a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['timingSafeEqual(provided, stopProofDigest(mac, grant))'],
+  },
   'services/sts/src/dos/capability-auth.ts': {
     reason:
       'STS internal Durable Object RPC capability: STS verifies an HMAC token it mints itself for its own same-Worker object calls, keyed by its own Worker secret; not an inbound Kilo API credential accepted by a phase 4 verifier',

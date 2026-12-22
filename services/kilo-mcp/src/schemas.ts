@@ -134,6 +134,12 @@ export const submitOtpArgsSchema = z
 /** Maximum length in Unicode code points for `send_feedback.feedback_text`. */
 export const MAX_FEEDBACK_TEXT_LENGTH = 4000;
 
+/** Maximum length in Unicode code points for `send_feedback.tool`. */
+export const MAX_FEEDBACK_TOOL_LENGTH = 128;
+
+/** Maximum length in Unicode code points for `send_feedback.path`. */
+export const MAX_FEEDBACK_PATH_LENGTH = 256;
+
 /** Closed set of feedback categories published by the `send_feedback` tool. */
 export const FEEDBACK_CATEGORIES = [
   'bug',
@@ -154,8 +160,8 @@ export const sendFeedbackArgsSchema = z
   .object({
     feedback_text: nonWhitespaceString('feedback_text', MAX_FEEDBACK_TEXT_LENGTH),
     category: z.enum(FEEDBACK_CATEGORIES).optional(),
-    tool: nonWhitespaceString('tool', 128).optional(),
-    path: nonWhitespaceString('path', 256).optional(),
+    tool: nonWhitespaceString('tool', MAX_FEEDBACK_TOOL_LENGTH).optional(),
+    path: nonWhitespaceString('path', MAX_FEEDBACK_PATH_LENGTH).optional(),
   })
   .passthrough();
 

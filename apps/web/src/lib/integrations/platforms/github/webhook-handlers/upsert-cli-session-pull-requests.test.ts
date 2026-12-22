@@ -207,6 +207,11 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
     await upsertCliSessionPullRequestsFromWebhook(payload, testOwner);
 
     const [initial] = await readUserRow({ userId: testUserId, prNumber: 999 });
+    expect((initial.pr_observations as { summary?: unknown }).summary).toMatchObject({
+      checks: null,
+      unresolvedThreads: null,
+      hasUnknownThread: false,
+    });
     expect(getPrObservationSummary(initial.pr_observations, headSha)?.mergeability).toMatchObject({
       mergeable: false,
       state: 'dirty',

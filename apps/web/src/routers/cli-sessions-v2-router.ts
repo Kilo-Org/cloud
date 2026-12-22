@@ -159,6 +159,7 @@ import {
 } from '@/lib/session-associated-pr';
 import {
   sessionAssociatedPr,
+  sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
 } from '@kilocode/db';
@@ -2666,11 +2667,11 @@ export const cliSessionsV2Router = createTRPCRouter({
       const [row] = await db
         .select({
           session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
-          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPr),
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrRefresh),
         })
         .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPr, sql`true`)
+        .leftJoinLateral(sessionAssociatedPrRefresh, sql`true`)
         .where(
           and(
             eq(cli_sessions_v2.session_id, sessionId),

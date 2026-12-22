@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { compactPrObservationsSql } from '@kilocode/db';
 import {
   cloud_agent_session_runs,
   cloud_agent_worktrees,
@@ -199,7 +200,7 @@ export async function readWorkspacePullRequests(
         prState: github_branch_pull_requests.pr_state,
         prTitle: github_branch_pull_requests.pr_title,
         prHeadSha: github_branch_pull_requests.pr_head_sha,
-        prObservations: github_branch_pull_requests.pr_observations,
+        prObservations: compactPrObservationsSql().as('prObservations'),
         prLastSyncedAt: github_branch_pull_requests.pr_last_synced_at,
         prReviewDecision: github_branch_pull_requests.pr_review_decision,
         reviewDecisionPending: github_branch_pull_requests.review_decision_pending,

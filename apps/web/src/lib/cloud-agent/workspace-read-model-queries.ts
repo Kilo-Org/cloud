@@ -2,6 +2,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { compactPrObservationsSql } from '@kilocode/db';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
@@ -254,6 +255,9 @@ const workspacePrFields = sql`pr_url, pr_number, pr_state, pr_title, pr_head_sha
   pr_last_synced_at, pr_review_decision, review_decision_pending, pr_base_ref,
   stack_number, stack_position, stack_size`;
 
+const workspacePrObservationsFields = sql`${workspacePrFields},
+  ${compactPrObservationsSql()} AS pr_observations`;
+
 function workspacePrQuery(fields: SQL) {
   return sql`SELECT ${fields}
   FROM github_branch_pull_requests
@@ -441,7 +445,7 @@ export function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktr
       pr.pr_observations AS observations
     FROM scoped_workspaces w
     LEFT JOIN workspace_open_runs open_runs ON open_runs.worktree_id = w.worktree_id
-    LEFT JOIN LATERAL (${workspacePrQuery(sql`${workspacePrFields}, pr_observations`)}) pr ON true
+    LEFT JOIN LATERAL (${workspacePrQuery(workspacePrObservationsFields)}) pr ON true
     INNER JOIN LATERAL (
       SELECT s.session_id, s.title
       FROM cli_sessions_v2 s

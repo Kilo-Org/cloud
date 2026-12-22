@@ -240,6 +240,12 @@ const nextConfig = {
         headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
       },
       {
+        // Passkey endpoints are fetched cross-origin without credentials by password
+        // managers; override the global `/(.*)` `same-origin` CORP header.
+        source: '/.well-known/passkey-endpoints',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },

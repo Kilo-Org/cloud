@@ -25,7 +25,6 @@ import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ADMISSION_HEADERS,
   BENCHMARK_ASSIGNMENT_HEADER,
-  BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
@@ -50,7 +49,7 @@ import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { Context, Hono } from 'hono';
 import * as z from 'zod';
-import { authMiddleware } from './auth';
+import { GOVERNED_ROUTE_TABLE, authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
 import {
@@ -1861,7 +1860,10 @@ export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
   };
   for (const api of BenchmarkInferenceApiSchema.options)
     app.post(`${BENCHMARK_CASE_INFERENCE_PATH}/${api}`, handleInference);
-  app.post(BENCHMARK_CASE_ADMIT_PATH, authMiddleware, async c =>
-    handleCaseAdmit(c.env, await c.req.json().catch(() => null))
+  app.on(
+    GOVERNED_ROUTE_TABLE.caseAdmitPost.method,
+    GOVERNED_ROUTE_TABLE.caseAdmitPost.path,
+    authMiddleware,
+    async c => handleCaseAdmit(c.env, await c.req.json().catch(() => null))
   );
 }

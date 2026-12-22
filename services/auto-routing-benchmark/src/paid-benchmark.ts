@@ -21,7 +21,6 @@ import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_USAGE_RECEIPTS_PATH,
   BenchmarkUsageReceiptResponseSchema,
-  PAID_BENCHMARK_PATH,
   PaidBenchmarkWorkerRequestSchema,
   benchmarkProjectId,
   type CustomRouterBenchmarkContext,
@@ -37,6 +36,7 @@ import {
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
+import { GOVERNED_ROUTE_TABLE } from './auth';
 import { fetchBenchmarkModelCatalog, catalogModelVariants } from './platform-models';
 import type { HonoEnv } from './hono-env';
 import {
@@ -2147,7 +2147,8 @@ async function reconcileOnePaidRequest(
  * router, so a progress or pause call can only reach its own pool's request.
  */
 export function registerPaidBenchmarkRoutes(app: Hono<HonoEnv>): void {
-  app.post(PAID_BENCHMARK_PATH, async c => {
+  const routes = GOVERNED_ROUTE_TABLE;
+  app.on(routes.paidBenchmarkPost.method, routes.paidBenchmarkPost.path, async c => {
     const body: unknown = await c.req.json().catch(() => null);
     const parsed = PaidBenchmarkWorkerRequestSchema.safeParse(body);
     if (!parsed.success)

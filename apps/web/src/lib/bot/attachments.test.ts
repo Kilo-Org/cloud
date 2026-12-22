@@ -827,6 +827,41 @@ describe('extractAndUploadAttachments', () => {
     });
   });
 
+  it('falls back to the adapter fetch when the attachment URL returns JSON', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(TEXT_ID)
+      .mockReturnValueOnce(FRESH_IDS[0]);
+    const fetchAttachmentUrl = jest.fn(
+      async () =>
+        new Response('{"ok":false}', {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        })
+    );
+    const adapterFetch = jest.fn(async () => Buffer.from('from-adapter'));
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          url: 'https://files.slack.com/files-pri/T1-F1/notes.txt',
+          size: 12,
+          fetchData: adapterFetch,
+        },
+      ]),
+      'user-1',
+      { fetchAttachmentUrl }
+    );
+
+    expect(fetchAttachmentUrl).toHaveBeenCalledTimes(1);
+    expect(adapterFetch).toHaveBeenCalledTimes(1);
+    expect(result?.attachments?.files).toEqual([`${TEXT_ID}.txt`]);
+    expect(commandInput(0)).toMatchObject({ ContentLength: 12 });
+  });
+
   it('falls back to the adapter fetch when the attachment URL is not readable', async () => {
     mockRandomUUID
       .mockReturnValueOnce(MESSAGE_UUID)

@@ -914,7 +914,7 @@ jobs:
             --arg headline "chore(kilo-app): bump version to $NEW" \
             --arg path apps/mobile/app.config.ts \
             --arg content "$(base64 -w0 apps/mobile/app.config.ts)" \
-            '{branch: {repository: $repository, branchName: $branch},
+            '{branch: {repositoryNameWithOwner: $repository, branchName: $branch},
               expectedHeadOid: $parent,
               fileChanges: {additions: [{path: $path, contents: $content}]},
               message: {headline: $headline}}')

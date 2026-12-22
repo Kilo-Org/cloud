@@ -1,0 +1,350 @@
+/**
+ * Signal runner: the I/O core between detector findings and the KWF intake.
+ *
+ * Each run feeds every finding to its episode as an `above` observation and
+ * every other active episode of a detector whose telemetry was read as
+ * `below`; episodes of detectors without data this run see nothing, so a
+ * telemetry gap can neither open nor close an incident. A fresh episode
+ * (`notify`) POSTs once; an episode whose open POST landed POSTs once more
+ * when it closes. Either transition is committed only after a 2xx, so a
+ * failed, unauthorized or deferred POST keeps the prior state and the next run
+ * replays it. Shadow mode logs the payloads instead and sends nothing.
+ *
+ * Every payload passes `SignalEpisodeWebhookPayloadSchema` before it can
+ * leave the process; a mismatch is logged and skipped, never sent, never
+ * thrown into the cron path.
+ */
+import { z } from 'zod';
+
+import {
+  DetectorIdSchema,
+  EpisodeStateSchema,
+  FlowIdSchema,
+  SignalClassSchema,
+  SignalEpisodeWebhookPayloadSchema,
+  SignalEvidenceSchema,
+  SignalFingerprintSchema,
+  SignalSeveritySchema,
+  SurfaceSchema,
+  type DetectorId,
+  type EpisodeState,
+  type SignalEpisodeWebhookPayload,
+} from '@kilocode/app-shared/observability';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
+
+import type { SignalFinding } from './detectors';
+import {
+  createClosedEpisode,
+  seedBaselineEpisode,
+  transitionSignalEpisode,
+} from './episode-machine';
+
+export const SIGNALS_ENV = {
+  enabled: 'O11Y_SIGNALS_ENABLED',
+  dispatchMode: 'SIGNALS_DISPATCH_MODE',
+  webhookUrl: 'SIGNALS_WEBHOOK_URL',
+} as const;
+
+export const MAX_FINDINGS_PER_RUN = 100;
+export const WEBHOOK_TIMEOUT_MS = 5000;
+/** Overall webhook dispatch budget for one run; later POSTs defer to the next run. */
+export const WEBHOOK_RUN_BUDGET_MS = 25_000;
+
+export const SignalRunnerConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    dispatchMode: z.enum(['shadow', 'webhook']),
+    webhookUrl: z.string().url().optional(),
+    maxFindingsPerRun: z.number().int().min(1).max(MAX_FINDINGS_PER_RUN),
+  })
+  .strict();
+export type SignalRunnerConfig = z.infer<typeof SignalRunnerConfigSchema>;
+
+/**
+ * Parse runner config from environment values. Anything unrecognized fails
+ * closed: disabled unless exactly `true`, shadow unless exactly `webhook`.
+ */
+export function parseSignalConfig(env: Record<string, string | undefined>): SignalRunnerConfig {
+  const enabled = env[SIGNALS_ENV.enabled] === 'true';
+  const dispatchMode = env[SIGNALS_ENV.dispatchMode] === 'webhook' ? 'webhook' : 'shadow';
+  const webhookUrl = env[SIGNALS_ENV.webhookUrl];
+  return SignalRunnerConfigSchema.parse({
+    enabled,
+    dispatchMode,
+    // The webhook URL is parsed (and must be a valid URL) only when signals
+    // are enabled in webhook mode, so a blank or malformed value can never
+    // break shadow or disabled config parsing.
+    ...(!enabled || dispatchMode !== 'webhook' || webhookUrl === undefined || webhookUrl === ''
+      ? {}
+      : { webhookUrl }),
+    maxFindingsPerRun: MAX_FINDINGS_PER_RUN,
+  });
+}
+
+/** The persisted shape of a finding: what a later close payload is built from. */
+export const SignalFindingSchema = z
+  .object({
+    detectorId: DetectorIdSchema,
+    signalClass: SignalClassSchema,
+    fingerprint: SignalFingerprintSchema,
+    surface: SurfaceSchema,
+    severity: SignalSeveritySchema,
+    mechanism: z.string().min(1).max(200),
+    failure: z.string().min(1).max(200),
+    flowId: FlowIdSchema.optional(),
+    evidence: SignalEvidenceSchema,
+  })
+  .strict();
+
+export const StoredSignalEpisodeSchema = z
+  .object({
+    episode: EpisodeStateSchema,
+    finding: SignalFindingSchema,
+    dispatchedOpen: z.boolean(),
+  })
+  .strict();
+export type StoredSignalEpisode = z.infer<typeof StoredSignalEpisodeSchema>;
+
+export type SignalRunInput = {
+  findings: readonly SignalFinding[];
+  /** Detectors whose telemetry this run read completely; only their silent episodes observe `below`. */
+  observedDetectors: ReadonlySet<DetectorId>;
+  /** Detectors still collecting their baseline: findings seed silent chronic episodes. */
+  baselineDetectors: ReadonlySet<DetectorId>;
+  /** Prior episodes by fingerprint; absent means closed. */
+  episodes: ReadonlyMap<string, StoredSignalEpisode>;
+};
+
+export type SignalRunnerDeps = {
+  log: (line: string) => void;
+  fetchImpl?: typeof fetch;
+  nowMs: number;
+  /** Monotonic clock for the dispatch run budget. Defaults to `Date.now`. */
+  monotonicNowMs?: () => number;
+  /** Bearer token the KWF intake requires; absent means every POST fails closed this run. */
+  intakeToken?: string;
+};
+
+export type SignalRunSummary = {
+  evaluated: number;
+  emitted: number;
+  dispatched: number;
+  schemaErrors: number;
+  dispatchErrors: number;
+  /** POSTs not attempted because the run budget ran out; retried next run. */
+  deferred: number;
+  /** Episodes this run changed, by fingerprint, for the caller to persist. */
+  changed: Map<string, StoredSignalEpisode>;
+};
+
+export function buildWebhookPayload(args: {
+  finding: SignalFinding;
+  episode: EpisodeState;
+  observedAtMs: number;
+  dispatchMode: 'shadow' | 'webhook';
+}): SignalEpisodeWebhookPayload {
+  return SignalEpisodeWebhookPayloadSchema.parse({
+    version: 'v1',
+    kind: 'o11y.signal.episode',
+    fingerprint: args.finding.fingerprint,
+    surface: args.finding.surface,
+    signalClass: args.finding.signalClass,
+    detectorId: args.finding.detectorId,
+    severity: args.finding.severity,
+    mechanism: args.finding.mechanism,
+    failure: args.finding.failure,
+    ...(args.finding.flowId === undefined ? {} : { flowId: args.finding.flowId }),
+    episode: args.episode,
+    evidence: args.finding.evidence,
+    observedAtMs: args.observedAtMs,
+    dispatchMode: args.dispatchMode,
+  });
+}
+
+function logJson(deps: SignalRunnerDeps, record: Record<string, unknown>): void {
+  try {
+    deps.log(JSON.stringify(record));
+  } catch {
+    // A failed log line must never fail the scheduled run.
+  }
+}
+
+type DispatchOutcome = 'dispatched' | 'failed' | 'deferred';
+
+/**
+ * Run findings and silent episodes through their transitions and emit or
+ * dispatch the result. Never throws: schema and dispatch failures are counted
+ * and logged.
+ */
+export async function runSignalRunner(
+  input: SignalRunInput,
+  config: SignalRunnerConfig,
+  deps: SignalRunnerDeps
+): Promise<SignalRunSummary> {
+  const summary: SignalRunSummary = {
+    evaluated: 0,
+    emitted: 0,
+    dispatched: 0,
+    schemaErrors: 0,
+    dispatchErrors: 0,
+    deferred: 0,
+    changed: new Map(),
+  };
+  if (!config.enabled) return summary;
+
+  const monotonicNowMs = deps.monotonicNowMs ?? Date.now;
+  const runStartedMs = monotonicNowMs();
+  const current = (fingerprint: string) =>
+    summary.changed.get(fingerprint) ?? input.episodes.get(fingerprint);
+
+  /** Validate, then POST (or log in shadow mode). Shadow and 2xx both count as delivered. */
+  async function deliver(
+    finding: SignalFinding,
+    episode: EpisodeState,
+    transition: string
+  ): Promise<DispatchOutcome | 'schema_error'> {
+    let payload: SignalEpisodeWebhookPayload;
+    try {
+      payload = buildWebhookPayload({
+        finding,
+        episode,
+        observedAtMs: deps.nowMs,
+        dispatchMode: config.dispatchMode,
+      });
+    } catch {
+      summary.schemaErrors += 1;
+      logJson(deps, {
+        event: 'o11y.signal.schema_error',
+        fingerprint: finding.fingerprint,
+        detectorId: finding.detectorId,
+      });
+      return 'schema_error';
+    }
+    if (config.dispatchMode === 'shadow') {
+      summary.emitted += 1;
+      logJson(deps, { event: 'o11y.signal.shadow', transition, payload });
+      return 'dispatched';
+    }
+    const dispatchError = (reason: string, extra: Record<string, unknown> = {}) => {
+      summary.dispatchErrors += 1;
+      logJson(deps, {
+        event: 'o11y.signal.dispatch_error',
+        fingerprint: finding.fingerprint,
+        detectorId: finding.detectorId,
+        transition,
+        reason,
+        ...extra,
+      });
+      return 'failed' as const;
+    };
+    if (config.webhookUrl === undefined || deps.fetchImpl === undefined) {
+      return dispatchError('webhook_not_configured');
+    }
+    if (deps.intakeToken === undefined) return dispatchError('intake_token_unavailable');
+    const remainingBudgetMs = WEBHOOK_RUN_BUDGET_MS - (monotonicNowMs() - runStartedMs);
+    if (remainingBudgetMs <= 0) {
+      summary.deferred += 1;
+      logJson(deps, {
+        event: 'o11y.signal.webhook.skipped',
+        fingerprint: finding.fingerprint,
+        detectorId: finding.detectorId,
+        reason: 'budget_exhausted',
+        transition,
+      });
+      return 'deferred';
+    }
+    try {
+      const response = await fetchWithTimeout(
+        deps.fetchImpl,
+        config.webhookUrl,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${deps.intakeToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        },
+        Math.min(WEBHOOK_TIMEOUT_MS, remainingBudgetMs)
+      );
+      const { ok, status } = response;
+      // The status is all we need; cancel the body so its read cannot stall
+      // the run (and so fetchWithTimeout clears its timer at once).
+      await response.body?.cancel().catch(() => undefined);
+      if (!ok) return dispatchError('webhook_http_error', { status });
+      summary.dispatched += 1;
+      return 'dispatched';
+    } catch {
+      // Includes the fetch timeout firing: recorded, never rethrown.
+      return dispatchError('webhook_fetch_failed');
+    }
+  }
+
+  const bounded = input.findings.slice(0, config.maxFindingsPerRun);
+  summary.evaluated = bounded.length;
+  const seen = new Set<string>();
+
+  for (const finding of bounded) {
+    seen.add(finding.fingerprint);
+    const prior = current(finding.fingerprint);
+    const priorEpisode = prior?.episode ?? createClosedEpisode();
+    const dispatchedOpen = prior?.dispatchedOpen ?? false;
+
+    if (input.baselineDetectors.has(finding.detectorId)) {
+      summary.changed.set(finding.fingerprint, {
+        episode: seedBaselineEpisode(priorEpisode, deps.nowMs),
+        finding,
+        dispatchedOpen,
+      });
+      logJson(deps, {
+        event: 'o11y.signal.baseline',
+        fingerprint: finding.fingerprint,
+        detectorId: finding.detectorId,
+      });
+      continue;
+    }
+
+    const transition = transitionSignalEpisode(priorEpisode, { kind: 'above', atMs: deps.nowMs });
+    if (!transition.notify) {
+      // Non-notify progress (open->open, resolving->open, ...) persists with
+      // the latest evidence; it owes no POST.
+      summary.changed.set(finding.fingerprint, {
+        episode: transition.state,
+        finding,
+        dispatchedOpen,
+      });
+      continue;
+    }
+    // A notify transition is committed only after delivery; every other
+    // outcome leaves the prior state, so the next run notifies again.
+    const outcome = await deliver(finding, transition.state, transition.transition);
+    if (outcome === 'dispatched') {
+      summary.changed.set(finding.fingerprint, {
+        episode: transition.state,
+        finding,
+        dispatchedOpen: config.dispatchMode === 'webhook',
+      });
+    }
+  }
+
+  for (const [fingerprint, prior] of input.episodes) {
+    if (seen.has(fingerprint)) continue;
+    if (!input.observedDetectors.has(prior.finding.detectorId)) continue;
+    const transition = transitionSignalEpisode(prior.episode, { kind: 'below', atMs: deps.nowMs });
+    if (!transition.stateChanged) continue;
+    const closes = transition.state.state === 'closed' && prior.episode.state !== 'closed';
+    if (!closes || !prior.dispatchedOpen) {
+      summary.changed.set(fingerprint, { ...prior, episode: transition.state });
+      continue;
+    }
+    const outcome = await deliver(prior.finding, transition.state, transition.transition);
+    if (outcome === 'dispatched') {
+      summary.changed.set(fingerprint, {
+        ...prior,
+        episode: transition.state,
+        dispatchedOpen: false,
+      });
+    }
+  }
+  return summary;
+}

@@ -7,14 +7,17 @@ import {
   computeSignalFingerprint,
   EpisodeStateSchema,
   MAX_MUTE_MS,
+  SignalEpisodeWebhookPayloadSchema,
+  type DetectorId,
   type EpisodeState,
+  type SignalEpisodeWebhookPayload,
 } from '@kilocode/app-shared/observability';
 
-import { detectZeroSuccess } from './detectors';
+import { detectZeroSuccess, type SignalFinding } from './detectors';
 import { createClosedEpisode, muteSignalEpisode, transitionSignalEpisode } from './episode-machine';
 import { evaluateInvariant, INVARIANTS } from './invariants';
 import { servedKey, type SignalEventRow } from './noise-filters';
-import { parseSignalConfig, runShadowRunner } from './shadow-runner';
+import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 
 const T0 = 1_700_000_000_000;
 const MINUTE = 60 * 1000;
@@ -462,8 +465,8 @@ describe('invariants', () => {
   });
 });
 
-describe('shadow runner', () => {
-  function sampleFinding() {
+describe('signal runner', () => {
+  function sampleFinding(): SignalFinding {
     const rows: SignalEventRow[] = ['a', 'b', 'c'].map(actorId => ({
       route: '/github/link',
       method: 'POST',
@@ -481,6 +484,62 @@ describe('shadow runner', () => {
     return finding;
   }
 
+  const webhookConfig = parseSignalConfig({
+    O11Y_SIGNALS_ENABLED: 'true',
+    SIGNALS_DISPATCH_MODE: 'webhook',
+    SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
+  });
+
+  type Episodes = ReadonlyMap<string, StoredSignalEpisode>;
+
+  /** One run; `episodes` carries forward the stored state, as the Durable Object does. */
+  async function run(args: {
+    findings?: SignalFinding[];
+    episodes?: Episodes;
+    observed?: DetectorId[];
+    baseline?: DetectorId[];
+    config?: typeof webhookConfig;
+    nowMs?: number;
+    fetchImpl?: typeof fetch;
+    intakeToken?: string | null;
+    log?: (line: string) => void;
+    monotonicNowMs?: () => number;
+  }) {
+    const summary = await runSignalRunner(
+      {
+        findings: args.findings ?? [],
+        observedDetectors: new Set(args.observed ?? ['zero_success']),
+        baselineDetectors: new Set(args.baseline ?? []),
+        episodes: args.episodes ?? new Map(),
+      },
+      args.config ?? webhookConfig,
+      {
+        log: args.log ?? (() => {}),
+        nowMs: args.nowMs ?? T0,
+        ...(args.fetchImpl === undefined ? {} : { fetchImpl: args.fetchImpl }),
+        ...(args.intakeToken === null ? {} : { intakeToken: args.intakeToken ?? 'intake-token' }),
+        ...(args.monotonicNowMs === undefined ? {} : { monotonicNowMs: args.monotonicNowMs }),
+      }
+    );
+    const episodes = new Map(args.episodes ?? []);
+    for (const [fingerprint, episode] of summary.changed) episodes.set(fingerprint, episode);
+    return { summary, episodes };
+  }
+
+  /** Records every POST; a body outside the v1 wire contract fails the parse here. */
+  function recordingFetch(status = 200) {
+    const requests: Array<{ headers: Headers; body: SignalEpisodeWebhookPayload }> = [];
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      requests.push({
+        headers: new Headers(init?.headers),
+        body: SignalEpisodeWebhookPayloadSchema.parse(body),
+      });
+      return new Response('ok', { status });
+    }) as typeof fetch;
+    return { requests, fetchImpl };
+  }
+
   it('parses config fail-closed: disabled and shadow by default', () => {
     expect(parseSignalConfig({})).toMatchObject({ enabled: false, dispatchMode: 'shadow' });
     expect(
@@ -489,12 +548,7 @@ describe('shadow runner', () => {
       enabled: false,
       dispatchMode: 'shadow',
     });
-    expect(
-      parseSignalConfig({ O11Y_SIGNALS_ENABLED: 'true', SIGNALS_DISPATCH_MODE: 'webhook' })
-    ).toMatchObject({
-      enabled: true,
-      dispatchMode: 'webhook',
-    });
+    expect(webhookConfig).toMatchObject({ enabled: true, dispatchMode: 'webhook' });
   });
 
   it('ignores a malformed webhook URL outside webhook mode', () => {
@@ -520,21 +574,15 @@ describe('shadow runner', () => {
 
   it('emits structured shadow logs and never calls fetch in shadow mode', async () => {
     const lines: string[] = [];
-    let fetches = 0;
-    const summary = await runShadowRunner(
-      [sampleFinding()],
-      parseSignalConfig({ O11Y_SIGNALS_ENABLED: 'true' }),
-      {
-        log: line => lines.push(line),
-        fetchImpl: (async () => {
-          fetches += 1;
-          return new Response('ok');
-        }) as typeof fetch,
-        nowMs: T0,
-      }
-    );
+    const { requests, fetchImpl } = recordingFetch();
+    const { summary } = await run({
+      findings: [sampleFinding()],
+      config: parseSignalConfig({ O11Y_SIGNALS_ENABLED: 'true' }),
+      fetchImpl,
+      log: line => lines.push(line),
+    });
     expect(summary).toMatchObject({ evaluated: 1, emitted: 1, dispatched: 0, schemaErrors: 0 });
-    expect(fetches).toBe(0);
+    expect(requests).toHaveLength(0);
     const parsed = JSON.parse(lines[0] as string) as {
       event: string;
       payload: { dispatchMode: string };
@@ -543,103 +591,173 @@ describe('shadow runner', () => {
     expect(parsed.payload.dispatchMode).toBe('shadow');
   });
 
-  it('dispatches to the webhook only in webhook mode with a URL', async () => {
-    const bodies: string[] = [];
-    const signals: unknown[] = [];
-    const summary = await runShadowRunner(
-      [sampleFinding()],
-      parseSignalConfig({
-        O11Y_SIGNALS_ENABLED: 'true',
-        SIGNALS_DISPATCH_MODE: 'webhook',
-        SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
-      }),
-      {
-        log: () => {},
-        fetchImpl: (async (_url: unknown, init?: { body?: unknown; signal?: unknown }) => {
-          bodies.push(String(init?.body));
-          signals.push(init?.signal);
-          return new Response('ok');
-        }) as typeof fetch,
-        nowMs: T0,
-      }
-    );
-    expect(summary.dispatched).toBe(1);
-    expect(signals[0]).toBeInstanceOf(AbortSignal);
-    expect(JSON.parse(bodies[0] as string)).toMatchObject({
+  it('POSTs a fresh episode once with the intake bearer token and the v1 body', async () => {
+    const finding = sampleFinding();
+    const { requests, fetchImpl } = recordingFetch();
+    const first = await run({ findings: [finding], fetchImpl });
+    expect(first.summary.dispatched).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers.get('authorization')).toBe('Bearer intake-token');
+    expect(requests[0]?.body).toMatchObject({
       version: 'v1',
       kind: 'o11y.signal.episode',
+      detectorId: 'zero_success',
+      fingerprint: finding.fingerprint,
+      observedAtMs: T0,
+      episode: { state: 'open' },
+      dispatchMode: 'webhook',
     });
+    // Same open episode again: open -> open does not notify, so no POST.
+    const second = await run({
+      findings: [finding],
+      episodes: first.episodes,
+      fetchImpl,
+      nowMs: T0 + 5 * MINUTE,
+    });
+    expect(second.summary.dispatched).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(second.episodes.get(finding.fingerprint)?.episode.state).toBe('open');
   });
 
-  it('sends no POST for a non-notify transition in webhook mode', async () => {
+  it('POSTs the close once after three clean runs of a dispatched episode', async () => {
     const finding = sampleFinding();
-    let fetches = 0;
-    const config = parseSignalConfig({
-      O11Y_SIGNALS_ENABLED: 'true',
-      SIGNALS_DISPATCH_MODE: 'webhook',
-      SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
+    const { requests, fetchImpl } = recordingFetch();
+    let state = (await run({ findings: [finding], fetchImpl })).episodes;
+    for (let i = 1; i <= 3; i++) {
+      state = (await run({ episodes: state, fetchImpl, nowMs: T0 + i * 5 * MINUTE })).episodes;
+    }
+    expect(requests.map(request => request.body.episode.state)).toEqual(['open', 'closed']);
+    expect(requests[1]?.body).toMatchObject({
+      fingerprint: finding.fingerprint,
+      observedAtMs: T0 + 15 * MINUTE,
     });
-    const deps = {
-      log: () => {},
-      fetchImpl: (async () => {
-        fetches += 1;
-        return new Response('ok');
-      }) as typeof fetch,
-    };
-    const first = await runShadowRunner([finding], config, { ...deps, nowMs: T0 });
-    expect(first.dispatched).toBe(1);
-    expect(fetches).toBe(1);
-    // Same open episode again: open -> open does not notify, so no POST.
-    const second = await runShadowRunner([finding], config, {
-      ...deps,
-      nowMs: T0 + 1000,
-      episodeStates: first.episodeStates,
+    expect(state.get(finding.fingerprint)).toMatchObject({
+      episode: { state: 'closed' },
+      dispatchedOpen: false,
     });
-    expect(second.dispatched).toBe(0);
-    expect(second.dispatchErrors).toBe(0);
-    expect(fetches).toBe(1);
-    expect(second.episodeStates.get(finding.fingerprint)?.state).toBe('open');
+    // A closed episode owes nothing further.
+    await run({ episodes: state, fetchImpl, nowMs: T0 + 20 * MINUTE });
+    expect(requests).toHaveLength(2);
+  });
+
+  it('keeps a failed close pending and replays it on the next run', async () => {
+    const finding = sampleFinding();
+    const ok = recordingFetch();
+    let state = (await run({ findings: [finding], fetchImpl: ok.fetchImpl })).episodes;
+    for (let i = 1; i <= 2; i++) {
+      state = (await run({ episodes: state, fetchImpl: ok.fetchImpl, nowMs: T0 + i * MINUTE }))
+        .episodes;
+    }
+    const failing = recordingFetch(503);
+    const failed = await run({
+      episodes: state,
+      fetchImpl: failing.fetchImpl,
+      nowMs: T0 + 3 * MINUTE,
+    });
+    expect(failed.summary.dispatchErrors).toBe(1);
+    expect(failed.episodes.get(finding.fingerprint)?.episode.state).toBe('resolving');
+    const retried = await run({
+      episodes: failed.episodes,
+      fetchImpl: ok.fetchImpl,
+      nowMs: T0 + 4 * MINUTE,
+    });
+    expect(retried.summary.dispatched).toBe(1);
+    expect(retried.episodes.get(finding.fingerprint)?.episode.state).toBe('closed');
+  });
+
+  it('closes an episode whose open was never delivered without POSTing', async () => {
+    const finding = sampleFinding();
+    const { requests, fetchImpl } = recordingFetch();
+    let state = (await run({ findings: [finding], baseline: ['zero_success'], fetchImpl }))
+      .episodes;
+    for (let i = 1; i <= 3; i++) {
+      state = (await run({ episodes: state, fetchImpl, nowMs: T0 + i * MINUTE })).episodes;
+    }
+    expect(state.get(finding.fingerprint)?.episode.state).toBe('closed');
+    expect(requests).toHaveLength(0);
+  });
+
+  it('seeds a silent chronic episode while the detector is collecting its baseline', async () => {
+    const finding = sampleFinding();
+    const { requests, fetchImpl } = recordingFetch();
+    const seeded = await run({ findings: [finding], baseline: ['zero_success'], fetchImpl });
+    expect(requests).toHaveLength(0);
+    expect(seeded.episodes.get(finding.fingerprint)?.episode.state).toBe('chronic');
+    // The persisting failure stays silent after the baseline completes.
+    await run({
+      findings: [finding],
+      episodes: seeded.episodes,
+      fetchImpl,
+      nowMs: T0 + 5 * MINUTE,
+    });
+    expect(requests).toHaveLength(0);
+  });
+
+  it('never moves the episode of a detector whose telemetry was not read', async () => {
+    const finding = sampleFinding();
+    const { fetchImpl } = recordingFetch();
+    let state = (await run({ findings: [finding], fetchImpl })).episodes;
+    for (let i = 1; i <= 5; i++) {
+      state = (await run({ episodes: state, observed: [], fetchImpl, nowMs: T0 + i * MINUTE }))
+        .episodes;
+    }
+    expect(state.get(finding.fingerprint)?.episode.state).toBe('open');
+  });
+
+  it('fails closed without the intake token: logs, keeps prior state, retries next run', async () => {
+    const finding = sampleFinding();
+    const lines: string[] = [];
+    const { requests, fetchImpl } = recordingFetch();
+    const missing = await run({
+      findings: [finding],
+      fetchImpl,
+      intakeToken: null,
+      log: line => lines.push(line),
+    });
+    expect(requests).toHaveLength(0);
+    expect(missing.summary.dispatchErrors).toBe(1);
+    expect(missing.episodes.has(finding.fingerprint)).toBe(false);
+    expect(JSON.parse(lines[0] as string)).toMatchObject({
+      event: 'o11y.signal.dispatch_error',
+      reason: 'intake_token_unavailable',
+    });
+    const retried = await run({
+      findings: [finding],
+      episodes: missing.episodes,
+      fetchImpl,
+      nowMs: T0 + MINUTE,
+    });
+    expect(retried.summary.dispatched).toBe(1);
+    expect(requests).toHaveLength(1);
   });
 
   it('retries a failed POST next run and does not repeat a successful one', async () => {
     const finding = sampleFinding();
-    const config = parseSignalConfig({
-      O11Y_SIGNALS_ENABLED: 'true',
-      SIGNALS_DISPATCH_MODE: 'webhook',
-      SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
-    });
     let attempts = 0;
     const fetchImpl = (async () => {
       attempts += 1;
       return attempts === 1 ? new Response('no', { status: 500 }) : new Response('ok');
     }) as typeof fetch;
-    const failed = await runShadowRunner([finding], config, {
-      log: () => {},
-      fetchImpl,
-      nowMs: T0,
-    });
-    expect(failed.dispatched).toBe(0);
-    expect(failed.dispatchErrors).toBe(1);
+    const failed = await run({ findings: [finding], fetchImpl });
+    expect(failed.summary.dispatched).toBe(0);
+    expect(failed.summary.dispatchErrors).toBe(1);
     // The failed dispatch did not consume the one-time notify.
-    expect(failed.episodeStates.get(finding.fingerprint)).toBeUndefined();
-    const lines: string[] = [];
-    const retried = await runShadowRunner([finding], config, {
-      log: line => lines.push(line),
+    expect(failed.episodes.get(finding.fingerprint)).toBeUndefined();
+    const retried = await run({
+      findings: [finding],
+      episodes: failed.episodes,
       fetchImpl,
       nowMs: T0 + 1000,
-      episodeStates: failed.episodeStates,
     });
     expect(attempts).toBe(2);
-    expect(retried.dispatched).toBe(1);
-    expect(retried.episodeStates.get(finding.fingerprint)?.state).toBe('open');
-    // And the successful POST is not repeated on the next run.
-    const third = await runShadowRunner([finding], config, {
-      log: () => {},
+    expect(retried.summary.dispatched).toBe(1);
+    const third = await run({
+      findings: [finding],
+      episodes: retried.episodes,
       fetchImpl,
       nowMs: T0 + 2000,
-      episodeStates: retried.episodeStates,
     });
-    expect(third.dispatched).toBe(0);
+    expect(third.summary.dispatched).toBe(0);
     expect(attempts).toBe(2);
   });
 
@@ -657,103 +775,61 @@ describe('shadow runner', () => {
     };
     let clockMs = 0;
     let fetches = 0;
-    const config = parseSignalConfig({
-      O11Y_SIGNALS_ENABLED: 'true',
-      SIGNALS_DISPATCH_MODE: 'webhook',
-      SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
-    });
-    const summary = await runShadowRunner([first, second], config, {
-      log: () => {},
+    const { summary, episodes } = await run({
+      findings: [first, second],
       fetchImpl: (async () => {
         fetches += 1;
         clockMs += 30_000;
         return new Response('ok');
       }) as typeof fetch,
-      nowMs: T0,
       monotonicNowMs: () => clockMs,
     });
     expect(fetches).toBe(1);
     expect(summary.dispatched).toBe(1);
     expect(summary.deferred).toBe(1);
     expect(summary.dispatchErrors).toBe(0);
-    expect(summary.episodeStates.get(first.fingerprint)?.state).toBe('open');
+    expect(episodes.get(first.fingerprint)?.episode.state).toBe('open');
     // Deferred, not failed: its notify transition is still uncommitted.
-    expect(summary.episodeStates.get(second.fingerprint)).toBeUndefined();
+    expect(episodes.get(second.fingerprint)).toBeUndefined();
   });
 
   it('records a webhook timeout as a dispatch error and never throws', async () => {
     const timeoutError = new Error('aborted');
     timeoutError.name = 'TimeoutError';
     const lines: string[] = [];
-    const summary = await runShadowRunner(
-      [sampleFinding()],
-      parseSignalConfig({
-        O11Y_SIGNALS_ENABLED: 'true',
-        SIGNALS_DISPATCH_MODE: 'webhook',
-        SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
-      }),
-      {
-        log: line => lines.push(line),
-        fetchImpl: (async () => {
-          throw timeoutError;
-        }) as typeof fetch,
-        nowMs: T0,
-      }
-    );
+    const { summary } = await run({
+      findings: [sampleFinding()],
+      fetchImpl: (async () => {
+        throw timeoutError;
+      }) as typeof fetch,
+      log: line => lines.push(line),
+    });
     expect(summary.dispatched).toBe(0);
     expect(summary.dispatchErrors).toBe(1);
     expect(lines.some(line => line.includes('o11y.signal.dispatch_error'))).toBe(true);
   });
 
-  it('counts a schema mismatch and sends nothing (never fails open)', async () => {
-    const broken = { ...sampleFinding(), mechanism: '' };
-    let fetches = 0;
-    const summary = await runShadowRunner(
-      [broken],
-      parseSignalConfig({
-        O11Y_SIGNALS_ENABLED: 'true',
-        SIGNALS_DISPATCH_MODE: 'webhook',
-        SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
-      }),
-      {
-        log: () => {},
-        fetchImpl: (async () => {
-          fetches += 1;
-          return new Response('ok');
-        }) as typeof fetch,
-        nowMs: T0,
-      }
-    );
-    expect(summary.schemaErrors).toBe(1);
-    expect(summary.dispatched).toBe(0);
-    expect(fetches).toBe(0);
-  });
-
-  it('does not commit episode state when payload validation fails', async () => {
+  it('counts a schema mismatch, sends nothing, and keeps the notify for the next valid run', async () => {
     const finding = sampleFinding();
-    const broken = { ...finding, mechanism: '' };
-    const config = parseSignalConfig({ O11Y_SIGNALS_ENABLED: 'true' });
-    const failed = await runShadowRunner([broken], config, { log: () => {}, nowMs: T0 });
-    expect(failed.schemaErrors).toBe(1);
-    // The one-time notify transition was not consumed: no state was stored,
-    // so the next valid finding for the same fingerprint still opens fresh.
-    expect(failed.episodeStates.get(finding.fingerprint)).toBeUndefined();
-    const lines: string[] = [];
-    const retried = await runShadowRunner([finding], config, {
-      log: line => lines.push(line),
+    const { requests, fetchImpl } = recordingFetch();
+    const failed = await run({ findings: [{ ...finding, mechanism: '' }], fetchImpl });
+    expect(failed.summary.schemaErrors).toBe(1);
+    expect(requests).toHaveLength(0);
+    expect(failed.episodes.get(finding.fingerprint)).toBeUndefined();
+    const retried = await run({
+      findings: [finding],
+      episodes: failed.episodes,
+      fetchImpl,
       nowMs: T0 + 1000,
-      episodeStates: failed.episodeStates,
     });
-    expect(retried.emitted).toBe(1);
-    expect(retried.episodeStates.get(finding.fingerprint)?.state).toBe('open');
-    const parsed = JSON.parse(lines[0] as string) as { notify: boolean };
-    expect(parsed.notify).toBe(true);
+    expect(retried.summary.dispatched).toBe(1);
+    expect(requests).toHaveLength(1);
   });
 
   it('evaluates nothing while disabled', async () => {
-    const summary = await runShadowRunner([sampleFinding()], parseSignalConfig({}), {
-      log: () => {},
-      nowMs: T0,
+    const { summary } = await run({
+      findings: [sampleFinding()],
+      config: parseSignalConfig({}),
     });
     expect(summary.evaluated).toBe(0);
   });

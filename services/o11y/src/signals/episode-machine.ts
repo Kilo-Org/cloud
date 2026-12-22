@@ -298,6 +298,25 @@ export function transitionSignalEpisode(
 }
 
 /**
+ * Record an above-threshold observation made while the baseline is still
+ * being collected. A closed episode becomes `chronic` at once instead of
+ * `open`, so a failure that already persists when signals go live never
+ * notifies while it lasts; it notifies only after it resolves and later
+ * reopens outside the flap window. Active and muted episodes take the
+ * ordinary transition with its notification discarded.
+ */
+export function seedBaselineEpisode(episode: EpisodeState, atMs: number): EpisodeState {
+  if (episode.state !== 'closed')
+    return transitionSignalEpisode(episode, { kind: 'above', atMs }).state;
+  return {
+    state: 'chronic',
+    openedAtMs: atMs,
+    consecutiveBelowCount: 0,
+    cycleTimestampsMs: cappedCycles([...cyclesWithinWindow(episode.cycleTimestampsMs, atMs), atMs]),
+  };
+}
+
+/**
  * Mute an episode. The resulting state is validated against
  * `EpisodeStateSchema`, so a mute longer than 30 days (or ending before it
  * starts) throws instead of being stored.

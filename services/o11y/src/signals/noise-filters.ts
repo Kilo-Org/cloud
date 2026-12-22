@@ -220,14 +220,28 @@ export function expandTrpcBatch(rawRoute: string): string[] {
     .map(part => `${prefix}${part}`);
 }
 
-const WAF_DENY_ACTIONS = new Set([
+/** Lowercase WAF actions that deny a request; the live Axiom queries drop the same values. */
+export const WAF_DENY_ACTION_VALUES = [
   'block',
   'deny',
   'denied',
   'challenge',
   'managed_challenge',
   'drop',
-]);
+] as const;
+const WAF_DENY_ACTIONS: ReadonlySet<string> = new Set(WAF_DENY_ACTION_VALUES);
+
+/** Statuses that say the route does not exist for the caller, never a product failure. */
+export function isNotFoundOrMethodNotAllowed(status: number): boolean {
+  return status === 404 || status === 405;
+}
+
+/** Vercel's own `/.well-known/vercel` probes, keyed by a normalized route. */
+export function isWellKnownVercelRoute(normalizedRoute: string): boolean {
+  return (
+    normalizedRoute.startsWith('/.well-known/vercel/') || normalizedRoute === '/.well-known/vercel'
+  );
+}
 
 function hasSyntheticHeader(headers: Record<string, string> | undefined): boolean {
   if (!headers) return false;
@@ -251,13 +265,10 @@ export function classifyNoise(row: SignalEventRow, options: NoiseFilterOptions =
   if (row.botFlagged === true || row.bouncerFlagged === true) {
     return { noise: true, reason: 'bot_or_bouncer' };
   }
-  if (
-    normalizedRoute.startsWith('/.well-known/vercel/') ||
-    normalizedRoute === '/.well-known/vercel'
-  ) {
+  if (isWellKnownVercelRoute(normalizedRoute)) {
     return { noise: true, reason: 'well_known_vercel' };
   }
-  if (row.status === 404 || row.status === 405) {
+  if (isNotFoundOrMethodNotAllowed(row.status)) {
     return { noise: true, reason: 'not_found_or_method_not_allowed' };
   }
   if (

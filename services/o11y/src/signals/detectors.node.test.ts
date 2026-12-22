@@ -6,8 +6,9 @@ import {
   detectNewRefusalReason,
   detectRepetitionLoop,
   detectZeroSuccess,
-  DETECTOR_APL_TEMPLATES,
   evaluateReleaseDelta,
+  evaluateRepetitionLoop,
+  evaluateZeroSuccess,
   MAX_MECHANISM_CHARS,
   refusalKey,
   trpcProcedureFromRoute,
@@ -22,7 +23,7 @@ import {
   type SignalEventRow,
 } from './noise-filters';
 import { createClosedEpisode } from './episode-machine';
-import { buildWebhookPayload } from './shadow-runner';
+import { buildWebhookPayload } from './runner';
 
 const T0 = 1_700_000_000_000;
 
@@ -372,38 +373,45 @@ describe('evaluateReleaseDelta', () => {
   });
 });
 
-describe('DETECTOR_APL_TEMPLATES', () => {
-  it('provides a replayable template per row detector with no baked-in dataset', () => {
-    for (const template of Object.values(DETECTOR_APL_TEMPLATES)) {
-      expect(template.apl).toContain('{dataset}');
-      expect(template.windowMinutes).toBeGreaterThan(0);
-    }
-    expect(Object.keys(DETECTOR_APL_TEMPLATES).sort()).toEqual([
-      'new_refusal_reason',
-      'release_delta',
-      'repetition_loop',
-      'zero_success',
-    ]);
+describe('aggregate evaluators', () => {
+  it('never sums actor counts of raw routes that normalize to one key', () => {
+    // Two raw paths, two failing actors each: the same actor can sit in both,
+    // so the merged key holds at least two actors, not four.
+    const aggregate = { method: 'POST', okCount: 0, failCount: 10, failingActors: 2 };
+    const worked = new Set([servedKey('POST', '/api/orgs/[id]/members')]);
+    expect(
+      evaluateZeroSuccess(
+        [
+          { ...aggregate, route: '/api/orgs/12345/members' },
+          { ...aggregate, route: '/api/orgs/67890/members' },
+        ],
+        { workedPrior7d: worked, windowMinutes: 15 }
+      )
+    ).toEqual([]);
+    const [finding] = evaluateZeroSuccess(
+      [
+        { ...aggregate, route: '/api/orgs/12345/members', failingActors: 3 },
+        { ...aggregate, route: '/api/orgs/67890/members' },
+      ],
+      { workedPrior7d: worked, windowMinutes: 15 }
+    );
+    expect(finding?.evidence).toMatchObject({ distinctActors: 3, failCount: 20 });
+    expect(finding?.evidence.route).toBe('/api/orgs/[id]/members');
   });
 
-  it('converts _time to epoch milliseconds (not the inverted conversion)', () => {
-    for (const template of Object.values(DETECTOR_APL_TEMPLATES)) {
-      expect(template.apl).toContain(
-        "timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01)))"
-      );
-      expect(template.apl).not.toContain('unixtime_milliseconds_todatetime');
-    }
-  });
-
-  it('projects the noise-filter columns in every template', () => {
-    for (const [detectorId, template] of Object.entries(DETECTOR_APL_TEMPLATES)) {
-      expect(template.apl, detectorId).toContain('wafAction=wafAction');
-      expect(template.apl, detectorId).toContain('botFlagged=false');
-      expect(template.apl, detectorId).toContain('bouncerFlagged=false');
-      expect(template.apl, detectorId).toContain('synthetic=synthetic');
-      expect(template.apl, detectorId).toContain('surface=surface');
-      expect(template.apl, detectorId).not.toContain('userAgent');
-    }
+  it('counts a looping actor once across raw routes that normalize to one key', () => {
+    const loop = { method: 'GET', okCount: 0, failCount: 40, looping: true };
+    const aggregates = [
+      { ...loop, route: '/api/chat/111111/messages', actorId: 'a' },
+      { ...loop, route: '/api/chat/222222/messages', actorId: 'a' },
+      { ...loop, route: '/api/chat/333333/messages', actorId: 'b' },
+    ];
+    expect(evaluateRepetitionLoop(aggregates, { windowMinutes: 10 })).toEqual([]);
+    const [finding] = evaluateRepetitionLoop(
+      [...aggregates, { ...loop, route: '/api/chat/444444/messages', actorId: 'c' }],
+      { windowMinutes: 10 }
+    );
+    expect(finding?.evidence).toMatchObject({ distinctActors: 3, failCount: 160 });
   });
 });
 

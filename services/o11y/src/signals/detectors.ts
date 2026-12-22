@@ -1,11 +1,13 @@
 /**
  * The four core deterministic detectors-as-code (Phase 1.1).
  *
- * Each detector is a pure function over fixture rows (the same shape the
- * replayable APL templates below return from Axiom) plus an explicit prior
- * context. No detector reads the clock, the network, or ambient state: the
- * caller supplies every window, so a historical replay and a live tick
- * produce identical findings. All findings are cardinality-bounded.
+ * Each detector is a pure evaluator over per-route aggregates plus an
+ * explicit prior context. The live tick reads those aggregates from Axiom
+ * (`telemetry.ts`); the `detect*` row entry points build the same aggregates
+ * from individual request rows, for fixtures and replays. No detector reads
+ * the clock, the network, or ambient state: the caller supplies every window,
+ * so a historical replay and a live tick produce identical findings. All
+ * findings are cardinality-bounded.
  */
 import {
   computeSignalFingerprint,
@@ -26,8 +28,10 @@ import {
   filterSignalRows,
   isEmailLike,
   isFailureStatus,
+  isNotFoundOrMethodNotAllowed,
   isSuccessStatus,
   isUuidLike,
+  isWellKnownVercelRoute,
   normalizeRoute,
   servedKey,
   type SignalEventRow,
@@ -165,17 +169,14 @@ function distinctActors(rows: readonly SignalEventRow[]): number {
   return actors.size;
 }
 
-/** True when some inclusive window of `windowMs` holds at least `minActors` distinct actors. */
-function hasDistinctActorsInWindow(
-  rows: readonly SignalEventRow[],
-  windowMs: number,
-  minActors: number
-): boolean {
+/** The most distinct actors any inclusive window of `windowMs` holds. */
+function peakDistinctActorsInWindow(rows: readonly SignalEventRow[], windowMs: number): number {
   const sorted = [...rows]
     .filter(row => row.actorId !== undefined && row.actorId !== null && row.actorId !== '')
     .sort((a, b) => a.timestampMs - b.timestampMs);
   const counts = new Map<string, number>();
   let left = 0;
+  let peak = 0;
   for (const row of sorted) {
     const actor = row.actorId as string;
     counts.set(actor, (counts.get(actor) ?? 0) + 1);
@@ -186,9 +187,33 @@ function hasDistinctActorsInWindow(
       else counts.set(leaving, next);
       left += 1;
     }
-    if (counts.size >= minActors) return true;
+    peak = Math.max(peak, counts.size);
   }
-  return false;
+  return peak;
+}
+
+/**
+ * Merge aggregates whose routes normalize to the same key. Counts add; an
+ * actor count takes the largest member, because the same actor can sit in
+ * several merged groups and a sum would overcount it. The live queries group
+ * by Vercel route template, so merges are rare (raw paths without a template).
+ * Vercel's own `/.well-known/vercel` probes are dropped, as the row filter does.
+ */
+function mergeByKey<T extends { route: string }>(
+  aggregates: readonly T[],
+  keyOf: (aggregate: T) => string,
+  merge: (into: T, next: T) => T
+): Map<string, T> {
+  const merged = new Map<string, T>();
+  for (const aggregate of aggregates) {
+    const route = normalizeRoute(aggregate.route);
+    if (isWellKnownVercelRoute(route)) continue;
+    const normalized = { ...aggregate, route };
+    const key = keyOf(normalized);
+    const existing = merged.get(key);
+    merged.set(key, existing === undefined ? normalized : merge(existing, normalized));
+  }
+  return merged;
 }
 
 function groupBy(
@@ -215,6 +240,22 @@ function bounded(findings: SignalFinding[]): SignalFinding[] {
 // 1. Zero-success bypass (class A)
 // ---------------------------------------------------------------------------
 
+/** Request outcomes of one (method, route) inside the detector window. */
+export type RouteFailureAggregate = {
+  surface?: Surface;
+  method: string;
+  route: string;
+  okCount: number;
+  failCount: number;
+  /** Distinct actors among the failing requests. */
+  failingActors: number;
+};
+
+/** The `servedKey` a route aggregate is judged under: method plus normalized route. */
+export function routeAggregateKey(aggregate: { method: string; route: string }): string {
+  return servedKey(aggregate.method, normalizeRoute(aggregate.route));
+}
+
 export type ZeroSuccessContext = DetectorContext & {
   /** `servedKey`s that returned 2xx at least once in the prior 7 days. */
   workedPrior7d: ReadonlySet<string>;
@@ -229,39 +270,39 @@ export type ZeroSuccessContext = DetectorContext & {
  * worked in the prior 7 days (a regression) or first appeared in the current
  * deployment (shipped broken). Long-dead or never-served surfaces stay silent.
  */
-export function detectZeroSuccess(
-  rows: readonly SignalEventRow[],
+export function evaluateZeroSuccess(
+  aggregates: readonly RouteFailureAggregate[],
   context: ZeroSuccessContext
 ): SignalFinding[] {
-  const kept = filterSignalRows(rows);
-  const groups = groupBy(kept, row => servedKey(row.method, row.route));
+  const merged = mergeByKey(aggregates, routeAggregateKey, (into, next) => ({
+    ...into,
+    okCount: into.okCount + next.okCount,
+    failCount: into.failCount + next.failCount,
+    failingActors: Math.max(into.failingActors, next.failingActors),
+  }));
   const findings: SignalFinding[] = [];
 
-  for (const [key, group] of groups) {
-    const ok = group.filter(row => isSuccessStatus(row.status));
-    const failures = group.filter(row => isFailureStatus(row.status));
-    if (ok.length !== 0 || failures.length === 0) continue;
-    const actors = distinctActors(failures);
-    if (actors < MIN_DISTINCT_ACTORS) continue;
+  for (const [key, aggregate] of merged) {
+    if (aggregate.okCount !== 0 || aggregate.failCount === 0) continue;
+    if (aggregate.failingActors < MIN_DISTINCT_ACTORS) continue;
     const worked = context.workedPrior7d.has(key);
     const firstSeen = context.firstSeenInDeployment?.has(key) === true;
     if (!worked && !firstSeen) continue;
-    const route = failures[0]?.route ?? normalizeRoute(key);
     findings.push(
       finding({
         detectorId: 'zero_success',
-        surface: context.surface ?? failures[0]?.surface ?? 'api',
+        surface: context.surface ?? aggregate.surface ?? 'api',
         mechanism: `zero_success:${key}`,
         failure: worked
           ? 'previously_working_surface_now_fails_for_every_actor'
           : 'new_surface_shipped_broken',
-        route,
+        route: aggregate.route,
         evidence: {
-          distinctActors: actors,
+          distinctActors: aggregate.failingActors,
           okCount: 0,
-          failCount: failures.length,
+          failCount: aggregate.failCount,
           windowMinutes: context.windowMinutes,
-          route,
+          route: aggregate.route,
           ...(context.currentDeploymentId === undefined
             ? {}
             : { deploymentId: context.currentDeploymentId }),
@@ -270,6 +311,29 @@ export function detectZeroSuccess(
     );
   }
   return bounded(findings);
+}
+
+/** Row entry point for `evaluateZeroSuccess`: noise-filters rows and aggregates them per (method, route). */
+export function detectZeroSuccess(
+  rows: readonly SignalEventRow[],
+  context: ZeroSuccessContext
+): SignalFinding[] {
+  const groups = groupBy(filterSignalRows(rows), row => servedKey(row.method, row.route));
+  const aggregates: RouteFailureAggregate[] = [];
+  for (const group of groups.values()) {
+    const failures = group.filter(row => isFailureStatus(row.status));
+    const first = failures[0] ?? group[0];
+    if (first === undefined) continue;
+    aggregates.push({
+      ...(first.surface === undefined ? {} : { surface: first.surface }),
+      method: first.method,
+      route: first.route,
+      okCount: group.filter(row => isSuccessStatus(row.status)).length,
+      failCount: failures.length,
+      failingActors: distinctActors(failures),
+    });
+  }
+  return evaluateZeroSuccess(aggregates, context);
 }
 
 // ---------------------------------------------------------------------------
@@ -311,13 +375,24 @@ export function boundedRefusalSlug(value: string | undefined): string {
   return REFUSAL_SLUG_PATTERN.test(slug) ? slug : 'other';
 }
 
+type RefusalKeyInput = Pick<SignalEventRow, 'route' | 'status' | 'event' | 'reason' | 'code'>;
+
 /** Canonical refusal key: `(event, reason)` when an event is present, else `(route, status, code)`. */
-export function refusalKey(row: SignalEventRow): string {
-  if (row.event !== undefined && row.event !== '') {
-    return `event:${boundedRefusalSlug(row.event)}|reason:${boundedRefusalSlug(row.reason)}`;
+export function refusalKey(input: RefusalKeyInput): string {
+  if (input.event !== undefined && input.event !== '') {
+    return `event:${boundedRefusalSlug(input.event)}|reason:${boundedRefusalSlug(input.reason)}`;
   }
-  return `route:${normalizeRoute(row.route)}|status:${row.status}|code:${boundedRefusalSlug(row.code)}`;
+  return `route:${normalizeRoute(input.route)}|status:${input.status}|code:${boundedRefusalSlug(input.code)}`;
 }
+
+/** Failing requests of one refusal identity inside the detector window. */
+export type RefusalAggregate = RefusalKeyInput & {
+  surface?: Surface;
+  failCount: number;
+  distinctActors: number;
+  /** The most distinct actors inside any one `NEW_REFUSAL_WINDOW_MS` window. */
+  peakWindowActors: number;
+};
 
 export type NewRefusalContext = DetectorContext & {
   /** Refusal keys observed at least once in the prior 14 days. */
@@ -328,33 +403,42 @@ export type NewRefusalContext = DetectorContext & {
  * Fires when a refusal key absent from the prior 14 days reaches
  * `MIN_DISTINCT_ACTORS` distinct actors inside any rolling 1-hour window.
  */
-export function detectNewRefusalReason(
-  rows: readonly SignalEventRow[],
+export function evaluateNewRefusalReason(
+  aggregates: readonly RefusalAggregate[],
   context: NewRefusalContext
 ): SignalFinding[] {
-  const kept = filterSignalRows(rows).filter(row => isFailureStatus(row.status));
-  const groups = groupBy(kept, refusalKey);
+  const merged = mergeByKey(
+    aggregates.filter(
+      aggregate =>
+        isFailureStatus(aggregate.status) && !isNotFoundOrMethodNotAllowed(aggregate.status)
+    ),
+    refusalKey,
+    (into, next) => ({
+      ...into,
+      failCount: into.failCount + next.failCount,
+      distinctActors: Math.max(into.distinctActors, next.distinctActors),
+      peakWindowActors: Math.max(into.peakWindowActors, next.peakWindowActors),
+    })
+  );
   const findings: SignalFinding[] = [];
 
-  for (const [key, group] of groups) {
+  for (const [key, aggregate] of merged) {
     if (context.priorRefusalKeys.has(key)) continue;
-    if (!hasDistinctActorsInWindow(group, NEW_REFUSAL_WINDOW_MS, MIN_DISTINCT_ACTORS)) continue;
-    const route = group[0]?.route;
-    const event = group[0]?.event;
+    if (aggregate.peakWindowActors < MIN_DISTINCT_ACTORS) continue;
     findings.push(
       finding({
         detectorId: 'new_refusal_reason',
-        surface: context.surface ?? group[0]?.surface ?? 'api',
+        surface: context.surface ?? aggregate.surface ?? 'api',
         mechanism: `new_refusal:${key}`,
         failure: 'refusal_reason_absent_prior_14d',
-        ...(route === undefined ? {} : { route }),
-        ...(event === undefined ? {} : { event }),
+        route: aggregate.route,
+        ...(aggregate.event === undefined ? {} : { event: aggregate.event }),
         evidence: {
-          distinctActors: distinctActors(group),
+          distinctActors: aggregate.distinctActors,
           okCount: 0,
-          failCount: group.length,
+          failCount: aggregate.failCount,
           windowMinutes: context.windowMinutes,
-          ...(route === undefined ? {} : { route }),
+          route: aggregate.route,
         },
       })
     );
@@ -362,9 +446,54 @@ export function detectNewRefusalReason(
   return bounded(findings);
 }
 
+/** Row entry point for `evaluateNewRefusalReason`: aggregates failing rows per refusal key. */
+export function detectNewRefusalReason(
+  rows: readonly SignalEventRow[],
+  context: NewRefusalContext
+): SignalFinding[] {
+  const kept = filterSignalRows(rows).filter(row => isFailureStatus(row.status));
+  const aggregates: RefusalAggregate[] = [];
+  for (const group of groupBy(kept, refusalKey).values()) {
+    const first = group[0];
+    if (first === undefined) continue;
+    aggregates.push({
+      ...(first.surface === undefined ? {} : { surface: first.surface }),
+      route: first.route,
+      status: first.status,
+      ...(first.event === undefined ? {} : { event: first.event }),
+      ...(first.reason === undefined ? {} : { reason: first.reason }),
+      ...(first.code === undefined ? {} : { code: first.code }),
+      failCount: group.length,
+      distinctActors: distinctActors(group),
+      peakWindowActors: peakDistinctActorsInWindow(group, NEW_REFUSAL_WINDOW_MS),
+    });
+  }
+  return evaluateNewRefusalReason(aggregates, context);
+}
+
 // ---------------------------------------------------------------------------
 // 3. Per-actor repetition loop (class C)
 // ---------------------------------------------------------------------------
+
+/** One actor's outcomes against a (method, route) inside the detector window. */
+export type ActorLoopAggregate = {
+  surface?: Surface;
+  method: string;
+  route: string;
+  actorId: string;
+  okCount: number;
+  failCount: number;
+  /** The actor met `isRepetitionLoop` inside one `REPETITION_WINDOW_MS` window. */
+  looping: boolean;
+};
+
+/** >= `REPETITION_MIN_FAILS` failures with a success share under `REPETITION_MAX_SUCCESS_RATIO`. */
+export function isRepetitionLoop(okCount: number, failCount: number): boolean {
+  const total = okCount + failCount;
+  return (
+    failCount >= REPETITION_MIN_FAILS && total > 0 && okCount / total < REPETITION_MAX_SUCCESS_RATIO
+  );
+}
 
 function actorLoopsInWindow(rows: readonly SignalEventRow[]): boolean {
   const sorted = [...rows].sort((a, b) => a.timestampMs - b.timestampMs);
@@ -383,10 +512,7 @@ function actorLoopsInWindow(rows: readonly SignalEventRow[]): boolean {
       else if (leaving !== undefined && isSuccessStatus(leaving.status)) oks -= 1;
       left += 1;
     }
-    const total = fails + oks;
-    if (fails >= REPETITION_MIN_FAILS && total > 0 && oks / total < REPETITION_MAX_SUCCESS_RATIO) {
-      return true;
-    }
+    if (isRepetitionLoop(oks, fails)) return true;
   }
   return false;
 }
@@ -397,6 +523,55 @@ function actorLoopsInWindow(rows: readonly SignalEventRow[]): boolean {
  * The 3-actor floor is what keeps a single user's misconfigured client (the
  * bad-BYOK control case) from paging.
  */
+export function evaluateRepetitionLoop(
+  aggregates: readonly ActorLoopAggregate[],
+  context: DetectorContext
+): SignalFinding[] {
+  const routes = new Map<
+    string,
+    { first: ActorLoopAggregate; actors: Set<string>; okCount: number; failCount: number }
+  >();
+  for (const aggregate of aggregates) {
+    if (!aggregate.looping || aggregate.actorId === '') continue;
+    const route = normalizeRoute(aggregate.route);
+    if (isWellKnownVercelRoute(route)) continue;
+    const key = servedKey(aggregate.method, route);
+    const entry = routes.get(key) ?? {
+      first: { ...aggregate, route },
+      actors: new Set<string>(),
+      okCount: 0,
+      failCount: 0,
+    };
+    entry.actors.add(aggregate.actorId);
+    entry.okCount += aggregate.okCount;
+    entry.failCount += aggregate.failCount;
+    routes.set(key, entry);
+  }
+  const findings: SignalFinding[] = [];
+
+  for (const [key, { first, actors, okCount, failCount }] of routes) {
+    if (actors.size < MIN_DISTINCT_ACTORS) continue;
+    findings.push(
+      finding({
+        detectorId: 'repetition_loop',
+        surface: context.surface ?? first.surface ?? 'api',
+        mechanism: `repetition_loop:${key}`,
+        failure: 'actors_retrying_without_success',
+        route: first.route,
+        evidence: {
+          distinctActors: actors.size,
+          okCount,
+          failCount,
+          windowMinutes: context.windowMinutes,
+          route: first.route,
+        },
+      })
+    );
+  }
+  return bounded(findings);
+}
+
+/** Row entry point for `evaluateRepetitionLoop`: judges each actor with a sliding window. */
 export function detectRepetitionLoop(
   rows: readonly SignalEventRow[],
   context: DetectorContext
@@ -404,33 +579,23 @@ export function detectRepetitionLoop(
   const kept = filterSignalRows(rows).filter(
     row => row.actorId !== undefined && row.actorId !== null && row.actorId !== ''
   );
-  const byRoute = groupBy(kept, row => servedKey(row.method, row.route));
-  const findings: SignalFinding[] = [];
-
-  for (const [key, routeRows] of byRoute) {
-    const byActor = groupBy(routeRows, row => row.actorId as string);
-    const loopingActors = [...byActor.values()].filter(actorLoopsInWindow);
-    if (loopingActors.length < MIN_DISTINCT_ACTORS) continue;
-    const loopRows = loopingActors.flat();
-    const route = routeRows[0]?.route;
-    findings.push(
-      finding({
-        detectorId: 'repetition_loop',
-        surface: context.surface ?? routeRows[0]?.surface ?? 'api',
-        mechanism: `repetition_loop:${key}`,
-        failure: 'actors_retrying_without_success',
-        ...(route === undefined ? {} : { route }),
-        evidence: {
-          distinctActors: loopingActors.length,
-          okCount: loopRows.filter(row => isSuccessStatus(row.status)).length,
-          failCount: loopRows.filter(row => isFailureStatus(row.status)).length,
-          windowMinutes: context.windowMinutes,
-          ...(route === undefined ? {} : { route }),
-        },
-      })
-    );
+  const aggregates: ActorLoopAggregate[] = [];
+  for (const routeRows of groupBy(kept, row => servedKey(row.method, row.route)).values()) {
+    for (const [actorId, actorRows] of groupBy(routeRows, row => row.actorId as string)) {
+      const first = actorRows[0];
+      if (first === undefined) continue;
+      aggregates.push({
+        ...(first.surface === undefined ? {} : { surface: first.surface }),
+        method: first.method,
+        route: first.route,
+        actorId,
+        okCount: actorRows.filter(row => isSuccessStatus(row.status)).length,
+        failCount: actorRows.filter(row => isFailureStatus(row.status)).length,
+        looping: actorLoopsInWindow(actorRows),
+      });
+    }
   }
-  return bounded(findings);
+  return evaluateRepetitionLoop(aggregates, context);
 }
 
 // ---------------------------------------------------------------------------
@@ -441,6 +606,13 @@ export type ReleaseDeltaAggregate = {
   okCount: number;
   failCount: number;
   distinctActors: number;
+};
+
+/** A deployment's outcomes for one (method, route). */
+export type ReleaseDeltaRouteAggregate = ReleaseDeltaAggregate & {
+  surface?: Surface;
+  method: string;
+  route: string;
 };
 
 export type ReleaseDeltaInput = {
@@ -496,103 +668,44 @@ export function evaluateReleaseDelta(input: ReleaseDeltaInput): SignalFinding | 
   });
 }
 
-function aggregateRows(rows: readonly SignalEventRow[]): ReleaseDeltaAggregate {
-  return {
-    okCount: rows.filter(row => isSuccessStatus(row.status)).length,
-    failCount: rows.filter(row => isFailureStatus(row.status)).length,
-    distinctActors: distinctActors(rows),
-  };
+export type ReleaseDeltaContext = DetectorContext & {
+  minutesSinceDeploy: number;
+  currentDeploymentId?: string;
+};
+
+function mergeReleaseRoutes(
+  aggregates: readonly ReleaseDeltaRouteAggregate[]
+): Map<string, ReleaseDeltaRouteAggregate> {
+  return mergeByKey(aggregates, routeAggregateKey, (into, next) => ({
+    ...into,
+    okCount: into.okCount + next.okCount,
+    failCount: into.failCount + next.failCount,
+    distinctActors: Math.max(into.distinctActors, next.distinctActors),
+  }));
 }
 
-/** Row-level wrapper over `evaluateReleaseDelta`, grouped per (method, route). */
-export function detectReleaseDelta(
-  currentRows: readonly SignalEventRow[],
-  priorRows: readonly SignalEventRow[],
-  context: DetectorContext & { minutesSinceDeploy: number; currentDeploymentId?: string }
+/** `evaluateReleaseDelta` for every (method, route) the current deployment served. */
+export function evaluateReleaseDeltaRoutes(
+  current: readonly ReleaseDeltaRouteAggregate[],
+  prior: readonly ReleaseDeltaRouteAggregate[],
+  context: ReleaseDeltaContext
 ): SignalFinding[] {
-  const currentGroups = groupBy(filterSignalRows(currentRows), row =>
-    servedKey(row.method, row.route)
-  );
-  const priorGroups = groupBy(filterSignalRows(priorRows), row => servedKey(row.method, row.route));
+  const priorByKey = mergeReleaseRoutes(prior);
   const findings: SignalFinding[] = [];
-
-  for (const [key, group] of currentGroups) {
-    const first = group[0];
-    if (first === undefined) continue;
+  for (const [key, aggregate] of mergeReleaseRoutes(current)) {
     const result = evaluateReleaseDelta({
-      surface: context.surface ?? first.surface ?? 'api',
-      route: first.route,
-      method: first.method,
+      surface: context.surface ?? aggregate.surface ?? 'api',
+      route: aggregate.route,
+      method: aggregate.method,
       minutesSinceDeploy: context.minutesSinceDeploy,
       ...(context.currentDeploymentId === undefined
         ? {}
         : { currentDeploymentId: context.currentDeploymentId }),
-      prior: aggregateRows(priorGroups.get(key) ?? []),
-      current: aggregateRows(group),
+      prior: priorByKey.get(key) ?? { okCount: 0, failCount: 0, distinctActors: 0 },
+      current: aggregate,
       windowMinutes: context.windowMinutes,
     });
     if (result !== null) findings.push(result);
   }
   return bounded(findings);
 }
-
-// ---------------------------------------------------------------------------
-// Replayable APL templates
-// ---------------------------------------------------------------------------
-
-/**
- * Axiom APL templates returning rows in `SignalEventRow` shape. `{dataset}`
- * and `{start}`/`{end}` are substituted by the (future) polling adapter;
- * the templates are the replay contract, so a backtest replays exactly the
- * query the live tick ran. No environment-specific dataset name is baked in.
- * Checked against the `vercel` Axiom dataset fields: no bot/bouncer-flag
- * source field exists there, so both project literal `false` until one does;
- * `synthetic`/`surface` project their source fields and arrive `null`
- * (normalized to `undefined` by the row schema) on datasets without them.
- */
-export const DETECTOR_APL_TEMPLATES: Record<
-  Exclude<DetectorId, 'invariant' | 'slo_burn'>,
-  { windowMinutes: number; apl: string }
-> = {
-  zero_success: {
-    windowMinutes: 15,
-    apl: [
-      "['{dataset}']",
-      '| where _time between (datetime({start}) .. datetime({end}))',
-      '| project route=route, method=method, status=status, actorId=actorId,',
-      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId,",
-      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
-    ].join('\n'),
-  },
-  new_refusal_reason: {
-    windowMinutes: 60,
-    apl: [
-      "['{dataset}']",
-      '| where _time between (datetime({start}) .. datetime({end})) and status >= 400',
-      '| project route=route, method=method, status=status, actorId=actorId,',
-      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), event=event, reason=reason, code=code,",
-      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
-    ].join('\n'),
-  },
-  repetition_loop: {
-    windowMinutes: 10,
-    apl: [
-      "['{dataset}']",
-      '| where _time between (datetime({start}) .. datetime({end})) and isnotempty(actorId)',
-      '| project route=route, method=method, status=status, actorId=actorId,',
-      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))),",
-      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
-      '| sort by actorId asc, timestampMs asc',
-    ].join('\n'),
-  },
-  release_delta: {
-    windowMinutes: 60,
-    apl: [
-      "['{dataset}']",
-      '| where _time between (datetime({start}) .. datetime({end}))',
-      '| project route=route, method=method, status=status, actorId=actorId,',
-      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId,",
-      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
-    ].join('\n'),
-  },
-};

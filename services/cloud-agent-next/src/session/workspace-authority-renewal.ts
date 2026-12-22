@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { withCallScope } from '@kilocode/worker-utils';
 import {
   createRuntimeAuthorization,
   sealRuntimeAuthorization,
@@ -24,6 +25,7 @@ type InFlightWorkspaceRenewal = {
 
 const WORKSPACE_STATUS_CACHE_MAX_ENTRIES = 1024;
 const WORKSPACE_STATUS_CACHE_TTL_MS = 60_000;
+const WORKSPACE_AUTHORITY_RENEWAL_TIMEOUT_MS = 5_000;
 
 /**
  * Isolate-level cache of workspace authority descriptions, keyed by
@@ -187,15 +189,45 @@ export function renewWorkspaceAuthorityForUserSend(input: {
   /** Already-decoded claims from runtime-authorization preflight, avoiding a second decode. */
   decodedClaims?: unknown;
   workspaceSessionId: string | undefined;
+  /** Stops only this caller from waiting; never cancels a shared in-flight renewal. */
+  signal?: AbortSignal;
 }): Promise<void> {
-  const { userId, authToken, workspaceSessionId } = input;
+  const { userId, authToken, workspaceSessionId, signal } = input;
+  if (signal?.aborted) return Promise.resolve();
   if (authToken === undefined || workspaceSessionId === undefined) return Promise.resolve();
   const claims = input.decodedClaims !== undefined ? input.decodedClaims : jwt.decode(authToken);
   if (!isUserAdmission(claims)) return Promise.resolve();
   const key = workspaceCacheKey(userId, workspaceSessionId);
   // Admission waits for the renewal commit so prompt delivery sees the renewed
   // authority, including when it refreshes the workspace MCP credential.
-  return scheduleWorkspaceRenewal({ ...input, key });
+  const renewal = scheduleWorkspaceRenewal({ ...input, key });
+  return waitForRenewalOrCallerAbort(renewal, signal);
+}
+
+function waitForRenewalOrCallerAbort(
+  renewal: Promise<void>,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  if (signal === undefined) return renewal;
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      resolve();
+    };
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    signal.addEventListener('abort', onAbort, { once: true });
+    renewal.then(
+      () => {
+        cleanup();
+        resolve();
+      },
+      error => {
+        cleanup();
+        reject(error);
+      }
+    );
+  });
 }
 
 function scheduleWorkspaceRenewal(
@@ -213,16 +245,15 @@ function scheduleWorkspaceRenewal(
   const existing = inFlightWorkspaceRenewals.get(input.key);
   if (existing !== undefined) return existing.promise;
   const generation = allocateWorkspaceCacheGeneration(input.key);
-  const promise = performWorkspaceAuthorityRenewal(input, generation);
-  const inFlight: InFlightWorkspaceRenewal = { promise };
-  inFlightWorkspaceRenewals.set(input.key, inFlight);
-  const cleanup = () => {
-    if (inFlightWorkspaceRenewals.get(input.key) === inFlight) {
+  let inFlight: InFlightWorkspaceRenewal | undefined;
+  const promise = performWorkspaceAuthorityRenewal(input, generation).finally(() => {
+    if (inFlight !== undefined && inFlightWorkspaceRenewals.get(input.key) === inFlight) {
       inFlightWorkspaceRenewals.delete(input.key);
       forgetWorkspaceCacheGenerationIfUnused(input.key);
     }
-  };
-  void promise.then(cleanup, cleanup);
+  });
+  inFlight = { promise };
+  inFlightWorkspaceRenewals.set(input.key, inFlight);
   return promise;
 }
 
@@ -241,58 +272,74 @@ async function performWorkspaceAuthorityRenewal(
   if (authToken === undefined || workspaceSessionId === undefined) return;
   const stub = () => getWorkspaceStub(env, userId, workspaceSessionId);
   try {
-    const status = await stub().describe();
-    if (status.state !== 'expired') {
-      writeWorkspaceStatusCache(key, status, env, generation);
-      return;
-    }
-    if (status.authorizationId === null) return;
-    deleteWorkspaceStatusCacheEntry(key, generation);
-    const expectedAuthorizationId = status.authorizationId;
-    const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    if (!secret) {
-      deleteWorkspaceStatusCacheEntry(key, generation);
-      return;
-    }
-    const created = await createRuntimeAuthorization({
-      token: authToken,
-      secret,
-      connectionString: env.HYPERDRIVE.connectionString,
-      resourceKind: 'cloud-agent-next',
-      resourceId: workspaceSessionId,
-      environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
-      ...runtimeAuthorizationLifetime(env),
-      audienceMode: 'per-destination',
-      ...(status.organizationId === null ? {} : { organizationId: status.organizationId }),
-      onAdmissionRejected: reason =>
-        logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'admission', reason),
-      onBindingRejected: reason =>
-        logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'workspace_authority', reason),
-    });
-    const result = await stub().reauthorize({
-      expectedAuthorizationId,
-      runtimeAuthorizationSeal: await sealRuntimeAuthorization(created.authorization, secret),
-    });
-    if (result.status === 'renewed') {
-      writeWorkspaceStatusCache(
-        key,
-        {
-          ...status,
-          state: 'active',
-          authorizationId: created.authorization.id,
-          delegationExpiresAt: created.authorization.delegationExpiresAt,
-        },
-        env,
-        generation
-      );
-    } else if (result.status !== 'not-needed') {
-      deleteWorkspaceStatusCacheEntry(key, generation);
-      logger
-        .withFields({ workspaceSessionId, status: result.status })
-        .warn('Workspace Cloud Agent authority renewal refused');
-    } else {
-      deleteWorkspaceStatusCacheEntry(key, generation);
-    }
+    await withCallScope(
+      { deadlineAt: Date.now() + WORKSPACE_AUTHORITY_RENEWAL_TIMEOUT_MS },
+      async signal => {
+        const status = await stub().describe();
+        if (signal.aborted) return;
+        if (status.state !== 'expired') {
+          writeWorkspaceStatusCache(key, status, env, generation);
+          return;
+        }
+        if (status.authorizationId === null) return;
+        deleteWorkspaceStatusCacheEntry(key, generation);
+        const expectedAuthorizationId = status.authorizationId;
+        const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
+          () => null
+        );
+        if (signal.aborted) return;
+        if (!secret) {
+          deleteWorkspaceStatusCacheEntry(key, generation);
+          return;
+        }
+        const created = await createRuntimeAuthorization({
+          token: authToken,
+          secret,
+          connectionString: env.HYPERDRIVE.connectionString,
+          resourceKind: 'cloud-agent-next',
+          resourceId: workspaceSessionId,
+          environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
+          ...runtimeAuthorizationLifetime(env),
+          audienceMode: 'per-destination',
+          ...(status.organizationId === null ? {} : { organizationId: status.organizationId }),
+          onAdmissionRejected: reason =>
+            logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'admission', reason),
+          onBindingRejected: reason =>
+            logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'workspace_authority', reason),
+        });
+        if (signal.aborted) return;
+        const runtimeAuthorizationSeal = await sealRuntimeAuthorization(
+          created.authorization,
+          secret
+        );
+        if (signal.aborted) return;
+        const result = await stub().reauthorize({
+          expectedAuthorizationId,
+          runtimeAuthorizationSeal,
+        });
+        if (signal.aborted) return;
+        if (result.status === 'renewed') {
+          writeWorkspaceStatusCache(
+            key,
+            {
+              ...status,
+              state: 'active',
+              authorizationId: created.authorization.id,
+              delegationExpiresAt: created.authorization.delegationExpiresAt,
+            },
+            env,
+            generation
+          );
+        } else if (result.status !== 'not-needed') {
+          deleteWorkspaceStatusCacheEntry(key, generation);
+          logger
+            .withFields({ workspaceSessionId, status: result.status })
+            .warn('Workspace Cloud Agent authority renewal refused');
+        } else {
+          deleteWorkspaceStatusCacheEntry(key, generation);
+        }
+      }
+    );
   } catch (error) {
     deleteWorkspaceStatusCacheEntry(key, generation);
     logger

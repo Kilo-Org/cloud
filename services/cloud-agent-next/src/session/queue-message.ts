@@ -132,6 +132,8 @@ export type QueueMessageContext = {
   utsWrite?: true | 'personal-runtime-control';
   /** Already-fetched session metadata for this chat, reused by preflight and admission. */
   prefetchedMetadata?: SessionMetadata | null;
+  /** The request's cancellation signal, when the caller has one. */
+  signal?: AbortSignal;
 };
 
 export function assertPrefetchedMetadataIdentity(
@@ -325,6 +327,7 @@ export async function preflightRuntimeAuthorizationRecovery(
     authToken: ctx.authToken,
     decodedClaims: inspection.decodedClaims,
     workspaceSessionId: inspection.workspaceSessionId,
+    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
   });
 }
 
@@ -377,6 +380,7 @@ export async function preflightAndAdmitContinuation<T>(
     authToken: ctx.authToken,
     decodedClaims: reads.runtimeAuthorization.decodedClaims,
     workspaceSessionId: reads.runtimeAuthorization.workspaceSessionId,
+    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
   });
   const modelPreflight = ctx.botModelAuthorized
     ? Promise.resolve()

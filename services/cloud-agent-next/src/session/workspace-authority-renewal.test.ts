@@ -44,6 +44,33 @@ const userAdmission = token({
   runtimeAdmission: { source: 'user', authorizationUserId: userId, authorizationPepper: null },
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) await Promise.resolve();
+}
+
+function track(promise: Promise<void>) {
+  let settled = false;
+  const done = promise.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
+  return { settled: () => settled, done };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   invalidateAllWorkspaceAuthorityStatuses();
@@ -306,6 +333,223 @@ describe('workspace authority renewal on a user send', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('bounds a hung workspace describe RPC, coalesces concurrent sends, and recovers after timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      describeWorkspace.mockImplementationOnce(() => new Promise<never>(() => {}));
+      const send = () =>
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          decodedClaims: jwt.decode(userAdmission),
+          workspaceSessionId,
+        });
+      const first = track(send());
+      const second = track(send());
+      await flushMicrotasks();
+      expect(describeWorkspace).toHaveBeenCalledTimes(1);
+      expect(first.settled()).toBe(false);
+      expect(second.settled()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      await flushMicrotasks();
+      expect(first.settled()).toBe(false);
+      expect(second.settled()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(first.settled()).toBe(true);
+      expect(second.settled()).toBe(true);
+      expect(createAuthorization).not.toHaveBeenCalled();
+      expect(reauthorize).not.toHaveBeenCalled();
+
+      describeWorkspace.mockResolvedValue({
+        state: 'active',
+        authorizationId: 'authorization-1',
+        worktreeId: null,
+        organizationId: null,
+        delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+      });
+      await send();
+      expect(describeWorkspace).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a stalled runtime-authorization DB read and ignores its late resolution', async () => {
+    vi.useFakeTimers();
+    try {
+      const createdGate = deferred<{
+        authorization: { id: string; delegationExpiresAt: string };
+        token: string;
+      }>();
+      createAuthorization.mockReturnValueOnce(createdGate.promise);
+      const renewal = track(
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          decodedClaims: jwt.decode(userAdmission),
+          workspaceSessionId,
+        })
+      );
+      await flushMicrotasks();
+      expect(createAuthorization).toHaveBeenCalledTimes(1);
+      expect(reauthorize).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushMicrotasks();
+      expect(renewal.settled()).toBe(true);
+      expect(reauthorize).not.toHaveBeenCalled();
+
+      createdGate.resolve({
+        authorization: {
+          id: 'late-authorization',
+          delegationExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        },
+        token: 'runtime',
+      });
+      await flushMicrotasks();
+      expect(reauthorize).not.toHaveBeenCalled();
+
+      describeWorkspace.mockResolvedValue({
+        state: 'active',
+        authorizationId: 'authorization-1',
+        worktreeId: null,
+        organizationId: null,
+        delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+      });
+      await renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        decodedClaims: jwt.decode(userAdmission),
+        workspaceSessionId,
+      });
+      expect(describeWorkspace).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a stalled reauthorize RPC and ignores its late result without caching it', async () => {
+    vi.useFakeTimers();
+    try {
+      const reauthorizeGate = deferred<{ status: 'renewed' }>();
+      reauthorize.mockReturnValueOnce(reauthorizeGate.promise);
+      const renewal = track(
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          decodedClaims: jwt.decode(userAdmission),
+          workspaceSessionId,
+        })
+      );
+      await flushMicrotasks();
+      expect(reauthorize).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushMicrotasks();
+      expect(renewal.settled()).toBe(true);
+
+      reauthorizeGate.resolve({ status: 'renewed' });
+      await flushMicrotasks();
+
+      describeWorkspace.mockResolvedValue({
+        state: 'active',
+        authorizationId: 'authorization-1',
+        worktreeId: null,
+        organizationId: null,
+        delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+      });
+      await renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        decodedClaims: jwt.decode(userAdmission),
+        workspaceSessionId,
+      });
+      expect(describeWorkspace).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns immediately for a pre-aborted caller signal without issuing RPCs', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        decodedClaims: jwt.decode(userAdmission),
+        workspaceSessionId,
+        signal: controller.signal,
+      })
+    ).resolves.toBeUndefined();
+    expect(describeWorkspace).not.toHaveBeenCalled();
+    expect(createAuthorization).not.toHaveBeenCalled();
+    expect(reauthorize).not.toHaveBeenCalled();
+  });
+
+  it('unblocks only an aborted caller while a coalesced renewal continues for peers', async () => {
+    const describeGate = deferred<unknown>();
+    describeWorkspace.mockReturnValueOnce(describeGate.promise);
+    const controller = new AbortController();
+    const shared = renewWorkspaceAuthorityForUserSend({
+      env,
+      userId,
+      authToken: userAdmission,
+      decodedClaims: jwt.decode(userAdmission),
+      workspaceSessionId,
+    });
+    const cancelled = track(
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        decodedClaims: jwt.decode(userAdmission),
+        workspaceSessionId,
+        signal: controller.signal,
+      })
+    );
+    await flushMicrotasks();
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    await flushMicrotasks();
+    expect(cancelled.settled()).toBe(true);
+
+    let sharedSettled = false;
+    void shared.then(() => {
+      sharedSettled = true;
+    });
+    await flushMicrotasks();
+    expect(sharedSettled).toBe(false);
+
+    describeGate.resolve({
+      state: 'active',
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+      delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+    });
+    await shared;
+    await cancelled.done;
+    await renewWorkspaceAuthorityForUserSend({
+      env,
+      userId,
+      authToken: userAdmission,
+      decodedClaims: jwt.decode(userAdmission),
+      workspaceSessionId,
+    });
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it('keeps an unrelated workspace renewal cached and coalesced after another is invalidated', async () => {

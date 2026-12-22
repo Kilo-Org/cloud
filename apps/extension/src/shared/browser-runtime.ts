@@ -171,6 +171,7 @@ export type BrowserToolRunOutcome =
 export interface BrowserEvalRunInput {
   readonly caller: BrowserCaller;
   readonly code: string;
+  readonly expectedOrigin: string;
   readonly tabId: number;
   readonly timeoutMs?: number;
 }
@@ -6172,9 +6173,16 @@ export const createBrowserRuntime = ({
   const evalInTab = async ({
     caller,
     code,
+    expectedOrigin,
     tabId,
     timeoutMs,
   }: BrowserEvalRunInput): Promise<EvalTabResult> => {
+    const normalizedExpectedOrigin = toBrowserOrigin(expectedOrigin);
+
+    if (normalizedExpectedOrigin === undefined) {
+      return { error: `Invalid expected origin for tab evaluation: ${expectedOrigin}.`, ok: false };
+    }
+
     if (responseInterceptPersistence !== undefined) {
       await interceptHydration.promise;
     }
@@ -6186,6 +6194,16 @@ export const createBrowserRuntime = ({
     }
 
     return runExclusive(tabId, async () => {
+      const tab = await tabProgressOf(tabId);
+      const tabOrigin = toBrowserOrigin(tab?.url);
+
+      if (tabOrigin === undefined || tabOrigin !== normalizedExpectedOrigin) {
+        return {
+          error: `Origin mismatch: expected ${normalizedExpectedOrigin}, got ${tabOrigin ?? 'unknown'}.`,
+          ok: false,
+        };
+      }
+
       if (caller.kind !== 'agent') {
         // Workflow page code owns the tab's downloads now: a leftover intercept would keep failing its responses.
         await disarmTabInterceptor(tabId);
@@ -6204,7 +6222,7 @@ export const createBrowserRuntime = ({
         return unreachable;
       }
 
-      return sessionFor(tabId).evaluateInTab(code, timeoutMs);
+      return sessionFor(tabId).evaluateInTab(code, timeoutMs, normalizedExpectedOrigin);
     });
   };
 

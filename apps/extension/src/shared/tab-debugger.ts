@@ -253,6 +253,7 @@ export type TabDebuggerRequest =
   | {
       readonly caller: BrowserCaller;
       readonly code: string;
+      readonly expectedOrigin: string;
       readonly tabId: number;
       readonly timeoutMs?: number;
       readonly type: typeof EVAL_TAB_MESSAGE;
@@ -435,6 +436,7 @@ const tabDebuggerRequestSchema = z.union([
   z.object({
     caller: browserCallerSchema,
     code: z.string(),
+    expectedOrigin: z.string().min(1),
     tabId: z.number(),
     timeoutMs: z.number().optional(),
     type: z.literal(EVAL_TAB_MESSAGE),
@@ -554,7 +556,11 @@ const chromeEvalResponseSchema = z.object({
 });
 const chromeFrameTreeSchema = z.object({
   frameTree: z.object({
-    frame: z.object({ id: z.string().min(1) }),
+    frame: z.object({
+      id: z.string().min(1),
+      securityOrigin: z.string().optional(),
+      url: z.string().optional(),
+    }),
   }),
 });
 const chromeIsolatedWorldSchema = z.object({
@@ -798,6 +804,39 @@ export const getViewportScreenshotWithTabsApi = async ({
 };
 
 const getEvalExpression = (code: string): string => `(async () => { ${code} })()`;
+const getGuardedEvalExpression = (code: string, expectedOrigin: string): string =>
+  `(async () => {
+  const __expectedOrigin = ${JSON.stringify(expectedOrigin)};
+  const __actualOrigin = typeof location === 'object' && location !== null ? location.origin : undefined;
+  if (__actualOrigin !== __expectedOrigin) {
+    throw new Error('Origin mismatch: expected ' + __expectedOrigin + ', got ' + String(__actualOrigin));
+  }
+  return await (async () => { ${code} })();
+})()`;
+const failedOriginVerification = (
+  expectedOrigin: string,
+  actualOrigin?: string
+): EvalTabResult => ({
+  error: `Origin mismatch: expected ${expectedOrigin}, got ${actualOrigin ?? 'unknown'}.`,
+  ok: false,
+});
+const frameOriginOf = (frame: {
+  readonly securityOrigin?: string | undefined;
+  readonly url?: string | undefined;
+}): string | undefined => toBrowserOrigin(frame.url) ?? toBrowserOrigin(frame.securityOrigin);
+const verifyFrameOrigin = (
+  frame: {
+    readonly securityOrigin?: string | undefined;
+    readonly url?: string | undefined;
+  },
+  expectedOrigin: string
+): EvalTabResult | undefined => {
+  const frameOrigin = frameOriginOf(frame);
+
+  return frameOrigin === undefined || frameOrigin !== expectedOrigin
+    ? failedOriginVerification(expectedOrigin, frameOrigin)
+    : undefined;
+};
 const exceptionDetailsTextSchema = z.object({ text: z.string() });
 const getExceptionMessage = (exceptionDetails: unknown): string => {
   const parsed = exceptionDetailsTextSchema.safeParse(exceptionDetails);
@@ -864,6 +903,43 @@ const toSerializableEvalResult = (
 const runInjectedEval = (code: string): unknown =>
   // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
   new Function(`return (async () => { ${code} })()`)();
+
+type GuardedEvalEnvelope =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string };
+
+const isGuardedEvalEnvelope = (value: unknown): value is GuardedEvalEnvelope =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- parse boundary for the page-side eval envelope's untyped response; there is no schema to hand it to.
+  typeof value === 'object' &&
+  value !== null &&
+  'ok' in value &&
+  ((value.ok === true && 'value' in value) ||
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped page-side value.
+    (value.ok === false && 'error' in value && typeof value.error === 'string'));
+
+const runGuardedEval = async (
+  code: string,
+  expectedOrigin: string
+): Promise<GuardedEvalEnvelope> => {
+  try {
+    const locationOrigin =
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- page-side function probing the page's document global; no narrower module type crosses the serialization boundary.
+      typeof document === 'object' && document !== null && document.location !== undefined
+        ? document.location.origin
+        : undefined;
+    if (locationOrigin !== expectedOrigin) {
+      return {
+        error: `Origin mismatch: expected ${expectedOrigin}, got ${String(locationOrigin)}.`,
+        ok: false,
+      };
+    }
+    // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
+    const value: unknown = await new Function(`return (async () => { ${code} })()`)();
+    return { ok: true, value };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error), ok: false };
+  }
+};
 
 /* eslint-disable unicorn/consistent-function-scoping */
 // eslint-disable-next-line max-params -- the injected function is serialized into the page, so every input must arrive as a positional string argument.
@@ -1074,30 +1150,52 @@ export interface TabIsolatedWorldCache {
  */
 export const evaluateTabCode = async ({
   code,
+  expectedOrigin,
   isolatedWorld,
   send,
   timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
   world = 'ISOLATED',
 }: TabEvalSend & {
   readonly code: string;
+  readonly expectedOrigin?: string;
   readonly isolatedWorld?: TabIsolatedWorldCache;
   readonly timeoutMs?: number;
   readonly world?: TabEvalWorld;
 }): Promise<EvalTabResult> => {
   try {
+    const normalizedExpectedOrigin =
+      expectedOrigin === undefined ? undefined : toBrowserOrigin(expectedOrigin);
+
+    if (expectedOrigin !== undefined && normalizedExpectedOrigin === undefined) {
+      return failedOriginVerification(expectedOrigin);
+    }
+
     let contextId: number | undefined = undefined;
+    const needsIsolatedWorld =
+      world === 'ISOLATED' && isolatedWorld?.executionContextId === undefined;
 
-    if (world === 'ISOLATED') {
-      if (isolatedWorld?.executionContextId === undefined) {
-        const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
+    if (normalizedExpectedOrigin !== undefined || needsIsolatedWorld) {
+      const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
 
-        if (!frameTree.success) {
-          return {
-            error: 'Debugger returned an invalid frame tree for page evaluation.',
-            ok: false,
-          };
+      if (!frameTree.success) {
+        return {
+          error: 'Debugger returned an invalid frame tree for page evaluation.',
+          ok: false,
+        };
+      }
+
+      if (normalizedExpectedOrigin !== undefined) {
+        const originFailure = verifyFrameOrigin(
+          frameTree.data.frameTree.frame,
+          normalizedExpectedOrigin
+        );
+
+        if (originFailure !== undefined) {
+          return originFailure;
         }
+      }
 
+      if (needsIsolatedWorld) {
         const createdWorld = chromeIsolatedWorldSchema.safeParse(
           await send('Page.createIsolatedWorld', {
             frameId: frameTree.data.frameTree.frame.id,
@@ -1115,15 +1213,20 @@ export const evaluateTabCode = async ({
         if (isolatedWorld !== undefined) {
           isolatedWorld.executionContextId = contextId;
         }
-      } else {
-        contextId = isolatedWorld.executionContextId;
       }
+    }
+
+    if (contextId === undefined && world === 'ISOLATED') {
+      contextId = isolatedWorld?.executionContextId;
     }
 
     const response = await send('Runtime.evaluate', {
       awaitPromise: true,
       ...(contextId === undefined ? {} : { contextId }),
-      expression: getEvalExpression(code),
+      expression:
+        normalizedExpectedOrigin === undefined
+          ? getEvalExpression(code)
+          : getGuardedEvalExpression(code, normalizedExpectedOrigin),
       returnByValue: true,
       timeout: timeoutMs,
     });
@@ -1161,6 +1264,7 @@ export const evaluateTabCode = async ({
 
 export const evalInTabWithScripting = async ({
   code,
+  expectedOrigin,
   frameId,
   scriptingApi,
   skipSerializabilityCheck = false,
@@ -1169,6 +1273,7 @@ export const evalInTabWithScripting = async ({
   world = 'ISOLATED',
 }: {
   readonly code: string;
+  readonly expectedOrigin?: string;
   /** One frame of the tab; absent runs in the top-level document. */
   readonly frameId?: number;
   readonly scriptingApi: BrowserScriptingApi;
@@ -1182,20 +1287,35 @@ export const evalInTabWithScripting = async ({
   readonly world?: TabEvalWorld;
 }): Promise<EvalTabResult> => {
   try {
+    const normalizedExpectedOrigin =
+      expectedOrigin === undefined ? undefined : toBrowserOrigin(expectedOrigin);
+
+    if (expectedOrigin !== undefined && normalizedExpectedOrigin === undefined) {
+      return failedOriginVerification(expectedOrigin);
+    }
+
     /*
      * Soft timeout only. withTimeout rejects this promise, but a runaway model-authored snippet
      * keeps running in the page's world after we report a timeout — scripting has no
      * cancellation primitive. The Chrome/CDP path passes a real timeout to Runtime.evaluate; this
      * one can't. Revisit if scripting ever gains enforced cancellation.
      */
+    const target = frameId === undefined ? { tabId } : { frameIds: [frameId], tabId };
     const [response] = await withTimeout(
       Promise.resolve(
-        scriptingApi.executeScript({
-          args: [code],
-          func: runInjectedEval,
-          target: frameId === undefined ? { tabId } : { frameIds: [frameId], tabId },
-          world,
-        })
+        normalizedExpectedOrigin === undefined
+          ? scriptingApi.executeScript({
+              args: [code],
+              func: runInjectedEval,
+              target,
+              world,
+            })
+          : scriptingApi.executeScript({
+              args: [code, normalizedExpectedOrigin],
+              func: runGuardedEval,
+              target,
+              world,
+            })
       ),
       timeoutMs
     );
@@ -1208,6 +1328,23 @@ export const evalInTabWithScripting = async ({
           detail === undefined ? 'Page evaluation failed.' : `Page evaluation failed: ${detail}`,
         ok: false,
       };
+    }
+
+    if (normalizedExpectedOrigin !== undefined) {
+      const envelope = response?.result;
+
+      if (!isGuardedEvalEnvelope(envelope)) {
+        return {
+          error: 'Page evaluation failed: the page returned no result.',
+          ok: false,
+        };
+      }
+
+      if (!envelope.ok) {
+        return { error: `Page evaluation failed: ${envelope.error}`, ok: false };
+      }
+
+      return toSerializableEvalResult(envelope.value, { skipSerializabilityCheck });
     }
 
     return toSerializableEvalResult(response?.result, { skipSerializabilityCheck });

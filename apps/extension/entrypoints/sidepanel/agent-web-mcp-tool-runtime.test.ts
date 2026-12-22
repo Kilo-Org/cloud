@@ -46,6 +46,7 @@ describe('sidepanel tab debugger transport', () => {
   const request = {
     caller: { kind: 'workflow', runId: 'run-1' },
     code: 'return 1;',
+    expectedOrigin: 'https://example.com',
     tabId: 7,
     type: EVAL_TAB_MESSAGE,
   } as const;

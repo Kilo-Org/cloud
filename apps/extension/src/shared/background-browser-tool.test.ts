@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
+  EVAL_TAB_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
@@ -679,6 +680,31 @@ describe('background extension global resolution', () => {
 });
 
 describe('background trusted-sender gate over the browser tool message', () => {
+  it('ignores an eval tab message that omits expectedOrigin', () => {
+    const listener = harness.onMessageListeners.at(-1);
+
+    expect(listener).toBeDefined();
+
+    const sendResponse = vi.fn();
+    const result = listener?.(
+      {
+        caller: { kind: 'workflow', runId: 'run-1' },
+        code: 'return 1;',
+        tabId: 7,
+        type: EVAL_TAB_MESSAGE,
+      },
+      {
+        id: 'kilo-test-extension-id',
+        origin: 'chrome-extension://kilo-test-extension-id',
+        url: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
+      },
+      sendResponse
+    );
+
+    expect(result).toBeUndefined();
+    expect(sendResponse).not.toHaveBeenCalled();
+  });
+
   it('ignores the browser tool message from a content-script sender', () => {
     const listener = harness.onMessageListeners.at(-1);
 

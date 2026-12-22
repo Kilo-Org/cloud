@@ -211,7 +211,7 @@
     "dependency-cruiser": "17.3.10",
     "dotenv": "catalog:",
     "drizzle-kit": "catalog:",
-    "graphql": "16.14.2",
+    "graphql": "17.1.0",
     "jest": "30.3.0",
     "knip": "6.39.0",
     "linkedom": "0.18.12",

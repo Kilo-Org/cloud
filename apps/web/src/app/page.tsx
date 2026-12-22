@@ -26,3 +26,4 @@ export default async function Home({ searchParams }: HomeProps) {
   }
   redirect(browserLandingPath(await getProfileRedirectPath(user)));
 }
+// arm64-bench

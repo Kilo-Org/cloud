@@ -1,8 +1,29 @@
+import { createRequire } from 'node:module';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { configDefaults, defineConfig } from 'vitest/config';
 
+// Same CJS fix the internal read proxy's worker tests use so `pg`'s
+// dependencies load under the workers test pool.
+function fixPgCjsDependencies() {
+  return {
+    name: 'fix-pg-cjs-dependencies',
+    enforce: 'pre' as const,
+    resolveId(source: string, importer?: string) {
+      if (importer === undefined) return undefined;
+      if (source === 'pg-protocol') {
+        return createRequire(importer).resolve('pg-protocol/dist/index.js');
+      }
+      if (source === 'pg-pool') {
+        return createRequire(importer).resolve(source);
+      }
+      return undefined;
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
+    fixPgCjsDependencies(),
     cloudflareTest({
       wrangler: { configPath: './wrangler.jsonc' },
       remoteBindings: false,

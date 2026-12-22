@@ -11,6 +11,7 @@ import {
   downloadsStoppedWithoutPermissionError,
   downloadTierOf,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOriginGranted,
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
@@ -4301,7 +4302,12 @@ export const createBrowserRuntime = ({
       keptFiles,
       ...(step === undefined
         ? {}
-        : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+        : {
+            step: {
+              argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+              tool: step.toolName,
+            },
+          }),
       ...(stepToken === undefined ? {} : { stepToken }),
     });
   };
@@ -4355,7 +4361,12 @@ export const createBrowserRuntime = ({
         // The carrying call did not start the file: the CLI has to bind the token to the step that did.
         ...(step === undefined
           ? {}
-          : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+          : {
+              step: {
+                argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                tool: step.toolName,
+              },
+            }),
         ...(stepToken === undefined ? {} : { stepToken }),
       }
     );
@@ -4654,7 +4665,9 @@ export const createBrowserRuntime = ({
         const stepArgumentsRecord =
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
         const stepToolName = stepInput?.toolName ?? toolName;
-        const stepHash = hashBrowserToolArguments(stepArgumentsRecord);
+        const stepHash = hashStepTokenArguments(stepArgumentsRecord);
+        // The wire correlation hash stays CLI-compatible; tokens bind the SHA-256 digest above.
+        const wireStepHash = hashBrowserToolArguments(stepArgumentsRecord);
         const issueSensitiveToken = (
           sensitive: BrowserSensitiveStep,
           /** The tab the step ran on: a `browser_tabs new` step runs on the tab it opened. */
@@ -4706,7 +4719,12 @@ export const createBrowserRuntime = ({
               error: DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
               ...(step === undefined
                 ? {}
-                : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+                : {
+                    step: {
+                      argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                      tool: step.toolName,
+                    },
+                  }),
               stepToken: token,
             }
           );
@@ -4793,7 +4811,7 @@ export const createBrowserRuntime = ({
 
           return needsPermissionOutcome(preflight.failure.items, {
             // This call is the step: the same shape everywhere, so the CLI has one rule.
-            step: { argumentsHash: stepHash, tool: stepToolName },
+            step: { argumentsHash: wireStepHash, tool: stepToolName },
             ...(preflight.sensitive === undefined
               ? {}
               : { stepToken: issueSensitiveToken(preflight.sensitive) }),
@@ -5275,6 +5293,7 @@ export const createBrowserRuntime = ({
                 // The tab the step runs on, which for `browser_tabs new` is the tab it opened: the repeat lands there.
                 tabId: runTabId,
                 toolName: stepToolName,
+                wireArgumentHash: wireStepHash,
               }
             : undefined;
         /** The navigation this call sent, when it sent one: its expectation is re-dated at the settle's entry. */
@@ -5876,7 +5895,7 @@ export const createBrowserRuntime = ({
               ? {}
               : {
                   step: {
-                    argumentsHash: downloadStep.argumentHash,
+                    argumentsHash: downloadStep.wireArgumentHash ?? downloadStep.argumentHash,
                     tool: downloadStep.toolName,
                   },
                 }),

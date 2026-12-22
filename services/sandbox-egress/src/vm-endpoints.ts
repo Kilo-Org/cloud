@@ -164,6 +164,17 @@ function bearerHandle(value: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
+/** Linux reserves TCP source ports 1-1023 for root / CAP_NET_BIND_SERVICE processes. */
+export function isPrivilegedSourcePort(port: number | undefined): boolean {
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port < 1024;
+}
+
+export type UnprivilegedVmEndpointEvent = {
+  path: '/launch' | '/stopped';
+  grant: AwsStackProxyGrant;
+  remotePort: number | undefined;
+};
+
 /**
  * Plain HTTP endpoints for sandbox VMs on AWS_STACK_PROXY_VM_PORT, reached before they trust the CA. The VM has no credential, so the source address selects its
  * grant. AWS source/destination checks stop a VM from using another VM's address.
@@ -182,8 +193,22 @@ export function createVmEndpointServer(input: {
     commitBytes: Uint8Array<ArrayBuffer>,
     signal: AbortSignal
   ): Promise<Response>;
+  /** Telemetry hook invoked during expand rollout when /launch or /stopped arrives from port >= 1024. */
+  onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
 }) {
   const now = input.now ?? (() => performance.now());
+  const onUnprivilegedPort =
+    input.onUnprivilegedPort ??
+    (({ path, grant }) => {
+      console.warn(
+        JSON.stringify({
+          event: 'vm_endpoint_unprivileged_source_port',
+          path,
+          instanceId: grant.instanceId,
+          allocationId: grant.allocationId,
+        })
+      );
+    });
   /** Concurrent signing handlers are bounded per source and process-wide. */
   const bodyReads = createInFlightLimiter(
     GIT_SIGN_MAX_BODY_READS,
@@ -222,6 +247,11 @@ export function createVmEndpointServer(input: {
     const grant = input.lookup(request.socket.remoteAddress);
     if (!grant) return new Response(null, { status: 403 });
     if (path === '/launch' && request.method === 'GET') {
+      // ponytail: reject unprivileged source ports (>= 1024) with 403 once the updated EC2
+      // Host AMI (launch-document.mjs) has rolled out and unprivileged hits drop to zero.
+      if (!isPrivilegedSourcePort(request.socket.remotePort)) {
+        onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+      }
       const source = sourceKey(request);
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
@@ -236,6 +266,11 @@ export function createVmEndpointServer(input: {
     const bodyless =
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
     if (path === '/stopped' && request.method === 'POST' && bodyless) {
+      // ponytail: reject unprivileged source ports (>= 1024) with 403 once the updated EC2
+      // Host AMI (launch-document.mjs) has rolled out and unprivileged hits drop to zero.
+      if (!isPrivilegedSourcePort(request.socket.remotePort)) {
+        onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+      }
       const source = sourceKey(request);
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { acceptInviteAction, type AcceptInviteState } from './actions';
 import { InviteSignOutButton } from './InviteSignOutButton';
@@ -22,12 +22,25 @@ export function AcceptInviteConfirmation({
     (previousState, formData) => acceptInviteAction(token, previousState, formData),
     null
   );
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const errorHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (state?.status === 'error') errorHeadingRef.current?.focus();
+  }, [state]);
 
   if (state?.status === 'error') {
     return (
       <div className="flex min-h-screen items-center justify-center">
-        <div className="max-w-md rounded-lg border border-red-200 bg-red-50 p-6 text-center">
-          <h1 className="mb-2 text-lg font-semibold text-red-800">
+        <div
+          className="max-w-md rounded-lg border border-red-200 bg-red-50 p-6 text-center"
+          role="alert"
+        >
+          <h1
+            ref={errorHeadingRef}
+            tabIndex={-1}
+            className="mb-2 text-lg font-semibold text-red-800 focus:outline-none"
+          >
             {state.requiresSso ? 'Organization SSO required' : 'Invitation Error'}
           </h1>
           <p className="text-red-600">
@@ -54,7 +67,11 @@ export function AcceptInviteConfirmation({
           account to the organization.
         </p>
         <form action={formAction}>
-          <Button type="submit" disabled={isPending} aria-busy={isPending || undefined}>
+          <Button
+            type="submit"
+            disabled={isPending || isSigningOut}
+            aria-busy={isPending || isSigningOut || undefined}
+          >
             {isPending ? 'Accepting…' : 'Accept invitation'}
           </Button>
         </form>
@@ -62,6 +79,9 @@ export function AcceptInviteConfirmation({
           callbackPath={callbackPath}
           requireSso={false}
           expectedUserId={userId}
+          variant="secondary"
+          disabled={isPending}
+          onBusyChange={setIsSigningOut}
         />
       </div>
     </div>

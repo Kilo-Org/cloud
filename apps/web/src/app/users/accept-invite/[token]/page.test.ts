@@ -352,6 +352,14 @@ describe('a successful acceptance', () => {
         'sec-fetch-site': 'same-origin',
       },
     ],
+    [
+      'a private-network HTTP host and Origin without x-forwarded-proto in development',
+      {
+        host: '192.168.1.20:3000',
+        origin: 'http://192.168.1.20:3000',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
   ])('accepts a same-origin submission from %s', async (_case, headers) => {
     const user = await insertTestUser();
     requestWith({ ...headers, cookie: await signInThroughUts(user) });
@@ -365,6 +373,63 @@ describe('a successful acceptance', () => {
       provider: undefined,
       ssoSourceOrganizationId: undefined,
     });
+  });
+
+  test('accepts an HTTP custom host and Origin matching the configured app URL without x-forwarded-proto', async () => {
+    const user = await insertTestUser();
+    const env = process.env as Record<string, string | undefined>;
+    const previousOverride = env.APP_URL_OVERRIDE;
+    const previousBrowserSessions = env.UTS_BROWSER_SESSIONS;
+    env.APP_URL_OVERRIDE = 'http://app.example.test:8080';
+    env.UTS_BROWSER_SESSIONS = 'off';
+    try {
+      legacySession(user, { authProvider: 'workos' });
+      requestWith({
+        host: 'app.example.test:8080',
+        origin: 'http://app.example.test:8080',
+        'sec-fetch-site': 'same-origin',
+        cookie: 'next-auth.session-token=x',
+      });
+      jest.mocked(acceptOrganizationInvite).mockResolvedValue({
+        success: true,
+        organizationId: 'org-123',
+      } as never);
+
+      await expect(acceptInvite()).rejects.toThrow('NEXT_REDIRECT:/organizations/org-123');
+      expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+        provider: 'workos',
+        ssoSourceOrganizationId: undefined,
+      });
+    } finally {
+      if (previousOverride === undefined) delete env.APP_URL_OVERRIDE;
+      else env.APP_URL_OVERRIDE = previousOverride;
+      if (previousBrowserSessions === undefined) delete env.UTS_BROWSER_SESSIONS;
+      else env.UTS_BROWSER_SESSIONS = previousBrowserSessions;
+    }
+  });
+
+  test('keeps HTTPS as the fallback for an unknown private-network host in production', async () => {
+    const user = await insertTestUser();
+    const cookie = await signInThroughUts(user);
+    const env = process.env as Record<string, string | undefined>;
+    const previousNodeEnv = env.NODE_ENV;
+    env.NODE_ENV = 'production';
+    try {
+      uts.calls.length = 0;
+      requestWith({
+        host: '192.168.1.20:3000',
+        origin: 'http://192.168.1.20:3000',
+        'sec-fetch-site': 'same-origin',
+        cookie,
+      });
+
+      await expect(acceptInvite()).rejects.toThrow(/same-origin/i);
+      expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+      expect(utsReads()).toBe(0);
+    } finally {
+      if (previousNodeEnv === undefined) delete env.NODE_ENV;
+      else env.NODE_ENV = previousNodeEnv;
+    }
   });
 });
 

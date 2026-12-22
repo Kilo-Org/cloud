@@ -22,9 +22,6 @@ vi.mock('expo-file-system', () => ({
     }
   },
 }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn(async (): Promise<string | null> => 'token-1'),
-}));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async (): Promise<string | null> => null),
   setItemAsync: vi.fn(async (): Promise<void> => undefined),

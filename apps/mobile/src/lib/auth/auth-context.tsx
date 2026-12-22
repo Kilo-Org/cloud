@@ -35,7 +35,6 @@ import { clearOrganizationSelection } from '@/lib/organization-selection-storage
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { clearActiveToken } from '@/lib/auth/token-owner';
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
@@ -281,7 +280,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         writeSignedOutSnapshotAndEnd();
         setAuthEpoch(currentAuthEpoch());
         setToken(undefined);
-        clearActiveToken();
         const epoch = currentAuthEpoch();
         // A sign-in superseded by a newer sign-in or sign-out while its
         // credential write was fenced must not clear the signed-out guard.
@@ -401,7 +399,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         beginAuthenticatedOwner();
         setAuthEpoch(currentAuthEpoch());
         setCurrentDeepLinkUserId(null);
-        clearActiveToken();
         try {
           await Promise.allSettled([
             // The next sign-in can belong to a different account.

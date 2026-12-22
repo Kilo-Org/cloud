@@ -14,6 +14,7 @@ import {
 } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
+import { handleLockedKeychainFixturePath } from '@/lib/locked-keychain-fixture';
 import {
   mobileAccessToken,
   type MobileUtsSession,
@@ -515,6 +516,43 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toThrow();
     expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
     remove();
+  });
+
+  it('drops the cached grant when protected data locks', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    session.tokens.set(PROFILE_SCOPE, {
+      value: 'cached-profile',
+      expiresAt: Date.now() + 600_000,
+    });
+    publishMobileGrant(session, epoch);
+    expect(await mobileAccessToken(PROFILE_SCOPE, origin, epoch)).toBe('cached-profile');
+
+    handleLockedKeychainFixturePath('/dev/locked-keychain/lock');
+    try {
+      await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+        code: 'resource_not_available',
+      });
+    } finally {
+      handleLockedKeychainFixturePath('/dev/locked-keychain/unlock');
+    }
+  });
+
+  it('clears the active in-memory grant when retiring without a stored record', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    session.tokens.set(PROFILE_SCOPE, {
+      value: 'cached-profile',
+      expiresAt: Date.now() + 600_000,
+    });
+    publishMobileGrant(session, epoch);
+    expect(await mobileAccessToken(PROFILE_SCOPE, origin, epoch)).toBe('cached-profile');
+
+    await retireMobileGrant();
+
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
   });
 
   it('durably retires a refused grant from a headless renewal with no refusal handler mounted', async () => {

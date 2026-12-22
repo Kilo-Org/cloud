@@ -528,6 +528,11 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
   active = { session, epoch, renewals: new Map(), startupBatchRefused: false };
 }
 
+/** Drops the in-memory grant without touching the durable record (for example, locked keychain). */
+export function clearActiveMobileGrant(): void {
+  active = undefined;
+}
+
 export async function retireMobileGrant(): Promise<void> {
   await purgeRetiredStagingGrant();
   let record: z.infer<typeof recordSchema> | null = null;
@@ -551,11 +556,12 @@ export async function retireMobileGrant(): Promise<void> {
       }
     }
     await deleteStoredValue(storeKey(), storageOptions());
-    active = undefined;
+    clearActiveMobileGrant();
     return;
   }
   const refreshToken = record?.refreshToken;
   if (!refreshToken) {
+    clearActiveMobileGrant();
     return;
   }
   await writeStoredValue(
@@ -567,7 +573,7 @@ export async function retireMobileGrant(): Promise<void> {
     }),
     storageOptions()
   );
-  active = undefined;
+  clearActiveMobileGrant();
   // If the network is down, the durable retirement cannot restore the account.
   // The next sign-in retries revocation before it can replace this record.
   await clearRevokedRecord(refreshToken, record?.key).catch(() => undefined);

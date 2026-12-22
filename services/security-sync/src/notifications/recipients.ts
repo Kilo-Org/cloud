@@ -8,12 +8,23 @@ export type SecurityNotificationOwner =
 
 export type SecurityNotificationOwnerKey = `org:${string}` | `user:${string}`;
 
+export const SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX = 'org:';
+export const SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX = 'user:';
+
+export function organizationNotificationOwnerKey(organizationId: string): `org:${string}` {
+  return `${SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX}${organizationId}`;
+}
+
+export function userNotificationOwnerKey(userId: string): `user:${string}` {
+  return `${SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX}${userId}`;
+}
+
 export function securityNotificationOwnerKey(
   owner: SecurityNotificationOwner
 ): SecurityNotificationOwnerKey {
   return isOrganizationNotificationOwner(owner)
-    ? `org:${owner.organizationId}`
-    : `user:${owner.userId}`;
+    ? organizationNotificationOwnerKey(owner.organizationId)
+    : userNotificationOwnerKey(owner.userId);
 }
 
 export function isOrganizationNotificationOwner(
@@ -66,7 +77,7 @@ export async function resolveNotificationRecipientUserIdsForOwners(
       );
 
     for (const row of rows) {
-      recipients.get(`user:${row.id}`)?.add(row.id);
+      recipients.get(userNotificationOwnerKey(row.id))?.add(row.id);
     }
   }
 
@@ -90,7 +101,7 @@ export async function resolveNotificationRecipientUserIdsForOwners(
       );
 
     for (const row of rows) {
-      recipients.get(`org:${row.organizationId}`)?.add(row.userId);
+      recipients.get(organizationNotificationOwnerKey(row.organizationId))?.add(row.userId);
     }
   }
 

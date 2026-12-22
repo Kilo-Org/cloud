@@ -26,6 +26,7 @@ export * from './public-worktree-projection';
 export * from './hosted-workspace-pull-request';
 export * from './session-share';
 export * from './session-fields';
+export * from './latest-run-failure-kind';
 export * from './session-title';
 export * from './message-id';
 export * from './kilo-session-id';

@@ -9,10 +9,12 @@ import { z } from 'zod';
  * `script_name: "sts"`, bypassing every HTTP/broker identity check. Each STS-internal RPC
  * call therefore carries a short-lived HMAC token keyed by STS's own Worker secret
  * `STS_DO_CAPABILITY_KEY` (a plain Worker secret, never stored in an Infisical bundle, so no
- * workload can read it): `base64url(HMAC-SHA256(key, "sts-do-v1\n<Class>\n<method>\n` +
- * `<objectName>\n<floor(nowMs/30000)>"))`. The token binds the object class, the method and
- * the object's own name, so a token minted for one object or method never verifies for
- * another, and it lives at most three 30-second buckets.
+ * workload can read it): `base64url(HMAC-SHA384(key, "sts-do-v2\n<Class>\n<method>\n` +
+ * `<objectName>\n<floor(nowMs/30000)>"))` prefixed with `v2.`. Verification also accepts
+ * legacy unprefixed v1 tokens (`base64url(HMAC-SHA256(key, "sts-do-v1\n..."))`) during drain.
+ * The token binds the object class, the method and the object's own name, so a token minted
+ * for one object or method never verifies for another, and it lives at most three 30-second
+ * buckets.
  *
  * A secret write ships a new Worker version, but callers and object instances can run
  * different versions for minutes, so a key change is zero-downtime only through the staged

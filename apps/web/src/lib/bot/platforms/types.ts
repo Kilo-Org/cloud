@@ -30,6 +30,13 @@ export type BotPlatform = {
   platform: Platform;
   documentationUrl: string;
   usesGenericLinkAccountRoute?: boolean;
+  /**
+   * True when `promptLinkAccount` posts a visible reply directly into the
+   * thread (GitHub, Linear) rather than an ephemeral prompt (Slack). Callers
+   * that invoke `promptLinkAccount` during a reconnect skip posting a
+   * redundant follow-up reconnect message when this is true.
+   */
+  postsLinkPromptToThread?: boolean;
   getIdentity(params: { thread: Thread; message: Message }): Promise<PlatformIdentity>;
   isEnabledForBot(integration: PlatformIntegration): boolean;
   /**

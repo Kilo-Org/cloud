@@ -5,6 +5,7 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
 }));
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
+import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agentConfigLockKey } from '@/lib/agent-config/db/agent-configs';
@@ -23,6 +24,7 @@ import {
   getCodeReviewActionRequiredRecoveryHref,
   getCodeReviewActionRequiredState,
 } from './action-required';
+import type * as ActionRequiredSharedModule from './action-required-shared';
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from './action-required-shared';
 
 describe('classifyCodeReviewActionRequiredFailure', () => {
@@ -208,6 +210,49 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
         'Repository clone timed out: termination hard_timeout, elapsed 300041ms'
       )
     ).toBeNull();
+  });
+
+  it('routes GitHub IP allow-list copy and recovery from the shared rejection code', () => {
+    const copy = getCodeReviewActionRequiredCopy('github_ip_allow_list');
+
+    expect(copy.checkTitle).toBe('Code Reviewer disabled: IP allow list');
+    expect(getCodeReviewActionRequiredRecoveryHref('github_ip_allow_list')).toBe(
+      `mailto:${SUPPORT_EMAIL}?subject=GitHub%20IP%20allow%20list%20for%20Code%20Reviewer`
+    );
+  });
+
+  it('derives GitHub IP allow-list copy and recovery from the shared rejection constant', () => {
+    const sentinel = 'github_ip_allow_list_sentinel';
+    jest.isolateModules(() => {
+      jest.doMock('@kilocode/worker-utils/github-authorization', () => ({
+        ...jest.requireActual('@kilocode/worker-utils/github-authorization'),
+        GITHUB_IP_ALLOW_LIST: sentinel,
+      }));
+      jest.doMock('@kilocode/app-shared/code-review', () => ({
+        ...jest.requireActual('@kilocode/app-shared/code-review'),
+        getCodeReviewActionRequiredCopy: () => ({
+          title: 'title',
+          description: 'description',
+          recoveryLabel: 'recovery',
+        }),
+      }));
+      const isolated =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('./action-required-shared') as typeof ActionRequiredSharedModule;
+      const reason = sentinel as Parameters<
+        typeof isolated.getCodeReviewActionRequiredRecoveryHref
+      >[0];
+
+      expect(isolated.getCodeReviewActionRequiredRecoveryHref(reason)).toBe(
+        `mailto:${SUPPORT_EMAIL}?subject=GitHub%20IP%20allow%20list%20for%20Code%20Reviewer`
+      );
+      expect(isolated.getCodeReviewActionRequiredCopy(reason)).toMatchObject({
+        checkTitle: 'Code Reviewer disabled: IP allow list',
+        gitlabDescription: 'Code Reviewer disabled: GitHub IP allow list blocks Kilo',
+      });
+    });
+    jest.dontMock('@kilocode/worker-utils/github-authorization');
+    jest.dontMock('@kilocode/app-shared/code-review');
   });
 
   it('routes GitLab project access recovery to GitLab integrations', () => {

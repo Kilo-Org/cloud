@@ -1,4 +1,5 @@
 import type { SessionDataItem } from '../types/session-sync';
+import type { SessionMetricsParams, TerminationReasons } from '@kilocode/worker-utils';
 import {
   storedAssistantMessageSchema,
   storedCompactionPartSchema,
@@ -14,7 +15,7 @@ const POST_CLOSE_DRAIN_MS = 5 * 1000;
 
 export { INACTIVITY_TIMEOUT_MS, POST_CLOSE_DRAIN_MS };
 
-export type TerminationReason = 'completed' | 'error' | 'interrupted' | 'abandoned' | 'unknown';
+export type TerminationReason = (typeof TerminationReasons)[number];
 
 export type SessionCloseReason = Extract<
   SessionDataItem,
@@ -32,34 +33,12 @@ export function terminationReasonForClose(reason: SessionCloseReason): Terminati
   return reason === 'superseded' ? 'completed' : reason;
 }
 
-export type SessionMetrics = {
-  sessionDurationMs: number;
-  timeToFirstResponseMs: number | undefined;
-  totalTurns: number;
-  totalSteps: number;
-  toolCallsByType: Record<string, number>;
-  toolErrorsByType: Record<string, number>;
-  totalErrors: number;
-  errorsByType: Record<string, number>;
-  stuckToolCallCount: number;
-  totalTokens: {
-    input: number;
-    output: number;
-    reasoning: number;
-    cacheRead: number;
-    cacheWrite: number;
-  };
-  totalCost: number;
-  compactionCount: number;
-  autoCompactionCount: number;
-  terminationReason: TerminationReason;
-  platform: string;
+export type SessionMetrics = Omit<
+  SessionMetricsParams,
+  'kiloUserId' | 'sessionId' | 'organizationId' | 'model' | 'ingestVersion'
+> & {
+  /** The emitting session's organization, kept undefined when the session has none. */
   organizationId: string | undefined;
-  /**
-   * True when the counted figures cover only the newest part of the session: the scan that
-   * produced them stopped at its read ceiling.
-   */
-  metricsBounded: boolean;
 };
 
 // -- Core aggregation --

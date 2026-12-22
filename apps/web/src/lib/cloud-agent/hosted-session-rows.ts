@@ -12,6 +12,7 @@ import {
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isDefaultSessionTitle,
   sessionIdSchema,
+  type LatestRunFailureKind,
 } from '@kilocode/session-ingest-contracts';
 import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import {
@@ -249,7 +250,7 @@ export async function readHostedSessionCandidates(
 
 export type HostedSessionRow = CliSessionV2 & {
   latest_run_status: CloudAgentSessionRunStatus | null;
-  latest_run_failure_kind: 'failed' | 'system_interrupted' | null;
+  latest_run_failure_kind: LatestRunFailureKind | null;
   latest_run_terminal_at: string | null;
 };
 

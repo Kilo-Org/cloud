@@ -451,6 +451,20 @@ describe('migration 0455 makes the webhook event bodies nullable', () => {
   });
 });
 
+it('keeps legacy usage metadata lookups free of foreign key checks', async () => {
+  // The snapshot alone cannot detect a drop skipped by a catalog guard on a truncated name.
+  const result = await schemaTestDb.db.execute(sql`
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'public.microdollar_usage_metadata'::regclass AND contype = 'f'
+      AND confrelid IN (
+        'public.http_user_agent'::regclass, 'public.http_ip'::regclass,
+        'public.vercel_ip_city'::regclass, 'public.vercel_ip_country'::regclass,
+        'public.ja4_digest'::regclass
+      )
+  `);
+  expect(result.rows).toEqual([]);
+});
+
 describe('microdollar_usage_v2', () => {
   it('covers the combined legacy schema except for deliberately replaced or retired fields', async () => {
     const columns = await schemaTestDb.db.execute<{

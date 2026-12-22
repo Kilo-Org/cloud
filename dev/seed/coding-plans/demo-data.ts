@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   byok_api_keys,
@@ -12,6 +12,10 @@ import {
 import { inArray, like } from 'drizzle-orm';
 
 import { createByokEnvelope } from '../lib/byok';
+import {
+  codingPlanCredentialFingerprint,
+  requireCodingPlanFingerprintKey,
+} from '../lib/coding-plan-fingerprint';
 import { sealInventoryCredential } from '../lib/coding-plan-inventory-credential';
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
 import { normalizeSeedEmail } from '../lib/email';
@@ -275,19 +279,6 @@ function requireScenario(value: string | undefined): string {
   return scenario.toLowerCase();
 }
 
-function requireEncryptionKey(): Buffer {
-  const keyBase64 = process.env.BYOK_ENCRYPTION_KEY;
-  if (!keyBase64) {
-    throw new Error('BYOK_ENCRYPTION_KEY is not configured');
-  }
-
-  const key = Buffer.from(keyBase64, 'base64');
-  if (key.length !== 32) {
-    throw new Error('BYOK_ENCRYPTION_KEY must decode to 32 bytes');
-  }
-  return key;
-}
-
 function addDays(baseDate: Date, days: number): string {
   const result = new Date(baseDate);
   result.setUTCDate(result.getUTCDate() + days);
@@ -302,10 +293,6 @@ function addHours(baseDate: Date, hours: number): string {
 
 function idempotencyFingerprint(idempotencyKey: string): string {
   return createHash('sha256').update(idempotencyKey).digest('hex');
-}
-
-function credentialFingerprint(plaintext: string, key: Buffer): string {
-  return createHmac('sha256', key).update(plaintext).digest('hex');
 }
 
 function seedUserId(scenario: string, slug: UserSlug): string {
@@ -450,7 +437,7 @@ async function createStripeCustomers(scenario: string): Promise<Record<UserSlug,
   return completeStripeCustomerIds;
 }
 
-async function seedScenario(scenario: string, key: Buffer, users: SeedUser[]): Promise<SeedResult> {
+async function seedScenario(scenario: string, key: string, users: SeedUser[]): Promise<SeedResult> {
   const now = new Date();
   const db = getSeedDb();
   const inventoryFixtures = makeInventoryFixtures();
@@ -516,7 +503,7 @@ async function seedScenario(scenario: string, key: Buffer, users: SeedUser[]): P
           provider_id: PROVIDER_ID,
           upstream_plan_id: upstreamPlanId(scenario, fixture.slug),
           ...credential.columns,
-          credential_fingerprint: credentialFingerprint(plaintext, key),
+          credential_fingerprint: codingPlanCredentialFingerprint(key, plaintext),
           status: fixture.status,
           assigned_to_user_id: assignedUser?.id ?? null,
           assigned_at: assignedUser ? addDays(now, -20) : null,
@@ -695,7 +682,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
 
   const scenario = requireScenario(rawScenario);
-  const key = requireEncryptionKey();
+  const key = requireCodingPlanFingerprintKey();
   assertLocalSeedDatabase('coding-plans:demo-data');
   const oldStripeCustomerIds = await cleanupScenario(scenario);
   await Promise.all(oldStripeCustomerIds.map(customerId => deleteSeedStripeCustomer(customerId)));

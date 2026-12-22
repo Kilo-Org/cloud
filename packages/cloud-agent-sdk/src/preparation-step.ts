@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { PREPARATION_OUTPUT_TAIL_MAX_BYTES } from './limits';
+import { PREPARATION_OUTPUT_TAIL_MAX_BYTES, PREPARATION_SNAPSHOT_TIMESTAMP_MAX } from './limits';
 
 export const PREPARATION_MAX_DETAIL_LENGTH = 16_384;
 
@@ -29,7 +29,12 @@ export const preparationStepSchema = z.object({
   completedAt: z.number().optional(),
   revision: z.number(),
   latestDetail: z.string().max(PREPARATION_MAX_DETAIL_LENGTH).optional(),
-  snapshotCapturedAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+  snapshotCapturedAt: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(PREPARATION_SNAPSHOT_TIMESTAMP_MAX)
+    .optional(),
   safeError: z.string().optional(),
   command: z.string().optional(),
   commandIndex: z.number().optional(),

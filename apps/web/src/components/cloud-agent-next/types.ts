@@ -9,6 +9,7 @@
  */
 
 import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
+import type { LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 
 import type { AssociatedPr } from './utils/github-pr-link';
@@ -302,7 +303,7 @@ export type StoredSession = {
   worktreeId?: string | null;
   sessionStatus?: string | null;
   sessionStatusUpdatedAt?: string | null;
-  latestRunFailureKind?: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind?: LatestRunFailureKind | null;
   latestRunTerminalAt?: string | null;
   /**
    * Associated GitHub pull request for this session's own verified link, if

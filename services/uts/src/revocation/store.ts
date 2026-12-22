@@ -72,7 +72,9 @@ export async function revocationFeedWatermark(tx: UtsDb): Promise<number> {
     .select({ rev: revocationFeedMeta.rev })
     .from(revocationFeedMeta)
     .where(eq(revocationFeedMeta.id, 1));
-  return row?.rev ?? 0;
+  // `identityStoreTypes` decodes int8 as BigInt and Drizzle's number-mode bigint mapper passes
+  // non-string driver values through unchanged, so coerce to the declared number contract.
+  return Number(row?.rev ?? 0);
 }
 
 /**

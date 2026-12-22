@@ -1,9 +1,9 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
-import type { IdentityStore } from '../../src/db/client';
+import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { FEED_MAX_ENTRIES } from '../../src/revocation/entries';
-import { readFeedEntries } from '../../src/revocation/store';
+import { readFeedEntries, revocationFeedWatermark } from '../../src/revocation/store';
 
 const T0 = 1_800_000_000_000;
 const dialect = new PgDialect();
@@ -152,5 +152,28 @@ describe('readFeedEntries', () => {
       const { store } = fakeStore([row]);
       await expect(readFeedEntries(store, { kind: 'since', afterSeq: 0 })).rejects.toThrow();
     }
+  });
+});
+
+describe('revocationFeedWatermark', () => {
+  function fakeTx(rows: readonly { rev: unknown }[]) {
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: async () => rows,
+        }),
+      }),
+    } as unknown as UtsDb;
+    return tx;
+  }
+
+  it('returns a number when the driver decodes int8 as BigInt', async () => {
+    const rev = await revocationFeedWatermark(fakeTx([{ rev: 42n }]));
+    expect(rev).toBe(42);
+    expect(typeof rev).toBe('number');
+  });
+
+  it('returns zero when the singleton meta row is absent', async () => {
+    await expect(revocationFeedWatermark(fakeTx([]))).resolves.toBe(0);
   });
 });

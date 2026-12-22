@@ -293,12 +293,8 @@ describe('SSF shared identity-store session', () => {
     };
   }
 
-  it('reuses one connection and one transaction across lookup and ordered operations', async () => {
-    const { client, queries } = fakeClient(query =>
-      /^\s*(BEGIN|COMMIT|ROLLBACK)\b/i.test(query.text) ? [] : [['account-1']]
-    );
-    const state = { held: false, connections: 0 };
-    const session = {
+  function sharedSession(client: pg.Client, state: { held: boolean; connections: number }) {
+    return {
       scope: async <Result>(work: () => Promise<Result>): Promise<Result> => {
         try {
           return await work();
@@ -318,7 +314,14 @@ describe('SSF shared identity-store session', () => {
         state.held = false;
       },
     };
-    dbClient.createIdentityStoreSession.mockReturnValue(session);
+  }
+
+  it('reuses one connection across lookup and per-account bounded transactions', async () => {
+    const { client, queries } = fakeClient(query =>
+      /^\s*(BEGIN|COMMIT|ROLLBACK)\b/i.test(query.text) ? [] : [['account-1']]
+    );
+    const state = { held: false, connections: 0 };
+    dbClient.createIdentityStoreSession.mockReturnValue(sharedSession(client, state));
     dbClient.withIdentityStore.mockImplementation(
       async (
         _connection: string,
@@ -333,7 +336,10 @@ describe('SSF shared identity-store session', () => {
     ssfStoreMocks.lockSubject.mockImplementation(async (_tx: unknown, subject: string) => {
       events.push(`lock:${subject}`);
     });
-    ssfStoreMocks.revocationFeedWatermark.mockResolvedValueOnce(5).mockResolvedValueOnce(9);
+    ssfStoreMocks.revocationFeedWatermark
+      .mockResolvedValueOnce(5)
+      .mockResolvedValueOnce(9)
+      .mockResolvedValueOnce(12);
     ssfStoreMocks.applySubjectOperation.mockImplementation(
       async (
         _tx: unknown,
@@ -350,6 +356,7 @@ describe('SSF shared identity-store session', () => {
     expect(store.scope).toBeTypeOf('function');
     const inputs = [
       operationInput('account-b', 'end-browser-sessions', '00000000-0000-8000-8000-000000000002'),
+      operationInput('account-b', 'end-device-sessions', '00000000-0000-8000-8000-000000000003'),
       operationInput('account-a', 'end-device-sessions', '00000000-0000-8000-8000-000000000001'),
     ];
 
@@ -363,30 +370,75 @@ describe('SSF shared identity-store session', () => {
     });
 
     expect(result.accounts).toEqual(['account-1']);
-    expect(result.rows).toHaveLength(2);
+    expect(result.rows).toHaveLength(3);
     expect(state.connections).toBe(1);
-    expect(queries.filter(query => /^\s*BEGIN\b/i.test(query.text))).toHaveLength(1);
-    expect(events).toEqual(['lock:account-a', 'lock:account-b', 'account-b:5', 'account-a:9']);
-    expect(ssfStoreMocks.applySubjectOperation.mock.calls.map(call => call[3])).toEqual([5, 9]);
+    expect(queries.filter(query => /^\s*BEGIN\b/i.test(query.text))).toHaveLength(2);
+    expect(queries.filter(query => /^\s*COMMIT\b/i.test(query.text))).toHaveLength(2);
+    expect(events).toEqual([
+      'lock:account-b',
+      'account-b:5',
+      'account-b:9',
+      'lock:account-a',
+      'account-a:12',
+    ]);
+    expect(ssfStoreMocks.applySubjectOperation.mock.calls.map(call => call[3])).toEqual([5, 9, 12]);
+  });
+
+  it('commits each account transaction independently when a later account fails', async () => {
+    const { client, queries } = fakeClient(query =>
+      /^\s*(BEGIN|COMMIT|ROLLBACK)\b/i.test(query.text) ? [] : [['account-1']]
+    );
+    const state = { held: false, connections: 0 };
+    dbClient.createIdentityStoreSession.mockReturnValue(sharedSession(client, state));
+    const failure = new Error('lock timeout');
+    const applied: string[] = [];
+    ssfStoreMocks.applySubjectOperation.mockImplementation(
+      async (_tx: unknown, input: OperationInput): Promise<OperationRow> => {
+        applied.push(input.subject);
+        if (input.subject === 'account-b') throw failure;
+        return { outcome: 'applied', feedEntries: [] };
+      }
+    );
+    const deps = ssfDeps(env, { waitUntil: () => undefined }, config, [transmitter]);
+    const store = deps.store!;
+
+    await expect(
+      store.scope!(() =>
+        store.applyOperations([
+          operationInput(
+            'account-a',
+            'end-browser-sessions',
+            '00000000-0000-8000-8000-000000000001'
+          ),
+          operationInput(
+            'account-b',
+            'end-device-sessions',
+            '00000000-0000-8000-8000-000000000002'
+          ),
+          operationInput(
+            'account-c',
+            'end-device-sessions',
+            '00000000-0000-8000-8000-000000000003'
+          ),
+        ])
+      )
+    ).rejects.toBe(failure);
+
+    expect(applied).toEqual(['account-a', 'account-b']);
+    expect(state.connections).toBe(1);
+    expect(queries.filter(query => /^\s*BEGIN\b/i.test(query.text))).toHaveLength(2);
+    expect(queries.filter(query => /^\s*COMMIT\b/i.test(query.text))).toHaveLength(1);
+    expect(queries.filter(query => /^\s*ROLLBACK\b/i.test(query.text))).toHaveLength(1);
+    const control = queries
+      .map(query => query.text.trim().split(/\s+/)[0]?.replace(/;.*$/, '').toUpperCase())
+      .filter(step => step === 'BEGIN' || step === 'COMMIT' || step === 'ROLLBACK');
+    expect(control).toEqual(['BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK']);
   });
 
   it('opens no connection or transaction for empty operations', async () => {
     const { client, queries } = fakeClient();
     const state = { held: false, connections: 0 };
-    dbClient.createIdentityStoreSession.mockReturnValue({
-      scope: async <Result>(work: () => Promise<Result>) => await work(),
-      access: async <Result>(work: (store: IdentityStore) => Promise<Result>) => {
-        if (!state.held) {
-          state.held = true;
-          state.connections += 1;
-        }
-        return await work(new IdentityStore(client));
-      },
-      track: <Result>(work: Promise<Result>) => work,
-      release: () => {
-        state.held = false;
-      },
-    });
+    dbClient.createIdentityStoreSession.mockReturnValue(sharedSession(client, state));
     dbClient.withIdentityStore.mockImplementation(
       async (
         _connection: string,

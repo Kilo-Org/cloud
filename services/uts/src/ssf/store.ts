@@ -100,28 +100,40 @@ export function lookupSsfAccounts(
 }
 
 /**
- * Applies one SSF event's ordered operations in one transaction over the shared identity-store
- * connection. Subject locks are taken in ascending order up front so concurrent events touching
- * overlapping accounts cannot deadlock; each operation reads only the revocation feed entries
- * written after the previous operation's feed watermark.
+ * Applies one SSF event's ordered operations grouped per account, each group in its own bounded
+ * transaction over the shared identity-store connection. Bounding each transaction to one account
+ * keeps the global revocation-feed serialization point (the singleton `uts.revocation_feed_meta`
+ * row stamped by `uts.revocations`) and the transaction timeout budget off unrelated accounts, so
+ * one slow or failing account cannot roll back another account's operations. Each operation reads
+ * only the revocation feed entries written after its feed watermark.
  */
-export function applySsfOperations(
+export async function applySsfOperations(
   session: IdentityStoreSession,
   inputs: readonly OperationInput[]
 ): Promise<OperationRow[]> {
-  if (inputs.length === 0) return Promise.resolve([]);
-  return session.access(store =>
-    store.transaction(async tx => {
-      const subjects = [...new Set(inputs.map(input => input.subject))].sort();
-      for (const subject of subjects) await lockSubject(tx, subject);
-      const rows: OperationRow[] = [];
-      for (const input of inputs) {
-        const afterFeedSeq = await revocationFeedWatermark(tx);
-        rows.push(await applySubjectOperation(tx, input, 'credential', afterFeedSeq));
-      }
-      return rows;
-    })
-  );
+  if (inputs.length === 0) return [];
+  const inputsBySubject = new Map<string, OperationInput[]>();
+  for (const input of inputs) {
+    const group = inputsBySubject.get(input.subject);
+    if (group === undefined) inputsBySubject.set(input.subject, [input]);
+    else group.push(input);
+  }
+  const rows: OperationRow[] = [];
+  for (const [subject, subjectInputs] of inputsBySubject) {
+    const subjectRows = await session.access(store =>
+      store.transaction(async tx => {
+        await lockSubject(tx, subject);
+        const applied: OperationRow[] = [];
+        for (const input of subjectInputs) {
+          const afterFeedSeq = await revocationFeedWatermark(tx);
+          applied.push(await applySubjectOperation(tx, input, 'credential', afterFeedSeq));
+        }
+        return applied;
+      })
+    );
+    rows.push(...subjectRows);
+  }
+  return rows;
 }
 
 /** The receiver over this environment's issuer, key fetch, and identity store. */

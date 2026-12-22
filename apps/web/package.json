@@ -208,7 +208,7 @@
     "@types/semver": "7.7.1",
     "@typescript/native-preview": "catalog:",
     "babel-plugin-react-compiler": "1.0.0",
-    "dependency-cruiser": "17.3.10",
+    "dependency-cruiser": "18.9.1",
     "dotenv": "catalog:",
     "drizzle-kit": "catalog:",
     "graphql": "17.1.0",

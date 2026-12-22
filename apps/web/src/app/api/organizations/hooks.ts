@@ -7,6 +7,7 @@ import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/or
 import { z } from 'zod';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import type { SubscriptionWithPeriod } from '@/components/organizations/subscription/types';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   accountQueryRetryDelay,
   retryTransientAccountQuery,
@@ -64,7 +65,7 @@ export function useSubOrganizationOverview(id: string) {
 type SubOrganizationPeopleFilters = {
   search?: string;
   subOrganizationId?: string;
-  role?: 'owner' | 'admin' | 'billing_manager' | 'member';
+  role?: OrganizationRole;
   status?: 'accepted' | 'pending';
   assignment?: 'assigned' | 'unassigned';
   sortBy?: 'identity' | 'parentRole' | 'membershipCount';

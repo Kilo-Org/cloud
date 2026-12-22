@@ -36,6 +36,49 @@ export const emptySummary = {
   error: null,
 } satisfies z.infer<typeof briefingSummarySchema>;
 
+type BriefingSelector = Pick<typeof db, 'select'>;
+
+/** Accessible briefing contexts for many users in one membership query. */
+export async function briefingContextsByUsers(
+  userIds: readonly string[],
+  executor: BriefingSelector = db
+): Promise<Map<string, BriefingContext[]>> {
+  const uniqueIds = [...new Set(userIds)];
+  const contexts = new Map<string, BriefingContext[]>();
+  for (const userId of uniqueIds) {
+    contexts.set(userId, [{ id: 'personal', organizationId: null, name: 'Personal' }]);
+  }
+  if (!uniqueIds.length) return contexts;
+  const rows = await executor
+    .select({
+      userId: organization_memberships.kilo_user_id,
+      id: organizations.id,
+      name: organizations.name,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        inArray(organization_memberships.kilo_user_id, uniqueIds)
+      )
+    )
+    .where(
+      and(
+        isNull(organizations.deleted_at),
+        sql`${organization_memberships.role} <> 'billing_manager'`
+      )
+    );
+  for (const row of rows) {
+    contexts.get(row.userId)?.push({
+      id: row.id,
+      organizationId: row.id,
+      name: row.name,
+    });
+  }
+  return contexts;
+}
+
 export async function briefingContexts(userId: string): Promise<BriefingContext[]> {
   const rows = await db
     .select({ id: organizations.id, name: organizations.name })
@@ -228,12 +271,12 @@ export async function briefingContextSettings(
       setting?.max_spend_microdollars ?? DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
   };
 }
-type SourceSession = Pick<
+export type BriefingSourceSession = Pick<
   typeof cli_sessions_v2.$inferSelect,
   'session_id' | 'organization_id' | 'briefing_excerpt_scope_changed_at'
 >;
 
-function briefingSourceIds(facts: BriefingFacts): string[] {
+export function briefingSourceIds(facts: BriefingFacts): string[] {
   return [
     ...new Set([
       ...facts.sessions.map(session => session.sessionId),
@@ -246,7 +289,7 @@ function briefingSourceIds(facts: BriefingFacts): string[] {
 async function sourceSessionsById(
   userId: string,
   ids: string[]
-): Promise<Map<string, SourceSession>> {
+): Promise<Map<string, BriefingSourceSession>> {
   if (!ids.length) return new Map();
   const sessions = await db
     .select({
@@ -266,8 +309,8 @@ async function sourceSessionsById(
 // partially disclosed or refreshed).
 function sourcesRemainAccessible(
   row: BriefingReportRow,
-  ids: string[],
-  sessions: Map<string, SourceSession>
+  ids: readonly string[],
+  sessions: ReadonlyMap<string, BriefingSourceSession>
 ): boolean {
   const capturedAt = Date.parse(row.captured_at);
   return ids.every(id => {
@@ -279,6 +322,50 @@ function sourcesRemainAccessible(
         Date.parse(session.briefing_excerpt_scope_changed_at) <= capturedAt)
     );
   });
+}
+
+/** Prefetches source-scope state for many (user, session) pairs in one query. */
+export async function sourceSessionsByUserIds(
+  userIds: readonly string[],
+  ids: readonly string[]
+): Promise<Map<string, Map<string, BriefingSourceSession>>> {
+  const uniqueUserIds = [...new Set(userIds)];
+  const uniqueIds = [...new Set(ids)];
+  const byUser = new Map<string, Map<string, BriefingSourceSession>>();
+  if (!uniqueUserIds.length || !uniqueIds.length) return byUser;
+  const sessions = await db
+    .select({
+      kilo_user_id: cli_sessions_v2.kilo_user_id,
+      session_id: cli_sessions_v2.session_id,
+      organization_id: cli_sessions_v2.organization_id,
+      briefing_excerpt_scope_changed_at: cli_sessions_v2.briefing_excerpt_scope_changed_at,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        inArray(cli_sessions_v2.kilo_user_id, uniqueUserIds),
+        inArray(cli_sessions_v2.session_id, uniqueIds)
+      )
+    );
+  for (const session of sessions) {
+    let userSessions = byUser.get(session.kilo_user_id);
+    if (!userSessions) {
+      userSessions = new Map();
+      byUser.set(session.kilo_user_id, userSessions);
+    }
+    userSessions.set(session.session_id, session);
+  }
+  return byUser;
+}
+
+export function briefingSourcesRemainAccessible(
+  row: BriefingReportRow,
+  ids: readonly string[],
+  sessions: ReadonlyMap<string, BriefingSourceSession> | undefined
+): boolean {
+  return (
+    ids.length === 0 || (sessions !== undefined && sourcesRemainAccessible(row, ids, sessions))
+  );
 }
 
 export async function assertBriefingSourcesAccessible(
@@ -295,7 +382,7 @@ export async function assertBriefingSourcesAccessible(
   const facts = options?.facts ?? briefingFactsSchema.parse(row.facts);
   const ids = briefingSourceIds(facts);
   const sessions = await sourceSessionsById(row.kilo_user_id, ids);
-  if (!sourcesRemainAccessible(row, ids, sessions))
+  if (!briefingSourcesRemainAccessible(row, ids, sessions))
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: 'Briefing sources are no longer accessible',

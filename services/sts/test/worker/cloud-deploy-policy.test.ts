@@ -196,11 +196,28 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ).toBe(true);
   });
 
-  it('scopes o11y to its pinned script tag in the shared deploy policy', () => {
+  it('scopes o11y to its pinned script tag and narrowed groups in the shared deploy policy', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
     expect(shared.intendedScripts).toContain('o11y');
     expect(shared.scriptTags?.o11y).toBe('fa9a63ef34fa44b0b1864607e03bcb56');
+    expect(shared.permissionGroupsByScript?.o11y).toEqual([
+      CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
+      'c8fed203ed3043cba015a93ad1616f1f',
+    ]);
+    const policies = deployTokenPolicies(ACCOUNT, shared, {
+      scriptTags: ['fa9a63ef34fa44b0b1864607e03bcb56'],
+      pins: CLOUDFLARE_DEPLOY_PINS,
+      script: 'o11y',
+    });
+    expect(policies).toHaveLength(2);
+    expect(policies[0]?.permission_groups).toEqual([
+      { id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id },
+    ]);
+    expect(policies[1]?.permission_groups).toEqual([
+      { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID },
+      { id: 'c8fed203ed3043cba015a93ad1616f1f' },
+    ]);
     expect(policyIndex.get('production', 'ci-deploy-o11y')).toBeNull();
   });
 

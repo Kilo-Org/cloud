@@ -338,18 +338,26 @@ export const unifiedSessionsRouter = createTRPCRouter({
     }
 
     const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+    const v1OrderColumn =
+      orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
+    const v2OrderColumn =
+      orderBy === 'updated_at' ? cli_sessions_v2.updated_at : cli_sessions_v2.created_at;
 
     const query = sql`
         SELECT * FROM (
-          SELECT ${v1Columns()}
+          (SELECT ${v1Columns()}
           FROM ${cliSessions}
           WHERE ${joinWithAnd(v1Where)}
+          ORDER BY ${v1OrderColumn} DESC
+          LIMIT ${effectiveLimit + 1})
 
           UNION ALL
 
-          SELECT ${v2Columns()}
+          (SELECT ${v2Columns()}
           FROM ${cli_sessions_v2}
           WHERE ${joinWithAnd(v2Where)}
+          ORDER BY ${v2OrderColumn} DESC
+          LIMIT ${effectiveLimit + 1})
         ) unified
         ORDER BY ${orderColumn} DESC
         LIMIT ${effectiveLimit + 1}`;
@@ -475,20 +483,34 @@ export const unifiedSessionsRouter = createTRPCRouter({
         FROM ${cli_sessions_v2}
         WHERE ${joinWithAnd(v2Where)}`;
 
-    const [{ rows }, countResult] = await Promise.all([
-      db.execute<UnifiedSession>(sql`
-          SELECT * FROM (${unionQuery}) unified
+    type SearchRow = { total: number } & {
+      [K in keyof UnifiedSession]: UnifiedSession[K] | null;
+    };
+    const { rows } = await db.execute<SearchRow>(sql`
+        WITH matched AS MATERIALIZED (${unionQuery}),
+        total_count AS (
+          SELECT COUNT(*)::int AS total FROM matched
+        ),
+        paged AS (
+          SELECT * FROM matched
           ORDER BY updated_at DESC
           LIMIT ${limit}
-          OFFSET ${offset}`),
-      db.execute<{ count: string }>(sql`
-          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`),
-    ]);
+          OFFSET ${offset}
+        )
+        SELECT total_count.total, paged.*
+        FROM total_count
+        LEFT JOIN paged ON true`);
 
-    const total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
+    const total = rows.length > 0 ? Number(rows[0].total) : 0;
+    const results: UnifiedSession[] = [];
+    for (const row of rows) {
+      if (row.session_id === null) continue;
+      const { total: _total, ...session } = row;
+      results.push(session as UnifiedSession);
+    }
 
     return {
-      results: rows,
+      results,
       total,
       limit,
       offset,

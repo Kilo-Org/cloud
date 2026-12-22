@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import {
-  MAX_PROXY_RELEASE_BYTES,
-  parseProxyReleaseManifest,
-} from '../../../../sandbox-egress/src/proxy-release-contract.ts';
+import { pathToFileURL } from 'node:url';
+import { MAX_PROXY_RELEASE_BYTES, parseProxyReleaseManifest } from './proxy-release-contract.mjs';
 import { canonicalProxyReleasePayload, signProxyRelease } from './sign-proxy-release.mjs';
 import { digest, release } from './rollout.mjs';
 
@@ -96,7 +98,7 @@ test('shared release contract bounds artifact size and parses manifest shape', (
   const good = {
     format: 1,
     version: '2026.12.08-1',
-    url: 'https://example.com/proxy/stack-proxy.mjs',
+    url: 'https://example.test/proxy/stack-proxy.mjs',
     sha256: 'a'.repeat(64),
     keyId: 'prod-2026-01',
     signature: 'c2ln',
@@ -106,11 +108,71 @@ test('shared release contract bounds artifact size and parses manifest shape', (
   assert.throws(() => parseProxyReleaseManifest({ ...good, format: 2 }));
   assert.throws(() => parseProxyReleaseManifest({ ...good, version: 'bad version' }));
   assert.throws(() => parseProxyReleaseManifest({ ...good, sha256: 'not-a-digest' }));
-  assert.throws(() => parseProxyReleaseManifest({ ...good, url: 'http://example.com/proxy' }));
-  const withCredentials = ['https://', 'u', ':', 'p', '@example.com/proxy'].join('');
+  assert.throws(() => parseProxyReleaseManifest({ ...good, url: 'http://example.test/proxy' }));
+  const withCredentials = ['https://', 'u', ':', 'p', '@example.test/proxy'].join('');
   assert.throws(() => parseProxyReleaseManifest({ ...good, url: withCredentials }));
   assert.throws(() => parseProxyReleaseManifest({ ...good, keyId: 'bad key' }));
   assert.throws(() => parseProxyReleaseManifest({ ...good, signature: '' }));
+});
+
+test('release job sparse checkout contains modules imported by release scripts', async () => {
+  const root = new URL('../../../../../', import.meta.url);
+  const workflow = readFileSync(new URL('.github/workflows/byoc-proxy-release.yml', root), 'utf8');
+  const releaseJob = workflow.slice(workflow.indexOf('\n  release:'));
+  assert.ok(releaseJob.length > 0, 'release job not found');
+  const lines = releaseJob.split('\n');
+  const keyLine = lines.findIndex(line => /^\s*sparse-checkout:/.test(line));
+  assert.ok(keyLine >= 0, 'release job sparse-checkout not found');
+  const [, indent, inline] = lines[keyLine].match(/^(\s*)sparse-checkout:\s*(.*)$/);
+  let patterns;
+  if (inline === '|' || inline === '>') {
+    patterns = [];
+    for (const line of lines.slice(keyLine + 1)) {
+      if (!line.trim()) continue;
+      if (line.match(/^\s*/)[0].length <= indent.length) break;
+      patterns.push(line.trim());
+    }
+  } else {
+    patterns = [inline.trim()];
+  }
+  assert.ok(patterns.length > 0, 'release job sparse-checkout is empty');
+
+  const dir = mkdtempSync(join(tmpdir(), 'ec2-image-sparse-'));
+  try {
+    for (const pattern of patterns) {
+      cpSync(new URL(pattern, root), join(dir, pattern), { recursive: true });
+    }
+    const releaseDir = join(dir, 'services/cloud-agent-next/deploy/aws/ec2-image');
+    const child = spawnSync(
+      process.execPath,
+      [join(releaseDir, 'release-production.mjs'), 'recover'],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH },
+      }
+    );
+    // Without an OIDC token the release script stops in its own setup path after loading every
+    // imported module, proving the sparse checkout contents resolve without ERR_MODULE_NOT_FOUND.
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /proxy_setup_failed/);
+    assert.doesNotMatch(child.stderr, /ERR_MODULE_NOT_FOUND|Cannot find module/);
+
+    const { signProxyRelease: signFromCheckout } = await import(
+      pathToFileURL(join(releaseDir, 'sign-proxy-release.mjs')).href
+    );
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const signed = signFromCheckout({
+      bytes: Buffer.from('artifact'),
+      url: 'https://example.test/stack-proxy.mjs',
+      version: '2026.12.20-test',
+      keyId: 'test',
+      privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    });
+    assert.equal(signed.keyId, 'test');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('reuses verified artifact checks for identical sha256 and url within one release', async () => {

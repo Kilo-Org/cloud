@@ -18,10 +18,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import {
-  canonicalProxyReleasePayload,
-  isProxyReleaseUrl,
-} from '../../../../sandbox-egress/src/proxy-release-contract.ts';
+import { canonicalProxyReleasePayload, isProxyReleaseUrl } from './proxy-release-contract.mjs';
 
 export { canonicalProxyReleasePayload };
 

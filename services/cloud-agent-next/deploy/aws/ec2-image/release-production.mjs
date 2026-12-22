@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { MAX_PROXY_RELEASE_BYTES } from '../../../../sandbox-egress/src/proxy-release-contract.ts';
+import { MAX_PROXY_RELEASE_BYTES } from './proxy-release-contract.mjs';
 import { digest, release, requireRelease } from './rollout.mjs';
 
 // Never propagate provider output, arguments or customer identifiers into Actions logs.

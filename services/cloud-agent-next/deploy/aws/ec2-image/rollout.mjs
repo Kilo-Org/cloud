@@ -4,7 +4,7 @@ import {
   MAX_PROXY_RELEASE_BYTES,
   parseProxyReleaseManifest,
   verifyProxyReleaseSignature,
-} from '../../../../sandbox-egress/src/proxy-release-contract.ts';
+} from './proxy-release-contract.mjs';
 
 export function requireRelease(ok, reason) {
   if (!ok) throw new Error(reason);

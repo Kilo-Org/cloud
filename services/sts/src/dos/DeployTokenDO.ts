@@ -1457,9 +1457,10 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * The refusal while this environment holds `DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING` tokens that
    * may exist at Cloudflare and count against the account's 500-token cap: creations in progress,
-   * handed-over tokens until deleted, tokens whose deletion is owed, creations whose outcome is
-   * unknown recently enough that a lost token may still exist (its expiry plus the sweep's delay),
-   * and tokens the sweep found but could not delete yet.
+   * handed-over tokens until deleted, tokens whose deletion is owed, failed outcome-unknown creations
+   * without a token id whose `createdAt` is newer than now minus the mint budget, maximum token TTL,
+   * and two expiry tolerances (so any lost token could still exist), and tokens the sweep found but
+   * could not delete yet.
    */
   #accountLimit(now: number): DeployTokenMintResult | null {
     const lostSince =

@@ -10,6 +10,7 @@ import {
   InstallationUnsuspendPayloadSchema,
   InstallationTargetRenamedPayloadSchema,
   InstallationRepositoriesPayloadSchema,
+  RepositoryRenamedPayloadSchema,
   PushEventPayloadSchema,
   PullRequestPayloadSchema,
   PullRequestReviewCommentPayloadSchema,
@@ -28,6 +29,7 @@ import {
   handleInstallationUnsuspend,
   handleInstallationTargetRenamed,
   handleInstallationRepositories,
+  handleRepositoryRenamed,
   handlePullRequest,
   upsertCliSessionPullRequestsFromWebhook,
   upsertCliSessionPullRequestReviewFromWebhook,
@@ -637,6 +639,78 @@ async function processGitHubWebhook(
             processed: true,
             processed_at: new Date().toISOString(),
             handlers_triggered: ['installation_repositories'],
+            errors: null,
+          });
+        } catch (error) {
+          logExceptInTest(`Error updating webhook event${logSuffix}:`, error);
+        }
+      }
+
+      return result;
+    }
+
+    if (eventType === GITHUB_EVENT.REPOSITORY) {
+      const action =
+        typeof payload === 'object' &&
+        payload !== null &&
+        'action' in payload &&
+        typeof payload.action === 'string'
+          ? payload.action
+          : '';
+      if (action !== GITHUB_ACTION.RENAMED) {
+        return NextResponse.json({ message: 'Event received' }, { status: 200 });
+      }
+
+      const parseResult = RepositoryRenamedPayloadSchema.safeParse(payload);
+      if (!parseResult.success) {
+        logExceptInTest(`Invalid repository.renamed payload${logSuffix}:`, parseResult.error);
+        captureMessage('Invalid GitHub webhook payload structure', {
+          level: 'error',
+          tags: {
+            source: `${sentryPrefix}webhook_validation`,
+            event: 'repository.renamed',
+          },
+          extra: { errors: parseResult.error.issues },
+        });
+        return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
+      }
+
+      const installationId = parseResult.data.installation.id.toString();
+      if (await isSharedGitHubInstallation(installationId, appType)) {
+        return await dispatchSharedOnce(installationId, action, () =>
+          handleRepositoryRenamed(parseResult.data, appType)
+        );
+      }
+      const integration = await findIntegrationByInstallationId(
+        PLATFORM.GITHUB,
+        installationId,
+        appType
+      );
+      if (!integration) {
+        console.warn(`Integration not found${logSuffix}:`, installationId);
+        return NextResponse.json({ message: 'Integration not found' }, { status: 404 });
+      }
+
+      if (!isRoutableGitHubIntegration(integration)) {
+        logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
+        return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
+      }
+
+      // Repository rename updates are idempotent and run before delivery deduplication so
+      // redelivery after a transient database failure can still update cached names.
+      const result = await handleRepositoryRenamed(parseResult.data, appType);
+
+      const logResult = await logWebhook(integration, action);
+      if (logResult.isDuplicate) {
+        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
+      }
+
+      if (logResult.webhookEvent) {
+        try {
+          await updateWebhookEvent(logResult.webhookEvent, {
+            processed: true,
+            processed_at: new Date().toISOString(),
+            handlers_triggered: ['repository_renamed'],
             errors: null,
           });
         } catch (error) {

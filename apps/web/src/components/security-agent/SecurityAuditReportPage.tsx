@@ -1604,6 +1604,7 @@ const EVIDENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
     inaccurate: 'Finding is inaccurate',
     no_bandwidth: 'Deferred due to capacity',
     superseded: 'Superseded by another finding',
+    withdrawn: 'Advisory withdrawn on GitHub',
   },
   remediation_status: {
     queued: 'Requested',

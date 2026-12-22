@@ -491,6 +491,10 @@ describe('getFindingLifecycleStatusPresentation', () => {
       )
     ).toMatchObject({ label: 'Fixed', tone: 'success' });
   });
+
+  it('formats withdrawn as a human-readable dismissal reason', () => {
+    expect(getDismissalReasonLabel('withdrawn')).toBe('the Dependabot advisory was withdrawn');
+  });
 });
 
 describe('getSupersedingFindingId', () => {

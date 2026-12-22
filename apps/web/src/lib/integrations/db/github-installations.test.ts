@@ -58,6 +58,7 @@ import {
   recordCompletedGitHubInstallationDelivery,
   releaseGitHubInstallationDelivery,
   uninstallExclusiveGitHubInstallation,
+  renameGitHubInstallationRepository,
   updateGitHubInstallationRepositories,
   updateGitHubInstallationAccountIdentity,
 } from './github-installations';
@@ -948,6 +949,59 @@ describe('GitHub installation persistence', () => {
     expect(refreshed.repositories).toEqual([
       { id: 5, name: 'ok', full_name: 'acme/ok', private: true },
     ]);
+  });
+
+  test('renameGitHubInstallationRepository renames an existing repository by ID without adding unknown repositories', async () => {
+    const organization = await createTestOrganization('Rename repo GitHub Org', ownerId, 0);
+    const connected = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: organization.id },
+      {
+        ...data(),
+        platformInstallationId: '773005',
+        repositories: [
+          { id: 501, name: 'old-repo', full_name: 'acme/old-repo', private: true },
+          { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
+        ],
+      }
+    );
+    if (!connected.ok) throw new Error('Expected canonical connection');
+
+    await expect(
+      renameGitHubInstallationRepository({
+        installationId: '773005',
+        appType: 'standard',
+        repository: { id: 501, name: 'new-repo', full_name: 'acme/new-repo', private: false },
+      })
+    ).resolves.toBe(true);
+
+    // Must not insert a repository ID that is not already in the installation cache.
+    await expect(
+      renameGitHubInstallationRepository({
+        installationId: '773005',
+        appType: 'standard',
+        repository: { id: 999, name: 'unselected', full_name: 'acme/unselected', private: true },
+      })
+    ).resolves.toBe(false);
+
+    const [canonical] = await db
+      .select()
+      .from(github_app_installations)
+      .where(
+        and(
+          eq(github_app_installations.github_app_type, 'standard'),
+          eq(github_app_installations.installation_id, '773005')
+        )
+      );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    const expected = [
+      { id: 501, name: 'new-repo', full_name: 'acme/new-repo', private: false },
+      { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
+    ];
+    expect(canonical?.repositories).toEqual(expected);
+    expect(integration?.repositories).toEqual(expected);
   });
 
   test('serializes shared attach commit before a concurrent agent enable recheck', async () => {

@@ -773,7 +773,7 @@ describe('save_workflow', () => {
 
     const ctx = createBaseCtx({
       requestApproval: (kind, draft) =>
-        realRequestApproval(storage, kind, draft, controller.signal),
+        realRequestApproval(storage, kind, draft, controller.signal, { mode: 'dangerous' }),
       storage,
     });
 
@@ -830,6 +830,70 @@ describe('save_workflow', () => {
       atom: atomStore.get(pendingApprovalAtom),
       lock: atomStore.get(pendingLockAtom),
     }).toStrictEqual({ atom: undefined, lock: false });
+  });
+
+  it('safe mode save_workflow requires the approval card even when auto-approve is enabled', async () => {
+    const controller = new AbortController();
+    const values = new Map<string, unknown>([
+      [AGENT_WORKFLOWS_STORAGE_KEY, []],
+      [WORKFLOW_SETTINGS_STORAGE_KEY, { autoApproveWorkflowChanges: true }],
+    ]);
+    const storage = {
+      getItem: (key: string): Promise<unknown> => Promise.resolve(values.get(key)),
+      removeItem: (key: string): Promise<void> => {
+        values.delete(key);
+        return Promise.resolve(undefined);
+      },
+      setItem: (key: string, value: unknown): Promise<void> => {
+        values.set(key, value);
+        return Promise.resolve(undefined);
+      },
+    };
+
+    const ctx = createBaseCtx({
+      mode: 'safe',
+      requestApproval: (kind, draft) =>
+        realRequestApproval(storage, kind, draft, controller.signal, { mode: 'safe' }),
+      storage,
+    });
+
+    const resultPromise = executeWorkflowToolCall(
+      createToolCall('save_workflow', {
+        description: 'desc',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return 1;',
+      }),
+      ctx
+    );
+
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry.kind).toBe('workflow');
+    expect(values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY)).toBe(true);
+    expect(values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toStrictEqual([]);
+
+    const outcome = await applyApprovalDecision(storage, 'workflow', entry.draft, true);
+    if (outcome.status !== 'approved') {
+      throw new Error('expected an approved outcome');
+    }
+    entry.settle(outcome);
+
+    const result = await resultPromise;
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        autoApproved: false,
+        nextStep:
+          'Verify with run_workflow dryRun: true, then ask the user to start the first real run from Workflows in settings.',
+        saved: true,
+        workflowId: outcome.savedId,
+      },
+    });
+    expect({
+      draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
+      workflows: (values.get(AGENT_WORKFLOWS_STORAGE_KEY) as unknown[]).length,
+    }).toStrictEqual({ draftCleared: true, workflows: 1 });
   });
 
   it('approved save reports autoApproved true when the outcome was auto-approved', async () => {

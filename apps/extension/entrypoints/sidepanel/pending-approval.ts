@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Request, persistence, and auto-approve share one lock and one settle contract. */
 import { atom, getDefaultStore } from 'jotai';
+import type { AgentMode } from '@/src/shared/agent-conversation';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { loadMemorySettings } from '@/src/shared/agent-memory-settings';
 import type { AgentMemorySettingsStorageArea } from '@/src/shared/agent-memory-settings';
@@ -432,16 +433,21 @@ export const decidePendingApproval = async (
   return settlement;
 };
 
+export interface RequestApprovalOptions {
+  readonly mode?: AgentMode | undefined;
+}
+
 /**
  * Request user approval for a save. Persists the draft to storage FIRST, then sets the atom,
  * and returns a Promise that settles exactly once (first-wins).
  *
- * Both kinds check their auto-approve setting before persisting the draft: a workflow
- * save reads autoApproveWorkflowChanges, a memory save reads autoApproveMemorySaves.
- * When the setting enables it, the save applies immediately without a card and returns
- * approved with autoApproved true. A failed settings read falls back to the approval
- * card (the cautious path, since auto-approve cannot be verified); a hash failure
- * returns failed.
+ * Only Dangerous Mode checks auto-approve settings: a workflow save reads
+ * autoApproveWorkflowChanges, a memory save reads autoApproveMemorySaves. When the
+ * setting enables it, the save applies immediately without a card and returns
+ * approved with autoApproved true. Safe Mode (or an omitted mode) never reads or
+ * honors those settings and always shows the approval card. A failed settings read
+ * falls back to the approval card (the cautious path, since auto-approve cannot be
+ * verified); a hash failure returns failed.
  *
  * Single-flight: if another approval is already pending, returns failed immediately.
  * Persist failure: returns failed without setting the atom — the card never shows.
@@ -449,12 +455,13 @@ export const decidePendingApproval = async (
  * On signal abort: clears the atom and the stored draft and settles aborted.
  * On settle: ALWAYS clears the atom entry.
  */
-// eslint-disable-next-line max-params -- The public approval contract needs storage, kind, draft, and signal.
+// eslint-disable-next-line max-params -- The public approval contract needs storage, kind, draft, signal, and mode options.
 export const requestApproval = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
   draft: ApprovalDraft,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options?: RequestApprovalOptions
 ): Promise<ApprovalOutcome> => {
   const atomStore = getDefaultStore();
 
@@ -482,18 +489,20 @@ export const requestApproval = async (
 
   try {
     let autoApprove = false;
-    try {
-      if (kind === 'workflow') {
-        const workflowSettings = await loadWorkflowSettings(storage);
-        autoApprove = workflowSettings.autoApproveWorkflowChanges;
-      } else {
-        const memorySettings = await loadMemorySettings(storage);
-        autoApprove = memorySettings.autoApproveMemorySaves;
+    if (options?.mode === 'dangerous') {
+      try {
+        if (kind === 'workflow') {
+          const workflowSettings = await loadWorkflowSettings(storage);
+          autoApprove = workflowSettings.autoApproveWorkflowChanges;
+        } else {
+          const memorySettings = await loadMemorySettings(storage);
+          autoApprove = memorySettings.autoApproveMemorySaves;
+        }
+      } catch {
+        // A failed settings read must not block the save.
+        // Auto-approve cannot be verified, so fall through to the approval card.
+        autoApprove = false;
       }
-    } catch {
-      // A failed settings read must not block the save.
-      // Auto-approve cannot be verified, so fall through to the approval card.
-      autoApprove = false;
     }
 
     // Cleanup may have canceled this request while it awaited settings.

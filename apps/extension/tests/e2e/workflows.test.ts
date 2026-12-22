@@ -1079,6 +1079,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     });
 
     const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+    await switchToDangerousMode(sidePanel);
 
     await seedWorkflowSettings(sidePanel, { autoApproveWorkflowChanges: true });
 

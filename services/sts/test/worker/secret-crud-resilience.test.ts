@@ -112,7 +112,15 @@ function deps(overrides: Partial<SecretCrudDeps> = {}): SecretCrudDeps {
 
 function ledgerWith(
   real: SecretCrudDeps['ledger'],
-  overrides: Partial<SecretCrudDeps['ledger']>
+  overrides: {
+    markExecuted?: (
+      params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]
+    ) => Promise<unknown>;
+    target?: SecretCrudDO['target'];
+    releaseExecution?: SecretCrudDO['releaseExecution'];
+    recordAudit?: SecretCrudDO['recordAudit'];
+    stillEntitled?: SecretCrudDO['stillEntitled'];
+  }
 ): SecretCrudDeps['ledger'] {
   return {
     submit: (params: Parameters<SecretCrudDeps['ledger']['submit']>[0]) => real.submit(params),
@@ -1090,5 +1098,290 @@ describe('secret-crud distributed resilience', () => {
       spy.mockRestore();
     }
     expect(await storedStatus(stub, secondId)).toBe('pending_approvals');
+  });
+
+  it('backs off and retries settlement after consecutive markExecuted and readback transport failures', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const d = deps();
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_TRANSPORT_RETRY_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    let freshCalls = 0;
+    let markCalls = 0;
+    let targetCalls = 0;
+    const sleeps: number[] = [];
+    const makeLedger = () =>
+      ledgerWith(real, {
+        markExecuted: async params => {
+          markCalls += 1;
+          if (markCalls === 1) throw new Error('markExecuted transport failed');
+          return real.markExecuted(params);
+        },
+        target: async params => {
+          targetCalls += 1;
+          if (targetCalls === 1) throw new Error('target transport failed');
+          return real.target(params);
+        },
+      });
+    d.ledger = makeLedger();
+    d.freshLedger = () => {
+      freshCalls += 1;
+      return makeLedger();
+    };
+    d.sleep = async ms => {
+      sleeps.push(ms);
+    };
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toMatchObject({ status: 'ok', request: { status: 'executed' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).toHaveBeenCalledOnce();
+    expect(freshCalls).toBeGreaterThanOrEqual(2);
+    expect(sleeps.length).toBeGreaterThanOrEqual(2);
+    expect(sleeps[0]).toBeGreaterThan(0);
+    expect(sleeps[1]).toBeGreaterThan(sleeps[0]);
+    expect(
+      (await auditTypes(real, requestId)).filter(
+        type => type === 'ai.kilo.sts.secret_crud.executed'
+      )
+    ).toHaveLength(1);
+  });
+
+  it.each(['not_staff', 'not_configured'] as const)(
+    'keeps retrying markExecuted when readback returns a live %s refusal',
+    async reason => {
+      const real = getSecretCrudStub(env, config);
+      stubAxiomOk();
+      const d = deps();
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_LIVE_REFUSAL_KEY');
+      if (d.client === null) throw new Error('missing CRUD client');
+      const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+      let markCalls = 0;
+      const makeLedger = () =>
+        ledgerWith(real, {
+          markExecuted: async params => {
+            markCalls += 1;
+            if (markCalls === 1) throw new Error('markExecuted transport failed');
+            return real.markExecuted(params);
+          },
+          target: async () => ({ reason }),
+        });
+      d.ledger = makeLedger();
+      d.freshLedger = makeLedger;
+      d.sleep = async () => {};
+      try {
+        await expect(
+          serveSecretCrud(
+            STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+            { requestId },
+            staff('requester-delete'),
+            d
+          )
+        ).resolves.toMatchObject({ status: 'ok', request: { status: 'executed' } });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(deleted).toHaveBeenCalledOnce();
+      expect(
+        (await auditTypes(real, requestId)).filter(
+          type => type === 'ai.kilo.sts.secret_crud.executed'
+        )
+      ).toHaveLength(1);
+    }
+  );
+
+  it.each(['not_staff', 'not_configured'] as const)(
+    'recovers a lost markExecuted reply through idempotent retry when readback refuses with %s',
+    async reason => {
+      const real = getSecretCrudStub(env, config);
+      stubAxiomOk();
+      const d = deps();
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_LOST_REPLY_KEY');
+      if (d.client === null) throw new Error('missing CRUD client');
+      const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+      let markCalls = 0;
+      const makeLedger = () =>
+        ledgerWith(real, {
+          markExecuted: async params => {
+            markCalls += 1;
+            if (markCalls === 1) {
+              await real.markExecuted(params);
+              throw new Error('lost markExecuted reply');
+            }
+            return real.markExecuted(params);
+          },
+          target: async () => ({ reason }),
+        });
+      d.ledger = makeLedger();
+      d.freshLedger = makeLedger;
+      d.sleep = async () => {};
+      try {
+        await expect(
+          serveSecretCrud(
+            STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+            { requestId },
+            staff('requester-delete'),
+            d
+          )
+        ).resolves.toMatchObject({ status: 'ok', request: { status: 'executed' } });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(deleted).toHaveBeenCalledOnce();
+      expect(
+        (await auditTypes(real, requestId)).filter(
+          type => type === 'ai.kilo.sts.secret_crud.executed'
+        )
+      ).toHaveLength(1);
+    }
+  );
+
+  it('audits a settlement refusal through the refreshed ledger stub', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const d = deps();
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_REFRESH_AUDIT_KEY');
+    let freshTargetCalls = 0;
+    d.ledger = ledgerWith(real, {
+      markExecuted: async () => {
+        throw new Error('old wedged markExecuted');
+      },
+      target: async () => {
+        throw new Error('old wedged target');
+      },
+      recordAudit: async () => {
+        throw new Error('old wedged recordAudit');
+      },
+    });
+    d.freshLedger = () =>
+      ledgerWith(real, {
+        markExecuted: async () => ({ ok: false, reason: 'not_found' }),
+        target: async params => {
+          freshTargetCalls += 1;
+          if (freshTargetCalls === 1) return { reason: 'not_configured' };
+          return real.target(params);
+        },
+      });
+    d.sleep = async () => {};
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'not_found' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(freshTargetCalls).toBeGreaterThanOrEqual(2);
+    expect(
+      (await auditTypes(real, requestId)).filter(type => type === 'ai.kilo.sts.secret_crud.denied')
+    ).toHaveLength(1);
+  });
+
+  it('stops settlement on a genuine missing row without marking it failed', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const d = deps();
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_MISSING_ROW_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    const makeLedger = () =>
+      ledgerWith(real, {
+        markExecuted: async () => {
+          throw new Error('markExecuted transport failed');
+        },
+        target: async () => null,
+      });
+    d.ledger = makeLedger();
+    d.freshLedger = makeLedger;
+    d.sleep = async () => {};
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).toHaveBeenCalledOnce();
+    expect(await storedStatus(real, requestId)).toBe('executing');
+    expect(await auditTypes(real, requestId)).not.toContain('ai.kilo.sts.secret_crud.failed');
+  });
+
+  it('makes SecretCrudDO.markExecuted idempotent only for the owning requester and matching version', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const requestId = await approvedDeleteRequest(stub, 'IDEMPOTENT_SETTLE_KEY');
+    const now = Date.now();
+    await expect(
+      stub.claimDelete({
+        requestId,
+        requesterSub: 'requester-delete',
+        protocolVersion: 2,
+        attemptId: 'idempotent-settle',
+        deadlineMs: now + 10_000,
+        now,
+      })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+    const params = {
+      requestId,
+      requesterSub: 'requester-delete',
+      infisicalVersion: 7,
+      now,
+    };
+    const first = await stub.markExecuted(params);
+    if (!first.ok) throw new Error('first markExecuted failed');
+    const updatedAt = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ updated_at: number }>(
+          'SELECT updated_at FROM secret_change_requests WHERE id = ?',
+          requestId
+        )
+        .one()
+    );
+    const retry = await stub.markExecuted({ ...params, now: now + 1_000 });
+    expect(retry).toEqual({ ok: true, request: first.request });
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ updated_at: number }>(
+            'SELECT updated_at FROM secret_change_requests WHERE id = ?',
+            requestId
+          )
+          .one()
+      )
+    ).toEqual(updatedAt);
+    expect(
+      (await auditTypes(stub, requestId)).filter(
+        type => type === 'ai.kilo.sts.secret_crud.executed'
+      )
+    ).toHaveLength(1);
+    await expect(stub.markExecuted({ ...params, infisicalVersion: 8 })).resolves.toEqual({
+      ok: false,
+      reason: 'request_not_awaiting_write',
+    });
+    await expect(
+      stub.markExecuted({ ...params, requesterSub: 'requester-serve' })
+    ).resolves.toEqual({ ok: false, reason: 'not_requester' });
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        Reflect.apply(instance.markExecuted, instance, [{ requestId, now, infisicalVersion: 7 }])
+      ).resolves.toEqual({ ok: false, reason: 'not_staff' });
+    });
   });
 });

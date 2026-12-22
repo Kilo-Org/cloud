@@ -1275,6 +1275,16 @@ export class SecretCrudDO extends DurableObject<Env> {
       } else if (params.requesterSub !== row.requesterSub) {
         return { ok: false, reason: 'not_requester' };
       }
+      // An authenticated owning-requester retry of the exact execution that already committed
+      // is idempotent: no storage write and no duplicate executed audit event.
+      if (
+        row.status === 'executed' &&
+        params.requesterSub !== undefined &&
+        params.requesterSub === row.requesterSub &&
+        row.infisicalVersion === params.infisicalVersion
+      ) {
+        return { ok: true, request: toView(row) };
+      }
       if (row.status !== 'executing') {
         return { ok: false, reason: 'request_not_awaiting_write' };
       }

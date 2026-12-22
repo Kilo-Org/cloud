@@ -17,6 +17,17 @@ import type {
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 
+export const MAX_RESPONSE_CONTENT_CHARS = 64 * 1024;
+
+/** Limit only the diagnostic text sample. Keep parsing subsequent events for usage. */
+export function appendResponseContent(current: string, addition: string): string {
+  if (addition === '' || current.length >= MAX_RESPONSE_CONTENT_CHARS) return current;
+  const remaining = MAX_RESPONSE_CONTENT_CHARS - current.length;
+  if (addition.length <= remaining) return current + addition;
+  // A substring can keep the entire original delta alive in V8. Copy the prefix.
+  return current + Buffer.from(addition.slice(0, remaining), 'utf16le').toString('utf16le');
+}
+
 export const vercelProviderMetadataSchema = z.looseObject({
   gateway: z
     .looseObject({

@@ -1643,7 +1643,8 @@
       "events": [
         "workflow_dispatch"
       ],
-      "directWorkflow": true
+      "directWorkflow": true,
+      "requireRefProtected": true
     },
     "scopes": [
       "uts:bot-token.mint"
@@ -1672,7 +1673,8 @@
       "events": [
         "workflow_dispatch"
       ],
-      "directWorkflow": true
+      "directWorkflow": true,
+      "requireRefProtected": true
     },
     "scopes": [
       "uts:bot-token.mint"
@@ -1701,7 +1703,8 @@
       "events": [
         "workflow_dispatch"
       ],
-      "directWorkflow": true
+      "directWorkflow": true,
+      "requireRefProtected": true
     },
     "scopes": [
       "uts:bot-token.mint"
@@ -1730,7 +1733,8 @@
       "events": [
         "workflow_dispatch"
       ],
-      "directWorkflow": true
+      "directWorkflow": true,
+      "requireRefProtected": true
     },
     "scopes": [
       "uts:bot-token.mint"

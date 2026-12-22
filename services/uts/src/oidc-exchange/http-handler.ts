@@ -5,7 +5,6 @@ import {
   WORKLOAD_OIDC_CLIENT_ID,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import type { IdentityStore } from '../db/client';
 import { verifyDpopProof } from '../oauth/dpop';
 import { type DpopNonceState, issueDpopNonce } from '../oauth/dpop-nonce';
 import {
@@ -24,6 +23,7 @@ import {
   WORKLOAD_OIDC_AUDIENCE,
   type WorkloadOidcMintError,
   type WorkloadOidcMintResult,
+  type WorkloadStoreAccess,
   defaultWorkloadScopeForResources,
   exchangeWorkloadOidcToken,
   namesWorkloadInferenceTarget,
@@ -31,9 +31,7 @@ import {
 import { exchangeClientCredentialsAssertion } from './client-credentials';
 import { exchangeIdJagAssertion } from './id-jag';
 
-export type WorkloadOidcStoreAccess = <Result>(
-  work: (store: IdentityStore) => Promise<Result>
-) => Promise<Result>;
+export type WorkloadOidcStoreAccess = WorkloadStoreAccess;
 
 export async function handleWorkloadOidcGrant(
   _request: Request,
@@ -103,21 +101,19 @@ export async function handleWorkloadOidcGrant(
     expiresIn = parsed;
   }
 
-  const result = await withStore(store =>
-    exchangeWorkloadOidcToken({
-      store,
-      utsIssuer: deps.config.endpoints.issuer,
-      request: {
-        subjectToken: subjectToken.value,
-        subjectTokenType: subjectTokenType.value,
-        serviceAccountId: serviceAccountId.value,
-        scope: scope.status === 'present' ? scope.value : undefined,
-        expiresIn,
-      },
-      isServiceAccountActive: serviceAccountStatus(deps),
-      signInferenceToken: inferenceTokenSigner(deps),
-    })
-  );
+  const result = await exchangeWorkloadOidcToken({
+    withStore,
+    utsIssuer: deps.config.endpoints.issuer,
+    request: {
+      subjectToken: subjectToken.value,
+      subjectTokenType: subjectTokenType.value,
+      serviceAccountId: serviceAccountId.value,
+      scope: scope.status === 'present' ? scope.value : undefined,
+      expiresIn,
+    },
+    isServiceAccountActive: serviceAccountStatus(deps),
+    signInferenceToken: inferenceTokenSigner(deps),
+  });
   return mintResponse(result, { issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN });
 }
 
@@ -179,22 +175,20 @@ export async function handleIdJagGrant(
     );
   }
 
-  const result = await withStore(store =>
-    exchangeIdJagAssertion({
-      store,
-      utsIssuer: deps.config.endpoints.issuer,
-      environment: deps.config.environment,
-      request: {
-        assertion: assertion.value,
-        clientId: clientId.value,
-        scope: scope.status === 'present' ? scope.value : undefined,
-        resources,
-        dpop,
-      },
-      isServiceAccountActive: serviceAccountStatus(deps),
-      signInferenceToken: inferenceTokenSigner(deps),
-    })
-  );
+  const result = await exchangeIdJagAssertion({
+    withStore,
+    utsIssuer: deps.config.endpoints.issuer,
+    environment: deps.config.environment,
+    request: {
+      assertion: assertion.value,
+      clientId: clientId.value,
+      scope: scope.status === 'present' ? scope.value : undefined,
+      resources,
+      dpop,
+    },
+    isServiceAccountActive: serviceAccountStatus(deps),
+    signInferenceToken: inferenceTokenSigner(deps),
+  });
   return mintResponse(result, {}, idJagChallenge());
 }
 
@@ -251,22 +245,20 @@ export async function handleClientCredentialsGrant(
     );
   }
 
-  const result = await withStore(store =>
-    exchangeClientCredentialsAssertion({
-      store,
-      utsIssuer: deps.config.endpoints.issuer,
-      environment: deps.config.environment,
-      request: {
-        clientId: clientId.status === 'present' ? clientId.value : undefined,
-        clientAssertionType: clientAssertionType.value,
-        clientAssertion: clientAssertion.value,
-        scope: scope.status === 'present' ? scope.value : undefined,
-        resources,
-      },
-      isServiceAccountActive: serviceAccountStatus(deps),
-      signInferenceToken: inferenceTokenSigner(deps),
-    })
-  );
+  const result = await exchangeClientCredentialsAssertion({
+    withStore,
+    utsIssuer: deps.config.endpoints.issuer,
+    environment: deps.config.environment,
+    request: {
+      clientId: clientId.status === 'present' ? clientId.value : undefined,
+      clientAssertionType: clientAssertionType.value,
+      clientAssertion: clientAssertion.value,
+      scope: scope.status === 'present' ? scope.value : undefined,
+      resources,
+    },
+    isServiceAccountActive: serviceAccountStatus(deps),
+    signInferenceToken: inferenceTokenSigner(deps),
+  });
   return mintResponse(result, {});
 }
 

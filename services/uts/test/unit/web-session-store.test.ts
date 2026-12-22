@@ -1,13 +1,15 @@
 import type { UtsOrgsListItem, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { describe, expect, it, vi } from 'vitest';
+import pg from 'pg';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   identityStoreWebSessions,
   type IssueTicketInput,
   type MintInput,
   type WebCodeInput,
+  webSessionAccess,
 } from '../../src/bff/store';
-import type { IdentityStore, UtsDb } from '../../src/db/client';
+import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 
 /**
@@ -95,6 +97,104 @@ function stubStore(drizzleWork: unknown): IdentityStore {
     transaction: vi.fn(async () => ({ outcome: 'issued' })),
   } as unknown as IdentityStore;
 }
+
+describe('webSessionAccess connection release', () => {
+  let activeClients: Set<number>;
+
+  beforeEach(() => {
+    activeClients = new Set();
+    let nextClientId = 0;
+    vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(async function (this: pg.Client) {
+      const id = ++nextClientId;
+      (this as unknown as { connectionId: number }).connectionId = id;
+      activeClients.add(id);
+    });
+    vi.spyOn(pg.Client.prototype, 'end').mockImplementation(async function (this: pg.Client) {
+      const id = (this as unknown as { connectionId?: number }).connectionId;
+      if (id !== undefined) activeClients.delete(id);
+    });
+    vi.spyOn(pg.Client.prototype, 'query').mockImplementation(async function (
+      this: pg.Client,
+      arg: unknown,
+      values?: readonly unknown[]
+    ) {
+      const query =
+        typeof arg === 'string'
+          ? { text: arg, values: values ?? [], rowMode: undefined }
+          : {
+              text: (arg as { text?: string }).text ?? '',
+              values: (arg as { values?: readonly unknown[] }).values ?? values ?? [],
+              rowMode: (arg as { rowMode?: string }).rowMode,
+            };
+      const isCodeTarget =
+        query.text.includes('"authorization_codes"') && query.text.includes('"browser_sessions"');
+      const isHandleTarget =
+        query.text.includes('"browser_sessions"') &&
+        query.text.includes('"sso_connection_id"') &&
+        query.text.includes('"handle_hash"');
+      if (isCodeTarget || isHandleTarget) {
+        const row = isCodeTarget
+          ? ['acct-1', ORG, CONNECTION, WORKOS_ORGANIZATION]
+          : ['acct-1', CONNECTION, WORKOS_ORGANIZATION];
+        return {
+          command: 'SELECT',
+          rowCount: 1,
+          rows: [
+            query.rowMode === 'array'
+              ? row
+              : Object.fromEntries(row.map((value, index) => [`c${index}`, value])),
+          ],
+          fields: [],
+        };
+      }
+      return { command: 'SELECT', rowCount: 0, rows: [], fields: [] };
+    } as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const handleInput = {
+    environment: 'development' as const,
+    handleHash: new Uint8Array(32),
+    assertion,
+  };
+  const releaseCases: Array<{
+    name: string;
+    run: (sessions: import('../../src/bff/store').WebSessionStore) => Promise<unknown>;
+  }> = [
+    { name: 'exchangeCode', run: sessions => sessions.exchangeCode(codeInput) },
+    { name: 'read', run: sessions => sessions.read(handleInput) },
+    { name: 'issueTicket', run: sessions => sessions.issueTicket(ticketInput) },
+    {
+      name: 'openMethodAdd',
+      run: sessions => sessions.openMethodAdd({ ...handleInput, provider: 'github' }),
+    },
+    { name: 'mint', run: sessions => sessions.mint(mintInput) },
+    { name: 'listDevices', run: sessions => sessions.listDevices(handleInput) },
+  ];
+
+  for (const entry of releaseCases) {
+    it(`releases the held Postgres client before an authority lookup in ${entry.name}`, async () => {
+      const sentinel = new Error('authority lookup');
+      const activeDuring: number[] = [];
+      const record = () => {
+        activeDuring.push(activeClients.size);
+        throw sentinel;
+      };
+      const ports: AuthorityPorts = {
+        orgs: async () => record(),
+        sso: async () => record(),
+      };
+      const context: WaitUntil = { waitUntil: () => undefined };
+      const access = webSessionAccess('unused', context, ports);
+      await expect(access(sessions => entry.run(sessions))).rejects.toBe(sentinel);
+      expect(activeDuring.length).toBeGreaterThan(0);
+      expect(Math.max(...activeDuring)).toBe(0);
+    });
+  }
+});
 
 describe('identityStoreWebSessions exchangeCode prefetch', () => {
   it('reads the code binding once without joining accounts', async () => {
@@ -189,6 +289,68 @@ describe('identityStoreWebSessions authority lookups', () => {
     expect(orgs).not.toHaveBeenCalled();
     expect(sso).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'exchangeCode',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) => sessions.exchangeCode(codeInput),
+      null,
+    ],
+    [
+      'read',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.read({ handleHash: codeInput.handleHash, assertion }),
+      { accountId: 'acct-1', connection: null, organization: null },
+    ],
+    [
+      'issueTicket',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.issueTicket({ ...ticketInput, orgId: null }),
+      { accountId: 'acct-1', connection: null, organization: null },
+    ],
+    [
+      'openMethodAdd',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.openMethodAdd({
+          environment: 'development',
+          handleHash: codeInput.handleHash,
+          assertion,
+          provider: 'github',
+        }),
+      { accountId: 'acct-1', connection: null, organization: null },
+    ],
+    [
+      'mint',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.mint({ ...mintInput, orgId: null }),
+      { accountId: 'acct-1', connection: null, organization: null },
+    ],
+    [
+      'listDevices',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.listDevices({
+          environment: 'development',
+          handleHash: codeInput.handleHash,
+          assertion,
+        }),
+      { accountId: 'acct-1', connection: null, organization: null },
+    ],
+  ] as const)(
+    '%s keeps one connection and calls no release when no external lookup is needed',
+    async (_name, run, target) => {
+      const { ports, orgs, sso } = portSpies();
+      const release = vi.fn();
+      const drizzle = vi.fn(async () => target);
+      const transaction = vi.fn(async () => ({ outcome: 'issued' }));
+      const store = { drizzle, transaction } as unknown as IdentityStore;
+      await run(identityStoreWebSessions(store, ports, release));
+      expect(drizzle).toHaveBeenCalledTimes(1);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
+      expect(orgs).not.toHaveBeenCalled();
+      expect(sso).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not resolve SSO when the target carries no connection', async () => {
     const { ports, orgs, sso } = portSpies();

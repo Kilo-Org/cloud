@@ -1726,3 +1726,303 @@ describe('native passkey sign-in', () => {
     expect(wrongOrigin).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
   });
 });
+
+/** Records one native request's identity-store scope, release, and DB/external ordering. */
+function trackStoreScope(deps: NativeSignInDeps) {
+  const state = {
+    held: false,
+    scopeCalls: 0,
+    releases: 0,
+    events: [] as string[],
+  };
+  deps.withStoreScope = async work => {
+    state.scopeCalls++;
+    state.events.push('scope:start');
+    try {
+      return await work();
+    } finally {
+      state.events.push('scope:end');
+    }
+  };
+  deps.releaseStore = () => {
+    state.releases++;
+    state.held = false;
+    state.events.push('release');
+  };
+  return {
+    state,
+    markDb(label: string) {
+      state.held = true;
+      state.events.push(`db:${label}`);
+    },
+    heldDuring(label: string) {
+      state.events.push(`external:${label}:held=${state.held}`);
+      return state.held;
+    },
+  };
+}
+
+describe('native sign-in identity-store connection scope', () => {
+  it('wraps email start once and releases before attestation and mail delivery', async () => {
+    const store = keyStore();
+    let target: string | null = null;
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    let heldDuringDecode: boolean | undefined;
+    let heldDuringMail: boolean | undefined;
+    const service = await verifiedAttestation(store.access, async () => {
+      if (target === null) throw new Error('no challenge target');
+      heldDuringDecode = tracker?.heldDuring('decode');
+      return {
+        status: 'decoded',
+        verdict: {
+          ...playVerdict({
+            requestHash: target,
+            packageName: PACKAGE,
+            certificateDigest: Buffer.from(DIGEST).toString('base64url'),
+          }),
+          requestDetails: {
+            requestPackageName: PACKAGE,
+            requestHash: target,
+            timestampMillis: Date.now(),
+          },
+        },
+      };
+    });
+    const { deps } = emailStartDeps({
+      attestation: service.attestation,
+      mailer: async () => {
+        heldDuringMail = tracker?.heldDuring('mail');
+        return 'sent';
+      },
+    });
+    const challenge = await issueEmailChallenge(deps);
+    target = (await emailProofTarget(challenge.challenge)).requestHash;
+    tracker = trackStoreScope(deps);
+    const originalSignIn = deps.signIn;
+    deps.signIn = work => {
+      tracker?.markDb('signIn');
+      return originalSignIn(work);
+    };
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker?.markDb('provider');
+      return originalProvider(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody(challenge, {
+        type: 'play_integrity',
+        proof: playIntegrityToken(),
+      })
+    );
+    expect(result.status).toBe(200);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBeGreaterThanOrEqual(2);
+    expect(heldDuringDecode).toBe(false);
+    expect(heldDuringMail).toBe(false);
+    const events = tracker.state.events;
+    expect(events[0]).toBe('scope:start');
+    expect(events.at(-1)).toBe('scope:end');
+    expect(events.indexOf('release')).toBeLessThan(events.indexOf('external:decode:held=false'));
+    expect(events.lastIndexOf('release')).toBeLessThan(events.indexOf('external:mail:held=false'));
+  });
+
+  it('releases before Web account resolution in native token and reacquires for settlement', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+      finishResolvedEmail: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date(),
+          amr: ['email_code'] as const,
+        },
+      }),
+    });
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['email_code'],
+      }),
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    let heldDuringResolve: boolean | undefined;
+    const resolve = vi.fn(async () => {
+      heldDuringResolve = tracker?.heldDuring('resolve');
+      return { outcome: 'ready' as const, accountId: 'account-1' };
+    });
+    const deps = nativeDeps({
+      grants,
+      signIn,
+      providerStore: provider.store,
+      email: EMAIL_METHOD,
+      methods: { resolve },
+    });
+    tracker = trackStoreScope(deps);
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker?.markDb('provider');
+      return originalProvider(work);
+    };
+    const originalGrants = deps.grants;
+    deps.grants = work => {
+      tracker?.markDb('grants');
+      return originalGrants(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result.status).toBe(200);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(heldDuringResolve).toBe(false);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(1);
+    const events = tracker.state.events;
+    expect(events[0]).toBe('scope:start');
+    expect(events.at(-1)).toBe('scope:end');
+    expect(events.indexOf('release')).toBeLessThan(events.indexOf('external:resolve:held=false'));
+    expect(events.indexOf('external:resolve:held=false')).toBeLessThan(
+      events.lastIndexOf('db:provider')
+    );
+  });
+
+  it('reuses one scoped connection across sequential token DB calls without external lookups', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => 'account-1',
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+      finishResolvedEmail: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date(),
+          amr: ['email_code'] as const,
+        },
+      }),
+    });
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['email_code'],
+      }),
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = nativeDeps({
+      grants,
+      signIn,
+      providerStore: provider.store,
+      email: EMAIL_METHOD,
+    });
+    const tracker = trackStoreScope(deps);
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker.markDb('provider');
+      return originalProvider(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result.status).toBe(200);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(0);
+    expect(
+      tracker.state.events.filter(event => event === 'db:provider').length
+    ).toBeGreaterThanOrEqual(3);
+    expect(tracker.state.events[0]).toBe('scope:start');
+    expect(tracker.state.events.at(-1)).toBe('scope:end');
+  });
+
+  it('releases before the provider JWKS fetch in native Apple/Google sign-in', async () => {
+    const googleSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+      }),
+      config
+    );
+    const provider = fakeProviderStore({
+      readFlow: async () => ({}) as never,
+    });
+    const deps = nativeDeps({
+      settings: googleSettings,
+      providerStore: provider.store,
+    });
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    let heldDuringFetch: boolean | undefined;
+    let fetches = 0;
+    deps.methods.store = (work => {
+      tracker?.markDb('provider');
+      return provider.store(work);
+    }) as SignInMethods['store'];
+    tracker = trackStoreScope(deps);
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = `${Buffer.from(
+      JSON.stringify({ alg: 'RS256', kid: 'k1', typ: 'JWT' })
+    ).toString('base64url')}.${Buffer.from(
+      JSON.stringify({
+        iss: 'https://accounts.google.com',
+        sub: 'user-1',
+        aud: 'google-client',
+        iat: now,
+        exp: now + 300,
+      })
+    ).toString('base64url')}.sig`;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      fetches++;
+      heldDuringFetch = tracker?.heldDuring('jwks');
+      throw new Error('network down');
+    }) as typeof fetch;
+    try {
+      const result = await call(
+        deps,
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: idToken,
+          challenge_id: 'A'.repeat(43),
+          challenge: 'B'.repeat(43),
+        })
+      );
+      expect(result.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(fetches).toBeGreaterThan(0);
+    expect(heldDuringFetch).toBe(false);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(1);
+    expect(tracker.state.events[0]).toBe('scope:start');
+    expect(tracker.state.events.at(-1)).toBe('scope:end');
+  });
+});

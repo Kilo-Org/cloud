@@ -797,6 +797,65 @@ describe('ID-JAG token response', () => {
     expect(await response.json()).toMatchObject({ error: 'invalid_request' });
     expect(storeCalls).toBe(0);
   });
+
+  it('holds no store connection across discovery, JWKS, membership status, or signing', async () => {
+    const { store } = fakeStore([policy()]);
+    const { fetcher: baseFetcher } = jwksFetcher();
+    let active = 0;
+    const activeDuringExternal: number[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      activeDuringExternal.push(active);
+      return baseFetcher(input);
+    }) as typeof fetch;
+    let storePhases = 0;
+    const withStore = async (work: (argument: never) => Promise<unknown>) => {
+      storePhases++;
+      active++;
+      try {
+        return await work(store);
+      } finally {
+        active--;
+      }
+    };
+    const trackedDeps = {
+      config: { endpoints: { issuer: UTS_ISSUER }, environment: 'production' },
+      sign: async () => {
+        activeDuringExternal.push(active);
+        return { status: 'signed' as const, tokens: ['minted-token'] };
+      },
+      ports: {
+        orgs: async () => {
+          activeDuringExternal.push(active);
+          return { outcome: 'ok' as const, organizations: [{ id: ORG_ID }] };
+        },
+      },
+    } as never;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const response = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: { DPoP: await dpopProof() },
+        }),
+        paramsOf(
+          new URLSearchParams([
+            ['assertion', await idJag()],
+            ['client_id', BOT],
+          ])
+        ),
+        trackedDeps,
+        withStore as never
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ access_token: 'minted-token' });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(storePhases).toBe(2);
+    expect(activeDuringExternal.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...activeDuringExternal)).toBe(0);
+  });
 });
 
 describe('RFC 8414 discovery of the ID-JAG grant', () => {

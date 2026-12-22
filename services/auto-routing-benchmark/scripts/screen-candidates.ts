@@ -28,7 +28,11 @@ import { materializeLongContext } from '../src/datasets/long-context';
 import { createDeciderJudge, DEFAULT_DECIDER_JUDGE_MODEL as JUDGE_ID } from '../src/decider-judge';
 import { gradeDeciderOutput } from '../src/grading';
 import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../src/openrouter';
-import { BenchmarkModelCatalogSchema, catalogCandidatePrices } from '../src/platform-models';
+import {
+  BenchmarkModelCatalogSchema,
+  catalogCandidatePrices,
+  catalogModelIsBenchmarkEligible,
+} from '../src/platform-models';
 import { OfflineSweepSchema, type OfflineSweep } from '../src/scoreboard/schema';
 import {
   createScreenBudget,
@@ -44,8 +48,6 @@ import {
 } from '../src/scoreboard/sweep';
 
 const ScreeningModelSchema = BenchmarkModelCatalogSchema.shape.data.element.extend({
-  architecture: z.object({ output_modalities: z.array(z.string()) }).optional(),
-  supported_parameters: z.array(z.string()).optional(),
   autoRouting: z.unknown().optional(),
   opencode: z
     .object({
@@ -245,8 +247,7 @@ export function selectScreenCandidates(
       model =>
         !currentModels.has(model.id) &&
         model.autoRouting === undefined &&
-        model.architecture?.output_modalities.includes('text') &&
-        model.supported_parameters?.includes('tools') &&
+        catalogModelIsBenchmarkEligible(model) &&
         model.pricing?.prompt != null &&
         model.pricing.completion != null &&
         model.pricing.prompt * 1_000_000 < maxPromptUsdPerMtok

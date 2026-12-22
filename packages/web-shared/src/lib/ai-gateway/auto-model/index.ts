@@ -1,6 +1,7 @@
 import type { OpenRouterReasoningConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { OpenCodeSettings, Verbosity } from '@kilocode/db/schema-types';
 import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
+import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import {
   GEMMA_4_26B_A4B_IT_FREE_ID,
   GEMMA_4_26B_A4B_IT_ID,
@@ -99,6 +100,11 @@ export const KILO_AUTO_SMALL_MODEL: AutoModel = {
   supports_pdf: false,
   opencode_settings: undefined,
 };
+
+export const AUTO_ROUTING_FALLBACK_MODELS = {
+  efficient: PRIMARY_DEFAULT_MODEL,
+  frontier: '~openai/gpt-terra-latest',
+} as const satisfies Record<AutoRouter, string>;
 
 export const AUTO_SMALL_TARGET_MODELS = {
   paid: GEMMA_4_26B_A4B_IT_ID,

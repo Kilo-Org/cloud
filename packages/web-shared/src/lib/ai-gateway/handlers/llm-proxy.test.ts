@@ -61,6 +61,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
   getOpenRouterChatModelIdsFromDatabase,
+  getCachedVercelInferenceProviderIdsForModel,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
@@ -123,7 +124,10 @@ import {
   readAutoFreeStickyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
-import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  AUTO_ROUTING_FALLBACK_MODELS,
+  KILO_AUTO_EFFICIENT_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type * as AutoModelResolution from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import type * as AutoRoutingDecisionModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import type * as AutoRoutingSenderModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
@@ -159,7 +163,6 @@ import {
   isModelAllowedForProviderKey,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -587,6 +590,10 @@ const mockedGetOpenRouterChatModelIds = jest.mocked(getOpenRouterChatModelIdsFro
 const mockedIsValidOpenRouterModelId = jest.mocked(isValidOpenRouterModelId);
 const mockedGetVercelLanguageModelIds = jest.mocked(getVercelLanguageModelIdsFromDatabase);
 const mockedResolveOpenRouterModelAlias = jest.mocked(resolveOpenRouterModelAlias);
+const fallbackTargets = {
+  efficient: 'deepseek/deepseek-v4.1-flash-1214',
+  frontier: 'openai/gpt-6.1-terra',
+};
 
 /** Like the OpenRouter catalog stub, Vercel's list accepts every model unless a test narrows it. */
 const everyVercelModel = { has: () => true } as unknown as ReadonlySet<string>;
@@ -596,7 +603,11 @@ beforeEach(() => {
   process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
-  mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+  mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
+    if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
+    if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;
+    return modelId;
+  });
   jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue(TEST_BYOK_ONLY_PROVIDERS_CONFIG);
 });
 afterEach(() => {
@@ -6355,7 +6366,7 @@ describe('kilo-auto/efficient classifier billing', () => {
     null,
     { decision: null, costUsd: 0, routingUsage: NO_ROUTING_USAGE },
     { decision: null, costUsd: 0.002, routingUsage: NO_ROUTING_USAGE },
-  ])('fails closed without a legacy frontier fallback when the worker returns %j', async result => {
+  ])('serves the Frontier fallback when the worker returns %j', async result => {
     mockedFetchEfficientAutoDecision.mockResolvedValue(result);
     const actualResolution = jest.requireActual<typeof AutoModelResolution>(
       '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
@@ -6364,10 +6375,13 @@ describe('kilo-auto/efficient classifier billing', () => {
 
     const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/frontier')));
 
-    expect(response.status).toBe(503);
-    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-    expect(response.headers.get('retry-after')).toBe('1');
-    expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+      fallbackTargets.frontier
+    );
+    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].routing_usage).toMatchObject({
+      routing_outcome: 2,
+    });
     if (result?.costUsd) {
       expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -7299,7 +7313,9 @@ describe('kilo-auto/efficient classifier billing', () => {
         providerLookup: expect.any(Function),
       })
     );
-    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(PRIMARY_DEFAULT_MODEL);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+      fallbackTargets.efficient
+    );
   });
 
   it('does not recheck a pick the denials already evaluated', async () => {
@@ -7559,9 +7575,15 @@ describe('kilo-auto/efficient classifier billing', () => {
     }
   );
 
-  it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
-    'preserves organization model restrictions for %s',
-    async model => {
+  it.each(['efficient', 'frontier'] as const)(
+    'applies organization restrictions to the concrete %s fallback target',
+    async tier => {
+      const model = `kilo-auto/${tier}`;
+      const target = fallbackTargets[tier];
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
       mockedGetUserFromAuth.mockResolvedValue({
         user: {
           id: 'user-123',
@@ -7573,14 +7595,13 @@ describe('kilo-auto/efficient classifier billing', () => {
       });
       mockedGetBalanceAndOrgSettings.mockResolvedValue({
         balance: 1000,
-        settings: { model_deny_list: ['anthropic/claude-haiku-4'] },
+        settings: { model_deny_list: [target] },
         plan: 'enterprise',
       });
-      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['anthropic/claude-haiku-4']);
-      mockedGetEffectiveModelDecision.mockResolvedValue({
-        allowed: false,
-        denialSource: 'organization_model',
-      });
+      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([target]);
+      mockedGetEffectiveModelDecision.mockImplementation(async (_, id) =>
+        id === target ? { allowed: false, denialSource: 'organization_model' } : { allowed: true }
+      );
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: null,
         costUsd: 0,
@@ -7981,7 +8002,7 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       expect(response.status).toBe(200);
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-        PRIMARY_DEFAULT_MODEL
+        fallbackTargets.efficient
       );
       const usage = answerUsage();
       const { routing_outcome, ...decisionFields } = usage?.routing_usage ?? {};
@@ -8211,20 +8232,23 @@ describe('custom routers and signed auto decisions', () => {
   });
 
   describe('gateway path', () => {
-    it('answers a retryable auto_routing_unavailable when loading routing-table denials fails', async () => {
-      setOrganizationAuth('org-1');
-      mockedCollectDeniedAutoRoutingModelIds.mockRejectedValueOnce(
-        new Error('Could not load the routing table')
-      );
+    it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
+      'fails closed for %s when loading routing-table denials fails',
+      async model => {
+        setOrganizationAuth('org-1');
+        mockedCollectDeniedAutoRoutingModelIds.mockRejectedValueOnce(
+          new Error('Could not load the routing table')
+        );
 
-      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+        const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
 
-      expect(response.status).toBe(503);
-      expect(response.headers.get('retry-after')).toBe('1');
-      expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
-      expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
-      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-    });
+        expect(response.status).toBe(503);
+        expect(response.headers.get('retry-after')).toBe('1');
+        expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
+        expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      }
+    );
 
     it('rejects a retired ID selected from a saved router before provider selection', async () => {
       const entry = { kind: 'gateway', model: 'gpt-4o-mini' } as const;
@@ -9125,22 +9149,32 @@ describe('auto routing with organization gateway settings', () => {
       mockedGetCachedRoutingTable.mockResolvedValue(null);
     });
 
-    it('is discarded for efficient, which serves its static fallback model', async () => {
-      regionEnabled();
-      classifierPicks(outOfRegionModel);
+    it.each(['efficient', 'frontier'] as const)(
+      'is discarded for %s, which serves the current target of its fallback alias',
+      async tier => {
+        regionEnabled();
+        classifierPicks(outOfRegionModel);
+        const target = fallbackTargets[tier];
+        // The OpenAI fallback needs Vercel's provider list to apply the Bedrock exclusion.
+        if (tier === 'frontier') {
+          jest
+            .mocked(getCachedVercelInferenceProviderIdsForModel)
+            .mockResolvedValueOnce(['openai']);
+        }
 
-      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+        const response = await handleLlmProxyRequest(makeRequest(makeBody(`kilo-auto/${tier}`)));
 
-      expect(response.status).toBe(200);
-      expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toEqual([]);
-      expect(mockedGatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(
-        expect.objectContaining({ ...regionRouting, policy: groupPolicy }),
-        [outOfRegionModel]
-      );
-      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-        PRIMARY_DEFAULT_MODEL
-      );
-    });
+        expect(response.status).toBe(200);
+        expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toEqual([]);
+        expect(mockedGatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(
+          expect.objectContaining({ ...regionRouting, policy: groupPolicy }),
+          [outOfRegionModel]
+        );
+        expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(target);
+        expect(response.headers.get(RESOLVED_MODEL_HEADER)).toBe(target);
+        expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(target);
+      }
+    );
 
     it('saves the discarded pick beside the fallback that served the answer', async () => {
       regionEnabled();
@@ -9174,24 +9208,13 @@ describe('auto routing with organization gateway settings', () => {
 
       expect(response.status).toBe(200);
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-        PRIMARY_DEFAULT_MODEL
+        fallbackTargets.efficient
       );
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].routing_usage).toMatchObject({
         picked_model: outOfRegionModel,
         classification_source: 1,
         routing_outcome: 2,
       });
-    });
-
-    it('is discarded for frontier, which answers auto_routing_unavailable', async () => {
-      regionEnabled();
-      classifierPicks(outOfRegionModel);
-
-      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/frontier')));
-
-      expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
-      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     });
 
     it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
@@ -9617,7 +9640,7 @@ describe('auto routing with organization gateway settings', () => {
 
       expect(response.status).toBe(200);
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-        PRIMARY_DEFAULT_MODEL
+        fallbackTargets.efficient
       );
     });
 

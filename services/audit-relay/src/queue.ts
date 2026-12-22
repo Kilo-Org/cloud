@@ -9,7 +9,14 @@ import type { Env } from './env';
 import { sha256Hex as sha256BytesHex } from './relay/infisical-audit';
 import { AckConflictError, noteAxiomAckedBatch, type AxiomAckBatchResult } from './dos/RegistryDO';
 import { getStreamDOStub } from './dos/StreamDO';
-import { deadLetterKey, putImmutable, putImmutableExact, readBackExact } from './relay/archive';
+import {
+  deadLetterKey,
+  gzipText,
+  putImmutable,
+  putImmutableExact,
+  readBackExact,
+} from './relay/archive';
+import { canonicalJson } from './relay/canonical';
 import { AxiomDeliveryError, deliverBatchSinks } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
 import {
@@ -84,6 +91,7 @@ type BatchIdentity = Pick<AuditBatch, 'stream' | 'fromSeq' | 'toSeq'>;
 type PendingAck = {
   message: Message<unknown>;
   queue: string;
+  batch: AuditBatch;
   identity: BatchIdentity;
   archive: 'written' | 'existing';
   r2Ms: number;
@@ -211,11 +219,11 @@ async function settleAckConflict(
     item.identity,
     'ack_conflict',
     env,
-    false,
+    isSensitiveDelivery(item.queue, item.batch),
     { retryOnFailure: !finalDlqAttempt }
   );
   if (!proven && finalDlqAttempt) {
-    await preserveFinalDeadLetter(item.message, item.queue, item.identity, env, error);
+    await preserveFinalDeadLetter(item.message, item.queue, item.batch, env, error, 'ack_conflict');
   }
 }
 
@@ -273,7 +281,7 @@ async function handleMessage(
       null,
       preflight.ok ? 'undecodable' : preflight.reason,
       env,
-      isCredentialIssuanceDelivery(queue, decoded) || isInternalReadProxyDelivery(queue, decoded)
+      isSensitiveDelivery(queue, decoded)
     );
     return null;
   }
@@ -287,8 +295,7 @@ async function handleMessage(
       auditBatch,
       `refused_${refusal}`,
       env,
-      isCredentialIssuanceDelivery(queue, auditBatch) ||
-        isInternalReadProxyDelivery(queue, auditBatch)
+      isSensitiveDelivery(queue, auditBatch)
     );
     return null;
   }
@@ -298,6 +305,7 @@ async function handleMessage(
     return {
       message,
       queue,
+      batch: auditBatch,
       identity: {
         stream: auditBatch.stream,
         fromSeq: auditBatch.fromSeq,
@@ -333,9 +341,9 @@ async function handleMessage(
       isAuditDeadLetterQueue(queue) &&
       message.attempts >= FINAL_DLQ_ATTEMPT
     ) {
-      // Terminal: the DLQ will never offer this batch again, so preserve the exact bytes
-      // (R2, else durable DO backup) before acking; only an unpreservable batch is logged
-      // as lost. Never a silent drop.
+      // Terminal: the DLQ will never offer this batch again, so preserve the canonical gzip
+      // bytes (or refusal metadata for sensitive queues) before acking; only an unpreservable
+      // batch is logged as lost. Never a silent drop.
       await preserveFinalDeadLetter(message, queue, auditBatch, env, error);
       return null;
     }
@@ -348,23 +356,29 @@ async function handleMessage(
   }
 }
 
+function isSensitiveDelivery(queue: string, batch: unknown): boolean {
+  return isCredentialIssuanceDelivery(queue, batch) || isInternalReadProxyDelivery(queue, batch);
+}
+
 /**
  * Preserves one final-attempt dead letter before acking it: first an exact create-only R2 write
- * under its dead-letter key, and only when R2 does not prove the bytes a durable StreamDO backup
- * admission. Acks only on a proven R2 write or a proven admission; when the backup is full,
- * conflicted or unreachable, acks with a distinct `batch_delivery_lost` log so the loss is
- * never silent (the DLQ will not offer the message again either way).
+ * under its dead-letter key of canonical gzip bytes (or refusal metadata for sensitive queues),
+ * and only when R2 does not prove the bytes a durable StreamDO backup admission. Acks only on a
+ * proven R2 write or a proven admission; when the backup is full, conflicted or unreachable,
+ * acks with a distinct `batch_delivery_lost` log so the loss is never silent (the DLQ will not
+ * offer the message again either way).
  */
 async function preserveFinalDeadLetter(
   message: Message<unknown>,
   queue: string,
-  auditBatch: BatchIdentity,
+  auditBatch: AuditBatch,
   env: Env,
-  error: unknown
+  error: unknown,
+  reason = 'final_dlq_attempt'
 ): Promise<void> {
-  const raw = rawBytes(message.body);
-  const bytes = new Uint8Array(raw.byteLength);
-  bytes.set(raw);
+  const bytes = isSensitiveDelivery(queue, auditBatch)
+    ? new TextEncoder().encode(JSON.stringify({ queue, reason }))
+    : await gzipText(canonicalJson(auditBatch));
   const key = deadLetterKey(auditBatch.stream, new Date(message.timestamp), message.id);
   let detail = '';
   try {

@@ -525,7 +525,6 @@ describe('clientAttestationRefusal', () => {
       false,
       ['sign']
     );
-    const now = Math.floor(Date.now() / 1000);
     const dpopNonce = async () => ({ status: 'on' as const, key: hmacKey, strict: false });
     const grants = (async (
       work: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => unknown

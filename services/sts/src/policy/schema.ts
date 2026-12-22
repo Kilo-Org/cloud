@@ -2103,6 +2103,11 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     if (identity.environment === undefined) {
       problems.push('a github-oidc policy that grants production must bind identity.environment');
     }
+    if (identity.repoContextRef !== undefined && identity.requireRefProtected !== true) {
+      problems.push(
+        'identity.repoContextRef requires identity.requireRefProtected: true on a production policy'
+      );
+    }
     const pinnedException = matchesPinnedPolicy(policy, identity);
     if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF) && !pinnedException) {
       problems.push(

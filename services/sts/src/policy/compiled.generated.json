@@ -1758,6 +1758,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/build.yml@refs/heads/main"
       },
@@ -1788,6 +1789,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },
@@ -1820,6 +1822,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },
@@ -1851,6 +1854,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },
@@ -1880,6 +1884,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },

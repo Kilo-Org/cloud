@@ -1,4 +1,4 @@
-/* eslint-disable import/no-nodejs-modules, max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the probe is injected as its own source; running that exact source against a test DOM is the point, and the in-page cases and the mask cases read one fixture set */
+/* eslint-disable import/no-nodejs-modules, max-classes-per-file, max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the probe is injected as its own source; running that exact source against a test DOM is the point, the in-page cases and the mask cases read one fixture set, and the canvas and reader fakes model browser globals */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
@@ -1528,19 +1528,16 @@ describe('isolated screenshot mask', () => {
     class FakeFileReader {
       error: Error | null = null;
       result: string | null = null;
-      readonly listeners = new Map<string, (() => void)[]>();
+      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
 
       addEventListener(type: string, listener: () => void) {
-        const handlers = this.listeners.get(type) ?? [];
-
-        handlers.push(listener);
-        this.listeners.set(type, handlers);
+        this.listeners[type]!.push(listener);
       }
 
       readAsDataURL() {
         queueMicrotask(() => {
           this.result = 'data:image/png;base64,bWFza2Vk';
-          for (const listener of this.listeners.get('load') ?? []) {
+          for (const listener of this.listeners['load']!) {
             listener();
           }
         });

@@ -58,16 +58,6 @@ describe('canManageProvider', () => {
     }
   });
 
-  // Mirrors the server procedure each action actually calls:
-  // - `githubApps.uninstallApp` and `slack.uninstallApp`, the `slack` connect,
-  //   and every organization Linear procedure and route pass
-  //   ORGANIZATION_MANAGE_ROLES explicitly;
-  // - `discord` and `gitlab` connects, plus `discord` and `gitlab`
-  //   disconnects, go through `resolveAuthorizedOwner`, whose default is
-  //   ORGANIZATION_BILLING_ROLES;
-  // - every organization GitLab connect starts at `resolveGitLabOAuthOwner`,
-  //   which asks for ORGANIZATION_BILLING_ROLES on the OAuth start and on the
-  //   callback, so a member is turned away for a first connect too.
   const MATRIX: {
     provider: IntegrationProvider;
     action: 'connect' | 'disconnect';
@@ -83,11 +73,8 @@ describe('canManageProvider', () => {
     { provider: 'discord', action: 'disconnect', allowed: ['owner', 'admin', 'billing_manager'] },
     { provider: 'linear', action: 'connect', allowed: ['owner', 'admin'] },
     { provider: 'linear', action: 'disconnect', allowed: ['owner', 'admin'] },
-    // Bitbucket is connected in the app: the row runs the organization
-    // procedures its sheet calls, and each is an `organizationBillingProcedure`
-    // (owner, admin, billing manager).
-    { provider: 'bitbucket', action: 'connect', allowed: ['owner', 'admin', 'billing_manager'] },
-    { provider: 'bitbucket', action: 'disconnect', allowed: ['owner', 'admin', 'billing_manager'] },
+    { provider: 'bitbucket', action: 'connect', allowed: ['owner', 'admin'] },
+    { provider: 'bitbucket', action: 'disconnect', allowed: ['owner', 'admin'] },
   ];
 
   const ROLES = ['owner', 'admin', 'billing_manager', 'member'] as const;
@@ -123,10 +110,6 @@ describe('canManageProvider', () => {
 });
 
 describe('providerRowBlocked', () => {
-  // A member's row offers nothing wherever the action's rule needs an owner:
-  // the manage set and the billing set both name one, and Bitbucket's connect
-  // and disconnect procedures are billing procedures too. `installed` only
-  // picks which action the row would show.
   it('blocks a member on every organization provider whose rule needs an owner', () => {
     for (const provider of [
       'github',
@@ -196,20 +179,14 @@ describe('blockedConnectionRoles', () => {
   }
 
   it('names every role that can change a blocked row for a member', () => {
-    // A member is shut out of every rule, and the union is the three role sets
-    // the providers follow: the manage set, the billing set, and Bitbucket's
-    // owner-or-billing-manager page gate.
     expect(blockedConnectionRoles({ rows: rows(), scope: 'organization', role: 'member' })).toEqual(
       ['owner', 'admin', 'billing_manager']
     );
   });
 
-  it('names the manage roles for a billing manager, blocked on GitHub, Slack and Linear', () => {
-    // GitHub, Slack and Linear ask for ORGANIZATION_MANAGE_ROLES, so a billing
-    // manager is blocked there and nowhere else — connected or not, since both
-    // actions follow the same set.
+  it('names the manage roles for a billing manager, blocked on GitHub, Slack, Linear and Bitbucket', () => {
     const result = blockedConnectionRoles({
-      rows: rows(['github', 'slack', 'linear', 'bitbucket']),
+      rows: rows(['github', 'slack', 'gitlab', 'linear', 'bitbucket']),
       scope: 'organization',
       role: 'billing_manager',
     });
@@ -217,9 +194,6 @@ describe('blockedConnectionRoles', () => {
   });
 
   it('names nothing for an admin, whom every row rule admits', () => {
-    // Every provider rule here — the manage set, the billing set, and
-    // Bitbucket's own procedure set — includes the admin, so no blocked row
-    // remains and no role is named.
     const result = blockedConnectionRoles({
       rows: rows(['github', 'slack', 'bitbucket']),
       scope: 'organization',
@@ -249,9 +223,6 @@ describe('blockedConnectionRoles', () => {
   });
 
   it('counts only the settled rows when a pending row sits beside a blocked one', () => {
-    // Slack's rule is the manage set alone, while the pending GitLab row would
-    // add the billing manager were it counted, so the sentence must stop at the
-    // two manage roles.
     const result = blockedConnectionRoles({
       rows: [
         { provider: 'gitlab', installed: true, actionPending: true },

@@ -95,8 +95,9 @@ export function NewSessionRepositorySection({
   const { collapsedCtas } = useCollapsedConnectCtas();
   // The organization provider is mounted app-wide, so the route's scope resolves
   // its membership here instead of through a prop. `role` is what decides
-  // whether a Bitbucket card can offer its connect action at all.
-  const { role } = useOrgBoundary(organizationId);
+  // whether a Bitbucket card can offer its connect action at all, and the
+  // organization name lets the reconnect note name whose role rule refused.
+  const { role, org } = useOrgBoundary(organizationId);
 
   const hasRepos = repositories.length > 0;
   const anyLoading = groups.some(group => group.status === 'loading');
@@ -165,7 +166,12 @@ export function NewSessionRepositorySection({
         // `rowsUnlisted` separates a first connect from a connected workspace
         // whose answer still asks for a selection or fresh credentials.
         const needsReconnect = group.rowsUnlisted === true;
-        const offer = connectCardOffer(platform, role, needsReconnect);
+        const offer = connectCardOffer(platform, role, {
+          needsReconnect,
+          ...(org?.organizationName === undefined
+            ? {}
+            : { organizationName: org.organizationName }),
+        });
         return selectedRepository === null ? (
           renderConnectCard(platform, needsReconnect)
         ) : (
@@ -176,7 +182,13 @@ export function NewSessionRepositorySection({
             {offer.compactContextKey ? (
               <Text variant="muted">{t(offer.compactContextKey)}</Text>
             ) : null}
-            {offer.compactNoteKey ? <Text variant="muted">{t(offer.compactNoteKey)}</Text> : null}
+            {offer.compactNoteKey ? (
+              <Text variant="muted">
+                {offer.noteParams
+                  ? t(offer.compactNoteKey, offer.noteParams)
+                  : t(offer.compactNoteKey)}
+              </Text>
+            ) : null}
             {offer.offersAction ? renderConnectActions(platform) : renderRefreshOnly()}
           </View>
         );
@@ -230,7 +242,10 @@ export function NewSessionRepositorySection({
     needsReconnect: boolean
   ): ReactElement | null {
     const copy = PROVIDER_COPY[platform];
-    const offer = connectCardOffer(platform, role, needsReconnect);
+    const offer = connectCardOffer(platform, role, {
+      needsReconnect,
+      ...(org?.organizationName === undefined ? {} : { organizationName: org.organizationName }),
+    });
     // The reconnect header names a step the reader cannot take, so it shows
     // only where the card keeps the ask note instead of the action.
     const title =
@@ -264,7 +279,11 @@ export function NewSessionRepositorySection({
           {copy.connectDescription ? (
             <Text variant="muted">{t(copy.connectDescription)}</Text>
           ) : null}
-          {offer.noteKey ? <Text variant="muted">{t(offer.noteKey)}</Text> : null}
+          {offer.noteKey ? (
+            <Text variant="muted">
+              {offer.noteParams ? t(offer.noteKey, offer.noteParams) : t(offer.noteKey)}
+            </Text>
+          ) : null}
         </View>
         {offer.offersAction ? renderConnectActions(platform) : renderRefreshOnly()}
       </CollapsibleSection>
@@ -286,9 +305,9 @@ export function NewSessionRepositorySection({
 
   /**
    * The provider's connect action. Callers render it only when
-   * `connectCardOffer` offers it: a Bitbucket member without organization
-   * billing authority is refused by the server, so the card states that
-   * restriction instead of showing a tap that can only fail.
+   * `connectCardOffer` offers it: a member without organization management
+   * authority is refused by the server, so the card states that restriction
+   * instead of showing a tap that can only fail.
    */
   function renderConnectActions(platform: RepositoryPlatform): ReactElement {
     const copy = PROVIDER_COPY[platform];

@@ -1096,7 +1096,7 @@
       "bitbucketOrgOnlyNoOrganizationDescription": "This account has no organizations yet. Bitbucket pull requests can be reviewed once you create or join an organization.",
       "reconnectAdminOnlyDescription": "Ask an organization owner, admin, or billing manager to reconnect it.",
       "bitbucketNotConnectedTitle": "Bitbucket not connected",
-      "bitbucketAdminOnlyDescription": "Ask an organization owner, admin, or billing manager to connect it.",
+      "bitbucketAdminOnlyDescription": "Ask an organization owner or admin to connect it.",
       "adminOnlyConnectDescription": "Only organization owners, admins, and billing managers can connect it.",
       "contextLine": "For {{organization}}",
       "contextLinePersonal": "For your personal account"
@@ -1549,8 +1549,8 @@
     "bitbucketConnect": {
       "managedOnWeb": "The Bitbucket connection for {{organization}} is managed on the web from a computer.",
       "deniedManagedByOwner": "Ask an owner of {{organization}} to change the connection you can't edit.",
-      "deniedConnectRole": "Only owners, admins, and billing managers of {{organization}} can connect it.",
-      "deniedReconnectRole": "Ask an owner, admin, or billing manager of {{organization}} to reconnect it.",
+      "deniedConnectRole": "Only owners and admins of {{organization}} can connect it.",
+      "deniedReconnectRole": "Ask an owner or admin of {{organization}} to reconnect it.",
       "managedOnWebTitle": "Managed on the web",
       "managedOnWebShort": "This connection is managed on the web from a computer.",
       "managedOnWebRepositories": "Choose repositories for {{organization}} on the web from a computer.",

@@ -233,7 +233,7 @@ describe('selectPrReviewConnectAction', () => {
     platform: 'gitlab' as const,
     view: 'connect' as const,
     organizationId: 'org_1',
-    canManageOrganizationBilling: false,
+    canManageOrganization: false,
   };
 
   it('a personal scope keeps the CTA for every role', () => {
@@ -252,8 +252,7 @@ describe('selectPrReviewConnectAction', () => {
   });
 
   it('an organization connect explains the role to a member on every provider and view', () => {
-    // Every organization GitLab and Bitbucket connect asks for a billing role,
-    // first connect and re-authorization alike, so a member gets no CTA.
+    // Both organization connects require a management role.
     for (const platform of ['gitlab', 'bitbucket'] as const) {
       for (const view of ['connect', 'reconnect'] as const) {
         expect(selectPrReviewConnectAction({ ...base, platform, view })).toBe(
@@ -263,7 +262,7 @@ describe('selectPrReviewConnectAction', () => {
     }
   });
 
-  it('a billing role keeps the CTA wherever the server accepts it', () => {
+  it('an owner or admin keeps the CTA wherever the server accepts it', () => {
     for (const platform of ['gitlab', 'bitbucket'] as const) {
       for (const view of ['connect', 'reconnect'] as const) {
         expect(
@@ -271,7 +270,7 @@ describe('selectPrReviewConnectAction', () => {
             ...base,
             platform,
             view,
-            canManageOrganizationBilling: true,
+            canManageOrganization: true,
           })
         ).toBe('connect');
       }
@@ -288,7 +287,7 @@ describe('selectPrReviewConnectAction', () => {
             ...base,
             platform,
             view,
-            canManageOrganizationBilling: null,
+            canManageOrganization: null,
           })
         ).toBe('connect');
       }

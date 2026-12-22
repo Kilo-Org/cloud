@@ -64,6 +64,7 @@ export function PlatformOverviewScreen({
   const save = useSaveReviewConfig(scope, platform);
   const permission = useReviewerPermission(scope);
   const canEdit = permission.status === 'ready' && permission.canEdit;
+  const canManage = permission.status === 'ready' && permission.canManage;
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const councilEntryAvailable = useCouncilEntryAvailable(scope);
@@ -93,6 +94,7 @@ export function PlatformOverviewScreen({
         config={config}
         toggle={toggle}
         canEdit={canEdit}
+        canManage={canManage}
         permissionLoading={permission.status === 'loading'}
       />
     );

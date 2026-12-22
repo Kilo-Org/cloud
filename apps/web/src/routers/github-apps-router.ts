@@ -65,6 +65,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
@@ -717,7 +718,11 @@ export const githubAppsRouter = createTRPCRouter({
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       const result = await githubAppsService.updateModel(
         owner,
         input.modelSlug,

@@ -129,19 +129,20 @@ export type SelectPrReviewConnectActionInput = {
   /** The selected organization, or null for the personal scope. */
   readonly organizationId: string | null;
   /**
-   * Whether the caller's organization role may manage billing (`owner`,
-   * `admin`, `billing_manager`), or `null` while that read is unsettled.
+   * Whether the caller's organization role may manage this provider's
+   * integration (billing roles for GitLab, management roles for Bitbucket), or
+   * `null` while that read is unsettled.
    */
-  readonly canManageOrganizationBilling: boolean | null;
+  readonly canManageOrganization: boolean | null;
 };
 
 /**
  * Whether the gate may offer the integration-page CTA.
  *
  * The CTA opens the web integration page. In an organization that page asks for
- * `ORGANIZATION_BILLING_ROLES` on every GitLab and Bitbucket connect and on
- * every reconnect, because the server binds the organization's shared token.
- * Both platforms and both views follow that one rule. A narrower role that
+ * `ORGANIZATION_BILLING_ROLES` for GitLab and `ORGANIZATION_MANAGE_ROLES` for
+ * Bitbucket on connect and reconnect, because the server binds the
+ * organization's shared token. Both views follow the provider's rule. A narrower role that
  * presses the CTA reaches a page that refuses it, with no action of its own, so
  * the gate names who can act instead.
  *
@@ -156,5 +157,5 @@ export function selectPrReviewConnectAction(
   if (args.organizationId === null) {
     return 'connect';
   }
-  return args.canManageOrganizationBilling === false ? 'organization-admin-only' : 'connect';
+  return args.canManageOrganization === false ? 'organization-admin-only' : 'connect';
 }

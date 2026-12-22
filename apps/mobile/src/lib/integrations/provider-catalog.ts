@@ -35,17 +35,9 @@ type ProviderDefinition = {
 };
 
 /**
- * Mirrors the server, per action, instead of one role set per provider. The
- * Slack and Linear connects, the Slack and Linear uninstalls and the GitHub
- * uninstall ask for `ORGANIZATION_MANAGE_ROLES`. The Discord and GitLab
- * connects and the `gitlab`/`discord` disconnects ask for
- * `ORGANIZATION_BILLING_ROLES`. Every organization GitLab connect starts at
- * `resolveGitLabOAuthOwner`, which requires `ORGANIZATION_BILLING_ROLES` at the
- * OAuth start and at the callback, for a first connect and for a replacement.
- *
- * Bitbucket's row runs the same organization procedures its connect sheet does
- * (`organizations.bitbucket.connect`/`replaceToken`/`refreshRepositories`/
- * `disconnect`), and every one of them is an `organizationBillingProcedure`.
+ * Mirrors the server, per action: GitHub, Slack, Linear and Bitbucket integration
+ * actions require `ORGANIZATION_MANAGE_ROLES`; GitLab and Discord allow the
+ * billing roles on connect and disconnect.
  */
 const PROVIDERS = {
   github: {
@@ -84,8 +76,8 @@ const PROVIDERS = {
   bitbucket: {
     scope: ['organization'],
     hiddenUnlessInstalled: false,
-    connectRoles: ORGANIZATION_BILLING_ROLES,
-    disconnectRoles: ORGANIZATION_BILLING_ROLES,
+    connectRoles: ORGANIZATION_MANAGE_ROLES,
+    disconnectRoles: ORGANIZATION_MANAGE_ROLES,
   },
 } satisfies Record<IntegrationProvider, ProviderDefinition>;
 
@@ -165,13 +157,7 @@ const NAMED_ROLE_ORDER = [
   'billing_manager',
 ] as const satisfies readonly OrganizationRole[];
 
-/**
- * The roles that can change the connections this viewer has no action on. The
- * hub names them once, above the list, instead of under every blocked row, and
- * a role appears only when it can change at least one of those rows: the
- * provider role sets differ, so an admin reaches every provider while a
- * billing manager reaches GitLab, Discord and Bitbucket.
- */
+/** Roles that can change a blocked connection row; the hub names them once above the list. */
 export function blockedConnectionRoles(input: {
   rows: readonly {
     provider: IntegrationProvider;

@@ -1,7 +1,4 @@
-import {
-  canManageOrganizationBilling,
-  type OrganizationRole,
-} from '@kilocode/app-shared/organizations';
+import { canManageOrganization, type OrganizationRole } from '@kilocode/app-shared/organizations';
 
 import { type RepositoryPlatform } from './new-session-repository-state';
 
@@ -57,6 +54,8 @@ export type ConnectCardOffer = {
   offersAction: boolean;
   /** The restriction the card states outright, or `undefined` for none. */
   noteKey: string | undefined;
+  /** Interpolation values for `noteKey` and `compactNoteKey`, when they name the organization. */
+  noteParams?: { organization: string };
   /**
    * The same restriction for the compact row after a repository is selected.
    * That row has no title, so a note whose sentence names no provider states
@@ -65,9 +64,9 @@ export type ConnectCardOffer = {
   compactNoteKey: string | undefined;
   /**
    * A subject line the compact row states above `compactNoteKey` when that
-   * note's only subject is a pronoun. The reconnect and role sentences are
-   * provider neutral (the sheet shows them above a title that names the
-   * provider), so the headerless row supplies that name itself instead of
+   * note's only subject is a pronoun. The reconnect sentence names the
+   * organization, so it appears beside the sentence in both rows; the
+   * headerless compact row also states the Bitbucket name above it instead of
    * leaving "it" unbound.
    */
   compactContextKey: string | undefined;
@@ -77,8 +76,7 @@ export type ConnectCardOffer = {
  * The connect action and restriction note for one provider.
  *
  * Bitbucket connects for an organization, never for a personal account, and
- * every one of its connect mutations takes organization billing authority, so
- * the card offers the action only where the server would accept it. The
+ * every connect mutation requires organization management authority. The
  * Bitbucket group itself exists only in an organization session
  * (`resolveRepositoryGroups`), so this decides among organization members.
  *
@@ -89,17 +87,24 @@ export type ConnectCardOffer = {
  * not the first frame; when it does answer late, the card's note and action
  * settle in one change instead of the card appearing inert first.
  *
- * `needsReconnect` is the Bitbucket answer naming a connected workspace that
- * still needs a selection or fresh credentials, which `bitbucketRowsUnlisted`
+ * `options.needsReconnect` is the Bitbucket answer naming a connected workspace
+ * that still needs a selection or fresh credentials, which `bitbucketRowsUnlisted`
  * reports. Those states map to the same `connect` status as "not connected",
  * but the step left is a reconnect, not a first connect, so the note asks for
  * the former instead of claiming the provider was never connected. The sheet
- * the card opens says the same thing.
+ * the card opens says the same thing. `options.organizationName` lets the
+ * reconnect note name the organization whose role rule refused.
  */
 export function connectCardOffer(
   platform: RepositoryPlatform,
   role: OrganizationRole | undefined,
-  needsReconnect = false
+  {
+    needsReconnect = false,
+    organizationName,
+  }: {
+    needsReconnect?: boolean;
+    organizationName?: string;
+  } = {}
 ): ConnectCardOffer {
   if (platform !== 'bitbucket') {
     return {
@@ -109,20 +114,23 @@ export function connectCardOffer(
       compactContextKey: undefined,
     };
   }
-  if (role !== undefined && !canManageOrganizationBilling(role)) {
+  if (role !== undefined && !canManageOrganization(role)) {
     // The member cannot connect it, so the note names the roles that can and the
     // step left to them instead of an action that can only end in a refusal.
     if (needsReconnect) {
       // The workspace is connected but cannot list: the step is a fresh
-      // selection or credentials, so the reconnect sentence applies. Both notes
-      // carry the one provider-neutral reconnect sentence the GitLab surfaces
-      // share, so the two providers cannot drift apart. The sentence names no
-      // provider, so the expanded card's reconnect title supplies the name and
-      // the headerless compact row states it itself above the note.
+      // selection or credentials, so the reconnect sentence applies. The
+      // sentence names the organization whose role rule refused, and its
+      // subject is a pronoun, so the expanded card's reconnect title supplies
+      // the provider name and the headerless compact row states it itself
+      // above the note.
       return {
         offersAction: false,
-        noteKey: 'prReview.connect.reconnectAdminOnlyDescription',
-        compactNoteKey: 'prReview.connect.reconnectAdminOnlyDescription',
+        noteKey: 'codeReviewer.bitbucketConnect.deniedReconnectRole',
+        ...(organizationName === undefined
+          ? {}
+          : { noteParams: { organization: organizationName } }),
+        compactNoteKey: 'codeReviewer.bitbucketConnect.deniedReconnectRole',
         compactContextKey: 'prReview.connect.reconnectTitleBitbucket',
       };
     }

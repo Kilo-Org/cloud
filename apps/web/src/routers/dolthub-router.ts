@@ -13,7 +13,10 @@ import {
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  ORGANIZATION_MANAGE_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import * as dolthubService from '@/lib/integrations/dolthub-service';
 
@@ -110,7 +113,11 @@ export const dolthubRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       const integration = await dolthubService.getInstallation(owner);
       if (!integration) {
         throw new TRPCError({
@@ -133,7 +140,11 @@ export const dolthubRouter = createTRPCRouter({
   resolveUsername: baseProcedure
     .input(optionalOrgInput)
     .query(async ({ ctx, input }): Promise<{ username: string } | null> => {
-      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input?.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       const integration = await dolthubService.getInstallation(owner);
       if (!integration || integration.integration_status !== INTEGRATION_STATUS.ACTIVE) {
         return null;
@@ -158,7 +169,11 @@ export const dolthubRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       const integration = await dolthubService.getInstallation(owner);
       const token =
         integration && integration.integration_status === INTEGRATION_STATUS.ACTIVE
@@ -179,7 +194,11 @@ export const dolthubRouter = createTRPCRouter({
     }),
 
   disconnect: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+    const owner = await resolveAuthorizedOwner(
+      ctx,
+      input?.organizationId,
+      ORGANIZATION_BILLING_ROLES
+    );
     return dolthubService.uninstall(owner);
   }),
 });

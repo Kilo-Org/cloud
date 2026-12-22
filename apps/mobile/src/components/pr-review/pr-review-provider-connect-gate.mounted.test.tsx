@@ -343,7 +343,7 @@ describe('organization GitLab reconnect state', () => {
 
 describe('organization Bitbucket connect state', () => {
   it('names the roles that can connect instead of offering a refused action', () => {
-    // Every organization Bitbucket connect is a billing-role procedure.
+    // Every organization Bitbucket connect requires a management role.
     queryState.status = { connected: false };
     const renderer = mount('bitbucket', 'org-1');
     expect(renderer.root.findByType('EmptyState').props.title).toBe('Bitbucket not connected');
@@ -358,12 +358,22 @@ describe('organization Bitbucket connect state', () => {
     expect(renderer.root.findAllByType('StateAction')).toHaveLength(0);
   });
 
-  it('keeps the Connect action for a billing role', () => {
+  it('keeps the Connect action for a management role', () => {
     permissionState.value = { status: 'ready', canEdit: true, canManage: true };
     queryState.status = { connected: false };
     const renderer = mount('bitbucket', 'org-1');
     expect(renderedText(renderer)).toContain('Connect Bitbucket');
     expect(renderer.root.findAllByType('StateAction')).toHaveLength(1);
+  });
+
+  it('explains the role to a billing role that cannot manage integrations', () => {
+    permissionState.value = { status: 'ready', canEdit: true, canManage: false };
+    queryState.status = { connected: false };
+    const renderer = mount('bitbucket', 'org-1');
+    expect(renderedText(renderer)).toContain(
+      i18n.t('prReview.connect.bitbucketAdminOnlyDescription')
+    );
+    expect(renderer.root.findAllByType('StateAction')).toHaveLength(0);
   });
 });
 

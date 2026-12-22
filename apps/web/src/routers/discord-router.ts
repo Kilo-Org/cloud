@@ -12,6 +12,7 @@ import {
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 
 export const discordRouter = createTRPCRouter({
   // Get Discord installation status
@@ -49,7 +50,11 @@ export const discordRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(optionalOrgInput)
     .mutation(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input?.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       const result = await discordService.uninstallApp(owner);
 
       if (input?.organizationId) {
@@ -85,7 +90,11 @@ export const discordRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       const result = await discordService.updateModel(owner, input.modelSlug);
 
       if (input.organizationId && result.success) {

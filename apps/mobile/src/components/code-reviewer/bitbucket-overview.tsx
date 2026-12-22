@@ -45,12 +45,15 @@ export function BitbucketOverview({
   config,
   toggle,
   canEdit,
+  canManage = canEdit,
   permissionLoading,
 }: Readonly<{
   scope: string;
   config: ReturnType<typeof useReviewConfig>;
   toggle: ReturnType<typeof useToggleReviewer>;
   canEdit: boolean;
+  /** Organization manage role required by connect and replace. */
+  canManage?: boolean;
   permissionLoading: boolean;
 }>) {
   const pushOnce = useSinglePushRoute();
@@ -168,7 +171,7 @@ export function BitbucketOverview({
     // An organization the membership list cannot resolve leaves the header with
     // no name to paint, so the screen shows who can connect and offers no action
     // that would contradict that sentence.
-    const canConnect = canEdit && organizationName !== undefined;
+    const canConnect = canManage && organizationName !== undefined;
     return (
       <View className="flex-1 bg-background">
         <ReviewerHeader title={capabilities.label} subtitle={scopeTitle} />
@@ -179,7 +182,7 @@ export function BitbucketOverview({
           description={
             canConnect && readinessData
               ? t('codeReviewer.bitbucketConnect.descriptionOverview')
-              : t('prReview.connect.adminOnlyConnectDescription')
+              : t('prReview.connect.bitbucketAdminOnlyDescription')
           }
           action={
             canConnect && repair !== null ? (

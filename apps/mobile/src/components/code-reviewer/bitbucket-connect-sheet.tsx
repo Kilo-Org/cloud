@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 
 import { BitbucketConnectForm } from '@/components/code-reviewer/bitbucket-connect-form';
 import { StateAction } from '@/components/empty-state';
@@ -107,9 +107,8 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   // The readiness read describes workspace access tokens only, so this is what
   // tells a Bitbucket OAuth connection apart from a workspace with none.
   const status = useBitbucketIntegrationStatus(scope);
-  // The contract the connect mutations enforce (`organizationBillingProcedure`),
-  // so a deep link never offers a submit the server would refuse.
-  const canManage = canManageOrganizationBilling(role);
+  // The connect mutations require an organization-manage role.
+  const canManage = canManageOrganization(role);
 
   const integrationId = readiness.data?.integrationId ?? null;
   const repair = readiness.data === undefined ? null : bitbucketRepair(readiness.data, status.data);

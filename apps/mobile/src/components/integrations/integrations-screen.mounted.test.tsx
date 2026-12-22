@@ -489,13 +489,7 @@ describe('IntegrationsScreen', () => {
     ];
     const root = mount('org-1').root;
 
-    // Every action a member's role cannot take leaves its row without a
-    // control, and the hub names the roles that can change them once, above the
-    // list, instead of under each row. GitLab belongs to that set: every
-    // organization GitLab connect asks for a billing role, first connect too.
-    // The row keeps a press that opens the provider's page, so the hub is a
-    // list of destinations rather than a list of labels, and its name repeats
-    // the state a sighted reader takes from the subtitle.
+    // Blocked rows have no control; the hub names the roles once above the list.
     for (const title of ['GitHub', 'Slack', 'GitLab', 'Bitbucket']) {
       const row = rowTitled(root, title);
       expect(actionOf(row)).toBeNull();
@@ -507,10 +501,7 @@ describe('IntegrationsScreen', () => {
           : `Open in browser. ${title}. ${row.props.subtitle}`;
       expect(row.props.accessibilityLabel).toBe(expectedName);
     }
-    // The blocked rows follow two role sets for a member: GitHub, Slack and
-    // Linear ask for the manage set, and every billing-role connect (GitLab,
-    // Discord, Bitbucket) adds the billing manager, so the sentence names all
-    // three and nothing else is rendered.
+    // GitLab and Discord allow billing roles, so the union still names all three.
     expect(sharedNotes(root)).toEqual([OWNER_ADMIN_BILLING_NOTE]);
 
     press(rowTitled(root, 'GitLab'));
@@ -543,7 +534,7 @@ describe('IntegrationsScreen', () => {
     expect(sharedNotes(root)).toEqual([]);
   });
 
-  it('names the manage roles for a billing manager, blocked on GitHub, Slack and Linear', () => {
+  it('names the manage roles for a billing manager, blocked on GitHub, Slack, Linear and Bitbucket', () => {
     state.role = 'billing_manager';
     state.statuses.data = [
       { platform: 'github', installed: true, installation: { accountLogin: 'acme' } },
@@ -551,10 +542,7 @@ describe('IntegrationsScreen', () => {
     ];
     const root = mount('org-1').root;
 
-    // GitHub, Slack and Linear all ask for ORGANIZATION_MANAGE_ROLES, and every
-    // other row's rule admits a billing manager, so the sentence names the two
-    // manage roles and stops there.
-    for (const title of ['GitHub', 'Slack', 'Linear']) {
+    for (const title of ['GitHub', 'Slack', 'Linear', 'Bitbucket']) {
       expect(actionOf(rowTitled(root, title))).toBeNull();
     }
     expect(sharedNotes(root)).toEqual([OWNER_ADMIN_NOTE]);

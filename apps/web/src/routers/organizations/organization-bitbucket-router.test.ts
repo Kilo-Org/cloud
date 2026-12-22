@@ -331,6 +331,7 @@ async function codeReviewerState(organizationId: string, reviewId: string) {
 
 describe('organization Bitbucket router', () => {
   let owner: User;
+  let admin: User;
   let billingManager: User;
   let member: User;
   let organization: Organization;
@@ -338,10 +339,12 @@ describe('organization Bitbucket router', () => {
   beforeAll(async () => {
     ({ createCallerForUser, createSessionCallerForUser } = await import('@/routers/test-utils'));
     owner = await insertTestUser();
+    admin = await insertTestUser();
     billingManager = await insertTestUser();
     member = await insertTestUser();
     organization = await createTestOrganization('Organization Bitbucket Router', owner.id, 0);
     await db.insert(organization_memberships).values([
+      { organization_id: organization.id, kilo_user_id: admin.id, role: 'admin' },
       {
         organization_id: organization.id,
         kilo_user_id: billingManager.id,
@@ -460,7 +463,7 @@ describe('organization Bitbucket router', () => {
   it('returns OAuth workspace selection details only to organization managers', async () => {
     const integration = await insertPendingOAuthIntegration(organization.id, owner.id);
     const ownerCaller = await createCallerForUser(owner.id);
-    const memberCaller = await createCallerForUser(member.id);
+    const adminCaller = await createCallerForUser(admin.id);
 
     await expect(
       ownerCaller.organizations.bitbucket.getStatus({ organizationId: organization.id })
@@ -475,20 +478,34 @@ describe('organization Bitbucket router', () => {
       canManage: true,
     });
     await expect(
-      memberCaller.organizations.bitbucket.getStatus({ organizationId: organization.id })
+      adminCaller.organizations.bitbucket.getStatus({ organizationId: organization.id })
     ).resolves.toMatchObject({
       status: 'workspace_selection_required',
       method: 'oauth',
+      integrationId: integration.id,
       authorizingNickname: null,
       availableWorkspaces: [],
       canSelectWorkspace: false,
-      canManage: false,
+      canManage: true,
     });
+    for (const userId of [member.id, billingManager.id]) {
+      const caller = await createCallerForUser(userId);
+      await expect(
+        caller.organizations.bitbucket.getStatus({ organizationId: organization.id })
+      ).resolves.toMatchObject({
+        status: 'workspace_selection_required',
+        method: 'oauth',
+        authorizingNickname: null,
+        availableWorkspaces: [],
+        canSelectWorkspace: false,
+        canManage: false,
+      });
+    }
   });
 
-  it('lets the authorizing billing manager select the OAuth workspace and primes the repository cache', async () => {
-    const integration = await insertPendingOAuthIntegration(organization.id, billingManager.id);
-    const caller = await createCallerForUser(billingManager.id);
+  it('lets the authorizing admin select the OAuth workspace and primes the repository cache', async () => {
+    const integration = await insertPendingOAuthIntegration(organization.id, admin.id);
+    const caller = await createCallerForUser(admin.id);
 
     await expect(
       caller.organizations.bitbucket.selectWorkspace({
@@ -507,12 +524,12 @@ describe('organization Bitbucket router', () => {
     });
     expect(mockScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith({
       owner: { type: 'org', id: organization.id },
-      kiloUserId: billingManager.id,
+      kiloUserId: admin.id,
       integrationId: integration.id,
     });
   });
 
-  it('hides pending OAuth workspaces from other managers and staff admins and rejects their selection', async () => {
+  it('denies billing managers, including staff with only that membership, management access', async () => {
     await insertPendingOAuthIntegration(organization.id, owner.id);
     const staffAdmin = await insertTestUser({ is_admin: true });
     await db.insert(organization_memberships).values({
@@ -531,7 +548,7 @@ describe('organization Bitbucket router', () => {
         authorizingNickname: null,
         availableWorkspaces: [],
         canSelectWorkspace: false,
-        canManage: true,
+        canManage: false,
       });
       await expect(
         caller.organizations.bitbucket.selectWorkspace({
@@ -539,7 +556,7 @@ describe('organization Bitbucket router', () => {
           workspaceUuid: WORKSPACE_UUID,
           workspaceSlug: 'acme',
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     }
   });
 
@@ -637,14 +654,14 @@ describe('organization Bitbucket router', () => {
     });
   });
 
-  it('refuses an inherited billing role before any Code Reviewer cleanup', async () => {
+  it('refuses an inherited admin role before any Code Reviewer cleanup', async () => {
     const parentOwner = await insertTestUser();
     const inheritedManager = await insertTestUser();
     const inheritedStaff = await insertTestUser({ is_admin: true });
     const parent = await createTestOrganization('Bitbucket Parent Organization', parentOwner.id, 0);
     await db.insert(organization_memberships).values([
-      { organization_id: parent.id, kilo_user_id: inheritedManager.id, role: 'billing_manager' },
-      { organization_id: parent.id, kilo_user_id: inheritedStaff.id, role: 'billing_manager' },
+      { organization_id: parent.id, kilo_user_id: inheritedManager.id, role: 'admin' },
+      { organization_id: parent.id, kilo_user_id: inheritedStaff.id, role: 'admin' },
     ]);
     const child = await createTestOrganization('Bitbucket Child Organization', owner.id, 0);
     await db
@@ -735,21 +752,25 @@ describe('organization Bitbucket router', () => {
     ).resolves.toEqual([{ id: integration.id }]);
   });
 
-  it('rejects every integration mutation for an ordinary member', async () => {
+  it.each([
+    ['ordinary member', () => member, 'ATCT-member-secret'],
+    ['billing manager', () => billingManager, 'ATCT-billing-manager-secret'],
+  ] as const)('rejects every integration mutation for a %s', async (_label, getUser, token) => {
+    const user = getUser();
     const integration = await insertStaticIntegration(organization.id, owner.id);
-    const caller = await createCallerForUser(member.id);
+    const caller = await createCallerForUser(user.id);
 
     await expect(
       caller.organizations.bitbucket.connect({
         organizationId: organization.id,
-        accessToken: 'ATCT-member-secret',
+        accessToken: token,
       })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(
       caller.organizations.bitbucket.replaceToken({
         organizationId: organization.id,
         integrationId: integration.id,
-        accessToken: 'ATCT-member-secret',
+        accessToken: token,
       })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(
@@ -811,7 +832,7 @@ describe('organization Bitbucket router', () => {
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
       kilo_user_id: refreshManager.id,
-      role: 'billing_manager',
+      role: 'admin',
     });
     const integration = await insertStaticIntegration(organization.id, owner.id);
     mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
@@ -865,7 +886,7 @@ describe('organization Bitbucket router', () => {
     expect(new Date(unchanged?.syncedAt ?? '').toISOString()).toBe(VALIDATED_AT);
   });
 
-  it('normalizes a billing manager Workspace Access Token before connecting', async () => {
+  it('normalizes an admin Workspace Access Token before connecting', async () => {
     mockConnect.mockResolvedValue({
       integrationId: '33333333-3333-4333-8333-333333333333',
       workspace: {
@@ -878,7 +899,7 @@ describe('organization Bitbucket router', () => {
       validatedAt: VALIDATED_AT,
       unexpectedScopes: [],
     });
-    const caller = await createCallerForUser(billingManager.id);
+    const caller = await createCallerForUser(admin.id);
 
     await caller.organizations.bitbucket.connect({
       organizationId: organization.id,
@@ -887,7 +908,7 @@ describe('organization Bitbucket router', () => {
 
     expect(mockConnect).toHaveBeenCalledWith({
       organizationId: organization.id,
-      actorUserId: billingManager.id,
+      actorUserId: admin.id,
       accessToken: 'ATCT-manager-secret',
       createWorkflowGrant: expect.any(Function),
     });

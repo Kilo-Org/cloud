@@ -27,7 +27,7 @@ const bitbucketConnectionErrorMessages: Record<string, string> = {
     'Bitbucket authorization was cancelled. No changes were made. Start OAuth again when you are ready.',
   invalid_state: 'Bitbucket authorization expired or could not be verified. Start OAuth again.',
   unauthorized:
-    "You don't have access to connect Bitbucket for this organization. Ask an owner or billing manager to connect it.",
+    "You don't have access to connect Bitbucket for this organization. Ask an owner or admin to connect it.",
   missing_code: 'Bitbucket did not return an authorization code. Start OAuth again.',
   no_workspaces:
     'The authorized Bitbucket account has no available workspaces. Use a service bot account with access to the workspace, then try again.',

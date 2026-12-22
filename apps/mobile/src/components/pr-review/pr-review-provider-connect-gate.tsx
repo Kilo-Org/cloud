@@ -58,6 +58,16 @@ function useInstanceHint(platform: ProviderPrPlatform): string | undefined {
     : undefined;
 }
 
+function canManageOrganizationFor(
+  platform: Exclude<ProviderPrPlatform, 'github'>,
+  permission: ReturnType<typeof useReviewerPermission>
+): boolean | null {
+  if (permission.status !== 'ready') {
+    return null;
+  }
+  return platform === 'gitlab' ? permission.canEdit : permission.canManage;
+}
+
 /**
  * GitLab / Bitbucket arm. The status query is the s4 integration status the
  * connect flow updates; a Bitbucket personal scope disables it entirely
@@ -313,7 +323,7 @@ export function ProviderConnectGate({
         platform,
         view: view === 'instance-mismatch' ? 'reconnect' : view,
         organizationId,
-        canManageOrganizationBilling: permission.status === 'ready' ? permission.canEdit : null,
+        canManageOrganization: canManageOrganizationFor(platform, permission),
       });
       // Reused translated copy: the title above already names the expired
       // provider connection, so the description carries only the re-check

@@ -426,7 +426,7 @@ describe('BitbucketOverview not-connected state', () => {
     const root = await renderScreen();
     const text = JSON.stringify(root.toJSON());
 
-    const roleSentence = i18n.t('prReview.connect.adminOnlyConnectDescription');
+    const roleSentence = i18n.t('prReview.connect.bitbucketAdminOnlyDescription');
     expect(text).toContain(roleSentence);
     // The who-can-connect sentence appears once, as the screen's own claim: a
     // second occurrence would be a line restating the not-connected state the
@@ -445,7 +445,7 @@ describe('BitbucketOverview not-connected state', () => {
     const text = JSON.stringify(root.toJSON());
 
     expect(skeletonRenders.count).toBeGreaterThan(0);
-    expect(text).not.toContain(i18n.t('prReview.connect.adminOnlyConnectDescription'));
+    expect(text).not.toContain(i18n.t('prReview.connect.bitbucketAdminOnlyDescription'));
     expect(text).not.toContain('{{');
     expect(connectActions(root)).toHaveLength(0);
   });

@@ -1142,6 +1142,15 @@ export const organizationMemberOnlyMutationProcedure = baseProcedure
     return next();
   });
 
+export const organizationAdminMemberProcedure = baseProcedure
+  .input(OrganizationIdInputSchema)
+  .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
+    await ensureMemberOrganizationAccess(ctx.user, input.organizationId, ORGANIZATION_MANAGE_ROLES);
+    await assertOrganizationSso(ctx, input.organizationId);
+    return next();
+  });
+
 export const organizationBillingMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {

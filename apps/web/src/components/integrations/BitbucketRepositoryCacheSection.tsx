@@ -65,7 +65,7 @@ function RefreshFeedback({
     workspace_selection_required: {
       title: 'Workspace selection required',
       description:
-        'Repository selection is disabled until an organization owner or billing manager chooses a Bitbucket workspace.',
+        'Repository selection is disabled until an organization owner or admin chooses a Bitbucket workspace.',
     },
     reconnect_required: {
       title: 'Bitbucket access needs attention',
@@ -194,7 +194,7 @@ export function BitbucketRepositoryCacheSection({
             The repository cache has not been initialized.
             {status.canManage
               ? ' Refresh repositories to try again.'
-              : ' An organization owner or billing manager can initialize it.'}
+              : ' An organization owner or admin can initialize it.'}
           </p>
         ) : cache.repositories.length === 0 ? (
           <p className="text-muted-foreground text-sm">

@@ -72,7 +72,7 @@ vi.mock('@/lib/hooks/use-collapsed-connect-ctas-preference', () => ({
 }));
 
 // Mutable so each case answers the caller's organization membership role. The
-// default is a billing role: every case that predates the restriction keeps
+// default is the owner role: every case that predates the restriction keeps
 // today's permissive card, and the denial cases lower it explicitly.
 const orgState = vi.hoisted(() => ({ role: 'owner' as string | undefined }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
@@ -243,10 +243,6 @@ describe('NewSessionRepositorySection Bitbucket connect authority', () => {
   // The connect action is the centre-aligned label inside the provider's
   // action row (`textNode`), which the card header's copy alone does not match.
   it('names the roles that can connect instead of offering a refused action', () => {
-    // Every organization Bitbucket connect takes billing authority, so a member
-    // without it gets the restriction instead of a tap that can only end in the
-    // server's refusal, and keeps the refresh that asks the provider again once
-    // someone else connects it.
     orgState.role = 'member';
     const renderer = mountSection({
       organizationId: 'org-1',
@@ -271,7 +267,7 @@ describe('NewSessionRepositorySection Bitbucket connect authority', () => {
     ).toEqual({ expanded: true });
   });
 
-  it.each(['admin', 'billing_manager'])('keeps the action for the %s role', role => {
+  it.each(['owner', 'admin'])('keeps the action for the %s role', role => {
     orgState.role = role;
     const renderer = mountSection({
       organizationId: 'org-1',
@@ -284,6 +280,18 @@ describe('NewSessionRepositorySection Bitbucket connect authority', () => {
     expect(textNode(renderer, i18n.t('common.connect'))).toBeDefined();
     // The one action row carries this provider's connect action and its refresh.
     expect(renderer.root.findAllByType('Button' as never)).toHaveLength(2);
+  });
+
+  it('names the roles that can connect for a billing manager', () => {
+    orgState.role = 'billing_manager';
+    const renderer = mountSection({
+      organizationId: 'org-1',
+      groups: [group('github', 'repos'), group('bitbucket', 'connect')],
+    });
+
+    const text = renderedText(renderer);
+    expect(text).toContain(i18n.t('prReview.connect.bitbucketAdminOnlyDescription'));
+    expect(textNode(renderer, i18n.t('common.connect'))).toBeUndefined();
   });
 
   it('keeps the action while the membership read has not answered', () => {
@@ -337,7 +345,9 @@ describe('NewSessionRepositorySection Bitbucket connect authority', () => {
 
     const text = renderedText(renderer);
     expect(text).toContain(i18n.t('prReview.connect.reconnectTitleBitbucket'));
-    expect(text).toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
+    expect(text).toContain(
+      i18n.t('codeReviewer.bitbucketConnect.deniedReconnectRole', { organization: 'Acme' })
+    );
     expect(text).not.toContain(i18n.t('prReview.connect.bitbucketNotConnectedTitle'));
     expect(textNode(renderer, i18n.t('common.connect'))).toBeUndefined();
     expect(renderer.root.findAllByType('Button' as never)).toHaveLength(1);
@@ -376,7 +386,9 @@ describe('NewSessionRepositorySection Bitbucket connect authority', () => {
     });
 
     const text = renderedText(renderer);
-    expect(text).toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
+    expect(text).toContain(
+      i18n.t('codeReviewer.bitbucketConnect.deniedReconnectRole', { organization: 'Acme' })
+    );
     expect(text).toContain(i18n.t('prReview.connect.reconnectTitleBitbucket'));
     // The header agrees with the note rather than announcing a first connect.
     expect(
@@ -396,9 +408,6 @@ describe('NewSessionRepositorySection Bitbucket connect authority', () => {
   });
 
   it('keeps the organizations-only note and action for an admin in that state', () => {
-    // A billing role can reconnect it, so the card keeps its action and the
-    // note that explains why Bitbucket connects for an organization, exactly as
-    // in the first-connect state.
     orgState.role = 'admin';
     const renderer = mountSection({
       organizationId: 'org-1',
@@ -440,9 +449,6 @@ describe('NewSessionRepositorySection connect card open action', () => {
 
   it('gives every provider open label the row width and pins it to one line', () => {
     const renderer = mountSection({
-      // Bitbucket offers its action only in an organization scope with a
-      // billing role, so this case mounts one; the default role covers the
-      // authority.
       organizationId: 'org-1',
       groups: [
         group('github', 'connect'),

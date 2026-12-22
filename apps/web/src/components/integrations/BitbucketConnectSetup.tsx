@@ -173,8 +173,8 @@ export function BitbucketConnectSetup({
             <ShieldCheck />
             <AlertTitle>Bitbucket is not connected</AlertTitle>
             <AlertDescription>
-              An organization owner or billing manager can connect a Bitbucket Premium workspace
-              with a Workspace Access Token, or connect Bitbucket with OAuth.
+              An organization owner or admin can connect a Bitbucket Premium workspace with a
+              Workspace Access Token, or connect Bitbucket with OAuth.
             </AlertDescription>
           </Alert>
         ) : (

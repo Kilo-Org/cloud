@@ -35,7 +35,7 @@ export function getRecoveryGuidance(
   if (method === 'oauth') {
     const nextStep = canManage
       ? 'Disconnect Bitbucket from Kilo, then connect it again with OAuth.'
-      : 'Ask an organization owner or billing manager to disconnect Bitbucket and connect it again with OAuth.';
+      : 'Ask an organization owner or admin to disconnect Bitbucket and connect it again with OAuth.';
     return `The Bitbucket OAuth connection cannot use its current credential. ${nextStep}`;
   }
 
@@ -53,13 +53,13 @@ export function getRecoveryGuidance(
   if (recoveryAction === 'disconnect_and_connect') {
     const nextStep = canManage
       ? 'Disconnect Bitbucket from Kilo, then connect the workspace again with a new Workspace Access Token.'
-      : 'Ask an organization owner or billing manager to disconnect Bitbucket and connect the workspace again.';
+      : 'Ask an organization owner or admin to disconnect Bitbucket and connect the workspace again.';
     return `${problem} ${nextStep}`;
   }
   if (recoveryAction === 'replace_token') {
     const nextStep = canManage
       ? 'Replace the token to restore provider access.'
-      : 'Ask an organization owner or billing manager to replace the token.';
+      : 'Ask an organization owner or admin to replace the token.';
     return `${problem} ${nextStep}`;
   }
   return problem;
@@ -210,8 +210,8 @@ function BitbucketOAuthWorkspaceSelection({
         <ShieldCheck />
         <AlertTitle>Workspace selection required</AlertTitle>
         <AlertDescription>
-          An organization owner or billing manager must choose the Bitbucket workspace before
-          repository access is available.
+          An organization owner or admin must choose the Bitbucket workspace before repository
+          access is available.
         </AlertDescription>
       </Alert>
     );
@@ -372,11 +372,11 @@ export function BitbucketConnectedManagement({
             <AlertDescription>
               {status.method === 'oauth'
                 ? status.status === 'workspace_selection_required'
-                  ? 'You can view the Bitbucket connection. An organization owner or billing manager must choose a workspace before repository access is available.'
-                  : 'You can view the workspace and cached repositories. An organization owner or billing manager can refresh repositories or disconnect Bitbucket.'
+                  ? 'You can view the Bitbucket connection. An organization owner or admin must choose a workspace before repository access is available.'
+                  : 'You can view the workspace and cached repositories. An organization owner or admin can refresh repositories or disconnect Bitbucket.'
                 : status.recoveryAction === 'disconnect_and_connect'
-                  ? 'You can view the workspace and cached repositories. An organization owner or billing manager must disconnect Bitbucket, then connect the workspace again.'
-                  : 'You can view the workspace and cached repositories. An organization owner or billing manager can replace the token, refresh repositories, or disconnect Bitbucket.'}
+                  ? 'You can view the workspace and cached repositories. An organization owner or admin must disconnect Bitbucket, then connect the workspace again.'
+                  : 'You can view the workspace and cached repositories. An organization owner or admin can replace the token, refresh repositories, or disconnect Bitbucket.'}
             </AlertDescription>
           </Alert>
         )}

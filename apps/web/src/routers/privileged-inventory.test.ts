@@ -49,6 +49,7 @@ import {
   SUPPORT_WRITE_ALLOWLIST,
 } from '@kilocode/web-shared/lib/admin/support-access';
 import {
+  organizationAdminMemberProcedure,
   organizationAdminMutationProcedure,
   organizationAdminProcedure,
   organizationBillingMemberMutationProcedure,
@@ -2110,6 +2111,7 @@ describe('support never-list payment and credential procedures use real membersh
   const membershipOnlyGuards = new Set(
     [
       organizationMemberOnlyMutationProcedure,
+      organizationAdminMemberProcedure,
       organizationBillingMemberProcedure,
       organizationBillingMemberMutationProcedure,
     ].map(builder => (builder as ProcedureDef)._def?.middlewares?.at(-1))
@@ -2131,7 +2133,7 @@ describe('support never-list payment and credential procedures use real membersh
     expect(
       MEMBERSHIP_ONLY_NEVER_PROCEDURES.filter(key => !SUPPORT_NEVER_KEYS.includes(key))
     ).toEqual([]);
-    expect(membershipOnlyGuards.size).toBe(3);
+    expect(membershipOnlyGuards.size).toBe(4);
     expect(staffReachingGuards.size).toBe(6);
     expect([...membershipOnlyGuards].filter(guard => staffReachingGuards.has(guard))).toEqual([]);
   });

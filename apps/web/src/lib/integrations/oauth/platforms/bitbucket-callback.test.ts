@@ -72,6 +72,7 @@ let organization: Organization;
 let owner: User;
 let adminWithoutRole: User;
 let adminWithOwnerRole: User;
+let billingManager: User;
 let nonMember: User;
 
 async function connectAs(actor: User, ownerKind: 'org' | 'user'): Promise<Response> {
@@ -122,6 +123,7 @@ beforeEach(async () => {
 
   adminWithoutRole = await insertTestUser({ is_admin: true });
   adminWithOwnerRole = await insertTestUser({ is_admin: true });
+  billingManager = await insertTestUser();
   nonMember = await insertTestUser();
 
   organization = await createTestOrganization(
@@ -131,11 +133,18 @@ beforeEach(async () => {
     {},
     false
   );
-  await db.insert(organization_memberships).values({
-    organization_id: organization.id,
-    kilo_user_id: adminWithOwnerRole.id,
-    role: 'owner',
-  });
+  await db.insert(organization_memberships).values([
+    {
+      organization_id: organization.id,
+      kilo_user_id: adminWithOwnerRole.id,
+      role: 'owner',
+    },
+    {
+      organization_id: organization.id,
+      kilo_user_id: billingManager.id,
+      role: 'billing_manager',
+    },
+  ]);
 
   mockedExchangeBitbucketOAuthCode.mockResolvedValue({
     accessToken: 'bitbucket-access-token',
@@ -163,6 +172,7 @@ afterEach(async () => {
         owner.id,
         adminWithoutRole.id,
         adminWithOwnerRole.id,
+        billingManager.id,
         nonMember.id,
       ])
     );
@@ -182,6 +192,7 @@ afterEach(async () => {
         owner.id,
         adminWithoutRole.id,
         adminWithOwnerRole.id,
+        billingManager.id,
         nonMember.id,
       ])
     );
@@ -200,6 +211,21 @@ describe('Bitbucket OAuth callback organization connect records', () => {
     expect(mockedExchangeBitbucketOAuthCode).not.toHaveBeenCalled();
     await expect(organizationAuditRows()).resolves.toEqual([]);
     await expect(adminAuditRows(adminWithoutRole.id)).resolves.toEqual([]);
+    await expect(db.select().from(platform_integrations)).resolves.toEqual([]);
+  });
+
+  it('refuses a billing manager before the token exchange', async () => {
+    const response = await connectAs(billingManager, 'org');
+
+    expect(redirectStatus(response)).toEqual({
+      pathname: `/organizations/${organization.id}/integrations/bitbucket`,
+      success: null,
+      error: 'unauthorized',
+    });
+
+    expect(mockedExchangeBitbucketOAuthCode).not.toHaveBeenCalled();
+    await expect(organizationAuditRows()).resolves.toEqual([]);
+    await expect(adminAuditRows(billingManager.id)).resolves.toEqual([]);
     await expect(db.select().from(platform_integrations)).resolves.toEqual([]);
   });
 

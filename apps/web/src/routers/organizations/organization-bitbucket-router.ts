@@ -37,20 +37,22 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import {
   OrganizationIdInputSchema,
   ensureOrganizationAccess,
-  organizationBillingMemberProcedure,
-  organizationBillingProcedure,
+  organizationAdminMemberProcedure,
+  organizationAdminProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { platform_integrations } from '@kilocode/db/schema';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  ORGANIZATION_MANAGE_ROLES,
+} from '@kilocode/app-shared/organizations';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   addAdminAuditMetadata,
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
-// Bitbucket credential changes by a Kilo admin without an owner or billing
-// role in the organization are recorded durably, failures included. Tokens are
-// never logged.
+// Bitbucket credential changes by a Kilo admin without an owner or admin role
+// are recorded durably. Tokens are never logged.
 function runBitbucketWrite<TResult>(
   ctx: TRPCContext,
   organizationId: string,
@@ -62,7 +64,7 @@ function runBitbucketWrite<TResult>(
     ctx,
     {
       organizationId,
-      requiredRoles: ORGANIZATION_BILLING_ROLES,
+      requiredRoles: ORGANIZATION_MANAGE_ROLES,
       action: 'organization.bitbucket.update',
       message: `Bitbucket: ${operation}`,
       metadata: { operation, ...metadata },
@@ -216,7 +218,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     .input(OrganizationIdInputSchema)
     .query(async ({ ctx, input }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      const canManage = role === 'owner' || role === 'billing_manager';
+      const canManage = canManageOrganization(role);
       const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
         input.organizationId
       );
@@ -235,7 +237,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
     }),
 
-  connect: organizationBillingMemberProcedure
+  connect: organizationAdminMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -251,7 +253,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       }
     }),
 
-  replaceToken: organizationBillingMemberProcedure
+  replaceToken: organizationAdminMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ReplaceTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -268,7 +270,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       }
     }),
 
-  selectWorkspace: organizationBillingProcedure
+  selectWorkspace: organizationAdminProcedure
     .input(SelectWorkspaceInputSchema)
     .mutation(({ ctx, input }) => {
       // Only a browser request through a UTS session carries the mint context.
@@ -299,7 +301,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       );
     }),
 
-  refreshRepositories: organizationBillingProcedure
+  refreshRepositories: organizationAdminProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -339,7 +341,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       }
     }),
 
-  disconnect: organizationBillingProcedure
+  disconnect: organizationAdminProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
     .mutation(({ ctx, input }) =>

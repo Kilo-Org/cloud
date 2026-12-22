@@ -380,7 +380,7 @@ describe('Bitbucket OAuth credential storage', () => {
     ).resolves.toEqual([{ id: existing.integrationId }]);
   });
 
-  it('refuses a platform admin without an owner or billing membership', async () => {
+  it('refuses a platform admin without an owner or admin membership', async () => {
     const admin = await insertTestUser();
     const organizationOwner = await insertTestUser();
     const organization = await createTestOrganization(
@@ -393,6 +393,32 @@ describe('Bitbucket OAuth credential storage', () => {
 
     await expect(
       storeBitbucketIntegration(integrationInput(owner, admin.id, 'admin-connect'))
+    ).rejects.toThrow('no longer authorized');
+    await expect(
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id))
+    ).resolves.toEqual([]);
+  });
+
+  it('refuses a billing manager authorizing an organization connect', async () => {
+    const billingManager = await insertTestUser();
+    const organizationOwner = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Billing Manager Callback Org',
+      organizationOwner.id,
+      0
+    );
+    const owner = { type: 'org', id: organization.id } as const;
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: billingManager.id,
+      role: 'billing_manager',
+    });
+
+    await expect(
+      storeBitbucketIntegration(integrationInput(owner, billingManager.id, 'billing-connect'))
     ).rejects.toThrow('no longer authorized');
     await expect(
       db

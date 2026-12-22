@@ -25,7 +25,7 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/credentials';
 import { scheduleBitbucketRepositoryCachePrime } from '@/lib/integrations/platforms/bitbucket/repository-cache';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
 type CallbackState = { owner: string; returnTo?: string };
@@ -112,9 +112,9 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
     callbackPhase = 'authorize_owner';
     if (owner.type === 'org') {
       // Storing an organization credential is membership-only: OAuth state and
-      // staff grants never stand in for an owner or billing membership.
+      // staff grants never stand in for owner or admin membership.
       try {
-        await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+        await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
       } catch {
         return redirectWithStatus(verifiedState, 'error', 'unauthorized');
       }

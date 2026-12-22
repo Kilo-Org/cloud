@@ -148,7 +148,11 @@ export const gitlabRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(optionalOrgInput)
     .mutation(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input?.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       const integration = await gitlabService.getGitLabIntegration(owner);
 
       if (!integration) {

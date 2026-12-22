@@ -49,6 +49,11 @@ export interface BrowserTabGroupsApi {
   readonly tabGroupOf?: (tabId: number) => MaybeAsync<number | undefined>;
   /** `tabs.query`: resolves the active tab when a share names none. */
   readonly tabQuery?: (query: BrowserTabQuery) => MaybeAsync<readonly BrowserActiveTabInfo[]>;
+  /** `tabGroups.onRemoved`: fires with the dissolved `TabGroup` object. */
+  readonly onRemoved?: {
+    readonly addListener: (listener: (group: { readonly id: number }) => void) => void;
+    readonly removeListener?: (listener: (group: { readonly id: number }) => void) => void;
+  };
 }
 export interface BrowserTabGroupSessionSummary {
   readonly ended: boolean;
@@ -89,7 +94,9 @@ export interface BrowserTabGroupController {
   readonly closeSession: (input: BrowserSessionRef) => Promise<void>;
   readonly isTabAllowed: (sessionHandle: string, tabId: number) => boolean;
   readonly listSessions: () => BrowserTabGroupSessionSummary[];
+  readonly noteGroupRemoved: (groupId: number) => void;
   readonly noteTabAdded: (tabId: number, groupId?: number) => void;
+  readonly noteTabGroupChanged: (tabId: number, groupId: number) => void;
   readonly noteTabRemoved: (tabId: number) => void;
   readonly openSession: (input: BrowserOpenSessionInput) => Promise<BrowserTabGroupOpenResult>;
   /**
@@ -171,6 +178,12 @@ export const createBrowserTabGroupController = ({
   let restored = persistence === undefined;
   /* Tabs closed while the stored sessions are read: the stored copy must not bring them back. */
   const removedBeforeRestore = new Set<number>();
+  /* Tab group changes that arrived before the stored sessions were read, applied during merge. */
+  const tabGroupChangesBeforeRestore = new Map<number, number>();
+  /* Groups dissolved before the stored sessions were read, applied during merge. */
+  const removedGroupsBeforeRestore = new Set<number>();
+  /* Tabs whose `tabs.group` call is still in flight: Chrome's own group event must not revoke them. */
+  const groupingTabs = new Map<number, number>();
   /* A write is owed; a burst of changes writes only the newest state. */
   let dirty = false;
   let writing = false;
@@ -311,19 +324,52 @@ export const createBrowserTabGroupController = ({
   };
 
   const merge = (stored: readonly PersistedTabGroupSession[]): void => {
+    let cleaned = false;
+
     for (const entry of stored) {
       // A session this worker already changed is newer than anything an earlier worker stored.
       if (!sessions.has(entry.sessionHandle)) {
+        const groupRemoved =
+          entry.groupId !== undefined && removedGroupsBeforeRestore.has(entry.groupId);
+        const tabs = groupRemoved
+          ? []
+          : entry.tabs.filter(tabId => {
+              if (removedBeforeRestore.has(tabId)) {
+                return false;
+              }
+
+              if (!tabGroupChangesBeforeRestore.has(tabId)) {
+                return true;
+              }
+
+              const groupId = tabGroupChangesBeforeRestore.get(tabId);
+
+              return (
+                entry.groupId !== undefined &&
+                groupId !== undefined &&
+                groupId === entry.groupId &&
+                groupId >= 0
+              );
+            });
+
+        if (groupRemoved || tabs.length !== entry.tabs.length) {
+          cleaned = true;
+        }
+
         sessions.set(entry.sessionHandle, {
           ended: entry.ended,
           ...(entry.endedAt === undefined ? {} : { endedAt: entry.endedAt }),
-          ...(entry.groupId === undefined ? {} : { groupId: entry.groupId }),
+          ...(groupRemoved || entry.groupId === undefined ? {} : { groupId: entry.groupId }),
           sessionHandle: entry.sessionHandle,
-          tabs: entry.tabs.filter(tabId => !removedBeforeRestore.has(tabId)),
+          tabs,
           title: entry.title,
         });
         clock = Math.max(clock, entry.endedAt ?? 0);
       }
+    }
+
+    if (cleaned) {
+      dirty = true;
     }
   };
 
@@ -344,6 +390,8 @@ export const createBrowserTabGroupController = ({
 
       restored = true;
       removedBeforeRestore.clear();
+      tabGroupChangesBeforeRestore.clear();
+      removedGroupsBeforeRestore.clear();
 
       // Changes made while the stored sessions were unreadable are written now.
       if (dirty) {
@@ -454,10 +502,27 @@ export const createBrowserTabGroupController = ({
     if (group === undefined) {
       return undefined;
     }
-    const parsed = tabGroupIdSchema.safeParse(
-      await attempt(() => group(groupId === undefined ? { tabIds } : { groupId, tabIds }))
-    );
-    return parsed.success ? parsed.data : undefined;
+
+    for (const tabId of tabIds) {
+      groupingTabs.set(tabId, (groupingTabs.get(tabId) ?? 0) + 1);
+    }
+
+    try {
+      const parsed = tabGroupIdSchema.safeParse(
+        await attempt(() => group(groupId === undefined ? { tabIds } : { groupId, tabIds }))
+      );
+      return parsed.success ? parsed.data : undefined;
+    } finally {
+      for (const tabId of tabIds) {
+        const remaining = (groupingTabs.get(tabId) ?? 1) - 1;
+
+        if (remaining <= 0) {
+          groupingTabs.delete(tabId);
+        } else {
+          groupingTabs.set(tabId, remaining);
+        }
+      }
+    }
   };
   const updateGroup = async (groupId: number, props: BrowserTabGroupUpdate): Promise<boolean> => {
     const { update } = api;
@@ -700,6 +765,47 @@ export const createBrowserTabGroupController = ({
       void persist();
     }
   };
+  const noteTabGroupChanged = (tabId: number, groupId: number): void => {
+    if ((groupingTabs.get(tabId) ?? 0) > 0) {
+      return;
+    }
+
+    if (!restored) {
+      tabGroupChangesBeforeRestore.set(tabId, groupId);
+    }
+
+    let changed = false;
+
+    for (const session of sessions.values()) {
+      if (session.tabs.includes(tabId) && (groupId < 0 || session.groupId !== groupId)) {
+        session.tabs = session.tabs.filter(id => id !== tabId);
+        changed = true;
+      }
+    }
+
+    if (changed || !restored) {
+      void persist();
+    }
+  };
+  const noteGroupRemoved = (groupId: number): void => {
+    if (!restored) {
+      removedGroupsBeforeRestore.add(groupId);
+    }
+
+    let changed = false;
+
+    for (const session of sessions.values()) {
+      if (session.groupId === groupId) {
+        delete session.groupId;
+        session.tabs = [];
+        changed = true;
+      }
+    }
+
+    if (changed || !restored) {
+      void persist();
+    }
+  };
   const noteTabAdded = (tabId: number, groupId?: number): void => {
     const session =
       groupId === undefined
@@ -721,7 +827,9 @@ export const createBrowserTabGroupController = ({
     closeSession,
     isTabAllowed,
     listSessions,
+    noteGroupRemoved,
     noteTabAdded,
+    noteTabGroupChanged,
     noteTabRemoved,
     openSession,
     restore,

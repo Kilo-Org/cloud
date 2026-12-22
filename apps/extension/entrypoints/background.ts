@@ -236,6 +236,16 @@ export const getBrowserRuntime = ({
     tabsApi.onRemoved?.addListener(tabId => {
       void runtime.disposeTab(tabId);
     });
+    // A tab that leaves its session's group (ungrouped or moved) loses the session's reach at once.
+    tabsApi.onUpdated?.addListener((tabId, changeInfo) => {
+      if (changeInfo.groupId !== undefined) {
+        void runtime.noteTabGroupChanged(tabId, changeInfo.groupId);
+      }
+    });
+    tabGroupsApi?.onRemoved?.addListener(group => {
+      void runtime.noteTabGroupRemoved(group.id);
+    });
+
     // A tab opened from a tab in a session's group joins that session (D9).
     tabsApi.onCreated?.addListener(tab => {
       if (tab.id !== undefined) {

@@ -561,6 +561,62 @@ describe('browser tab groups', () => {
     expect(controller.tabsForSession('s1')).toStrictEqual([81]);
     expect(controller.isTabAllowed('s1', 82)).toBe(false);
   });
+
+  it('revokes a tab that was ungrouped or moved to another group', async () => {
+    const controller = createBrowserTabGroupController({ api: { group: createGroupMock(9) } });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+
+    controller.noteTabGroupChanged(7, 9);
+    expect(controller.isTabAllowed('s1', 7)).toBe(true);
+
+    controller.noteTabGroupChanged(7, -1);
+    expect(controller.isTabAllowed('s1', 7)).toBe(false);
+    expect(controller.sessionForTab(7)).toBeUndefined();
+
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 8 });
+    controller.noteTabGroupChanged(8, 10);
+    expect(controller.isTabAllowed('s1', 8)).toBe(false);
+  });
+
+  it('ignores the browser group event fired while tabs.group is in flight', async () => {
+    const gate = Promise.withResolvers<void>();
+    const group = vi.fn(async () => {
+      await gate.promise;
+
+      return 9;
+    });
+    const controller = createBrowserTabGroupController({ api: { group } });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+
+    const sharing = controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    await vi.waitFor(() => {
+      expect(group).toHaveBeenCalled();
+    });
+    controller.noteTabGroupChanged(7, -1);
+    expect(controller.isTabAllowed('s1', 7)).toBe(true);
+
+    gate.resolve();
+    await sharing;
+    expect(controller.isTabAllowed('s1', 7)).toBe(true);
+  });
+
+  it('clears a dissolved group and its tabs, including ended sessions', async () => {
+    const controller = createBrowserTabGroupController({
+      api: { group: createGroupMock(9), update: createUpdateMock() },
+    });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    await controller.closeSession({ sessionHandle: 's1' });
+
+    controller.noteGroupRemoved(9);
+
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: true, sessionHandle: 's1', tabs: [], title: 'Report' },
+    ]);
+    await controller.adoptEnded({ sessionHandle: 's2' });
+    expect(controller.isTabAllowed('s2', 7)).toBe(false);
+  });
 });
 
 /** `storage.session` as two service workers share it: the second one starts with nothing in memory. */
@@ -839,6 +895,41 @@ describe('browser tab groups across a service-worker restart', () => {
     // The older failed batch stays ahead of the newer handle on the retry.
     expect(writes).toStrictEqual([['beta'], ['beta', 'alpha']]);
     warn.mockRestore();
+  });
+
+  it('applies buffered tab group changes and group removals when restoring', async () => {
+    const read = Promise.withResolvers<PersistedTabGroupSession[] | undefined>();
+    const writes: PersistedTabGroupSession[][] = [];
+    const controller = createBrowserTabGroupController({
+      api: {},
+      persistence: {
+        read: () => read.promise,
+        write: async sessions => {
+          writes.push([...sessions]);
+        },
+      },
+    });
+
+    controller.noteTabGroupChanged(7, -1);
+    controller.noteTabGroupChanged(8, 10);
+    controller.noteGroupRemoved(12);
+    read.resolve([
+      { ended: false, groupId: 9, sessionHandle: 's1', tabs: [7, 8, 9], title: 'One' },
+      { ended: false, groupId: 12, sessionHandle: 's2', tabs: [10], title: 'Two' },
+    ]);
+    await controller.restore();
+
+    const expected = [
+      { ended: false, groupId: 9, sessionHandle: 's1', tabs: [9], title: 'One' },
+      { ended: false, sessionHandle: 's2', tabs: [], title: 'Two' },
+    ];
+    expect(controller.listSessions()).toStrictEqual(expected);
+    expect(controller.isTabAllowed('s1', 7)).toBe(false);
+    expect(controller.isTabAllowed('s1', 8)).toBe(false);
+    expect(controller.isTabAllowed('s2', 10)).toBe(false);
+    await vi.waitFor(() => {
+      expect(writes.at(-1)).toStrictEqual(expected);
+    });
   });
 
   it('keeps only the newest 64 ended sessions', async () => {

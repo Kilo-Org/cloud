@@ -135,6 +135,7 @@ export interface BrowserTabsApi {
       listener: (
         tabId: number,
         changeInfo: {
+          readonly groupId?: number;
           readonly pendingUrl?: string;
           readonly status?: string;
           readonly url?: string;

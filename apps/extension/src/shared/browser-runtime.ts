@@ -96,6 +96,7 @@ import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
 import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
 import type {
   BrowserScriptingApi,
+  BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
   EvalTabResult,
@@ -276,6 +277,10 @@ export interface BrowserRuntime {
   readonly closeSession: (input: BrowserSessionRef) => Promise<void>;
   /** Records a tab the browser opened from one of a session's tabs, so the session may use it. */
   readonly noteTabCreated: (tabId: number, openerTabId: number | undefined) => Promise<void>;
+  /** A tab left its session's group: revoke access, cancel its call, and dispose it. */
+  readonly noteTabGroupChanged: (tabId: number, groupId: number) => Promise<void>;
+  /** The browser dissolved a group: clear its session and dispose live tabs that belonged to it. */
+  readonly noteTabGroupRemoved: (groupId: number) => Promise<void>;
   /** Drops the caller's ref registries for good; the tab sessions and leases stay alive for others. */
   readonly disposeCaller: (caller: BrowserCaller) => number;
   /** Tab closed or left the extension's reach: drop the session, its lease and its override. */
@@ -3895,6 +3900,32 @@ export const createBrowserRuntime = ({
     await disposeBrowserToolSession(sessions, tabId);
   };
 
+  const noteTabGroupChanged = async (tabId: number, groupId: number): Promise<void> => {
+    const liveSession = groups.sessionForTab(tabId);
+    groups.noteTabGroupChanged(tabId, groupId);
+
+    if (liveSession === undefined || groups.isTabAllowed(liveSession, tabId)) {
+      return;
+    }
+
+    inFlight.get(tabId)?.();
+    await disposeTab(tabId);
+  };
+
+  const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
+    const liveTabs = groups
+      .listSessions()
+      .filter(session => !session.ended && session.groupId === groupId)
+      .flatMap(session => session.tabs);
+    groups.noteGroupRemoved(groupId);
+    await Promise.all(
+      [...new Set(liveTabs)].map(async tabId => {
+        inFlight.get(tabId)?.();
+        await disposeTab(tabId);
+      })
+    );
+  };
+
   const runExclusive = async <Result>(
     tabId: number,
     task: () => Promise<Result>
@@ -6328,26 +6359,37 @@ export const createBrowserRuntime = ({
     return tab === undefined ? undefined : { title: tab.title ?? '', url: tab.url ?? '' };
   };
 
-  /** False when the tab is known to exist, or when this browser cannot say. */
-  const tabGone = async (tabId: number): Promise<boolean> => {
+  const reconcileRestoredTab = async (tabId: number): Promise<void> => {
     const get = tabsApi.get?.bind(tabsApi);
 
     if (get === undefined) {
-      return false;
+      return;
     }
 
+    let tab: BrowserTabInfo | undefined;
+
     try {
-      return (await get(tabId)) === undefined;
+      tab = await get(tabId);
     } catch {
-      return true;
+      tab = undefined;
+    }
+
+    if (tab === undefined) {
+      await disposeTab(tabId);
+      return;
+    }
+
+    // Browsers without tabGroups report no groupId: there is no group membership to reconcile.
+    if (tab.groupId !== undefined) {
+      await noteTabGroupChanged(tabId, tab.groupId);
     }
   };
 
   let restoring: Promise<void> | undefined = undefined;
 
   /**
-   * The stored sessions, without the tabs closed while no worker ran: the
-   * `tabs.onRemoved` of those closes reached nobody, so the stored copy still
+   * The stored sessions, without the tabs closed or removed from their group
+   * while no worker ran: those events reached nobody, so the stored copy still
    * names them.
    */
   const restoreSessions = (): Promise<void> => {
@@ -6361,13 +6403,7 @@ export const createBrowserRuntime = ({
 
         const stored = new Set(groups.listSessions().flatMap(session => session.tabs));
 
-        await Promise.all(
-          [...stored].map(async tabId => {
-            if (await tabGone(tabId)) {
-              await disposeTab(tabId);
-            }
-          })
-        );
+        await Promise.all([...stored].map(reconcileRestoredTab));
       } catch (error) {
         console.warn('Failed to restore browser agent sessions:', error);
       }
@@ -6403,6 +6439,8 @@ export const createBrowserRuntime = ({
     evalInTab,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
+    noteTabGroupChanged,
+    noteTabGroupRemoved,
     openSession: input => {
       // A handle that opens again is live again: a record may be opened for it, and a stop is reportable once more.
       closedSessions.delete(input.sessionHandle);

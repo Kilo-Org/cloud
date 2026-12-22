@@ -7,6 +7,7 @@ import {
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
+import { AGENT_TAB_OUTSIDE_GROUP_ERROR } from '@/src/shared/browser-agent-checks';
 import type {
   BrowserScriptingApi,
   BrowserTabInfo,
@@ -100,6 +101,7 @@ const harness = vi.hoisted(() => {
 
 // eslint-disable-next-line import/first
 import {
+  getBrowserRuntime,
   handleTabDebuggerRequest,
   resolveBackgroundBrowserRuntimeDependencies,
 } from '../../entrypoints/background';
@@ -616,6 +618,116 @@ describe('the cached browser runtime', () => {
 
     expect(response).toMatchObject({ ok: true, type: DISPOSE_BROWSER_CALLER_MESSAGE });
     expect(closed).toStrictEqual(['session-1']);
+  });
+});
+
+describe('tab group access revocation', () => {
+  const createRuntime = async () => {
+    const tabId = 70;
+    const tabs = new Map<number, BrowserTabInfo>([
+      [tabId, { groupId: 17, id: tabId, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    type UpdatedListener = Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0];
+    const updatedListeners: UpdatedListener[] = [];
+    const groupRemovedListeners: ((group: { readonly id: number }) => void)[] = [];
+    const tabsApi: BrowserTabsApi & Pick<BrowserTabGroupsApi, 'group'> = {
+      get: async id => {
+        const tab = tabs.get(id);
+
+        if (tab === undefined) {
+          throw new Error(`No tab with id: ${String(id)}`);
+        }
+
+        return tab;
+      },
+      group: async () => 17,
+      onRemoved: { addListener: () => undefined, removeListener: () => undefined },
+      onUpdated: {
+        addListener: listener => {
+          updatedListeners.push(listener);
+        },
+        removeListener: () => {
+          updatedListeners.length = 0;
+        },
+      },
+      query: async () => [...tabs.values()],
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: {
+        addListener: listener => {
+          groupRemovedListeners.push(listener);
+        },
+      },
+      update: async () => undefined,
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: createFakeDebuggerApi().api,
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi,
+    });
+    const sessionHandle = 'session-tab-group';
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle,
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle, tabId });
+
+    return { groupRemovedListeners, runtime, sessionHandle, tabId, updatedListeners };
+  };
+
+  const agentCall = (
+    runtime: Awaited<ReturnType<typeof createRuntime>>['runtime'],
+    tabId: number,
+    sessionHandle: string
+  ) =>
+    runtime.runTool({
+      agent: { authorized: [] },
+      arguments: {},
+      caller: { controllerId: 'controller-1', kind: 'agent', sessionHandle },
+      tabId,
+      toolName: 'browser_snapshot',
+    });
+
+  it('revokes access and cancels the tab when tabs.onUpdated reports it left its group', async () => {
+    const { runtime, sessionHandle, tabId, updatedListeners } = await createRuntime();
+
+    for (const listener of updatedListeners) {
+      listener(tabId, { groupId: -1 }, undefined);
+    }
+
+    expect(
+      runtime.listSessions().find(session => session.sessionHandle === sessionHandle)
+    ).toMatchObject({
+      tabs: [],
+    });
+    await expect(agentCall(runtime, tabId, sessionHandle)).resolves.toMatchObject({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+  });
+
+  it('drops the session group and its tabs when tabGroups.onRemoved fires', async () => {
+    const { groupRemovedListeners, runtime, sessionHandle, tabId } = await createRuntime();
+
+    for (const listener of groupRemovedListeners) {
+      listener({ id: 17 });
+    }
+
+    expect(
+      runtime.listSessions().find(session => session.sessionHandle === sessionHandle)
+    ).toStrictEqual({
+      ended: false,
+      sessionHandle,
+      tabs: [],
+      title: 'Work',
+    });
+    await expect(agentCall(runtime, tabId, sessionHandle)).resolves.toMatchObject({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
   });
 });
 

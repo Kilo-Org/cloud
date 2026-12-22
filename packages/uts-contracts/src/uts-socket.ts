@@ -253,8 +253,8 @@ export async function gateUtsSocketFrame(
     };
   }
   if (outcome === 'live') {
-    // Liveness was confirmed at `confirmedAt`, so a slow check that crossed the unchecked
-    // gap still leaves the socket freshly checked rather than in a gap.
+    // A live confirmation inside the unchecked-gap window advances the check timestamp; a check
+    // slow enough to cross the gap was closed above.
     return {
       action: 'allow',
       patch: { utsRevocationCheckedAt: confirmedAt },

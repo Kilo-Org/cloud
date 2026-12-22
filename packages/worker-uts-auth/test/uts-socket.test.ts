@@ -257,4 +257,26 @@ describe('recheckUtsSockets', () => {
       vi.useRealTimers();
     }
   });
+
+  it('closes each revoked socket through its own socket', async () => {
+    vi.useFakeTimers();
+    const now = 50_000_000_000;
+    vi.setSystemTime(now);
+    try {
+      const state: UtsSocketLivenessState = {
+        utsSid: record.sid,
+        utsSub: record.sub,
+        utsIssuedAt: record.issuedAt,
+        utsAuthorizedAt: now - UTS_SOCKET_RECHECK_INTERVAL_MS,
+        utsRevocationCheckedAt: now - UTS_SOCKET_RECHECK_INTERVAL_MS,
+      };
+      const first = makeSocket(state);
+      const second = makeSocket(state);
+      await recheckUtsSockets([first.socket, second.socket], async () => 'revoked');
+      expect(first.close).toHaveBeenCalledWith(1008, 'Session revoked');
+      expect(second.close).toHaveBeenCalledWith(1008, 'Session revoked');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -248,14 +248,13 @@ export async function revalidateUtsSocket(
 
 export async function recheckUtsSockets(
   sockets: readonly UtsSocket[],
-  check: UtsSocketRevocationChecker,
-  close?: (code: number, reason: string) => void
+  check: UtsSocketRevocationChecker
 ): Promise<void> {
   await Promise.all(
     sockets.map(async socket => {
       if (socket.readyState !== WebSocket.OPEN) return;
       const state = readUtsSocketLiveness(socket);
-      if (state?.utsSid !== undefined) await revalidateUtsSocket(socket, state, check, close);
+      if (state?.utsSid !== undefined) await revalidateUtsSocket(socket, state, check);
     })
   );
 }

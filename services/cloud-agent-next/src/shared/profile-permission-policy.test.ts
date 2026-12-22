@@ -1015,6 +1015,52 @@ describe('glob coverage edge cases', () => {
     expect(popCalls).toBeLessThan(100);
   });
 
+  it('keeps a narrow deny last when coverage exceeds the work budget', () => {
+    const { refusal, coveringAllow } = adversarialPair(0);
+    const session: PermissionMap = { bash: { [coveringAllow]: 'allow' } };
+    const narrowed = narrowProfilePermission(session, {
+      bash: { [refusal]: 'deny', [coveringAllow]: 'allow' },
+    }) as PermissionMap;
+    const bashRules = narrowed['bash'] as Record<string, string>;
+    expect(Object.keys(bashRules)).toEqual([coveringAllow, refusal]);
+    const middle = [...alphabet.slice(0, 50)].map(char => `${char}x`).join('');
+    const command = `a${middle}${'y'.repeat(10)}`;
+    expect(resolve(session, narrowed, 'bash', command)).toBe('deny');
+  });
+
+  it('keeps a narrow deny last when coverage exceeds the token cap', () => {
+    const tail = '?'.repeat(260);
+    const refusal = `a?b${tail}`;
+    const coveringAllow = `a*b${tail}`;
+    const session: PermissionMap = { bash: { [coveringAllow]: 'allow' } };
+    const narrowed = narrowProfilePermission(session, {
+      bash: { [refusal]: 'deny', [coveringAllow]: 'allow' },
+    }) as PermissionMap;
+    const bashRules = narrowed['bash'] as Record<string, string>;
+    expect(Object.keys(bashRules)).toEqual([coveringAllow, refusal]);
+    const command = `axb${'y'.repeat(260)}`;
+    expect(resolve(session, narrowed, 'bash', command)).toBe('deny');
+  });
+
+  it('keeps a narrow deny last after the shared work budget is exhausted', () => {
+    const session: PermissionMap = { tool: { 'a?b*': 'allow' } };
+    const agentRules: PermissionMap = {};
+    for (let index = 0; index < 6; index++) {
+      const { refusal, coveringAllow } = adversarialPair(index);
+      session[`burn${index}`] = {
+        '*': 'allow',
+        [refusal]: 'deny',
+        [coveringAllow]: 'allow',
+      };
+      agentRules[`burn${index}`] = { '*': 'allow' };
+    }
+    agentRules['tool'] = { 'a*b*': 'deny', 'a?b*': 'allow' };
+    const narrowed = narrowProfilePermission(session, agentRules) as PermissionMap;
+    const toolRules = narrowed['tool'] as Record<string, string>;
+    expect(Object.keys(toolRules)).toEqual(['a?b*', 'a*b*']);
+    expect(resolve(session, narrowed, 'tool', 'axb')).toBe('deny');
+  });
+
   it('bounds multi-rule adversarial agent maps and keeps session refusals', () => {
     const pairs = [0, 1, 2, 3].map(adversarialPair);
     const sessionBash: Record<string, 'allow' | 'deny'> = { '*': 'allow' };

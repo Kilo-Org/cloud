@@ -168,6 +168,8 @@ const MAX_NFA_WORK_PER_CONTEXT = 50_000;
 
 type NfaWorkBudget = { remaining: number };
 
+type CoverageResult = 'covered' | 'uncovered' | 'indeterminate';
+
 /**
  * Every command the left glob matches is also matched by the right one.
  *
@@ -178,24 +180,25 @@ type NfaWorkBudget = { remaining: number };
  * never determinised. The two sides are searched over the characters the right
  * glob names literally plus one character it treats like every other character.
  * A state where the left glob accepts and the right bitmask does not is a
- * command the right pattern misses, so the walk reports the pair as not
- * covered; exhausting the search without one reports it as covered.
+ * command the right pattern misses, so the walk reports the pair as uncovered;
+ * exhausting the search without one reports it as covered.
  *
  * Patterns that exceed the trimmed token cap or the search work budget report
- * not covered conservatively, so callers fail closed instead of hanging.
+ * coverage as indeterminate, so callers can keep the stricter rule order
+ * instead of treating the pair as unrelated.
  */
 function globCoveredBy(
   left: readonly GlobToken[],
   right: readonly GlobToken[],
   contextBudget: NfaWorkBudget
-): boolean {
-  if (tokensEqual(left, right)) return true;
-  if (isWildcardAll(right)) return true;
-  if (isWildcardAll(left)) return false;
+): CoverageResult {
+  if (tokensEqual(left, right)) return 'covered';
+  if (isWildcardAll(right)) return 'covered';
+  if (isWildcardAll(left)) return 'uncovered';
   const leftLength = left.length;
   const rightLength = right.length;
-  if (rightLength === 0) return leftLength === 0;
-  if (leftLength === 0) return false;
+  if (rightLength === 0) return leftLength === 0 ? 'covered' : 'uncovered';
+  if (leftLength === 0) return 'uncovered';
 
   let leftMinLength = 0;
   for (const token of left) {
@@ -207,22 +210,24 @@ function globCoveredBy(
     if (token.kind === 'run') rightHasRun = true;
     else rightMinLength += 1;
   }
-  if (leftMinLength < rightMinLength) return false;
+  if (leftMinLength < rightMinLength) return 'uncovered';
 
   if (!rightHasRun) {
     // The right glob names each character position outright. The left glob
     // matches only its commands when it has the same shape and each position
     // accepts only what the right position accepts.
-    if (leftLength !== rightLength) return false;
+    if (leftLength !== rightLength) return 'uncovered';
     for (let index = 0; index < leftLength; index++) {
       const leftToken = left[index];
       const rightToken = right[index];
-      if (leftToken.kind === 'run') return false;
+      if (leftToken.kind === 'run') return 'uncovered';
       if (rightToken.kind === 'literal') {
-        if (leftToken.kind !== 'literal' || leftToken.value !== rightToken.value) return false;
+        if (leftToken.kind !== 'literal' || leftToken.value !== rightToken.value) {
+          return 'uncovered';
+        }
       }
     }
-    return true;
+    return 'covered';
   }
 
   // Fixed literal characters at either end must agree, because the left glob
@@ -238,7 +243,7 @@ function globCoveredBy(
       rightToken.kind !== 'literal' ||
       leftToken.value !== rightToken.value
     ) {
-      return false;
+      return 'uncovered';
     }
   }
   let suffix = 0;
@@ -254,13 +259,13 @@ function globCoveredBy(
       rightToken.kind !== 'literal' ||
       leftToken.value !== rightToken.value
     ) {
-      return false;
+      return 'uncovered';
     }
   }
 
   // A single run between the fixed literal prefix and suffix covers every
   // middle token sequence once the minimum-length and boundary checks pass.
-  if (prefix + suffix + 1 === rightLength && right[prefix].kind === 'run') return true;
+  if (prefix + suffix + 1 === rightLength && right[prefix].kind === 'run') return 'covered';
 
   // The matched literal prefix and suffix are injective on both languages, so
   // the NFA walk only needs to examine the middle slices.
@@ -268,13 +273,9 @@ function globCoveredBy(
   const trimmedLeftLength = leftLength - prefix - suffix;
   const rightStart = prefix;
   const trimmedRightLength = rightLength - prefix - suffix;
-  if (
-    trimmedLeftLength < 0 ||
-    trimmedRightLength < 0 ||
-    trimmedLeftLength > MAX_NFA_TRIMMED_TOKENS ||
-    trimmedRightLength > MAX_NFA_TRIMMED_TOKENS
-  ) {
-    return false;
+  if (trimmedLeftLength < 0 || trimmedRightLength < 0) return 'uncovered';
+  if (trimmedLeftLength > MAX_NFA_TRIMMED_TOKENS || trimmedRightLength > MAX_NFA_TRIMMED_TOKENS) {
+    return 'indeterminate';
   }
 
   let callRemaining = MAX_NFA_WORK_PER_CALL;
@@ -309,11 +310,11 @@ function globCoveredBy(
   const otherClass = classMasks.length;
   classMasks.push(0n);
 
-  const closeRight = (mask: bigint): bigint => {
+  const closeRight = (mask: bigint): bigint | undefined => {
     let closed = mask;
     let frontier = mask & runMask;
     while (frontier !== 0n) {
-      if (!spendWork()) return 0n;
+      if (!spendWork()) return undefined;
       const added = (frontier << 1n) & ~closed;
       if (added === 0n) break;
       closed |= added;
@@ -321,8 +322,8 @@ function globCoveredBy(
     }
     return closed;
   };
-  const stepRight = (mask: bigint, classIndex: number): bigint => {
-    if (!spendWork()) return 0n;
+  const stepRight = (mask: bigint, classIndex: number): bigint | undefined => {
+    if (!spendWork()) return undefined;
     let next = mask & runMask;
     next |= (mask & oneMask) << 1n;
     const literalMask = classMasks[classIndex];
@@ -331,6 +332,7 @@ function globCoveredBy(
   };
 
   const startMask = closeRight(1n);
+  if (startMask === undefined) return 'indeterminate';
   // For each left position, keep the minimal right masks explored there. A
   // right mask that contains an already explored one accepts every continuation
   // that mask accepts, so a counterexample reachable from the larger mask is
@@ -339,19 +341,19 @@ function globCoveredBy(
   const stackPosition: number[] = [0];
   const stackMask: bigint[] = [startMask];
   while (stackPosition.length > 0) {
-    if (!spendWork()) return false;
+    if (!spendWork()) return 'indeterminate';
     const position = stackPosition.pop() as number;
     const mask = stackMask.pop() as bigint;
     if (position === trimmedLeftLength) {
-      if ((mask & acceptBit) === 0n) return false;
+      if ((mask & acceptBit) === 0n) return 'uncovered';
       continue;
     }
-    if (mask === 0n) return false;
+    if (mask === 0n) return 'uncovered';
     if (trailingRunBit !== 0n && (mask & trailingRunBit) !== 0n) continue;
     const masks = seen[position];
     let subsumed = false;
     for (const existing of masks) {
-      if (!spendWork()) return false;
+      if (!spendWork()) return 'indeterminate';
       if ((mask & existing) === existing) {
         subsumed = true;
         break;
@@ -360,7 +362,7 @@ function globCoveredBy(
     if (subsumed) continue;
     let kept = 0;
     for (const existing of masks) {
-      if (!spendWork()) return false;
+      if (!spendWork()) return 'indeterminate';
       if ((mask & existing) === mask) continue;
       masks[kept++] = existing;
     }
@@ -373,26 +375,29 @@ function globCoveredBy(
       stackMask.push(mask);
       for (let classIndex = 0; classIndex < classMasks.length; classIndex++) {
         const nextMask = stepRight(mask, classIndex);
-        if (nextMask === 0n) return false;
+        if (nextMask === undefined) return 'indeterminate';
+        if (nextMask === 0n) return 'uncovered';
         stackPosition.push(position);
         stackMask.push(nextMask);
       }
     } else if (token.kind === 'one') {
       for (let classIndex = 0; classIndex < classMasks.length; classIndex++) {
         const nextMask = stepRight(mask, classIndex);
-        if (nextMask === 0n) return false;
+        if (nextMask === undefined) return 'indeterminate';
+        if (nextMask === 0n) return 'uncovered';
         stackPosition.push(position + 1);
         stackMask.push(nextMask);
       }
     } else {
       const classIndex = literalClassIndex.get(token.value) ?? otherClass;
       const nextMask = stepRight(mask, classIndex);
-      if (nextMask === 0n) return false;
+      if (nextMask === undefined) return 'indeterminate';
+      if (nextMask === 0n) return 'uncovered';
       stackPosition.push(position + 1);
       stackMask.push(nextMask);
     }
   }
-  return true;
+  return 'covered';
 }
 
 /** Every command the left pattern matches is also matched by the right pattern. */
@@ -400,8 +405,25 @@ function patternIsCoveredBy(
   leftTokens: readonly GlobToken[][],
   rightTokens: readonly GlobToken[][],
   budget: NfaWorkBudget
-): boolean {
-  return leftTokens.every(left => rightTokens.some(right => globCoveredBy(left, right, budget)));
+): CoverageResult {
+  let sawIndeterminate = false;
+  for (const left of leftTokens) {
+    let leftCovered = false;
+    let leftIndeterminate = false;
+    for (const right of rightTokens) {
+      const result = globCoveredBy(left, right, budget);
+      if (result === 'covered') {
+        leftCovered = true;
+        break;
+      }
+      if (result === 'indeterminate') leftIndeterminate = true;
+    }
+    if (!leftCovered) {
+      if (leftIndeterminate) sawIndeterminate = true;
+      else return 'uncovered';
+    }
+  }
+  return sawIndeterminate ? 'indeterminate' : 'covered';
 }
 
 type ActiveDeny = { index: number; pattern: string };
@@ -414,7 +436,7 @@ type ToolPolicy = {
 
 type PolicyContext = {
   tokens(pattern: string): GlobToken[][];
-  coveredBy(left: string, right: string): boolean;
+  coveredBy(left: string, right: string): CoverageResult;
   mayCover(left: string, right: string): boolean;
   toolPolicy(tool: string): ToolPolicy | undefined;
   sessionHasDenial(): boolean;
@@ -436,9 +458,9 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     }
     return result;
   };
-  const coveredCache = new Map<string, Map<string, boolean>>();
+  const coveredCache = new Map<string, Map<string, CoverageResult>>();
   const nfaBudget: NfaWorkBudget = { remaining: MAX_NFA_WORK_PER_CONTEXT };
-  const coveredBy = (left: string, right: string): boolean => {
+  const coveredBy = (left: string, right: string): CoverageResult => {
     let row = coveredCache.get(left);
     if (row === undefined) {
       row = new Map();
@@ -514,7 +536,7 @@ function getActiveDenies(context: PolicyContext, policy: ToolPolicy): ActiveDeny
     let overridden = false;
     for (let laterIndex = denyIndex + 1; laterIndex <= lastAllowIndex; laterIndex++) {
       const [later, laterAction] = entries[laterIndex];
-      if (laterAction === 'allow' && context.coveredBy(denyPattern, later)) {
+      if (laterAction === 'allow' && context.coveredBy(denyPattern, later) === 'covered') {
         overridden = true;
         break;
       }
@@ -534,6 +556,10 @@ function getActiveDenies(context: PolicyContext, policy: ToolPolicy): ActiveDeny
  * lowest author index among the entries that no unplaced entry must precede is
  * taken first. A pair the relation leaves unordered keeps the author's order
  * only while the sort places no other entry between the two.
+ *
+ * When coverage for any pair is indeterminate, entries are instead ordered by
+ * restrictiveness so a less restrictive rule cannot follow and override a more
+ * restrictive one.
  */
 function agentEntriesBroadestFirst(
   context: PolicyContext,
@@ -541,12 +567,20 @@ function agentEntriesBroadestFirst(
 ): Array<[string, PermissionAction]> {
   const count = entries.length;
   if (count <= 1) return [...entries];
+  const actionRank: Record<PermissionAction, number> = { allow: 0, ask: 1, deny: 2 };
   const successors: number[][] = entries.map(() => []);
   const inDegree = new Array<number>(count).fill(0);
   for (let leftIndex = 0; leftIndex < count; leftIndex++) {
     for (let rightIndex = leftIndex + 1; rightIndex < count; rightIndex++) {
-      const leftCoversRight = context.coveredBy(entries[leftIndex][0], entries[rightIndex][0]);
-      const rightCoversLeft = context.coveredBy(entries[rightIndex][0], entries[leftIndex][0]);
+      const leftCoverage = context.coveredBy(entries[leftIndex][0], entries[rightIndex][0]);
+      const rightCoverage = context.coveredBy(entries[rightIndex][0], entries[leftIndex][0]);
+      if (leftCoverage === 'indeterminate' || rightCoverage === 'indeterminate') {
+        return [...entries].sort(
+          ([, leftAction], [, rightAction]) => actionRank[leftAction] - actionRank[rightAction]
+        );
+      }
+      const leftCoversRight = leftCoverage === 'covered';
+      const rightCoversLeft = rightCoverage === 'covered';
       if (leftCoversRight && !rightCoversLeft) {
         // The left pattern is narrower, so the right pattern must come first.
         successors[rightIndex].push(leftIndex);
@@ -653,7 +687,7 @@ function composeRuleMap(
       // The profile decides that pattern itself, so a carried ask must not
       // overwrite it and the profile's own order keeps deciding.
       if (agent[allowPattern] !== undefined) continue;
-      if (!context.coveredBy(allowPattern, pattern)) continue;
+      if (context.coveredBy(allowPattern, pattern) !== 'covered') continue;
       composed.push([allowPattern, 'ask']);
     }
     composed.push(...refusals.filter(([refusalPattern]) => refusalPattern !== pattern));

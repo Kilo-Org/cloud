@@ -127,6 +127,28 @@ describe('buildPresignedAttachments', () => {
     expect(result.map(entry => entry.filename)).toEqual(files);
   });
 
+  it('prefers the shape error over the deny-list error for malformed filenames', async () => {
+    for (const filename of [
+      '../123e4567-e89b-12d3-a456-426614174001.exe',
+      '123e4567-e89b-12d3-a456-426614174001.EXE',
+      'exe',
+    ]) {
+      await expect(
+        buildPresignedAttachments(
+          createR2Client(),
+          'attachments',
+          'session',
+          'user-123',
+          'cloud-agent',
+          {
+            path: '123e4567-e89b-12d3-a456-426614174000',
+            files: [filename],
+          }
+        )
+      ).rejects.toThrow('Invalid attachment filename');
+    }
+  });
+
   it('rejects filenames whose extension is in the deny-list at download time', async () => {
     for (const extension of ['exe', 'dll', 'msi', 'com', 'scr', 'apk', 'ipa', 'dmg', 'pkg']) {
       // The Attachments type is already constrained by AttachmentsSchema at

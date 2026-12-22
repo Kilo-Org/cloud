@@ -54,7 +54,14 @@ import {
   verifyKiloTokenForResource,
 } from './kilo-token-policy';
 import { verifyKiloToken } from './kilo-token';
-import { AttachmentsSchema, CLOUD_AGENT_ATTACHMENT_MAX_COUNT } from './cloud-agent-attachments';
+import {
+  AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  getPromptMimeForExtension,
+  getPromptMimeForFilename,
+} from './cloud-agent-attachments';
 
 const now = 1_900_000_000;
 const secret = 'fixture-only-cloud-agent-authority-secret';
@@ -1482,6 +1489,16 @@ describe('cloud agent attachment policy', () => {
       ).toBe(false);
     }
   );
+
+  it('resolves prompt and download MIME from the single canonical extension table', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.html).toBe('text/plain');
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.xml).toBe('text/plain');
+    expect(getPromptMimeForExtension('HTML')).toBe('text/plain');
+    expect(getPromptMimeForFilename(filename('html'))).toBe('text/plain');
+    expect(getPromptMimeForFilename(filename('svg'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(getPromptMimeForFilename(filename('bin'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(getPromptMimeForFilename(filename('zip'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+  });
 
   it('enforces the per-message count limit', () => {
     const files = Array.from(

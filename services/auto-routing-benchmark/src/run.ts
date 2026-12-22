@@ -66,6 +66,7 @@ import {
   releaseDeciderGrading,
   getLatestSummariesByModel,
   getQueueRunOccupancy,
+  queueRunAdmissionBlocked,
   getRunningRun,
   getRunWithModels,
   getLatestRoutingTable,
@@ -1672,7 +1673,7 @@ export async function drainQueue(
   // copies and chunk creation) stays serial. insertRun enforces this atomically;
   // this read skips the claim and catalog work while the queue cannot admit a run.
   const occupancy = await getQueueRunOccupancy(env.BENCH_DB, router, queue);
-  if (occupancy.startingRunId !== null || occupancy.activeRuns >= MAX_RUNNING_RUNS_PER_QUEUE) {
+  if (queueRunAdmissionBlocked(occupancy)) {
     options.skipped?.push('active_run');
     logQueueDrainSkipped(router, queue, occupancy);
     return null;

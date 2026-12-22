@@ -391,17 +391,45 @@ export type RunAdmission =
   | { admitted: false; occupancy: QueueRunOccupancy }
   | { admitted: false; operatorHold: true };
 
+/** Active running decider runs of one (router, queue) scope. */
+function activeQueueDeciderRunScopeSql(input: {
+  alias: string;
+  routerSql: string;
+  purposeSql: string;
+}): string {
+  return `${input.alias}.router = ${input.routerSql}
+    AND ${input.alias}.kind = 'decider'
+    AND ${input.alias}.purpose = ${input.purposeSql}
+    AND ${input.alias}.status = 'running'`;
+}
+
+/** A running decider that has not materialized its scheduler row yet. */
+function startingDeciderRunPredicateSql(alias: string): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = ${alias}.id
+  )`;
+}
+
 /**
  * Running decider runs of one (router ?1, queue ?2), and the oldest of them that
  * has not finished materializing its chunks (no `scheduler_runs` marker yet).
  */
 const QUEUE_RUN_OCCUPANCY_SQL = `
   SELECT COUNT(*) AS activeRuns,
-    MIN(CASE WHEN NOT EXISTS (SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = run.id)
+    MIN(CASE WHEN ${startingDeciderRunPredicateSql('run')}
       THEN run.id END) AS startingRunId
   FROM benchmark_runs AS run
-  WHERE run.router = ?1 AND run.kind = 'decider' AND run.purpose = ?2 AND run.status = 'running'
+  WHERE ${activeQueueDeciderRunScopeSql({
+    alias: 'run',
+    routerSql: '?1',
+    purposeSql: '?2',
+  })}
 `;
+
+/** Whether the shared admission rule refuses a new run for this queue occupancy. */
+export function queueRunAdmissionBlocked(occupancy: QueueRunOccupancy): boolean {
+  return occupancy.startingRunId !== null || occupancy.activeRuns >= MAX_RUNNING_RUNS_PER_QUEUE;
+}
 
 /**
  * Admission predicate for a *live operator pause* on the dispatch lock row (id 1,
@@ -434,13 +462,19 @@ const ADMIT_DECIDER_RUN_SQL = `
     ?16, ?18
   WHERE NOT EXISTS (
     SELECT 1 FROM benchmark_runs AS active
-    WHERE active.router = ?2 AND active.kind = 'decider' AND active.purpose = ?15
-      AND active.status = 'running'
-      AND NOT EXISTS (SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = active.id)
+    WHERE ${activeQueueDeciderRunScopeSql({
+      alias: 'active',
+      routerSql: '?2',
+      purposeSql: '?15',
+    })}
+      AND ${startingDeciderRunPredicateSql('active')}
   ) AND (
     SELECT COUNT(*) FROM benchmark_runs AS active
-    WHERE active.router = ?2 AND active.kind = 'decider' AND active.purpose = ?15
-      AND active.status = 'running'
+    WHERE ${activeQueueDeciderRunScopeSql({
+      alias: 'active',
+      routerSql: '?2',
+      purposeSql: '?15',
+    })}
   ) < ?17
   AND NOT EXISTS (${OPERATOR_HOLD_CLEAR_PREDICATE_SQL}?19)
 `;

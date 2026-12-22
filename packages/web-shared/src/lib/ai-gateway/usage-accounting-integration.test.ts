@@ -2,6 +2,7 @@ import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as UsagePublisher from './usage-publisher';
 import type * as UsagePublicationOutcome from './usage-publication-outcome';
 import type * as UsageProcessing from './processUsage';
+import type * as UsageRecordClient from './usage-record-client';
 import type * as NextServer from 'next/server';
 import type * as NextUnit from 'next/dist/server/app-render/work-unit-async-storage.external';
 import type * as NextWork from 'next/dist/server/app-render/work-async-storage.external';
@@ -41,6 +42,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
+  isConfirmedProductionRuntime: () => false,
 }));
 jest.mock('./usage-publisher', () => {
   const actual = jest.requireActual<typeof UsagePublisher>('./usage-publisher');
@@ -1083,6 +1085,39 @@ describe('gateway accounting integration', () => {
         ...context,
       }))
     );
+  });
+
+  test('SFO reconciles locally under the same id when the handoff acknowledges another record', async () => {
+    process.env.VERCEL_REGION = 'sfo1';
+    process.env.INTERNAL_API_SECRET = 'synthetic-internal-secret';
+    writer.mockImplementation(
+      jest.requireActual<typeof UsageRecordClient>('./usage-record-client')
+        .recordUsageInPrimaryRegion
+    );
+    jest.mocked(fetch).mockImplementation(async (_url, init) => {
+      sent.push(JSON.parse(init?.body as string) as UsageRecordRequest);
+      return Response.json({
+        status: 'recorded',
+        result: {
+          usageId: '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a71',
+          createdAt: '2026-04-29T01:16:12.945Z',
+          newMicrodollarsUsed: 1334,
+        },
+      });
+    });
+
+    const record = await logMicrodollarUsage({ ...stats }, { ...context });
+
+    expect(record?.status).toBe('recorded');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].core.id).toBe(record?.usageId);
+    expect(error).toHaveBeenCalledWith(
+      'usage record handoff to primary region failed; falling back to local write',
+      { reason: 'mismatched_usage_id', usageId: record?.usageId }
+    );
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(new PgDialect().sqlToQuery(db.execute.mock.calls[0][0]).params[0]).toBe(record?.usageId);
+    expect(publisher.enqueueUsage).not.toHaveBeenCalled();
   });
 
   test('Frankfurt direct writes emit the shared completion without publishing', async () => {

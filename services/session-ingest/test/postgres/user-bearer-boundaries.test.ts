@@ -35,6 +35,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { z } from 'zod';
 import { app } from '../../src/app';
+import { signConnectionTicket } from '../../src/dos/connection-ticket';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
@@ -2675,10 +2676,14 @@ describe('Session Ingest user bearer boundaries', () => {
     });
     const calls = { ...fixture.calls };
     const webUpgrade = { headers: { Upgrade: 'websocket' } };
+    const ticketPrefix = await signConnectionTicket(
+      legacySecret,
+      'a'.repeat(64),
+      Date.now() + 60_000
+    );
+    const ticketPath = `/api/user/web?ticket=${ticketPrefix}.${crypto.randomUUID()}`;
     consumeTicket.mockResolvedValue({ userId });
-    expect(
-      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, env)).status
-    ).toBe(401);
+    expect((await request(ticketPath, readBearer, webUpgrade, env)).status).toBe(401);
     expect(
       (
         await request(
@@ -2702,15 +2707,13 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(consumeTicket).not.toHaveBeenCalled();
     expect(internalRead).not.toHaveBeenCalled();
     expect(fixture.calls).toEqual(calls);
-    expect(
-      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, makeEnv()))
-        .status
-    ).toBe(401);
+    expect((await request(ticketPath, readBearer, webUpgrade, makeEnv())).status).toBe(401);
     expect(consumeTicket).not.toHaveBeenCalled();
   });
 
   it('refuses the web ticket when a legacy header hides a UTS query token', async () => {
-    const path = '/api/user/web?ticket=object.secret';
+    const prefix = await signConnectionTicket(legacySecret, 'a'.repeat(64), Date.now() + 60_000);
+    const path = `/api/user/web?ticket=${prefix}.${crypto.randomUUID()}`;
     const upgrade = { headers: { Upgrade: 'websocket' } };
     const token = encodeURIComponent(readBearer);
     const calls = { ...fixture.calls };

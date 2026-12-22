@@ -5,10 +5,13 @@ import { getTenantConnection } from '../dos/TenantConnectionDO';
 import {
   createConnectionTicket,
   isConnectionTicketFormat,
+  parseConnectionTicket,
   resolveConnectionTicket,
 } from '../dos/connection-ticket';
 import type { Env } from '../env';
 import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
+import { requestContext } from '../request-context';
+import { readSessionIngestSecret } from '../secrets';
 import { readInterruptFence } from '../services/live-roster';
 import { rosterSelectionSchema, type RosterSelection } from '../types/tenant-roster';
 
@@ -73,7 +76,17 @@ tenantInterruptApi.post(ticketPath, async c => {
   try {
     const resolved = await resolveInterruptSelection(c, selection);
     if (!resolved) return c.json({ error: 'Roster selection is stale' }, 409);
-    const { ticket, secret, getStub } = createConnectionTicket(c.env.CONNECTION_TICKET_DO);
+    const signingSecret = await readSessionIngestSecret(
+      c.env,
+      'NEXTAUTH_SECRET',
+      requestContext(c)
+    );
+    if (signingSecret === '') throw new Error('NEXTAUTH_SECRET is not configured');
+    const { ticket, secret, getStub } = await createConnectionTicket(
+      c.env.CONNECTION_TICKET_DO,
+      signingSecret,
+      resolved.expiresAt
+    );
     await getStub().mintInterrupt({
       secret,
       expiresAt: resolved.expiresAt,
@@ -117,7 +130,21 @@ tenantInterruptApi.post(dispatchPath, async c => {
     }
     if (!legacyParsed?.success) return c.json({ error: 'Invalid interrupt request' }, 400);
     const parsed = legacyParsed;
-    const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, parsed.data.ticket);
+    const ticketParts = parseConnectionTicket(parsed.data.ticket);
+    if (!ticketParts || ticketParts.expiresAt <= Date.now()) {
+      return c.json({ error: 'Invalid or expired interrupt ticket' }, 403);
+    }
+    const signingSecret = await readSessionIngestSecret(
+      c.env,
+      'NEXTAUTH_SECRET',
+      requestContext(c)
+    );
+    if (signingSecret === '') throw new Error('NEXTAUTH_SECRET is not configured');
+    const resolved = await resolveConnectionTicket(
+      c.env.CONNECTION_TICKET_DO,
+      parsed.data.ticket,
+      signingSecret
+    );
     const ticket = resolved ? await resolved.stub.consumeInterrupt(resolved.secret) : null;
     if (
       !ticket ||

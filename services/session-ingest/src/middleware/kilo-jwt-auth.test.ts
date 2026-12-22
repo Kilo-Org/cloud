@@ -1,4 +1,5 @@
 import { testSts } from '../sts-test-fixture';
+import { createHmac } from 'node:crypto';
 import { Hono } from 'hono';
 import { SignJWT, decodeProtectedHeader } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -141,6 +142,13 @@ type TicketStore = {
 };
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{64}$/;
+const TICKET_MAC_DOMAIN = 'session-ingest:connection-ticket:v1';
+
+function signTicketPrefix(objectId: string, expiresAt: number, secret = TEST_JWT_SECRET): string {
+  const input = `${TICKET_MAC_DOMAIN}\0${objectId}\0${expiresAt.toString(16)}\0full`;
+  const mac = createHmac('sha256', secret).update(input).digest('hex');
+  return `${objectId}_${expiresAt.toString(16)}_${mac}`;
+}
 
 function makeTicketStore(): TicketStore {
   const tickets = new Map<string, StoredTicket>();
@@ -164,7 +172,7 @@ function makeTicketStore(): TicketStore {
         ...(ticketDeviceSessionId ? { deviceSessionId: ticketDeviceSessionId } : {}),
         ...(ticketSession ? { session: ticketSession } : {}),
       });
-      return `${objectId}.${secret}`;
+      return `${signTicketPrefix(objectId, expiresAt)}.${secret}`;
     },
     namespace: {
       idFromString: (id: string) => {
@@ -1682,12 +1690,18 @@ describe('kiloJwtAuthMiddleware', () => {
   it('rejects an expired ticket on /api/user/web', async () => {
     const ticketStore = makeTicketStore();
     const ticket = ticketStore.mint('usr_123', Date.now() - 1);
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.STS = {
+      getBundle: async () => {
+        throw new Error('STS must not be read for an expired ticket');
+      },
+    };
 
     const res = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
         headers: { Upgrade: 'websocket' },
       }),
-      makeEnv(TEST_JWT_SECRET, ticketStore)
+      env
     );
 
     expect(res.status).toBe(401);
@@ -1700,10 +1714,10 @@ describe('kiloJwtAuthMiddleware', () => {
   it('rejects a ticket with the wrong secret and burns it on /api/user/web', async () => {
     const ticketStore = makeTicketStore();
     const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
-    const [objectId] = ticket.split('.');
+    const [prefix] = ticket.split('.');
 
     const forged = await makeApp().fetch(
-      new Request(`http://local/api/user/web?ticket=${objectId}.${crypto.randomUUID()}`, {
+      new Request(`http://local/api/user/web?ticket=${prefix}.${crypto.randomUUID()}`, {
         headers: { Upgrade: 'websocket' },
       }),
       makeEnv(TEST_JWT_SECRET, ticketStore)
@@ -1717,6 +1731,75 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(forged.status).toBe(401);
     expect(original.status).toBe(401);
+  });
+
+  it('rejects a forged-MAC ticket without touching the connection ticket object', async () => {
+    const ticketStore = makeTicketStore();
+    const idFromString = vi.fn(ticketStore.namespace.idFromString);
+    const get = vi.spyOn(ticketStore.namespace, 'get');
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.CONNECTION_TICKET_DO = { ...ticketStore.namespace, idFromString, get };
+
+    const res = await makeApp().fetch(
+      new Request(
+        `http://local/api/user/web?ticket=${signTicketPrefix(
+          'a'.repeat(64),
+          Date.now() + 60_000,
+          'wrong-secret'
+        )}.${crypto.randomUUID()}`,
+        { headers: { Upgrade: 'websocket' } }
+      ),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    expect(idFromString).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed ticket before reading STS secrets', async () => {
+    const ticketStore = makeTicketStore();
+    const idFromString = vi.fn(ticketStore.namespace.idFromString);
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.CONNECTION_TICKET_DO = { ...ticketStore.namespace, idFromString };
+    env.STS = {
+      getBundle: async () => {
+        throw new Error('STS must not be read for a malformed ticket');
+      },
+    };
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${'a'.repeat(64)}.secret`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    expect(idFromString).not.toHaveBeenCalled();
+  });
+
+  it('answers retryable without touching the connection ticket object when the signing secret is unavailable', async () => {
+    const ticketStore = makeTicketStore();
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const idFromString = vi.fn(ticketStore.namespace.idFromString);
+    const get = vi.spyOn(ticketStore.namespace, 'get');
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.CONNECTION_TICKET_DO = { ...ticketStore.namespace, idFromString, get };
+    env.STS = {
+      getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+    };
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(503);
+    expect(idFromString).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
   });
 
   // Guard coverage for the ticket format lives in connection-ticket.test.ts.

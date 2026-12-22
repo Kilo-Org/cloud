@@ -1292,9 +1292,12 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
 it('provisions a first-time WorkOS user when the sign-in carries a unicode domain', async () => {
   const appOrganizationId = randomUUID();
   organizationIds.push(appOrganizationId);
-  await db
-    .insert(organizations)
-    .values({ id: appOrganizationId, name: 'IDN SSO Fixture', require_seats: false });
+  await db.insert(organizations).values({
+    id: appOrganizationId,
+    name: 'IDN SSO Fixture',
+    require_seats: false,
+    external_org_id: 'org_test',
+  });
   await db
     .insert(organization_sso_domains)
     .values({ organization_id: appOrganizationId, domain: 'xn--mnchen-3ya.de' });

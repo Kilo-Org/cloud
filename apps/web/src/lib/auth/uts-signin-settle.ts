@@ -219,6 +219,26 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
 }
 
 /**
+ * The domain `deliverSnapshot`'s inline claim read may decide from, or null when it must take
+ * the canonical resolver fallback instead. The inline read matches stored domains exactly, so
+ * it can only decide when the address domain already is the canonical domain. A non-ASCII
+ * address domain canonicalizes to punycode, but a legacy claim may still be stored in unicode
+ * form that the inline read cannot match; the fallback resolver matches those rows by
+ * canonical form.
+ */
+export function inlineSsoDomainForEmail(email: string): string | null {
+  const domain = getLowerDomainFromEmail(email);
+  if (domain === null) return null;
+  const normalizedDomain = normalizeSsoDomain(domain);
+  if (normalizedDomain === null) return null;
+  const deliveredEmail = getDeliveredEmailAddress(email);
+  const addressDomain = deliveredEmail.slice(deliveredEmail.lastIndexOf('@') + 1);
+  return normalizedDomain === addressDomain && ASCII_SSO_DOMAIN.test(normalizedDomain)
+    ? normalizedDomain
+    : null;
+}
+
+/**
  * Delivers one snapshot once the account still matches it, then confirms the account did not
  * change under the delivery. A retry answer means the caller may repeat the whole resolve.
  */
@@ -245,9 +265,7 @@ export async function deliverSnapshot(
   const checkRestoration = ssoOrgId !== null && ssoOrgId === pendingWorkosRestorationFor;
   const authorityOn = webAuthorityEnabled();
   const domain = getLowerDomainFromEmail(snapshot.primary_email);
-  const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
-  const inlineSsoDomain =
-    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
+  const inlineSsoDomain = inlineSsoDomainForEmail(snapshot.primary_email);
 
   // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
   // revalidation never blocks inside a check or the locked compensation writer, while

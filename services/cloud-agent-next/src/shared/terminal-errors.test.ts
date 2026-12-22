@@ -78,6 +78,14 @@ describe('legacy terminal error fallback', () => {
         answeredByServer: true,
       })
     ).toBe(TERMINAL_ERROR_CODES.UNAVAILABLE);
+
+    expect(
+      classifyTerminalLegacyError({
+        message: 'Wrapper disconnected',
+        trpcCode: 'SERVICE_UNAVAILABLE',
+        answeredByServer: true,
+      })
+    ).toBe(TERMINAL_ERROR_CODES.UNAVAILABLE);
   });
 
   it('classifies the sleeping sandbox and access/session refusals', () => {

@@ -62,6 +62,24 @@ export function isRetryableSessionAuthorizationUnavailable(
 export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
 
 /**
+ * Canonical wrapper control-plane failure messages. The worker emits these,
+ * and the terminal retry classifiers across web, mobile, and shared code read
+ * them from this one list so a reconnectable wrapper failure is never
+ * mistaken for a permanent terminal error.
+ */
+export const WRAPPER_NOT_CONNECTED = 'Wrapper is not connected';
+export const WRAPPER_WRITE_FAILED = 'Wrapper socket write failed';
+export const WRAPPER_DISCONNECTED = 'Wrapper disconnected';
+export const WRAPPER_REQUEST_TIMED_OUT = 'Wrapper request timed out';
+
+export const RETRYABLE_WRAPPER_MESSAGES = [
+  WRAPPER_NOT_CONNECTED,
+  WRAPPER_WRITE_FAILED,
+  WRAPPER_DISCONNECTED,
+  WRAPPER_REQUEST_TIMED_OUT,
+] as const;
+
+/**
  * The Worker's client error code for a management call whose target is the
  * invoking workspace session. A workspace manages its direct children only, so
  * the Worker refuses its own session by design. The code separates that

@@ -28,7 +28,7 @@ import {
   WRAPPER_NOT_CONNECTED,
   WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
-} from './wrapper-control-errors.js';
+} from '@kilocode/app-shared/cloud-agent-error';
 import { readWorkspaceSpec, readWorkspaceSpecState } from './workspace-spec.js';
 import type { WrapperLink } from './wrapper-link.js';
 

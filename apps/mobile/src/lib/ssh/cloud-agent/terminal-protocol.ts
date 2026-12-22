@@ -7,6 +7,7 @@
  * clients agree. Nothing here renders copy: a failure names what happened and
  * the screen chooses its own words.
  */
+import { RETRYABLE_WRAPPER_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 
 import { MobileUtsError } from '@/lib/auth/uts-error';
@@ -24,9 +25,7 @@ const RETRYABLE_MESSAGES = [
   'Terminal is unavailable because the session wrapper is not healthy',
   'Terminal is unavailable',
   'Sandbox is not available',
-  'Wrapper is not connected',
-  'Wrapper socket write failed',
-  'Wrapper request timed out',
+  ...RETRYABLE_WRAPPER_MESSAGES,
 ] as const;
 
 /**

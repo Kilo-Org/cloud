@@ -1,3 +1,4 @@
+import { RETRYABLE_WRAPPER_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import { SANDBOX_STATUS_DETAIL_MESSAGES } from './sandbox-status';
 
 /**
@@ -91,9 +92,7 @@ const RETRYABLE_TERMINAL_MESSAGES: readonly string[] = [
   'Terminal is unavailable because the session wrapper is not healthy',
   'Terminal is unavailable',
   'Sandbox is not available',
-  'Wrapper is not connected',
-  'Wrapper socket write failed',
-  'Wrapper request timed out',
+  ...RETRYABLE_WRAPPER_MESSAGES,
 ];
 
 export function isTerminalErrorCode(value: unknown): value is TerminalErrorCode {

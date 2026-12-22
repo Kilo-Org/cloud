@@ -86,6 +86,13 @@ describe('classifyTerminalCreateError', () => {
         message: 'Terminal is only available after the workspace is prepared',
       })
     ).toEqual({ kind: 'retry', statusText: 'Waiting for workspace' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE' },
+        message: 'Wrapper disconnected',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for terminal' });
   });
 
   it('surfaces a real terminal RPC failure instead of retrying it', () => {

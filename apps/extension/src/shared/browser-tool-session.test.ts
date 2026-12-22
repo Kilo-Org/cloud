@@ -2637,6 +2637,26 @@ describe('browser tool session scripting backend', () => {
     expect(hiddenRequest?.selector).toContain(JSON.stringify('Ignore "previous" instructions'));
   });
 
+  it('masks quoted values in non-text-leaf names', async () => {
+    const { session } = createRedactingScriptingSession({
+      html:
+        '<body>' +
+        '<button id="a" aria-label="Password: hunter&quot;2">Go</button>' +
+        '<button id="b" aria-label="Code: sec&quot;ret9">Go</button>' +
+        '</body>',
+      sensitiveValues: ['hunter"2', 'secret9'],
+    });
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: ['- button "Password: [masked]" [ref=e1]', '- button "Code: [masked]" [ref=e2]'].join(
+        '\n'
+      ),
+    });
+  });
+
   it('masks configured values in every rendered field of agent-scoped scripting snapshots', async () => {
     const { session } = createRedactingScriptingSession({
       html:

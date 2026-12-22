@@ -9,9 +9,9 @@ import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   applyAgentSnapshotLine,
+  createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
-  maskSensitiveValues,
   originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
@@ -3010,32 +3010,30 @@ export const createBrowserToolSession = ({
 
   const maskRenderedScriptingLine = (
     line: BrowserAriaSnapshotLine,
-    sensitiveValues: readonly string[]
+    mask: (text: string) => string
   ): BrowserAriaSnapshotLine => {
-    if (sensitiveValues.length === 0) {
-      return line;
-    }
-
-    const name = line.textLeaf === true ? line.name : line.name.replaceAll('"', '');
+    // The rendered name drops its double quotes, so mask the raw name first and then the quote-stripped form: either spelling can carry a configured value.
+    const name =
+      line.textLeaf === true ? mask(line.name) : mask(mask(line.name).replaceAll('"', ''));
 
     return {
       ...line,
-      ...(line.attributes === undefined
-        ? {}
-        : { attributes: maskSensitiveValues(line.attributes, sensitiveValues) }),
-      ...(line.box === undefined ? {} : { box: maskSensitiveValues(line.box, sensitiveValues) }),
-      name: maskSensitiveValues(name, sensitiveValues),
-      role: maskSensitiveValues(line.role, sensitiveValues),
+      ...(line.attributes === undefined ? {} : { attributes: mask(line.attributes) }),
+      ...(line.box === undefined ? {} : { box: mask(line.box) }),
+      name,
+      role: mask(line.role),
     };
   };
 
   const renderScriptingLines = (
     lines: readonly BrowserAriaSnapshotLine[],
     truncated: boolean,
-    sensitiveValues: readonly string[] = []
+    mask?: (text: string) => string
   ): readonly string[] => {
     const rendered = lines.map(line =>
-      renderBrowserAriaSnapshotLine(maskRenderedScriptingLine(line, sensitiveValues))
+      renderBrowserAriaSnapshotLine(
+        mask === undefined ? line : maskRenderedScriptingLine(line, mask)
+      )
     );
 
     if (truncated) {
@@ -3278,7 +3276,11 @@ export const createBrowserToolSession = ({
 
       return applied === undefined ? [] : [applied];
     });
-    const lines = renderScriptingLines(kept, spliced.truncated, probes.sensitiveValues);
+    const mask =
+      probes.sensitiveValues.length === 0
+        ? undefined
+        : createSensitiveValueMasker(probes.sensitiveValues);
+    const lines = renderScriptingLines(kept, spliced.truncated, mask);
     const dropped = new Set(spliced.readableFrameRefs);
 
     registerRefs(

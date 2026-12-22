@@ -4,6 +4,7 @@ import {
   applyAgentSnapshotLine,
   canStartDownload,
   classifyFormField,
+  createSensitiveValueMasker,
   createStepTokenStore,
   downloadTierOf,
   hashBrowserToolArguments,
@@ -515,6 +516,14 @@ describe('hidden text and value masking', () => {
     expect(maskSensitiveValues('value=hunter2 and again hunter2', ['hunter2'])).toBe(
       'value=[masked] and again [masked]'
     );
+  });
+
+  it('reuses one compiled masker across text fields', () => {
+    const mask = createSensitiveValueMasker(['hunter2', '']);
+
+    expect(mask('value=hunter2')).toBe(`value=${MASKED_VALUE}`);
+    expect(mask('hunter2 again')).toBe(`${MASKED_VALUE} again`);
+    expect(mask('')).toBe('');
   });
 
   it('masks longer values before shorter values that appear inside them', () => {

@@ -363,6 +363,116 @@ const cliSessionQueries = compositePositionQueries({
 });
 
 /**
+ * v2 session metadata. Its primary key is the pair `(session_id, kilo_user_id)`, so the
+ * cursor is that complete composite key for both subjects rather than `session_id`
+ * alone: two users can hold the same session id, and a single-column cursor could skip
+ * the second row when a page boundary lands between them.
+ *
+ * A user export includes the person's personal and organization-workspace sessions.
+ * An organization export filters on `organization_id` and never reaches a member's
+ * personal session, whose organization is absent. The owner columns are read for
+ * scoping and cursor purposes and are not emitted as fields.
+ */
+const CLI_SESSION_V2_FIELDS: Record<string, (value: unknown) => string | number | boolean | null> =
+  {
+    version: warehouseIntegerText,
+    title: warehouseText,
+    public_id: warehouseText,
+    parent_session_id: warehouseText,
+    profile_id: warehouseText,
+    cloud_agent_session_id: warehouseText,
+    cloud_agent_session_scope_id: warehouseText,
+    cloud_agent_worktree_id: warehouseText,
+    ingest_scope_revision: warehouseText,
+    created_on_platform: warehouseText,
+    git_url: warehouseText,
+    git_branch: warehouseText,
+    platform: warehouseText,
+    pr_url: warehouseText,
+    pr_number: warehouseIntegerText,
+    pr_head_ref: warehouseText,
+    pr_head_sha: warehouseText,
+    pr_link_verified_at: warehouseTimestamp,
+    status: warehouseText,
+    status_updated_at: warehouseTimestamp,
+    status_transition_id: warehouseText,
+    last_activity_at: warehouseTimestamp,
+    total_cost_microdollars: warehouseIntegerText,
+    live_summary: jsonValue,
+    briefing_excerpt: jsonValue,
+    briefing_excerpt_scope_changed_at: warehouseTimestamp,
+    created_at: warehouseTimestamp,
+    updated_at: warehouseTimestamp,
+  };
+
+const CLI_SESSION_V2_COLUMNS = [
+  'session_id',
+  'kilo_user_id',
+  ...Object.keys(CLI_SESSION_V2_FIELDS),
+];
+
+function cliSessionV2PageQuery(
+  scope: keyof typeof SCOPE_COLUMNS,
+  columns: readonly string[]
+): string {
+  return `SELECT ${columns.join(', ')}
+FROM cli_sessions_v2
+WHERE ${SCOPE_COLUMNS[scope]} = $1
+  AND ($2::text IS NULL OR (session_id, kilo_user_id) > ($2::text, $3::text))
+ORDER BY cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id
+LIMIT $4`;
+}
+
+const cliSessionV2Queries: Record<ExportSubject['type'], string> = {
+  user: cliSessionV2PageQuery('user', CLI_SESSION_V2_COLUMNS),
+  organization: cliSessionV2PageQuery('organization', CLI_SESSION_V2_COLUMNS),
+};
+
+/** The session keys needed to locate each session's transcript Durable Object. */
+const transcriptSessionQueries: Record<ExportSubject['type'], string> = {
+  user: cliSessionV2PageQuery('user', ['session_id', 'kilo_user_id']),
+  organization: cliSessionV2PageQuery('organization', ['session_id', 'kilo_user_id']),
+};
+
+/**
+ * Closed-turn records written by session ingest. The primary key is the triple
+ * `(kilo_user_id, session_id, turn_message_id)`, and the cursor carries all three in the
+ * `(session_id, kilo_user_id, turn_message_id)` order the query pages on, so a page
+ * boundary cannot skip a turn.
+ */
+const SESSION_CLOSED_TURN_FIELDS: Record<string, (value: unknown) => string | boolean | null> = {
+  closed_at: warehouseTimestamp,
+  reason: warehouseText,
+  requested_model: jsonValue,
+  auto: warehouseBoolean,
+  continuation_message_ids: jsonValue,
+};
+
+const SESSION_CLOSED_TURN_COLUMNS = [
+  'session_id',
+  'kilo_user_id',
+  'turn_message_id',
+  ...Object.keys(SESSION_CLOSED_TURN_FIELDS),
+];
+
+function sessionClosedTurnPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
+  return `SELECT ${SESSION_CLOSED_TURN_COLUMNS.join(', ')}
+FROM session_closed_turns
+WHERE ${SCOPE_COLUMNS[scope]} = $1
+  AND ($2::text IS NULL
+    OR (session_id, kilo_user_id, turn_message_id) > ($2::text, $3::text, $4::text))
+ORDER BY session_closed_turns.session_id,
+  session_closed_turns.kilo_user_id,
+  session_closed_turns.turn_message_id
+LIMIT $5`;
+}
+
+const sessionClosedTurnQueries: Record<ExportSubject['type'], string> = {
+  user: sessionClosedTurnPageQuery('user'),
+  organization: sessionClosedTurnPageQuery('organization'),
+};
+
+/**
  * The export's third journal, and the one whose repeating key is worst: `payload_id`
  * repeats several times per review, once per journal event. A cursor on it would skip the
  * rest of a review at any page boundary inside one. The position pair is the cursor,
@@ -1290,6 +1400,21 @@ type CliSessionRow = {
   most_significant_position: string;
   least_significant_position: string;
 };
+type CliSessionV2Row = {
+  session_id: string;
+  kilo_user_id: string;
+  fields: { field: string; value: string | number | boolean | null }[];
+};
+type SessionClosedTurnRow = {
+  session_id: string;
+  kilo_user_id: string;
+  turn_message_id: string;
+  fields: { field: string; value: string | boolean | null }[];
+};
+type TranscriptSessionRow = {
+  session_id: string;
+  kilo_user_id: string;
+};
 type SystemPromptRow = {
   system_prompt_prefix_id: string;
   cursor_secondary: string;
@@ -1404,6 +1529,31 @@ function warehouseText(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+/**
+ * A warehouse timestamp in ISO form. Unlike the strict primary reader this tolerates an
+ * unexpected cell rather than spending queue retries on a value frozen in the snapshot.
+ */
+function warehouseTimestamp(value: unknown): string | null {
+  if (typeof value === 'string' || value instanceof Date) {
+    const timestamp = new Date(value);
+    return Number.isNaN(timestamp.getTime()) ? null : timestamp.toISOString();
+  }
+  return null;
+}
+
+/** Reads a DO transcript stream to text without dropping multi-byte characters. */
+async function readTranscriptText(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 function warehouseBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null;
 }
@@ -1498,13 +1648,23 @@ function jsonValue(value: unknown): string | null {
  * columns the warehouse did not carry; those columns are no longer returned, so the
  * primary is not read at all and every field in a file is as of the same snapshot.
  */
+export type SessionIngestTranscriptStub = {
+  getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array> | null>;
+};
+
+export type SessionIngestNamespace = {
+  getByName(name: string): SessionIngestTranscriptStub;
+};
+
 export type SourceAdapterQueries = {
   /** Export warehouse. Read only, frozen at its load cutoff. */
   warehouseQuery: ReplicaQuery;
+  /** Session-ingest Durable Objects, keyed by `<kiloUserId>/<sessionId>`. */
+  sessionIngestDo?: SessionIngestNamespace;
 };
 
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
-  const { warehouseQuery } = queries;
+  const { warehouseQuery, sessionIngestDo } = queries;
 
   return [
     {
@@ -1636,6 +1796,134 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             row.most_significant_position,
             row.least_significant_position,
           ]),
+        };
+      },
+    },
+    {
+      name: 'cli_sessions_v2',
+      warehouseTable: 'cli_sessions_v2',
+      async readPage(input): Promise<SourcePage> {
+        const [afterSession, afterUser] = keyCursorValues(input.cursor, 2);
+        const rows: CliSessionV2Row[] = await warehouseQuery(
+          cliSessionV2Queries[input.subject.type],
+          [subjectScopeValue(input.subject), afterSession, afterUser, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            session_id: requiredString(row.session_id, 'session_id'),
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+            fields: Object.entries(CLI_SESSION_V2_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row => {
+            const id = `${row.session_id}.${row.kilo_user_id}`;
+            return [
+              {
+                source: 'cli_sessions_v2',
+                id,
+                field: 'session_id',
+                value: row.session_id,
+              },
+              ...row.fields.map(({ field, value }) => ({
+                source: 'cli_sessions_v2',
+                id,
+                field,
+                value,
+              })),
+            ];
+          }),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
+        };
+      },
+    },
+    {
+      name: 'session_closed_turns',
+      warehouseTable: 'session_closed_turns',
+      async readPage(input): Promise<SourcePage> {
+        const [afterSession, afterUser, afterTurn] = keyCursorValues(input.cursor, 3);
+        const rows: SessionClosedTurnRow[] = await warehouseQuery(
+          sessionClosedTurnQueries[input.subject.type],
+          [subjectScopeValue(input.subject), afterSession, afterUser, afterTurn, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            session_id: requiredString(row.session_id, 'session_id'),
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+            turn_message_id: requiredString(row.turn_message_id, 'turn_message_id'),
+            fields: Object.entries(SESSION_CLOSED_TURN_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row => {
+            const id = `${row.session_id}.${row.kilo_user_id}.${row.turn_message_id}`;
+            return [
+              {
+                source: 'session_closed_turns',
+                id,
+                field: 'session_id',
+                value: row.session_id,
+              },
+              {
+                source: 'session_closed_turns',
+                id,
+                field: 'turn_message_id',
+                value: row.turn_message_id,
+              },
+              ...row.fields.map(({ field, value }) => ({
+                source: 'session_closed_turns',
+                id,
+                field,
+                value,
+              })),
+            ];
+          }),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [
+            row.session_id,
+            row.kilo_user_id,
+            row.turn_message_id,
+          ]),
+        };
+      },
+    },
+    {
+      name: 'session_ingest_transcripts',
+      warehouseTable: 'cli_sessions_v2',
+      async readPage(input): Promise<SourcePage> {
+        const [afterSession, afterUser] = keyCursorValues(input.cursor, 2);
+        const rows: TranscriptSessionRow[] = await warehouseQuery(
+          transcriptSessionQueries[input.subject.type],
+          [subjectScopeValue(input.subject), afterSession, afterUser, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            session_id: requiredString(row.session_id, 'session_id'),
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+          }))
+        );
+        if (!sessionIngestDo) {
+          throw new Error('Session ingest binding is unavailable');
+        }
+        const records: ExportRecord[] = [];
+        for (const row of rows) {
+          // Key by the session row's own owner and id, never by the export subject id:
+          // an organization export reads each member's session from that member's DO.
+          const stub = sessionIngestDo.getByName(`${row.kilo_user_id}/${row.session_id}`);
+          const stream = await stub.getAllStream();
+          const transcript = stream === null ? null : await readTranscriptText(stream);
+          records.push({
+            source: 'session_ingest_transcripts',
+            id: `${row.session_id}.${row.kilo_user_id}`,
+            field: 'transcript',
+            value: transcript,
+          });
+        }
+        return {
+          records,
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
         };
       },
     },
@@ -2490,6 +2778,27 @@ const warehouseSourceDefinitions = {
   messageOrgQuery: { query: messageQueries.organization, scope: 'organization_id = $1' },
   cliSessionUserQuery: { query: cliSessionQueries.user, scope: 'kilo_user_id = $1' },
   cliSessionOrgQuery: { query: cliSessionQueries.organization, scope: 'organization_id = $1' },
+  cliSessionV2UserQuery: { query: cliSessionV2Queries.user, scope: 'kilo_user_id = $1' },
+  cliSessionV2OrgQuery: {
+    query: cliSessionV2Queries.organization,
+    scope: 'organization_id = $1',
+  },
+  sessionClosedTurnUserQuery: {
+    query: sessionClosedTurnQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  sessionClosedTurnOrgQuery: {
+    query: sessionClosedTurnQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  transcriptSessionUserQuery: {
+    query: transcriptSessionQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  transcriptSessionOrgQuery: {
+    query: transcriptSessionQueries.organization,
+    scope: 'organization_id = $1',
+  },
   cloudAgentCodeReviewUserQuery: {
     query: cloudAgentCodeReviewQueries.user,
     scope: 'kilo_user_id = $1',
@@ -2688,6 +2997,8 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
     'most_significant_position',
     'least_significant_position',
   ],
+  cli_sessions_v2: CLI_SESSION_V2_COLUMNS,
+  session_closed_turns: SESSION_CLOSED_TURN_COLUMNS,
   // The position pair is declared because the query orders and pages on it.
   cloud_agent_code_reviews: [
     'payload_id',
@@ -2797,17 +3108,21 @@ export function warehouseRequirements(
   adapters: Pick<SourceAdapter, 'warehouseTable'>[],
   subjectType: ExportSubject['type']
 ): WarehouseTableRequirement[] {
-  return adapters
-    .map(adapter => adapter.warehouseTable)
-    .filter((table): table is string => table !== undefined)
-    .map(table => {
-      const declared = WAREHOUSE_SOURCE_COLUMNS[table] ?? [];
-      if (!SUBJECT_SCOPED_TABLES.has(table)) return { table, requiredColumns: declared };
-      const scopeColumns = TABLES_NEEDING_BOTH_SCOPE_COLUMNS.has(table)
-        ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization]
-        : [SCOPE_COLUMNS[subjectType]];
-      return { table, requiredColumns: [...scopeColumns, ...declared] };
-    });
+  const tables = [
+    ...new Set(
+      adapters
+        .map(adapter => adapter.warehouseTable)
+        .filter((table): table is string => table !== undefined)
+    ),
+  ];
+  return tables.map(table => {
+    const declared = WAREHOUSE_SOURCE_COLUMNS[table] ?? [];
+    if (!SUBJECT_SCOPED_TABLES.has(table)) return { table, requiredColumns: declared };
+    const scopeColumns = TABLES_NEEDING_BOTH_SCOPE_COLUMNS.has(table)
+      ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization]
+      : [SCOPE_COLUMNS[subjectType]];
+    return { table, requiredColumns: [...new Set([...scopeColumns, ...declared])] };
+  });
 }
 
 export async function findPresentWarehouseTables(
@@ -2816,7 +3131,7 @@ export async function findPresentWarehouseTables(
 ): Promise<Set<string>> {
   if (requirements.length === 0) return new Set();
   const rows = await warehouseQuery(warehouseColumnProbeQuery, [
-    requirements.map(requirement => requirement.table),
+    [...new Set(requirements.map(requirement => requirement.table))],
   ]);
   const columnsByTable = new Map<string, Set<string>>();
   for (const row of rows) {

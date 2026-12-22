@@ -59,6 +59,28 @@ export function setSpanFields(span: ExportSpan, fields: ExportFields): void {
   }
 }
 
+/**
+ * Node/system error codes that are fixed literals, safe to log verbatim.
+ *
+ * String codes are otherwise untrusted: a thrown error can carry any value in `code`,
+ * including user content or a synthetic canary. Accepting only known literals and
+ * five-character SQLSTATE values keeps useful error classification without turning the
+ * log field into a data-egress channel.
+ */
+const SAFE_SYSTEM_ERROR_CODES = new Set([
+  'EACCES',
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ERR_STREAM_PREMATURE_CLOSE',
+]);
+
 export function safeError(error: unknown): { errorName: string; errorCode?: string | number } {
   if (!(error instanceof Error)) return { errorName: 'NonErrorThrow' };
   const code = (error as Error & { code?: unknown }).code;
@@ -66,7 +88,8 @@ export function safeError(error: unknown): { errorName: string; errorCode?: stri
   const errorCode =
     typeof code === 'number'
       ? code
-      : typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code)
+      : typeof code === 'string' &&
+          (SAFE_SYSTEM_ERROR_CODES.has(code) || /^[0-9A-Z]{5}$/.test(code))
         ? code
         : undefined;
   return {

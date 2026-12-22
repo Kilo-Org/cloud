@@ -63,6 +63,7 @@ function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
       send: unexpectedBindingCall,
       sendBatch: unexpectedBindingCall,
     },
+    SESSION_INGEST_DO: { getByName: unexpectedBindingCall },
     R2_ACCOUNT_ID: 'synthetic-export',
     R2_BUCKET_NAME: 'fixture-export',
     ...overrides,

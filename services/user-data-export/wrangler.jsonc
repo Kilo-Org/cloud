@@ -100,6 +100,18 @@
       "bucket_name": "user-data-export",
     },
   ],
+  "durable_objects": {
+    "bindings": [
+      // Session-ingest Durable Objects hold each session's transcript, including item
+      // bodies offloaded to that Worker's R2 bucket. Cross-script binding: no migration
+      // here, because session-ingest owns the class and its schema.
+      {
+        "binding": "SESSION_INGEST_DO",
+        "class_name": "SessionIngestDO",
+        "script_name": "session-ingest",
+      },
+    ],
+  },
   "hyperdrive": [
     {
       "binding": "PRIMARY_STATE_DB",

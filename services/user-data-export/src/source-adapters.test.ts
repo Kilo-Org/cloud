@@ -11,23 +11,31 @@ import {
   WAREHOUSE_SOURCE_COLUMNS,
   warehouseQueries,
   type ReplicaQuery,
+  type SessionIngestNamespace,
   type SourceAdapter,
 } from './source-adapters';
 import { TerminalExportError } from './errors';
 
 type Call = { text: string; values: unknown[] };
 
-function harness(rows: Record<string, unknown>[] = [], profileRows?: Record<string, unknown>[]) {
+function harness(
+  rows: Record<string, unknown>[] = [],
+  profileRows?: Record<string, unknown>[],
+  sessionIngestDo?: SessionIngestNamespace
+) {
   const warehouseCalls: Call[] = [];
   const warehouseQuery: ReplicaQuery = async (text, values) => {
     warehouseCalls.push({ text, values });
     // The identity source reads the warehouse for the profile fields only; every other
-    // source reads it for its own rows, which is what `rows` stands in for.
+    // source reads it for its own rows, which is what `rows` stand in for.
     return profileRows ?? rows;
   };
   // One query function, because the warehouse is the only database a source reads. That
   // the primary cannot be reached is now a property of this type rather than an assertion.
-  return { warehouseCalls, adapters: createSourceAdapters({ warehouseQuery }) };
+  return {
+    warehouseCalls,
+    adapters: createSourceAdapters({ warehouseQuery, sessionIngestDo }),
+  };
 }
 
 function requireAdapter(adapters: SourceAdapter[], name: string): SourceAdapter {
@@ -359,6 +367,8 @@ describe('warehouse availability probe', () => {
       'app_builder_projects',
       'app_builder_messages',
       'cli_sessions',
+      'cli_sessions_v2',
+      'session_closed_turns',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'system_prompt_prefix',
@@ -428,6 +438,9 @@ describe('source adapters', () => {
       'app_builder_projects',
       'app_builder_messages',
       'cli_sessions',
+      'cli_sessions_v2',
+      'session_closed_turns',
+      'session_ingest_transcripts',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'system_prompt_prefix',
@@ -2637,6 +2650,189 @@ describe('usage daily', () => {
     expect(warehouseCalls[1].text).toContain("COALESCE(kilo_user_id, '-')");
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
+  });
+});
+
+describe('v2 session lifecycle sources', () => {
+  const CANARY = 'SYNTHETIC_CANARY_V2_SESSION_PII';
+  const CANARY_TRANSCRIPT = 'SYNTHETIC_CANARY_TRANSCRIPT_PII';
+  const SESSION_V2_ROW = {
+    session_id: 'session-v2-1',
+    kilo_user_id: 'owner-user',
+    version: 2,
+    title: `${CANARY} title`,
+    public_id: 'public-1',
+    parent_session_id: null,
+    profile_id: null,
+    cloud_agent_session_id: 'cloud-1',
+    cloud_agent_session_scope_id: null,
+    cloud_agent_worktree_id: null,
+    ingest_scope_revision: null,
+    created_on_platform: 'cli',
+    git_url: 'https://example.test/synthetic/repo.git',
+    git_branch: 'main',
+    platform: 'github',
+    pr_url: null,
+    pr_number: 42,
+    pr_head_ref: null,
+    pr_head_sha: null,
+    pr_link_verified_at: null,
+    status: 'completed',
+    status_updated_at: '2026-08-08T12:00:00.000Z',
+    status_transition_id: null,
+    last_activity_at: '2026-08-08T12:00:00.000Z',
+    total_cost_microdollars: '100',
+    live_summary: { text: CANARY },
+    briefing_excerpt: null,
+    briefing_excerpt_scope_changed_at: null,
+    created_at: '2026-08-08T11:00:00.000Z',
+    updated_at: '2026-08-08T12:00:00.000Z',
+  };
+  const CLOSED_TURN_ROW = {
+    session_id: 'session-v2-1',
+    kilo_user_id: 'owner-user',
+    turn_message_id: 'msg-1',
+    closed_at: '2026-08-08T12:00:00.000Z',
+    reason: 'completed',
+    requested_model: { providerID: 'synthetic', modelID: 'model-1' },
+    auto: false,
+    continuation_message_ids: ['msg-2'],
+  };
+
+  function transcriptStream(text: string): ReadableStream<Uint8Array> {
+    const encoder = new TextEncoder();
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(text.slice(0, 7)));
+        controller.enqueue(encoder.encode(text.slice(7)));
+        controller.close();
+      },
+    });
+  }
+
+  it('exports v2 metadata with the complete session key as cursor', async () => {
+    const { adapters, warehouseCalls } = harness([SESSION_V2_ROW]);
+
+    const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('(session_id, kilo_user_id) > ($2::text, $3::text)');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', null, null, 1]);
+    expect(page?.nextCursor).toEqual({ key: ['session-v2-1', 'owner-user'] });
+    expect(page?.records).toContainEqual({
+      source: 'cli_sessions_v2',
+      id: 'session-v2-1.owner-user',
+      field: 'title',
+      value: `${CANARY} title`,
+    });
+    const emittedFields = page?.records.map(record => record.field) ?? [];
+    expect(emittedFields).not.toContain('kilo_user_id');
+    expect(emittedFields).not.toContain('organization_id');
+  });
+
+  it('scopes v2 metadata and closed turns to the organization for org exports', async () => {
+    const sessionsHarness = harness([SESSION_V2_ROW]);
+    const turnsHarness = harness([CLOSED_TURN_ROW]);
+    const sessions = requireAdapter(sessionsHarness.adapters, 'cli_sessions_v2');
+    const turns = requireAdapter(turnsHarness.adapters, 'session_closed_turns');
+
+    await sessions.readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      cursor: { key: ['session-v2-0', 'member-user'] },
+    });
+    await turns.readPage?.(ORG_READ_PAGE_INPUT);
+
+    const sessionsCall = sessionsHarness.warehouseCalls[0]!;
+    const turnsCall = turnsHarness.warehouseCalls[0]!;
+    expect(sessionsCall.text).toContain('WHERE organization_id = $1');
+    expect(sessionsCall.text).not.toContain('WHERE kilo_user_id');
+    expect(sessionsCall.values).toEqual(['org-1', 'session-v2-0', 'member-user', 100]);
+    expect(turnsCall.text).toContain('WHERE organization_id = $1');
+    expect(turnsCall.text).not.toContain('WHERE kilo_user_id');
+    expect(turnsCall.values).toEqual(['org-1', null, null, null, 100]);
+  });
+
+  it('exports closed-turn records with the complete triple cursor', async () => {
+    const { adapters, warehouseCalls } = harness([CLOSED_TURN_ROW]);
+
+    const page = await requireAdapter(adapters, 'session_closed_turns').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0].text).toContain(
+      '(session_id, kilo_user_id, turn_message_id) > ($2::text, $3::text, $4::text)'
+    );
+    expect(warehouseCalls[0].values).toEqual(['owner-user', null, null, null, 1]);
+    expect(page?.nextCursor).toEqual({ key: ['session-v2-1', 'owner-user', 'msg-1'] });
+    expect(page?.records).toContainEqual({
+      source: 'session_closed_turns',
+      id: 'session-v2-1.owner-user.msg-1',
+      field: 'reason',
+      value: 'completed',
+    });
+    expect(page?.records).toContainEqual({
+      source: 'session_closed_turns',
+      id: 'session-v2-1.owner-user.msg-1',
+      field: 'continuation_message_ids',
+      value: '["msg-2"]',
+    });
+  });
+
+  it('reads transcripts through the session row owner and preserves R2-backed bytes', async () => {
+    const lookedUp: string[] = [];
+    const transcript = `{"info":{},"messages":[{"info":{"text":"${CANARY_TRANSCRIPT}"}}]}`;
+    const sessionIngestDo: SessionIngestNamespace = {
+      getByName(name) {
+        lookedUp.push(name);
+        return {
+          getAllStream: async () => transcriptStream(transcript),
+        };
+      },
+    };
+    // The organization subject differs from the session row's owner, proving the DO key
+    // comes from the row rather than the export subject.
+    const { adapters, warehouseCalls } = harness(
+      [{ session_id: 'session-v2-1', kilo_user_id: 'member-user' }],
+      undefined,
+      sessionIngestDo
+    );
+
+    const page = await requireAdapter(adapters, 'session_ingest_transcripts').readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE organization_id = $1');
+    expect(lookedUp).toEqual(['member-user/session-v2-1']);
+    expect(page?.nextCursor).toEqual({ key: ['session-v2-1', 'member-user'] });
+    expect(page?.records).toEqual([
+      {
+        source: 'session_ingest_transcripts',
+        id: 'session-v2-1.member-user',
+        field: 'transcript',
+        value: transcript,
+      },
+    ]);
+    expect(page?.records[0]?.value).toContain(CANARY_TRANSCRIPT);
+  });
+
+  it('reports the new tables unavailable without failing and probes each table once', () => {
+    const { adapters } = harness();
+    const requirements = warehouseRequirements(adapters, 'user');
+    const tables = requirements.map(requirement => requirement.table);
+
+    expect(tables.filter(table => table === 'cli_sessions_v2')).toHaveLength(1);
+    expect(tables).toContain('session_closed_turns');
+    const v2Columns =
+      requirements.find(requirement => requirement.table === 'cli_sessions_v2')?.requiredColumns ??
+      [];
+    expect(v2Columns).toContain('session_id');
+    expect(v2Columns).toContain('kilo_user_id');
+    expect(v2Columns.filter(column => column === 'kilo_user_id')).toHaveLength(1);
   });
 });
 

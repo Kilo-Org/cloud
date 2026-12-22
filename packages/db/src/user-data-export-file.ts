@@ -131,8 +131,21 @@
  *      One entry, following the same rule as 5 and 8: 9 has shipped, so the shape change
  *      gets its own version rather than extending a released one.
  *
+ *  11  three new sources covering v2 sessions:
+ *        `cli_sessions_v2`        session metadata, keyed by the complete
+ *                                 `(session_id, kilo_user_id)` row key
+ *        `session_closed_turns`   closed-turn records, keyed by the complete
+ *                                 `(session_id, kilo_user_id, turn_message_id)` row key
+ *        `session_ingest_transcripts`
+ *                                 each scoped session's transcript read from its
+ *                                 Session Ingest Durable Object, including item bodies
+ *                                 offloaded to R2
+ *
+ *      The existing `cli_sessions` journal is unchanged. Records from these sources are
+ *      additive, and personal and organization exports remain scoped to the subject.
+ *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 10;
+export const EXPORT_FILE_SCHEMA_VERSION = 11;

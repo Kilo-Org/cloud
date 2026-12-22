@@ -45,6 +45,27 @@ function parsedLog(spy: ReturnType<typeof vi.spyOn>, index = 0): Record<string, 
 }
 
 describe('queue observability', () => {
+  it('keeps synthetic canary content out of generation failure logs', async () => {
+    const canary = 'SYNTHETIC_CANARY_LOG_PII';
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const failure = Object.assign(new Error(canary), { code: canary });
+
+    await handleGenerationFailure({
+      error: failure,
+      exportId: 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c',
+      generation: 2,
+      leaseToken: 'lease-token',
+      phase: 'source_read',
+      source: 'session_ingest_transcripts',
+      markFailed: vi.fn(),
+      releaseForRetry: vi.fn(),
+    });
+
+    expect(JSON.stringify(error.mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(canary);
+  });
+
   it('logs safe retry context and keeps exception messages out of logs', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const message = queueMessage({

@@ -26,6 +26,12 @@ describe('wrangler config', () => {
     expect(config).not.toContain('"EXPORT_REPLICA_DB"');
   });
 
+  it('binds the session-ingest Durable Object namespace for transcripts', () => {
+    expect(config).toContain('"SESSION_INGEST_DO"');
+    expect(config).toContain('"class_name": "SessionIngestDO"');
+    expect(config).toContain('"script_name": "session-ingest"');
+  });
+
   /**
    * A Worker that binds STS records no traces: a trace keeps outbound URLs, and the STS repo test
    * rejects the binding otherwise (services/sts/test/repo/worker-configs.ts). The Axiom traces

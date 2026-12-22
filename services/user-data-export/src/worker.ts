@@ -30,6 +30,7 @@ import {
   type ExportSubject,
   type SourcePage,
 } from './source-adapters';
+import type { SessionIngestNamespace } from './source-adapters';
 import type { SourceAdapter } from './source-adapters';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
@@ -180,7 +181,8 @@ type OverriddenDeploymentEnvKey =
   | 'STS_ENVIRONMENT'
   | 'STS_RESOURCE_ORIGIN'
   | 'STS'
-  | 'UTS_FEED';
+  | 'UTS_FEED'
+  | 'SESSION_INGEST_DO';
 
 /** Fails typecheck when an overridden key is absent from the generated env. */
 type AssertGeneratedEnvKeys<K extends keyof GeneratedDeploymentEnv> = K;
@@ -202,6 +204,8 @@ export type ExportEnv = UserDataExportSecretsEnv &
     STS_RESOURCE_ORIGIN?: string;
     /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
     UTS_FEED?: UtsFeedBinding;
+    /** Session-ingest Durable Objects; every transcript section reads through this binding. */
+    SESSION_INGEST_DO: SessionIngestNamespace;
     /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
     CLIENT_GEO_HASH_KEY?: string;
   } & WebInternalAuthEnv &
@@ -764,7 +768,10 @@ export async function processGenerateMessage(
     const subject = exportSubject(job);
     warehouse = createReplicaDatabase(env.EXPORT_WAREHOUSE_DB, 'warehouse');
     const activeWarehouse = warehouse;
-    const allAdapters = createSourceAdapters({ warehouseQuery: activeWarehouse.query });
+    const allAdapters = createSourceAdapters({
+      warehouseQuery: activeWarehouse.query,
+      sessionIngestDo: env.SESSION_INGEST_DO,
+    });
 
     // Before anything is written, because the header names what is missing and cannot
     // be amended once the first part has been uploaded. One query, not one per source.

@@ -48,6 +48,75 @@ describe('readGitAssertionVerifyingKeys', () => {
     expect(keys.get('ed25519-explicit-alg')?.alg).toBe('EdDSA');
   });
 
+  it.each([
+    ['P-384 without use', { ...VALID_P384_JWK, kid: 'p384-no-use', use: undefined }, 'ES384'],
+    [
+      'Ed25519 with use and omitted alg',
+      { ...VALID_ED25519_JWK, kid: 'ed25519-use-sig', use: 'sig' },
+      'EdDSA',
+    ],
+    [
+      'Ed25519 with use and explicit alg',
+      { ...VALID_ED25519_EXPLICIT_ALG_JWK, kid: 'ed25519-use-sig-explicit', use: 'sig' },
+      'EdDSA',
+    ],
+  ] as const)('accepts %s', async (_label, jwk, expectedAlg) => {
+    const keys = await readGitAssertionVerifyingKeys(JSON.stringify({ keys: [jwk] }));
+
+    expect(keys.get(jwk.kid)?.alg).toBe(expectedAlg);
+    expect(keys.get(jwk.kid)?.key).toBeInstanceOf(CryptoKey);
+  });
+
+  it.each([
+    ['P-384 with use and omitted alg', { ...VALID_P384_JWK, kid: 'p384-no-alg', alg: undefined }],
+    [
+      'P-384 with omitted use and alg',
+      { ...VALID_P384_JWK, kid: 'p384-no-use-or-alg', alg: undefined, use: undefined },
+    ],
+    ['P-384 with EdDSA alg', { ...VALID_P384_JWK, kid: 'p384-wrong-alg', alg: 'EdDSA' }],
+    ['Ed25519 with ES384 alg', { ...VALID_ED25519_JWK, kid: 'ed-wrong-alg', alg: 'ES384' }],
+  ] as const)('rejects %s', async (_label, jwk) => {
+    await expect(readGitAssertionVerifyingKeys(JSON.stringify({ keys: [jwk] }))).rejects.toThrow();
+  });
+
+  it.each([
+    ['enc', 'enc'],
+    ['empty string', ''],
+    ['verify', 'verify'],
+    ['null', null],
+  ] as const)('rejects non-signature use %s on both key types', async (_label, use) => {
+    const invalidP384 = { ...VALID_P384_JWK, kid: 'p384-bad-use', use };
+    const invalidEd25519 = { ...VALID_ED25519_JWK, kid: 'ed-bad-use', use };
+    const invalidEd25519Explicit = {
+      ...VALID_ED25519_EXPLICIT_ALG_JWK,
+      kid: 'ed-bad-use-alg',
+      use,
+    };
+
+    for (const jwk of [invalidP384, invalidEd25519, invalidEd25519Explicit]) {
+      await expect(
+        readGitAssertionVerifyingKeys(JSON.stringify({ keys: [jwk] }))
+      ).rejects.toThrow();
+    }
+  });
+
+  it.each([
+    ['before a valid Ed25519 key', (invalid: object) => [invalid, VALID_ED25519_JWK]],
+    ['after a valid Ed25519 key', (invalid: object) => [VALID_ED25519_JWK, invalid]],
+    ['before a valid P-384 key', (invalid: object) => [invalid, VALID_P384_JWK]],
+    ['after a valid P-384 key', (invalid: object) => [VALID_P384_JWK, invalid]],
+  ])('fails closed when a non-signature use key appears %s', async (_position, arrange) => {
+    for (const invalid of [
+      { ...VALID_P384_JWK, kid: 'p384-enc', use: 'enc' },
+      { ...VALID_ED25519_JWK, kid: 'ed-enc', use: 'enc' },
+      { ...VALID_ED25519_EXPLICIT_ALG_JWK, kid: 'ed-explicit-enc', use: 'enc' },
+    ]) {
+      await expect(
+        readGitAssertionVerifyingKeys(JSON.stringify({ keys: arrange(invalid) }))
+      ).rejects.toThrow();
+    }
+  });
+
   it('rejects a P-384 key whose public point is off the curve', async () => {
     await expect(
       readGitAssertionVerifyingKeys(JSON.stringify({ keys: [OFF_CURVE_P384_JWK] }))

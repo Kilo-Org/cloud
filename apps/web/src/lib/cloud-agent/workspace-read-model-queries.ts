@@ -12,7 +12,12 @@ import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
-import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
+import {
+  isDefaultSessionTitle,
+  latestRunFailureKindSchema,
+  latestRunFailureKindSqlCase,
+  type LatestRunFailureKind,
+} from '@kilocode/session-ingest-contracts';
 import { WORKSPACE_STALE_STATUS_MS } from './workspace-activity';
 import { getHostedSessionSummaries, logHostedSummaryFallback } from './session-sync-summaries';
 import {
@@ -46,7 +51,7 @@ export const workspaceChatSummarySchema = z.object({
 export type WorkspaceChatSummary = z.infer<typeof workspaceChatSummarySchema>;
 
 const activitySchema = workspaceChatSummarySchema.extend({
-  latestRunFailureKind: z.enum(['failed', 'system_interrupted']).nullable(),
+  latestRunFailureKind: latestRunFailureKindSchema.nullable(),
   latestRunTerminalAt: timestamp.nullable(),
 });
 
@@ -244,10 +249,7 @@ const latestRun = sql`SELECT status, failure_code, terminal_at
 
 const activityJson = sql`${chatJson} || jsonb_build_object(
   'gitUrl', s.git_url, 'branch', s.git_branch,
-  'latestRunFailureKind', CASE
-    WHEN run.status = 'failed' THEN 'failed'
-    WHEN run.status = 'interrupted' AND run.failure_code IN ('system_interrupt', 'container_shutdown')
-      THEN 'system_interrupted' ELSE NULL END,
+  'latestRunFailureKind', ${sql.raw(latestRunFailureKindSqlCase('run.status', 'run.failure_code'))},
   'latestRunTerminalAt', run.terminal_at
 )`;
 
@@ -579,7 +581,7 @@ export async function readLegacyWorkspaceChatPage(
 type ManifestChat = WorkspaceChatSummary & {
   createdOnPlatform: string | null;
   rawCreatedAt: string;
-  latestRunFailureKind: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind: LatestRunFailureKind | null;
   latestRunTerminalAt: string | null;
   hasOpenRun: boolean;
 };

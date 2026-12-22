@@ -32,6 +32,7 @@ import {
   SessionStatusIndicator,
 } from '@/components/shared/SessionStatusIndicator';
 import { usePathname, useRouter } from 'next/navigation';
+import { isLatestRunFailureStatus } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from './types';
 import {
   getRunningSessionSortTime,
@@ -168,7 +169,7 @@ function sidebarWorkspaceRow(
     status: activity.status,
     statusUpdatedAt: activity.statusUpdatedAt,
     hasPendingQuestion: activity.status === 'question' || activity.status === 'permission',
-    lastTurnFailed: activity.status === 'failed' || activity.status === 'system_interrupted',
+    lastTurnFailed: isLatestRunFailureStatus(activity.status),
     destination: group.summary?.destination ?? { kind: 'ungrouped' },
   };
 }

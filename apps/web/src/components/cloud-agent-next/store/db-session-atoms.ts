@@ -12,6 +12,7 @@
  * - Any server-side code
  */
 
+import type { LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
 import type { AssociatedPr } from '../utils/github-pr-link';
 import { extractRepoFromGitUrl } from '../utils/git-utils';
 
@@ -25,7 +26,7 @@ export { extractRepoFromGitUrl };
  */
 type ApiSession = {
   latest_run_status?: 'queued' | 'accepted' | 'completed' | 'failed' | 'interrupted' | null;
-  latest_run_failure_kind?: 'failed' | 'system_interrupted' | null;
+  latest_run_failure_kind?: LatestRunFailureKind | null;
   latest_run_terminal_at?: string | null;
   session_id: string;
   title: string | null;

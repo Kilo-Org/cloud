@@ -101,8 +101,8 @@ export const KILO_AUTO_SMALL_MODEL: AutoModel = {
 };
 
 export const AUTO_ROUTING_FALLBACK_MODELS = {
-  efficient: 'deepseek/deepseek-v4.1-flash-1214',
-  frontier: 'openai/gpt-6.1-terra',
+  efficient: '~deepseek/deepseek-flash-latest',
+  frontier: '~openai/gpt-terra-latest',
 } as const satisfies Record<AutoRouter, string>;
 
 export const AUTO_SMALL_TARGET_MODELS = {

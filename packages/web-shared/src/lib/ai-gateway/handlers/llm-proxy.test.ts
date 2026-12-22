@@ -9136,11 +9136,17 @@ describe('auto routing with organization gateway settings', () => {
       mockedGetCachedRoutingTable.mockResolvedValue(null);
     });
 
-    it.each(['efficient', 'frontier'] as const)(
-      'is discarded for %s, which serves its static fallback model',
-      async tier => {
+    it.each([
+      ['efficient', 'deepseek/deepseek-v4.1-flash-1214'],
+      ['frontier', 'openai/gpt-6.1-terra'],
+    ] as const)(
+      'is discarded for %s, which serves the current target of its fallback alias',
+      async (tier, target) => {
         regionEnabled();
         classifierPicks(outOfRegionModel);
+        mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
+          id === AUTO_ROUTING_FALLBACK_MODELS[tier] ? target : id
+        );
         // The OpenAI fallback needs Vercel's provider list to apply the Bedrock exclusion.
         if (tier === 'frontier') {
           jest
@@ -9156,9 +9162,7 @@ describe('auto routing with organization gateway settings', () => {
           expect.objectContaining({ ...regionRouting, policy: groupPolicy }),
           [outOfRegionModel]
         );
-        expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-          AUTO_ROUTING_FALLBACK_MODELS[tier]
-        );
+        expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(target);
       }
     );
 

@@ -73,8 +73,8 @@ const baseParams = {
 
 const nullUserPromise = Promise.resolve(null);
 const zeroBalancePromise = Promise.resolve(0);
-const efficientFallback = { model: 'deepseek/deepseek-v4.1-flash-1214' };
-const frontierFallback = { model: 'openai/gpt-6.1-terra' };
+const efficientFallback = { model: '~deepseek/deepseek-flash-latest' };
+const frontierFallback = { model: '~openai/gpt-terra-latest' };
 const { getOpenRouterChatModelIdsFromDatabase: mockedGetOpenRouterChatModelIds } = jest.requireMock<
   jest.Mocked<typeof GatewayModelsCache>
 >('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');

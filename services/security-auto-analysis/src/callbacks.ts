@@ -5,7 +5,10 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
-import { SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE } from '@kilocode/worker-utils/security-finding-audit';
+import {
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
+  hasSupersededFindingIgnoredReason,
+} from '@kilocode/worker-utils/security-finding-audit';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import {
@@ -93,7 +96,7 @@ export function classifyAnalysisCallback(
       finding.cli_session_id &&
       payload.kiloSessionId !== finding.cli_session_id);
   if (sessionMismatch) return 'stale-session';
-  if (finding.ignored_reason?.startsWith('superseded:')) return 'superseded';
+  if (hasSupersededFindingIgnoredReason(finding.ignored_reason)) return 'superseded';
   if (finding.analysis_status === 'completed' || finding.analysis_status === 'failed') {
     return 'already-terminal';
   }

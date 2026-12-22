@@ -3594,7 +3594,7 @@
         "dataCollection": {
           "allowed": "Dopušteno",
           "denied": "Nedopušteno",
-          "followSetting": "Prati postavku proširenja"
+          "followSetting": "Zadano za Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5069,6 +5069,23 @@
       "page": "Stranica {{page}} · do 100 redaka",
       "previous": "Prethodno",
       "next": "Sljedeće"
+    },
+    "filters": {
+      "title": "Filtriraj potrošnju",
+      "open": "Dodaj filter",
+      "dimensionPicker": "Dimenzija filtra",
+      "directionPicker": "Smjer filtra",
+      "exclude": "Isključi",
+      "searchPlaceholder": "Pretraži vrijednosti",
+      "emptyTitle": "Nema odgovarajućih vrijednosti",
+      "emptyDescription": "Pokušajte s drugim pretraživanjem ili dimenzijom.",
+      "activeFilters": "Aktivni filtri",
+      "removeFilter": "Ukloni filter {{filter}}",
+      "chipInclude": "Uključi {{dimension}}: {{value}}",
+      "chipExclude": "Isključi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Značajka"
+      }
     }
   },
   "integrations": {

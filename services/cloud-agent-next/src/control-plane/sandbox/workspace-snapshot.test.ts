@@ -30,9 +30,13 @@ import type {
   WorkspaceSnapshotCaptureRequest,
 } from '../../sandbox-control/snapshots.js';
 import { runtimeImageSchema, startupModeSchema } from '../../sandbox-control/startup-selection.js';
+import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+
+vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.mocked(logControlDiagnostic).mockClear();
 });
 
 describe('retainedWorkspaceRestore', () => {
@@ -644,6 +648,7 @@ describe('idle workspace snapshot capture activation', () => {
       activate?: () => AbortSignal | Promise<AbortSignal>;
       enqueue?: <T>(operation: () => Promise<T>) => Promise<T>;
       routes?: RouteRecord[] | (() => Promise<RouteRecord[]>);
+      timeoutMs?: number;
     } = {}
   ): Parameters<typeof captureIdleWorkspaceSnapshot>[0] => ({
     db,
@@ -659,6 +664,7 @@ describe('idle workspace snapshot capture activation', () => {
     eligible: () => true,
     stored: async () => {},
     ...(options.activate === undefined ? {} : { activate: options.activate }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
   });
 
   it('does not activate or call provider capture when the fence rejects', async () => {
@@ -920,4 +926,198 @@ describe('idle workspace snapshot capture activation', () => {
     await first;
     expect(owners.snapshots.capturing()).toBe(false);
   });
+
+  it('aborts a superseded capture and ignores its stale endCapture', () => {
+    const { db } = fakeDatabase();
+    const snapshots = createWorkspaceSnapshotState(db);
+    const idle = snapshots.beginCapture();
+    const stop = snapshots.beginCapture();
+
+    expect(idle.aborted).toBe(true);
+    expect(stop.aborted).toBe(false);
+    expect(snapshots.capturing()).toBe(true);
+
+    snapshots.endCapture(idle);
+    expect(snapshots.capturing()).toBe(true);
+
+    snapshots.abortCapture();
+    expect(stop.aborted).toBe(true);
+    snapshots.endCapture(stop);
+    expect(snapshots.capturing()).toBe(false);
+  });
+
+  it('settles a stalled provider immediately on abort with its rejection handled', async () => {
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+    });
+    const controller = new AbortController();
+    let markStarted = () => {};
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    let rejectProvider = (_error: Error) => {};
+    const capture = vi.fn(() => {
+      return new Promise<SnapshotCaptureResult>((_resolve, reject) => {
+        rejectProvider = reject;
+        markStarted();
+      });
+    });
+    const result = captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, {
+        activate: () => controller.signal,
+      })
+    );
+    await started;
+    controller.abort();
+    await expect(result).resolves.toBe('failed');
+    expect(logControlDiagnostic).toHaveBeenCalledWith(
+      'workspace_snapshot_capture',
+      expect.objectContaining({ phase: 'provider_result', reason: 'aborted' }),
+      'info',
+      undefined
+    );
+
+    rejectProvider(new Error('late provider failure'));
+  });
+
+  it('fails a stalled provider at the client-side timeout', async () => {
+    vi.useFakeTimers();
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+    });
+    let markStarted = () => {};
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const requests: WorkspaceSnapshotCaptureRequest[] = [];
+    const capture = vi.fn((_ref: string, request: WorkspaceSnapshotCaptureRequest) => {
+      requests.push(request);
+      markStarted();
+      return new Promise<SnapshotCaptureResult>(() => {});
+    });
+    const result = captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, { timeoutMs: 1_000 })
+    );
+    let settled = false;
+    void result.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await started;
+    expect(capture).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.resolve();
+    expect(settled).toBe(true);
+    await expect(result).resolves.toBe('failed');
+    expect(requests[0]?.signal.aborted).toBe(true);
+    await expect(requests[0]?.isCurrent()).resolves.toBe(false);
+    expect(logControlDiagnostic).toHaveBeenCalledWith(
+      'workspace_snapshot_capture',
+      expect.objectContaining({ phase: 'provider_result', reason: 'timeout' }),
+      'info',
+      undefined
+    );
+  });
+
+  it('rejects a timed-out capture in isCurrent before and inside the queued check', async () => {
+    vi.useFakeTimers();
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+    });
+    let markStarted = () => {};
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    let blockNext = false;
+    let releaseQueue = () => {};
+    const queueGate = new Promise<void>(resolve => {
+      releaseQueue = resolve;
+    });
+    let enqueues = 0;
+    const requests: WorkspaceSnapshotCaptureRequest[] = [];
+    const capture = vi.fn((_ref: string, request: WorkspaceSnapshotCaptureRequest) => {
+      requests.push(request);
+      blockNext = true;
+      markStarted();
+      return new Promise<SnapshotCaptureResult>(() => {});
+    });
+    const result = captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, {
+        timeoutMs: 1_000,
+        enqueue: <T>(operation: () => Promise<T>): Promise<T> => {
+          enqueues += 1;
+          return blockNext ? queueGate.then(operation) : operation();
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await started;
+    const request = requests[0];
+    expect(request).toBeDefined();
+    const queuedCurrent = request?.isCurrent();
+    expect(enqueues).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(result).resolves.toBe('failed');
+    releaseQueue();
+    await expect(queuedCurrent).resolves.toBe(false);
+
+    const queuedBeforeTimeout = enqueues;
+    await expect(request?.isCurrent()).resolves.toBe(false);
+    expect(enqueues).toBe(queuedBeforeTimeout);
+  });
+
+  it('fails without calling the provider when the capture deadline is not positive', async () => {
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+    });
+    const capture = vi.fn(async () => storedResult);
+
+    const result = await captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, { timeoutMs: 0 })
+    );
+
+    expect(result).toBe('failed');
+    expect(capture).not.toHaveBeenCalled();
+    expect(readWorkspaceSnapshotAllocation(db)?.captureId).toBeUndefined();
+    expect(logControlDiagnostic).toHaveBeenCalledWith(
+      'workspace_snapshot_capture',
+      expect.objectContaining({ phase: 'provider_result', reason: 'deadline_expired' }),
+      'info',
+      undefined
+    );
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects the non-finite capture deadline %s without calling the provider',
+    async timeoutMs => {
+      const { db } = fakeDatabase({
+        allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+      });
+      const capture = vi.fn(async () => storedResult);
+
+      const result = await captureIdleWorkspaceSnapshot(
+        captureInput(db, connectedState(Date.now() - 120_000), capture, { timeoutMs })
+      );
+
+      expect(result).toBe('failed');
+      expect(capture).not.toHaveBeenCalled();
+      expect(readWorkspaceSnapshotAllocation(db)?.captureId).toBeUndefined();
+      expect(logControlDiagnostic).toHaveBeenCalledWith(
+        'workspace_snapshot_capture',
+        expect.objectContaining({ phase: 'provider_result', reason: 'invalid_timeout' }),
+        'info',
+        undefined
+      );
+    }
+  );
 });

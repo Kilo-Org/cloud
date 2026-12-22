@@ -1272,8 +1272,9 @@ describe('SLA notification materialization', () => {
       /n\.kind = CASE[\s\S]*?THEN 'sla_breach'[\s\S]*?THEN 'sla_warning'/
     );
     expect(candidateQuery.sql).toMatch(
-      /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE 'superseded:%'/
+      /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE \$\d+/
     );
+    expect(candidateQuery.params).toContain('superseded:%');
     expect(candidateQuery.sql).toMatch(/"security_findings"\."sla_due_at" IS NOT NULL/);
     expect(candidateQuery.sql).toMatch(/interval '1 day'/);
     expect(candidateQuery.params).toContain(3);

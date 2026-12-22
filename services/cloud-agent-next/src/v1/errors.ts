@@ -48,6 +48,8 @@ export type V1ErrorOptions = {
   retryable?: boolean;
   retryAfterSeconds?: number;
   details?: Record<string, unknown>;
+  /** The exact RFC 6750 challenge produced by the auth gate, when there is one. */
+  wwwAuthenticate?: string;
 };
 
 export function v1Error(
@@ -59,6 +61,14 @@ export function v1Error(
   const headers = new Headers({ 'cache-control': 'no-store' });
   const retryAfter = options.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_BY_STATUS[status];
   if (retryAfter !== undefined) headers.set('retry-after', String(retryAfter));
+  const wwwAuthenticate =
+    options.wwwAuthenticate ??
+    (status === 401
+      ? 'Bearer'
+      : status === 403 && code === 'insufficient_scope'
+        ? 'Bearer error="insufficient_scope"'
+        : undefined);
+  if (wwwAuthenticate !== undefined) headers.set('www-authenticate', wwwAuthenticate);
   return Response.json(
     {
       error: {

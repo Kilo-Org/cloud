@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ConsumerCustomRoutingTableSchema,
+  ConsumerEffortByComplexitySchema,
+  ConsumerRoutingTableSchema,
   CustomRoutingTableSchema,
   EfficientModelPoolSchema,
   MAX_POOL_ENTRIES,
@@ -9,6 +12,7 @@ import {
   RoutingTableSchema,
   wilsonLowerBound,
 } from './routing-table';
+import { BenchmarkRoutingTableResponseSchema, CustomRoutingTableResponseSchema } from './benchmark';
 
 const candidate = (model: string, accuracy: number, avgCostUsd: number) => ({
   model,
@@ -583,6 +587,111 @@ describe('CustomRoutingTableSchema', () => {
         ...base,
         routes: {
           'not-a-real/route': [candidate('m', 1, 1)],
+        },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('consumer routing table replay under taxonomy skew', () => {
+  const recognizedModel = candidate('recognized/model', 0.9, 0.01);
+  const headFixture = {
+    version: 'head-fixture',
+    generatedAt: new Date(0).toISOString(),
+    minAccuracy: 0.7,
+    switchCostFactor: 3,
+    bestAccuracySwitchThreshold: 0.05,
+    source: 'benchmark' as const,
+    routes: {
+      'implementation/code_generation': [recognizedModel],
+    },
+    effortByComplexity: {
+      'implementation/code_generation': {
+        'recognized/model': { low: null, high: 'high' },
+      },
+    },
+  };
+  const skewedFixture = {
+    ...headFixture,
+    version: 'skewed-fixture',
+    routes: {
+      ...headFixture.routes,
+      'implementation/code_generation': [recognizedModel, candidate('second/model', 0.8, 0.02)],
+      'retired_taxonomy/removed_route': [candidate('retired/model', 0.95, 0.001)],
+      'added_taxonomy/new_route': [candidate('added/model', 0.95, 0.001)],
+    },
+    effortByComplexity: {
+      ...headFixture.effortByComplexity,
+      'implementation/code_generation': {
+        'recognized/model': { low: null, high: 'high', extreme: 'max' },
+      },
+      'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+    },
+  };
+
+  it('replays HEAD-published fixtures through N-1 strict readers and strict publishers', () => {
+    // N-1 readers and publishers use the closed schema; HEAD must still emit that shape.
+    expect(RoutingTableSchema.parse(headFixture)).toEqual(headFixture);
+    expect(CustomRoutingTableSchema.parse(headFixture)).toEqual(headFixture);
+    expect(
+      BenchmarkRoutingTableResponseSchema.parse({ table: headFixture, publishedAt: null })
+    ).toMatchObject({ table: headFixture });
+    expect(CustomRoutingTableResponseSchema.parse({ table: headFixture })).toMatchObject({
+      table: headFixture,
+    });
+  });
+
+  it('replays skewed fixtures through HEAD readers, dropping unknown keys', () => {
+    const parsed = ConsumerRoutingTableSchema.parse(skewedFixture);
+    expect(parsed.version).toBe('skewed-fixture');
+    expect(Object.keys(parsed.routes)).toEqual(['implementation/code_generation']);
+    expect(parsed.routes['implementation/code_generation']).toHaveLength(2);
+    expect(parsed.effortByComplexity).toEqual({
+      'implementation/code_generation': {
+        'recognized/model': { low: null, high: 'high' },
+      },
+    });
+    expect(ConsumerCustomRoutingTableSchema.parse(skewedFixture)).toEqual(parsed);
+    expect(
+      BenchmarkRoutingTableResponseSchema.parse({ table: skewedFixture, publishedAt: null })
+    ).toMatchObject({ table: parsed });
+    expect(CustomRoutingTableResponseSchema.parse({ table: skewedFixture })).toMatchObject({
+      table: parsed,
+    });
+  });
+
+  it('drops unknown effort buckets while validating recognized ones', () => {
+    expect(
+      ConsumerEffortByComplexitySchema.parse({
+        'implementation/code_generation': {
+          m: { low: null, high: 'high', impossible: 'high' },
+        },
+        unknown: { m: { high: 'high' } },
+      })
+    ).toEqual({ 'implementation/code_generation': { m: { low: null, high: 'high' } } });
+    expect(
+      ConsumerEffortByComplexitySchema.safeParse({
+        'implementation/code_generation': { m: { high: '' } },
+      }).success
+    ).toBe(false);
+  });
+
+  it('keeps strict publisher rejection and validates recognized consumer entries', () => {
+    expect(RoutingTableSchema.safeParse(skewedFixture).success).toBe(false);
+    expect(CustomRoutingTableSchema.safeParse(skewedFixture).success).toBe(false);
+    expect(
+      ConsumerRoutingTableSchema.safeParse({
+        ...skewedFixture,
+        routes: { ...skewedFixture.routes, 'implementation/code_generation': [] },
+      }).success
+    ).toBe(false);
+    expect(
+      ConsumerRoutingTableSchema.safeParse({
+        ...skewedFixture,
+        routes: {
+          'implementation/code_generation': [
+            { ...recognizedModel, variant: 'xhigh', reasoningEffort: 'high' },
+          ],
         },
       }).success
     ).toBe(false);

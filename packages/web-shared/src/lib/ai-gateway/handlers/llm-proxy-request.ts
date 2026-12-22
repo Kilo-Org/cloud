@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import type { z } from 'zod';
 import type {
   GatewayGenerateContentRequest,
@@ -117,6 +118,7 @@ export function readLlmProxyHeaders(request: NextRequest) {
     // failure paths so a client disconnect can be correlated with the upstream
     // error it causes, and with the platform logs for the same invocation.
     vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    traceContext: parseTraceContext(request.headers),
   };
 }
 

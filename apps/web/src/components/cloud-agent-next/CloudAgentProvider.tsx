@@ -45,6 +45,7 @@ import {
   requestChatStreamTicket,
   streamTicketAuthRequiredAtom,
 } from './chat-stream-ticket';
+import type { CloudAgentMode } from '@kilocode/app-shared/agent-profile';
 
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
@@ -436,22 +437,13 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
       },
 
       prepare: async input => {
-        // PrepareInput.mode is string; tRPC schema expects the specific union
-        type AgentMode =
-          | 'code'
-          | 'plan'
-          | 'debug'
-          | 'orchestrator'
-          | 'ask'
-          | 'build'
-          | 'architect'
-          | 'custom';
+        // PrepareInput.mode is string; tRPC schema expects the accepted mode union
         const castInput = {
           ...input,
           initialPayload: input.initialPayload
             ? normalizeTransportPayload(input.initialPayload)
             : undefined,
-          mode: input.mode as AgentMode,
+          mode: input.mode as CloudAgentMode,
         };
         const result = organizationId
           ? await trpcClient.organizations.cloudAgentNext.prepareSession.mutate({

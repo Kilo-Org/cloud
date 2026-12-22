@@ -16,6 +16,8 @@ const mockGitLabForgeBearer =
 const mockGetStoredProjectCredential =
   jest.fn<(...args: unknown[]) => Promise<StoredProjectCredential | null>>();
 const mockListProjectIdsWithStoredTokens = jest.fn<(...args: unknown[]) => Promise<string[]>>();
+const mockLoadStoredProjectTokenSnapshot =
+  jest.fn<(...args: unknown[]) => Promise<ProjectTokenHandlesModule.StoredProjectTokenSnapshot>>();
 const mockRemoveStoredProjectAccessToken =
   jest.fn<(...args: unknown[]) => Promise<ProjectTokenHandlesModule.StoredProjectTokenRemoval>>();
 
@@ -42,6 +44,8 @@ jest.mock('@/lib/integrations/platforms/gitlab/project-token-handles', () => ({
   getStoredProjectCredential: (...args: unknown[]) => mockGetStoredProjectCredential(...args),
   listProjectIdsWithStoredTokens: (...args: unknown[]) =>
     mockListProjectIdsWithStoredTokens(...args),
+  loadStoredProjectTokenSnapshot: (...args: unknown[]) =>
+    mockLoadStoredProjectTokenSnapshot(...args),
   removeStoredProjectAccessToken: (...args: unknown[]) =>
     mockRemoveStoredProjectAccessToken(...args),
 }));
@@ -119,6 +123,10 @@ describe('GitLab project token validation cache', () => {
     mockValidateProjectAccessToken.mockResolvedValue({ status: 'valid' });
     mockGetStoredProjectCredential.mockResolvedValue(storedCredential);
     mockListProjectIdsWithStoredTokens.mockResolvedValue(['42']);
+    mockLoadStoredProjectTokenSnapshot.mockResolvedValue({
+      projectIds: ['42'],
+      credentials: new Map([['42', { status: 'found', credential: storedCredential }]]),
+    });
     mockRemoveStoredProjectAccessToken.mockResolvedValue({ outcome: 'removed' });
   });
 

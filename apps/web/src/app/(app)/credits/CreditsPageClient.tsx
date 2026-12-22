@@ -18,6 +18,7 @@ import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { buildDeductionGroups } from '@/lib/credits/deductionGroups';
 import { purchasedCreditTermsText } from '@/lib/credits/purchasedCreditTerms';
+import type { CreditGrantReason } from '@/lib/getCreditBlocks';
 import { CreditsDeductionRows } from '@/components/credits/CreditsDeductionRows';
 import { TableCell, TableHeaderCell } from '@/components/credits/table-cells';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -61,6 +62,46 @@ function formatExpiryTimestamp(value: string): string {
   return EXPIRY_TIMESTAMP_FORMATTER.format(date);
 }
 
+const CREDIT_GRANT_KIND_LABELS: Readonly<Record<CreditGrantReason, string>> = {
+  referral: 'Referral bonus',
+  welcome: 'Welcome credits',
+  kilo_pass: 'Kilo Pass',
+  promotional: 'Promotional credits',
+  influencer: 'Influencer credit',
+  usage_issue: 'Usage issue credit',
+  pull_request: 'Pull request credit',
+  vibe_day: 'Vibe day credit',
+  feedback: 'Feedback credit',
+  admin_bulk_grant: 'Admin credit grant',
+  oss_sponsorship: 'OSS sponsorship credit',
+  oss_monthly_reset: 'OSS sponsorship reset',
+  contributor_champion: 'Contributor champion credit',
+  adjustment: 'Adjustment',
+};
+
+const NON_RETRYABLE_QUERY_ERROR_CODES = new Set([
+  'BAD_REQUEST',
+  'FORBIDDEN',
+  'METHOD_NOT_SUPPORTED',
+  'NOT_FOUND',
+  'UNAUTHORIZED',
+]);
+
+function isRetryableQueryError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return true;
+  const candidate = error as {
+    data?: { code?: unknown };
+    shape?: { data?: { code?: unknown } };
+  };
+  const code = candidate.data?.code ?? candidate.shape?.data?.code;
+  return typeof code !== 'string' || !NON_RETRYABLE_QUERY_ERROR_CODES.has(code);
+}
+
+function formatSignedCreditAmount(amount_mUsd: number): string {
+  const amount = formatMicrodollars(Math.abs(amount_mUsd));
+  return amount_mUsd < 0 ? `-${amount}` : `+${amount}`;
+}
+
 function CreditsPageContent() {
   const router = useRouter();
   const trpc = useTRPC();
@@ -102,6 +143,15 @@ function CreditsPageContent() {
       }
     )
   );
+  const {
+    data: grantHistoryData,
+    isLoading: isGrantHistoryLoadingResult,
+    isPending: isGrantHistoryPending,
+    isError: isGrantHistoryError,
+    error: grantHistoryError,
+    refetch: refetchGrantHistory,
+  } = useQuery(trpc.user.getCreditGrantHistory.queryOptions({}));
+  const isGrantHistoryLoading = isGrantHistoryLoadingResult || isGrantHistoryPending;
   const { data: confirmation, isError: isPurchaseConfirmationError } = useQuery(
     trpc.user.getCreditPurchaseConfirmation.queryOptions(
       { transactionId: transactionIdParam ?? '' },
@@ -287,6 +337,9 @@ function CreditsPageContent() {
   const showPurchaseHistoryTable =
     !isPurchaseHistoryError &&
     (isPurchaseHistoryLoading || (purchaseHistoryData?.entries.length ?? 0) > 0);
+  const showGrantHistoryTable =
+    !isGrantHistoryError && (isGrantHistoryLoading || (grantHistoryData?.grants.length ?? 0) > 0);
+  const grantHistoryErrorRetryable = isRetryableQueryError(grantHistoryError);
 
   return (
     <PageLayout
@@ -605,6 +658,90 @@ function CreditsPageContent() {
                   </Button>
                 </div>
               )}
+          </CardContent>
+        </Card>
+
+        <Card className="overflow-hidden">
+          <CardHeader>
+            <CardTitle>Credit grants</CardTitle>
+            <CardDescription>
+              Free credits added to your account, including welcome, referral, promotional, and
+              program grants.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            {showGrantHistoryTable && (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[36rem]">
+                  <thead>
+                    <tr className="bg-muted border-b">
+                      <TableHeaderCell>Grant date</TableHeaderCell>
+                      <TableHeaderCell>Type</TableHeaderCell>
+                      <TableHeaderCell>Credits added</TableHeaderCell>
+                      <TableHeaderCell>Expires</TableHeaderCell>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-border divide-y">
+                    {isGrantHistoryLoading && (
+                      <tr>
+                        <TableCell>
+                          <Skeleton className="h-4 w-20" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-24" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-16" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-20" />
+                        </TableCell>
+                      </tr>
+                    )}
+                    {grantHistoryData?.grants.map(grant => (
+                      <tr key={grant.id} className="even:bg-muted">
+                        <TableCell numeric>
+                          {formatIsoDateString_UsaDateOnlyFormat(grant.date)}
+                        </TableCell>
+                        <TableCell>{CREDIT_GRANT_KIND_LABELS[grant.kind]}</TableCell>
+                        <TableCell numeric>{formatSignedCreditAmount(grant.amount_mUsd)}</TableCell>
+                        <TableCell numeric>
+                          {grant.expiryDate
+                            ? formatExpiryTimestamp(grant.expiryDate)
+                            : 'Does not expire'}
+                        </TableCell>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {isGrantHistoryError && (
+              <div className="flex flex-col items-center gap-3 px-6 py-8 text-center" role="alert">
+                <p className="type-body text-destructive">Could not load credit grants.</p>
+                {grantHistoryErrorRetryable && (
+                  <Button
+                    variant="outline"
+                    className="min-h-control-touch"
+                    onClick={() => refetchGrantHistory()}
+                  >
+                    Try again
+                  </Button>
+                )}
+              </div>
+            )}
+            {!isGrantHistoryError &&
+              !isGrantHistoryLoading &&
+              (grantHistoryData?.grants.length ?? 0) === 0 && (
+                <div className="type-body text-muted-foreground px-6 py-12 text-center">
+                  No credit grants yet.
+                </div>
+              )}
+            {showGrantHistoryTable && grantHistoryData?.hasMore && (
+              <div className="type-label text-muted-foreground border-border border-t px-6 py-3">
+                Showing the most recent credit grants. Older grants are not shown.
+              </div>
+            )}
           </CardContent>
         </Card>
 

@@ -22,3 +22,39 @@ export function resolveByokKiloCreditsFallback(owner: ByokKiloCreditsFallbackOwn
   if (owner.kind === 'user') return owner.user.byok_kilo_credits_fallback;
   return owner.settings?.byok_kilo_credits_fallback ?? false;
 }
+
+/**
+ * Reasons that mean a configured credential itself failed — it could not be
+ * decrypted, its upstream rejected it, or its token refresh failed — as
+ * opposed to owner or request configuration keeping it from serving.
+ */
+const CREDENTIAL_FAILURE_REASONS = new Set([
+  'unreadable-credential',
+  'unusable-credential',
+  'refresh-failed',
+  'reconnect',
+]);
+
+/**
+ * Logs that a configured BYOK credential failed on a request whose owner
+ * does not allow Kilo credits instead. Callers invoke this only on the
+ * fail-closed decision (fallback off, which auto models never take), so in
+ * healthy traffic it never fires: a working key produces no such reason,
+ * and configuration-shaped reasons are filtered out above. Only the route
+ * and reason are logged — no account or credential material.
+ */
+export function logByokCredentialFailure(
+  reasons: readonly { route: string; reason: string }[]
+): void {
+  const failure = reasons.find(
+    reason => reason.route !== 'claude-billing' && CREDENTIAL_FAILURE_REASONS.has(reason.reason)
+  );
+  if (failure === undefined) return;
+  console.warn(
+    JSON.stringify({
+      event: 'gateway_byok_credential_failed',
+      route: failure.route,
+      reason: failure.reason,
+    })
+  );
+}

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "അനുവദിച്ചിരിക്കുന്നു",
           "denied": "നിഷേധിച്ചിരിക്കുന്നു",
-          "followSetting": "എക്സ്റ്റെൻഷൻ ക്രമീകരണം പിന്തുടരുന്നു"
+          "followSetting": "Kilo-യുടെ ഡിഫോൾട്ട്"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "പേജ് {{page}} · പരമാവധി 100 വരികൾ",
       "previous": "മുൻപത്തെ",
       "next": "അടുത്തത്"
+    },
+    "filters": {
+      "title": "ഉപയോഗം ഫിൽട്ടർ ചെയ്യുക",
+      "open": "ഫിൽട്ടർ ചേർക്കുക",
+      "dimensionPicker": "ഫിൽട്ടർ ഡൈമൻഷൻ",
+      "directionPicker": "ഫിൽട്ടർ ദിശ",
+      "exclude": "ഒഴിവാക്കുക",
+      "searchPlaceholder": "മൂല്യങ്ങൾ തിരയുക",
+      "emptyTitle": "പൊരുത്തപ്പെടുന്ന മൂല്യങ്ങളില്ല",
+      "emptyDescription": "മറ്റൊരു തിരച്ചിലോ ഡൈമൻഷനോ പരീക്ഷിക്കുക.",
+      "activeFilters": "സജീവ ഫിൽട്ടറുകൾ",
+      "removeFilter": "ഫിൽട്ടർ {{filter}} നീക്കുക",
+      "chipInclude": "{{dimension}} ഉൾപ്പെടുത്തുക: {{value}}",
+      "chipExclude": "{{dimension}} ഒഴിവാക്കുക: {{value}}",
+      "dimensions": {
+        "feature": "ഫീച്ചർ"
+      }
     }
   },
   "integrations": {

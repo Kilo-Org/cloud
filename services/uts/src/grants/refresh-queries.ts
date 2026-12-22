@@ -4,7 +4,7 @@ import {
   isOidcScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
@@ -24,13 +24,13 @@ import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { preparedHoldAccountMaskSql, refreshGrantLivenessSql } from '../subjects/predicates';
 import {
   authorityAnswerVersion,
   authorityVersionFenceSql,
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
-  preparedHoldAccountMaskSql,
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
@@ -260,12 +260,12 @@ export async function readFirstPartyRefresh(
        * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`
        * from the same snapshot instead of treating a prepared hold's masked account as ended.
        */
-      grantLive: sql<boolean>`(${and(
-        eq(refreshGrants.status, 'active'),
-        eq(deviceSessions.status, 'active'),
-        gt(refreshGrants.expiresAt, sql`now()`),
-        gt(refreshGrants.idleExpiresAt, sql`now()`)
-      )})`,
+      grantLive: sql<boolean>`(${refreshGrantLivenessSql({
+        status: refreshGrants.status,
+        deviceStatus: deviceSessions.status,
+        expiresAt: refreshGrants.expiresAt,
+        idleExpiresAt: refreshGrants.idleExpiresAt,
+      })})`,
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
       /**
        * A prepared hold that began on an active account masks it as blocked while the removal is

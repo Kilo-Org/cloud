@@ -149,6 +149,33 @@ function mergeRepositoryCache(
   ];
 }
 
+function renameRepositoryInCache(
+  current: unknown,
+  renamed: { id: number; name: string; full_name: string; private?: boolean }
+): { repositories: PlatformRepository[]; changed: boolean } {
+  const existing = parsePlatformRepositoryCache(current);
+  let changed = false;
+  const repositories = existing.map(repository => {
+    if (repository.id !== renamed.id) return repository;
+    const nextPrivate = renamed.private ?? repository.private;
+    if (
+      repository.name === renamed.name &&
+      repository.full_name === renamed.full_name &&
+      repository.private === nextPrivate
+    ) {
+      return repository;
+    }
+    changed = true;
+    return {
+      ...repository,
+      name: renamed.name,
+      full_name: renamed.full_name,
+      private: nextPrivate,
+    };
+  });
+  return { repositories, changed };
+}
+
 /**
  * Connects inside a caller-owned transaction. Logging a transfer needs a
  * commit, so this path only collects the transfers in `roleTransfers`; see
@@ -1016,6 +1043,124 @@ export async function updateGitHubInstallationRepositories(input: {
           isNull(platform_integrations.github_disconnected_at)
         )
       );
+  });
+}
+
+/**
+ * Updates cached repository names for an existing repository ID on a GitHub installation.
+ * Only rewrites an entry already present in the cached snapshot so a rename webhook can never
+ * grant access to an unselected repository.
+ */
+export async function renameGitHubInstallationRepository(input: {
+  installationId: string;
+  appType: 'standard' | 'lite';
+  repository: {
+    id: number;
+    name: string;
+    full_name: string;
+    private?: boolean;
+  };
+}): Promise<boolean> {
+  const now = new Date().toISOString();
+  return db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`${input.appType}:${input.installationId}`}))`
+    );
+    const [canonical] = await tx
+      .select()
+      .from(github_app_installations)
+      .where(
+        and(
+          eq(github_app_installations.github_app_type, input.appType),
+          eq(github_app_installations.installation_id, input.installationId)
+        )
+      )
+      .for('update');
+    if (!canonical) {
+      const legacy = await tx
+        .select({
+          id: platform_integrations.id,
+          repositories: platform_integrations.repositories,
+        })
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.GITHUB),
+            eq(platform_integrations.platform_installation_id, input.installationId),
+            effectiveAppTypeCondition(input.appType),
+            isNull(platform_integrations.github_installation_id),
+            isNull(platform_integrations.github_disconnected_at)
+          )
+        )
+        .for('update');
+      let anyChanged = false;
+      for (const integration of legacy) {
+        const next = renameRepositoryInCache(integration.repositories, input.repository);
+        if (!next.changed) continue;
+        anyChanged = true;
+        await tx
+          .update(platform_integrations)
+          .set({ repositories: next.repositories, repositories_synced_at: now, updated_at: now })
+          .where(eq(platform_integrations.id, integration.id));
+      }
+      return anyChanged;
+    }
+
+    const canonicalNext = renameRepositoryInCache(canonical.repositories, input.repository);
+    let anyChanged = canonicalNext.changed;
+
+    if (canonicalNext.changed) {
+      await tx
+        .update(github_app_installations)
+        .set({
+          repositories: canonicalNext.repositories,
+          repositories_synced_at: now,
+          observed_at: now,
+          revision: sql`${github_app_installations.revision} + 1`,
+          updated_at: now,
+        })
+        .where(eq(github_app_installations.id, canonical.id));
+    }
+
+    // Update each connected association cache independently so associations still carrying a
+    // populated cache are renamed even when `canonical.repositories` is null or already updated.
+    const associations = await tx
+      .select({
+        id: platform_integrations.id,
+        repositories: platform_integrations.repositories,
+      })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, PLATFORM.GITHUB),
+          isNull(platform_integrations.github_disconnected_at),
+          or(
+            eq(platform_integrations.github_installation_id, canonical.id),
+            and(
+              isNull(platform_integrations.github_installation_id),
+              eq(platform_integrations.platform_installation_id, input.installationId),
+              effectiveAppTypeCondition(input.appType)
+            )
+          )
+        )
+      )
+      .for('update');
+
+    for (const integration of associations) {
+      const associationNext = renameRepositoryInCache(integration.repositories, input.repository);
+      if (!associationNext.changed) continue;
+      anyChanged = true;
+      await tx
+        .update(platform_integrations)
+        .set({
+          repositories: associationNext.repositories,
+          repositories_synced_at: now,
+          updated_at: now,
+        })
+        .where(eq(platform_integrations.id, integration.id));
+    }
+
+    return anyChanged;
   });
 }
 

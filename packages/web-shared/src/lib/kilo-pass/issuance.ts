@@ -24,6 +24,7 @@ import { KiloPassIssuanceSource } from './enums';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
 import type { PaidCreditGrant } from '@kilocode/web-shared/lib/paidCreditPolicy';
+import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { KiloPassPaymentProvider } from './enums';
 import {
   grantCreditForCategory,
@@ -40,6 +41,41 @@ export const KILO_PASS_BONUS_LIKE_ITEM_KINDS = [
   KiloPassIssuanceItemKind.PromoFirstMonth50Pct,
   KiloPassIssuanceItemKind.ReferralBonus,
 ];
+
+/**
+ * Sum audit-linked `kilo-pass-base-upgrade-topup:` credits for one issuance.
+ *
+ * `kilo_pass_issuance_items` stays immutable at the original cron Base credit amount
+ * so history and credit rows match 1:1; callers computing remaining upgrade shortfall
+ * or usage-triggered bonus base share this helper so the two cannot drift.
+ */
+export async function getBaseUpgradeTopUpCentsForIssuance(
+  dbOrTx: DrizzleConnection,
+  params: {
+    subscriptionId: string;
+    issuanceId: string;
+  }
+): Promise<number> {
+  const [row] = await dbOrTx
+    .select({
+      totalMicrodollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+    })
+    .from(kilo_pass_audit_log)
+    .innerJoin(
+      credit_transactions,
+      eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
+    )
+    .where(
+      and(
+        eq(kilo_pass_audit_log.kilo_pass_subscription_id, params.subscriptionId),
+        eq(kilo_pass_audit_log.related_monthly_issuance_id, params.issuanceId),
+        eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+        eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+        sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
+      )
+    );
+  return Math.round((row?.totalMicrodollars ?? 0) / 10_000);
+}
 
 async function computeKiloPassBonusExpiryDate(
   tx: DrizzleTransaction,
@@ -193,22 +229,6 @@ export async function createOrGetIssuanceHeader(
     return { issuanceId: insertedIssuanceId, wasCreated: true };
   }
 
-  const bySubscriptionMonth = await tx
-    .select({ issuanceId: kilo_pass_issuances.id })
-    .from(kilo_pass_issuances)
-    .where(
-      and(
-        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
-        eq(kilo_pass_issuances.issue_month, issueMonth)
-      )
-    )
-    .limit(1);
-
-  const existingIssuanceId = bySubscriptionMonth[0]?.issuanceId;
-  if (existingIssuanceId) {
-    return { issuanceId: existingIssuanceId, wasCreated: false };
-  }
-
   if (stripeInvoiceId) {
     const byInvoice = await tx
       .select({
@@ -230,6 +250,48 @@ export async function createOrGetIssuanceHeader(
 
       return { issuanceId: existing.issuanceId, wasCreated: false };
     }
+  }
+
+  const bySubscriptionMonth = await tx
+    .select({
+      issuanceId: kilo_pass_issuances.id,
+      source: kilo_pass_issuances.source,
+      stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id,
+    })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_issuances.issue_month, issueMonth)
+      )
+    )
+    .for('update')
+    .limit(1);
+
+  const existingBySubMonth = bySubscriptionMonth[0];
+  if (existingBySubMonth) {
+    if (
+      source === KiloPassIssuanceSource.StripeInvoice &&
+      stripeInvoiceId &&
+      existingBySubMonth.source === KiloPassIssuanceSource.Cron &&
+      existingBySubMonth.stripeInvoiceId === null
+    ) {
+      await tx
+        .update(kilo_pass_issuances)
+        .set({
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: stripeInvoiceId,
+        })
+        .where(
+          and(
+            eq(kilo_pass_issuances.id, existingBySubMonth.issuanceId),
+            eq(kilo_pass_issuances.source, KiloPassIssuanceSource.Cron),
+            isNull(kilo_pass_issuances.stripe_invoice_id)
+          )
+        );
+    }
+
+    return { issuanceId: existingBySubMonth.issuanceId, wasCreated: false };
   }
 
   throw new Error(
@@ -388,7 +450,13 @@ export async function issueBaseCreditsForIssuance(
   const [termCredit] = params.paidCredit
     ? []
     : await tx
-        .select({ policy: credit_transactions.paid_credit_policy })
+        .select({
+          policy: credit_transactions.paid_credit_policy,
+          stripePaymentId: credit_transactions.stripe_payment_id,
+          issueMonth: kilo_pass_issuances.issue_month,
+          issuanceCreatedAt: kilo_pass_issuances.created_at,
+          stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id,
+        })
         .from(kilo_pass_issuances)
         .innerJoin(
           kilo_pass_issuance_items,
@@ -408,11 +476,75 @@ export async function issueBaseCreditsForIssuance(
         )
         .orderBy(sql`${kilo_pass_issuances.issue_month} DESC`)
         .limit(1);
+
+  // If the latest `stripe_invoice` header was promoted from a raced `cron` issuance
+  // (its Base credit_transaction has a `kilo-pass-yearly-base:` payment ID), honor any
+  // explicit upgrade top-up transaction's policy; only when no top-up row exists (e.g.
+  // backfill-promoted historical headers), derive policy from the actual invoice-handled
+  // or header timestamp rather than the first of the issuance month.
+  let inheritedTermPolicy: 'legacy' | 'one_year' =
+    termCredit?.policy === 'one_year' ? 'one_year' : 'legacy';
+  if (
+    !params.paidCredit &&
+    termCredit &&
+    inheritedTermPolicy !== 'one_year' &&
+    termCredit.stripePaymentId?.startsWith('kilo-pass-yearly-base:')
+  ) {
+    let foundExplicitTopUp = false;
+    if (termCredit.stripeInvoiceId) {
+      const [topUpCredit] = await tx
+        .select({ policy: credit_transactions.paid_credit_policy })
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.kilo_user_id, kiloUserId),
+            eq(
+              credit_transactions.stripe_payment_id,
+              `kilo-pass-base-upgrade-topup:${termCredit.stripeInvoiceId}:${termCredit.issueMonth}`
+            )
+          )
+        )
+        .limit(1);
+      if (topUpCredit) {
+        foundExplicitTopUp = true;
+        inheritedTermPolicy = topUpCredit.policy === 'one_year' ? 'one_year' : 'legacy';
+      }
+    }
+    if (!foundExplicitTopUp) {
+      let resolvedFromAudit: 'legacy' | 'one_year' | null = null;
+      let termTimestamp = termCredit.issuanceCreatedAt;
+      if (termCredit.stripeInvoiceId) {
+        const [handledAudit] = await tx
+          .select({ payload: kilo_pass_audit_log.payload_json })
+          .from(kilo_pass_audit_log)
+          .where(
+            and(
+              eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
+              eq(kilo_pass_audit_log.stripe_invoice_id, termCredit.stripeInvoiceId),
+              eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.KiloPassInvoicePaidHandled),
+              eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success)
+            )
+          )
+          .orderBy(asc(kilo_pass_audit_log.created_at))
+          .limit(1);
+        const payload = handledAudit?.payload;
+        if (payload?.paidCreditTerms === 'one_year' || payload?.paidCreditTerms === 'legacy') {
+          resolvedFromAudit = payload.paidCreditTerms;
+        } else if (typeof payload?.purchasedAt === 'string') {
+          termTimestamp = payload.purchasedAt;
+        }
+      }
+      inheritedTermPolicy =
+        resolvedFromAudit ??
+        (getPaidCreditTerms('pass', termTimestamp) === 'one_year' ? 'one_year' : 'legacy');
+    }
+  }
+
   const paidCredit: PaidCreditGrant = params.paidCredit ?? {
     source: subscription.payment_provider === KiloPassPaymentProvider.AppStore ? 'apple' : 'pass',
     purchasedAt: subscription.started_at ?? issuance.created_at,
     issuedAt: params.issuedAt ?? issuance.created_at,
-    terms: termCredit?.policy === 'one_year' ? 'one_year' : 'legacy',
+    terms: inheritedTermPolicy,
   };
 
   // Use processTopUp() as the canonical way to create paid credits, while keeping

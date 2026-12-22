@@ -94,3 +94,11 @@ export function knownPlatformBucket(platform: string): PlatformFilter | null {
 export function normalisePlatformSelection(filter: readonly string[]): string[] {
   return [...new Set(filter.map(platform => knownPlatformBucket(platform) ?? platform))];
 }
+
+export {
+  FEATURE_HEADER,
+  FEATURE_VALUES,
+  isServerSideProductFeature,
+  validateFeatureHeader,
+} from './feature-attribution';
+export type { FeatureValue } from './feature-attribution';

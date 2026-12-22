@@ -33,7 +33,7 @@ interface WorkflowScriptState {
 }
 
 interface WorkflowRunnerDeps {
-  evalInTab(tabId: number, code: string): Promise<EvalTabResult>;
+  evalInTab(tabId: number, code: string, expectedOrigin: string): Promise<EvalTabResult>;
   getTabUrl(tabId: number): Promise<string>;
   navigateTab(tabId: number, url: string): Promise<void>;
 }
@@ -793,7 +793,7 @@ export const runWorkflow = async (
 
       // D. Eval in the tab.
       // eslint-disable-next-line no-await-in-loop — Sequential workflow execution by design.
-      const evalResult = await deps.evalInTab(tabId, code);
+      const evalResult = await deps.evalInTab(tabId, code, workflow.scopeOrigin);
       if (isRunStopped(signal)) {
         return { error: 'Run stopped.', ok: false };
       }

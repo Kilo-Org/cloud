@@ -2643,7 +2643,7 @@ export const networkEmailStartAttestations = uts.table(
  * (migration `email_start_play_decode_budget`): Google's default 10,000 decodes a day are shared
  * with `POST /token`'s own, so the start is held to at most half of them, whatever isolates serve
  * it. `budget_day` is the Pacific calendar day Google's quota resets on (enforced by migration
- * `0160_email_start_pacific_calendar`).
+ * `0161_email_start_pacific_calendar`).
  */
 export const emailStartPlayDecodeBudget = uts.table(
   'email_start_play_decode_budget',
@@ -3562,6 +3562,10 @@ export const oidcTrustPolicies = uts.table(
       .where(sql`(status = 'active'::text)`),
     index('oidc_trust_policies_bot_issuer_active_idx')
       .using('btree', table.botUserId, table.issuer)
+      .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_org_created_idx').using('btree', table.orgId, table.createdAt),
+    index('oidc_trust_policies_creator_active_idx')
+      .using('btree', table.createdBy)
       .where(sql`(status = 'active'::text)`),
     index('oidc_trust_policies_org_created_active_idx')
       .using('btree', table.orgId, table.createdAt.desc().nullsFirst())

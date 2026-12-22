@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   SecurityAuditLogAction,
   SecurityAuditLogActorType,
@@ -7,6 +9,8 @@ import {
 import {
   SECURITY_FINDING_AUDIT_SCHEMA_VERSION,
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
   buildSecurityFindingAuditHumanActor,
   buildSecurityFindingAuditLogValues,
   buildSecurityFindingAuditSnapshot,
@@ -70,6 +74,17 @@ const baseInput = {
 };
 
 describe('security finding audit contract', () => {
+  it('binds the superseded marker in SQL instead of interpolating a raw literal', () => {
+    const rendered = new PgDialect().sqlToQuery(
+      sql`ignored_reason LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} OR ignored_reason = ${SECURITY_FINDING_SUPERSEDED_REASON_PREFIX}::text || canonical_id`
+    );
+
+    expect(rendered.sql).toBe(
+      'ignored_reason LIKE $1 OR ignored_reason = $2::text || canonical_id'
+    );
+    expect(rendered.params).toEqual(['superseded:%', 'superseded:']);
+  });
+
   it('builds compact snapshots with normalized timestamps only', () => {
     const snapshot = buildSecurityFindingAuditSnapshot(finding);
 

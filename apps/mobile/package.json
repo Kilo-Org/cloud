@@ -155,6 +155,7 @@
     "@sentry/cli": "catalog:",
     "@types/react": "~19.3.0",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "babel-plugin-inline-import": "^3.0.0",
     "babel-preset-expo": "~58.0.25",
     "drizzle-kit": "catalog:",

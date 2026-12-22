@@ -420,10 +420,18 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
   const upload = begun.value;
   const attemptInput = { ...input, attempt: begun.value.attempt };
 
+  const executionCtx = honoExecutionCtx(c);
   let uploaded: Result<null>;
   try {
     uploaded = await timed(c.req.raw, 'r2Ms', () =>
-      uploadBlob(c.env.SESSION_SYNC_R2, upload, body, hash.data, bytes)
+      uploadBlob(
+        c.env.SESSION_SYNC_R2,
+        upload,
+        body,
+        hash.data,
+        bytes,
+        executionCtx ? promise => executionCtx.waitUntil(promise) : undefined
+      )
     );
   } catch (error) {
     await call(

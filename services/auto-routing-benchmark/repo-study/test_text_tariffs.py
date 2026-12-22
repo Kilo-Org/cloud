@@ -609,6 +609,20 @@ class PaidSettlement(unittest.TestCase):
             self.assertEqual(Decimal(bound), Decimal(study.load(receipt_path)["reservation_usd"]))
 
 
+class RepoImportModule(unittest.TestCase):
+    def test_derives_python_module_from_repository_identity(self):
+        self.assertEqual(
+            {repo: study.repo_import_module(repo) for repo in ("psf/requests", "pytest-dev/pytest", "pylint-dev/pylint", "pydata/xarray", "sphinx-doc/sphinx", "matplotlib/matplotlib")},
+            {"psf/requests": "requests", "pytest-dev/pytest": "pytest", "pylint-dev/pylint": "pylint", "pydata/xarray": "xarray", "sphinx-doc/sphinx": "sphinx", "matplotlib/matplotlib": "matplotlib"},
+        )
+        self.assertEqual(study.repo_import_module("acme/widget-tools"), "widget_tools")
+
+    def test_rejects_malformed_repository_identities(self):
+        for repo in ("acme/123-tools", "acme/import", "acme/", "/tools", "acme/too/many", "acme/bad name", None):
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                study.repo_import_module(repo)
+
+
 class StudyAnalyze(unittest.TestCase):
     def fixture(self, root):
         out = Path(root)

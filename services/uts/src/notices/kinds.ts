@@ -75,6 +75,8 @@ const NoticeDetailsSchema = z.object({
   /** Set when Kilo support made the change; the notice never names the staff member. */
   actor: z.enum(['user', 'support']).optional().catch(undefined),
   flaggedKeys: z.number().int().positive().optional().catch(undefined),
+  /** Active OIDC trust policies that a member who left or lost its admin role created. */
+  oidcPolicies: z.number().int().positive().optional().catch(undefined),
 });
 type NoticeDetails = z.infer<typeof NoticeDetailsSchema>;
 
@@ -189,11 +191,19 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         line: 'Many sign-in codes were asked for your account, so Kilo stopped sending codes for 1 hour. Sign-in emails carry only the sign-in link until then.',
       };
     case 'bot_key_flagged': {
+      const policies =
+        details.oidcPolicies === undefined
+          ? null
+          : `OIDC trust policies that still work after their creator left your organization or lost its owner or admin role: ${details.oidcPolicies}. Review them on the service accounts page of your organization.`;
+      if (policies !== null && details.flaggedKeys === undefined) {
+        return { title: 'Organization OIDC trust policies need review', line: policies };
+      }
       const keys =
         details.flaggedKeys === undefined ? 'Bot keys' : `${details.flaggedKeys} bot key(s)`;
+      const flagged = `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days after they were flagged unless an owner or admin keeps them.`;
       return {
         title: 'Organization bot keys flagged',
-        line: `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working in ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days unless an owner or admin keeps them.`,
+        line: policies === null ? flagged : `${flagged} ${policies}`,
       };
     }
     case 'credential_leaked':

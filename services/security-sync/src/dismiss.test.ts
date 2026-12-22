@@ -388,10 +388,50 @@ describe('processSecurityFindingDismissal', () => {
     expect(auditRows).toHaveLength(0);
   });
 
+  it('dismisses locally and records alert_withdrawn when GitHub returns 410 Gone', async () => {
+    const { db, updates, auditRows } = createDb();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        githubResponse(410, {
+          body: JSON.stringify({ message: 'Alert number 42 has been withdrawn' }),
+        })
+      )
+    );
+
+    await expect(
+      processSecurityFindingDismissal({
+        db,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
+        message: createMessage(),
+      })
+    ).resolves.toEqual({
+      dismissed: true,
+      findingSource: 'dependabot',
+      commandStatus: 'succeeded',
+      resultCode: 'FINDING_DISMISSED',
+    });
+
+    expect(updates[0]).toMatchObject({
+      status: 'ignored',
+      ignored_reason: 'not_used',
+      ignored_by: 'owner@example.com',
+      platform_integration_id: finding.platform_integration_id,
+    });
+    expect(auditRows[0]).toMatchObject({
+      action: 'security.finding.dismissed',
+      after_state: { status: 'ignored', reason_code: 'not_used' },
+      metadata: {
+        source: 'dependabot',
+        reason_code: 'not_used',
+        source_writeback_outcome: 'alert_withdrawn',
+      },
+    });
+  });
+
   it.each([
     ['401', 401, 'GITHUB_AUTH_INVALID'],
     ['404', 404, 'GITHUB_ALERT_UNAVAILABLE'],
-    ['410', 410, 'GITHUB_ALERT_UNAVAILABLE'],
     ['non-rate-limit 403', 403, 'GITHUB_DISMISSAL_PERMISSION_DENIED'],
     ['400', 400, 'GITHUB_DISMISSAL_REQUEST_REJECTED'],
   ] as const)(

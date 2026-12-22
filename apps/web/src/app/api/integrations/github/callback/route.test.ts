@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { NextRequest, NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { getUserFromAuth, readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
 import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
@@ -45,8 +46,16 @@ import {
 } from '@/lib/integrations/platforms/github/listing-budget';
 
 const mockState = { kind: 'state' } as unknown as StateAdapter;
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(async () => false),
 }));
@@ -165,6 +174,8 @@ const INSTALLATION_ID = '98765';
 const INSTALL_STATE_TOKEN = 'valid-database-token-for-callback-tests';
 
 beforeEach(() => {
+  mockAssertOrganizationSso.mockReset();
+  mockAssertOrganizationSso.mockResolvedValue(undefined);
   mockedConsumeInstallState.mockReset();
   mockedConsumeInstallState.mockResolvedValue({ status: 'unusable', reason: 'not_found' });
   mockedFindIntegrationByInstallationId.mockImplementation(
@@ -328,6 +339,44 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
       appType: 'standard',
       platformIntegrationId: '00000000-0000-4000-8000-000000000099',
     });
+    expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('rejects an organization bot-link callback when organization SSO is required', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/github/callback?code=abc&state=signed') as never
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.text()).resolves.toContain('This organization requires SSO sign-in');
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, 'org_1');
+    expect(mockedConsumeGitHubBotConsent).not.toHaveBeenCalled();
+    expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('returns 503 when organization SSO policy is unavailable during bot linking', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/github/callback?code=abc&state=signed') as never
+    );
+
+    expect(response.status).toBe(503);
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, 'org_1');
+    expect(mockedConsumeGitHubBotConsent).not.toHaveBeenCalled();
     expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
   });
@@ -790,6 +839,79 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       'org-db-owner',
       ['owner', 'admin']
     );
+  });
+
+  test('refuses an organization install when the live SSO policy denies a non-SSO web session', async () => {
+    const orgId = 'org-sso-required';
+    mockConsumedInstallState({
+      token: DB_TOKEN,
+      kilo_user_id: USER_ID,
+      owner_type: 'org',
+      owner_id: orgId,
+      github_app_type: 'standard',
+      return_to: `/organizations/${orgId}/integrations/github`,
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+    });
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${DB_TOKEN}&code=abc`
+      ) as never
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${orgId}/integrations/github?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      orgId,
+      ['owner', 'admin']
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, orgId);
+    expect(mockedCreateAppAuth).not.toHaveBeenCalled();
+    expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when organization SSO policy is unavailable during an install', async () => {
+    const orgId = 'org-sso-unavailable';
+    mockConsumedInstallState({
+      token: DB_TOKEN,
+      kilo_user_id: USER_ID,
+      owner_type: 'org',
+      owner_id: orgId,
+      github_app_type: 'standard',
+      return_to: `/organizations/${orgId}/integrations/github`,
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+    });
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${DB_TOKEN}&code=abc`
+      ) as never
+    );
+
+    expectRedirectLocation(response, '/?error=installation_failed');
+    expect(mockedCreateAppAuth).not.toHaveBeenCalled();
+    expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test('revalidates organization management access before storing an installation', async () => {
@@ -2050,6 +2172,91 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
     } finally {
       await deleteShellState(token);
       await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
+  });
+
+  test('refuses a legacy pepper-only shell session for an organization that requires SSO', async () => {
+    const userId = await createShellUser();
+    const orgId = `org-shell-sso-${randomUUID()}`;
+    const token = await stateModule.createInstallState({
+      kiloUserId: userId,
+      ownerType: 'org',
+      ownerId: orgId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+      session: bindAppShellSession(userId, null),
+      state: token,
+    })}`;
+    try {
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'install'), cookie));
+
+      expectRedirectLocation(response, '/app-shell/github-app?error=sso_required');
+      expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, orgId);
+      expect(mockedCreateAppAuth).not.toHaveBeenCalled();
+      expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+      expect(mockedCaptureException).not.toHaveBeenCalled();
+    } finally {
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
+  });
+
+  test('forwards verified UTS browser SSO provenance for an app-shell org install', async () => {
+    const user = await insertTestUser();
+    const orgId = `ORG-SHELL-UTS-${randomUUID()}`;
+    const token = await stateModule.createInstallState({
+      kiloUserId: user.id,
+      ownerType: 'org',
+      ownerId: orgId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    const sessionId = `uts-shell-${randomUUID()}`;
+    const mockScoped = jest.mocked(readScopedUtsBrowserSession);
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      user,
+      userId: user.id,
+      sessionId,
+      ssoSourceOrganizationId: 'source-org-1',
+      browserSessionSsoOrganization: 'workos-org-1',
+    });
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+      session: bindAppShellSession(user.id, user.web_session_pepper, sessionId),
+      state: token,
+    })}`;
+    try {
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'install'), cookie));
+
+      expectRedirectLocation(response, '/app-shell/github-app?error=sso_required');
+      expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+        {
+          browserSso: {
+            ssoOrganizationId: 'source-org-1',
+            workosOrganizationId: 'workos-org-1',
+          },
+        },
+        orgId.toLowerCase()
+      );
+      expect(mockedCreateAppAuth).not.toHaveBeenCalled();
+      expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+      expect(mockedCaptureException).not.toHaveBeenCalled();
+    } finally {
+      mockScoped.mockResolvedValue(null);
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
   });
 });

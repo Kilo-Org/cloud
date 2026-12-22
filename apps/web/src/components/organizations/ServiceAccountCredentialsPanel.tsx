@@ -60,7 +60,7 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     issuer: 'https://token.actions.githubusercontent.com',
     issuerPlaceholder: 'https://token.actions.githubusercontent.com',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
-    subjectPlaceholder: 'repo:acme/app:ref:refs/heads/main',
+    subjectPlaceholder: 'repo:acme@<owner-id>/app@<repo-id>:ref:refs/heads/main',
     starterClaims: [
       { key: 'repository_id', value: '' },
       { key: 'repository_owner_id', value: '' },

@@ -59,18 +59,8 @@ export type OrganizationKiloPassState =
   | 'ended'
   | 'blocked'
   | 'failed';
-export type OrganizationKiloPassCommercialState =
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended';
-export type OrganizationKiloPassProcessingCondition =
-  | 'ready'
-  | 'manual'
-  | 'blocked'
-  | 'overallocated'
-  | 'failed'
-  | 'suspended_for_review';
+export type OrganizationKiloPassCommercialState = KiloPassOrgAgreementState;
+export type OrganizationKiloPassProcessingCondition = KiloPassOrgProcessingCondition;
 type Tier = KiloPassTierValue;
 type Cadence = KiloPassCadenceValue;
 type Allocation = { organizationId: string; passCapacity: number };
@@ -1013,8 +1003,16 @@ export async function retryOrganizationPassRun(input: { agreementId: string; run
       .for('update');
     if (!run) throw new Error('processing run not found');
     if (
+      run.state !== KiloPassOrgProcessingRunState.Pending &&
       run.state !== KiloPassOrgProcessingRunState.Blocked &&
       run.state !== KiloPassOrgProcessingRunState.Failed
+    ) {
+      throw new Error('processing run is not recoverable');
+    }
+    if (
+      run.state === KiloPassOrgProcessingRunState.Pending &&
+      run.lease_expires_at &&
+      asDate(run.lease_expires_at) > new Date()
     ) {
       throw new Error('processing run is not recoverable');
     }
@@ -1050,7 +1048,16 @@ export async function retryOrganizationPassRun(input: { agreementId: string; run
         failure_code: null,
         lease_expires_at: null,
       })
-      .where(eq(kilo_pass_org_processing_runs.id, run.id));
+      .where(
+        and(
+          eq(kilo_pass_org_processing_runs.id, run.id),
+          inArray(kilo_pass_org_processing_runs.state, [
+            KiloPassOrgProcessingRunState.Pending,
+            KiloPassOrgProcessingRunState.Blocked,
+            KiloPassOrgProcessingRunState.Failed,
+          ])
+        )
+      );
     await tx
       .update(kilo_pass_org_agreements)
       .set({
@@ -1072,14 +1079,21 @@ export async function retryOrganizationPassRun(input: { agreementId: string; run
     );
   } catch (error) {
     await db.transaction(async tx => {
-      await tx
+      const failedRun = await tx
         .update(kilo_pass_org_processing_runs)
         .set({
           state: KiloPassOrgProcessingRunState.Failed,
           lease_expires_at: null,
           failure_code: 'retry_failed',
         })
-        .where(eq(kilo_pass_org_processing_runs.id, input.runId));
+        .where(
+          and(
+            eq(kilo_pass_org_processing_runs.id, input.runId),
+            ne(kilo_pass_org_processing_runs.state, KiloPassOrgProcessingRunState.Succeeded)
+          )
+        )
+        .returning({ id: kilo_pass_org_processing_runs.id });
+      if (!failedRun.length) return;
       await tx
         .update(kilo_pass_org_agreements)
         .set({ processing_condition: KiloPassOrgProcessingCondition.Failed })

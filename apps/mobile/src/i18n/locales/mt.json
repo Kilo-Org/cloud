@@ -3730,7 +3730,7 @@
         "dataCollection": {
           "allowed": "Permess",
           "denied": "Miċħud",
-          "followSetting": "Isegwi s-setting tal-estensjoni"
+          "followSetting": "Standard ta' Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5257,6 +5257,23 @@
       "page": "Paġna {{page}} · Sa 100 ringiela",
       "previous": "Preċedenti",
       "next": "Li jmiss"
+    },
+    "filters": {
+      "title": "Iffiltra l-użu",
+      "open": "Żid filtru",
+      "dimensionPicker": "Dimensjoni tal-filtru",
+      "directionPicker": "Direzzjoni tal-filtru",
+      "exclude": "Eskludi",
+      "searchPlaceholder": "Fittex valuri",
+      "emptyTitle": "L-ebda valur li jaqbel",
+      "emptyDescription": "Ipprova tiftix differenti jew dimensjoni oħra.",
+      "activeFilters": "Filtri attivi",
+      "removeFilter": "Neħħi l-filtru {{filter}}",
+      "chipInclude": "Inkludi {{dimension}}: {{value}}",
+      "chipExclude": "Eskludi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funzjoni"
+      }
     }
   },
   "integrations": {

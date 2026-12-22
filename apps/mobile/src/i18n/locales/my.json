@@ -3469,7 +3469,7 @@
         "dataCollection": {
           "allowed": "ခွင့်ပြုထား",
           "denied": "ငြင်းပယ်ထား",
-          "followSetting": "တိုးချဲ့မှု ဆက်တင်ကို လိုက်နာသည်"
+          "followSetting": "Kilo မူလသတ်မှတ်ချက်"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4893,6 +4893,23 @@
       "page": "စာမျက်နှာ {{page}} · အတန်း ၁၀၀ အထိ",
       "previous": "ယခင်",
       "next": "နောက်"
+    },
+    "filters": {
+      "title": "အသုံးပြုမှုကို စစ်ထုတ်ရန်",
+      "open": "စစ်ထုတ်မှု ထည့်ရန်",
+      "dimensionPicker": "စစ်ထုတ်ရန် အတိုင်းအတာ",
+      "directionPicker": "စစ်ထုတ်ရန် ဦးတည်ချက်",
+      "exclude": "မပါဝင်စေရန်",
+      "searchPlaceholder": "တန်ဖိုးများ ရှာဖွေရန်",
+      "emptyTitle": "ကိုက်ညီသော တန်ဖိုးများ မရှိပါ",
+      "emptyDescription": "အခြား ရှာဖွေမှု သို့မဟုတ် အတိုင်းအတာကို စမ်းကြည့်ပါ။",
+      "activeFilters": "လက်ရှိ စစ်ထုတ်မှုများ",
+      "removeFilter": "စစ်ထုတ်မှု {{filter}} ကို ဖယ်ရှားရန်",
+      "chipInclude": "{{dimension}}: {{value}} ကို ပါဝင်စေရန်",
+      "chipExclude": "{{dimension}}: {{value}} ကို မပါဝင်စေရန်",
+      "dimensions": {
+        "feature": "လုပ်ဆောင်ချက်"
+      }
     }
   },
   "integrations": {

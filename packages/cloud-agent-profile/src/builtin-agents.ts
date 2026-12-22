@@ -1,3 +1,4 @@
+import { BUILTIN_AGENT_MODES, type BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 
 export const MAX_BUILTIN_AGENT_MODEL_LENGTH = 200;
@@ -21,42 +22,47 @@ export type CloudAgentBuiltinAgentDefinition = {
  * `title`, `summary`, `general`) are not exposed: the CLI resolves the former
  * to a canonical slug and the latter are not user-facing.
  */
-export const CLOUD_AGENT_BUILTIN_AGENTS = [
-  {
-    slug: 'code',
+const PRIMARY_BUILTIN_AGENT_DETAILS = {
+  code: {
     name: 'Code',
     description: 'Default agent for writing and modifying code.',
     kind: 'primary',
     canDisable: false,
   },
-  {
-    slug: 'plan',
+  plan: {
     name: 'Plan',
     description: 'Plans and designs solutions before implementation.',
     kind: 'primary',
     canDisable: true,
   },
-  {
-    slug: 'debug',
+  debug: {
     name: 'Debug',
     description: 'Finds and fixes issues.',
     kind: 'primary',
     canDisable: true,
   },
-  {
-    slug: 'orchestrator',
+  orchestrator: {
     name: 'Orchestrator',
     description: 'Coordinates complex multi-step tasks.',
     kind: 'primary',
     canDisable: true,
   },
-  {
-    slug: 'ask',
+  ask: {
     name: 'Ask',
     description: 'Answers questions and explains code.',
     kind: 'primary',
     canDisable: true,
   },
+} as const satisfies Record<BuiltinAgentMode, Omit<CloudAgentBuiltinAgentDefinition, 'slug'>>;
+
+const PRIMARY_BUILTIN_AGENTS: readonly (CloudAgentBuiltinAgentDefinition & {
+  slug: BuiltinAgentMode;
+})[] = BUILTIN_AGENT_MODES.map(slug => ({
+  slug,
+  ...PRIMARY_BUILTIN_AGENT_DETAILS[slug],
+}));
+
+const SUBAGENT_BUILTIN_AGENTS = [
   {
     slug: 'explore',
     name: 'Explore',
@@ -71,6 +77,11 @@ export const CLOUD_AGENT_BUILTIN_AGENTS = [
     kind: 'subagent',
     canDisable: false,
   },
+] as const satisfies readonly CloudAgentBuiltinAgentDefinition[];
+
+export const CLOUD_AGENT_BUILTIN_AGENTS = [
+  ...PRIMARY_BUILTIN_AGENTS,
+  ...SUBAGENT_BUILTIN_AGENTS,
 ] as const satisfies readonly CloudAgentBuiltinAgentDefinition[];
 
 export type CloudAgentBuiltinAgentSlug = (typeof CLOUD_AGENT_BUILTIN_AGENTS)[number]['slug'];

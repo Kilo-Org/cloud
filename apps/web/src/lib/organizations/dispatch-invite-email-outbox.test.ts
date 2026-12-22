@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import type { ExternalSideEffectOutboxRow } from '@kilocode/db/schema';
+import type { ExternalSideEffectOutboxRow, InviteEmailOutboxPayload } from '@kilocode/db/schema';
 import type * as EmailModule from '@kilocode/web-shared/lib/email';
 import type * as OutboxModule from '@kilocode/db/external-side-effect-outbox';
 import type * as DispatcherModule from './dispatch-invite-email-outbox';
@@ -43,7 +43,7 @@ const reclaim = jest.mocked(reclaimStaleInviteEmails);
 function makeRow(
   index: number,
   overrides: Partial<ExternalSideEffectOutboxRow> = {}
-): ExternalSideEffectOutboxRow {
+): ExternalSideEffectOutboxRow & { payload: InviteEmailOutboxPayload } {
   const invitationId = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
   return {
     id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
@@ -64,7 +64,7 @@ function makeRow(
     delivered_at: null,
     last_error: null,
     ...overrides,
-  } as ExternalSideEffectOutboxRow;
+  } as ExternalSideEffectOutboxRow & { payload: InviteEmailOutboxPayload };
 }
 
 function claimToken(row: ExternalSideEffectOutboxRow): string {

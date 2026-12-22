@@ -4,6 +4,8 @@ import { cloud_agent_worktrees } from '@kilocode/db/schema';
 
 import {
   checkWorkspaceChatTarget,
+  queryAccessibleCloudAgentSession,
+  queryAccessibleCloudAgentSessionWithWorktree,
   queryAccessibleCloudAgentSessions,
   queryAccessibleKiloSession,
   resolveWorktreeAccess,
@@ -160,6 +162,105 @@ describe('checkWorkspaceChatTarget', () => {
       expect(manifestWhere.sql).not.toContain('::jsonb');
       expect(manifestWhere.params).not.toContain(JSON.stringify([{ cloudAgentSessionId }]));
     }
+  });
+});
+
+describe('queryAccessibleCloudAgentSessionWithWorktree', () => {
+  const manifestRow = {
+    worktree_id: 'worktree_1',
+    kilo_user_id: 'usr_1',
+    organization_id: null,
+    deletion_started_at: null,
+    session_manifest: [
+      {
+        sessionId: 'ses_000000000000AbCdEfGhIjKlMn',
+        cloudAgentSessionId: 'agent_1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+  };
+
+  it('returns the manifest worktree id from the ownership lookup while preserving the plain contract', async () => {
+    const captured = createCapturingDb([manifestRow]);
+
+    await expect(
+      queryAccessibleCloudAgentSessionWithWorktree(captured.db as never, {
+        kiloUserId: 'usr_1',
+        cloudAgentSessionId: 'agent_1',
+        expectedOrganizationId: null,
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_000000000000AbCdEfGhIjKlMn',
+      organizationId: null,
+      worktreeId: 'worktree_1',
+    });
+    expect(captured.db.select).toHaveBeenCalledTimes(1);
+
+    const plain = createCapturingDb([manifestRow]);
+    await expect(
+      queryAccessibleCloudAgentSession(plain.db as never, {
+        kiloUserId: 'usr_1',
+        cloudAgentSessionId: 'agent_1',
+        expectedOrganizationId: null,
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_000000000000AbCdEfGhIjKlMn',
+      organizationId: null,
+    });
+  });
+
+  it('returns the legacy worktree id or null without an extra query', async () => {
+    function createLegacyDb(row: Record<string, unknown>) {
+      const responses: unknown[][] = [[], [row]];
+      const select = vi.fn(() => {
+        const response = responses.shift() ?? [];
+        const chain = {
+          from: vi.fn((): unknown => chain),
+          leftJoin: vi.fn((): unknown => chain),
+          where: vi.fn((): unknown => chain),
+          limit: vi.fn(async () => response),
+        };
+        return chain;
+      });
+      return { db: { select } };
+    }
+
+    const attached = createLegacyDb({
+      kiloSessionId: 'ses_legacy',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'agent_legacy',
+      cloudAgentWorktreeId: 'worktree_legacy',
+    });
+    await expect(
+      queryAccessibleCloudAgentSessionWithWorktree(attached.db as never, {
+        kiloUserId: 'usr_1',
+        cloudAgentSessionId: 'agent_legacy',
+        expectedOrganizationId: null,
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_legacy',
+      organizationId: null,
+      worktreeId: 'worktree_legacy',
+    });
+    expect(attached.db.select).toHaveBeenCalledTimes(2);
+
+    const detached = createLegacyDb({
+      kiloSessionId: 'ses_legacy',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'agent_legacy',
+      cloudAgentWorktreeId: null,
+    });
+    await expect(
+      queryAccessibleCloudAgentSessionWithWorktree(detached.db as never, {
+        kiloUserId: 'usr_1',
+        cloudAgentSessionId: 'agent_legacy',
+        expectedOrganizationId: null,
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_legacy',
+      organizationId: null,
+      worktreeId: null,
+    });
   });
 });
 

@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { FeedReaderBinding } from '@kilocode/uts-contracts';
+import {
+  resourceOriginOf,
+  UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  type FeedReaderBinding,
+} from '@kilocode/uts-contracts';
 import { createPatString } from '@kilocode/verify';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type { Env } from '../types.js';
@@ -56,6 +60,30 @@ describe('the /v1 UTS trust sources', () => {
     });
     expect(asked.some(call => call.method === 'bootstrap')).toBe(true);
     for (const call of asked) expect(call.options).toEqual(ASKED);
+  });
+
+  it('preserves the gate insufficient_scope challenge with scope and resource metadata', async () => {
+    const token = await fixture.mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sandboxes.v1.read',
+    });
+    const request = new Request('https://example.test/v1/sandboxes', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    const failure = await authenticateV1(env, request, 'POST /v1/sandboxes').catch(
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(V1Failure);
+    if (!(failure instanceof V1Failure)) return;
+    expect(failure.status).toBe(403);
+    expect(failure.code).toBe('insufficient_scope');
+    const resourceOrigin = resourceOriginOf(fixture.environment, 'cloud-agent-next');
+    expect(resourceOrigin).not.toBeNull();
+    expect(failure.response().headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="cloud-agent-next:sandboxes.v1.use", resource_metadata="${resourceOrigin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}"`
+    );
   });
 
   it('answers a retryable 503, not 401, for an incomplete signer of an unknown kid', async () => {

@@ -9,6 +9,18 @@ const STORED_WEBHOOK_EVENT = { id: 'event-1', createdAt: '2026-11-19T10:00:00.00
 const mockGetIntegrationById = jest.fn();
 const mockVerifyGitLabWebhookToken = jest.fn();
 const mockIsPlatformIntegrationOwnerActive = jest.fn();
+const mockLogExceptInTest = jest.fn();
+const mockCaptureException = jest.fn();
+const mockCaptureMessage = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+  captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
+}));
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationById: (id: string) => mockGetIntegrationById(id),
@@ -133,6 +145,37 @@ describe('GitLab webhook route', () => {
       handlers_triggered: ['code_review'],
       errors: null,
     });
+  });
+
+  it('redacts malformed JSON parse errors from logs and error reporting', async () => {
+    const canary = 'CANARY_PII_MARKER_7f3a9c';
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+    const headers = new Headers({ 'content-type': 'application/json' });
+    headers.set('x-gitlab-event', 'Merge Request Hook');
+    headers.set('x-gitlab-event-uuid', 'event-uuid-1');
+    headers.set('x-gitlab-token', WEBHOOK_SECRET);
+    const request = new NextRequest('https://app.example.com/api/webhooks/gitlab', {
+      method: 'POST',
+      headers,
+      body: `{"secret":"${canary}",`,
+    });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid JSON payload' });
+    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('Error parsing GitLab webhook JSON body');
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(canary);
+
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const capturedError = mockCaptureException.mock.calls[0][0] as Error;
+    expect(capturedError).toBeInstanceOf(Error);
+    expect(capturedError).not.toBeInstanceOf(SyntaxError);
+    expect(capturedError.name).toBe('SyntaxError');
+    expect(capturedError.message).toBe('Failed to parse GitLab webhook JSON payload');
+    expect(capturedError.cause).toBeUndefined();
+    expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain(canary);
   });
 
   afterEach(() => {

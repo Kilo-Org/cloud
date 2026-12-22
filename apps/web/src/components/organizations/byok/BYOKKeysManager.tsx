@@ -65,6 +65,7 @@ import {
 } from '@/lib/byok/private-provider-form';
 import { PRIVATE_PROVIDER_TYPE_SPECS } from '@/lib/byok/private-provider-kind';
 import type { BYOKApiKeyResponse, ByokModel } from '@/lib/byok/types';
+import { byokCardContentClass, byokCardHeaderClass } from './ByokConnections';
 import { ByokModelsTable, KeyModelsDialog } from './ByokModels';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
@@ -157,7 +158,7 @@ function PrivateProviderCatalogModelWarning({
 
 function BYOKDescription({ showsCodingPlanKey = false }: { showsCodingPlanKey?: boolean }) {
   return (
-    <div className="text-muted-foreground space-y-2">
+    <div className="type-body text-muted-foreground space-y-2">
       <p>Keys you create here use provider billing instead of your Kilo balance.</p>
       {showsCodingPlanKey ? (
         <p>
@@ -733,22 +734,22 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
 
   if (keysLoading) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-3">
         <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
         <Card aria-busy="true">
-          <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
+          <CardHeader className={byokCardHeaderClass}>
             <div className="flex flex-col gap-2">
               <CardTitle>BYOK API Keys</CardTitle>
             </div>
             <Skeleton className="h-8 w-24" />
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className={cn(byokCardContentClass, 'space-y-3')}>
             <span className="sr-only">Loading API keys</span>
             <Skeleton className="h-6 w-48" />
             <Skeleton className="h-14 w-full" />
             <Skeleton className="h-14 w-full" />
           </CardContent>
-          <CardFooter>
+          <CardFooter className={byokCardContentClass}>
             <BYOKSetupGuideLink />
           </CardFooter>
         </Card>
@@ -758,15 +759,15 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
 
   if (keysError && !keys) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-3">
         <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
         <Card>
-          <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
+          <CardHeader className={byokCardHeaderClass}>
             <div className="flex flex-col gap-2">
               <CardTitle>BYOK API Keys</CardTitle>
             </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className={byokCardContentClass}>
             <Alert variant="destructive">
               <AlertTriangle className="size-4" />
               <AlertDescription>
@@ -788,7 +789,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
               </AlertDescription>
             </Alert>
           </CardContent>
-          <CardFooter>
+          <CardFooter className={byokCardContentClass}>
             <BYOKSetupGuideLink />
           </CardFooter>
         </Card>
@@ -810,10 +811,10 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const structuredCredentialKind = getStructuredCredentialKind(selectedProvider);
   const usesStructuredCredentials = structuredCredentialKind !== null;
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
       <Card>
-        <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
+        <CardHeader className={byokCardHeaderClass}>
           <div className="flex flex-col gap-2">
             <CardTitle>BYOK API Keys</CardTitle>
           </div>
@@ -839,7 +840,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
             </Button>
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className={byokCardContentClass}>
           {canReorder ? (
             <p className="text-muted-foreground mb-4 text-sm">
               Priority 1 is tried first. Each request uses the highest key in this list that can
@@ -1035,7 +1036,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
               </table>
             </div>
           ) : (
-            <div className="rounded-lg border border-dashed px-4 py-12 text-center">
+            <div className="rounded-lg border border-dashed px-4 py-6 text-center">
               <p className="type-body text-muted-foreground">No BYOK keys configured</p>
               <p className="type-label text-muted-foreground mt-1">
                 Use Add Key to route supported models through your own provider billing.
@@ -1430,7 +1431,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
             }}
           />
         ) : null}
-        <CardFooter>
+        <CardFooter className={byokCardContentClass}>
           <BYOKSetupGuideLink />
         </CardFooter>
       </Card>

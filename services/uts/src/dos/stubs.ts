@@ -1,3 +1,4 @@
+import { AUDIT_SHARD_COUNT, UtsAuditShardSchema } from '@kilocode/sts-contracts';
 import {
   UtsEnvironmentSchema,
   UtsFeedIndexSchema,
@@ -5,7 +6,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { AUDIT_SHARD_COUNT } from '../audit/relay';
 import type { Env, UtsConfig } from '../env';
 import type { UtsFeedDO } from '../feed/UtsFeedDO';
 import type { UtsAuditRelayDO } from './UtsAuditRelayDO';
@@ -280,11 +280,12 @@ export function loginRotationObjectId(env: Env, config: UtsConfig): DurableObjec
 
 export function getLoginRotationStub(
   env: Env,
-  config: UtsConfig
+  config: UtsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsLoginRotationDO> {
   return loginRotationNamespace(env, config).getByName(
     loginRotationObjectName(config.environment),
-    { locationHint: UTS_OBJECT_LOCATION_HINT }
+    { locationHint: UTS_OBJECT_LOCATION_HINT, ...options }
   );
 }
 
@@ -302,14 +303,8 @@ export function getFeedStub(
   });
 }
 
-const AuditShardSchema = z
-  .number()
-  .int()
-  .min(0)
-  .max(AUDIT_SHARD_COUNT - 1);
-
 export function auditRelayObjectName(environment: UtsEnvironment, shard: number): string {
-  return `${environment}:audit-relay:${AuditShardSchema.parse(shard)}`;
+  return `${environment}:audit-relay:${UtsAuditShardSchema.parse(shard)}`;
 }
 
 function auditRelayNamespace(env: Env, config: UtsConfig): DurableObjectNamespace<UtsAuditRelayDO> {
@@ -352,10 +347,12 @@ export function auditShardOfObjectId(
 export function getAuditRelayStub(
   env: Env,
   config: UtsConfig,
-  shard: number
+  shard: number,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsAuditRelayDO> {
   const namespace = auditRelayNamespace(env, config);
   return namespace.getByName(auditRelayObjectName(config.environment, shard), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
+    ...options,
   });
 }

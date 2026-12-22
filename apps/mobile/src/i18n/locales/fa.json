@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "مجاز",
           "denied": "غیرمجاز",
-          "followSetting": "مطابق تنظیم افزونه"
+          "followSetting": "پیش‌فرض Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "صفحه {{page}} · حداکثر ۱۰۰ ردیف",
       "previous": "قبلی",
       "next": "بعدی"
+    },
+    "filters": {
+      "title": "فیلتر مصرف",
+      "open": "افزودن فیلتر",
+      "dimensionPicker": "بُعد فیلتر",
+      "directionPicker": "جهت فیلتر",
+      "exclude": "غیرشامل",
+      "searchPlaceholder": "جستجوی مقادیر",
+      "emptyTitle": "مقداری مطابق نیست",
+      "emptyDescription": "جستجو یا بُعد دیگری را امتحان کنید.",
+      "activeFilters": "فیلترهای فعال",
+      "removeFilter": "حذف فیلتر {{filter}}",
+      "chipInclude": "شامل {{dimension}}: {{value}}",
+      "chipExclude": "غیرشامل {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "قابلیت"
+      }
     }
   },
   "integrations": {

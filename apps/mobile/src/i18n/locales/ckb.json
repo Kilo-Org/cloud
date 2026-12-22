@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "ڕێگەپێدراو",
           "denied": "ڕێگەپێنەدراو",
-          "followSetting": "شوێن ڕێکخستنی ئێکستێنشنەکە دەکەوێت"
+          "followSetting": "بنەڕەتی Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

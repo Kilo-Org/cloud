@@ -10,8 +10,7 @@ import { z } from 'zod';
  * call therefore carries a short-lived HMAC token keyed by STS's own Worker secret
  * `STS_DO_CAPABILITY_KEY` (a plain Worker secret, never stored in an Infisical bundle, so no
  * workload can read it): `base64url(HMAC-SHA384(key, "sts-do-v2\n<Class>\n<method>\n` +
- * `<objectName>\n<floor(nowMs/30000)>"))` prefixed with `v2.`. Verification also accepts
- * legacy unprefixed v1 tokens (`base64url(HMAC-SHA256(key, "sts-do-v1\n..."))`) during drain.
+ * `<objectName>\n<floor(nowMs/30000)>"))` prefixed with `v2.`.
  * The token binds the object class, the method and the object's own name, so a token minted
  * for one object or method never verifies for another, and it lives at most three 30-second
  * buckets.
@@ -44,12 +43,8 @@ export const DO_CAPABILITY_BUCKET_MS = 30_000;
 
 /** A configured key: opaque secret text; its UTF-8 bytes are the HMAC key. */
 const CapabilityKeySchema = z.string().min(32).max(512);
-type Version = 'v1' | 'v2';
 
-// v1 has two zero pad bits; v2 carries a full 48-byte tag after its prefix.
-const PresentedCapabilitySchema = z
-  .string()
-  .regex(/^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/);
+const PresentedCapabilitySchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -66,7 +61,6 @@ type CapabilityCacheEntry = { mac: Uint8Array; token: string; expiresAt: number 
 const capabilityCache = new Map<string, CapabilityCacheEntry>();
 
 function capabilityCacheKey(
-  version: Version,
   secret: string,
   doClass: string,
   method: string,
@@ -74,7 +68,7 @@ function capabilityCacheKey(
   bucket: number
 ): string {
   // Length-prefix every component so no separator can appear inside a field and collide.
-  return [version, secret, doClass, method, objectName]
+  return [secret, doClass, method, objectName]
     .map(part => `${part.length}:${part}`)
     .concat(String(bucket))
     .join('|');
@@ -150,47 +144,44 @@ function logMalformedConfig(): void {
   }
 }
 
-function importCapabilityKey(secret: string, version: Version): Promise<CryptoKey> {
-  const cacheKey = `${version}:${secret}`;
-  let imported = importedKeys.get(cacheKey);
+function importCapabilityKey(secret: string): Promise<CryptoKey> {
+  let imported = importedKeys.get(secret);
   if (imported === undefined) {
     if (importedKeys.size >= 4) importedKeys.clear();
     imported = crypto.subtle.importKey(
       'raw',
       TEXT_ENCODER.encode(secret),
-      { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
+      { name: 'HMAC', hash: 'SHA-384' },
       false,
       ['sign']
     );
-    importedKeys.set(cacheKey, imported);
+    importedKeys.set(secret, imported);
   }
   return imported;
 }
 
 async function capabilityMac(
-  version: Version,
   secret: string,
   doClass: string,
   method: string,
   objectName: string,
   bucket: number
 ): Promise<CapabilityCacheEntry> {
-  const cacheKey = capabilityCacheKey(version, secret, doClass, method, objectName, bucket);
+  const cacheKey = capabilityCacheKey(secret, doClass, method, objectName, bucket);
   const now = Date.now();
   const cached = cachedCapability(cacheKey, now);
   if (cached !== undefined) return cached;
-  const key = await importCapabilityKey(secret, version);
+  const key = await importCapabilityKey(secret);
   const mac = new Uint8Array(
     await crypto.subtle.sign(
       'HMAC',
       key,
-      TEXT_ENCODER.encode(`sts-do-${version}\n${doClass}\n${method}\n${objectName}\n${bucket}`)
+      TEXT_ENCODER.encode(`sts-do-v2\n${doClass}\n${method}\n${objectName}\n${bucket}`)
     )
   );
-  const tag = bytesToBase64url(mac);
   const entry: CapabilityCacheEntry = {
     mac,
-    token: version === 'v2' ? `v2.${tag}` : tag,
+    token: `v2.${bytesToBase64url(mac)}`,
     expiresAt: now + CAPABILITY_CACHE_TTL_MS,
   };
   storeCapability(cacheKey, entry, now);
@@ -202,12 +193,7 @@ async function capabilityMac(
  * configured on a local/test caller or the caller has only a verify-only key.
  * Missing keys on deployed issuers and malformed keys prevent minting.
  */
-// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
-export const mintDoCapability = mint.bind(null, 'v2');
-export const mintDoCapabilityV2 = mint.bind(null, 'v2');
-
-async function mint(
-  version: Version,
+export async function mintDoCapability(
   env: DoCapabilityEnv,
   doClass: string,
   method: string,
@@ -221,7 +207,7 @@ async function mint(
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
   const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
-  return (await capabilityMac(version, config.current, doClass, method, objectName, bucket)).token;
+  return (await capabilityMac(config.current, doClass, method, objectName, bucket)).token;
 }
 
 /** Verifies one presented capability token at a Durable Object's public RPC boundary. */
@@ -260,14 +246,11 @@ export async function verifyDoCapability(
   }
   const parsed = PresentedCapabilitySchema.safeParse(presented);
   if (parsed.success) {
-    const version = parsed.data.startsWith('v2.') ? 'v2' : 'v1';
-    const tag = version === 'v2' ? parsed.data.slice(3) : parsed.data;
-    const presentedBytes = new Uint8Array(base64urlToBytes(tag));
+    const presentedBytes = new Uint8Array(base64urlToBytes(parsed.data.slice(3)));
     const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
     for (const secret of config.secrets) {
       for (const candidate of [bucket, bucket - 1, bucket + 1]) {
         const { mac: expected } = await capabilityMac(
-          version,
           secret,
           doClass,
           method,

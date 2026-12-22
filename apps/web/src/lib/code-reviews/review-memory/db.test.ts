@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { organizations, code_review_memory_proposals, kilocode_users } from '@kilocode/db/schema';
 import type { CodeReviewMemoryProposal } from '@kilocode/db/schema';
 import type { ReviewMemoryProposalStatus } from '@kilocode/db/schema-types';
+import { REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES } from '@kilocode/app-shared/code-review';
 
 import {
   isActiveProposalScopeViolation,
@@ -17,10 +18,7 @@ import {
 } from './db';
 
 const ACTIVE_PROPOSAL_STATUSES: ReviewMemoryProposalStatus[] = [
-  'open',
-  'edited',
-  'opening_change_request',
-  'change_request_failed',
+  ...REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES,
 ];
 
 describe('review memory proposals', () => {

@@ -89,6 +89,7 @@ function makeDbFakes() {
       return select;
     }),
     limit: vi.fn(() => select),
+    for: vi.fn(() => select),
     then: vi.fn((resolve: (v: unknown) => unknown) => resolve(selectResult())),
   };
 

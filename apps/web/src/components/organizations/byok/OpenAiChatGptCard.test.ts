@@ -167,7 +167,7 @@ describe('OpenAiChatGptCard connected state', () => {
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
-  it('shows the Use for requests switch beside the Connected badge while enabled', () => {
+  it('shows the Enabled switch beside the Connected badge while enabled', () => {
     const html = renderStatus({
       state: 'connected',
       email: 'user@example.com',
@@ -176,7 +176,7 @@ describe('OpenAiChatGptCard connected state', () => {
       enabled: true,
     });
 
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('role="switch"');
     expect(html).toContain('aria-checked="true"');
     expect(html).toContain('>Connected<');
@@ -193,7 +193,7 @@ describe('OpenAiChatGptCard connected state', () => {
     });
 
     expect(html).toContain('>Turned off<');
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('aria-checked="false"');
     expect(html).not.toContain('>Connected<');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
@@ -207,7 +207,7 @@ describe('OpenAiChatGptCard connected state', () => {
       errorMessage: RECONNECT_MESSAGE,
     });
 
-    expect(html).not.toContain('Use for requests');
+    expect(html).not.toContain('Enabled');
   });
 
   it('falls back to the account subject when the token has no email claim', () => {

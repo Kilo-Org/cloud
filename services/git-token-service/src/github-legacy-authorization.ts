@@ -82,7 +82,7 @@ type ScopeLegacyUserTokenParams = {
 type LegacyAuthorizationDeps = {
   resolveAuth: (params: GetCloudAgentAuthForRepoParams) => Promise<GetCloudAgentAuthForRepoResult>;
   resolveUserAuth: (
-    params: GetCloudAgentAuthForRepoParams & { strictRepositoryLookup?: true }
+    params: GetCloudAgentAuthForRepoParams
   ) => Promise<PinnedGitHubUserAuthorization | null>;
 
   scopeUserToken: (
@@ -137,13 +137,9 @@ export async function redeemLegacyGitHubCapability(
   let auth: PinnedGitHubUserAuthorization | GetCloudAgentAuthForRepoResult | null;
   if (claims.source === 'user') {
     try {
-      auth = await deps.resolveUserAuth({
-        ...authParams,
-        ...(upstream.credential === 'user' ? { strictRepositoryLookup: true } : {}),
-      });
-    } catch (error) {
-      if (upstream.credential === 'user') return { success: false, reason: 'source_unavailable' };
-      throw error;
+      auth = await deps.resolveUserAuth(authParams);
+    } catch {
+      return { success: false, reason: 'source_unavailable' };
     }
   } else {
     try {

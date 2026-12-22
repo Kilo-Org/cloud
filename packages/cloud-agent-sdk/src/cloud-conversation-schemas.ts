@@ -45,6 +45,24 @@ export function isValidCloudAgentEvent(event: unknown): event is CloudAgentEvent
   return cloudAgentEventSchema.safeParse(event).success;
 }
 
+/**
+ * One stored runtime agent's metadata, shared by session metadata, the SDK
+ * session config, and the web getSession output so the fields cannot drift.
+ */
+export const cloudRuntimeAgentSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  mode: z.enum(['primary', 'subagent', 'all']).optional(),
+  hidden: z.boolean().optional(),
+  disable: z.boolean().optional(),
+  model: z.string().optional(),
+  variant: z.string().optional(),
+});
+export type CloudRuntimeAgent = z.infer<typeof cloudRuntimeAgentSchema>;
+
+export const cloudRuntimeAgentsSchema = z.array(cloudRuntimeAgentSchema).optional();
+export type CloudRuntimeAgents = z.infer<typeof cloudRuntimeAgentsSchema>;
+
 export const cloudSessionMetadataSchema = z.object({
   sessionId: z.string().min(1),
   kiloSessionId: z.string().optional(),
@@ -70,19 +88,7 @@ export const cloudSessionMetadataSchema = z.object({
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
   createdOnPlatform: z.string().nullable().optional(),
   profileId: z.string().nullable().optional(),
-  runtimeAgents: z
-    .array(
-      z.object({
-        slug: z.string(),
-        name: z.string(),
-        mode: z.enum(['primary', 'subagent', 'all']).optional(),
-        hidden: z.boolean().optional(),
-        disable: z.boolean().optional(),
-        model: z.string().optional(),
-        variant: z.string().optional(),
-      })
-    )
-    .optional(),
+  runtimeAgents: cloudRuntimeAgentsSchema,
 });
 
 const sessionGoalSchema = z
@@ -225,7 +231,7 @@ export const cloudSessionMessagesPageInputSchema = z.object({
  * control-plane route caps each detail line, ingest guards the capture time to
  * an integer, and the page strips output tails).
  */
-export const preparationAttemptPageSchema = z.object({
+export const preparationAttemptBaseSchema = z.object({
   id: z.string(),
   triggerMessageId: z.string(),
   status: z.enum(['running', 'completed', 'failed']),
@@ -233,6 +239,9 @@ export const preparationAttemptPageSchema = z.object({
   completedAt: z.number().optional(),
   safeError: z.string().optional(),
   revision: z.number(),
+});
+
+export const preparationAttemptPageSchema = preparationAttemptBaseSchema.extend({
   steps: z.array(preparationStepSchema),
 });
 

@@ -153,11 +153,21 @@ export function streamExec(
       // A heartbeat is a liveness signal for a client that is reading; while the stream is
       // full it would only grow the same buffer the producer is holding back.
       heartbeat = setInterval(() => {
-        if (!cancelled && hasCapacity()) send({ type: 'heartbeat' });
+        if (!cancelled && Date.now() < auth.previewCredential.exp * 1000 && hasCapacity()) {
+          send({ type: 'heartbeat' });
+        }
       }, HEARTBEAT_INTERVAL_MS);
       try {
         const drain = async () => {
           if (!(await waitForCapacity())) return null;
+          const now = Date.now();
+          if (now >= auth.previewCredential.exp * 1000 && !(await authorized())) {
+            return null;
+          }
+          // Re-read expiry after revalidation and sample the clock only once: an expired
+          // credential that revalidates successfully was valid for this read, so a
+          // non-positive remaining budget keeps the full read timeout instead of 0ms.
+          const remainingMs = auth.previewCredential.exp * 1000 - now;
           const read = await limited(
             () =>
               control.readWorkspaceProcessOutput({
@@ -165,9 +175,13 @@ export function streamExec(
                 fromSeq: from,
                 maxBytes: 1024 * 1024,
               }),
-            OUTPUT_READ_TIMEOUT_MS
+            remainingMs > 0 ? Math.min(OUTPUT_READ_TIMEOUT_MS, remainingMs) : OUTPUT_READ_TIMEOUT_MS
           );
           if (cancelled || read.kind === 'cancelled') return null;
+          if (read.kind === 'timeout' && Date.now() >= auth.previewCredential.exp * 1000) {
+            if (!(await authorized())) return null;
+            throw new Error('Process output unavailable');
+          }
           if (read.kind !== 'value') throw new Error('Process output unavailable');
           if (!(await authorized())) return null;
           const output = read.value;

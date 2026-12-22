@@ -1,5 +1,5 @@
 import type { db } from '@kilocode/web-shared/lib/drizzle';
-import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { queryAccessibleCloudAgentSessionWithWorktree } from '@kilocode/worker-utils/cloud-agent-session-access';
 
 /**
  * Database type for dependency injection in functions.
@@ -16,14 +16,19 @@ export async function verifyUserOwnsSessionV2ByCloudAgentId(
   fromDb: DrizzleDb,
   userId: string,
   cloudAgentSessionId: string
-): Promise<{ kiloSessionId: string } | null> {
-  const session = await queryAccessibleCloudAgentSession(fromDb, {
+): Promise<{ kiloSessionId: string; worktreeId?: string } | null> {
+  const session = await queryAccessibleCloudAgentSessionWithWorktree(fromDb, {
     kiloUserId: userId,
     cloudAgentSessionId,
     expectedOrganizationId: null,
   });
 
-  return session ? { kiloSessionId: session.kiloSessionId } : null;
+  return session
+    ? {
+        kiloSessionId: session.kiloSessionId,
+        ...(session.worktreeId === null ? {} : { worktreeId: session.worktreeId }),
+      }
+    : null;
 }
 
 /**
@@ -43,12 +48,17 @@ export async function verifyOrgOwnsSessionV2ByCloudAgentId(
   organizationId: string,
   userId: string,
   cloudAgentSessionId: string
-): Promise<{ kiloSessionId: string } | null> {
-  const session = await queryAccessibleCloudAgentSession(fromDb, {
+): Promise<{ kiloSessionId: string; worktreeId?: string } | null> {
+  const session = await queryAccessibleCloudAgentSessionWithWorktree(fromDb, {
     kiloUserId: userId,
     cloudAgentSessionId,
     expectedOrganizationId: organizationId,
   });
 
-  return session ? { kiloSessionId: session.kiloSessionId } : null;
+  return session
+    ? {
+        kiloSessionId: session.kiloSessionId,
+        ...(session.worktreeId === null ? {} : { worktreeId: session.worktreeId }),
+      }
+    : null;
 }

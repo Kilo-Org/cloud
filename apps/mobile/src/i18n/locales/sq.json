@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "I lejuar",
           "denied": "I mohuar",
-          "followSetting": "Ndjek cilësimin e shtojcës"
+          "followSetting": "Parazgjedhja e Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

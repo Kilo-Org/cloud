@@ -3465,7 +3465,7 @@
         "dataCollection": {
           "allowed": "อนุญาต",
           "denied": "ไม่อนุญาต",
-          "followSetting": "เป็นไปตามการตั้งค่าส่วนขยาย"
+          "followSetting": "ค่าเริ่มต้นของ Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

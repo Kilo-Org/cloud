@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Разрешено",
           "denied": "Забранено",
-          "followSetting": "Следва настройката на разширението"
+          "followSetting": "По подразбиране за Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

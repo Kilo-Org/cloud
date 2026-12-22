@@ -1,3 +1,4 @@
+import { AUDIT_SHARD_COUNT, UtsAuditShardSchema } from '@kilocode/sts-contracts';
 import {
   UtsEnvironmentSchema,
   UtsFeedIndexSchema,
@@ -5,7 +6,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { AUDIT_SHARD_COUNT } from '../audit/relay';
 import type { Env, UtsConfig } from '../env';
 import type { UtsFeedDO } from '../feed/UtsFeedDO';
 import type { UtsAuditRelayDO } from './UtsAuditRelayDO';
@@ -303,14 +303,8 @@ export function getFeedStub(
   });
 }
 
-const AuditShardSchema = z
-  .number()
-  .int()
-  .min(0)
-  .max(AUDIT_SHARD_COUNT - 1);
-
 export function auditRelayObjectName(environment: UtsEnvironment, shard: number): string {
-  return `${environment}:audit-relay:${AuditShardSchema.parse(shard)}`;
+  return `${environment}:audit-relay:${UtsAuditShardSchema.parse(shard)}`;
 }
 
 function auditRelayNamespace(env: Env, config: UtsConfig): DurableObjectNamespace<UtsAuditRelayDO> {

@@ -1635,4 +1635,68 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
     });
     expect(userRow?.kilo_pass_threshold).toBeNull();
   });
+
+  test('yearly: includes audit-linked base upgrade top-up when computing the 50% usage-triggered bonus', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 100_000_000,
+      microdollars_used: 50_000_000,
+      kilo_pass_threshold: 49_000_000,
+    });
+    const fundingInvoiceId = `inv_topup_bonus_${crypto.randomUUID()}`;
+    const { subscriptionId, issuanceId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Yearly,
+      tier: KiloPassTier.Tier49,
+      issueMonth: '2026-12-01',
+      stripeInvoiceId: fundingInvoiceId,
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: new Date('2027-01-10T00:00:00.000Z').toISOString(),
+    });
+
+    // Simulate raced $19 cron Base item left immutable, plus a $30 audit-linked upgrade top-up.
+    await db
+      .update(kilo_pass_issuance_items)
+      .set({ amount_usd: 19 })
+      .where(
+        and(
+          eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+          eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
+        )
+      );
+
+    const topUpTxId = crypto.randomUUID();
+    await db.insert(credit_transactions).values({
+      id: topUpTxId,
+      kilo_user_id: user.id,
+      is_free: false,
+      amount_microdollars: 30_000_000,
+      stripe_payment_id: `kilo-pass-base-upgrade-topup:${fundingInvoiceId}:2026-12-01`,
+      description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
+      original_baseline_microdollars_used: 0,
+    });
+    await db.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.BaseCreditsIssued,
+      result: KiloPassAuditLogResult.Success,
+      kilo_user_id: user.id,
+      kilo_pass_subscription_id: subscriptionId,
+      stripe_invoice_id: fundingInvoiceId,
+      related_credit_transaction_id: topUpTxId,
+      related_monthly_issuance_id: issuanceId,
+      payload_json: { kind: 'base_upgrade_topup' },
+    });
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-12-15T00:00:00.000Z').toISOString(),
+      db,
+    });
+
+    const bonusItem = await db.query.kilo_pass_issuance_items.findFirst({
+      where: and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+      ),
+    });
+    expect(bonusItem?.amount_usd).toBe(24.5);
+  });
 });

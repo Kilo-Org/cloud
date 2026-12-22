@@ -431,3 +431,46 @@ export function decideLivePersist(args: DecideLivePersistArgs): {
 
   return { persistActivity, persistCost };
 }
+
+/**
+ * Why a session that demonstrably did work still has no persisted activity
+ * time, or null when nothing is wrong. Work is a cost persist (the session
+ * recorded paid messages) or a completed turn with stored message/part items.
+ * Activity counts as written when this batch writes it, an earlier batch's
+ * write is in flight, or an earlier one already landed. Cloned sessions
+ * inherit copied items without local activity metadata and stay silent.
+ */
+export function missingActivityReason(args: {
+  decision: { persistActivity: boolean; persistCost: boolean };
+  /** The cost this batch persists, when the cost window computed one. */
+  currentCostMicrodollars: number | null;
+  lastActivityPersistedValueMs: number | null;
+  /** True while an earlier batch's activity persist is still in flight to Postgres. */
+  activityPersistInFlight: boolean;
+  /** True for sessions seeded via clone without local activity tracking. */
+  isClonedSession: boolean;
+  /** True when at least one message or part item has been stored for this session. */
+  hasStoredActivityItem: boolean;
+  idleTransition: boolean;
+  hadPriorStatus: boolean;
+}): 'cost_without_activity' | 'turn_without_activity' | null {
+  if (
+    args.decision.persistActivity ||
+    args.lastActivityPersistedValueMs !== null ||
+    args.activityPersistInFlight ||
+    args.isClonedSession
+  ) {
+    return null;
+  }
+  if (
+    args.decision.persistCost &&
+    args.currentCostMicrodollars !== null &&
+    args.currentCostMicrodollars > 0
+  ) {
+    return 'cost_without_activity';
+  }
+  if (args.idleTransition && args.hadPriorStatus && args.hasStoredActivityItem) {
+    return 'turn_without_activity';
+  }
+  return null;
+}

@@ -198,7 +198,6 @@ describe('PostHog internal read proxy', () => {
     const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.posthogFlagsList, {
       active: 'STALE',
-      search: 'secret search text',
       limit: 1,
       offset: 40,
     });
@@ -214,9 +213,7 @@ describe('PostHog internal read proxy', () => {
     expect(result.text).not.toContain(SECRET_PAYLOAD_VALUE);
     expect(result.text).not.toContain('ignored.test');
     const [url, init] = fetchUpstream.mock.calls[0]!;
-    expect(urlOf(url)).toBe(
-      `${PROJECT_BASE}/feature_flags/?limit=1&offset=40&active=STALE&search=secret+search+text`
-    );
+    expect(urlOf(url)).toBe(`${PROJECT_BASE}/feature_flags/?limit=1&offset=40&active=STALE`);
     expect(init).toMatchObject({ method: 'GET', redirect: 'manual' });
     const headers = new Headers(init?.headers);
     expect(headers.get('Authorization')).toBe(`Bearer ${UPSTREAM_TOKEN}`);
@@ -233,9 +230,8 @@ describe('PostHog internal read proxy', () => {
         service: 'posthog',
         operation: 'flags.list',
         target: 'flags',
-        requestPreview: 'flags.list active=STALE limit=1 offset=40 search=?',
+        requestPreview: 'flags.list active=STALE limit=1 offset=40',
       });
-      expect(JSON.stringify(event)).not.toContain('secret search text');
     }
   });
 
@@ -258,6 +254,107 @@ describe('PostHog internal read proxy', () => {
       nextOffset: null,
       flags: [],
     });
+  });
+
+  it('evaluates search locally across upstream pages without forwarding it', async () => {
+    const pageOne = Array.from({ length: 100 }, (_, index) => {
+      const id = index + 1;
+      return {
+        ...RAW_FLAG,
+        id,
+        key: `flag-${id}`,
+        name: id % 10 === 0 ? `flag match ${id}` : `flag other ${id}`,
+      };
+    });
+    const pageTwo = Array.from({ length: 49 }, (_, index) => {
+      const id = index + 101;
+      return { ...RAW_FLAG, id, key: `flag-${id}`, name: `flag other ${id}` };
+    });
+    const fetchUpstream = stubFetch(
+      Response.json({ count: 150, results: pageOne }),
+      Response.json({
+        count: 150,
+        results: [...pageTwo, { ...RAW_FLAG, id: 100, key: 'flag-100', name: 'flag match 100' }],
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.posthogFlagsList, {
+      search: 'MATCH',
+      limit: 3,
+      offset: 0,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      count: 10,
+      nextOffset: 3,
+      flags: [{ id: 10 }, { id: 20 }, { id: 30 }],
+    });
+    expect(fetchUpstream).toHaveBeenCalledTimes(2);
+    expect(fetchUpstream.mock.calls.map(([url]) => urlOf(url))).toEqual([
+      `${PROJECT_BASE}/feature_flags/?limit=100&offset=0`,
+      `${PROJECT_BASE}/feature_flags/?limit=100&offset=100`,
+    ]);
+
+    const events = await queryAudit(proxy.tokenId);
+    for (const event of events) {
+      expect(event.data.attributes).toMatchObject({
+        requestPreview: 'flags.list limit=3 offset=0 search=?',
+      });
+      expect(JSON.stringify(event)).not.toContain('MATCH');
+    }
+  });
+
+  it('matches search only against projected key, name, and tags', async () => {
+    const searchable = {
+      ...RAW_FLAG,
+      id: 1,
+      key: 'Alpha-Key',
+      name: 'Fancy Name',
+      tags: ['TagOne', SECRET_PROPERTY_VALUE],
+    };
+    const truncated = {
+      ...RAW_FLAG,
+      id: 2,
+      key: 'gamma',
+      name: `${'a'.repeat(120)}hidden-tail-secret`,
+      tags: ['ui'],
+    };
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({ count: 2, results: [searchable, truncated] })
+    );
+    const proxy = await setup(fetchUpstream);
+    const cases: [string, number][] = [
+      ['alpha-key', 1],
+      ['fancy', 1],
+      ['tagone', 1],
+      ['victim', 0],
+      [SECRET_PROPERTY_VALUE, 0],
+      [SECRET_PAYLOAD_VALUE, 0],
+      ['hidden-tail-secret', 0],
+    ];
+    for (const [search, count] of cases) {
+      const result = await proxy.post(PATHS.posthogFlagsList, { search });
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ status: 'ok', count });
+      if (count === 0) expect(result.body).toMatchObject({ flags: [] });
+      const lastUrl = urlOf(fetchUpstream.mock.calls.at(-1)![0]);
+      expect(new URL(lastUrl).searchParams.has('search')).toBe(false);
+    }
+  });
+
+  it('fails closed with response_too_large when a search scan exceeds its page bound', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({ count: 10_000, results: [RAW_FLAG] })
+    );
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'beta',
+    });
+    expect(result.status).toBe(413);
+    expect(result.body).toEqual({ status: 'response_too_large' });
+    expect(fetchUpstream).toHaveBeenCalledTimes(100);
   });
 
   it('redacts and caps tags, contexts, payload keys, and variant strings', async () => {

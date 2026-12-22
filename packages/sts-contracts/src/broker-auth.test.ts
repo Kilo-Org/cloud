@@ -6,7 +6,6 @@ import {
   brokerProofFromEnv,
   matchBrokerCallerProof,
   mintBrokerCallerProof,
-  mintBrokerCallerProofV2,
   verifyBrokerCallerProof,
 } from './broker-auth';
 
@@ -20,7 +19,7 @@ function toBase64url(bytes: Uint8Array): string {
 }
 
 describe('broker caller proof', () => {
-  it('accepts version-bound proofs during rotation and rejects malformed tags', async () => {
+  it('accepts v2 proofs during rotation and rejects legacy v1 and malformed tags', async () => {
     const args = ['getBundle', 'production', 'o11y'] as const;
     const encoder = new TextEncoder();
     const v1Key = await crypto.subtle.importKey(
@@ -40,7 +39,6 @@ describe('broker caller proof', () => {
       )
     );
     const v2 = await mintBrokerCallerProof(KEY, ...args, NOW);
-    expect(v2).toBe(await mintBrokerCallerProofV2(KEY, ...args, NOW));
     const key = await crypto.subtle.importKey(
       'raw',
       encoder.encode(KEY),
@@ -54,22 +52,20 @@ describe('broker caller proof', () => {
       .replaceAll('+', '-')
       .replaceAll('/', '_');
     expect(v2).toBe(`v2.${tag}`);
-    for (const proof of [v1, v2]) {
-      expect(await matchBrokerCallerProof([PREVIOUS_KEY, KEY], ...args, proof, NOW)).toBe(
-        'previous'
-      );
-      expect(await verifyBrokerCallerProof(PREVIOUS_KEY, ...args, proof, NOW)).toBe(false);
-      expect(await verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'uts', proof, NOW)).toBe(
-        false
-      );
-    }
+    expect(await matchBrokerCallerProof([PREVIOUS_KEY, KEY], ...args, v2, NOW)).toBe('previous');
+    expect(await verifyBrokerCallerProof(PREVIOUS_KEY, ...args, v2, NOW)).toBe(false);
+    expect(await verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'uts', v2, NOW)).toBe(
+      false
+    );
     for (const proof of [
+      v1,
       v1.slice(1),
       `v2.${v1}`,
       v2.slice(3),
       v2.slice(0, -1),
       `v1.${v2.slice(3)}`,
     ]) {
+      expect(BrokerCallerProofSchema.safeParse(proof).success).toBe(false);
       expect(await verifyBrokerCallerProof(KEY, ...args, proof, NOW)).toBe(false);
     }
   });

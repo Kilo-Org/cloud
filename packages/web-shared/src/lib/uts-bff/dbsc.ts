@@ -58,16 +58,6 @@ const CHALLENGE = new RegExp(`^(\\d{1,12})\\.([A-Za-z0-9_-]{22})\\.(${MAC})$`);
 const SEALED_SESSION = /^([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{100,1300})$/;
 const SESSION_BODY = /^([0-9a-f-]{36})\.(ES256|RS256)\.([A-Za-z0-9_-]{100,800})$/;
 
-/**
- * `UTS_BROWSER_DBSC=on` makes the sign-in callback offer DBSC registration. The register and
- * refresh endpoints answer whatever the switch says, so turning it off strands no session.
- */
-export function dbscRegistrationEnabled(
-  runtime: Readonly<Record<string, string | undefined>> = process.env
-): boolean {
-  return runtime.UTS_BROWSER_DBSC === 'on';
-}
-
 /** DBSC applies only to HTTPS origins and to loopback development. */
 export function dbscOriginSupported(appOrigin: string): boolean {
   const url = new URL(appOrigin);

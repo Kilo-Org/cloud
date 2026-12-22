@@ -490,7 +490,8 @@ export const CLOUDFLARE_PRODUCTION_ZONES = {
  * - `allowedGroups`: the only groups a grant may list, each with its scope (the deploy groups:
  *   Workers Scripts Write and Containers Write on the account, Workers Routes Write and Zone Read
  *   on a zone; for Kilo-Org/cloud's deploys also Queues, D1, R2 Storage, Vectorize Write and
- *   Workers AI Read and Write on the account).
+ *   Workers AI Read and Write on the account; for Kilo-Org/factory's also Queues, D1 and R2
+ *   Storage Write).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   A local run lists none.
  * - `namedZones`: canonical zone names to their pinned ids, for the Custom Domain and reserved

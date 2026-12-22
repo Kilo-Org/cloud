@@ -7,7 +7,7 @@ import {
   UTS_GRANTS_LIVE_WORKLOADS,
   type GrantPair,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { readBoundedJsonResult } from '../request-body';
@@ -19,7 +19,7 @@ import {
   refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
-import { preparedHoldAccountMaskSql } from '../subjects/selected-sso';
+import { preparedHoldAccountMaskSql, refreshGrantLivenessSql } from '../subjects/predicates';
 
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
@@ -99,11 +99,13 @@ export async function readGrantsLive(
     .where(
       and(
         eq(refreshGrants.clientId, KILO_MOBILE_CLIENT_ID),
-        eq(refreshGrants.status, 'active'),
-        eq(deviceSessions.status, 'active'),
-        sql`(${accounts.status} = 'active' OR ${accountHeld})`,
-        gt(refreshGrants.idleExpiresAt, sql`now()`),
-        gt(refreshGrants.expiresAt, sql`now()`)
+        refreshGrantLivenessSql({
+          status: refreshGrants.status,
+          deviceStatus: deviceSessions.status,
+          expiresAt: refreshGrants.expiresAt,
+          idleExpiresAt: refreshGrants.idleExpiresAt,
+        }),
+        sql`(${accounts.status} = 'active' OR ${accountHeld})`
       )
     );
   // One snapshot decides both answers: a masked grant is `held`, never `live`, so the route can

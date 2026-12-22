@@ -34,7 +34,11 @@ import {
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
+import {
+  gateConcurrentKms,
+  gateDecryptForDataKeyRefusal,
+  sealedInventoryColumns,
+} from '@/tests/helpers/coding-plan-inventory.helper';
 import {
   byok_api_keys,
   coding_plan_availability_intents,
@@ -495,27 +499,31 @@ describe('coding plans', () => {
     expect(
       decryptApiKey(managedKey.encrypted_api_key_envelope!.encrypted_data, TEST_BYOK_DATA_KEY)
     ).toBe('kms-key');
-    // The claimed inventory row is opened through KMS, then the installed key is sealed.
-    expect(kms.requests).toEqual([
-      {
-        path: '/data-key',
-        body: {
-          key_id: managedKey.id,
-          actor_user_id: user.id,
-          owner_type: 'user',
-          owner_id: user.id,
-          provider_id: BYTEPLUS_PROVIDER_ID,
+    // The installed key is sealed and the claimed inventory row is opened through KMS;
+    // both requests run concurrently, so assert on the set rather than their order.
+    expect(kms.requests).toHaveLength(2);
+    expect(kms.requests).toEqual(
+      expect.arrayContaining([
+        {
+          path: '/data-key',
+          body: {
+            key_id: managedKey.id,
+            actor_user_id: user.id,
+            owner_type: 'user',
+            owner_id: user.id,
+            provider_id: BYTEPLUS_PROVIDER_ID,
+          },
         },
-      },
-      {
-        path: '/decrypt',
-        body: expect.objectContaining({
-          key_id: inventoryRow.id,
-          owner_type: 'organization',
-          provider_id: 'coding-plan-inventory',
-        }),
-      },
-    ]);
+        {
+          path: '/decrypt',
+          body: expect.objectContaining({
+            key_id: inventoryRow.id,
+            owner_type: 'organization',
+            provider_id: 'coding-plan-inventory',
+          }),
+        },
+      ])
+    );
   });
 
   it('makes both KMS requests before locking the user row on the uncontended purchase path', async () => {
@@ -548,7 +556,55 @@ describe('coding plans', () => {
     }
 
     expect(probeErrors).toEqual([]);
-    expect(checkedRequests).toEqual(['/data-key', '/decrypt']);
+    expect([...checkedRequests].sort()).toEqual(['/data-key', '/decrypt']);
+  });
+
+  it('starts data-key creation and inventory decrypt concurrently before the transaction', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('overlap-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    const gate = gateConcurrentKms();
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'overlap-subscribe');
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
+    expect(gate.started).toHaveLength(2);
+  });
+
+  it('rejects a purchase promptly when the data key is refused while a decrypt is in flight', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('refused-data-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    const gate = gateDecryptForDataKeyRefusal();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const purchase = subscribeToCodingPlan(
+        user.id,
+        BYTEPLUS_PLAN_ID,
+        'refused-data-key-subscribe'
+      ).then(
+        () => 'resolved',
+        (error: unknown) => error
+      );
+      // Arm the deadlock guard only after the refusal, so the preflight queries and the
+      // start of the decrypt are not counted against the error-path budget.
+      await gate.dataKeyRefused;
+      const outcome = await Promise.race([
+        purchase,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('timed out waiting for the data-key refusal')),
+            1_000
+          );
+        }),
+      ]);
+      expect(String(outcome)).toContain('BYOK KMS /data-key failed with status 403');
+    } finally {
+      clearTimeout(timer);
+      gate.release();
+      gate.restore();
+    }
   });
 
   it('fails the purchase before charging or claiming credentials when KMS is unavailable', async () => {

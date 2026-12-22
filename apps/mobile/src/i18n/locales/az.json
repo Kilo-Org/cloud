@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "İcazə verilir",
           "denied": "İcazə verilmir",
-          "followSetting": "Uzantı ayarını izləyir"
+          "followSetting": "Kilo standart dəyəri"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

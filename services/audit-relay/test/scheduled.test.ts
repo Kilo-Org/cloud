@@ -1,9 +1,10 @@
 import { createScheduledController, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getSignerDOStub } from '../src/dos/SignerDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
-import { archiveObjectKey, archiveStreamPrefix } from '../src/relay/archive';
+import { ARCHIVE_RETENTION_MS, archiveObjectKey, archiveStreamPrefix } from '../src/relay/archive';
 import { directBatchPrefix, writeDirectBatch } from '../src/relay/direct-archive';
 import { scanHoles, type HoleScanState } from '../src/relay/holes';
 import {
@@ -679,6 +680,78 @@ it('pages an old hole as unconfirmed when the final LIST budget is exhausted', a
       `audit stream ${stream}: seq 500..500 observed missing for at least 24 hours — unconfirmed (recheck incomplete)`
     ),
   ]);
+});
+
+it('activates registered non-STS custody actors hourly so parked rows arm their expiry', async () => {
+  freezeClock();
+  const stream = `uts:test:${crypto.randomUUID()}`;
+  const unknown = getStreamDOStub(env, '~unknown');
+  const admittedAt = Date.now() - 30_000;
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (_instance, state) => {
+    await state.storage.put('pending_parked:000000000001', {
+      fromSeq: 1,
+      toSeq: 1,
+      stream,
+      digest: '0'.repeat(64),
+      envelope: new Uint8Array([1]),
+      admittedAt,
+    });
+  });
+  await runInDurableObject(unknown, async (_instance, state) => {
+    await state.storage.put('pending_parked:000000000001', {
+      fromSeq: 1,
+      toSeq: 1,
+      stream: '~unknown',
+      digest: '0'.repeat(64),
+      envelope: new Uint8Array([1]),
+      admittedAt,
+    });
+  });
+  await getRegistryDOStub(env).noteCustodyStream(stream);
+
+  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+
+  const expected = admittedAt + ARCHIVE_RETENTION_MS;
+  expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+    expected
+  );
+  expect(await runInDurableObject(unknown, (_instance, state) => state.storage.getAlarm())).toBe(
+    expected
+  );
+});
+
+it('re-activates an archive stream with completed scan state hourly', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-archive-parked');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const verifier = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(verifier, async (_instance, state) => {
+    await state.storage.put('sequence_holes', {
+      legacyFloor: 1,
+      highSeq: 1,
+      holes: [],
+      next: 'forward',
+    } satisfies HoleScanState);
+  });
+  const stub = getStreamDOStub(env, stream);
+  const admittedAt = Date.now() - 30_000;
+  await runInDurableObject(stub, async (_instance, state) => {
+    await state.storage.put('pending_parked:000000000001', {
+      fromSeq: 1,
+      toSeq: 1,
+      stream,
+      digest: '0'.repeat(64),
+      envelope: new Uint8Array([1]),
+      admittedAt,
+    });
+  });
+
+  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+
+  expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+    admittedAt + ARCHIVE_RETENTION_MS
+  );
 });
 
 it('still serves an existing historical public key without its private bytes', async () => {

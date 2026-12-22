@@ -74,6 +74,9 @@ const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 
 const AUTH_INVALID_SHORT_CIRCUIT_MS = 60 * 60 * 1000;
 const AUTH_INVALID_WRITE_THROTTLE_MS = AUTH_INVALID_SHORT_CIRCUIT_MS;
+const MAX_WITHDRAWN_ALERT_PROBES_PER_REPO = 20;
+const DEPENDABOT_WITHDRAWN_REASON = 'withdrawn';
+const DEPENDABOT_WITHDRAWN_IGNORED_BY = 'dependabot:withdrawn';
 
 type SecuritySeverity = z.infer<typeof securitySeveritySchema>;
 
@@ -1160,6 +1163,334 @@ function calculateSlaDueAt(firstDetectedAt: string, slaDays: number): string {
   return date.toISOString();
 }
 
+function eligibleRepositoryInputSql(params: {
+  owner: SecurityReviewOwner;
+  platformIntegrationId: string;
+  repoFullName: string;
+  providerRepositoryId: string;
+}) {
+  return sql`
+      SELECT 1
+      FROM ${platform_integrations}
+      LEFT JOIN ${github_app_installations}
+        ON ${platform_integrations.github_installation_id} = ${github_app_installations.id}
+      WHERE ${platform_integrations.id} = ${params.platformIntegrationId}
+        AND ${eligibleSecuritySyncIntegration(params.owner)}
+        AND EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
+          WHERE lower(repository->>'full_name') = lower(${params.repoFullName})
+            AND jsonb_typeof(repository->'id') = 'number'
+            AND (repository->>'id') = ${params.providerRepositoryId}
+        )`;
+}
+
+/**
+ * Propagates a repository rename across all non-conflicting findings that already carry the
+ * immutable `provider_repository_id`, including closed/withdrawn rows and rows not yet reached
+ * before a chunk budget pause. Any row whose target `(owner, repoFullName, source, source_id)` is
+ * already occupied by another finding (for example an unadopted legacy row) is left untouched so
+ * the per-alert upsert conflict guard handles it identically to before.
+ */
+async function renameFindingsForRepository(
+  db: Pick<WorkerDb, 'execute'>,
+  params: {
+    owner: SecurityReviewOwner;
+    platformIntegrationId: string;
+    repoFullName: string;
+    repositoryId: number;
+  }
+): Promise<number> {
+  const providerRepositoryId = String(params.repositoryId);
+  const eligibleInput = eligibleRepositoryInputSql({
+    owner: params.owner,
+    platformIntegrationId: params.platformIntegrationId,
+    repoFullName: params.repoFullName,
+    providerRepositoryId,
+  });
+
+  const result = await db.execute<{ id: string }>(sql`
+    UPDATE ${security_findings}
+    SET
+      ${sql.identifier(security_findings.repo_full_name.name)} = ${params.repoFullName},
+      ${sql.identifier(security_findings.dependabot_html_url.name)} = CASE
+        WHEN ${security_findings.dependabot_html_url} IS NOT NULL
+        THEN 'https://github.com/' || ${params.repoFullName} || '/security/dependabot/' || ${security_findings.source_id}
+        ELSE NULL
+      END,
+      ${sql.identifier(security_findings.platform_integration_id.name)} = ${params.platformIntegrationId},
+      ${sql.identifier(security_findings.updated_at.name)} = now()
+    WHERE ${findingOwnerPredicate(params.owner)}
+      AND ${security_findings.source} = ${SecurityFindingSource.DEPENDABOT}
+      AND ${security_findings.provider_repository_id} = ${providerRepositoryId}
+      AND ${security_findings.repo_full_name} <> ${params.repoFullName}
+      AND EXISTS (${eligibleInput})
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ${security_findings} AS holder
+        WHERE holder.repo_full_name = ${params.repoFullName}
+          AND holder.source = ${security_findings.source}
+          AND holder.source_id = ${security_findings.source_id}
+          AND holder.owned_by_user_id IS NOT DISTINCT FROM ${security_findings.owned_by_user_id}
+          AND holder.owned_by_organization_id IS NOT DISTINCT FROM ${security_findings.owned_by_organization_id}
+          AND holder.id <> ${security_findings.id}
+      )
+    RETURNING ${security_findings.id} AS id
+  `);
+
+  return result.rows.length;
+}
+
+type ProbeDependabotAlertResult =
+  | { status: 'withdrawn' }
+  | { status: 'present_or_unknown'; httpStatus: number }
+  | { status: 'stop'; httpStatus: number | null };
+
+async function probeDependabotAlertStatus(
+  token: string,
+  repositoryId: number,
+  alertNumber: number,
+  githubFetch: typeof fetch = fetch
+): Promise<ProbeDependabotAlertResult> {
+  try {
+    const response = await githubFetch(
+      `https://api.github.com/repositories/${repositoryId}/dependabot/alerts/${alertNumber}`,
+      {
+        method: 'GET',
+        signal: AbortSignal.timeout(10_000),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'cloudflare-security-sync',
+        },
+      }
+    );
+
+    const status = response.status;
+    // Fire-and-forget: awaiting cancel on a streamed body can stall in some runtimes
+    // (mirrors discardBody in packages/github-egress-client/src/client.ts).
+    void response.body?.cancel().catch(() => undefined);
+
+    if (status === 410) {
+      return { status: 'withdrawn' };
+    }
+    if (status === 401 || status === 403 || status === 429 || status >= 500) {
+      return { status: 'stop', httpStatus: status };
+    }
+    return { status: 'present_or_unknown', httpStatus: status };
+  } catch {
+    return { status: 'stop', httpStatus: null };
+  }
+}
+
+/**
+ * After a complete, error-free repo sync, checks local open findings that carry this repository's
+ * immutable `provider_repository_id` but were omitted from GitHub's full alert listing. Only
+ * findings for which GitHub explicitly returns HTTP 410 Gone on the single-alert route are closed
+ * locally as withdrawn; findings without a verified `provider_repository_id` are never touched.
+ */
+async function reconcileWithdrawnDependabotAlerts(
+  db: WorkerDb,
+  params: {
+    token: string;
+    owner: SecurityReviewOwner;
+    runId: string;
+    platformIntegrationId: string;
+    repoFullName: string;
+    repositoryId: number;
+    fetchedSourceIds: ReadonlySet<string>;
+    githubFetch?: typeof fetch;
+    deadlineAt?: number;
+  }
+): Promise<number> {
+  const providerRepositoryId = String(params.repositoryId);
+  const openRowSchema = z.object({
+    id: z.string().uuid(),
+    source: z.string(),
+    source_id: z.string(),
+    repo_full_name: z.string(),
+    title: z.string(),
+    severity: z.string(),
+    status: z.string(),
+    package_name: z.string().nullable(),
+    package_ecosystem: z.string().nullable(),
+    manifest_path: z.string().nullable(),
+    patched_version: z.string().nullable(),
+    ghsa_id: z.string().nullable(),
+    cve_id: z.string().nullable(),
+    cwe_ids: z.array(z.string()).nullable(),
+    cvss_score: z.union([z.string(), z.number()]).nullable(),
+    dependabot_html_url: z.string().nullable(),
+    first_detected_at: z.union([z.string(), z.date()]),
+    fixed_at: z.union([z.string(), z.date()]).nullable(),
+    sla_due_at: z.union([z.string(), z.date()]).nullable(),
+    session_id: z.string().nullable(),
+    owned_by_user_id: z.string().nullable(),
+    owned_by_organization_id: z.string().nullable(),
+  });
+  const openRowsResult = await db.execute<Record<string, unknown>>(sql`
+    SELECT
+      ${security_findings.id} AS id,
+      ${security_findings.source} AS source,
+      ${security_findings.source_id} AS source_id,
+      ${security_findings.repo_full_name} AS repo_full_name,
+      ${security_findings.title} AS title,
+      ${security_findings.severity} AS severity,
+      ${security_findings.status} AS status,
+      ${security_findings.package_name} AS package_name,
+      ${security_findings.package_ecosystem} AS package_ecosystem,
+      ${security_findings.manifest_path} AS manifest_path,
+      ${security_findings.patched_version} AS patched_version,
+      ${security_findings.ghsa_id} AS ghsa_id,
+      ${security_findings.cve_id} AS cve_id,
+      ${security_findings.cwe_ids} AS cwe_ids,
+      ${security_findings.cvss_score} AS cvss_score,
+      ${security_findings.dependabot_html_url} AS dependabot_html_url,
+      ${security_findings.first_detected_at} AS first_detected_at,
+      ${security_findings.fixed_at} AS fixed_at,
+      ${security_findings.sla_due_at} AS sla_due_at,
+      ${security_findings.session_id} AS session_id,
+      ${security_findings.owned_by_user_id} AS owned_by_user_id,
+      ${security_findings.owned_by_organization_id} AS owned_by_organization_id
+    FROM ${security_findings}
+    WHERE ${findingOwnerPredicate(params.owner)}
+      AND ${security_findings.source} = ${SecurityFindingSource.DEPENDABOT}
+      AND ${security_findings.provider_repository_id} = ${providerRepositoryId}
+      AND ${security_findings.status} = ${SecurityFindingStatus.OPEN}
+    ORDER BY ${security_findings.last_synced_at} DESC NULLS LAST, ${security_findings.id} ASC
+  `);
+
+  const openRows = openRowsResult.rows.map(row => openRowSchema.parse(row));
+  const missingRows = openRows.filter(row => !params.fetchedSourceIds.has(row.source_id));
+  if (missingRows.length === 0) return 0;
+
+  if (missingRows.length > MAX_WITHDRAWN_ALERT_PROBES_PER_REPO) {
+    console.info('Withdrawn Dependabot alert reconciliation reached per-repo probe cap', {
+      runId: params.runId,
+      repo_ref: redactedRepoRef(params.repoFullName),
+      probeCap: MAX_WITHDRAWN_ALERT_PROBES_PER_REPO,
+      missingCount: missingRows.length,
+    });
+  }
+
+  const eligibleInput = eligibleRepositoryInputSql({
+    owner: params.owner,
+    platformIntegrationId: params.platformIntegrationId,
+    repoFullName: params.repoFullName,
+    providerRepositoryId,
+  });
+  const auditOwner = toSecurityFindingAuditOwner(params.owner);
+  const keyOwnerPart = securityFindingAuditOwnerKeyPart(params.owner);
+  let closedCount = 0;
+
+  for (const candidate of missingRows.slice(0, MAX_WITHDRAWN_ALERT_PROBES_PER_REPO)) {
+    if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) {
+      break;
+    }
+    const alertNumber = Number(candidate.source_id);
+    if (!Number.isInteger(alertNumber) || alertNumber <= 0) {
+      continue;
+    }
+
+    const probe = await probeDependabotAlertStatus(
+      params.token,
+      params.repositoryId,
+      alertNumber,
+      params.githubFetch
+    );
+    if (probe.status === 'stop') {
+      console.warn('Stopping withdrawn Dependabot alert reconciliation after GitHub error', {
+        runId: params.runId,
+        repo_ref: redactedRepoRef(params.repoFullName),
+        httpStatus: probe.httpStatus,
+      });
+      break;
+    }
+    if (probe.status !== 'withdrawn') {
+      continue;
+    }
+
+    const occurredAt = new Date().toISOString();
+    const closed = await db.transaction(async tx => {
+      const updated = await tx.execute<{ id: string }>(sql`
+        UPDATE ${security_findings}
+        SET
+          ${sql.identifier(security_findings.status.name)} = ${SecurityFindingStatus.IGNORED},
+          ${sql.identifier(security_findings.ignored_reason.name)} = ${DEPENDABOT_WITHDRAWN_REASON},
+          ${sql.identifier(security_findings.ignored_by.name)} = ${DEPENDABOT_WITHDRAWN_IGNORED_BY},
+          ${sql.identifier(security_findings.platform_integration_id.name)} = ${params.platformIntegrationId},
+          ${sql.identifier(security_findings.last_synced_at.name)} = ${occurredAt},
+          ${sql.identifier(security_findings.updated_at.name)} = ${occurredAt}
+        WHERE ${security_findings.id} = ${candidate.id}
+          AND ${findingOwnerPredicate(params.owner)}
+          AND ${security_findings.source} = ${SecurityFindingSource.DEPENDABOT}
+          AND ${security_findings.provider_repository_id} = ${providerRepositoryId}
+          AND ${security_findings.status} = ${SecurityFindingStatus.OPEN}
+          AND EXISTS (${eligibleInput})
+        RETURNING ${security_findings.id} AS id
+      `);
+      if (updated.rows.length === 0) return false;
+
+      await insertSecurityFindingAuditEvent(tx, {
+        owner: auditOwner,
+        finding: {
+          ...candidate,
+          repo_full_name: params.repoFullName,
+          status: SecurityFindingStatus.IGNORED,
+        },
+        actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+        action: SecurityAuditLogAction.FindingStatusChange,
+        occurredAt,
+        eventKey: deriveSecurityFindingAuditEventKey([
+          keyOwnerPart,
+          candidate.id,
+          SecurityAuditLogAction.FindingStatusChange,
+          'withdrawn',
+          params.runId,
+        ]),
+        sourceContext: SecurityFindingAuditSourceContext.SecuritySync,
+        beforeState: { status: SecurityFindingStatus.OPEN },
+        afterState: {
+          status: SecurityFindingStatus.IGNORED,
+          reason_code: DEPENDABOT_WITHDRAWN_REASON,
+        },
+        metadata: {
+          run_id: params.runId,
+          repo_full_name: params.repoFullName,
+          source_alert_number: candidate.source_id,
+          reason: 'github_alert_withdrawn',
+          http_status: 410,
+        },
+      });
+
+      await tx
+        .delete(security_analysis_queue)
+        .where(
+          and(
+            eq(security_analysis_queue.finding_id, candidate.id),
+            inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
+          )
+        );
+      await tx
+        .update(security_findings)
+        .set({ analysis_status: null, updated_at: occurredAt })
+        .where(
+          and(
+            eq(security_findings.id, candidate.id),
+            eq(security_findings.analysis_status, 'pending')
+          )
+        );
+
+      return true;
+    });
+
+    if (closed) closedCount++;
+  }
+
+  return closedCount;
+}
+
 async function upsertSecurityFinding(
   db: Pick<WorkerDb, 'execute'>,
   params: {
@@ -1186,20 +1517,12 @@ async function upsertSecurityFinding(
         OR ${security_findings.platform_integration_id} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)}
       )`;
 
-  const eligibleInput = sql`
-      SELECT 1
-      FROM ${platform_integrations}
-      LEFT JOIN ${github_app_installations}
-        ON ${platform_integrations.github_installation_id} = ${github_app_installations.id}
-      WHERE ${platform_integrations.id} = ${platformIntegrationId}
-        AND ${eligibleSecuritySyncIntegration(owner)}
-        AND EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
-          WHERE lower(repository->>'full_name') = lower(${repoFullName})
-            AND jsonb_typeof(repository->'id') = 'number'
-            AND (repository->>'id') = ${providerRepositoryId}
-        )`;
+  const eligibleInput = eligibleRepositoryInputSql({
+    owner,
+    platformIntegrationId,
+    repoFullName,
+    providerRepositoryId,
+  });
 
   const proven = sql`${security_findings.provider_repository_id} = ${providerRepositoryId}`;
   const legacy = sql`${security_findings.repo_full_name} = ${repoFullName} AND ${security_findings.provider_repository_id} IS NULL`;
@@ -2787,6 +3110,19 @@ async function syncRepo(params: {
 
   await clearIntegrationAuthInvalid(database, platformIntegrationId);
 
+  const renamedCount = await renameFindingsForRepository(database, {
+    owner,
+    platformIntegrationId,
+    repoFullName,
+    repositoryId,
+  });
+  if (renamedCount > 0) {
+    console.info(`Propagated repository rename to ${renamedCount} finding(s)`, {
+      runId,
+      repo_ref: redactedRepoRef(repoFullName),
+    });
+  }
+
   const findings = fetchResult.alerts.map(alert => parseDependabotAlert(alert));
   console.info(`Fetched ${fetchResult.alerts.length} alerts, parsed ${findings.length} findings`, {
     repo_ref: redactedRepoRef(repoFullName),
@@ -2968,6 +3304,23 @@ async function syncRepo(params: {
       failureCode: 'SYNC_PARTIAL_FAILURE',
     });
   } else {
+    const withdrawnCount = await reconcileWithdrawnDependabotAlerts(database, {
+      token,
+      owner,
+      runId,
+      platformIntegrationId,
+      repoFullName,
+      repositoryId,
+      fetchedSourceIds: new Set(findings.map(finding => finding.source_id)),
+      githubFetch: githubEgress ?? undefined,
+      deadlineAt: params.deadlineAt,
+    });
+    if (withdrawnCount > 0) {
+      console.info(`Closed ${withdrawnCount} withdrawn Dependabot finding(s)`, {
+        runId,
+        repo_ref: redactedRepoRef(repoFullName),
+      });
+    }
     await recordSecurityAgentRepositorySyncSuccess(database, { owner: commandOwner, repoFullName });
   }
   return result;

@@ -25,28 +25,6 @@ declare type Queue<T> = {
   sendBatch(messages: Array<MessageSendRequest<T>>): Promise<void>;
 };
 
-/** Every method takes the `git-token-service:rpc.tokens.read` STS token as its trailing `auth`. */
-declare type GitTokenService = {
-  getToken(
-    installationId: string,
-    appType?: 'standard' | 'lite',
-    expectedIntegrationId?: string,
-    allowAuthenticationRecovery?: boolean,
-    auth?: string
-  ): Promise<string>;
-};
-
-/** The dismissal path also mints tokens restricted to one repository ID. */
-declare type DismissTokenService = GitTokenService & {
-  getRepositoryToken(
-    installationId: string,
-    appType: 'standard' | 'lite',
-    expectedIntegrationId: string,
-    repositoryId: number,
-    auth?: string
-  ): Promise<string>;
-};
-
 declare type SecretBinding = {
   get(): Promise<string>;
 };

@@ -14,6 +14,8 @@ const BOUND_CAPABILITY_PREFIX = CURRENT_CAPABILITY_PREFIX.github;
 const TASK_CAPABILITY_PREFIX = GITHUB_TASK_CAPABILITY_PREFIX;
 const CAPABILITY_PURPOSE = 'github_scm_session';
 const MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_CAPABILITY_CACHE_MAX_ENTRIES = 1000;
+const DEFAULT_CAPABILITY_CACHE_TTL_MS = 60_000;
 
 const GitHubPathPartSchema = z
   .string()
@@ -181,8 +183,105 @@ export function normalizeGitHubRepository(
   return parsed.success ? parsed.data : null;
 }
 
+type CachedCapabilityEntry = {
+  encryptionKey: string;
+  claims: GitHubSessionCapabilityClaims;
+  cachedAt: number;
+};
+
+export type GitHubSessionCapabilityCacheLookup =
+  | { state: 'hit'; claims: GitHubSessionCapabilityClaims }
+  | { state: 'expired' }
+  | { state: 'miss' };
+
+export interface GitHubSessionCapabilityCache {
+  get(capability: string, encryptionKey: string): GitHubSessionCapabilityCacheLookup;
+  set(capability: string, encryptionKey: string, claims: GitHubSessionCapabilityClaims): void;
+  invalidate(capability: string): void;
+  clear(): void;
+  readonly size: number;
+}
+
+export type GitHubSessionCapabilityCacheOptions = {
+  maxEntries?: number;
+  ttlMs?: number;
+};
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value as unknown as Record<string, unknown>)) {
+      deepFreeze(nested);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export function createGitHubSessionCapabilityCache(
+  options: GitHubSessionCapabilityCacheOptions = {}
+): GitHubSessionCapabilityCache {
+  const maxEntries = Math.max(
+    1,
+    Math.floor(options.maxEntries ?? DEFAULT_CAPABILITY_CACHE_MAX_ENTRIES)
+  );
+  const ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_CAPABILITY_CACHE_TTL_MS);
+  const entries = new Map<string, CachedCapabilityEntry>();
+
+  return {
+    get(capability, encryptionKey) {
+      const entry = entries.get(capability);
+      if (!entry) return { state: 'miss' };
+      const now = Date.now();
+      if (now - entry.cachedAt >= ttlMs) {
+        entries.delete(capability);
+        return { state: 'miss' };
+      }
+      if (entry.encryptionKey !== encryptionKey) return { state: 'miss' };
+      if (entry.claims.expiresAt <= now) {
+        entries.delete(capability);
+        return { state: 'expired' };
+      }
+      // Refresh recency without extending the insertion-based TTL.
+      entries.delete(capability);
+      entries.set(capability, entry);
+      return { state: 'hit', claims: entry.claims };
+    },
+    set(capability, encryptionKey, claims) {
+      if (entries.has(capability)) entries.delete(capability);
+      entries.set(capability, { encryptionKey, claims, cachedAt: Date.now() });
+      while (entries.size > maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    invalidate(capability) {
+      entries.delete(capability);
+    },
+    clear() {
+      entries.clear();
+    },
+    get size() {
+      return entries.size;
+    },
+  };
+}
+
+const defaultGitHubSessionCapabilityCache = createGitHubSessionCapabilityCache();
+
+export function invalidateGitHubSessionCapability(capability: string): void {
+  defaultGitHubSessionCapabilityCache.invalidate(capability);
+}
+
+export function clearGitHubSessionCapabilityCache(): void {
+  defaultGitHubSessionCapabilityCache.clear();
+}
+
 export class GitHubSessionCapabilityCodec {
-  constructor(private readonly encryptionKey: string) {}
+  constructor(
+    private readonly encryptionKey: string,
+    private readonly capabilityCache: GitHubSessionCapabilityCache = defaultGitHubSessionCapabilityCache
+  ) {}
 
   issue(subject: GitHubSessionCapabilitySubject): string {
     if (subject.outboundContainerId.length === 0) {
@@ -222,6 +321,11 @@ export class GitHubSessionCapabilityCodec {
     if (!hasCanonicalEncryptedValueFormat(encrypted)) {
       throw new GitHubSessionCapabilityError('invalid_capability');
     }
+    const cached = this.capabilityCache.get(capability, this.encryptionKey);
+    if (cached.state === 'hit') return cached.claims;
+    if (cached.state === 'expired') {
+      throw new GitHubSessionCapabilityError('expired_capability');
+    }
     let serialized: string;
     try {
       serialized = decryptWithSymmetricKey(encrypted, this.encryptionKey);
@@ -242,6 +346,8 @@ export class GitHubSessionCapabilityCodec {
     if (parsed.data.expiresAt <= Date.now()) {
       throw new GitHubSessionCapabilityError('expired_capability');
     }
-    return parsed.data;
+    const frozenClaims = deepFreeze(parsed.data);
+    this.capabilityCache.set(capability, this.encryptionKey, frozenClaims);
+    return frozenClaims;
   }
 }

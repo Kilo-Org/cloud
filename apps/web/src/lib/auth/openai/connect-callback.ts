@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { NextRequest } from 'next/server';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import {
   clearAccountLinkingSession,
@@ -241,7 +242,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     const allowed = await ensureMemberOrganizationAccess(
       principal,
       session.organizationId,
-      session.chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
+      session.chatGptScope === 'shared_services' ? ORGANIZATION_MANAGE_ROLES : undefined
     ).catch(() => null);
     if (allowed === null) {
       return linkingFailure(session.existingUserId, linkTarget.google_user_email);
@@ -301,14 +302,14 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   const orgOwner: {
     userId: string;
     organizationId: string;
-    requiredRoles: readonly ('owner' | 'admin')[] | undefined;
+    requiredRoles: typeof ORGANIZATION_MANAGE_ROLES | undefined;
     owner: OpenAiChatGptOwner;
   } | null = session.organizationId
     ? {
         userId: session.existingUserId,
         organizationId: session.organizationId,
         requiredRoles:
-          session.chatGptScope === 'shared_services' ? (['owner', 'admin'] as const) : undefined,
+          session.chatGptScope === 'shared_services' ? ORGANIZATION_MANAGE_ROLES : undefined,
         owner:
           session.chatGptScope === 'shared_services'
             ? openAiChatGptSharedServicesOwner(session.organizationId)

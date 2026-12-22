@@ -128,9 +128,11 @@ export class VerifierDO extends DurableObject<Env> {
     if (state !== stored || (savedFloor !== undefined && savedFloor !== floor)) {
       this.commitCheckpoint(state, floor);
     }
+    // Every hourly check activates the stream actor: an actor holding only parked retained rows
+    // gets its expiry wake re-armed even after eviction, not just on its first scan.
+    await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
     if (state === undefined) {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
-      await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
       if (savedFloor === undefined) {
         const legacyHead = await getRegistryDOStub(this.env).legacyHead(stream);
         legacyFloor = Math.max(legacyFloor, legacyHead ?? 0);

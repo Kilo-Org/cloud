@@ -1,6 +1,11 @@
 /** @jest-config-loader esbuild-register */
 
+import { withBlacksmith } from '@useblacksmith/jest';
 import type { Config } from 'jest';
+
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
 const config: Config = {
   testEnvironment: 'node',
@@ -89,4 +94,25 @@ const config: Config = {
   silent: process.env.JEST_SILENT === 'true',
 };
 
-export default config;
+export default useBlacksmithTestSelection
+  ? withBlacksmith(config, {
+      dependencies: {
+        // Globs resolve from repository root: map network-backed DB migrations,
+        // per-worker DB partition provisioners (run once per worker, so later
+        // tests do not enter their functions), CI service/env definitions, test
+        // bootstrap files, and pnpm patches that runtime tracking cannot see.
+        '**': [
+          'packages/db/src/migrations/**',
+          'packages/db/src/schema.ts',
+          'packages/db/src/usage-rollup.ts',
+          'apps/web/src/lib/usage-partitions.ts',
+          'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
+          'apps/web/src/tests/setup/**',
+          'apps/web/.env',
+          'apps/web/.env.test',
+          '.github/workflows/ci.yml',
+          'patches/**',
+        ],
+      },
+    })
+  : config;

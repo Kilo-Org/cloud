@@ -3594,7 +3594,7 @@
         "dataCollection": {
           "allowed": "Permesa",
           "denied": "Denegada",
-          "followSetting": "Segueix la configuració de l'extensió"
+          "followSetting": "Valor per defecte de Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

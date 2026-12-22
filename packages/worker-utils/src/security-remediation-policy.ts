@@ -1,4 +1,7 @@
-import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/app-shared/security-agent';
+import type {
+  SecurityAutomationMinSeverity,
+  SecurityRemediationAdmissionRejectionReason,
+} from '@kilocode/app-shared/security-agent';
 import type { SecurityFindingAnalysisInput } from '@kilocode/db/schema-types';
 import {
   LOWEST_SECURITY_SEVERITY_RANK,
@@ -23,7 +26,7 @@ export {
 } from '@kilocode/app-shared/security-agent';
 
 export type SecurityRemediationOrigin = 'auto_policy' | 'bulk_existing' | 'manual';
-export type SecurityRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
+export type SecurityRemediationMinSeverity = SecurityAutomationMinSeverity;
 export type SecurityRemediationSeverityRank = SecuritySeverityRank;
 
 export type SecurityRemediationConfig = {

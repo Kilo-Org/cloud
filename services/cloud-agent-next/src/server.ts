@@ -21,6 +21,7 @@ import { sessionIngestAuthHeaders } from './session-ingest-auth.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
+import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import {
@@ -557,7 +558,7 @@ function runtimeProxyHeaders(request: Request, token: string, organizationId?: s
     headers.delete(name);
   }
   const attributionHeaders = new Set([
-    'x-kilocode-feature',
+    FEATURE_HEADER,
     'x-kilocode-editorname',
     'x-kilocode-mode',
     'x-kilocode-machineid',

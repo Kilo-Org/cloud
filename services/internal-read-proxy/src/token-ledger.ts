@@ -49,9 +49,13 @@ const HISTORY_SCAN_BATCH_SIZE = 100;
 // history scan: at most this many history rows are scanned per list() call (8 queries).
 const MAX_HISTORY_SCAN_ROWS = INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY * 4;
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
-// saturate the shared 5-connection Hyperdrive origin pool.
+// saturate the shared 5-connection Hyperdrive origin pool. Each service runs its own ledger
+// (`ledger:<service>`), so a limit set here only ever bounds that service's own executions:
+// Axiom queries are one bounded HTTPS fetch each and never touch the pool, so the Axiom ledger
+// admits more of them at once without exposing any database connection.
 // 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
 const MAX_IN_FLIGHT_PER_SUBJECT = 2;
+const MAX_AXIOM_IN_FLIGHT_PER_SUBJECT = 8;
 const IN_FLIGHT_LEASE_TTL_MS = 45_000;
 // Strictly below UTS's 70-minute `revoked_before` feed retention window so any unobserved coverage
 // gap fails closed instead of letting an aged-out UTS cutoff resurrect a dormant token.
@@ -1037,7 +1041,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
         needsAlarm = true;
         return { status: 'revoked_coverage_gap' };
       }
-      const lease = this.#acquireLeaseSync(`inflight:${input.subject}`, now);
+      const lease = this.#acquireLeaseSync(
+        `inflight:${input.subject}`,
+        now,
+        input.service === 'axiom' ? MAX_AXIOM_IN_FLIGHT_PER_SUBJECT : MAX_IN_FLIGHT_PER_SUBJECT
+      );
       if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
       if (input.admittedEvent !== undefined) {
         this.#outbox.appendSync(input.admittedEvent);
@@ -1110,7 +1118,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
       const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
       if (rateLimit !== null) return rateLimit;
 
-      const lease = this.#acquireLeaseSync(`inflight:${row.subject}`, now);
+      const lease = this.#acquireLeaseSync(
+        `inflight:${row.subject}`,
+        now,
+        input.service === 'axiom' ? MAX_AXIOM_IN_FLIGHT_PER_SUBJECT : MAX_IN_FLIGHT_PER_SUBJECT
+      );
       if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
 
       this.#db
@@ -1263,7 +1275,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
   /**
    * Admits an STS workload execution on this service's ledger: expiry check, per-workload rate
    * window (`workload:<name>:<service>`), concurrency lease (`workload-inflight:<name>`; one
-   * active lease for `perf-profile`, up to `MAX_IN_FLIGHT_PER_SUBJECT` for other services), and
+   * active lease for `perf-profile`, up to `MAX_AXIOM_IN_FLIGHT_PER_SUBJECT` for Axiom and
+   * `MAX_IN_FLIGHT_PER_SUBJECT` for other services), and
    * optional `admittedEvent` outbox append in ONE synchronous transaction.
    */
   async admitWorkloadExecution(
@@ -1294,7 +1307,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
       const lease = this.#acquireLeaseSync(
         `workload-inflight:${input.workload}`,
         now,
-        input.service === 'perf-profile' ? 1 : MAX_IN_FLIGHT_PER_SUBJECT
+        input.service === 'perf-profile'
+          ? 1
+          : input.service === 'axiom'
+            ? MAX_AXIOM_IN_FLIGHT_PER_SUBJECT
+            : MAX_IN_FLIGHT_PER_SUBJECT
       );
       if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
       if (input.admittedEvent !== undefined) {

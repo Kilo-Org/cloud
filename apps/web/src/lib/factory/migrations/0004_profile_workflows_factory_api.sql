@@ -1,0 +1,2 @@
+ALTER TABLE "factory"."configuration_revisions" ADD COLUMN "workflow" jsonb;--> statement-breakpoint
+ALTER TABLE "factory"."configuration_revisions" ADD CONSTRAINT "factory_configuration_revision_workflow" CHECK ("factory"."configuration_revisions"."workflow" is null or jsonb_typeof("factory"."configuration_revisions"."workflow") = 'object');

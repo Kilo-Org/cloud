@@ -37,7 +37,7 @@ import {
 } from '../services/kilo-user-pepper';
 import { admitVerifiedUtsUser } from '../services/uts-user-admission';
 import { isDbFailureReported } from '../util/db-failure';
-import { resolveConnectionTicket } from '../dos/connection-ticket';
+import { parseConnectionTicket, resolveConnectionTicket } from '../dos/connection-ticket';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
@@ -324,7 +324,31 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       return c.json({ success: false, error: 'Missing or invalid ticket' }, 401);
     }
 
-    const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, ticket);
+    const now = Date.now();
+    const ticketParts = parseConnectionTicket(ticket);
+    if (!ticketParts || ticketParts.expiresAt <= now) {
+      return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+    }
+    let signingSecret: string;
+    try {
+      signingSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
+    } catch {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+      });
+    }
+    if (!signingSecret) {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+      });
+    }
+
+    const resolved = await resolveConnectionTicket(
+      c.env.CONNECTION_TICKET_DO,
+      ticket,
+      signingSecret,
+      now
+    );
     const consumed = resolved ? await resolved.stub.consume(resolved.secret) : null;
     if (
       !resolved ||

@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { signConnectionTicket } from '../dos/connection-ticket';
 import type { Env } from '../env';
 import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
+import { testSts } from '../sts-test-fixture';
 
 const readInterruptFence = vi.hoisted(() => vi.fn());
 const instanceForSelection = vi.hoisted(() => vi.fn());
@@ -22,8 +24,13 @@ const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
 const SID = '22222222-2222-4222-8222-222222222222';
 const INSTANCE = '33333333-3333-4333-8333-333333333333';
 
+const SECRET = 'ticket-signing-secret-for-tests';
+const OBJECT_ID = 'a'.repeat(64);
+
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://test' },
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+  STS: testSts({ NEXTAUTH_SECRET: SECRET }),
   CONNECTION_TICKET_DO: {
     newUniqueId: () => ({ toString: () => 'a'.repeat(64) }),
     idFromString: () => ({}),
@@ -54,7 +61,7 @@ const selection = {
   command: 'interrupt' as const,
 };
 
-function interrupt(body: unknown = selection) {
+function interrupt(body: unknown = selection, requestEnv: Env = env) {
   return app.request(
     '/sessions/active/scoped/interrupt',
     {
@@ -62,11 +69,11 @@ function interrupt(body: unknown = selection) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     },
-    env
+    requestEnv
   );
 }
 
-function mintTicket(body: unknown = selection) {
+function mintTicket(body: unknown = selection, requestEnv: Env = env) {
   return app.request(
     '/sessions/active/scoped/interrupt-ticket',
     {
@@ -74,7 +81,7 @@ function mintTicket(body: unknown = selection) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     },
-    env
+    requestEnv
   );
 }
 
@@ -135,7 +142,7 @@ describe('scoped interrupt dispatch', () => {
     expect(response.status).toBe(status);
   });
 
-  it('still redeems a legacy interrupt ticket', async () => {
+  it('redeems a signed interrupt ticket', async () => {
     const secret = crypto.randomUUID();
     const ticket = {
       secret,
@@ -150,15 +157,16 @@ describe('scoped interrupt dispatch', () => {
       target: { ...selection, instanceId: INSTANCE },
     };
     consumeInterrupt.mockResolvedValue(ticket);
+    const prefix = await signConnectionTicket(SECRET, OBJECT_ID, Date.now() + 60_000);
 
-    const response = await interrupt({ ticket: `${'a'.repeat(64)}.${secret}` });
+    const response = await interrupt({ ticket: `${prefix}.${secret}` });
 
     expect(response.status).toBe(204);
     expect(consumeInterrupt).toHaveBeenCalledWith(secret);
     expect(dispatchInterrupt).toHaveBeenCalledWith(ticket);
   });
 
-  it('redeems a subscription-marked legacy interrupt ticket', async () => {
+  it('redeems a subscription-marked signed interrupt ticket', async () => {
     const secret = `subscription.${crypto.randomUUID()}`;
     const ticket = {
       secret,
@@ -173,12 +181,28 @@ describe('scoped interrupt dispatch', () => {
       target: { ...selection, instanceId: INSTANCE },
     };
     consumeInterrupt.mockResolvedValue(ticket);
+    const prefix = await signConnectionTicket(SECRET, OBJECT_ID, Date.now() + 60_000, true);
 
-    const response = await interrupt({ ticket: `${'a'.repeat(64)}.${secret}` });
+    const response = await interrupt({ ticket: `${prefix}.${secret}` });
 
     expect(response.status).toBe(204);
     expect(consumeInterrupt).toHaveBeenCalledWith(secret);
     expect(dispatchInterrupt).toHaveBeenCalledWith(ticket);
+  });
+
+  it('rejects forged, expired, and unsigned interrupt tickets without consuming', async () => {
+    const secret = crypto.randomUUID();
+    const forged = await signConnectionTicket(
+      'other-signing-secret',
+      OBJECT_ID,
+      Date.now() + 60_000
+    );
+    const expired = await signConnectionTicket(SECRET, OBJECT_ID, Date.now() - 1);
+
+    expect((await interrupt({ ticket: `${forged}.${secret}` })).status).toBe(403);
+    expect((await interrupt({ ticket: `${expired}.${secret}` })).status).toBe(403);
+    expect((await interrupt({ ticket: `${OBJECT_ID}.${secret}` })).status).toBe(400);
+    expect(consumeInterrupt).not.toHaveBeenCalled();
   });
 
   it('rejects a stale roster selection before dispatching', async () => {
@@ -207,5 +231,38 @@ describe('scoped interrupt dispatch', () => {
     readInterruptFence.mockResolvedValue(null);
     expect((await mintTicket()).status).toBe(409);
     expect(mintInterrupt).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('scoped interrupt ticket signing secret availability', () => {
+  it('answers retryable without allocating or consuming when the signing secret is unavailable', async () => {
+    const newUniqueId = vi.fn(() => ({ toString: () => OBJECT_ID }));
+    const idFromString = vi.fn(() => ({}));
+    const get = vi.fn(() => ({ consumeInterrupt, mintInterrupt }));
+    const unavailableEnv = {
+      ...env,
+      STS: {
+        getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+      },
+      CONNECTION_TICKET_DO: { newUniqueId, idFromString, get },
+    } as unknown as Env;
+    const secret = crypto.randomUUID();
+    const expiredPrefix = await signConnectionTicket(SECRET, OBJECT_ID, Date.now() - 1);
+    const prefix = await signConnectionTicket(SECRET, OBJECT_ID, Date.now() + 60_000);
+
+    expect((await interrupt({ ticket: `${OBJECT_ID}.${secret}` }, unavailableEnv)).status).toBe(
+      400
+    );
+    expect((await interrupt({ ticket: `${expiredPrefix}.${secret}` }, unavailableEnv)).status).toBe(
+      403
+    );
+    expect((await mintTicket(selection, unavailableEnv)).status).toBe(503);
+    expect((await interrupt({ ticket: `${prefix}.${secret}` }, unavailableEnv)).status).toBe(503);
+
+    expect(newUniqueId).not.toHaveBeenCalled();
+    expect(idFromString).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(mintInterrupt).not.toHaveBeenCalled();
+    expect(consumeInterrupt).not.toHaveBeenCalled();
   });
 });

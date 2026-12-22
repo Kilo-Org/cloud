@@ -1,11 +1,17 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createConnectionTicket,
   isConnectionTicketFormat,
+  parseConnectionTicket,
   resolveConnectionTicket,
+  signConnectionTicket,
 } from './connection-ticket';
 
 const OBJECT_ID = 'a'.repeat(64);
+const SIGNING_SECRET = 'ticket-signing-secret-for-tests';
+const FUTURE = Date.now() + 60_000;
+const UUID = '11111111-1111-4111-8111-111111111111';
 
 function makeNamespace() {
   const stub = { consume: vi.fn(), mint: vi.fn() };
@@ -24,86 +30,197 @@ function makeNamespace() {
 
 type Namespace = ReturnType<typeof makeNamespace>['namespace'];
 
-// The middleware maps a null resolution to the same 401 as a failed consume,
-// so only a direct call shows which guard rejected the ticket.
-function resolve(namespace: Namespace, ticket: string) {
-  return resolveConnectionTicket(namespace as never, ticket);
+async function sign(
+  objectId = OBJECT_ID,
+  expiresAt = FUTURE,
+  subscriptionOnly = false,
+  secret = SIGNING_SECRET
+) {
+  return signConnectionTicket(secret, objectId, expiresAt, subscriptionOnly);
+}
+
+function resolve(namespace: Namespace, ticket: string, now = Date.now()) {
+  return resolveConnectionTicket(namespace as never, ticket, SIGNING_SECRET, now);
 }
 
 describe('createConnectionTicket', () => {
-  it('builds an opaque ticket from a unique id and a secret, and keeps the id for the stub', () => {
+  it('builds a signed opaque ticket from a unique id and a secret, and keeps the id for the stub', async () => {
     const { namespace, stub } = makeNamespace();
 
-    const created = createConnectionTicket(namespace as never);
+    const created = await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, false);
 
     expect(namespace.newUniqueId).toHaveBeenCalledTimes(1);
-    expect(created.ticket).toMatch(new RegExp(`^${OBJECT_ID}\\.[0-9a-f-]{36}$`));
+    expect(created.ticket).toMatch(
+      new RegExp(`^${OBJECT_ID}_[0-9a-f]+_[0-9a-f]{64}\\.[0-9a-f-]{36}$`)
+    );
     expect(created.ticket.endsWith(`.${created.secret}`)).toBe(true);
     expect(created.secret).not.toBe('');
+    expect(parseConnectionTicket(created.ticket)).toMatchObject({
+      objectId: OBJECT_ID,
+      expiresAt: FUTURE,
+      subscriptionOnly: false,
+    });
     created.getStub();
     expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
     expect(stub).toBeDefined();
   });
+
+  it('binds the subscription capability into the signed prefix', async () => {
+    const { namespace } = makeNamespace();
+
+    const created = await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, true);
+
+    expect(created.secret).toMatch(/^subscription\./);
+    expect(parseConnectionTicket(created.ticket)?.subscriptionOnly).toBe(true);
+  });
+
+  it('refuses to sign with an empty secret', async () => {
+    const { namespace } = makeNamespace();
+
+    await expect(createConnectionTicket(namespace as never, '', FUTURE, false)).rejects.toThrow();
+    expect(namespace.newUniqueId).not.toHaveBeenCalled();
+  });
 });
 
 describe('isConnectionTicketFormat', () => {
-  it.each([
-    ['plain', `${OBJECT_ID}.${crypto.randomUUID()}`],
-    ['subscription-only', `${OBJECT_ID}.subscription.${crypto.randomUUID()}`],
-  ])('accepts the %s format emitted by createConnectionTicket', (_name, ticket) => {
-    expect(isConnectionTicketFormat(ticket)).toBe(true);
+  it('accepts the signed plain and subscription-only formats', async () => {
+    expect(isConnectionTicketFormat(`${await sign()}.${UUID}`)).toBe(true);
+    expect(
+      isConnectionTicketFormat(`${await sign(OBJECT_ID, FUTURE, true)}.subscription.${UUID}`)
+    ).toBe(true);
   });
 
-  it.each([
-    'not-a-ticket',
-    `${OBJECT_ID}.`,
-    `${OBJECT_ID}.secret`,
-    `${OBJECT_ID}.subscription.`,
-    `${OBJECT_ID}.secret.extra`,
-    `${'a'.repeat(63)}.${crypto.randomUUID()}`,
-  ])('rejects malformed ticket %s', ticket => {
+  const malformedTickets: Array<[string, () => string | Promise<string>]> = [
+    ['unsigned legacy', () => `${OBJECT_ID}.${UUID}`],
+    ['empty secret', async () => `${await sign()}.`],
+    ['non-uuid secret', async () => `${await sign()}.secret`],
+    [
+      'uppercase uuid',
+      async () => `${await sign()}.${'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'.toUpperCase()}`,
+    ],
+    [
+      'empty subscription secret',
+      async () => `${await sign(OBJECT_ID, FUTURE, true)}.subscription.`,
+    ],
+    ['extra segment', async () => `${await sign()}.${UUID}.extra`],
+    ['short object id', () => `${'a'.repeat(63)}_${FUTURE.toString(16)}_${'a'.repeat(64)}.${UUID}`],
+    ['short mac', () => `${OBJECT_ID}_${FUTURE.toString(16)}_${'a'.repeat(63)}.${UUID}`],
+    [
+      'non-canonical expiry',
+      () => `${OBJECT_ID}_0${FUTURE.toString(16)}_${'a'.repeat(64)}.${UUID}`,
+    ],
+    ['zero expiry', () => `${OBJECT_ID}_0_${'a'.repeat(64)}.${UUID}`],
+    ['overflow expiry', () => `${OBJECT_ID}_${'f'.repeat(20)}_${'a'.repeat(64)}.${UUID}`],
+    ['over maximum length', async () => `${await sign()}.${UUID}${'0'.repeat(256)}`],
+  ];
+
+  it.each(malformedTickets)('rejects malformed ticket %s', async (_name, build) => {
+    const ticket = await build();
     expect(isConnectionTicketFormat(ticket)).toBe(false);
+    expect(parseConnectionTicket(ticket)).toBeNull();
   });
 });
 
 describe('resolveConnectionTicket', () => {
-  it('returns the secret and the stub for a well-formed ticket', () => {
+  it('returns the secret and the stub for a signed unexpired ticket', async () => {
     const { namespace } = makeNamespace();
-    const ticket = `${OBJECT_ID}.secret-value`;
+    const ticket = `${await sign()}.${UUID}`;
 
-    const resolved = resolve(namespace, ticket);
+    const resolved = await resolve(namespace, ticket);
 
     expect(resolved).not.toBeNull();
-    expect(resolved?.secret).toBe('secret-value');
+    expect(resolved?.secret).toBe(UUID);
+    expect(resolved?.subscriptionOnly).toBe(false);
     expect(resolved?.stub).toBeDefined();
+    expect(namespace.idFromString).toHaveBeenCalledWith(OBJECT_ID);
     expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
   });
 
-  it('rejects a ticket without a dot (missing secret)', () => {
+  it('rejects a forged MAC without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const ticket = `${await sign(OBJECT_ID, FUTURE, false, 'other-signing-secret')}.${UUID}`;
+
+    await expect(resolve(namespace, ticket)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a capability-stripped subscription ticket without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const prefix = await sign(OBJECT_ID, FUTURE, true);
+    const ticket = `${prefix}.${UUID}`;
+
+    await expect(resolve(namespace, ticket)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a tampered expiry without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const [, , macHex] = (await sign(OBJECT_ID, FUTURE, false)).split('_');
+    const ticket = `${OBJECT_ID}_${(FUTURE + 1_000).toString(16)}_${macHex}.${UUID}`;
+
+    await expect(resolve(namespace, ticket)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a cross-service ticket signed with the same secret without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const eventServiceMac = createHmac('sha256', SIGNING_SECRET)
+      .update(`event-service:connection-ticket:v1\0${OBJECT_ID}\0${FUTURE.toString(16)}`)
+      .digest('hex');
+    const ticket = `${OBJECT_ID}_${FUTURE.toString(16)}_${eventServiceMac}.${UUID}`;
+
+    await expect(resolve(namespace, ticket)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects an expired ticket without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const ticket = `${await sign(OBJECT_ID, FUTURE, false)}.${UUID}`;
+
+    await expect(resolve(namespace, ticket, FUTURE + 1)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty signing secret without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const ticket = `${await sign()}.${UUID}`;
+
+    await expect(
+      resolveConnectionTicket(namespace as never, ticket, '', Date.now())
+    ).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a ticket without a dot (missing secret)', async () => {
     const { namespace } = makeNamespace();
 
-    expect(resolve(namespace, crypto.randomUUID())).toBeNull();
+    await expect(resolve(namespace, crypto.randomUUID())).resolves.toBeNull();
     expect(namespace.idFromString).not.toHaveBeenCalled();
   });
 
-  it('rejects a ticket with an empty secret', () => {
+  it('rejects a ticket with extra segments', async () => {
     const { namespace } = makeNamespace();
 
-    expect(resolve(namespace, `${OBJECT_ID}.`)).toBeNull();
-  });
-
-  it('rejects a ticket with extra segments', () => {
-    const { namespace } = makeNamespace();
-
-    expect(resolve(namespace, `${OBJECT_ID}.secret.extra`)).toBeNull();
+    await expect(resolve(namespace, `${await sign()}.${UUID}.extra`)).resolves.toBeNull();
     expect(namespace.idFromString).not.toHaveBeenCalled();
   });
 
-  it('rejects an object id the namespace does not accept', () => {
+  it('rejects an object id the namespace does not accept after verifying the MAC', async () => {
     const { namespace } = makeNamespace();
+    const objectId = 'b'.repeat(64);
+    const ticket = `${await sign(objectId)}.${UUID}`;
+    namespace.idFromString.mockImplementation(() => {
+      throw new TypeError('Invalid Durable Object ID');
+    });
 
-    expect(resolve(namespace, `not-an-object-id.${crypto.randomUUID()}`)).toBeNull();
-    expect(namespace.idFromString).toHaveBeenCalledWith('not-an-object-id');
+    await expect(resolve(namespace, ticket)).resolves.toBeNull();
+    expect(namespace.idFromString).toHaveBeenCalledWith(objectId);
     expect(namespace.get).not.toHaveBeenCalled();
   });
 });

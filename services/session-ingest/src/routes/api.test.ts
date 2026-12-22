@@ -137,7 +137,10 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
       newUniqueId: vi.fn(),
     },
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    STS: testSts({ SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes' }),
+    STS: testSts({
+      SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+      NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes',
+    }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     ...overrides,
   };
@@ -6534,7 +6537,9 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ticket: string; expiresAt: number };
     expect(body).toEqual({
-      ticket: expect.stringMatching(new RegExp(`^${objectId}\\.[0-9a-f-]{36}$`)),
+      ticket: expect.stringMatching(
+        new RegExp(`^${objectId}_[0-9a-f]+_[0-9a-f]{64}\\.[0-9a-f-]{36}$`)
+      ),
       expiresAt: 1_700_000_060,
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
@@ -6548,6 +6553,24 @@ describe('api routes', () => {
       { mintId: expect.any(String), attempt: 1 }
     );
   });
+
+  it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
+    'POST %s answers retryable without allocating when the secret is unavailable',
+    async route => {
+      const env = makeTestEnv({
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
+      });
+      const res = await makeApiApp().fetch(
+        new Request(`http://local${route}`, { method: 'POST' }),
+        env
+      );
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+      expect(env.CONNECTION_TICKET_DO.newUniqueId).not.toHaveBeenCalled();
+      expect(env.CONNECTION_TICKET_DO.get).not.toHaveBeenCalled();
+    }
+  );
 
   it('POST /user/web-ticket attempts an unmarked mint once and stays retryable', async () => {
     const reset = Object.assign(new Error('Durable Object reset because its code was updated.'), {
@@ -6587,11 +6610,13 @@ describe('api routes', () => {
     'POST %s answers retryable after one slow mint settles inside the budget',
     async route => {
       const reset = Object.assign(new Error('test reset'), { retryable: true });
+      const started = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementation(
-          () => new Promise((_, reject) => setTimeout(() => reject(reset), 2_500))
-        );
+        .mockImplementation(() => {
+          started.resolve();
+          return new Promise((_, reject) => setTimeout(() => reject(reset), 2_500));
+        });
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
@@ -6603,6 +6628,7 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
+        await started.promise;
         await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
@@ -6629,9 +6655,13 @@ describe('api routes', () => {
   it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
     'POST %s logs one slow successful mint',
     async route => {
+      const started = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementation(() => new Promise<void>(resolve => setTimeout(resolve, 2_500)));
+        .mockImplementation(() => {
+          started.resolve();
+          return new Promise<void>(resolve => setTimeout(resolve, 2_500));
+        });
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'd'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
@@ -6643,6 +6673,7 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
+        await started.promise;
         await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
@@ -6665,12 +6696,19 @@ describe('api routes', () => {
   it.each(['transient_failure', 'timeout'] as const)(
     'POST /user/web-ticket identifies %s while keeping the answer retryable',
     async outcome => {
+      const started = Promise.withResolvers<void>();
       const mint =
         vi.fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>();
       if (outcome === 'timeout') {
-        mint.mockImplementation(() => new Promise<never>(() => {}));
+        mint.mockImplementation(() => {
+          started.resolve();
+          return new Promise<never>(() => {});
+        });
       } else {
-        mint.mockRejectedValue(new Error('Durable Object is overloaded. Too much data queued.'));
+        mint.mockImplementation(() => {
+          started.resolve();
+          return Promise.reject(new Error('Durable Object is overloaded. Too much data queued.'));
+        });
       }
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'c'.repeat(64) });
@@ -6683,7 +6721,8 @@ describe('api routes', () => {
           new Request('http://local/user/web-ticket', { method: 'POST' }),
           env
         );
-        await vi.advanceTimersByTimeAsync(3_000);
+        await started.promise;
+        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(3_000);
         const res = await pending;
         expect(res.status).toBe(503);
         expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });

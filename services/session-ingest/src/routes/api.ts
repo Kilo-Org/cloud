@@ -87,6 +87,7 @@ import {
   signSessionShareToken,
 } from '../services/session-share-token';
 import { requestContext } from '../request-context';
+import { readSessionIngestSecret } from '../secrets';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import {
@@ -2813,8 +2814,23 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
       'cache-control': 'no-store',
     });
   }
-  const { ticket, secret, getStub } = createConnectionTicket(
+  let signingSecret: string;
+  try {
+    signingSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
+  } catch {
+    return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503, {
+      'cache-control': 'no-store',
+    });
+  }
+  if (signingSecret === '') {
+    return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503, {
+      'cache-control': 'no-store',
+    });
+  }
+  const { ticket, secret, getStub } = await createConnectionTicket(
     c.env.CONNECTION_TICKET_DO,
+    signingSecret,
+    expiresAt,
     subscriptionOnly
   );
   const mintId = crypto.randomUUID();

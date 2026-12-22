@@ -2031,45 +2031,57 @@ describe('active-sessions-router', () => {
       });
     });
 
-    it('falls back to the ticket flow when a pre-collapse worker rejects the direct body', async () => {
-      const minted = await instancesToken({ scope: 'session-ingest:live.command' });
-      mockMintAccountToken.mockResolvedValue({
-        kind: 'ok',
-        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
-      });
-      const ticket = `${'a'.repeat(64)}.${randomUUID()}`;
-      const fetchSpy = jest
-        .spyOn(global, 'fetch')
-        .mockResolvedValueOnce(
-          new Response('{"error":"Invalid interrupt request"}', { status: 400 })
-        )
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ ticket }), {
-            status: 201,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        )
-        .mockResolvedValueOnce(new Response(null, { status: 204 }));
-      const caller = await utsCaller();
-      const input = {
-        organizationId: null,
-        sessionId: 'ses_12345678901234567890123456',
-        worktreeId: null,
-        connectionId: randomUUID(),
-        fence: randomUUID(),
-      };
+    it.each([
+      ['legacy', () => `${'a'.repeat(64)}.${randomUUID()}`],
+      [
+        'current-format',
+        () => {
+          const expires = (nowSeconds() + 5).toString(16);
+          return `${'b'.repeat(64)}_${expires}_${'c'.repeat(64)}.${randomUUID()}`;
+        },
+      ],
+    ])(
+      'falls back to the ticket flow for a %s ticket on direct-body rejection',
+      async (_label, makeTicket) => {
+        const minted = await instancesToken({ scope: 'session-ingest:live.command' });
+        mockMintAccountToken.mockResolvedValue({
+          kind: 'ok',
+          value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+        });
+        const ticket = makeTicket();
+        const fetchSpy = jest
+          .spyOn(global, 'fetch')
+          .mockResolvedValueOnce(
+            new Response('{"error":"Invalid interrupt request"}', { status: 400 })
+          )
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify({ ticket }), {
+              status: 201,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          )
+          .mockResolvedValueOnce(new Response(null, { status: 204 }));
+        const caller = await utsCaller();
+        const input = {
+          organizationId: null,
+          sessionId: 'ses_12345678901234567890123456',
+          worktreeId: null,
+          connectionId: randomUUID(),
+          fence: randomUUID(),
+        };
 
-      await expect(caller.activeSessions.interruptScopedSession(input)).resolves.toEqual({
-        interrupted: true,
-      });
-      expect(fetchSpy).toHaveBeenCalledTimes(3);
-      expect(fetchSpy.mock.calls.map(call => call[0])).toEqual([
-        `${mockWorkerUrl}/api/sessions/active/scoped/interrupt`,
-        `${mockWorkerUrl}/api/sessions/active/scoped/interrupt-ticket`,
-        `${mockWorkerUrl}/api/sessions/active/scoped/interrupt`,
-      ]);
-      expect(JSON.parse(String(fetchSpy.mock.calls[2]?.[1]?.body))).toEqual({ ticket });
-    });
+        await expect(caller.activeSessions.interruptScopedSession(input)).resolves.toEqual({
+          interrupted: true,
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+        expect(fetchSpy.mock.calls.map(call => call[0])).toEqual([
+          `${mockWorkerUrl}/api/sessions/active/scoped/interrupt`,
+          `${mockWorkerUrl}/api/sessions/active/scoped/interrupt-ticket`,
+          `${mockWorkerUrl}/api/sessions/active/scoped/interrupt`,
+        ]);
+        expect(JSON.parse(String(fetchSpy.mock.calls[2]?.[1]?.body))).toEqual({ ticket });
+      }
+    );
   });
 
   describe('list enrichment associatedPr', () => {

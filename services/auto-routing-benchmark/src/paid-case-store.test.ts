@@ -8,7 +8,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidCaseKey, PaidCaseRunRow, PaidCreditOwner } from './paid-case-store';
 import { completePaidCaseStatements } from './db';
@@ -4514,5 +4514,130 @@ describe('canonical spend and live case status', () => {
     if (newer.status === 'empty') throw new Error('expected progress');
     expect(newer.counts).toMatchObject({ queued: 1, failed: 0 });
     expect(newer.cases[0]?.status).toBe('queued');
+  });
+});
+
+describe('guarded request-case display transitions', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+  const at = '2026-12-01T00:00:00.000Z';
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (engine_identity, model, variant, rep, case_id, status,
+          generation, executor_run_id, executor_token, platform_covered, result_usable,
+          created_at, updated_at)
+        VALUES (?, ?, '', 0, ?, 'running', 2, 'run-1', 'token-1', 0, 0, ?, ?)`
+      )
+      .run(ENGINE, MODEL, CASE, at, at);
+    const rows: Array<{
+      id: string;
+      requestStatus: string;
+      rowStatus: string;
+      generation: number | null;
+    }> = [
+      { id: 'req-recorded-done', requestStatus: 'active', rowStatus: 'done', generation: 1 },
+      { id: 'req-recorded-reused', requestStatus: 'active', rowStatus: 'reused', generation: 1 },
+      { id: 'req-newer', requestStatus: 'paused', rowStatus: 'queued', generation: 5 },
+      { id: 'req-frozen', requestStatus: 'completed', rowStatus: 'queued', generation: 1 },
+      { id: 'req-live', requestStatus: 'active', rowStatus: 'running', generation: 1 },
+      { id: 'req-legacy', requestStatus: 'paused', rowStatus: 'queued', generation: null },
+    ];
+    for (const row of rows) {
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_requests (id, owner_type, owner_id, router, router_id,
+            pool_version, engine_identity, status, quote_id, estimate_microdollars,
+            maximum_microdollars, actor_user_id, context, created_at, updated_at)
+          VALUES (?, 'user', 'u', 'efficient', ?, 'v', ?, ?, 'q', 0, 0, 'u', '{}', ?, ?)`
+        )
+        .run(row.id, `router-${row.id}`, ENGINE, row.requestStatus, at, at);
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases (request_id, engine_identity, model, variant,
+            rep, case_id, status, generation, covered_by_kilo, charged_microdollars, updated_at)
+          VALUES (?, ?, ?, '', 0, ?, ?, ?, 0, 0, ?)`
+        )
+        .run(row.id, ENGINE, MODEL, CASE, row.rowStatus, row.generation, at);
+    }
+  });
+
+  afterEach(() => sqlite.close());
+
+  function statuses() {
+    return Object.fromEntries(
+      (
+        sqlite
+          .prepare(
+            `SELECT request_id, status, reason FROM paid_benchmark_request_cases
+            ORDER BY request_id`
+          )
+          .all() as Array<{ request_id: string; status: string; reason: string | null }>
+      ).map(row => [row.request_id, row] as const)
+    );
+  }
+
+  it('cancel moves only live rows of live requests at or below the canonical generation', async () => {
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: 2 },
+        reason: 'cancelled',
+        transitionId: 'transition-cancel',
+        now: Date.parse(at),
+      })
+    );
+    expect(statuses()).toMatchObject({
+      'req-recorded-done': { status: 'done' },
+      'req-recorded-reused': { status: 'reused' },
+      'req-newer': { status: 'queued' },
+      'req-frozen': { status: 'queued' },
+      'req-live': { status: 'paused', reason: 'cancelled' },
+      'req-legacy': { status: 'paused', reason: 'cancelled' },
+    });
+  });
+
+  it('terminalize moves only live rows of live requests at or below the canonical generation', async () => {
+    await db.batch(
+      terminalizeCaseGenerationStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: 2 },
+        reason: 'limit reached',
+        transitionId: 'transition-limit',
+        now: Date.parse(at),
+      })
+    );
+    expect(statuses()).toMatchObject({
+      'req-recorded-done': { status: 'done' },
+      'req-recorded-reused': { status: 'reused' },
+      'req-newer': { status: 'queued' },
+      'req-frozen': { status: 'queued' },
+      'req-live': { status: 'failed', reason: 'limit reached' },
+      'req-legacy': { status: 'failed', reason: 'limit reached' },
+    });
+  });
+
+  it('unfunded pause moves only live rows of live requests at or below the canonical generation', async () => {
+    await db.batch(
+      pausePaidUnfundedCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: 2 },
+        funderRequestId: 'req-live',
+        transitionId: 'transition-no-funds',
+        now: Date.parse(at),
+      })
+    );
+    expect(statuses()).toMatchObject({
+      'req-recorded-done': { status: 'done' },
+      'req-recorded-reused': { status: 'reused' },
+      'req-newer': { status: 'queued' },
+      'req-frozen': { status: 'queued' },
+      'req-live': { status: 'paused', reason: 'no_funds' },
+      'req-legacy': { status: 'paused', reason: 'no_funds' },
+    });
   });
 });

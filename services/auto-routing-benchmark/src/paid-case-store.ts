@@ -430,6 +430,60 @@ export function liveRequestCaseRunJoinSql(requestCaseAlias: string, runAlias: st
 }
 
 /**
+ * Shared guard for a display row a case-run-driven writer may still move: the row is still
+ * live (`queued`/`running`), its owning request is live (`preparing`/`active`/`paused`), and
+ * its recorded generation is null or not newer than the canonical generation. A recorded
+ * `done`/`reused`/`paused` row, a frozen terminal-request row, and a newer-generation row are
+ * never overwritten by a late or replayed transition. `rowStatusesSql` lets the late-result
+ * promotion target its recorded `failed` rows while reusing the same request/generation guard.
+ */
+export function mutableRequestCaseDisplayGuardSql(
+  requestCaseAlias: string,
+  canonicalGenerationSql: string,
+  rowStatusesSql: string = `('queued', 'running')`
+): string {
+  const rc = requestCaseAlias;
+  return `${rc}.status IN ${rowStatusesSql}
+    AND (${rc}.generation IS NULL OR ${rc}.generation <= ${canonicalGenerationSql})
+    AND EXISTS (
+      SELECT 1 FROM paid_benchmark_requests AS req
+      WHERE req.id = ${rc}.request_id AND req.status IN ${LIVE_REQUEST_CASE_STATUSES_SQL}
+    )`;
+}
+
+/** Shared SET clause for a canonical display transition, paired with its guard. */
+export function canonicalRequestCaseDisplayTransitionSql(input: {
+  requestCaseAlias: string;
+  canonicalGenerationSql: string;
+  statusSql: string;
+  reasonSql: string;
+  updatedAtSql: string;
+  rowStatusesSql?: string;
+}): { setSql: string; guardSql: string } {
+  return {
+    setSql: `SET status = ${input.statusSql}, reason = ${input.reasonSql}, updated_at = ${input.updatedAtSql}`,
+    guardSql: mutableRequestCaseDisplayGuardSql(
+      input.requestCaseAlias,
+      input.canonicalGenerationSql,
+      input.rowStatusesSql
+    ),
+  };
+}
+
+/** Canonical status/reason expressions for a terminal `benchmark_case_runs` row. */
+export function canonicalTerminalRequestCaseValuesSql(
+  runAlias: string,
+  unusableReasonSql: string
+): { statusSql: string; reasonSql: string } {
+  const run = runAlias;
+  return {
+    statusSql: `CASE WHEN ${run}.result_usable = 1 THEN 'done' ELSE 'failed' END`,
+    reasonSql: `CASE WHEN ${run}.result_usable = 1 THEN NULL
+      ELSE COALESCE(${run}.failure_reason, ${unusableReasonSql}) END`,
+  };
+}
+
+/**
  * Grouped status counts for a request-case selection. Rows whose displayed status is the
  * recorded one (request-closed rows and recorded `reused`/`done`/`paused` rows) stay on the
  * covering request/status index with no case-run join; only a live request's remaining rows
@@ -2266,6 +2320,13 @@ function terminalTransitionStatements(
   const runStatus = `(SELECT status FROM benchmark_case_runs WHERE ${caseKeyPredicate()})`;
   const runSettlement = `(SELECT settlement_id FROM benchmark_case_runs
     WHERE ${caseKeyPredicate()})`;
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    statusSql: '?',
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -2317,12 +2378,25 @@ function terminalTransitionStatements(
       ),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = ?, reason = ?, updated_at = ?
-        WHERE ${caseKeyPredicate()}
-          AND COALESCE(${runSettlement}, '') = ?`
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS run
+        WHERE ${caseKeyPredicate('rc')}
+          AND run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND run.settlement_id = ?
+          AND run.generation = ?
+          AND ${transition.guardSql}`
       )
-      .bind(input.requestCaseStatus, input.reason, at, ...key, ...key, input.transitionId),
+      .bind(
+        input.requestCaseStatus,
+        input.reason,
+        at,
+        ...key,
+        input.transitionId,
+        input.generation.generation
+      ),
   ];
 }
 
@@ -2436,6 +2510,13 @@ export function pausePaidUnfundedCaseStatements(
       AND (mine.status IN ('queued', 'running')
         OR (mine.status = 'paused' AND mine.reason = 'no_funds'))
   )`;
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    statusSql: "'paused'",
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -2509,17 +2590,19 @@ export function pausePaidUnfundedCaseStatements(
       ),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = 'paused', reason = ?, updated_at = ?
-        WHERE ${caseKeyPredicate()} AND status IN ('queued', 'running')
-          AND EXISTS (
-            SELECT 1 FROM benchmark_case_runs AS stopped
-            WHERE stopped.engine_identity = ? AND stopped.model = ?
-              AND stopped.variant = ? AND stopped.rep = ? AND stopped.case_id = ?
-              AND stopped.status = 'paused' AND stopped.settlement_id = ?
-          )`
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS run
+        WHERE ${caseKeyPredicate('rc')}
+          AND run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND run.status = 'paused'
+          AND run.settlement_id = ?
+          AND run.generation = ?
+          AND ${transition.guardSql}`
       )
-      .bind(reason, at, ...key, ...key, input.transitionId),
+      .bind(reason, at, ...key, input.transitionId, input.generation.generation),
     db
       .prepare(
         `UPDATE paid_benchmark_requests
@@ -2738,6 +2821,13 @@ export function terminalizeCaseGenerationStatements(
       AND stopped.rep = ? AND stopped.case_id = ?
       AND stopped.status = 'cancelled' AND stopped.settlement_id = ?
   )`;
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    statusSql: "'failed'",
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -2768,13 +2858,19 @@ export function terminalizeCaseGenerationStatements(
       .bind(at, ...key, input.generation.generation, ...key, input.transitionId),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = 'failed', reason = ?, updated_at = ?
-        WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-          AND status IN ('queued', 'running')
-          AND ${stopped}`
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS run
+        WHERE ${caseKeyPredicate('rc')}
+          AND run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND run.status = 'cancelled'
+          AND run.settlement_id = ?
+          AND run.generation = ?
+          AND ${transition.guardSql}`
       )
-      .bind(input.reason, at, ...key, ...key, input.transitionId),
+      .bind(input.reason, at, ...key, input.transitionId, input.generation.generation),
   ];
 }
 
@@ -2976,7 +3072,7 @@ export const CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL = `
       AND request_case.variant = case_run.variant
       AND request_case.rep = case_run.rep
       AND request_case.case_id = case_run.case_id
-      AND request_case.status IN ('queued', 'running')
+      AND ${mutableRequestCaseDisplayGuardSql('request_case', 'case_run.generation')}
   )
 `;
 
@@ -3185,14 +3281,16 @@ export const CLOSE_DISCARDED_PAYERS_SQL = `
 export const CLOSE_DISCARDED_REQUEST_CASES_SQL = `
   UPDATE paid_benchmark_request_cases
   SET status = 'failed', reason = ?1, updated_at = ?2
-  WHERE engine_identity = ?3 AND model = ?4 AND variant = ?5 AND rep = ?6 AND case_id = ?7
-    AND status IN ('queued', 'running')
-    AND EXISTS (
-      SELECT 1 FROM benchmark_case_runs AS case_run
-      WHERE case_run.engine_identity = ?3 AND case_run.model = ?4
-        AND case_run.variant = ?5 AND case_run.rep = ?6 AND case_run.case_id = ?7
-        AND case_run.status = 'failed' AND case_run.settlement_id = ?8
-    )
+  FROM benchmark_case_runs AS case_run
+  WHERE paid_benchmark_request_cases.engine_identity = ?3
+    AND paid_benchmark_request_cases.model = ?4
+    AND paid_benchmark_request_cases.variant = ?5
+    AND paid_benchmark_request_cases.rep = ?6
+    AND paid_benchmark_request_cases.case_id = ?7
+    AND case_run.engine_identity = ?3 AND case_run.model = ?4
+    AND case_run.variant = ?5 AND case_run.rep = ?6 AND case_run.case_id = ?7
+    AND case_run.status = 'failed' AND case_run.settlement_id = ?8
+    AND ${mutableRequestCaseDisplayGuardSql('paid_benchmark_request_cases', 'case_run.generation')}
 `;
 
 /**
@@ -3780,12 +3878,13 @@ export function syncPaidRequestCaseDisplayStatements(
   const at = iso(input.now ?? Date.now());
   const caseKeyJoin = `run.engine_identity = rc.engine_identity
     AND run.model = rc.model AND run.variant = rc.variant
-    AND run.rep = rc.rep AND run.case_id = rc.case_id
-    AND (rc.generation IS NULL OR rc.generation <= run.generation)
-    AND EXISTS (
-      SELECT 1 FROM paid_benchmark_requests AS req
-      WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
-    )`;
+    AND run.rep = rc.rep AND run.case_id = rc.case_id`;
+  const terminal = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    ...canonicalTerminalRequestCaseValuesSql('run', '?'),
+    updatedAtSql: '?',
+  });
   return [
     // A terminal row whose measurement later proves usable. Only `failed` is a candidate, and
     // only a usable run matches, so a settled row is never touched again.
@@ -3795,22 +3894,20 @@ export function syncPaidRequestCaseDisplayStatements(
         SET status = 'done', reason = NULL, updated_at = ?
         FROM benchmark_case_runs AS run
         WHERE ${caseKeyJoin}
-          AND rc.request_id = ? AND rc.status = 'failed'
-          AND run.status IN ('settled', 'failed') AND run.result_usable = 1`
+          AND rc.request_id = ? AND run.status IN ('settled', 'failed')
+          AND run.result_usable = 1
+          AND ${mutableRequestCaseDisplayGuardSql('rc', 'run.generation', "('failed')")}`
       )
       .bind(at, input.requestId),
     // A live display row whose canonical run is already terminal.
     db
       .prepare(
         `UPDATE paid_benchmark_request_cases AS rc
-        SET status = CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END,
-          reason = CASE WHEN run.result_usable = 1 THEN NULL
-            ELSE COALESCE(run.failure_reason, ?) END,
-          updated_at = ?
+        ${terminal.setSql}
         FROM benchmark_case_runs AS run
         WHERE ${caseKeyJoin}
-          AND rc.request_id = ? AND rc.status IN ('queued', 'running')
-          AND run.status IN ('settled', 'failed')`
+          AND rc.request_id = ? AND run.status IN ('settled', 'failed')
+          AND ${terminal.guardSql}`
       )
       .bind(PAID_CASE_UNUSABLE_REASON, at, input.requestId),
   ];

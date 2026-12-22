@@ -66,6 +66,9 @@ import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import {
   PAID_CASE_UNUSABLE_REASON,
+  canonicalRequestCaseDisplayTransitionSql,
+  canonicalTerminalRequestCaseValuesSql,
+  mutableRequestCaseDisplayGuardSql,
   platformCoverageStatements,
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
@@ -1530,10 +1533,12 @@ export function completePaidCaseStatements(
   ] as const;
   const displayKeyPredicate = `rc.engine_identity = ? AND rc.model = ? AND rc.variant = ?
     AND rc.rep = ? AND rc.case_id = ?`;
-  const liveRequestScalar = `EXISTS (
-    SELECT 1 FROM paid_benchmark_requests AS req
-    WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
-  )`;
+  const terminalDisplay = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    ...canonicalTerminalRequestCaseValuesSql('run', '?'),
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -1571,10 +1576,7 @@ export function completePaidCaseStatements(
     db
       .prepare(
         `UPDATE paid_benchmark_request_cases AS rc
-        SET status = CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END,
-          reason = CASE WHEN run.result_usable = 1 THEN NULL
-            ELSE COALESCE(run.failure_reason, ?) END,
-          updated_at = ?
+        ${terminalDisplay.setSql}
         FROM benchmark_case_runs AS run
         WHERE run.engine_identity = rc.engine_identity
           AND run.model = rc.model AND run.variant = rc.variant
@@ -1582,17 +1584,14 @@ export function completePaidCaseStatements(
           AND ${displayKeyPredicate}
           -- Older-generation display rows still follow the canonical slot once a newer
           -- generation settles it; only rows from a newer generation stay untouched.
-          AND (rc.generation IS NULL OR rc.generation <= ?)
-          AND rc.status IN ('queued', 'running')
           AND run.status IN ('settled', 'failed')
           AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
-          AND ${liveRequestScalar}`
+          AND ${terminalDisplay.guardSql}`
       )
       .bind(
         PAID_CASE_UNUSABLE_REASON,
         at,
         ...keyBindings,
-        input.generation.generation,
         input.generation.runId,
         input.generation.token,
         input.generation.generation
@@ -1608,16 +1607,13 @@ export function completePaidCaseStatements(
           AND ${displayKeyPredicate}
           -- A usable canonical result is shared by every request that joined this slot,
           -- including an older generation reclaimed by a newer one.
-          AND (rc.generation IS NULL OR rc.generation <= ?)
-          AND rc.status = 'failed'
           AND run.status IN ('settled', 'failed') AND run.result_usable = 1
           AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
-          AND ${liveRequestScalar}`
+          AND ${mutableRequestCaseDisplayGuardSql('rc', 'run.generation', "('failed')")}`
       )
       .bind(
         at,
         ...keyBindings,
-        input.generation.generation,
         input.generation.runId,
         input.generation.token,
         input.generation.generation
@@ -1674,6 +1670,13 @@ export function failPaidCasesForUnavailablePairStatements(
   //    this batch move. Covered, settled, completed and later generations keep their state.
   // A scheduler caller additionally fences both writes on its own live claim, so a stale
   // claim can never terminalize a link another pass is about to measure.
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'case_run.generation',
+    statusSql: "'failed'",
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -1691,21 +1694,17 @@ export function failPaidCasesForUnavailablePairStatements(
       .bind(input.reason, at, input.transitionId, at, ...pairBindings, ...claimBindings),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = 'failed', reason = ?, updated_at = ?
-        WHERE ${pairPredicate}
-          AND status IN ('queued', 'running')
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS case_run
+        WHERE rc.engine_identity = ? AND rc.model = ? AND rc.variant = ?
           AND ${claimPredicate}
-          AND EXISTS (
-            SELECT 1 FROM benchmark_case_runs AS case_run
-            WHERE case_run.engine_identity = paid_benchmark_request_cases.engine_identity
-              AND case_run.model = paid_benchmark_request_cases.model
-              AND case_run.variant = paid_benchmark_request_cases.variant
-              AND case_run.rep = paid_benchmark_request_cases.rep
-              AND case_run.case_id = paid_benchmark_request_cases.case_id
-              AND case_run.status = 'failed'
-              AND case_run.settlement_id = ?
-          )`
+          AND case_run.engine_identity = rc.engine_identity
+          AND case_run.model = rc.model AND case_run.variant = rc.variant
+          AND case_run.rep = rc.rep AND case_run.case_id = rc.case_id
+          AND case_run.status = 'failed'
+          AND case_run.settlement_id = ?
+          AND ${transition.guardSql}`
       )
       .bind(input.reason, at, ...pairBindings, ...claimBindings, input.transitionId),
   ];

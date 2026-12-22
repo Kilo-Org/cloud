@@ -44,6 +44,10 @@ export type AccessibleKiloSession = AccessibleSession & {
 /** Established name used by Cloud Agent consumers. */
 export type AccessibleCloudAgentSession = AccessibleSession;
 
+export type AccessibleCloudAgentSessionWithWorktree = AccessibleCloudAgentSession & {
+  worktreeId: string | null;
+};
+
 type SessionAccessDb = Pick<WorkerDb, 'select'>;
 
 type AccessibleCloudAgentSessionQuery = {
@@ -65,6 +69,10 @@ type AccessibleSessionQuery = AccessibleCloudAgentSessionQuery | AccessibleKiloS
 export type ManifestMember = {
   sessionId: string;
   cloudAgentSessionId: string;
+};
+
+type LegacyAccessibleSessionRow = AccessibleKiloSession & {
+  cloudAgentWorktreeId: string | null;
 };
 
 type ManifestWorkspaceRow = {
@@ -198,7 +206,7 @@ async function readManifestWorkspaceForKiloSession(
 async function queryLegacyAccessibleSession(
   db: SessionAccessDb,
   query: AccessibleSessionQuery
-): Promise<AccessibleKiloSession | null> {
+): Promise<LegacyAccessibleSessionRow | null> {
   const membershipJoin = organizationMembershipJoinCondition({
     kiloUserId: query.kiloUserId,
     organizationIdColumn: cli_sessions_v2.organization_id,
@@ -224,6 +232,7 @@ async function queryLegacyAccessibleSession(
       kiloSessionId: cli_sessions_v2.session_id,
       organizationId: cli_sessions_v2.organization_id,
       cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
+      cloudAgentWorktreeId: cli_sessions_v2.cloud_agent_worktree_id,
     })
     .from(cli_sessions_v2)
     .leftJoin(organization_memberships, membershipJoin)
@@ -249,20 +258,38 @@ async function queryLegacyAccessibleSession(
   return rows[0] ?? null;
 }
 
-export async function queryAccessibleCloudAgentSession(
+export async function queryAccessibleCloudAgentSessionWithWorktree(
   db: SessionAccessDb,
   query: AccessibleCloudAgentSessionQuery
-): Promise<AccessibleCloudAgentSession | null> {
+): Promise<AccessibleCloudAgentSessionWithWorktree | null> {
   const workspace = await readManifestWorkspaceForCloudAgentSession(db, query);
   if (workspace !== null) {
     const member = manifestMembers(workspace.session_manifest).find(
       entry => entry.cloudAgentSessionId === query.cloudAgentSessionId
     );
     if (member !== undefined) {
-      return { kiloSessionId: member.sessionId, organizationId: workspace.organization_id };
+      return {
+        kiloSessionId: member.sessionId,
+        organizationId: workspace.organization_id,
+        worktreeId: workspace.worktree_id,
+      };
     }
   }
   const session = await queryLegacyAccessibleSession(db, query);
+  return session
+    ? {
+        kiloSessionId: session.kiloSessionId,
+        organizationId: session.organizationId,
+        worktreeId: session.cloudAgentWorktreeId ?? null,
+      }
+    : null;
+}
+
+export async function queryAccessibleCloudAgentSession(
+  db: SessionAccessDb,
+  query: AccessibleCloudAgentSessionQuery
+): Promise<AccessibleCloudAgentSession | null> {
+  const session = await queryAccessibleCloudAgentSessionWithWorktree(db, query);
   return session
     ? { kiloSessionId: session.kiloSessionId, organizationId: session.organizationId }
     : null;
@@ -753,7 +780,14 @@ async function queryAccessibleSession(
         };
       }
     }
-    return queryLegacyAccessibleSession(db, query);
+    const legacy = await queryLegacyAccessibleSession(db, query);
+    return legacy
+      ? {
+          kiloSessionId: legacy.kiloSessionId,
+          organizationId: legacy.organizationId,
+          cloudAgentSessionScopeId: legacy.cloudAgentSessionScopeId,
+        }
+      : null;
   }
 
   // A child session is not a manifest member: the legacy row is the only place that records it.
@@ -774,5 +808,12 @@ async function queryAccessibleSession(
       };
     }
   }
-  return queryLegacyAccessibleSession(db, query);
+  const legacy = await queryLegacyAccessibleSession(db, query);
+  return legacy
+    ? {
+        kiloSessionId: legacy.kiloSessionId,
+        organizationId: legacy.organizationId,
+        cloudAgentSessionScopeId: legacy.cloudAgentSessionScopeId,
+      }
+    : null;
 }

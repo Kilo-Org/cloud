@@ -42,7 +42,11 @@ import {
   isRetryableGitLabRepositoriesFailure,
   sanitizeGitLabErrorName,
 } from '@/lib/cloud-agent/gitlab-repositories-failure';
-import { orderRepositoriesByUsage } from '@/lib/cloud-agent/order-repositories';
+import {
+  fetchRepositoryUsageByKey,
+  orderRepositoriesByUsage,
+  sortRepositoriesByUsage,
+} from '@/lib/cloud-agent/order-repositories';
 import {
   listProviderRepositoryBranches,
   ProviderBranchListingSchema,
@@ -268,13 +272,151 @@ async function assertOrganizationOwnsSession(params: {
       message: 'Organization does not own this session',
     });
   }
-  if (params.expectedWorktreeId !== undefined) {
+  if (
+    params.expectedWorktreeId !== undefined &&
+    sessionOwnership.worktreeId !== params.expectedWorktreeId
+  ) {
     await assertSessionWorktree(db, {
       kiloSessionId: sessionOwnership.kiloSessionId,
       cloudAgentSessionId: params.cloudAgentSessionId,
       expectedWorktreeId: params.expectedWorktreeId,
     });
   }
+}
+
+type PrepareSessionGitParams = {
+  githubRepo?: string;
+  githubIntegrationId?: string;
+  gitUrl?: string;
+  platform?: 'github' | 'gitlab' | 'bitbucket';
+  bitbucketWorkspaceUuid?: string;
+  bitbucketRepositoryUuid?: string;
+};
+
+type PrepareSessionRepositoryResolution = {
+  gitParams: PrepareSessionGitParams;
+  repository: StackedWorkspaceRepository | undefined;
+};
+
+async function resolveNonStackedOrganizationRepositoryParams(params: {
+  organizationId: string;
+  userId: string;
+  gitlabProject: string | undefined;
+  expectedGitLabInstanceUrl: string | undefined;
+  githubRepo: string | undefined;
+  githubIntegrationId: string | undefined;
+  bitbucketRepo: { fullName: string; workspaceUuid: string; repositoryUuid: string } | undefined;
+  publicRepoUrl: string | undefined;
+}): Promise<PrepareSessionRepositoryResolution> {
+  const { organizationId, userId, gitlabProject, expectedGitLabInstanceUrl } = params;
+
+  if (gitlabProject) {
+    let projectAvailable: boolean;
+    try {
+      projectAvailable = await validateGitLabRepoAccessForOrganization(
+        organizationId,
+        userId,
+        gitlabProject
+      );
+    } catch (error) {
+      // One failure, one report: the procedure throws the classified cause
+      // and the tRPC Sentry middleware captures that answer. An inner
+      // capture here would file the same request twice. The helper already
+      // wrote the one structured line that names the failure class.
+      //
+      // Only the classified error travels as the linked exception; a raw
+      // error here could carry transport details such as a self-managed
+      // instance hostname or certificate name into the Sentry report. An
+      // unclassified error keeps a name-only cause.
+      const classified = error instanceof GitLabRepositoriesFetchError;
+      const retryable = classified && isRetryableGitLabRepositoriesFailure(error.failure);
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: retryable
+          ? GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE
+          : GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE,
+        cause: classified
+          ? error
+          : new Error(`GitLab project validation failed with ${sanitizeGitLabErrorName(error)}`),
+      });
+    }
+    if (!projectAvailable) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message:
+          "That GitLab project is not available through this organization's GitLab integration.",
+      });
+    }
+
+    const instanceUrl = await getGitLabInstanceUrlForOrganization(organizationId);
+    if (
+      expectedGitLabInstanceUrl &&
+      expectedGitLabInstanceUrl !== normalizeGitLabInstanceUrl(instanceUrl)
+    ) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'The connected GitLab instance does not match the source repository.',
+      });
+    }
+    const gitUrl = buildGitLabCloneUrl(gitlabProject, instanceUrl);
+    return {
+      gitParams: { gitUrl, platform: PLATFORM.GITLAB },
+      repository: { platform: 'gitlab', fullName: gitlabProject, canonicalUrl: gitUrl },
+    };
+  }
+
+  if (params.bitbucketRepo) {
+    const bitbucketRepo = params.bitbucketRepo;
+    const canonicalUrl = `https://bitbucket.org/${bitbucketRepo.fullName}.git`;
+    return {
+      gitParams: {
+        gitUrl: canonicalUrl,
+        platform: PLATFORM.BITBUCKET,
+        bitbucketWorkspaceUuid: bitbucketRepo.workspaceUuid,
+        bitbucketRepositoryUuid: bitbucketRepo.repositoryUuid,
+      },
+      repository: {
+        platform: 'bitbucket',
+        fullName: bitbucketRepo.fullName,
+        canonicalUrl,
+      },
+    };
+  }
+
+  if (params.publicRepoUrl) {
+    if (!isPublicRepoUrlEnabled()) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Public repository URLs are only available in local development',
+      });
+    }
+    const publicRepoUrl = params.publicRepoUrl;
+    return {
+      gitParams: { gitUrl: publicRepoUrl },
+      repository: { platform: 'git', fullName: publicRepoUrl, canonicalUrl: publicRepoUrl },
+    };
+  }
+
+  const gitParams = await resolveGitHubPrepareParams({
+    userId,
+    organizationId,
+    githubRepo: params.githubRepo,
+    ...(params.githubIntegrationId === undefined
+      ? {}
+      : { githubIntegrationId: params.githubIntegrationId }),
+  });
+  if (!params.githubRepo) return { gitParams, repository: undefined };
+  return {
+    gitParams,
+    repository: {
+      platform: 'github',
+      fullName: params.githubRepo,
+      canonicalUrl: `https://github.com/${params.githubRepo}`,
+      ...(gitParams.githubIntegrationId
+        ? { githubIntegrationId: gitParams.githubIntegrationId }
+        : {}),
+    },
+  };
 }
 
 // Extend base schemas with organizationId for organization context
@@ -499,29 +641,6 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
                 }),
           }
         : undefined;
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
-      const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
-        fromDb: db,
-        user: ctx.user,
-        modelId: input.model,
-        organizationId: input.organizationId,
-      });
-      const sidebarParentAdmission =
-        ctx.scopedUtsBrowserSession === true &&
-        !ctx.cloudAgentAuthority &&
-        !ctx.headersList?.has('authorization')
-          ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE, input.organizationId)
-          : undefined;
-      const client = createCloudAgentNextClientForModel(authToken, {
-        ...eligibility,
-        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
-        ...(sidebarParentAdmission === undefined ? {} : { sidebarParentAdmission }),
-      });
-
       const {
         gitlabProject,
         expectedGitLabInstanceUrl,
@@ -536,33 +655,67 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         ...restInput
       } = input;
 
-      const stackedParent =
+      // Independent read-only preflight stages all start together; the Worker
+      // client still waits for every one of them before construction.
+      const repositoryPreflight =
         stackOnWorktreeId === undefined
-          ? undefined
-          : await resolveStackedWorkspaceSource({
-              db,
-              client: ctx.cloudAgentAuthority
-                ? { getSession: id => client.getSession(id, organizationId, stackOnWorktreeId) }
-                : client,
-              userId: ctx.user.id,
+          ? resolveNonStackedOrganizationRepositoryParams({
               organizationId,
-              worktreeId: stackOnWorktreeId,
-            });
+              userId: ctx.user.id,
+              gitlabProject,
+              expectedGitLabInstanceUrl,
+              githubRepo,
+              githubIntegrationId,
+              bitbucketRepo,
+              publicRepoUrl,
+            }).then(resolution => ({ kind: 'resolved' as const, resolution }))
+          : Promise.resolve({ kind: 'stacked' as const, worktreeId: stackOnWorktreeId });
+
+      const [authToken, eligibility, sidebarParentAdmission, resolvedRepository] =
+        await Promise.all([
+          createCloudAgentControlToken(ctx.user, ctx.headersList, organizationId),
+          computeCloudAgentNextBalanceCheckEligibility({
+            fromDb: db,
+            user: ctx.user,
+            modelId: input.model,
+            organizationId,
+          }),
+          ctx.scopedUtsBrowserSession === true &&
+          !ctx.cloudAgentAuthority &&
+          !ctx.headersList?.has('authorization')
+            ? mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE, organizationId)
+            : Promise.resolve(undefined),
+          repositoryPreflight,
+        ]);
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...eligibility,
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+        ...(sidebarParentAdmission === undefined ? {} : { sidebarParentAdmission }),
+      });
 
       // Profile resolution happens inside cloud-agent-next. Tokens are resolved
       // there as well via GIT_TOKEN_SERVICE. We forward profileId + inline
       // envVars/setupCommands/mcpServers overrides unchanged.
-      let gitParams: {
-        githubRepo?: string;
-        githubIntegrationId?: string;
-        gitUrl?: string;
-        platform?: 'github' | 'gitlab' | 'bitbucket';
-        bitbucketWorkspaceUuid?: string;
-        bitbucketRepositoryUuid?: string;
-      };
+      let gitParams: PrepareSessionGitParams;
       let repository: StackedWorkspaceRepository | undefined;
+      let stackedParent: Awaited<ReturnType<typeof resolveStackedWorkspaceSource>> | undefined;
 
-      if (stackedParent) {
+      if (resolvedRepository.kind === 'resolved') {
+        gitParams = resolvedRepository.resolution.gitParams;
+        repository = resolvedRepository.resolution.repository;
+      } else {
+        stackedParent = await resolveStackedWorkspaceSource({
+          db,
+          client: ctx.cloudAgentAuthority
+            ? {
+                getSession: id =>
+                  client.getSession(id, organizationId, resolvedRepository.worktreeId),
+              }
+            : client,
+          userId: ctx.user.id,
+          organizationId,
+          worktreeId: resolvedRepository.worktreeId,
+        });
         assertSuppliedRepositoryMatchesParent({
           supplied: {
             githubRepo,
@@ -602,97 +755,6 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             code: 'PRECONDITION_FAILED',
             message: 'That workspace has no provider branch to stack on.',
           });
-        }
-      } else if (gitlabProject) {
-        let projectAvailable: boolean;
-        try {
-          projectAvailable = await validateGitLabRepoAccessForOrganization(
-            organizationId,
-            ctx.user.id,
-            gitlabProject
-          );
-        } catch (error) {
-          // One failure, one report: the procedure throws the classified cause
-          // and the tRPC Sentry middleware captures that answer. An inner
-          // capture here would file the same request twice. The helper already
-          // wrote the one structured line that names the failure class.
-          //
-          // Only the classified error travels as the linked exception; a raw
-          // error here could carry transport details such as a self-managed
-          // instance hostname or certificate name into the Sentry report. An
-          // unclassified error keeps a name-only cause.
-          const classified = error instanceof GitLabRepositoriesFetchError;
-          const retryable = classified && isRetryableGitLabRepositoriesFailure(error.failure);
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: retryable
-              ? GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE
-              : GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE,
-            cause: classified
-              ? error
-              : new Error(
-                  `GitLab project validation failed with ${sanitizeGitLabErrorName(error)}`
-                ),
-          });
-        }
-        if (!projectAvailable) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message:
-              "That GitLab project is not available through this organization's GitLab integration.",
-          });
-        }
-
-        const instanceUrl = await getGitLabInstanceUrlForOrganization(organizationId);
-        if (
-          expectedGitLabInstanceUrl &&
-          expectedGitLabInstanceUrl !== normalizeGitLabInstanceUrl(instanceUrl)
-        ) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: 'The connected GitLab instance does not match the source repository.',
-          });
-        }
-        const gitUrl = buildGitLabCloneUrl(gitlabProject, instanceUrl);
-        gitParams = { gitUrl, platform: PLATFORM.GITLAB };
-        repository = { platform: 'gitlab', fullName: gitlabProject, canonicalUrl: gitUrl };
-      } else if (bitbucketRepo) {
-        gitParams = {
-          gitUrl: `https://bitbucket.org/${bitbucketRepo.fullName}.git`,
-          platform: PLATFORM.BITBUCKET,
-          bitbucketWorkspaceUuid: bitbucketRepo.workspaceUuid,
-          bitbucketRepositoryUuid: bitbucketRepo.repositoryUuid,
-        };
-        repository = {
-          platform: 'bitbucket',
-          fullName: bitbucketRepo.fullName,
-          canonicalUrl: `https://bitbucket.org/${bitbucketRepo.fullName}.git`,
-        };
-      } else if (publicRepoUrl) {
-        if (!isPublicRepoUrlEnabled()) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Public repository URLs are only available in local development',
-          });
-        }
-        gitParams = { gitUrl: publicRepoUrl };
-        repository = { platform: 'git', fullName: publicRepoUrl, canonicalUrl: publicRepoUrl };
-      } else {
-        gitParams = await resolveGitHubPrepareParams({
-          userId: ctx.user.id,
-          organizationId,
-          githubRepo,
-          ...(githubIntegrationId === undefined ? {} : { githubIntegrationId }),
-        });
-        if (githubRepo) {
-          repository = {
-            platform: 'github',
-            fullName: githubRepo,
-            canonicalUrl: `https://github.com/${githubRepo}`,
-            ...(gitParams.githubIntegrationId
-              ? { githubIntegrationId: gitParams.githubIntegrationId }
-              : {}),
-          };
         }
       }
 
@@ -2104,17 +2166,22 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         }
         throw error;
       }
-      const result = await fetchAllGitHubRepositoriesForOrganization(
-        input.organizationId,
-        input.forceRefresh,
-        'agent'
-      );
-      return {
-        repositories: await orderRepositoriesByUsage({
+      const [result, usageByKey] = await Promise.all([
+        fetchAllGitHubRepositoriesForOrganization(
+          input.organizationId,
+          input.forceRefresh,
+          'agent'
+        ),
+        fetchRepositoryUsageByKey({
           userId: ctx.user.id,
           organizationId: input.organizationId,
+        }),
+      ]);
+      return {
+        repositories: sortRepositoriesByUsage({
           platform: 'github',
           repositories: result.repositories,
+          usageByKey,
         }),
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
@@ -2146,17 +2213,22 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const result = await fetchGitLabRepositoriesForOrganization(
-        input.organizationId,
-        ctx.user.id,
-        input.forceRefresh
-      );
-      return {
-        repositories: await orderRepositoriesByUsage({
+      const [result, usageByKey] = await Promise.all([
+        fetchGitLabRepositoriesForOrganization(
+          input.organizationId,
+          ctx.user.id,
+          input.forceRefresh
+        ),
+        fetchRepositoryUsageByKey({
           userId: ctx.user.id,
           organizationId: input.organizationId,
+        }),
+      ]);
+      return {
+        repositories: sortRepositoriesByUsage({
           platform: 'gitlab',
           repositories: result.repositories,
+          usageByKey,
           gitlabInstanceUrl: result.instanceUrl,
         }),
         integrationInstalled: result.integrationInstalled,

@@ -66,15 +66,15 @@ CREATE TABLE "microdollar_usage_v2" (
 	CONSTRAINT "microdollar_usage_v2_id_created_at_pk" PRIMARY KEY("id","created_at")
 ) PARTITION BY RANGE ("created_at");
 --> statement-breakpoint
--- Drizzle cannot declare partitions. Cover the entire ledger (since 2025) without reading
+-- Drizzle cannot declare partitions. Cover the ledger from March 2025 without reading
 -- or copying it. A lower catch-all accepts older synthetic fixtures without a DEFAULT
 -- partition that would need to be locked and scanned when attaching a new month.
 DO $$
 DECLARE
-  month_start date := '2025-01-01';
+  month_start date := '2025-03-01';
   last_month date := date_trunc('month', now() AT TIME ZONE 'UTC') + interval '2 months';
   lower_bound text := 'MINVALUE';
-  suffix text := 'before_2025';
+  suffix text := 'before_2025_03';
 BEGIN
   WHILE month_start <= last_month + interval '1 month' LOOP
     EXECUTE format(

@@ -510,6 +510,8 @@ describe('microdollar_usage_v2', () => {
         await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
         const now = new Date();
         const dates = [
+          '2025-02-28T23:59:59.999Z',
+          '2025-03-01T00:00:00.000Z',
           '2025-03-31T23:59:59.999Z',
           '2025-04-01T00:00:00Z',
           ...[0, 1, 2].map(offset =>
@@ -537,7 +539,12 @@ describe('microdollar_usage_v2', () => {
           )
           .returning({ leaf: sql<string>`tableoid::regclass::text` });
         expect(rows.map(row => row.leaf).sort()).toEqual(
-          dates.map(date => `microdollar_usage_v2_${date.slice(0, 7).replace('-', '_')}`).sort()
+          [
+            'microdollar_usage_v2_before_2025_03',
+            ...dates
+              .slice(1)
+              .map(date => `microdollar_usage_v2_${date.slice(0, 7).replace('-', '_')}`),
+          ].sort()
         );
         throw rollback;
       })

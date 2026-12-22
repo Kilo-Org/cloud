@@ -16,6 +16,7 @@ export type V1ErrorKind =
   | 'PayloadTooLarge'
   | 'RateLimited'
   | 'Unavailable'
+  | 'ClientClosed'
   | 'Internal';
 
 const KIND_BY_STATUS: Readonly<Record<number, V1ErrorKind>> = {
@@ -27,6 +28,7 @@ const KIND_BY_STATUS: Readonly<Record<number, V1ErrorKind>> = {
   409: 'Conflict',
   413: 'PayloadTooLarge',
   429: 'RateLimited',
+  499: 'ClientClosed',
   503: 'Unavailable',
   500: 'Internal',
 };

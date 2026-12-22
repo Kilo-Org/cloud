@@ -283,82 +283,186 @@ function skipBalancedParens(code: string, openParenIndex: number): number {
   return i;
 }
 
-function extractFileObjectStringConstants(code: string): Map<string, Map<string, string>> {
-  const objects = new Map<string, Map<string, string>>();
-  for (const objMatch of code.matchAll(/\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{/g)) {
+type ObjectLiteralConstants = {
+  readonly strings: Map<string, string>;
+  readonly stringArrays: Map<string, readonly string[]>;
+};
+
+const HTTP_METHODS: Readonly<Record<string, true>> = {
+  GET: true,
+  POST: true,
+  PUT: true,
+  PATCH: true,
+  DELETE: true,
+  HEAD: true,
+  OPTIONS: true,
+  ALL: true,
+};
+const DOTTED_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
+
+function findMatchingDelimiter(
+  code: string,
+  openIndex: number,
+  openChar: string,
+  closeChar: string
+): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIndex; i < code.length; i++) {
+    const ch = code[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === openChar) depth++;
+    else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelItems(source: string, maxItems = Number.POSITIVE_INFINITY): string[] {
+  const items: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      depth++;
+      continue;
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (ch === ',' && depth === 0) {
+      items.push(source.slice(start, i).trim());
+      start = i + 1;
+      if (items.length >= maxItems) return items;
+    }
+  }
+  const tail = source.slice(start).trim();
+  if (tail.length > 0 && items.length < maxItems) {
+    items.push(tail);
+  }
+  return items;
+}
+
+function parseExactStringLiteral(raw: string): string | null {
+  const trimmed = raw
+    .trim()
+    .replace(/\s+as\s+const$/, '')
+    .trim();
+  if (trimmed.length < 2) return null;
+  const quote = trimmed[0];
+  if ((quote !== "'" && quote !== '"') || trimmed[trimmed.length - 1] !== quote) {
+    return null;
+  }
+  for (let i = 1; i < trimmed.length - 1; i++) {
+    const ch = trimmed[i];
+    if (ch === '\\') {
+      i++;
+      if (i >= trimmed.length - 1) return null;
+      continue;
+    }
+    if (ch === quote) return null;
+  }
+  return trimmed.slice(1, -1);
+}
+
+function parseStringArrayLiteral(inner: string): string[] | null {
+  const rawItems = splitTopLevelItems(inner);
+  if (rawItems.length === 0) return null;
+  const values: string[] = [];
+  for (const item of rawItems) {
+    const parsed = parseExactStringLiteral(item);
+    if (parsed === null) return null;
+    values.push(parsed);
+  }
+  return values;
+}
+
+function extractObjectLiteralEntries(
+  body: string,
+  prefix: string,
+  target: ObjectLiteralConstants
+): void {
+  for (const entry of splitTopLevelItems(body)) {
+    const keyMatch = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*([\s\S]+)$/.exec(entry);
+    if (!keyMatch) continue;
+    const propName = keyMatch[1];
+    const rawValue = keyMatch[2]
+      ?.trim()
+      .replace(/\s+as\s+const$/, '')
+      .trim();
+    if (!propName || !rawValue) continue;
+    const fullKey = prefix ? `${prefix}.${propName}` : propName;
+
+    const strVal = parseExactStringLiteral(rawValue);
+    if (strVal !== null) {
+      target.strings.set(fullKey, strVal);
+      continue;
+    }
+    if (rawValue.startsWith('{')) {
+      const closeBrace = findMatchingDelimiter(rawValue, 0, '{', '}');
+      if (closeBrace === rawValue.length - 1) {
+        extractObjectLiteralEntries(rawValue.slice(1, closeBrace), fullKey, target);
+      }
+      continue;
+    }
+    if (rawValue.startsWith('[')) {
+      const closeBracket = findMatchingDelimiter(rawValue, 0, '[', ']');
+      if (closeBracket === rawValue.length - 1) {
+        const parsedArray = parseStringArrayLiteral(rawValue.slice(1, closeBracket));
+        if (parsedArray) {
+          target.stringArrays.set(fullKey, parsedArray);
+        }
+      }
+    }
+  }
+}
+
+function extractFileObjectConstants(code: string): Map<string, ObjectLiteralConstants> {
+  const objects = new Map<string, ObjectLiteralConstants>();
+  for (const objMatch of code.matchAll(
+    /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^=;\n]+)?\s*=\s*\{/g
+  )) {
     const objName = objMatch[1];
     if (!objName || objMatch.index === undefined) continue;
     const openBrace = objMatch.index + objMatch[0].length - 1;
-    let depth = 0;
-    let closeBrace = -1;
-    let quote: string | null = null;
-    for (let i = openBrace; i < code.length; i++) {
-      const ch = code[i];
-      if (quote) {
-        if (ch === '\\') {
-          i++;
-          continue;
-        }
-        if (ch === quote) quote = null;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        quote = ch;
-        continue;
-      }
-      if (ch === '{') depth++;
-      else if (ch === '}') {
-        depth--;
-        if (depth === 0) {
-          closeBrace = i;
-          break;
-        }
-      }
-    }
+    const closeBrace = findMatchingDelimiter(code, openBrace, '{', '}');
     if (closeBrace === -1) continue;
-    // Extract top-level `prop: '...'` entries inside this object literal (depth 0 relative to body).
-    const body = code.slice(openBrace + 1, closeBrace);
-    const props = new Map<string, string>();
-    let nested = 0;
-    let strQuote: string | null = null;
-    let topLevel = '';
-    for (let i = 0; i < body.length; i++) {
-      const ch = body[i];
-      if (strQuote) {
-        if (nested === 0) topLevel += ch;
-        if (ch === '\\' && i + 1 < body.length) {
-          i++;
-          if (nested === 0) topLevel += body[i];
-          continue;
-        }
-        if (ch === strQuote) strQuote = null;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        strQuote = ch;
-        if (nested === 0) topLevel += ch;
-        continue;
-      }
-      if (ch === '{' || ch === '[' || ch === '(') {
-        nested++;
-        continue;
-      }
-      if (ch === '}' || ch === ']' || ch === ')') {
-        nested = Math.max(0, nested - 1);
-        continue;
-      }
-      if (nested === 0) topLevel += ch;
+    const entry: ObjectLiteralConstants = {
+      strings: new Map<string, string>(),
+      stringArrays: new Map<string, readonly string[]>(),
+    };
+    extractObjectLiteralEntries(code.slice(openBrace + 1, closeBrace), '', entry);
+    if (entry.strings.size > 0 || entry.stringArrays.size > 0) {
+      objects.set(objName, entry);
     }
-    for (const propMatch of topLevel.matchAll(
-      /\b([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*['"]([^'"]+)['"]/g
-    )) {
-      const propName = propMatch[1];
-      const value = propMatch[2];
-      if (propName && value !== undefined) {
-        props.set(propName, value);
-      }
-    }
-    if (props.size > 0) objects.set(objName, props);
   }
   return objects;
 }
@@ -367,26 +471,32 @@ function buildScopedObjectConstants(
   filePath: string,
   fileCodeMap: ReadonlyMap<string, string>,
   fileImportsMap: ReadonlyMap<string, Map<string, RouterBinding>>,
-  fileObjectsMap: ReadonlyMap<string, Map<string, Map<string, string>>>
-): Map<string, string> {
-  const scoped = new Map<string, string>();
+  fileObjectsMap: ReadonlyMap<string, Map<string, ObjectLiteralConstants>>
+): ObjectLiteralConstants {
+  const scoped: ObjectLiteralConstants = {
+    strings: new Map<string, string>(),
+    stringArrays: new Map<string, readonly string[]>(),
+  };
+  const copyEntries = (prefix: string, entry: ObjectLiteralConstants) => {
+    for (const [propPath, value] of entry.strings.entries()) {
+      scoped.strings.set(`${prefix}.${propPath}`, value);
+    }
+    for (const [propPath, value] of entry.stringArrays.entries()) {
+      scoped.stringArrays.set(`${prefix}.${propPath}`, value);
+    }
+  };
   const imports = fileImportsMap.get(filePath);
   if (imports) {
     for (const [localName, binding] of imports.entries()) {
       const resolved = followBarrelReexport(binding.filePath, binding.exportedName, fileCodeMap);
-      const props = fileObjectsMap.get(resolved.filePath)?.get(resolved.exportedName);
-      if (!props) continue;
-      for (const [propName, value] of props.entries()) {
-        scoped.set(`${localName}.${propName}`, value);
-      }
+      const entry = fileObjectsMap.get(resolved.filePath)?.get(resolved.exportedName);
+      if (entry) copyEntries(localName, entry);
     }
   }
   const localObjects = fileObjectsMap.get(filePath);
   if (localObjects) {
-    for (const [objName, props] of localObjects.entries()) {
-      for (const [propName, value] of props.entries()) {
-        scoped.set(`${objName}.${propName}`, value);
-      }
+    for (const [objName, entry] of localObjects.entries()) {
+      copyEntries(objName, entry);
     }
   }
   return scoped;
@@ -408,10 +518,109 @@ function resolveTemplatePath(
   return unresolved ? null : resolved;
 }
 
+function resolvePathExpression(
+  rawExpr: string,
+  constants: ReadonlyMap<string, string>
+): string | null {
+  const expr = rawExpr
+    .trim()
+    .replace(/\s+as\s+const$/, '')
+    .trim();
+  const strLit = parseExactStringLiteral(expr);
+  if (strLit !== null) return strLit;
+  if (
+    expr.length >= 2 &&
+    expr.startsWith('`') &&
+    expr.endsWith('`') &&
+    !expr.slice(1, -1).includes('`')
+  ) {
+    return resolveTemplatePath(expr.slice(1, -1), constants);
+  }
+  if (/^[A-Z][A-Z0-9_]+$/.test(expr)) {
+    return AUTO_ROUTING_CONSTANTS[expr] ?? null;
+  }
+  if (DOTTED_IDENT_RE.test(expr)) {
+    return constants.get(expr) ?? null;
+  }
+  return null;
+}
+
+function resolveMethodsExpression(rawExpr: string, scoped: ObjectLiteralConstants): string[] {
+  const expr = rawExpr
+    .trim()
+    .replace(/\s+as\s+const$/, '')
+    .trim();
+  const normalizeMethod = (value: string): string | null => {
+    const upper = value.toUpperCase();
+    return Object.hasOwn(HTTP_METHODS, upper) ? upper : null;
+  };
+  const singleLit = parseExactStringLiteral(expr);
+  if (singleLit !== null) {
+    const method = normalizeMethod(singleLit);
+    return method ? [method] : [];
+  }
+  if (DOTTED_IDENT_RE.test(expr)) {
+    const arr = scoped.stringArrays.get(expr);
+    if (arr) {
+      const normalized = arr.map(normalizeMethod);
+      return normalized.every((m): m is string => m !== null) ? normalized : [];
+    }
+    const single = scoped.strings.get(expr);
+    if (single !== undefined) {
+      const method = normalizeMethod(single);
+      return method ? [method] : [];
+    }
+    return [];
+  }
+  if (expr.startsWith('[')) {
+    const closeBracket = findMatchingDelimiter(expr, 0, '[', ']');
+    if (closeBracket !== expr.length - 1) return [];
+    const rawItems = splitTopLevelItems(expr.slice(1, closeBracket));
+    if (rawItems.length === 0) return [];
+    const methods: string[] = [];
+    for (const item of rawItems) {
+      const lit = parseExactStringLiteral(item);
+      if (lit !== null) {
+        const method = normalizeMethod(lit);
+        if (!method) return [];
+        methods.push(method);
+        continue;
+      }
+      const spreadMatch = /^\.\.\.([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)$/.exec(
+        item
+      );
+      if (spreadMatch?.[1]) {
+        const arr = scoped.stringArrays.get(spreadMatch[1]);
+        if (!arr || arr.length === 0) return [];
+        for (const entry of arr) {
+          const method = normalizeMethod(entry);
+          if (!method) return [];
+          methods.push(method);
+        }
+        continue;
+      }
+      if (DOTTED_IDENT_RE.test(item)) {
+        const single = scoped.strings.get(item);
+        const method = single !== undefined ? normalizeMethod(single) : null;
+        if (!method) return [];
+        methods.push(method);
+        continue;
+      }
+      return [];
+    }
+    return methods;
+  }
+  return [];
+}
+
 function extractFileRouteInfo(
   code: string,
-  objectStringConstants: ReadonlyMap<string, string> = new Map()
+  scopedConstants: ObjectLiteralConstants = {
+    strings: new Map(),
+    stringArrays: new Map(),
+  }
 ): FileRouteInfo {
+  const objectStringConstants = scopedConstants.strings;
   const aliases = new Map<string, string>();
   const byReceiver = new Map<string, Set<string>>();
   const mounts: { parentReceiver: string; prefix: string; childSymbol: string }[] = [];
@@ -470,6 +679,33 @@ function extractFileRouteInfo(
     const resolved = constName ? AUTO_ROUTING_CONSTANTS[constName] : undefined;
     if (receiver && method && resolved) {
       addReceiverRoute(byReceiver, receiver, `${method} ${resolved}`);
+    }
+  }
+
+  for (const match of code.matchAll(
+    /\b([A-Za-z_$][A-Za-z0-9_$]*)\.(get|post|put|patch|delete|all)\(\s*([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+|`[^`]+`)\s*,/g
+  )) {
+    const receiver = match[1];
+    const method = match[2]?.toUpperCase();
+    const resolved = match[3] ? resolvePathExpression(match[3], objectStringConstants) : null;
+    if (receiver && method && resolved) {
+      addReceiverRoute(byReceiver, receiver, `${method} ${resolved}`);
+    }
+  }
+
+  for (const match of code.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\.on\(\s*/g)) {
+    const receiver = match[1];
+    if (!receiver || match.index === undefined) continue;
+    const openParen = match.index + match[0].indexOf('(');
+    const closeParen = findMatchingDelimiter(code, openParen, '(', ')');
+    if (closeParen === -1) continue;
+    const [methodsArg, pathArg] = splitTopLevelItems(code.slice(openParen + 1, closeParen), 2);
+    if (!methodsArg || !pathArg) continue;
+    const methods = resolveMethodsExpression(methodsArg, scopedConstants);
+    const resolvedPath = resolvePathExpression(pathArg, objectStringConstants);
+    if (methods.length === 0 || !resolvedPath) continue;
+    for (const method of methods) {
+      addReceiverRoute(byReceiver, receiver, `${method} ${resolvedPath}`);
     }
   }
 
@@ -658,9 +894,9 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
     fileImportsMap.set(fullPath, parseRelativeImports(fullPath, stripped));
   }
 
-  const fileObjectsMap = new Map<string, Map<string, Map<string, string>>>();
+  const fileObjectsMap = new Map<string, Map<string, ObjectLiteralConstants>>();
   for (const [fullPath, stripped] of fileCodeMap.entries()) {
-    fileObjectsMap.set(fullPath, extractFileObjectStringConstants(stripped));
+    fileObjectsMap.set(fullPath, extractFileObjectConstants(stripped));
   }
   for (const [fullPath, stripped] of fileCodeMap.entries()) {
     const scopedConstants = buildScopedObjectConstants(
@@ -968,5 +1204,15 @@ describe('tRPC parity manifest', () => {
       true
     );
     expect(workerRouteExistsInIndex(sessionSyncIndex, 'POST /users/:userID/erase')).toBe(false);
+
+    // Table-driven `app.on([...badgeRoutes.*.methods], badgeRoutes.*.path, ...)` resolution on notifications.
+    const notificationsIndex =
+      indexCache.get('notifications') ??
+      indexServiceSources('notifications', path.join(SERVICES_ROOT, 'notifications'));
+    expect(workerRouteExistsInIndex(notificationsIndex, 'GET /v1/badges')).toBe(true);
+    expect(workerRouteExistsInIndex(notificationsIndex, 'HEAD /v1/badges')).toBe(true);
+    expect(workerRouteExistsInIndex(notificationsIndex, 'POST /v1/badges/mark-read')).toBe(true);
+    expect(workerRouteExistsInIndex(notificationsIndex, 'POST /v1/badges')).toBe(false);
+    expect(workerRouteExistsInIndex(notificationsIndex, 'GET /v1/badges/mark-read')).toBe(false);
   });
 });

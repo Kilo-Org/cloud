@@ -265,6 +265,11 @@ export function syncTrackedFiles(options: {
       target.definition.wranglerEnv,
       jsonKeys
     );
+    if (updated === buffer.current) {
+      throw new Error(
+        `Worker target '${target.id}' reported changes but updateWranglerVars produced no edit for ${target.definition.wranglerPath}`
+      );
+    }
     const changed = updated !== buffer.current;
     buffer.current = updated;
     changes.push({

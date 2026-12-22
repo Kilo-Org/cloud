@@ -385,10 +385,9 @@ export function updateWranglerVars(
   const varsProp = container.properties.find(prop => prop.key === 'vars');
   let updated: string;
 
-  if (!varsProp) {
-    if (desired.size === 0) {
-      return source;
-    }
+  if (!varsProp && desired.size === 0) {
+    updated = source;
+  } else if (!varsProp) {
     const closeLineStart = source.lastIndexOf('\n', container.closeToken.start - 1) + 1;
     const isCloseOnOwnLine = source.slice(closeLineStart, container.closeToken.start).trim() === '';
     const sortedEntries = [...desired.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -536,10 +535,7 @@ export function updateWranglerVars(
       }
     }
 
-    if (edits.length === 0) {
-      return source;
-    }
-    updated = applyTextEdits(source, edits);
+    updated = edits.length === 0 ? source : applyTextEdits(source, edits);
   }
 
   // Post-edit safety invariants.

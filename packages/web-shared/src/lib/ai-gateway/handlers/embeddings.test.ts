@@ -1459,6 +1459,25 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       isFree: false,
     };
 
+    it('bills a paid embedding without inline cost through generation accounting', async () => {
+      mockedFetch.mockResolvedValue(
+        Response.json({
+          object: 'list',
+          data: [],
+          model: 'upstream/model',
+          usage: { prompt_tokens: 12 },
+        })
+      );
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      await response.json();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+
+      expect(processTokenData).toHaveBeenCalledTimes(1);
+      expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
+    });
+
     it.each([
       {
         name: 'a paid OpenRouter embedding',

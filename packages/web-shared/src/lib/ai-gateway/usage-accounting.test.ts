@@ -162,6 +162,38 @@ describe('countAndStoreEmbeddingUsage', () => {
       expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
     });
 
+    it('falls back to generation accounting when a paid response lacks inline cost', async () => {
+      const context: MicrodollarUsageContext = {
+        ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+        api_kind: 'embeddings',
+        provider,
+        requested_model: 'test/embedding',
+      };
+      const response = Response.json({
+        id: 'embedding-body-id',
+        model: 'test/embedding',
+        usage: { prompt_tokens: 10 },
+      });
+
+      const accounting = countAndStoreEmbeddingUsage(response, context, undefined, servingProvider);
+      await accounting.usagePromise;
+
+      await expect(accounting.pricedStatsPromise).resolves.toBeNull();
+      expect(mockedProcessTokenData).toHaveBeenCalledTimes(1);
+      expect(mockedProcessTokenData).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: 'embedding-body-id',
+          inputTokens: 10,
+          cost_mUsd: 0,
+          hasError: false,
+        }),
+        context,
+        servingProvider
+      );
+      expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+    });
+
     it('keeps successfully parsed embeddings on the direct pricing path', async () => {
       const context: MicrodollarUsageContext = {
         ...createMockUsageContext('embedding-user', 'unused@example.com', 0),

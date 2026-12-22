@@ -153,6 +153,18 @@ describe('buildUpstreamBody', () => {
     expect(result).not.toHaveProperty('user');
   });
 
+  it('should strip caller usage options', () => {
+    const request = {
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      usage: { include: false },
+    };
+    const result = buildUpstreamBody(request);
+
+    expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
+    expect(result).not.toHaveProperty('usage');
+  });
+
   it('should pass through minimal body unchanged', () => {
     const result = buildUpstreamBody({
       model: 'openai/text-embedding-3-small',

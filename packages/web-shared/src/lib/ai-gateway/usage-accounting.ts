@@ -25,6 +25,7 @@ import {
   upstreamStreamErrorSchema,
   usageCostSchema,
   vercelProviderMetadataSchema,
+  vercelUsageQuote,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
 
@@ -254,7 +255,21 @@ export function countAndStoreEmbeddingUsage(
   const pricedStatsPromise = usageStatsPromise.then(async usageStats => {
     requestSpan?.end();
     if (!json) return null;
-    priceEmbeddingUsage(usageStats, json, usageContext.provider);
+    const provider = usageContext.provider;
+    const hasVercelCost =
+      vercelUsageQuote((json.provider_metadata ?? json.providerMetadata)?.gateway) != null;
+    if (
+      usageStats.status_code < 400 &&
+      !usageStats.hasError &&
+      !usageContext.is_free &&
+      !usageContext.user_byok &&
+      (provider === 'openrouter' || provider === 'vercel') &&
+      json.usage?.cost == null &&
+      !hasVercelCost
+    ) {
+      return null;
+    }
+    priceEmbeddingUsage(usageStats, json, provider);
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.

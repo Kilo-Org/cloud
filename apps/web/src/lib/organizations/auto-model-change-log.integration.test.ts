@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   modelsByProvider,
@@ -1250,6 +1250,83 @@ describe('model allow-list maintenance during snapshot sync', () => {
       'Disabled new models from provider z-ai: z-ai/glm-5.1',
       'Removed models (no longer available): z-ai/glm-5',
     ]);
+  });
+
+  test('scans live enterprise organizations through the partial id index', async () => {
+    type ExplainNode = {
+      'Node Type': string;
+      'Index Name'?: string;
+      Plans?: ExplainNode[];
+    };
+    const indexNames = (node: ExplainNode): string[] => [
+      ...(node['Index Name'] ? [node['Index Name']] : []),
+      ...(node.Plans ?? []).flatMap(indexNames),
+    ];
+
+    const { indexes, root } = await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      const { rows } = await tx.execute<{ name: string; is_valid: boolean }>(sql`
+        SELECT i.relname AS name, x.indisvalid AS is_valid
+        FROM pg_class AS i
+        JOIN pg_index AS x ON x.indexrelid = i.oid
+        JOIN pg_class AS t ON t.oid = x.indrelid
+        WHERE t.relname = 'organizations'
+          AND i.relname = 'IDX_organizations_live_enterprise_id'
+      `);
+      const explained = await tx.execute<{ 'QUERY PLAN': [{ Plan: ExplainNode }] }>(sql`
+        EXPLAIN (FORMAT JSON)
+        SELECT org.id
+        FROM organizations AS org
+        WHERE org.plan = 'enterprise' AND org.deleted_at IS NULL
+        ORDER BY org.id
+      `);
+      return { indexes: rows, root: explained.rows[0]['QUERY PLAN'][0].Plan };
+    });
+
+    expect(indexes).toEqual([{ name: 'IDX_organizations_live_enterprise_id', is_valid: true }]);
+    expect(indexNames(root)).toContain('IDX_organizations_live_enterprise_id');
+  });
+
+  test('preserves pinned, variant, and explicit deny-all access across catalog changes', async () => {
+    const owner = await insertTestUser();
+    const initial = buildSnapshot([
+      {
+        slug: 'z-ai',
+        models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-6', 'z-ai/glm-7'],
+      },
+    ]);
+    const additionsOnly = buildSnapshot([
+      {
+        slug: 'z-ai',
+        models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-6', 'z-ai/glm-7', 'z-ai/glm-8'],
+      },
+    ]);
+    const removals = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-8'] }]);
+    const settings = {
+      disable_new_models: true,
+      model_allow_list: ['z-ai/glm-4.0:free', 'z-ai/glm-5'],
+      model_deny_list: ['z-ai/glm-6:free'],
+    };
+    const pinned = await createTestOrganization('Pinned variants', owner.id, 0, settings);
+    const denyAll = await createTestOrganization('Explicit deny-all', owner.id, 0, {
+      model_allow_list: [],
+    });
+    await db.insert(modelsByProvider).values({ data: initial });
+    const before = await getOrganizationById(pinned.id);
+
+    await applySnapshotChangesAndAudit({ providers: additionsOnly });
+
+    const afterAddition = await getOrganizationById(pinned.id);
+    expect(afterAddition?.settings).toEqual(settings);
+    expect(afterAddition?.updated_at).toEqual(before?.updated_at);
+
+    await applySnapshotChangesAndAudit({ providers: removals });
+
+    expect((await getOrganizationById(pinned.id))?.settings).toEqual({
+      ...settings,
+      model_deny_list: ['z-ai/glm-6:free', 'z-ai/glm-7'],
+    });
+    expect((await getOrganizationById(denyAll.id))?.settings).toEqual({ model_allow_list: [] });
   });
 });
 

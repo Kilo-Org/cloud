@@ -15,6 +15,13 @@
       "when": 1797880770501,
       "tag": "0001_owner_access_factory_api",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797898462189,
+      "tag": "0002_personal_configurations_factory_api",
+      "breakpoints": true
     }
   ]
 }

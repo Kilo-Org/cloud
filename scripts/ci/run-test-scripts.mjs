@@ -7,6 +7,7 @@ import { availableParallelism } from 'node:os';
 // time from the sum (~97s) to the slowest single suite.
 const SUITES = [
   ['test:web-rewrites', ['pnpm', 'run', 'test:web-rewrites']],
+  ['test:web-next-config', ['node', '--test', 'apps/web/next.config.test.mjs']],
   [
     'check-permission-policy-contracts',
     [

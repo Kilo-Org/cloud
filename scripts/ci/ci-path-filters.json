@@ -127,6 +127,7 @@
     "tools/oxlint/**",
     "oxlint-plugin-drizzle.js",
     "apps/web/ai-gateway-rewrites*.mjs",
+    "apps/web/next.config*.mjs",
     "apps/web/src/app/**/route.ts",
     "apps/ai-gateway/src/app/**/route.ts",
     "apps/web/src/lib/load-env.ts",

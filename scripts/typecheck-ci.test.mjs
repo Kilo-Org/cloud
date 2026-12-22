@@ -1710,6 +1710,8 @@ const scriptSuiteInputs = [
   'tools/oxlint/anti-slop/rules/no-runtime-typeof.ts',
   'oxlint-plugin-drizzle.js',
   'apps/web/ai-gateway-rewrites.mjs',
+  'apps/web/next.config.mjs',
+  'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',
   'apps/web/src/lib/load-env.ts',
@@ -1861,6 +1863,11 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   ]) {
     assert.match(runnerSource, new RegExp(suite), `test-scripts runner reaches ${suite}`);
   }
+  assert.match(
+    runnerSource,
+    /apps\/web\/next\.config\.test\.mjs/,
+    'test-scripts runner reaches the Next.js config tests'
+  );
   assert.match(
     rootScripts['test:oxlint-plugins'],
     /tools\/oxlint\//,

@@ -3,6 +3,11 @@ import { sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+import {
+  isActiveUserDataExportStatus,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_STATUSES,
+} from '@kilocode/uts-contracts';
 import { dispatchUserDataExport } from '@/lib/user-data-export-worker-client';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -19,14 +24,7 @@ import {
 } from './user-data-export-health';
 import { recordDataExportRecovery } from './user-data-export-recovery-audit';
 
-const ExportStatusSchema = z.enum([
-  'queued',
-  'processing',
-  'finalizing',
-  'ready',
-  'failed',
-  'expired',
-]);
+const ExportStatusSchema = z.enum(USER_DATA_EXPORT_STATUSES);
 const EmailStatusSchema = z.enum(['pending', 'sending', 'sent', 'failed']);
 const HealthFilterSchema = z.enum(['needs_attention', 'active', 'terminal', 'all']);
 const MAX_PAGE = 400;
@@ -44,7 +42,7 @@ const RecoveryInputSchema = z.object({
   expectedGeneration: z.number().int().min(0).max(2_147_483_646),
 });
 
-const ACTIVE_STATUSES = ['queued', 'processing', 'finalizing'] as const;
+const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 
 type ExportRow = {
   id: string;
@@ -312,9 +310,9 @@ function serialize(row: ExportRow, asOf: string) {
 const needsAttentionSql = sql`
   (
     e.status = 'failed'
-    OR (e.status IN ('queued', 'processing', 'finalizing') AND o.id IS NULL)
+    OR (e.status IN (${activeStatusesSql}) AND o.id IS NULL)
     OR (e.status IN ('processing', 'finalizing') AND e.lease_expires_at < now())
-    OR (e.status IN ('queued', 'processing', 'finalizing') AND COALESCE(o.attempt_count, 0) > 0)
+    OR (e.status IN (${activeStatusesSql}) AND COALESCE(o.attempt_count, 0) > 0)
     OR (e.status = 'ready' AND e.expires_at <= now() AND e.r2_object_key IS NOT NULL)
     OR (
       e.status = 'ready' AND e.expires_at > now()
@@ -329,7 +327,7 @@ const needsAttentionSql = sql`
         )
       )
     )
-    OR (e.status NOT IN ('queued', 'processing', 'finalizing') AND e.lease_token IS NOT NULL)
+    OR (e.status NOT IN (${activeStatusesSql}) AND e.lease_token IS NOT NULL)
     OR (e.status = 'queued' AND e.lease_token IS NOT NULL)
     OR (e.status = 'processing' AND e.lease_token IS NULL)
     OR (e.status = 'finalizing' AND e.lease_token IS NULL)
@@ -341,8 +339,7 @@ const needsAttentionSql = sql`
 function listConditions(input: z.infer<typeof ListInputSchema>) {
   const conditions = [];
   if (input.health === 'needs_attention') conditions.push(needsAttentionSql);
-  if (input.health === 'active')
-    conditions.push(sql`e.status IN ('queued', 'processing', 'finalizing')`);
+  if (input.health === 'active') conditions.push(sql`e.status IN (${activeStatusesSql})`);
   if (input.health === 'terminal') conditions.push(sql`e.status IN ('ready', 'failed', 'expired')`);
   if (input.status) conditions.push(sql`e.status = ${input.status}`);
   if (input.emailStatus) conditions.push(sql`e.email_status = ${input.emailStatus}`);
@@ -386,7 +383,7 @@ const baseSelect = sql`
           )
         )
         AND (
-          other.status IN ('queued', 'processing', 'finalizing')
+          other.status IN (${activeStatusesSql})
           OR (other.status = 'ready' AND other.expires_at > now())
         )
     ) AS has_other_usable_export,
@@ -417,7 +414,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
       oldest_pending_at: string | null;
     }>(sql`
       SELECT now() AS as_of,
-        count(*) FILTER (WHERE e.status IN ('queued', 'processing', 'finalizing'))::text AS active,
+        count(*) FILTER (WHERE e.status IN (${activeStatusesSql}))::text AS active,
         count(*) FILTER (WHERE e.status = 'ready')::text AS ready,
         count(*) FILTER (WHERE e.status = 'expired')::text AS expired,
         count(*) FILTER (WHERE ${needsAttentionSql})::text AS needs_attention,
@@ -425,7 +422,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
           WHERE e.status IN ('processing', 'finalizing') AND e.lease_expires_at < now()
         )::text AS stale_leases,
         count(*) FILTER (
-          WHERE e.status IN ('queued', 'processing', 'finalizing')
+          WHERE e.status IN (${activeStatusesSql})
             AND o.sent_at IS NULL AND o.available_at <= now()
         )::text AS pending_dispatches,
         count(*) FILTER (WHERE e.status = 'failed')::text AS failed,
@@ -446,7 +443,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
           )
         )::text AS email_unhealthy,
         min(o.available_at) FILTER (
-          WHERE e.status IN ('queued', 'processing', 'finalizing')
+          WHERE e.status IN (${activeStatusesSql})
             AND o.sent_at IS NULL AND o.available_at <= now()
         ) AS oldest_pending_at
       FROM user_data_exports e
@@ -565,10 +562,10 @@ export const adminUserDataExportsRouter = createTRPCRouter({
       partCount > 0
     )
       integrityWarnings.push('retired_generator_state');
-    if (['queued', 'processing', 'finalizing'].includes(row.status) && !row.current_outbox_id)
+    if (isActiveUserDataExportStatus(row.status) && !row.current_outbox_id)
       integrityWarnings.push('current_outbox_missing');
 
-    const active = ACTIVE_STATUSES.includes(row.status as (typeof ACTIVE_STATUSES)[number]);
+    const active = isActiveUserDataExportStatus(row.status);
     const liveLease =
       row.lease_expires_at !== null &&
       new Date(row.lease_expires_at).getTime() > new Date(asOf).getTime();
@@ -638,7 +635,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const result = await db.transaction(async tx => {
         const target = await lockRecoveryTarget(tx, input);
-        if (!ACTIVE_STATUSES.includes(target.status as (typeof ACTIVE_STATUSES)[number])) {
+        if (!isActiveUserDataExportStatus(target.status)) {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
             message: 'Only active exports can be redispatched',
@@ -765,7 +762,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
             )
           )
           AND (
-            status IN ('queued', 'processing', 'finalizing')
+            status IN (${activeStatusesSql})
             OR (status = 'ready' AND expires_at > now())
           )
         LIMIT 1

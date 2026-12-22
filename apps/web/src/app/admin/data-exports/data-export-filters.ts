@@ -1,11 +1,7 @@
+import { USER_DATA_EXPORT_STATUSES, type UserDataExportStatus } from '@kilocode/uts-contracts';
+
 export type DataExportHealthFilter = 'needs_attention' | 'active' | 'terminal' | 'all';
-export type DataExportStatusFilter =
-  | 'queued'
-  | 'processing'
-  | 'finalizing'
-  | 'ready'
-  | 'failed'
-  | 'expired';
+export type DataExportStatusFilter = UserDataExportStatus;
 export type DataExportEmailStatusFilter = 'pending' | 'sending' | 'sent' | 'failed';
 
 export type DataExportFilters = {
@@ -26,14 +22,7 @@ const HEALTH_FILTERS: readonly DataExportHealthFilter[] = [
   'terminal',
   'all',
 ];
-const STATUS_FILTERS: readonly DataExportStatusFilter[] = [
-  'queued',
-  'processing',
-  'finalizing',
-  'ready',
-  'failed',
-  'expired',
-];
+const STATUS_FILTERS: readonly DataExportStatusFilter[] = USER_DATA_EXPORT_STATUSES;
 const EMAIL_STATUS_FILTERS: readonly DataExportEmailStatusFilter[] = [
   'pending',
   'sending',

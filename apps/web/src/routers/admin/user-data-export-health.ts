@@ -1,4 +1,6 @@
-export type ExportStatus = 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
+import { isActiveUserDataExportStatus, type UserDataExportStatus } from '@kilocode/uts-contracts';
+
+export type ExportStatus = UserDataExportStatus;
 export type ExportEmailStatus = 'pending' | 'sending' | 'sent' | 'failed';
 export type WorkloadSeverity = 'ok' | 'degraded' | 'error';
 export type ExecutionHealth =
@@ -59,8 +61,6 @@ export type ExportHealth = {
   };
 };
 
-const ACTIVE_STATUSES: ExportStatus[] = ['queued', 'processing', 'finalizing'];
-
 function before(value: string | null, now: number): boolean {
   return value !== null && new Date(value).getTime() < now;
 }
@@ -71,7 +71,7 @@ function after(value: string | null, now: number): boolean {
 
 export function classifyExportHealth(input: ExportHealthInput, asOf: string): ExportHealth {
   const now = new Date(asOf).getTime();
-  const active = ACTIVE_STATUSES.includes(input.status);
+  const active = isActiveUserDataExportStatus(input.status);
   const expiredLease = before(input.leaseExpiresAt, now);
   const unexpiredReady = input.status === 'ready' && after(input.expiresAt, now);
   const expiryDue = input.status === 'ready' && !after(input.expiresAt, now) && input.hasR2Object;

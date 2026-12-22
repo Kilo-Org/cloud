@@ -298,4 +298,57 @@ describe('session terminal handlers', () => {
       );
     });
   });
+
+  describe('shared terminal size boundaries', () => {
+    it('accepts the shared maximum size on create and resize', async () => {
+      const { stub, call } = fixture();
+
+      const create = await call('createTerminal', {
+        cloudAgentSessionId: sessionId,
+        cols: 500,
+        rows: 200,
+      });
+      expect(create.status).toBe(200);
+      expect(stub.terminalCreate).toHaveBeenCalledWith({
+        operationId: expect.any(String),
+        cols: 500,
+        rows: 200,
+      });
+
+      const resize = await call('resizeTerminal', {
+        cloudAgentSessionId: sessionId,
+        ptyId,
+        cols: 500,
+        rows: 200,
+      });
+      expect(resize.status).toBe(200);
+      expect(stub.terminalResize).toHaveBeenCalledWith({ ptyId, cols: 500, rows: 200 });
+    });
+
+    it.each([
+      { name: 'cols above max', input: { cols: 501, rows: 200 } },
+      { name: 'rows above max', input: { cols: 500, rows: 201 } },
+      { name: 'cols without rows', input: { cols: 120 } },
+    ])('rejects create input with $name', async ({ input }) => {
+      const { stub, call } = fixture();
+      const response = await call('createTerminal', { cloudAgentSessionId: sessionId, ...input });
+      expect(response.status).toBe(400);
+      expect(stub.terminalCreate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { name: 'cols above max', input: { cols: 501, rows: 200 } },
+      { name: 'rows above max', input: { cols: 500, rows: 201 } },
+      { name: 'missing rows', input: { cols: 120 } },
+    ])('rejects resize input with $name', async ({ input }) => {
+      const { stub, call } = fixture();
+      const response = await call('resizeTerminal', {
+        cloudAgentSessionId: sessionId,
+        ptyId,
+        ...input,
+      });
+      expect(response.status).toBe(400);
+      expect(stub.terminalResize).not.toHaveBeenCalled();
+    });
+  });
 });

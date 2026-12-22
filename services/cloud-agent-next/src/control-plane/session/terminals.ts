@@ -21,6 +21,7 @@ import {
   sessionTerminalResizePayloadSchema,
   sessionTerminalResizeResultSchema,
   terminalPtyIdSchema,
+  terminalSizeSchema,
   type SessionTerminalConnectPayload,
 } from '../../shared/sandbox-control-protocol.js';
 import type {
@@ -64,8 +65,8 @@ const completedCreationSchema = z
     operationId: z.string().uuid(),
     record: terminalRecordSchema,
     result: sessionTerminalCreateResultSchema,
-    cols: z.number().int().min(2).max(500).optional(),
-    rows: z.number().int().min(2).max(200).optional(),
+    cols: terminalSizeSchema.shape.cols.optional(),
+    rows: terminalSizeSchema.shape.rows.optional(),
   })
   .strict();
 

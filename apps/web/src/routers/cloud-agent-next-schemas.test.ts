@@ -29,6 +29,11 @@ import {
   baseRestackWorktreeBranchNextSchema,
   baseCreatePreviewNextSchema,
   basePreviewOptionsNextSchema,
+  baseCreateTerminalNextSchema,
+  baseResizeTerminalNextSchema,
+  cloudAgentTerminalPtyIdSchema,
+  cloudAgentTerminalPtySchema,
+  cloudAgentTerminalSizeSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
@@ -1561,6 +1566,76 @@ describe('basePrepareSessionNextSchema config caps', () => {
       },
     };
     expect(basePrepareSessionNextSchema.safeParse(input).success).toBe(true);
+  });
+});
+
+describe('terminal schemas', () => {
+  const maxSize = { cols: 500, rows: 200 };
+
+  it('enforces the shared terminal size bounds at create and resize', () => {
+    expect(cloudAgentTerminalSizeSchema.safeParse(maxSize).success).toBe(true);
+    expect(
+      baseCreateTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'session_1',
+        ...maxSize,
+      }).success
+    ).toBe(true);
+    expect(
+      baseResizeTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'session_1',
+        ptyId: 'pty_1',
+        ...maxSize,
+      }).success
+    ).toBe(true);
+
+    for (const invalid of [
+      { cols: 501, rows: 200 },
+      { cols: 500, rows: 201 },
+      { cols: 1, rows: 200 },
+      { cols: 500, rows: 1 },
+    ]) {
+      expect(cloudAgentTerminalSizeSchema.safeParse(invalid).success).toBe(false);
+      expect(
+        baseCreateTerminalNextSchema.safeParse({
+          cloudAgentSessionId: 'session_1',
+          ...invalid,
+        }).success
+      ).toBe(false);
+      expect(
+        baseResizeTerminalNextSchema.safeParse({
+          cloudAgentSessionId: 'session_1',
+          ptyId: 'pty_1',
+          ...invalid,
+        }).success
+      ).toBe(false);
+    }
+
+    expect(
+      baseCreateTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'session_1',
+        cols: 120,
+      }).success
+    ).toBe(false);
+  });
+
+  it('enforces the shared PTY ID and PTY record schema', () => {
+    const pty = {
+      id: 'pty_1',
+      title: 'Terminal',
+      command: '/bin/bash',
+      args: [],
+      cwd: '/workspace',
+      status: 'running' as const,
+      pid: 42,
+    };
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty_1').success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('').success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('x'.repeat(129)).success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty 1').success).toBe(false);
+    expect(cloudAgentTerminalPtySchema.safeParse(pty).success).toBe(true);
+    expect(cloudAgentTerminalPtySchema.safeParse({ ...pty, status: 'stopped' }).success).toBe(
+      false
+    );
   });
 });
 

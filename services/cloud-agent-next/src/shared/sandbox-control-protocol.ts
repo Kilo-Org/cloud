@@ -246,12 +246,12 @@ export const sessionAttachPayloadSchema = z
   })
   .strict();
 
-const terminalSizeSchema = z.object({
+export const terminalSizeSchema = z.object({
   cols: z.number().int().min(2).max(500),
   rows: z.number().int().min(2).max(200),
 });
 
-const terminalPtySchema = z.object({
+export const terminalPtySchema = z.object({
   id: terminalPtyIdSchema,
   title: z.string(),
   command: z.string(),

@@ -401,6 +401,34 @@ describe('V2 control-plane terminals projection', () => {
     expect(values.get(`control_terminal_operation:${operationId}`)).toBeUndefined();
   });
 
+  it('parses persisted completion sizes with the shared terminal bounds', async () => {
+    const { terminals, values } = fixture();
+    const validOperationId = '12121212-1212-4212-8212-121212121212';
+    const outOfRangeOperationId = '13131313-1313-4313-8313-131313131313';
+    values.set('control_terminal:pty_stale', record('wr_replaced', 'pty_stale'));
+    values.set(`control_terminal_operation:${validOperationId}`, {
+      operationId: validOperationId,
+      record: record('wr_replaced', 'pty_other'),
+      result: { pty: pty('pty_other') },
+      cols: 500,
+      rows: 200,
+    });
+    values.set(`control_terminal_operation:${outOfRangeOperationId}`, {
+      operationId: outOfRangeOperationId,
+      record: record('wr_replaced', 'pty_other_2'),
+      result: { pty: pty('pty_other_2') },
+      cols: 501,
+      rows: 200,
+    });
+
+    await expect(
+      terminals.create({ operationId: '14141414-1414-4414-8414-141414141414' })
+    ).resolves.toMatchObject({ success: true });
+
+    expect(values.get(`control_terminal_operation:${validOperationId}`)).toBeDefined();
+    expect(values.get(`control_terminal_operation:${outOfRangeOperationId}`)).toBeUndefined();
+  });
+
   it('closes browser terminal sockets and leaves wrapper sockets open', () => {
     const browser = socket(['terminal', 'terminal:browser:pty_1'], {
       role: 'browser',

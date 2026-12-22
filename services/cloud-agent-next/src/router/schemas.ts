@@ -17,6 +17,11 @@ import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-autho
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { optionalReviewBaseBranchSchema } from '../shared/git-branch.js';
 import {
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizeSchema,
+} from '../shared/sandbox-control-protocol.js';
+import {
   sessionIdSchema,
   githubRepoSchema,
   gitUrlSchema,
@@ -378,26 +383,11 @@ export const SendMessageV2Input = z
 
 export type SendMessageV2InputPayload = z.infer<typeof SendMessageV2Payload>;
 
-export const PtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid PTY ID format');
+export const PtyIdSchema = terminalPtyIdSchema;
 
-export const TerminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
+export const TerminalSizeSchema = terminalSizeSchema;
 
-export const TerminalPtySchema = z.object({
-  id: PtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
+export const TerminalPtySchema = terminalPtySchema;
 
 export const CreateTerminalInput = z
   .object({

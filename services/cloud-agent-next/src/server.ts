@@ -76,7 +76,8 @@ import {
   admitSandboxWrapperUpgrade,
 } from './sandbox-control/socket-admission.js';
 import { admitPreviewTunnelUpgrade } from './preview-tunnel/tunnel-admission.js';
-import { PtyIdSchema, sessionIdSchema } from './router/schemas.js';
+import { sessionIdSchema } from './router/schemas.js';
+import { terminalPtyIdSchema } from './shared/sandbox-control-protocol.js';
 import { registerRuntimeArtifactRoutes } from './sandbox-control/runtime-artifact-routes.js';
 import { registerStartupFailureRoute } from './sandbox-control/startup-failure.js';
 import { registerControlLogRoutes } from './sandbox-control/log-routes.js';
@@ -220,7 +221,7 @@ async function handleTerminalWebSocket(
     logger.withFields({ cloudAgentSessionId }).warn('/terminal: Missing ptyId parameter');
     return new Response('Missing ptyId parameter', { status: 400 });
   }
-  if (!PtyIdSchema.safeParse(ptyId).success) {
+  if (!terminalPtyIdSchema.safeParse(ptyId).success) {
     logger.withFields({ cloudAgentSessionId }).warn('/terminal: Invalid ptyId parameter');
     return new Response('Invalid ptyId parameter', { status: 400 });
   }
@@ -494,7 +495,7 @@ app.get('/sandbox-terminal/:ownerId/:sessionId/:ptyId', async (c: Context<HonoCo
   if (!sessionId || !sessionIdSchema.safeParse(sessionId).success) {
     return c.text('Invalid sessionId', 400);
   }
-  if (!ptyId || !PtyIdSchema.safeParse(ptyId).success) {
+  if (!ptyId || !terminalPtyIdSchema.safeParse(ptyId).success) {
     return c.text('Invalid ptyId', 400);
   }
 

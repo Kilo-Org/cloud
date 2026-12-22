@@ -23,6 +23,11 @@ import {
 import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizeSchema,
+} from '@cloud-agent-shared/sandbox-control-protocol';
+import {
   RuntimeProfileLimits,
   RuntimeAgentSchema,
   RuntimeSkillsSchema,
@@ -790,26 +795,11 @@ export const baseWorktreeFileNextSchema = worktreeFileQuerySchema.extend(
   baseWorktreeChangesNextSchema.shape
 );
 
-export const cloudAgentTerminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
+export const cloudAgentTerminalSizeSchema = terminalSizeSchema;
 
-export const cloudAgentTerminalPtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/);
+export const cloudAgentTerminalPtyIdSchema = terminalPtyIdSchema;
 
-export const cloudAgentTerminalPtySchema = z.object({
-  id: cloudAgentTerminalPtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
+export const cloudAgentTerminalPtySchema = terminalPtySchema;
 
 export const baseCreateTerminalNextSchema = z
   .object({

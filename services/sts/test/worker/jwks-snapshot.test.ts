@@ -33,7 +33,7 @@ function unusedKid(): string {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-let signing: { pkcs8: string; publicKey: CryptoKey; x: string };
+let signing: { pkcs8: string; privateKey: CryptoKey; publicKey: CryptoKey; x: string };
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -45,6 +45,7 @@ beforeEach(async () => {
   const pair = await generateKeyPair('EdDSA', { extractable: true });
   signing = {
     pkcs8: await exportPKCS8(pair.privateKey),
+    privateKey: pair.privateKey,
     publicKey: pair.publicKey,
     x: (await exportJWK(pair.publicKey)).x ?? '',
   };
@@ -563,6 +564,61 @@ describe('signed key-set snapshot', () => {
         JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqPubNext,
       }).success
     ).toBe(false);
+  });
+
+  it('enforces expiry, clock skew, zero-lifetime, and max-lifetime boundaries exactly', async () => {
+    const version = 'snapshot-temporal';
+    const pins = parseJwksSnapshotPins(signing.x);
+    expect(pins).not.toBeNull();
+    const signTemporal = async (issuedAt: number, expiresAt: number): Promise<string> =>
+      await new CompactSign(
+        new TextEncoder().encode(
+          JSON.stringify({
+            issuer: config.issuer,
+            key_version: version,
+            issued_at: issuedAt,
+            expires_at: expiresAt,
+            jwks: { keys: [] },
+          })
+        )
+      )
+        .setProtectedHeader({ alg: 'EdDSA', typ: JWKS_SNAPSHOT_TYPE, kid: version })
+        .sign(signing.privateKey);
+    const check = async (
+      issuedAt: number,
+      expiresAt: number,
+      expectedOptions: { nowMs: number; clockSkewMs?: number }
+    ): Promise<boolean> =>
+      (
+        await verifyJwksSnapshot(await signTemporal(issuedAt, expiresAt), pins!, {
+          issuer: config.issuer,
+          ...expectedOptions,
+        })
+      ).ok;
+
+    const now = 1_800_000_000_000;
+
+    // Expiry: expires_at <= nowMs rejects.
+    expect(await check(now - 1_000, now, { nowMs: now })).toBe(false);
+    expect(await check(now - 1_000, now + 1, { nowMs: now })).toBe(true);
+
+    // Clock skew: default 60_000 ms included, +1 rejected.
+    expect(await check(now + 60_000, now + 61_000, { nowMs: now })).toBe(true);
+    expect(await check(now + 60_001, now + 61_001, { nowMs: now })).toBe(false);
+
+    // Explicit clock skew, including 0 and a custom positive value.
+    expect(await check(now, now + 1_000, { nowMs: now, clockSkewMs: 0 })).toBe(true);
+    expect(await check(now + 1, now + 1_001, { nowMs: now, clockSkewMs: 0 })).toBe(false);
+    expect(await check(now + 5_000, now + 6_000, { nowMs: now, clockSkewMs: 5_000 })).toBe(true);
+    expect(await check(now + 5_001, now + 6_001, { nowMs: now, clockSkewMs: 5_000 })).toBe(false);
+
+    // Zero lifetime: expires_at === issued_at rejects even while within skew and after now.
+    expect(await check(now + 1_000, now + 1_000, { nowMs: now })).toBe(false);
+    expect(await check(now + 1_000, now + 1_001, { nowMs: now })).toBe(true);
+
+    // Max lifetime: exact lifetime accepted, +1 rejected.
+    expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS, { nowMs: now })).toBe(true);
+    expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS + 1, { nowMs: now })).toBe(false);
   });
 });
 

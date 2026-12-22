@@ -121,7 +121,7 @@
     "@trpc/tanstack-react-query": "catalog:",
     "@upstash/redis": "1.38.0",
     "@vercel/blob": "2.9.0",
-    "@vercel/firewall": "1.2.1",
+    "@vercel/firewall": "2.0.0",
     "@vercel/functions": "3.4.6",
     "@vercel/oidc": "catalog:",
     "@vercel/otel": "2.1.2",

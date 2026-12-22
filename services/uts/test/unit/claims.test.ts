@@ -39,7 +39,6 @@ describe('UTS token contract aliases', () => {
       const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
       return {
         ...actual,
-        UTS_ACCESS_TOKEN_TYPE: 'mock-at+jwt',
         UTS_ID_TOKEN_JWT_TYPE: 'mock-JWT',
         UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS: 111,
         UTS_CI_TOKEN_MAX_LIFETIME_SECONDS: 222,
@@ -49,10 +48,16 @@ describe('UTS token contract aliases', () => {
     });
     vi.doMock('@kilocode/sts-contracts', async importOriginal => {
       const actual = await importOriginal<typeof import('@kilocode/sts-contracts')>();
-      return { ...actual, ACCESS_TOKEN_ALGORITHM: 'mock-alg' };
+      return {
+        ...actual,
+        ACCESS_TOKEN_ALGORITHM: 'mock-alg',
+        ACCESS_TOKEN_TYPE: 'mock-at+jwt',
+      };
     });
     try {
+      const contractsModule = await import('@kilocode/uts-contracts');
       const claimsModule = await import('../../src/keys/claims');
+      expect(contractsModule.UTS_ACCESS_TOKEN_TYPE).toBe('mock-at+jwt');
       expect(claimsModule.UTS_TOKEN_ALG).toBe('mock-alg');
       expect(claimsModule.UTS_TOKEN_TYPE).toBe('mock-at+jwt');
       expect(claimsModule.UTS_ID_TOKEN_TYPE).toBe('mock-JWT');

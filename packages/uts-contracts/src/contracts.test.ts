@@ -7,10 +7,15 @@ import {
   SignJWT,
 } from 'jose';
 import {
+  ACCESS_TOKEN_TYPE as CanonicalAccessTokenType,
+  ActorSchema as CanonicalActorSchema,
   FEED_HEAD_TYPE as CanonicalFeedHeadType,
   FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
   FEED_SHARD_COUNT as CanonicalFeedShardCount,
+  NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
+  StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
   UTS_JWKS_OLDEST_AGE_HEADER as CanonicalUtsJwksOldestAgeHeader,
@@ -18,6 +23,7 @@ import {
   UTS_SIGNER_COUNT as CanonicalUtsSignerCount,
   UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
 } from '@kilocode/sts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   BotKeyRecordSchema,
   PatRecordSchema,
@@ -129,7 +135,11 @@ import {
   webEndBrowserSessionsActorAllowed,
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
-import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
+import {
+  UTS_ACCESS_TOKEN_TYPE,
+  UtsAccessTokenClaimsSchema,
+  UtsClientAccessTokenClaimsSchema,
+} from './token';
 import {
   decodeBase64Url,
   disposeRpcResult,
@@ -3118,6 +3128,45 @@ describe('client vs server UTS access-token claim schemas', () => {
     expect(UtsClientAccessTokenClaimsSchema.safeParse(invalidWorkflowRoot).success).toBe(false);
   });
 
+  it('keeps the strict actor chain while STS keeps its loose actor parsing', () => {
+    const delegated = {
+      ...baseClaims,
+      act: { sub: 'service:a', client_id: 'kilo-cli', act: { sub: 'service:b' } },
+    };
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(delegated).success).toBe(true);
+      expect(
+        schema.safeParse({
+          ...delegated,
+          act: { sub: 'service:a', client_id: 'kilo-cli', extra: 1 },
+        }).success
+      ).toBe(false);
+      expect(
+        schema.safeParse({
+          ...delegated,
+          act: { sub: 'service:a', act: { sub: 'service:b', extra: 1 } },
+        }).success
+      ).toBe(false);
+    }
+    expect(CanonicalActorSchema.safeParse({ sub: 'service:a', extra: 1 }).success).toBe(true);
+    expect(CanonicalStrictActorSchema.safeParse({ sub: 'service:a', extra: 1 }).success).toBe(
+      false
+    );
+  });
+
+  it('requires positive integer numeric dates while STS allows zero', () => {
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse({ ...baseClaims, iat: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, exp: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, grant_exp: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, auth_time: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, iat: 2_000_000_000.5 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, iat: -1 }).success).toBe(false);
+    }
+    expect(CanonicalNumericDateSchema.safeParse(0).success).toBe(true);
+    expect(CanonicalNumericDateSchema.safeParse(-1).success).toBe(false);
+  });
+
   it('tolerates both legacy single-scope PAT records and expanded multi-scope + ssoOrg PAT records', () => {
     const legacy = {
       patId: '00000000-0000-4000-8000-000000000010',
@@ -3221,6 +3270,30 @@ describe('the canonical org bot-key lookup record', () => {
 });
 
 describe('the canonical UTS verification contract', () => {
+  it('derives the UTS access-token type and environment schema from sts-contracts', () => {
+    expect(UTS_ACCESS_TOKEN_TYPE).toBe(CanonicalAccessTokenType);
+    expect(UtsEnvironmentSchema).toBe(CanonicalStsEnvironmentSchema);
+    for (const environment of ['production', 'development'] as const) {
+      expect(UtsEnvironmentSchema.safeParse(environment).success).toBe(true);
+    }
+    expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('derives the UTS access-token type from the canonical STS contract, not a local literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, ACCESS_TOKEN_TYPE: 'mock-at+jwt' };
+    });
+    try {
+      const tokenModule = await import('./token');
+      expect(tokenModule.UTS_ACCESS_TOKEN_TYPE).toBe('mock-at+jwt');
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('re-exports the sts-contracts constants by identity', () => {
     expect(UTS_SIGNER_COUNT).toBe(CanonicalUtsSignerCount);
     expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);

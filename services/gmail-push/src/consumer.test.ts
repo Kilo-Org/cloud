@@ -707,15 +707,19 @@ describe('handleQueue', () => {
       new URL(call[0].url).pathname.includes('gmail-history-id')
     );
     expect(historyIdCall).toBeDefined();
-    // Prove reportHistoryId itself is among the waitUntil promises (still pending until resolveHistory).
-    const beforeResolve = await Promise.race([
-      Promise.all(scheduled).then(() => 'settled'),
-      Promise.resolve('pending'),
-    ]);
-    expect(beforeResolve).toBe('pending');
+    // Prove reportHistoryId itself is among the waitUntil promises (stays unsettled until resolveHistory).
+    let scheduledSettled = false;
+    const allScheduled = Promise.all(scheduled).then(() => {
+      scheduledSettled = true;
+    });
+    for (let i = 0; i < 5; i++) {
+      await Promise.resolve();
+    }
+    expect(scheduledSettled).toBe(false);
 
     resolveHistory(new Response('ok', { status: 200 }));
-    await Promise.all(scheduled);
+    await allScheduled;
+    expect(scheduledSettled).toBe(true);
 
     const body = JSON.parse(await historyIdCall![0].text()) as {
       userId: string;

@@ -3,5 +3,5 @@
 # @override
 WORKER_ENV=development
 
-# Required broker caller HMAC key for minting STS tokens over the local STS binding.
-STS_BROKER_CALLER_HMAC_KEY=
+# `pnpm dev` runs `dev/local/auth/worker.ts`, which wires the `sts-local` binding and injects
+# `STS_BROKER_CALLER_HMAC_KEY`, `STS_ENVIRONMENT`, `STS_ISSUER`, and `STS_RESOURCE_ORIGIN`.

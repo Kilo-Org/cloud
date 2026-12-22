@@ -50,7 +50,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
   'uts-feed': { profile: 'local' },
   'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
-  'ai-attribution': { profile: 'dev', feed: true },
   'auto-routing': { caller: 'auto-routing', feed: true },
   'auto-routing-benchmark': { caller: 'auto-routing-benchmark' },
   'code-review-infra': {
@@ -75,7 +74,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
   },
-  'gmail-push': { caller: 'cloudflare-gmail-push', useDevVars: true },
+  'gmail-push': { caller: 'cloudflare-gmail-push' },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
@@ -90,7 +89,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   },
   kiloclaw: { caller: 'kiloclaw', useDevVars: true },
   'kiloclaw-billing': { caller: 'kiloclaw-billing' },
-  'kiloclaw-inbound-email': { caller: 'kiloclaw-inbound-email', useDevVars: true },
+  'kiloclaw-inbound-email': { caller: 'kiloclaw-inbound-email' },
   'security-auto-analysis': { caller: 'security-auto-analysis', profile: 'dev' },
   'model-eval-ingest': { profile: 'dev' },
   'security-sync': { caller: 'cloudflare-security-sync', profile: 'dev' },

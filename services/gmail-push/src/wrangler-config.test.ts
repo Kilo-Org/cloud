@@ -100,7 +100,7 @@ describe('gmail-push wrangler.jsonc', () => {
     // `@override` keeps a WORKER_ENV from .env.local out of this Worker's .dev.vars.
     expect(example).toContain('# @override\nWORKER_ENV=development\n');
     const assignments = example.split('\n').filter(line => line !== '' && !line.startsWith('#'));
-    expect(assignments).toEqual(['WORKER_ENV=development', 'STS_BROKER_CALLER_HMAC_KEY=']);
+    expect(assignments).toEqual(['WORKER_ENV=development']);
 
     const getBundle = vi.fn();
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));

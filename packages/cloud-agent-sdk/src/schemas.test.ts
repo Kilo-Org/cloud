@@ -18,7 +18,12 @@ import {
   sessionStatusUpdatedPayloadSchema,
 } from './schemas';
 import { stubUserMessage } from './test-helpers';
-import type { AssociatedPrData, CloudSessionSnapshotPage, FetchedSessionData } from './types';
+import type {
+  AssociatedPrData,
+  CloudSessionSnapshotPage,
+  FetchedSessionData,
+  QueuedMessageSnapshot,
+} from './types';
 
 describe('cloudSessionMetadataSchema', () => {
   it('preserves safe environment, PR, spend, and origin metadata without exposing unprojected fields', () => {
@@ -252,6 +257,76 @@ describe('cloudSessionMessagesPageSchema', () => {
 
     expect(parsed?.preparationAttempts).toEqual([attempt]);
     expect(parsed?.queuedMessages).toEqual([queued]);
+  });
+
+  it('preserves every shared terminal-failure field on a queued turn', () => {
+    const terminalFailure = {
+      messageId: 'msg-queued',
+      executionId: 'exec-1',
+      status: 'failed',
+      delivery: 'queued' as const,
+      accepted: false,
+      completionSource: 'wrapper_failure',
+      reason: 'workspace_setup_failed',
+      attempts: 3,
+      error: 'Workspace setup failed',
+      failure: {
+        stage: 'workspace_setup',
+        code: 'workspace_setup_failed',
+        attempts: 3,
+        message: 'Workspace setup failed',
+      },
+      billingFailure: {
+        code: 'INSUFFICIENT_CREDITS',
+        payer: { type: 'org', id: 'org-1' },
+        retryable: true,
+        remainingMicrodollars: 4_000_000,
+        minimumRequiredMicrodollars: 5_000_000,
+      },
+      timestamp: 120,
+    };
+    const queued = {
+      messageId: 'msg-queued',
+      content: 'Fix the build',
+      timestamp: 100,
+      terminalFailure,
+    };
+
+    const parsed = cloudSessionMessagesPageSchema.parse({ ...page, queuedMessages: [queued] });
+    const queuedMessages: readonly QueuedMessageSnapshot[] | undefined = parsed?.queuedMessages;
+
+    expect(queuedMessages).toEqual([queued]);
+  });
+
+  it('drops malformed optional scalars on a queued terminal failure instead of failing the page', () => {
+    const queued = {
+      messageId: 'msg-queued',
+      content: 'Fix the build',
+      timestamp: 100,
+      terminalFailure: {
+        messageId: 'msg-queued',
+        executionId: 42,
+        completionSource: null,
+        attempts: 'three',
+        reason: 'workspace_setup_failed',
+        timestamp: 120,
+      },
+    };
+
+    const parsed = cloudSessionMessagesPageSchema.parse({ ...page, queuedMessages: [queued] });
+
+    expect(parsed?.queuedMessages).toEqual([
+      {
+        messageId: 'msg-queued',
+        content: 'Fix the build',
+        timestamp: 100,
+        terminalFailure: {
+          messageId: 'msg-queued',
+          reason: 'workspace_setup_failed',
+          timestamp: 120,
+        },
+      },
+    ]);
   });
 
   it('states the v1 page version explicitly instead of keeping the wire source', () => {

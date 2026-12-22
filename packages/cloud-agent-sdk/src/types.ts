@@ -27,6 +27,7 @@ import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/o
 import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema } from './schemas';
+import type { CloudMessageFailedPayload } from './cloud-conversation-schemas';
 
 export type {
   KiloSdkMessageHistory,
@@ -299,18 +300,7 @@ export type QueuedMessageSnapshot = {
   delivery?: 'queued' | 'sent' | undefined;
   turnType?: 'command' | undefined;
   completedAt?: number | undefined;
-  terminalFailure?:
-    | {
-        messageId: string;
-        status?: string | undefined;
-        delivery?: 'queued' | 'sent' | undefined;
-        accepted?: boolean | undefined;
-        error?: string | undefined;
-        reason?: string | undefined;
-        billingFailure?: unknown;
-        timestamp: number;
-      }
-    | undefined;
+  terminalFailure?: (CloudMessageFailedPayload & { timestamp: number }) | undefined;
 };
 
 /** Full service state — all non-chat state in one place. */

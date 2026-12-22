@@ -717,8 +717,8 @@ export async function handleNativeEmailStart(
             );
           }
         }
-        // No database connection stays held across the attestation's outbound calls.
-        deps.releaseStore?.();
+        // The attestation gate releases the request store itself before any outbound Play
+        // Integrity decode; local App Attest verification stays on this connection.
         try {
           const verdict = await attestEmailStart({
             attestation: proof,

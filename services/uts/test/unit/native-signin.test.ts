@@ -183,7 +183,11 @@ const PACKAGE = 'com.example.kilo';
 const DIGEST = new Uint8Array(32).fill(0x5a);
 
 /** A verified attestation service with the stand-in App Attest root and a Play Integrity decode. */
-async function verifiedAttestation(store: AttestationAccess, decode: PlayDecode) {
+async function verifiedAttestation(
+  store: AttestationAccess,
+  decode: PlayDecode,
+  releaseStore?: () => void
+) {
   const ca = await standInAppAttestCa();
   const settings: AttestationSettings = {
     appAttest: { appId: APP_ID, rootCertificate: ca.root, environments: ['production'] },
@@ -202,6 +206,7 @@ async function verifiedAttestation(store: AttestationAccess, decode: PlayDecode)
     settings,
     decode,
     store,
+    ...(releaseStore === undefined ? {} : { releaseStore }),
     inFlight: new Set(),
     now: Date.now,
   };
@@ -1744,13 +1749,15 @@ function trackStoreScope(deps: NativeSignInDeps) {
       state.events.push('scope:end');
     }
   };
-  deps.releaseStore = () => {
+  const release = () => {
     state.releases++;
     state.held = false;
     state.events.push('release');
   };
+  deps.releaseStore = release;
   return {
     state,
+    release,
     markDb(label: string) {
       state.held = true;
       state.events.push(`db:${label}`);
@@ -1763,31 +1770,35 @@ function trackStoreScope(deps: NativeSignInDeps) {
 }
 
 describe('native sign-in identity-store connection scope', () => {
-  it('wraps email start once and releases before attestation and mail delivery', async () => {
+  it('wraps email start once and releases before the decode and mail delivery', async () => {
     const store = keyStore();
     let target: string | null = null;
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     let heldDuringDecode: boolean | undefined;
     let heldDuringMail: boolean | undefined;
-    const service = await verifiedAttestation(store.access, async () => {
-      if (target === null) throw new Error('no challenge target');
-      heldDuringDecode = tracker?.heldDuring('decode');
-      return {
-        status: 'decoded',
-        verdict: {
-          ...playVerdict({
-            requestHash: target,
-            packageName: PACKAGE,
-            certificateDigest: Buffer.from(DIGEST).toString('base64url'),
-          }),
-          requestDetails: {
-            requestPackageName: PACKAGE,
-            requestHash: target,
-            timestampMillis: Date.now(),
+    const service = await verifiedAttestation(
+      store.access,
+      async () => {
+        if (target === null) throw new Error('no challenge target');
+        heldDuringDecode = tracker?.heldDuring('decode');
+        return {
+          status: 'decoded',
+          verdict: {
+            ...playVerdict({
+              requestHash: target,
+              packageName: PACKAGE,
+              certificateDigest: Buffer.from(DIGEST).toString('base64url'),
+            }),
+            requestDetails: {
+              requestPackageName: PACKAGE,
+              requestHash: target,
+              timestampMillis: Date.now(),
+            },
           },
-        },
-      };
-    });
+        };
+      },
+      () => tracker?.release()
+    );
     const { deps } = emailStartDeps({
       attestation: service.attestation,
       mailer: async () => {
@@ -1818,7 +1829,7 @@ describe('native sign-in identity-store connection scope', () => {
     );
     expect(result.status).toBe(200);
     expect(tracker.state.scopeCalls).toBe(1);
-    expect(tracker.state.releases).toBeGreaterThanOrEqual(2);
+    expect(tracker.state.releases).toBe(2);
     expect(heldDuringDecode).toBe(false);
     expect(heldDuringMail).toBe(false);
     const events = tracker.state.events;
@@ -1826,6 +1837,58 @@ describe('native sign-in identity-store connection scope', () => {
     expect(events.at(-1)).toBe('scope:end');
     expect(events.indexOf('release')).toBeLessThan(events.indexOf('external:decode:held=false'));
     expect(events.lastIndexOf('release')).toBeLessThan(events.indexOf('external:mail:held=false'));
+  });
+
+  it('keeps one connection through an App Attest email start until mail delivery', async () => {
+    const store = keyStore();
+    let tracker: ReturnType<typeof trackStoreScope> | undefined;
+    const access: AttestationAccess = work => {
+      tracker?.markDb('attestation');
+      return store.access(work);
+    };
+    const service = await verifiedAttestation(access, unexpectedDecode, () => tracker?.release());
+    let heldDuringMail: boolean | undefined;
+    const { deps } = emailStartDeps({
+      attestation: service.attestation,
+      mailer: async () => {
+        heldDuringMail = tracker?.heldDuring('mail');
+        return 'sent';
+      },
+    });
+    const challenge = await issueEmailChallenge(deps);
+    const device = await standInAppAttestDevice(service.ca, APP_ID);
+    const { clientDataHash } = await emailProofTarget(challenge.challenge);
+    tracker = trackStoreScope(deps);
+    const originalSignIn = deps.signIn;
+    deps.signIn = work => {
+      tracker?.markDb('signIn');
+      return originalSignIn(work);
+    };
+    const originalProvider = deps.methods.store;
+    deps.methods.store = work => {
+      tracker?.markDb('provider');
+      return originalProvider(work);
+    };
+    const result = await call(
+      deps,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody(challenge, {
+        type: 'app_attest_key',
+        proof: await device.attest(clientDataHash),
+        key_id: device.keyId,
+      })
+    );
+    expect(result.status).toBe(200);
+    expect(tracker.state.scopeCalls).toBe(1);
+    expect(tracker.state.releases).toBe(1);
+    expect(heldDuringMail).toBe(false);
+    const events = tracker.state.events;
+    expect(events[0]).toBe('scope:start');
+    expect(events.at(-1)).toBe('scope:end');
+    const releaseAt = events.indexOf('release');
+    expect(releaseAt).toBeGreaterThan(events.indexOf('db:attestation'));
+    expect(releaseAt).toBeGreaterThan(events.indexOf('db:provider'));
+    expect(releaseAt).toBeLessThan(events.indexOf('external:mail:held=false'));
   });
 
   it('releases before Web account resolution in native token and reacquires for settlement', async () => {

@@ -8831,6 +8831,28 @@ describe('auto routing with organization gateway settings', () => {
     jest.mocked(evaluateEffectiveModelAccessPolicy).mockReturnValue({} as never);
   });
 
+  it('denies routing table candidates whose variant is covered by a bare unavailable entry', async () => {
+    mockedGetCachedRoutingTable.mockResolvedValue(
+      routingTable('example/region-restricted:free', inRegionModel)
+    );
+    mockedGatewaySettingsIneligibleCandidates.mockResolvedValue([]);
+    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(
+      new Set(['example/region-restricted'])
+    );
+    try {
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(response.status).toBe(200);
+      const { deniedModelIds } = mockedFetchEfficientAutoDecision.mock.calls[0]?.[0] ?? {};
+      expect(deniedModelIds).toEqual(
+        expect.arrayContaining(['example/region-restricted', 'example/region-restricted:free'])
+      );
+      expect(deniedModelIds).not.toContain(inRegionModel);
+    } finally {
+      mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(new Set());
+    }
+  });
+
   it('denies the efficient routing table candidates the region rules out', async () => {
     regionEnabled();
 

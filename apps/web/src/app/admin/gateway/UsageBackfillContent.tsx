@@ -1,0 +1,183 @@
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { RefreshCw } from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Progress } from '@/components/ui/progress';
+import { Switch } from '@/components/ui/switch';
+import { useTRPC } from '@/lib/trpc/utils';
+import { cn } from '@/lib/utils';
+
+const count = new Intl.NumberFormat('en-US');
+const timestamp = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'UTC',
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+const states = {
+  unconfigured: {
+    label: 'Not started',
+    variant: 'secondary',
+    help: 'Enable to build partition indexes, then copy historical usage into the v2 ledger.',
+  },
+  indexing: {
+    label: 'Indexing',
+    variant: 'beta',
+    help: 'Preparing one partition per minute. Copying starts once all indexes are ready and the cutoff is at least 24 hours old.',
+  },
+  unsettled: {
+    label: 'Waiting',
+    variant: 'secondary',
+    help: 'Copying starts 24 hours after the exclusive cutoff to allow late records to arrive.',
+  },
+  running: {
+    label: 'Running',
+    variant: 'new',
+    help: 'Pause to stop after the current batch. Live usage continues to be recorded.',
+  },
+  paused: {
+    label: 'Paused',
+    variant: 'warning',
+    help: 'Check replica lag and vacuum progress before resuming from the saved position.',
+  },
+  complete: {
+    label: 'Complete',
+    variant: 'new',
+    help: 'The copy reached the cutoff. Verify the results before switching reads.',
+  },
+} as const;
+
+function dateLabel(value: string | null) {
+  return value ? <time dateTime={value}>{timestamp.format(new Date(value))} UTC</time> : '—';
+}
+
+export function UsageBackfillContent() {
+  const trpc = useTRPC();
+  const client = useQueryClient();
+  const status = useQuery({
+    ...trpc.admin.usageBackfill.get.queryOptions(),
+    refetchInterval: 15_000,
+  });
+  const toggle = useMutation(
+    trpc.admin.usageBackfill.setEnabled.mutationOptions({
+      onSettled: () =>
+        client.invalidateQueries({ queryKey: trpc.admin.usageBackfill.get.queryKey() }),
+      onError: () =>
+        toast.error('Could not change the backfill. Check the latest status and try again.'),
+    })
+  );
+
+  const data = status.data;
+  const refresh = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      disabled={status.isFetching || toggle.isPending}
+      onClick={() => void status.refetch()}
+    >
+      <RefreshCw className={cn('size-3.5', status.isFetching && 'motion-safe:animate-spin')} />
+      Refresh
+    </Button>
+  );
+  if (!data) {
+    return status.isError ? (
+      <div role="alert" className="flex items-center gap-3 text-sm">
+        Could not load backfill status. {refresh}
+      </div>
+    ) : (
+      <p role="status" className="text-muted-foreground text-sm">
+        Loading backfill status…
+      </p>
+    );
+  }
+
+  const state = states[data.state];
+  return (
+    <Card className="max-w-5xl" aria-labelledby="backfill-title">
+      <CardHeader className="gap-3 p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <CardTitle id="backfill-title">Usage backfill</CardTitle>
+            <Badge variant={state.variant} role="status">
+              {state.label}
+            </Badge>
+          </div>
+          <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
+            Enable backfill
+            <Switch
+              checked={data.enabled}
+              disabled={toggle.isPending || status.isError || data.state === 'complete'}
+              aria-describedby="backfill-help"
+              aria-busy={toggle.isPending}
+              onCheckedChange={enabled => toggle.mutate({ enabled, expectedState: data.state })}
+            />
+          </label>
+        </div>
+        <CardDescription id="backfill-help">{state.help}</CardDescription>
+        {status.isError && (
+          <p role="alert" className="text-status-warning text-sm">
+            Showing the last known status. Refresh before changing the backfill.
+          </p>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-6 p-4 pt-0 sm:p-6 sm:pt-0">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-5 border-y py-5 md:grid-cols-4">
+          {[
+            ['Rows scanned', count.format(data.scanned)],
+            ['Rows inserted', count.format(data.inserted)],
+            ['Already present', count.format(data.scanned - data.inserted)],
+          ].map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-muted-foreground text-sm">{label}</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{value}</dd>
+            </div>
+          ))}
+          <div>
+            <dt className="text-muted-foreground text-sm">Indexes ready</dt>
+            <dd className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">
+              {data.indexesReady}{' '}
+              <span className="text-muted-foreground font-normal">/ {data.indexesTotal}</span>
+              <Progress
+                aria-label="Partition indexes ready"
+                className="mt-2 h-1.5 max-w-36 bg-muted"
+                indicatorClassName="bg-foreground"
+                value={data.indexesTotal ? (100 * data.indexesReady) / data.indexesTotal : 0}
+              />
+            </dd>
+          </div>
+        </dl>
+        <dl className="grid gap-4 text-sm tabular-nums lg:grid-cols-3">
+          <div>
+            <dt className="text-muted-foreground mb-1">Copy cursor</dt>
+            <dd>{dateLabel(data.cursorAt)}</dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground mb-1">Exclusive cutoff</dt>
+            <dd>{dateLabel(data.endAt)}</dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground mb-1">Last batch started</dt>
+            <dd>{dateLabel(data.lastStartedAt)}</dd>
+          </div>
+        </dl>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+          <p className="text-muted-foreground text-sm">
+            Every minute · Up to {data.maxBatches} batches of {count.format(data.batchRows)} rows ·{' '}
+            {data.intervalMs / 1000}s between starts
+          </p>
+          {refresh}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

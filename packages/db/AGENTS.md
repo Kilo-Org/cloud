@@ -182,11 +182,11 @@ changes. Do not use v2 as a read fallback.
 
 ### Temporary v2 backfill
 
-- An operator starts the idle cron with `INSERT INTO microdollar_usage_v2_backfill DEFAULT VALUES;`
-  on the primary. It prepares one leaf index per run, then copies from March 1,
+- Use **Gateway → Monitoring → Usage backfill** (`/admin/gateway?tab=usage-backfill`)
+  to enable, pause or resume the cron. First enable creates the checkpoint on
+  the primary. It prepares one leaf index per run, then copies from March 1,
   2025 up to **but not including December 23, 2026 UTC**, once the cutoff is 24 hours old.
-- Pause with `UPDATE microdollar_usage_v2_backfill SET paused = true;` and set it
-  to `false` to resume after recovery. Unhealthy or missing replica probes,
+- Resume only after recovery. Unhealthy or missing replica probes,
   ≥5 s replay lag, ≥32 MiB replay backlog or ≥1.5M inserts since vacuum on any
   v2 leaf pause the job. Replicas supply health signals only.
 - Start at 500 rows every 5 s, ten batches per run. Change `MIN_START_INTERVAL_MS`

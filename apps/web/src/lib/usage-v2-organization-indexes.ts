@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection, DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import type { BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 import {
   buildMicrodollarUsageOrganizationIndexDefinition,
@@ -15,14 +15,17 @@ type Leaf = {
   building: boolean;
 };
 
-async function inspectIndexes(db: DrizzleDatabase) {
+async function readIndexCatalog(db: DrizzleConnection, includeBuildProgress: boolean) {
+  const building = includeBuildProgress
+    ? sql`EXISTS (SELECT FROM pg_stat_progress_create_index p WHERE p.relid = leaf.oid
+        AND p.datid = (SELECT oid FROM pg_database WHERE datname = current_database()))`
+    : sql`false`;
   const { rows } = await db.execute<Leaf>(sql`
     SELECT leaf.relname AS partition_name, named.oid::text AS index_oid,
       pg_get_indexdef(idx.indexrelid) AS definition,
       named.relkind = 'i' AND NOT named.relispartition AND idx.indrelid = leaf.oid AS standalone,
       idx.indisvalid AND idx.indisready AND idx.indislive AS usable,
-      EXISTS (SELECT FROM pg_stat_progress_create_index p WHERE p.relid = leaf.oid
-        AND p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())) AS building
+      ${building} AS building
     FROM pg_inherits attachment
     JOIN pg_class leaf ON leaf.oid = attachment.inhrelid
     LEFT JOIN pg_class named ON named.relnamespace = leaf.relnamespace
@@ -32,17 +35,40 @@ async function inspectIndexes(db: DrizzleDatabase) {
       AND leaf.relnamespace = 'public'::regnamespace AND NOT attachment.inhdetachpending
     ORDER BY leaf.relname DESC
   `);
-  if (!rows.length) throw new Error('Missing v2 usage partitions');
-  return rows.map(leaf => {
-    const index = buildMicrodollarUsageOrganizationIndexDefinition(leaf.partition_name, true);
-    if (
-      leaf.index_oid !== null &&
-      (!leaf.standalone || !leaf.definition || !index.catalogDefinitions.includes(leaf.definition))
-    ) {
-      throw new Error(`Unexpected object at public.${index.name}`);
+  return rows;
+}
+
+function expectedIndex(leaf: Leaf) {
+  const index = buildMicrodollarUsageOrganizationIndexDefinition(leaf.partition_name, true);
+  if (
+    leaf.index_oid !== null &&
+    (!leaf.standalone || !leaf.definition || !index.catalogDefinitions.includes(leaf.definition))
+  ) {
+    throw new Error(`Unexpected object at public.${index.name}`);
+  }
+  return index;
+}
+
+/** Counts readiness from the catalogs without changing indexes or inspecting running builds. */
+export async function getUsageOrganizationIndexProgress(db: DrizzleConnection) {
+  const leaves = await readIndexCatalog(db, false);
+  let indexesReady = 0;
+  for (const leaf of leaves) {
+    if (!leaf.usable) continue;
+    try {
+      expectedIndex(leaf);
+      indexesReady++;
+    } catch {
+      // An unexpected partition or index definition does not count as ready.
     }
-    return { ...leaf, index };
-  });
+  }
+  return { indexesReady, indexesTotal: leaves.length };
+}
+
+async function inspectIndexes(db: DrizzleDatabase) {
+  const leaves = await readIndexCatalog(db, true);
+  if (!leaves.length) throw new Error('Missing v2 usage partitions');
+  return leaves.map(leaf => ({ ...leaf, index: expectedIndex(leaf) }));
 }
 
 // Each tick does one concurrent build OR one invalid-index cleanup, never both. The

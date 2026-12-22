@@ -12,10 +12,11 @@ import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-index
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 // Change only by review after observing freeze cycles. See packages/db/AGENTS.md.
-const BATCH_ROWS = 500;
-const MIN_START_INTERVAL_MS = 5_000;
+export const BATCH_ROWS = 500;
+export const MIN_START_INTERVAL_MS = 5_000;
+export const SETTLE_INTERVAL = sql`interval '24 hours'`;
 const RUN_BUDGET_MS = 50_000;
-const MAX_BATCHES = Math.ceil(RUN_BUDGET_MS / MIN_START_INTERVAL_MS);
+export const MAX_BATCHES = Math.ceil(RUN_BUDGET_MS / MIN_START_INTERVAL_MS);
 
 type Cursor = { cursor_at: string; cursor_id: string | null; end_at: string };
 type CopyResult = {
@@ -101,7 +102,7 @@ export async function backfillUsageBatch(db: DrizzleDatabase): Promise<Batch> {
       }
     >(sql`
       SELECT ${tryUsageBackfillLock} AS locked, paused, cursor_at::text, cursor_id, end_at::text,
-        cursor_at = end_at AS complete, end_at <= now() - interval '24 hours' AS settled,
+        cursor_at = end_at AS complete, end_at <= now() - ${SETTLE_INTERVAL} AS settled,
         greatest(0, ceil(${MIN_START_INTERVAL_MS} - extract(epoch FROM (now() - last_started_at)) * 1000))::int AS wait_ms
       FROM microdollar_usage_v2_backfill WHERE singleton FOR UPDATE SKIP LOCKED
     `);

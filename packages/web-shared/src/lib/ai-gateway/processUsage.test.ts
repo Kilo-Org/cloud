@@ -788,6 +788,56 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
       );
     });
 
+    test.each([-32768, -1, 0, 429, 32767])(
+      'records in-stream error code %p that fits a smallint',
+      async code => {
+        const result = await parseChunks([{ error: { code, message: 'Upstream failure' } }]);
+
+        expect(result).toMatchObject({ hasError: true, status_code: code });
+      }
+    );
+
+    test.each([-32769, 32768, 2147483648, 502.5, -0.5])(
+      'skips only the status override for in-stream error code %p',
+      async code => {
+        const chunksBefore = [
+          { id: 'gen-code', model: 'test-model', choices: [{ delta: { content: 'Hello' } }] },
+        ];
+        const invalidError = { error: { code, message: 'Upstream failure' } };
+        const chunksAfter = [
+          {
+            choices: [{ delta: { content: ' world' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.001, is_byok: false },
+          },
+        ];
+        const expected = {
+          messageId: 'gen-code',
+          model: 'test-model',
+          hasError: true,
+          responseContent: 'Hello world',
+          finish_reason: 'stop',
+          inputTokens: 10,
+          outputTokens: 2,
+          cost_mUsd: 1000,
+        };
+
+        expect(await parseChunks([...chunksBefore, invalidError, ...chunksAfter])).toMatchObject({
+          ...expected,
+          status_code: 200,
+        });
+        expect(console.warn).toHaveBeenCalledWith(
+          'OpenRouter error: Upstream failure',
+          expect.objectContaining({ code })
+        );
+
+        const validError = { error: { code: 502, message: 'Bad gateway' } };
+        expect(
+          await parseChunks([...chunksBefore, validError, invalidError, ...chunksAfter])
+        ).toMatchObject({ ...expected, status_code: 502 });
+        expect(captureMessage).not.toHaveBeenCalled();
+      }
+    );
+
     test('preserves partial content and usage across multiple upstream errors', async () => {
       const result = await parseChunks([
         { id: 'gen-partial', model: 'test-model', choices: [{ delta: { content: 'Hello' } }] },

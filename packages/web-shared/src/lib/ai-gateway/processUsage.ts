@@ -1709,6 +1709,11 @@ const chatUsageResponseSchema = chatUsageFieldsSchema.extend({
     .nullish(),
 });
 
+/** Upstream codes are unvalidated, and `status_code` is stored in a Postgres smallint. */
+function fitsSmallint(value: number): boolean {
+  return Number.isInteger(value) && value >= -32768 && value <= 32767;
+}
+
 export async function parseMicrodollarUsageFromStream(
   stream: ReadableStream<Uint8Array>,
   kiloUserId: string,
@@ -1751,7 +1756,7 @@ export async function parseMicrodollarUsageFromStream(
     if (json.error != null) {
       const error = json.error;
       reportedError = true;
-      if (typeof error.code === 'number') {
+      if (typeof error.code === 'number' && fitsSmallint(error.code)) {
         effectiveStatusCode = error.code;
       }
       reportUpstreamStreamError({

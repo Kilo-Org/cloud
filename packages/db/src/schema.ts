@@ -5290,19 +5290,9 @@ export const organization_user_usage = pgTable(
 
 export type OrganizationUserDailyUsage = typeof organization_user_usage.$inferSelect;
 
-// Keep this type in step with the provider's subscription status registry and
-// the stored value the seat-purchase writer records.
-type SubscriptionStatus =
-  | 'active'
-  | 'ended'
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
-  | (string & {});
+// The provider's subscription statuses plus the additive `'ended'` sentinel the
+// seat-purchase writer stores.
+type SubscriptionStatus = StripeSubscriptionStatus | 'ended';
 export type BillingCycle = 'monthly' | 'yearly';
 
 export const organization_seats_purchases = pgTable(

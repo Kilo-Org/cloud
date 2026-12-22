@@ -26,6 +26,24 @@ export type OrganizationEntitlementClassification = {
 };
 
 /**
+ * Canonical Stripe subscription status tuple. Provider statuses are an open set
+ * in the SDK, but this catalog names every status the platform surfaces or
+ * stores; all derived status lists and UI metadata build on it.
+ */
+export const STRIPE_SUBSCRIPTION_STATUSES = [
+  'active',
+  'past_due',
+  'canceled',
+  'incomplete',
+  'incomplete_expired',
+  'trialing',
+  'unpaid',
+  'paused',
+] as const;
+
+export type StripeSubscriptionStatus = (typeof STRIPE_SUBSCRIPTION_STATUSES)[number];
+
+/**
  * The seat-purchase statuses that must be treated as paying for the
  * organization's subscription. A payment the provider is still retrying stays
  * in this list. Any other stored value requires trial enforcement to stay in
@@ -36,7 +54,7 @@ export const PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES = [
   'active',
   'trialing',
   'past_due',
-] as const;
+] as const satisfies readonly StripeSubscriptionStatus[];
 
 export type PaidOrganizationSeatSubscriptionStatus =
   (typeof PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES)[number];
@@ -52,22 +70,13 @@ export function isPaidOrganizationSeatSubscriptionStatus(
 }
 
 /**
- * Keep this list in step with the provider's subscription status registry and
- * the value the seat-purchase writer records (`organization-seats.ts` stores
- * the provider's `subscription.status`, or `'ended'`).
- *
- * The paid set is spread in first, so a status added to
- * `PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES` is in this list structurally and
- * can never narrow to the non-paying sentinel by omission.
+ * The provider's subscription statuses plus the additive `'ended'` sentinel that
+ * the seat-purchase writer records (`organization-seats.ts` stores the
+ * provider's `subscription.status`, or `'ended'`).
  */
 export const ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES = [
-  ...PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
+  ...STRIPE_SUBSCRIPTION_STATUSES,
   'ended',
-  'incomplete',
-  'incomplete_expired',
-  'canceled',
-  'unpaid',
-  'paused',
 ] as const;
 
 export type KnownOrganizationSeatPurchaseSubscriptionStatus =

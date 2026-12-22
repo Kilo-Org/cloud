@@ -60,7 +60,10 @@ describe('bundled production continuity selector', () => {
   });
 });
 
-function legacyIdentity(provider: string): AccountImportRequest['verified_identities'][number] {
+type ImportedIdentity = AccountImportRequest['verified_identities'][number];
+type ImportedProvider = ImportedIdentity['provider'];
+
+function legacyIdentity(provider: ImportedProvider): ImportedIdentity {
   return {
     provider,
     provider_subject: 'fixture-legacy-subject',
@@ -75,7 +78,7 @@ function legacyAdmission(
     UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
     UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   },
-  provider = 'gitlab'
+  provider: ImportedProvider = 'gitlab'
 ) {
   const continuity = importContinuityFor(
     { ...settings } as Parameters<typeof importContinuityFor>[0],
@@ -298,8 +301,6 @@ const SSO_AUTHORITY = {
   workos_connection_id: 'conn_fixture',
   role: 'member',
 } as const;
-
-type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
 function ssoIdentity(
   provider: 'openai' | 'apple',

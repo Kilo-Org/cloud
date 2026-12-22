@@ -11,13 +11,21 @@ type CapturedSelection = Record<string, unknown>;
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
   const orderByCalls: unknown[][] = [];
+  const whereConditions: unknown[] = [];
+  const joinConditions: unknown[] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
       selections.push(selection);
       const branch = {
         from: jest.fn(() => branch),
-        innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        innerJoin: jest.fn((_table: unknown, condition: unknown) => {
+          joinConditions.push(condition);
+          return branch;
+        }),
+        where: jest.fn((condition: unknown) => {
+          whereConditions.push(condition);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,7 +36,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, orderByCalls, whereConditions, joinConditions };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -85,5 +93,21 @@ describe('loadEffectiveMembershipNames', () => {
       expect(selection).not.toHaveProperty('membershipOrganizationId');
     }
     expect(rows).toEqual([{ role: 'owner', organizationId: 'org-1', name: 'First' }]);
+  });
+
+  it('excludes suspended and soft-deleted service accounts on both branches', async () => {
+    const { reader, whereConditions, joinConditions } = fakeMembershipReader([]);
+    const dialect = new PgDialect();
+
+    await loadEffectiveMembershipNames('user-1', undefined, reader as never);
+
+    expect(whereConditions).toHaveLength(2);
+    const directWhere = dialect.sqlToQuery(whereConditions[0] as SQL);
+    expect(directWhere.sql).toContain('"inactive_service_account"');
+    expect(directWhere.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
+    expect(directWhere.params).toEqual(['user-1']);
+    const inheritedJoin = dialect.sqlToQuery(joinConditions[2] as SQL);
+    expect(inheritedJoin.sql).toContain('"inactive_service_account"');
+    expect(inheritedJoin.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
   });
 });

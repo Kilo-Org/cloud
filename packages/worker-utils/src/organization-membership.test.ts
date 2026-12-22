@@ -1,8 +1,16 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import { organizations } from '@kilocode/db/schema';
 
 import {
+  activeOrganizationAccessSql,
+  activeServiceAccountMembershipCondition,
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
+  organizationMembershipJoinCondition,
+  parentOrganizationMembershipsTable,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -43,6 +51,71 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('service account exclusion', () => {
+  const dialect = new PgDialect();
+
+  it('excludes suspended and soft-deleted service accounts without adding bind parameters', () => {
+    const direct = dialect.sqlToQuery(
+      directOrganizationMembershipCondition({ organizationId: 'org_1', kiloUserId: 'usr_1' })
+    );
+
+    expect(direct.sql).toContain('NOT EXISTS');
+    expect(direct.sql).toContain('"inactive_service_account"');
+    expect(direct.sql).toContain(
+      '"inactive_service_account"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(direct.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
+    expect(direct.sql).toContain('"inactive_service_account"."deleted_at" IS NOT NULL');
+    expect(direct.params).toEqual(['org_1', 'usr_1']);
+    expect(direct.params).not.toContain('active');
+  });
+
+  it('applies the exclusion to the shared membership join condition', () => {
+    const join = dialect.sqlToQuery(
+      organizationMembershipJoinCondition({
+        kiloUserId: 'usr_1',
+        organizationIdColumn: organizations.id,
+      })
+    );
+
+    expect(join.sql).toContain('"inactive_service_account"');
+    expect(join.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
+    expect(join.params).toEqual(['usr_1']);
+  });
+
+  it('applies the exclusion to inherited parent memberships', () => {
+    const inherited = dialect.sqlToQuery(
+      inheritedParentMembershipJoinCondition(
+        parentOrganizationMembershipsTable,
+        organizations,
+        'usr_1'
+      )
+    );
+
+    expect(inherited.sql).toContain('"inactive_service_account"');
+    expect(inherited.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
+  });
+
+  it('embeds the predicate helper for service account checks', () => {
+    const query = dialect.sqlToQuery(
+      activeServiceAccountMembershipCondition({
+        kilo_user_id: organizations.id,
+      })
+    );
+
+    expect(query.sql).toContain('"inactive_service_account"');
+    expect(query.params).toEqual([]);
+  });
+
+  it('applies the exclusion to both branches of the active access predicate', () => {
+    const access = dialect.sqlToQuery(activeOrganizationAccessSql(organizations.id, 'usr_1'));
+
+    expect(access.sql.match(/NOT EXISTS/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(access.sql.match(/"inactive_service_account"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(access.params).not.toContain('active');
   });
 });
 

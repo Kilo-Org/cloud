@@ -574,10 +574,13 @@ describe('handleGatewayProfileRequest', () => {
 
     const joinQueries = capture.joins.map(join => renderSql(join.condition));
     expect(joinQueries).toHaveLength(9);
-    expect(joinQueries[0]).toEqual({
-      sql: '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1)',
-      params: [USER_ID],
-    });
+    expect(joinQueries[0]?.params).toEqual([USER_ID]);
+    expect(joinQueries[0]?.sql).toContain(
+      '"organization_memberships"."organization_id" = "organizations"."id"'
+    );
+    expect(joinQueries[0]?.sql).toContain('"organization_memberships"."kilo_user_id" = $1');
+    expect(joinQueries[0]?.sql).toContain('"inactive_service_account"');
+    expect(joinQueries[0]?.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
     expect(joinQueries[1]).toEqual({
       sql: '"kilocode_users"."id" = $1',
       params: [USER_ID],
@@ -606,10 +609,17 @@ describe('handleGatewayProfileRequest', () => {
       sql: '("parent_organizations"."id" = "organizations"."parent_organization_id" and "parent_organizations"."deleted_at" is null)',
       params: [],
     });
-    expect(joinQueries[8]).toEqual({
-      sql: '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4)) and "parent_organizations"."id" is not null)',
-      params: [USER_ID, 'owner', 'admin', 'billing_manager'],
-    });
+    expect(joinQueries[8]?.params).toEqual([USER_ID, 'owner', 'admin', 'billing_manager']);
+    expect(joinQueries[8]?.sql).toContain(
+      '"parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id"'
+    );
+    expect(joinQueries[8]?.sql).toContain('"parent_organization_memberships"."kilo_user_id" = $1');
+    expect(joinQueries[8]?.sql).toContain(
+      '"parent_organization_memberships"."role" in ($2, $3, $4)'
+    );
+    expect(joinQueries[8]?.sql).toContain('"parent_organizations"."id" is not null');
+    expect(joinQueries[8]?.sql).toContain('"inactive_service_account"');
+    expect(joinQueries[8]?.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
     expect(renderSql(capture.where)).toEqual({
       sql: '("organizations"."id" = $1 and "organizations"."deleted_at" is null)',
       params: [ORG_A],
@@ -665,11 +675,11 @@ describe('handleGatewayProfileRequest', () => {
       balance: { credits: 4, isDepleted: false },
     });
 
-    // A soft-deleted service account does not use the member allowance; its direct membership
-    // still grants effective access, so the full organization ledger balance applies.
+    // A soft-deleted service account has no effective organization membership.
     mockOrgRows.mockResolvedValue([
       {
         ...limitedMemberRow,
+        directRole: null,
         serviceAccountId: '44444444-4444-4444-8444-444444444444',
         serviceAccountStatus: 'active',
         serviceAccountDeletedAt: '2026-12-01T00:00:00.000Z',
@@ -678,16 +688,16 @@ describe('handleGatewayProfileRequest', () => {
     const deletedServiceAccountResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
-    expect(deletedServiceAccountResponse.status).toBe(200);
+    expect(deletedServiceAccountResponse.status).toBe(403);
     await expect(deletedServiceAccountResponse.json()).resolves.toMatchObject({
-      balance: { credits: 37.5, isDepleted: false },
+      error: 'org_mismatch',
     });
 
-    // A suspended service account does not use the member allowance; its direct membership
-    // still grants effective access, so the full organization ledger balance applies.
+    // A suspended service account has no effective organization membership.
     mockOrgRows.mockResolvedValue([
       {
         ...limitedMemberRow,
+        directRole: null,
         serviceAccountId: '44444444-4444-4444-8444-444444444444',
         serviceAccountStatus: 'suspended',
       },
@@ -695,9 +705,9 @@ describe('handleGatewayProfileRequest', () => {
     const suspendedResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
-    expect(suspendedResponse.status).toBe(200);
+    expect(suspendedResponse.status).toBe(403);
     await expect(suspendedResponse.json()).resolves.toMatchObject({
-      balance: { credits: 37.5, isDepleted: false },
+      error: 'org_mismatch',
     });
 
     // Billing managers have no member balance and fall back to the organization balance.

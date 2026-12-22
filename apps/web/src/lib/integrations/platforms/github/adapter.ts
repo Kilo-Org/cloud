@@ -224,9 +224,17 @@ export async function generateGitHubInstallationToken(
 export async function generateGitHubRepositoryInstallationToken(
   installationId: string,
   repositoryId: number,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow'
 ): Promise<InstallationToken> {
-  await assertGitHubInstallationRuntimeAuthorized(installationId, appType, undefined, 'workflow');
+  await assertGitHubInstallationRuntimeAuthorized(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    repositoryId
+  );
   return await generateGitHubInstallationTokenForMaintenance(installationId, appType, undefined, [
     repositoryId,
   ]);

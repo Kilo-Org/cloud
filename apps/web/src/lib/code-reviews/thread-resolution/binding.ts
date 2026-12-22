@@ -130,7 +130,12 @@ export async function buildThreadResolutionBinding(
     return logSkip(review, 'branch_excluded');
   }
 
-  if (integration.integration_status !== 'active' || integration.auth_invalid_at !== null) {
+  if (
+    integration.integration_status !== 'active' ||
+    integration.auth_invalid_at !== null ||
+    integration.suspended_at !== null ||
+    integration.github_disconnected_at !== null
+  ) {
     return logSkip(review, 'integration_inactive');
   }
 
@@ -140,6 +145,8 @@ export async function buildThreadResolutionBinding(
         return logSkip(review, 'installation_missing');
       }
       const appType = (integration.github_app_type || 'standard') as GitHubAppType;
+      const purpose =
+        integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
       const repositoryId = Number(review.provider_repository_id);
       if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
         return logSkip(review, 'repository_id_invalid');
@@ -151,6 +158,8 @@ export async function buildThreadResolutionBinding(
         installationId: integration.platform_installation_id,
         appType,
         repositoryId,
+        integrationId: integration.id,
+        purpose,
         owner,
         repo,
         prNumber: review.pr_number,

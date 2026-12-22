@@ -1,6 +1,7 @@
 /* eslint-disable vitest/no-conditional-in-test -- the fake CDP and tabs API answer per method and per tab id */
 /* eslint-disable import/max-dependencies, max-lines, require-await, vitest/max-expects -- the suite drives one fake CDP session and one fake tab-group API through every agent tool path, whose fakes are async by contract. */
-import { describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createBrowserTabGroupController } from './browser-tab-groups';
 import type {
@@ -25,6 +26,7 @@ import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
   DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
+  digestBrowserToolArguments,
   hashBrowserToolArguments,
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
@@ -62,6 +64,35 @@ import type {
 const TAB_ID = 7;
 const MAIN_ORIGIN = 'https://app.example.com';
 const FRAME_ORIGIN = 'https://pay.example.com';
+
+/**
+ * WebCrypto's digest resolves off the microtask queue, so a fake-timer test that moves the clock right after starting a
+ * call would advance past the timers the runtime arms once the digest lands. The same SHA-256 computed synchronously
+ * keeps those tests deterministic while the production digest still calls `crypto.subtle.digest`.
+ */
+const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+
+beforeAll(() => {
+  vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, data) => {
+    if (algorithm !== 'SHA-256') {
+      return realDigest(algorithm, data);
+    }
+
+    const bytes = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data);
+    const hash = createHash('sha256').update(bytes).digest();
+    const output = new ArrayBuffer(hash.byteLength);
+
+    new Uint8Array(output).set(hash);
+
+    return Promise.resolve(output);
+  });
+});
+
+afterAll(() => {
+  vi.restoreAllMocks();
+});
 
 const agent = (sessionHandle = 'session-1'): BrowserCaller => ({
   controllerId: 'controller-1',
@@ -842,6 +873,41 @@ describe('agent browser calls', () => {
     });
 
     expect(replayed.kind).toBe('needs_permission');
+  });
+
+  it('rejects colliding FNV-1a arguments against an approved step token and burns it', async () => {
+    const { cdp, runtime } = await createHarness();
+
+    cdp.setProbe({ fields: [{ kind: 'password' }], paymentFormSubmit: false });
+
+    const approved = { target: '#cc', text: 'yuIATmVT' };
+    const colliding = { target: '#cc', text: 'jgVnSLxC' };
+
+    expect(hashBrowserToolArguments(approved)).toBe(hashBrowserToolArguments(colliding));
+
+    const type = (
+      args: { readonly target: string; readonly text: string },
+      sensitive: readonly string[]
+    ) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: args,
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_type',
+      });
+
+    const stepToken = expectStepToken(await type(approved, []));
+    const refused = await type(colliding, [stepToken]);
+
+    expect(refused).toMatchObject({
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.password }],
+      kind: 'needs_permission',
+    });
+    // The burned single-use token cannot redeem the approved arguments after the colliding attempt.
+    await expect(type(approved, [stepToken])).resolves.toMatchObject({
+      kind: 'needs_permission',
+    });
   });
 
   it('cancels a download an unapproved act call started and asks for a step token', async () => {
@@ -9661,6 +9727,7 @@ describe('the download hold on a real call', () => {
     const downloads = createFakeDownloads();
     const { hold: real } = holdOver(downloads);
     const step = {
+      argumentDigest: await digestBrowserToolArguments({ target: '#pay' }),
       argumentHash: hashBrowserToolArguments({ target: '#pay' }),
       description: "click on '#pay'",
       noun: 'click',
@@ -9726,6 +9793,73 @@ describe('the download hold on a real call', () => {
       reported.kind === 'needs_permission' && !reported.result.ok ? reported.result.error : ''
     ).toContain("The click on '#pay' started a download of report.txt");
     expectStepToken(reported);
+  });
+
+  it('fails closed on a legacy download step without an argument digest', async () => {
+    const downloads = createFakeDownloads();
+    const { hold: real } = holdOver(downloads);
+    const legacyStep = {
+      argumentHash: hashBrowserToolArguments({ target: '#pay' }),
+      description: "click on '#pay'",
+      noun: 'click',
+      origin: MAIN_ORIGIN,
+      session: 'session-1',
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    } satisfies NonNullable<DownloadHoldReport['step']>;
+    let readInFlight = false;
+    const hold: DownloadHold = {
+      ...real,
+      drain: session => {
+        const reports = real.drain(session);
+
+        if (!readInFlight) {
+          return reports;
+        }
+
+        readInFlight = false;
+
+        return [
+          ...reports,
+          {
+            filename: 'report.txt',
+            kept: false,
+            since: Date.now() + 1,
+            step: legacyStep,
+            tabId: TAB_ID,
+            url: `${MAIN_ORIGIN}/report.txt`,
+          },
+        ];
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+    });
+
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    readInFlight = true;
+
+    const reported = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(reported).toMatchObject({ afterAction: true, kind: 'needs_permission' });
+    expect(
+      reported.kind === 'needs_permission' ? reported.stepToken : 'unexpected'
+    ).toBeUndefined();
   });
 
   it('arms the approval before the tool runs, so its file lands and the second file is refused and reported', async () => {
@@ -10199,6 +10333,8 @@ describe('a download call slower than its settle window', () => {
     const settled: SettleWindow[] = [];
     const navigations: DownloadHoldNavigation[] = [];
     const at: number[] = [];
+    const { promise: firstNavigation, resolve: navigationRegistered } =
+      Promise.withResolvers<void>();
     const hold: DownloadHold = {
       announce: () => {},
       arm: need => {
@@ -10212,6 +10348,7 @@ describe('a download call slower than its settle window', () => {
       navigate: navigation => {
         navigations.push(navigation);
         at.push(Date.now());
+        navigationRegistered();
       },
       needOf: session => needs.get(session),
       settle: async (_session, window) => {
@@ -10223,11 +10360,11 @@ describe('a download call slower than its settle window', () => {
       tracked: itemId => items.get(itemId),
     };
 
-    return { at, hold, navigations, settled };
+    return { at, firstNavigation, hold, navigations, settled };
   };
 
   it('re-dates the navigation expectation when the tool answers, so a slow navigation still claims its file', async () => {
-    const { at, hold, navigations, settled } = recordingHold();
+    const { at, firstNavigation, hold, navigations, settled } = recordingHold();
     const { cdp, runtime } = await createHarness({
       downloadHold: hold,
       downloadsApi: createFakeDownloads().api,
@@ -10255,7 +10392,7 @@ describe('a download call slower than its settle window', () => {
       });
 
       // Let the call reach its own navigation: the expectation is registered before the tool runs.
-      await vi.advanceTimersByTimeAsync(0);
+      await firstNavigation;
 
       // The navigation is still running three seconds later: the expectation registered before it has run out.
       vi.setSystemTime(Date.now() + 3000);

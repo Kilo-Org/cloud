@@ -667,8 +667,9 @@ export const parseToolArguments = (args: unknown): Record<string, unknown> => {
 };
 
 /**
- * The canonical text of a call's arguments, hashed to the name a step token
- * binds. The form, which a CLI must reproduce to read `step.argumentsHash`:
+ * The canonical text of a call's arguments, shared by the wire hash and the
+ * cryptographic token-binding digest. The form, which a CLI must reproduce to
+ * read `step.argumentsHash`:
  *
  * - An array is `[` + its items in order, each canonical, joined by `,` + `]`.
  * - A plain object is `{` + its keys sorted by UTF-16 code unit (`toSorted()`)
@@ -676,6 +677,41 @@ export const parseToolArguments = (args: unknown): Record<string, unknown> => {
  * - Every other value is `JSON.stringify(value) ?? 'null'`, so a string keeps
  *   its JSON quotes, `undefined` becomes `null`, and absent arguments hash as
  *   `null`.
+ */
+export const canonicalBrowserToolArguments = (value: unknown): string => {
+  if (Array.isArray(value)) {
+    return `[${value.map(item => canonicalBrowserToolArguments(item)).join(',')}]`;
+  }
+
+  const record = canonicalArgumentSchema.safeParse(value);
+
+  if (!record.success) {
+    return JSON.stringify(value) ?? 'null';
+  }
+
+  const keys = Object.keys(record.data).toSorted();
+
+  return `{${keys
+    .map(key => `${JSON.stringify(key)}:${canonicalBrowserToolArguments(record.data[key])}`)
+    .join(',')}}`;
+};
+
+/**
+ * The 64-character lowercase hex SHA-256 of the canonical arguments: the value
+ * a step token binds. Unlike FNV-1a below, a second-preimage cannot be crafted
+ * offline from a first approved call's arguments.
+ */
+export const digestBrowserToolArguments = async (args: unknown): Promise<string> => {
+  const bytes = new TextEncoder().encode(canonicalBrowserToolArguments(args));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+};
+
+/**
+ * The wire-level arguments hash reported as `step.argumentsHash`: the wire
+ * format is pinned for CLI clients, so it stays a 32-bit FNV-1a of the
+ * canonical text and is never used to bind a token.
  *
  * The hash starts at `2_166_136_261` and walks the canonical text once per
  * UTF-16 index (`index < text.length`): at each index it XORs
@@ -686,25 +722,8 @@ export const parseToolArguments = (args: unknown): Record<string, unknown> => {
  * and the canonical text's length counted in UTF-16 code units.
  */
 export const hashBrowserToolArguments = (args: unknown): string => {
-  const canonical = (value: unknown): string => {
-    if (Array.isArray(value)) {
-      return `[${value.map(item => canonical(item)).join(',')}]`;
-    }
-
-    const record = canonicalArgumentSchema.safeParse(value);
-
-    if (!record.success) {
-      return JSON.stringify(value) ?? 'null';
-    }
-
-    const keys = Object.keys(record.data).toSorted();
-
-    return `{${keys
-      .map(key => `${JSON.stringify(key)}:${canonical(record.data[key])}`)
-      .join(',')}}`;
-  };
-  const text = canonical(args);
-  // FNV-1a, kept in one 32-bit lane on purpose: the hash guards a local token, not a signature.
+  const text = canonicalBrowserToolArguments(args);
+  // FNV-1a, kept in one 32-bit lane on purpose: the wire reports a lookup key, not a signature.
   // Decimal 2_166_136_261 and 16_777_619 are the standard 0x811C9DC5 offset basis and 0x01000193 prime.
   let hash = 2_166_136_261;
 

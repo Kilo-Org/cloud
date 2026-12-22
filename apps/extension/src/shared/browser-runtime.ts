@@ -9,6 +9,7 @@ import {
   DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
   downloadsStoppedWithoutPermissionError,
+  digestBrowserToolArguments,
   downloadTierOf,
   hashBrowserToolArguments,
   isOriginGranted,
@@ -2219,26 +2220,28 @@ export const createBrowserRuntime = ({
    * both are the same approval.
    */
   const stepTabKey = (binding: {
-    readonly argumentHash: string;
+    readonly argumentDigest: string;
     readonly session: string;
     readonly toolName: string;
-  }): string => [binding.session, binding.toolName, binding.argumentHash].join('|');
+  }): string => [binding.session, binding.toolName, binding.argumentDigest].join('|');
 
   /**
    * A download approval belongs to one step on one tab, so that is what its record is filed under. Each tab's
    * approval stays available for that tab's own retry.
    */
   const stepBindingKey = (binding: {
-    readonly argumentHash: string;
+    readonly argumentDigest: string;
     readonly session: string;
     readonly tabId: number;
     readonly toolName: string;
   }): string =>
-    [binding.session, binding.toolName, binding.argumentHash, String(binding.tabId)].join('|');
+    [binding.session, binding.toolName, binding.argumentDigest, String(binding.tabId)].join('|');
 
   /** Remembers the tab a refused `browser_tabs new` step opened, for the one repeat its token buys. */
   const rememberStepTab = (step: DownloadStep, openedTabId: number): void => {
-    if (step.toolName !== 'browser_tabs') {
+    const digest = step.argumentDigest;
+
+    if (step.toolName !== 'browser_tabs' || digest === undefined) {
       return;
     }
 
@@ -2250,7 +2253,10 @@ export const createBrowserRuntime = ({
       }
     }
 
-    stepTabs.set(stepTabKey(step), { since: at, tabId: openedTabId });
+    stepTabs.set(
+      stepTabKey({ argumentDigest: digest, session: step.session, toolName: step.toolName }),
+      { since: at, tabId: openedTabId }
+    );
 
     // Bounded: only a token that is about to be redeemed can still read one, and an expired entry is memory.
     while (stepTabs.size > STEP_TAB_LIMIT) {
@@ -2266,7 +2272,7 @@ export const createBrowserRuntime = ({
 
   /** The tab a refused step opened, while its entry is live: the repeat redeems its token against this tab. */
   const peekStepTab = (binding: {
-    readonly argumentHash: string;
+    readonly argumentDigest: string;
     readonly session: string;
     readonly toolName: string;
   }): number | undefined => {
@@ -2299,7 +2305,7 @@ export const createBrowserRuntime = ({
 
   /** The tab a refused step opened, taken once: the repeat that redeems the token is the only call that may have it. */
   const takeStepTab = (binding: {
-    readonly argumentHash: string;
+    readonly argumentDigest: string;
     readonly session: string;
     readonly toolName: string;
   }): number | undefined => {
@@ -2331,7 +2337,7 @@ export const createBrowserRuntime = ({
   /** Remembers the binding a download token was issued under, for the one repeat its token buys. */
   const rememberApprovedBinding = (
     step: {
-      readonly argumentHash: string;
+      readonly argumentDigest: string;
       readonly session: string;
       readonly toolName: string;
     },
@@ -2369,7 +2375,7 @@ export const createBrowserRuntime = ({
   /** The binding a download approval for this step on this tab was issued under, while its entry is live. */
   const peekApprovedBinding = (
     step: {
-      readonly argumentHash: string;
+      readonly argumentDigest: string;
       readonly session: string;
       readonly toolName: string;
     },
@@ -2399,14 +2405,14 @@ export const createBrowserRuntime = ({
       readonly tabId: number;
     },
     step: {
-      readonly argumentHash: string;
+      readonly argumentDigest: string;
       readonly session: string;
       readonly toolName: string;
     },
     need?: StepTokenNeed
   ): string => {
     const token = tokens.issue({
-      argumentHash: step.argumentHash,
+      argumentHash: step.argumentDigest,
       element: binding.element,
       ...(need === undefined ? {} : { need }),
       origin: binding.origin,
@@ -3932,8 +3938,9 @@ export const createBrowserRuntime = ({
     }
 
     const reason = SENSITIVE_REASON.download;
+    const stepDigest = step?.argumentDigest;
     const stepToken =
-      step === undefined
+      step === undefined || stepDigest === undefined
         ? undefined
         : issueDownloadToken(
             {
@@ -3943,7 +3950,7 @@ export const createBrowserRuntime = ({
               origin: step.boundOrigin ?? step.origin,
               tabId: step.tabId,
             },
-            step,
+            { argumentDigest: stepDigest, session: step.session, toolName: step.toolName },
             file.url === undefined
               ? undefined
               : needOfUrl(file.tabId, file.url, context.scope ?? 'page')
@@ -3996,8 +4003,9 @@ export const createBrowserRuntime = ({
     // By. Without it the repeat would run with no guard and every file it starts would be kept and never reported.
     const need: StepTokenNeed | undefined =
       started?.url === undefined ? undefined : needOfUrl(started.tabId, started.url, 'page');
+    const stepDigest = step?.argumentDigest;
     const stepToken =
-      step === undefined
+      step === undefined || stepDigest === undefined
         ? undefined
         : issueDownloadToken(
             {
@@ -4007,7 +4015,7 @@ export const createBrowserRuntime = ({
               origin: step.boundOrigin ?? step.origin,
               tabId: step.tabId,
             },
-            step,
+            { argumentDigest: stepDigest, session: step.session, toolName: step.toolName },
             need
           );
 
@@ -4319,13 +4327,17 @@ export const createBrowserRuntime = ({
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
         const stepToolName = stepInput?.toolName ?? toolName;
         const stepHash = hashBrowserToolArguments(stepArgumentsRecord);
-        const issueSensitiveToken = (
+        let stepDigestPromise: Promise<string> | undefined;
+        /** Computes the token-binding digest once, only for a call that binds a step. */
+        const ensureStepDigest = (): Promise<string> =>
+          (stepDigestPromise ??= digestBrowserToolArguments(stepArgumentsRecord));
+        const issueSensitiveToken = async (
           sensitive: BrowserSensitiveStep,
           /** The tab the step ran on: a `browser_tabs new` step runs on the tab it opened. */
           tokenTabId: number = tabId
-        ): string =>
+        ): Promise<string> =>
           tokens.issue({
-            argumentHash: stepHash,
+            argumentHash: await ensureStepDigest(),
             element: sensitive.element,
             origin: sensitive.origin,
             reason: sensitive.reason,
@@ -4340,7 +4352,7 @@ export const createBrowserRuntime = ({
          * human again for a file the browser swallowed. The approval stays unspent and the same step token is issued
          * again, so the repeat needs no second decision once the site is allowed.
          */
-        const browserBlockedRefusal = ({
+        const browserBlockedRefusal = async ({
           need,
           origin,
           step,
@@ -4350,7 +4362,7 @@ export const createBrowserRuntime = ({
           readonly origin: string;
           readonly step: DownloadStep | undefined;
           readonly tokenTabId: number;
-        }): BrowserToolRunOutcome => {
+        }): Promise<BrowserToolRunOutcome> => {
           // A download approval issued for a call the gate classified on an element binds that same element and the
           // Origin the gate bound it under, so the Retry carries the binding the gate recomputes for it.
           // The preflight here is still the full union, so its ok branch is what those are read through.
@@ -4359,7 +4371,11 @@ export const createBrowserRuntime = ({
             preflight?.ok === true ? (preflight.sensitiveToken?.origin ?? origin) : origin;
           const token = issueDownloadToken(
             { element, origin: boundOrigin, tabId: tokenTabId },
-            { argumentHash: stepHash, session: sessionKey, toolName: stepToolName },
+            {
+              argumentDigest: await ensureStepDigest(),
+              session: sessionKey,
+              toolName: stepToolName,
+            },
             need
           );
 
@@ -4460,7 +4476,7 @@ export const createBrowserRuntime = ({
             step: { argumentsHash: stepHash, tool: stepToolName },
             ...(preflight.sensitive === undefined
               ? {}
-              : { stepToken: issueSensitiveToken(preflight.sensitive) }),
+              : { stepToken: await issueSensitiveToken(preflight.sensitive) }),
           });
         }
 
@@ -4472,7 +4488,11 @@ export const createBrowserRuntime = ({
         // A `browser_tabs new` step ran on the tab it opened, so its token binds that tab. The repeat may arrive on
         // That tab or on the one the CLI held before, and both are the same approval.
         const rememberedTab = stepOpensTab
-          ? peekStepTab({ argumentHash: stepHash, session: sessionKey, toolName: stepToolName })
+          ? peekStepTab({
+              argumentDigest: await ensureStepDigest(),
+              session: sessionKey,
+              toolName: stepToolName,
+            })
           : undefined;
         // A remembered tab the browser no longer has is gone: the step cannot run, and asking must not console the
         // Approval by burning its token, so the call is refused before anything is consumed.
@@ -4536,9 +4556,15 @@ export const createBrowserRuntime = ({
         // Redeems the file approval a call carries besides its step approval; a take that names a file wins. The
         // Candidates are the binding the gate recomputed for this call and the one the approval was issued under: a
         // Retry the gate no longer classifies as sensitive carries no element of its own, so only the record matches.
-        if (agentContext !== undefined && preflight !== undefined && preflight.ok) {
+        if (
+          agentContext !== undefined &&
+          preflight !== undefined &&
+          preflight.ok &&
+          presentedTokens.length > 0
+        ) {
+          const digest = await ensureStepDigest();
           const gateBinding: StepTokenBinding = {
-            argumentHash: stepHash,
+            argumentHash: digest,
             // The element the gate classified this call on, when it did.
             ...(preflight.sensitiveToken?.element === undefined
               ? {}
@@ -4552,7 +4578,7 @@ export const createBrowserRuntime = ({
           const candidates: StepTokenBinding[] = [gateBinding];
           const rememberedBinding = peekApprovedBinding(
             {
-              argumentHash: stepHash,
+              argumentDigest: digest,
               session: sessionKey,
               toolName: stepToolName,
             },
@@ -4561,7 +4587,7 @@ export const createBrowserRuntime = ({
 
           if (rememberedBinding !== undefined) {
             const issued: StepTokenBinding = {
-              argumentHash: stepHash,
+              argumentHash: digest,
               ...(rememberedBinding.element === undefined
                 ? {}
                 : { element: rememberedBinding.element }),
@@ -4642,7 +4668,11 @@ export const createBrowserRuntime = ({
         // Navigates that tab instead, which is the guarded navigate the approval was for.
         const reusedTab =
           downloadApproved && stepOpensTab
-            ? takeStepTab({ argumentHash: stepHash, session: sessionKey, toolName: stepToolName })
+            ? takeStepTab({
+                argumentDigest: await ensureStepDigest(),
+                session: sessionKey,
+                toolName: stepToolName,
+              })
             : undefined;
 
         // The approval is for that tab: without it a fresh `browser_tabs new` would start the file again, so the
@@ -4921,8 +4951,12 @@ export const createBrowserRuntime = ({
         // Can start one — whatever extra guard the tier picks, and even when the call's own approval covers it.
         // Without that, the file such a call starts is attributed to its tab's older step, or to nothing at all.
         const downloadStep: DownloadStep | undefined =
-          agentContext !== undefined && downloadCapable && preflight?.ok
+          agentContext !== undefined &&
+          downloadCapable &&
+          preflight?.ok &&
+          (downloadHold !== undefined || guardDownloads)
             ? {
+                argumentDigest: await ensureStepDigest(),
                 argumentHash: stepHash,
                 ...downloadStepText(stepToolName, stepArgumentsRecord),
                 element: preflight.sensitiveToken?.element,
@@ -5500,7 +5534,11 @@ export const createBrowserRuntime = ({
                   origin: boundOrigin,
                   tabId: runTabId,
                 },
-                { argumentHash: stepHash, session: sessionKey, toolName: stepToolName },
+                {
+                  argumentDigest: await ensureStepDigest(),
+                  session: sessionKey,
+                  toolName: stepToolName,
+                },
                 refusedFile?.url === undefined
                   ? undefined
                   : needOfUrl(refusedFile.tabId ?? runTabId, refusedFile.url, own?.scope ?? 'page')

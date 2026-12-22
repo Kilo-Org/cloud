@@ -5,6 +5,7 @@ import {
   canStartDownload,
   classifyFormField,
   createStepTokenStore,
+  digestBrowserToolArguments,
   downloadTierOf,
   hashBrowserToolArguments,
   isOAuthConsentUrl,
@@ -315,6 +316,26 @@ describe('argument hashing', () => {
 
   it('changes with a value', () => {
     expect(hashBrowserToolArguments({ first: 1 })).not.toBe(hashBrowserToolArguments({ first: 2 }));
+  });
+});
+
+describe('argument digest', () => {
+  it('is a 64-character lowercase SHA-256 hex of the canonical arguments', async () => {
+    const digest = await digestBrowserToolArguments({ first: 1, second: [2] });
+
+    expect(digest).toMatch(/^[0-9a-f]{64}$/u);
+    expect(await digestBrowserToolArguments(reversedArgumentKeys())).toBe(digest);
+    expect(await digestBrowserToolArguments({ first: 2, second: [2] })).not.toBe(digest);
+  });
+
+  it('separates distinct arguments that share one FNV-1a wire hash', async () => {
+    const approved = { target: 'e12', text: '8EYJmKQ0' };
+    const colliding = { target: 'e12', text: 'bKQsFXug' };
+
+    expect(hashBrowserToolArguments(approved)).toBe(hashBrowserToolArguments(colliding));
+    expect(await digestBrowserToolArguments(approved)).not.toBe(
+      await digestBrowserToolArguments(colliding)
+    );
   });
 });
 

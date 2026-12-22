@@ -7,7 +7,7 @@ import {
   UNSERVED_BROWSER_TOOL_NAMES,
   createStepTokenStore,
   dropTargetSchema,
-  hashBrowserToolArguments,
+  digestBrowserToolArguments,
 } from '../browser-agent-checks';
 import type { StepTokenIssue, StepTokenStore } from '../browser-agent-checks';
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from '../browser-caller';
@@ -508,7 +508,7 @@ describe('local agent browser bridge', () => {
     // Exact token redeems it — so the assertion is about redemption, not about a canned outcome.
     const tokens = createStepTokenStore({});
     const binding = {
-      argumentHash: hashBrowserToolArguments({
+      argumentHash: await digestBrowserToolArguments({
         action: 'new',
         url: 'https://app.example.com/report.txt',
       }),

@@ -43,6 +43,12 @@ type RequiredUndefined<Shape, Key extends keyof Shape> = Shape extends unknown
  * This schema is the single source of truth for both the runtime step and its `storage.session` record.
  */
 export const downloadStepSchema = z.object({
+  /**
+   * The SHA-256 digest of the step's arguments, binding its step token. Absent
+   * on pre-upgrade records.
+   */
+  argumentDigest: z.string().optional(),
+  /** The wire-level arguments hash reported as `step.argumentsHash`; never used to bind a token. */
   argumentHash: z.string(),
   /**
    * The origin the gate bound this step's approval under: the sensitive element's or focused field's

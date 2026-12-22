@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import {
   createStepTokenStore,
+  digestBrowserToolArguments,
   hashBrowserToolArguments,
   SENSITIVE_REASON,
   STALE_REF_ERROR,
@@ -979,7 +980,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the token for the element the refusal reports.
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await digestBrowserToolArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1089,7 +1090,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the approval against the element and the origin the refusal reported.
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await digestBrowserToolArguments(args),
       element: 'e12',
       origin: 'https://pay.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1418,7 +1419,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-b' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await digestBrowserToolArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1445,7 +1446,7 @@ describe('sensitive steps', () => {
   it('refuses a token issued for other arguments', async () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-c' });
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments({ target: 'e12', text: 'other' }),
+      argumentHash: await digestBrowserToolArguments({ target: 'e12', text: 'other' }),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1465,6 +1466,38 @@ describe('sensitive steps', () => {
     );
 
     expect(result.ok).toBe(false);
+  });
+
+  it('refuses a token for arguments colliding under the wire FNV-1a hash and burns it', async () => {
+    const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-collision' });
+    const approved = { target: 'e12', text: '8EYJmKQ0' };
+    const colliding = { target: 'e12', text: 'bKQsFXug' };
+
+    expect(hashBrowserToolArguments(approved)).toBe(hashBrowserToolArguments(colliding));
+
+    const token = tokens.issue({
+      argumentHash: await digestBrowserToolArguments(approved),
+      element: 'e12',
+      origin: 'https://app.example.com',
+      reason: SENSITIVE_REASON.password,
+      session: 'session-1',
+      tabId: 7,
+      toolName: 'browser_type',
+    });
+    const attempted = await run(
+      { args: colliding, probe: passwordProbe, stepTokens: [token], toolName: 'browser_type' },
+      tokens
+    );
+
+    expect(sensitiveReasonOf(attempted)).toBe(SENSITIVE_REASON.password);
+
+    // The failed take burned the single-use token, so the approved arguments cannot redeem it either.
+    const replay = await run(
+      { args: approved, probe: passwordProbe, stepTokens: [token], toolName: 'browser_type' },
+      tokens
+    );
+
+    expect(replay.ok).toBe(false);
   });
 
   it('classifies a submit inside a card form', async () => {
@@ -1550,7 +1583,7 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.fileUpload);
 
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await digestBrowserToolArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1567,7 +1600,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-e' });
     const approved = { paths: ['/tmp/receipt.pdf'], target: 'e1' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(approved),
+      argumentHash: await digestBrowserToolArguments(approved),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1605,7 +1638,7 @@ describe('sensitive steps', () => {
       url: 'https://app.example.com/invoice.pdf',
     };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await digestBrowserToolArguments(args),
       element: 'e12',
       need,
       origin: 'https://app.example.com',
@@ -1627,7 +1660,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-g' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await digestBrowserToolArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.download,
@@ -1810,7 +1843,7 @@ describe('script calls', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-s' });
     const args = { function: '() => document.body.innerText' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await digestBrowserToolArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.script,
       session: 'session-1',

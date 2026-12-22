@@ -61,7 +61,7 @@ is a finding, not an exception to handle.
 They are at `/testing` and not in the main entry, because nobody runs them in
 production and an entry point is what a consumer bundles.
 
-`checkStore` writes two sessions under identifiers of its own, so it is safe to
+`checkStore` writes three sessions under identifiers of its own, so it is safe to
 run against a real database. Run it against a fresh one for the clearest answer.
 
 ## The eight points

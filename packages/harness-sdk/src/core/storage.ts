@@ -96,16 +96,22 @@ interface StoredSession extends StoredSessionOptions {
 /**
  * Turns what a session was opened with into what the store holds.
  *
- * Every option is carried across by name, so adding one to `SessionOptions`
- * cannot leave it out of a resumed or cloned session. `inlineFor` is
- * normalized to milliseconds because that is the one value whose input shape
- * varies. Absent fields stay absent; a zero the caller named is kept.
+ * Every option is carried across, so adding one to `SessionOptions` cannot
+ * leave it out of a resumed or cloned session. `inlineFor` is normalized to
+ * milliseconds because that is the one value whose input shape varies. Absent
+ * fields stay absent; a zero the caller named is kept. A stored session passed
+ * back in as options keeps its options but never its old `id` or `prompted`.
  */
 const storedSessionOf = (id: string, options: SessionOptions, prompted?: number): StoredSession => {
-  const { inlineFor, ...rest } = options;
+  const {
+    inlineFor,
+    id: _id,
+    prompted: _prompted,
+    ...rest
+  } = options as SessionOptions & Partial<Pick<StoredSession, 'id' | 'prompted'>>;
   return {
-    id,
     ...rest,
+    id,
     ...(inlineFor === undefined
       ? {}
       : { inlineFor: Duration.toMillis(Duration.fromInputUnsafe(inlineFor)) }),

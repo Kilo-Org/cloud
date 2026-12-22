@@ -23,7 +23,6 @@ const journal = JSON.parse(readFileSync(join(folder, 'meta', '_journal.json'), '
 const statementsOf = (tag: string): readonly string[] =>
   readFileSync(join(folder, `${tag}.sql`), 'utf8')
     .split(breakpoint)
-    .flatMap(part => part.split(/\n(?=\s*(?:ALTER|CREATE)\b)/i))
     .map(statement => statement.trim())
     .filter(statement => statement.length > 0);
 

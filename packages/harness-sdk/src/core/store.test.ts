@@ -1,6 +1,20 @@
 import { Effect, Stream } from 'effect';
 import { expect, it } from 'vitest';
 import { brokenStore, recordingStore, run, texts } from './session-fixture.js';
+import { storedSessionOf } from './storage.js';
+
+it('gives a stored session a fresh identifier and never inherits a prompted count', () => {
+  const old = storedSessionOf('ses_old', { system: 'sys', model: 'claude-opus-5' }, 9);
+  const copied = storedSessionOf('ses_new', old);
+
+  expect(copied).toEqual({ id: 'ses_new', system: 'sys', model: 'claude-opus-5' });
+  expect(storedSessionOf('ses_new', old, 0)).toEqual({
+    id: 'ses_new',
+    system: 'sys',
+    model: 'claude-opus-5',
+    prompted: 0,
+  });
+});
 
 it('tells the store about every turn and asks it to flush on close', async () => {
   const store = recordingStore();

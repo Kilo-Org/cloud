@@ -1562,7 +1562,7 @@ an older build, or by another program, still arrives as `unknown`.
 
 | Table | Holds |
 |---|---|
-| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, `tools` (the offered tool names as an ordered JSON array), and `prompted`, the last request's input, cache read, cache write, and output tokens |
+| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, compactAt, summaryTokens, `tools` (the offered tool names as an ordered JSON array), inlineFor (stored as milliseconds), maxRounds, and `prompted`, the last request's input, cache read, cache write, and output tokens |
 | `turns` | The identifier, the session, and the role. No content of its own |
 | `parts` | One row per piece of a turn: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 

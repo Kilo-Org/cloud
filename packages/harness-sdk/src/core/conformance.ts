@@ -107,6 +107,22 @@ const sessionFor = (id: string): StoredSession => ({
   maxRounds: 7,
 });
 
+/**
+ * A session whose optional numbers are explicitly zero, with optional text and
+ * tools left absent. A store that treats falsy values as absent or invents
+ * defaults for omitted fields would reopen this differently.
+ */
+const zeroSessionFor = (id: string): StoredSession => ({
+  id,
+  system: 'You are terse.',
+  model: 'anthropic/claude-haiku-4.5',
+  maxTokens: 0,
+  compactAt: 0,
+  summaryTokens: 0,
+  inlineFor: 0,
+  maxRounds: 0,
+});
+
 /** Runs one store call and reports a refusal rather than raising it. */
 const tried = <A>(
   work: Effect.Effect<A, unknown>,
@@ -142,9 +158,12 @@ const checkUnknown = (store: SessionStoreService, id: string): Effect.Effect<Bro
   );
 
 /** What was written comes back as it was written, field for field. */
-const checkSession = (store: SessionStoreService, id: string): Effect.Effect<Broken> =>
+const checkSession = (
+  store: SessionStoreService,
+  id: string,
+  written: StoredSession = sessionFor(id)
+): Effect.Effect<Broken> =>
   Effect.gen(function* () {
-    const written = sessionFor(id);
     const created = yield* tried(store.create(written), 'create');
     const read = yield* tried(store.read(id), 'read');
     const got = Option.flatten(read.got);
@@ -230,7 +249,7 @@ const checkApart = (store: SessionStoreService, id: string): Effect.Effect<Broke
 /**
  * Checks a `SessionStore` plugin against everything a session needs from one.
  *
- * It writes two sessions under identifiers of its own, so it is safe to run
+ * It writes three sessions under identifiers of its own, so it is safe to run
  * against a real store; nothing else is touched, and nothing is deleted, which
  * a store has no method for. Run it against a fresh store for the clearest
  * answer.
@@ -240,10 +259,12 @@ const checkStore = (store: SessionStoreService): Effect.Effect<Broken> =>
     const id = `ses_check_${String(yield* Clock.currentTimeMillis)}`;
     const unknown = yield* checkUnknown(store, id);
     const session = yield* checkSession(store, id);
+    const zeroId = `${id}_zero`;
+    const zero = yield* checkSession(store, zeroId, zeroSessionFor(zeroId));
     const turns = yield* checkTurns(store, id);
     const prompted = yield* checkPrompted(store, id);
     const apart = yield* checkApart(store, id);
-    return [...unknown, ...session, ...turns, ...prompted, ...apart];
+    return [...unknown, ...session, ...zero, ...turns, ...prompted, ...apart];
   });
 
 const builtBy = (assembler: PromptAssemblerService, turns: readonly Turn[]) =>

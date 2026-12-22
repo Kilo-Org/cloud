@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { expect, it } from 'vitest';
 import { layerAssembler } from './prompt/default.js';
 import { layerNodeStore } from './store/node.js';
@@ -9,7 +9,12 @@ import {
   type PromptAssemblerService,
   type PromptMessage,
 } from '../core/prompt.js';
-import { SessionStore, type SessionStoreService, StoreError } from '../core/storage.js';
+import {
+  SessionStore,
+  type SessionStoreService,
+  type StoredSession,
+  StoreError,
+} from '../core/storage.js';
 import type { Turn } from '../core/turn.js';
 
 /** A turn a broken store can hand back for a session that has none. */
@@ -95,6 +100,30 @@ it('catches a store that keeps the first prompted count rather than the last', a
   );
 
   expect(wrong.join('\n')).toContain('prompted count');
+});
+
+it('catches a store that drops a zero option or invents an omitted one', async () => {
+  const dropZero = (session: StoredSession): StoredSession => {
+    const { compactAt, ...rest } = session;
+    return compactAt === 0 ? rest : session;
+  };
+  const defaultEffort = (session: StoredSession): StoredSession =>
+    session.effort === undefined ? { ...session, effort: 'medium' as const } : session;
+  const zero = await nodeStore(store =>
+    checkStore({
+      ...store,
+      read: id => Effect.map(store.read(id), option => Option.map(option, dropZero)),
+    })
+  );
+  const omitted = await nodeStore(store =>
+    checkStore({
+      ...store,
+      read: id => Effect.map(store.read(id), option => Option.map(option, defaultEffort)),
+    })
+  );
+
+  expect(zero.join('\n')).toContain('not the one create was given');
+  expect(omitted.join('\n')).toContain('not the one create was given');
 });
 
 it('catches a store that refuses a write', async () => {

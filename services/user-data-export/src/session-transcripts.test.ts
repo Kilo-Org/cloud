@@ -13,6 +13,10 @@ const BROKER_KEY = 'synthetic-user-data-export-test-broker-key';
 const SESSION_ID = 'ses_12345678901234567890123456';
 const USER_ID = 'synthetic-user-canary';
 
+function bearer(token: string): string {
+  return ['Bearer', token].join(' ');
+}
+
 function stsBinding() {
   const mintTokens = vi.fn(async (request: { tokens: { audience: string; scope: string }[] }) => ({
     status: 'ok' as const,
@@ -36,7 +40,10 @@ function stsBinding() {
 describe('session-ingest transcript reader', () => {
   it('sends a dedicated scoped token plus owner and tenant to the internal route', async () => {
     const sts = stsBinding();
-    const fetch = vi.fn(async () => new Response('synthetic transcript canary'));
+    const fetch = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response('synthetic transcript canary')
+    );
     const reader = createSessionIngestTranscriptReader({
       WORKER_ENV: 'production',
       STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
@@ -69,12 +76,16 @@ describe('session-ingest transcript reader', () => {
           'x-kilo-organization-id': 'synthetic-org',
         },
         redirect: 'manual',
+        signal: expect.any(AbortSignal),
       }
     );
   });
 
   it('omits the tenant header for a personal export', async () => {
-    const fetch = vi.fn(async () => new Response('synthetic personal transcript'));
+    const fetch = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response('synthetic personal transcript')
+    );
     const reader = createSessionIngestTranscriptReader({
       WORKER_ENV: 'production',
       STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
@@ -86,8 +97,15 @@ describe('session-ingest transcript reader', () => {
       'synthetic personal transcript'
     );
 
-    const headers = (fetch.mock.calls[0]?.[1] as RequestInit).headers as Record<string, string>;
-    expect(headers['x-kilo-organization-id']).toBeUndefined();
+    expect(fetch).toHaveBeenCalledWith(expect.any(String), {
+      method: 'GET',
+      headers: {
+        authorization: bearer('synthetic-session-export-token'),
+        'x-kilo-user-id': USER_ID,
+      },
+      redirect: 'manual',
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('fails closed without a binding or mintable token, with a fixed error name', async () => {
@@ -124,6 +142,22 @@ describe('session-ingest transcript reader', () => {
     } as never);
     expect(missing.isAvailable?.()).toBe(false);
 
+    const missingKey = createSessionIngestTranscriptReader({
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: '',
+      STS: stsBinding(),
+      SESSION_INGEST: { fetch: vi.fn() },
+    } as never);
+    expect(missingKey.isAvailable?.()).toBe(false);
+
+    const missingMint = createSessionIngestTranscriptReader({
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+      STS: { getBundle: vi.fn() },
+      SESSION_INGEST: { fetch: vi.fn() },
+    } as never);
+    expect(missingMint.isAvailable?.()).toBe(false);
+
     const present = createSessionIngestTranscriptReader({
       WORKER_ENV: 'production',
       STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
@@ -131,6 +165,70 @@ describe('session-ingest transcript reader', () => {
       SESSION_INGEST: { fetch: vi.fn() },
     } as never);
     expect(present.isAvailable?.()).toBe(true);
+  });
+
+  it('fails a stalled request as a fixed-name read error once the timeout signal aborts', async () => {
+    const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const reader = createSessionIngestTranscriptReader(
+      {
+        WORKER_ENV: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+        STS: stsBinding(),
+        SESSION_INGEST: { fetch },
+      } as never,
+      { timeoutMs: 25 }
+    );
+
+    const caught = await reader({ sessionId: SESSION_ID, kiloUserId: USER_ID }).catch(
+      (error: unknown) => error
+    );
+
+    expect(caught).toBeInstanceOf(SessionTranscriptReadError);
+    expect(JSON.stringify(caught)).not.toContain(SESSION_ID);
+    expect(JSON.stringify(caught)).not.toContain(USER_ID);
+  });
+
+  it('fails a stalled response body as a fixed-name read error', async () => {
+    const fetch = vi.fn(async () => new Response(new ReadableStream<Uint8Array>()));
+    const reader = createSessionIngestTranscriptReader(
+      {
+        WORKER_ENV: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+        STS: stsBinding(),
+        SESSION_INGEST: { fetch },
+      } as never,
+      { timeoutMs: 25 }
+    );
+
+    await expect(reader({ sessionId: SESSION_ID, kiloUserId: USER_ID })).rejects.toBeInstanceOf(
+      SessionTranscriptReadError
+    );
+  });
+
+  it('rejects a transcript larger than the byte cap without returning partial content', async () => {
+    const transcript = 'synthetic transcript canary overflow';
+    const fetch = vi.fn(async () => new Response(transcript));
+    const reader = createSessionIngestTranscriptReader(
+      {
+        WORKER_ENV: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+        STS: stsBinding(),
+        SESSION_INGEST: { fetch },
+      } as never,
+      { maxBytes: transcript.length - 1 }
+    );
+
+    const caught = await reader({ sessionId: SESSION_ID, kiloUserId: USER_ID }).catch(
+      (error: unknown) => error
+    );
+
+    expect(caught).toBeInstanceOf(SessionTranscriptReadError);
+    expect((caught as Error).message).not.toContain('overflow');
   });
 
   it('distinguishes a deleted live session from a transcript read failure', async () => {

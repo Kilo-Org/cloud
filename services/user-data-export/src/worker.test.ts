@@ -1420,6 +1420,76 @@ describe('streamExportSources', () => {
     expect(onSourceFailed).not.toHaveBeenCalled();
   });
 
+  it('streams lazy page records one at a time and counts them', async () => {
+    const adapter: SourceAdapter = {
+      name: 'widgets',
+      warehouseTable: 'widgets',
+      readPage: async () => ({
+        records: [],
+        recordStream: (async function* () {
+          yield { source: 'widgets', field: 'id', value: '1' };
+          yield { source: 'widgets', field: 'id', value: '2' };
+        })(),
+        nextCursor: null,
+      }),
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [adapter],
+      initialAdapter: adapter,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+    });
+
+    expect(result).toMatchObject({ failedSources: [], pageCount: 1, recordCount: 2 });
+    expect(writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('')).toBe(
+      [
+        { source: 'widgets', field: 'id', value: '1' },
+        { source: 'widgets', field: 'id', value: '2' },
+      ]
+        .map(record => `${JSON.stringify(record)}\n`)
+        .join('')
+    );
+  });
+
+  it('records a streaming page read failure as a failed source', async () => {
+    const onSourceFailed = vi.fn();
+    const adapter: SourceAdapter = {
+      name: 'widgets',
+      warehouseTable: 'widgets',
+      readPage: async () => ({
+        records: [],
+        recordStream: (async function* () {
+          yield { source: 'widgets', field: 'id', value: '1' };
+          throw new SourceReadError('widgets', new Error('transcript failed'));
+        })(),
+        nextCursor: null,
+      }),
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [adapter],
+      initialAdapter: adapter,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed,
+    });
+
+    expect(result.failedSources).toEqual(['widgets']);
+    expect(onSourceFailed).toHaveBeenCalledWith('widgets', expect.any(Error));
+    expect(writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('')).toContain(
+      '"source":"widgets"'
+    );
+  });
+
   it('does not launch a lookahead read once the source processing deadline has passed', async () => {
     const readPage = vi.fn(async () => ({
       records: [{ source: 'widgets', field: 'id', value: '1' }],
@@ -1719,5 +1789,29 @@ describe('writeExportRecords', () => {
     const writer = { write: vi.fn().mockRejectedValue(failure) };
 
     await expect(writeExportRecords(records, writer)).rejects.toBe(failure);
+  });
+
+  it('serializes a lazy async iterable in bounded chunks', async () => {
+    const writer = collectingWriter();
+    const encoder = new TextEncoder();
+    async function* lazyRecords() {
+      for (const record of records) yield record;
+    }
+
+    const bytes = await writeExportRecords(lazyRecords(), writer, {
+      encoder,
+      maxChunkChars: 128,
+    });
+
+    const expected = encoder.encode(records.map(record => `${JSON.stringify(record)}\n`).join(''));
+    expect(writer.chunks.length).toBeGreaterThan(1);
+    expect(bytes).toBe(expected.byteLength);
+    const combined = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of writer.chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    expect(combined).toEqual(expected);
   });
 });

@@ -10,11 +10,13 @@ import {
   IDENTITY_FIELDS,
   WAREHOUSE_SOURCE_COLUMNS,
   warehouseQueries,
+  type ExportRecord,
   type ReplicaQuery,
   type SourceAdapter,
+  type SourcePage,
 } from './source-adapters';
 import { SessionTranscriptNotFoundError } from './session-transcripts';
-import { TerminalExportError } from './errors';
+import { SourceReadError, TerminalExportError } from './errors';
 
 type Call = { text: string; values: unknown[] };
 
@@ -60,6 +62,14 @@ function requireAdapter(adapters: SourceAdapter[], name: string): SourceAdapter 
   const adapter = adapters.find(candidate => candidate.name === name);
   if (!adapter) throw new Error(`Missing test adapter: ${name}`);
   return adapter;
+}
+
+async function collectPage(page: SourcePage | undefined): Promise<ExportRecord[]> {
+  if (page === undefined) throw new Error('Missing test page');
+  if (page.recordStream === undefined) return page.records;
+  const records: ExportRecord[] = [];
+  for await (const record of page.recordStream) records.push(record);
+  return records;
 }
 
 /** A full `kilocode_users` row, as the primary returns it. */
@@ -2513,10 +2523,10 @@ describe('v2 session sources', () => {
       pr_number: 7,
       pr_head_ref: null,
       pr_head_sha: null,
-      pr_link_verified_at: null,
+      pr_link_verified_at: new Date('2026-01-01T00:00:00.500Z'),
       status: 'completed',
-      status_updated_at: '2026-01-01T00:00:01.000Z',
-      last_activity_at: '2026-01-01T00:00:02.000Z',
+      status_updated_at: new Date('2026-01-01T00:00:01.000Z'),
+      last_activity_at: new Date('2026-01-01T00:00:02.000Z'),
       total_cost_microdollars: 123,
       live_summary: { text: 'synthetic summary canary' },
       briefing_excerpt: null,
@@ -2542,6 +2552,15 @@ describe('v2 session sources', () => {
     expect(byField.get('version')).toBe('2');
     expect(byField.get('total_cost_microdollars')).toBe('123');
     expect(byField.get('live_summary')).toBe('{"text":"synthetic summary canary"}');
+    expect(byField.get('pr_link_verified_at')).toBe('2026-01-01T00:00:00.500Z');
+    expect(byField.get('status_updated_at')).toBe('2026-01-01T00:00:01.000Z');
+    expect(byField.get('last_activity_at')).toBe('2026-01-01T00:00:02.000Z');
+  });
+
+  it('bounds the cli_sessions_v2 page for its 26-record fan-out', () => {
+    const { adapters } = harness();
+
+    expect(requireAdapter(adapters, 'cli_sessions_v2').pageSize).toBe(500);
   });
 
   it('scopes cli_sessions_v2 organization exports to the organization only', async () => {
@@ -2559,7 +2578,7 @@ describe('v2 session sources', () => {
       session_id: 'ses_synthetic_v2',
       turn_message_id: 'msg_synthetic_turn',
       organization_id: '00000000-0000-0000-0000-000000000000',
-      closed_at: '2026-01-01T00:00:03.000Z',
+      closed_at: new Date('2026-01-01T00:00:03.000Z'),
       reason: 'completed',
       requested_model: { providerID: 'synthetic', modelID: 'canary' },
       auto: true,
@@ -2581,6 +2600,7 @@ describe('v2 session sources', () => {
     expect(byField.get('reason')).toBe('completed');
     expect(byField.get('requested_model')).toBe('{"providerID":"synthetic","modelID":"canary"}');
     expect(byField.get('auto')).toBe(true);
+    expect(byField.get('closed_at')).toBe('2026-01-01T00:00:03.000Z');
   });
 
   it('emits the stored transcript for each subject-scoped candidate session', async () => {
@@ -2597,8 +2617,7 @@ describe('v2 session sources', () => {
     });
 
     expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
-    expect(transcriptCalls).toEqual([{ sessionId: 'ses_synthetic_v2', kiloUserId: 'owner-user' }]);
-    expect(page?.records).toEqual([
+    expect(await collectPage(page)).toEqual([
       {
         source: 'session_transcripts',
         id: 'ses_synthetic_v2.owner-user',
@@ -2606,6 +2625,7 @@ describe('v2 session sources', () => {
         value: transcriptCanary,
       },
     ]);
+    expect(transcriptCalls).toEqual([{ sessionId: 'ses_synthetic_v2', kiloUserId: 'owner-user' }]);
     expect(page?.nextCursor).toEqual({ key: ['ses_synthetic_v2', 'owner-user'] });
   });
 
@@ -2619,6 +2639,7 @@ describe('v2 session sources', () => {
     const page = await requireAdapter(adapters, 'session_transcripts').readPage?.(
       ORG_READ_PAGE_INPUT
     );
+    const records = await collectPage(page);
 
     expect(transcriptCalls).toEqual([
       {
@@ -2627,14 +2648,55 @@ describe('v2 session sources', () => {
         organizationId: 'org-1',
       },
     ]);
-    expect(page?.records[0]?.value).toBe('synthetic organization transcript');
+    expect(records[0]?.value).toBe('synthetic organization transcript');
   });
 
-  it('bounds transcript buffering with a single-transcript page size', () => {
-    const { adapters } = harness([], undefined, async () => 'synthetic transcript');
+  it('batches session identifiers into one page and streams one transcript at a time', async () => {
+    let activeTranscripts = 0;
+    let maxActiveTranscripts = 0;
+    const { adapters, transcriptCalls, warehouseCalls } = harness(
+      [
+        { session_id: 'ses_synthetic_one', kilo_user_id: 'owner-user' },
+        { session_id: 'ses_synthetic_two', kilo_user_id: 'owner-user' },
+      ],
+      undefined,
+      async input => {
+        activeTranscripts += 1;
+        maxActiveTranscripts = Math.max(maxActiveTranscripts, activeTranscripts);
+        await Promise.resolve();
+        activeTranscripts -= 1;
+        return `synthetic transcript ${input.sessionId}`;
+      }
+    );
     const transcript = requireAdapter(adapters, 'session_transcripts');
-    expect(transcript.pageSize).toBe(1);
+
+    expect(transcript.pageSize).toBeGreaterThan(1);
     expect(transcript.isAvailable?.()).toBe(true);
+    const page = await transcript.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: transcript.pageSize ?? READ_PAGE_INPUT.limit,
+    });
+    expect(warehouseCalls).toHaveLength(1);
+    expect(transcriptCalls).toEqual([]);
+    expect(page?.records).toEqual([]);
+
+    const records = await collectPage(page);
+    expect(records).toEqual([
+      {
+        source: 'session_transcripts',
+        id: 'ses_synthetic_one.owner-user',
+        field: 'transcript',
+        value: 'synthetic transcript ses_synthetic_one',
+      },
+      {
+        source: 'session_transcripts',
+        id: 'ses_synthetic_two.owner-user',
+        field: 'transcript',
+        value: 'synthetic transcript ses_synthetic_two',
+      },
+    ]);
+    expect(transcriptCalls).toHaveLength(2);
+    expect(maxActiveTranscripts).toBe(1);
   });
 
   it('skips a session deleted from live storage without failing the whole source', async () => {
@@ -2657,17 +2719,17 @@ describe('v2 session sources', () => {
       limit: 2,
     });
 
-    expect(transcriptCalls.map(call => call.sessionId)).toEqual([
-      'ses_synthetic_deleted',
-      'ses_synthetic_live',
-    ]);
-    expect(page?.records).toEqual([
+    expect(await collectPage(page)).toEqual([
       {
         source: 'session_transcripts',
         id: 'ses_synthetic_live.owner-user',
         field: 'transcript',
         value: 'synthetic surviving transcript canary',
       },
+    ]);
+    expect(transcriptCalls.map(call => call.sessionId)).toEqual([
+      'ses_synthetic_deleted',
+      'ses_synthetic_live',
     ]);
     expect(page?.nextCursor).toEqual({ key: ['ses_synthetic_live', 'owner-user'] });
   });
@@ -2681,9 +2743,12 @@ describe('v2 session sources', () => {
       }
     );
 
-    await expect(
-      requireAdapter(adapters, 'session_transcripts').readPage?.(READ_PAGE_INPUT)
-    ).rejects.toThrow('fixed synthetic transcript failure');
+    const page = await requireAdapter(adapters, 'session_transcripts').readPage?.(READ_PAGE_INPUT);
+    await expect(collectPage(page)).rejects.toMatchObject({
+      name: SourceReadError.name,
+      source: 'session_transcripts',
+      cause: expect.objectContaining({ message: 'fixed synthetic transcript failure' }),
+    });
 
     const { adapters: noReader } = harness([]);
     await expect(

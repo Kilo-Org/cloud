@@ -12,6 +12,7 @@ import {
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { Hono, type Context } from 'hono';
+import { z } from 'zod';
 import type { Env } from '../env';
 import { requestContext } from '../request-context';
 import { getSessionExportForUserDataExport } from '../services/session-export';
@@ -35,6 +36,7 @@ const receiver = createInternalServiceReceiver({
 const exportCaller = serviceBindingCallerSchema(['user-data-export']);
 
 const CANONICAL_PATH = '/internal/user-data-export/session/:sessionId/export';
+const organizationIdSchema = z.uuid();
 
 export const userDataExportApi = new Hono<{ Bindings: Env }>();
 
@@ -61,11 +63,14 @@ async function handleSessionExport(c: Context<{ Bindings: Env }>): Promise<Respo
     return c.json({ error: 'Missing X-Kilo-User-Id' }, 400);
   }
   const organizationHeader = c.req.header('x-kilo-organization-id');
-  if (organizationHeader !== undefined && organizationHeader.length > 256) {
-    return c.json({ error: 'Invalid organization' }, 400);
+  let organizationId: string | undefined;
+  if (organizationHeader !== undefined) {
+    const parsedOrganizationId = organizationIdSchema.safeParse(organizationHeader);
+    if (!parsedOrganizationId.success) {
+      return c.json({ error: 'Invalid organization' }, 400);
+    }
+    organizationId = parsedOrganizationId.data;
   }
-  const organizationId =
-    organizationHeader === undefined || organizationHeader === '' ? undefined : organizationHeader;
 
   const result = await getSessionExportForUserDataExport(c.env, {
     sessionId: parsedSessionId.data,

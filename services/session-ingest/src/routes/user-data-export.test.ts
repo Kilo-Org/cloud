@@ -60,6 +60,7 @@ const ISSUER = STS_ISSUERS.production;
 const { audience, scope } = STS_SESSION_INGEST_SESSION_EXPORT_READ;
 const SESSION_ID = 'ses_12345678901234567890123456';
 const USER_ID = 'synthetic-user-canary';
+const ORGANIZATION_ID = '00000000-0000-0000-0000-000000000000';
 
 const app = new Hono<{ Bindings: Env }>().route('/', userDataExportApi);
 const env = {
@@ -101,6 +102,13 @@ async function token(overrides: Record<string, unknown> = {}, workload = 'user-d
       ...overrides,
     })
   );
+}
+
+async function authorizationHeader(
+  overrides: Record<string, unknown> = {},
+  workload = 'user-data-export'
+) {
+  return ['Bearer', await token(overrides, workload)].join(' ');
 }
 
 function request(
@@ -160,7 +168,7 @@ describe('user-data-export session transcript route', () => {
 
     const response = await request({
       authorization: `Bearer ${await token()}`,
-      headers: { 'x-kilo-organization-id': 'synthetic-org' },
+      headers: { 'x-kilo-organization-id': ORGANIZATION_ID },
     });
 
     expect(response.status).toBe(200);
@@ -168,17 +176,53 @@ describe('user-data-export session transcript route', () => {
     const query = compiledWhere();
     expect(query.sql).toContain('kilo_user_id');
     expect(query.sql).toContain('organization_id');
-    expect(query.params).toEqual(expect.arrayContaining([USER_ID, SESSION_ID, 'synthetic-org']));
+    expect(query.params).toEqual(expect.arrayContaining([USER_ID, SESSION_ID, ORGANIZATION_ID]));
   });
 
-  it('rejects identifier query parameters and reads only headers', async () => {
+  it('ignores identifier query parameters and reads only headers', async () => {
     mocks.state.rows = [{ session_id: SESSION_ID }];
     mocks.state.stream = new Response('synthetic transcript').body;
     const response = await request({
       authorization: `Bearer ${await token()}`,
-      headers: { 'x-kilo-user-id': '' },
-      query: '?kiloUserId=synthetic-query-owner&organizationId=synthetic-query-org',
+      query: `?kiloUserId=synthetic-query-owner&organizationId=${ORGANIZATION_ID}`,
     });
+
+    expect(response.status).toBe(200);
+    await expect(response.text()).resolves.toBe('synthetic transcript');
+    const query = compiledWhere();
+    expect(query.sql).not.toContain('organization_id');
+    expect(query.params).toEqual(expect.arrayContaining([USER_ID, SESSION_ID]));
+    expect(query.params).not.toContain('synthetic-query-owner');
+    expect(query.params).not.toContain(ORGANIZATION_ID);
+  });
+
+  it.each([
+    ['present empty', ''],
+    ['malformed', 'synthetic-org'],
+  ] as const)(
+    'rejects a %s organization header instead of dropping the tenant filter',
+    async (_label, organizationHeader) => {
+      const response = await request({
+        authorization: await authorizationHeader(),
+        headers: { 'x-kilo-organization-id': organizationHeader },
+      });
+
+      expect(response.status).toBe(400);
+      expect(mocks.select).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a missing user header', async () => {
+    const response = await app.request(
+      USER_DATA_EXPORT_SESSION_EXPORT_PATH.replace(':sessionId', SESSION_ID),
+      {
+        method: 'GET',
+        headers: { authorization: await authorizationHeader() },
+      },
+      env,
+      { props: { caller: 'user-data-export' }, waitUntil: () => undefined } as never
+    );
+
     expect(response.status).toBe(400);
     expect(mocks.select).not.toHaveBeenCalled();
   });

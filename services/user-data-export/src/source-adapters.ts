@@ -1,5 +1,5 @@
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
-import { TerminalExportError } from './errors';
+import { SourceReadError, TerminalExportError } from './errors';
 import {
   SESSION_TRANSCRIPT_SOURCE,
   SessionTranscriptNotFoundError,
@@ -44,7 +44,17 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'user_feedback',
 ]);
 
-export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
+export type SourcePage = {
+  records: ExportRecord[];
+  nextCursor: ExportCursor | null;
+  /**
+   * Lazy records that are read and serialized one at a time instead of buffered in
+   * `records`. A source whose records can be large (session transcripts) uses this so a
+   * batch of candidates never holds more than one record's payload in memory. When
+   * present, `records` is empty and this stream supersedes it.
+   */
+  recordStream?: AsyncIterable<ExportRecord>;
+};
 
 export type ReplicaQuery = (text: string, values: unknown[]) => Promise<Record<string, unknown>[]>;
 
@@ -99,6 +109,11 @@ export type SourceAdapter = {
     snapshotAt: string;
     cursor: ExportCursor | null;
     limit: number;
+    /**
+     * Throws when the export's source deadline has passed. Adapters that stream many
+     * records from one page call this between records so a long page still stops on time.
+     */
+    assertActive?: () => void;
   }) => Promise<SourcePage>;
 };
 
@@ -436,10 +451,10 @@ const CLI_SESSION_V2_FIELDS: Record<string, (value: unknown) => string | number 
     pr_number: warehouseIntegerText,
     pr_head_ref: warehouseText,
     pr_head_sha: warehouseText,
-    pr_link_verified_at: warehouseText,
+    pr_link_verified_at: value => nullableTimestamp(value, 'pr_link_verified_at'),
     status: warehouseText,
-    status_updated_at: warehouseText,
-    last_activity_at: warehouseText,
+    status_updated_at: value => nullableTimestamp(value, 'status_updated_at'),
+    last_activity_at: value => nullableTimestamp(value, 'last_activity_at'),
     total_cost_microdollars: warehouseIntegerText,
     live_summary: jsonValue,
     briefing_excerpt: jsonValue,
@@ -467,7 +482,7 @@ const SESSION_CLOSED_TURN_FIELDS: Record<
   session_id: warehouseText,
   turn_message_id: warehouseText,
   organization_id: warehouseText,
-  closed_at: warehouseText,
+  closed_at: value => nullableTimestamp(value, 'closed_at'),
   reason: warehouseText,
   requested_model: jsonValue,
   auto: warehouseBoolean,
@@ -1365,6 +1380,24 @@ const securityFindingQueries = subjectPageQueries({
  * its typical width alone would allow.
  */
 const MESSAGE_PAGE_SIZE = 500;
+
+/**
+ * The current session catalogue emits 26 records per row and carries two derived
+ * summaries (`live_summary` and `briefing_excerpt`) whose sizes are not bounded by the
+ * schema. A default 4,000-row page would fan out to 104,000 records before any cell
+ * values and hold driver rows, mapped rows and emitted records at once. Sized to the
+ * same 500-row budget as a whole conversation so a worst-case page stays near the
+ * shared byte budget.
+ */
+const CLI_SESSION_V2_PAGE_SIZE = 500;
+
+/**
+ * Candidate session identifiers for the transcript source are two short text columns, so
+ * they are fetched in batches instead of one per page. Transcripts themselves are streamed
+ * one at a time by the adapter (`recordStream`), keeping memory to a single transcript
+ * while removing a warehouse round trip per session.
+ */
+const SESSION_TRANSCRIPT_PAGE_SIZE = 250;
 
 /**
  * `metadata` carries the whole result set of a search, not a single value. The widest
@@ -2643,6 +2676,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     {
       name: 'cli_sessions_v2',
       warehouseTable: 'cli_sessions_v2',
+      pageSize: CLI_SESSION_V2_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [afterSessionId, afterUserId] = keyCursorValues(input.cursor, 2);
         const rows = await warehouseQuery(cliSessionV2Queries[input.subject.type], [
@@ -2717,14 +2751,18 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     {
       name: SESSION_TRANSCRIPT_SOURCE,
       warehouseTable: 'cli_sessions_v2',
-      // One transcript per page bounds Worker memory: a transcript can include
-      // R2-offloaded bodies and is returned whole to serialize a single record.
-      pageSize: 1,
+      // Identifiers are fetched in batches; transcripts within the page are streamed one
+      // at a time so a page never buffers more than one transcript body.
+      pageSize: SESSION_TRANSCRIPT_PAGE_SIZE,
       isAvailable: () => {
         const reader = queries.sessionTranscript;
         return reader !== undefined && (reader.isAvailable?.() ?? true);
       },
       async readPage(input): Promise<SourcePage> {
+        const readTranscript = queries.sessionTranscript;
+        if (readTranscript === undefined) {
+          throw new Error('Session transcript reader is not configured');
+        }
         const [afterSessionId, afterUserId] = keyCursorValues(input.cursor, 2);
         const rows = await warehouseQuery(sessionTranscriptQueries[input.subject.type], [
           subjectScopeValue(input.subject),
@@ -2737,37 +2775,37 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
           }))
         );
-        const readTranscript = queries.sessionTranscript;
-        if (readTranscript === undefined) {
-          throw new Error('Session transcript reader is not configured');
-        }
-        const records: ExportRecord[] = [];
-        for (const row of rows) {
-          let transcript: string;
-          try {
-            transcript = await readTranscript({
-              sessionId: row.session_id,
-              kiloUserId: row.kilo_user_id,
-              ...(input.subject.type === 'organization'
-                ? { organizationId: input.subject.organizationId }
-                : {}),
-            });
-          } catch (error) {
-            // The warehouse snapshot can list a session deleted from live storage before
-            // the export runs. Skip that session and keep exporting the rest rather than
-            // failing the entire source on expected snapshot skew.
-            if (error instanceof SessionTranscriptNotFoundError) continue;
-            throw error;
+        const recordStream = async function* (): AsyncIterable<ExportRecord> {
+          for (const row of rows) {
+            input.assertActive?.();
+            let transcript: string;
+            try {
+              transcript = await readTranscript({
+                sessionId: row.session_id,
+                kiloUserId: row.kilo_user_id,
+                ...(input.subject.type === 'organization'
+                  ? { organizationId: input.subject.organizationId }
+                  : {}),
+              });
+            } catch (error) {
+              // The warehouse snapshot can list a session deleted from live storage before
+              // the export runs. Skip that session and keep exporting the rest rather than
+              // failing the entire source on expected snapshot skew.
+              if (error instanceof SessionTranscriptNotFoundError) continue;
+              if (error instanceof TerminalExportError) throw error;
+              throw new SourceReadError(SESSION_TRANSCRIPT_SOURCE, error);
+            }
+            yield {
+              source: SESSION_TRANSCRIPT_SOURCE,
+              id: `${row.session_id}.${row.kilo_user_id}`,
+              field: 'transcript',
+              value: transcript,
+            };
           }
-          records.push({
-            source: SESSION_TRANSCRIPT_SOURCE,
-            id: `${row.session_id}.${row.kilo_user_id}`,
-            field: 'transcript',
-            value: transcript,
-          });
-        }
+        };
         return {
-          records,
+          records: [],
+          recordStream: recordStream(),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
         };
       },

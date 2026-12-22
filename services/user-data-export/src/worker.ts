@@ -42,6 +42,7 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 /**
  * The wall-clock deadlines, and the reason tuning past this point does not help.
@@ -181,6 +182,7 @@ type OverriddenDeploymentEnvKey =
   | 'STS_ENVIRONMENT'
   | 'STS_RESOURCE_ORIGIN'
   | 'STS'
+  | 'SESSION_INGEST'
   | 'UTS_FEED';
 
 /** Fails typecheck when an overridden key is absent from the generated env. */
@@ -201,6 +203,10 @@ export type ExportEnv = UserDataExportSecretsEnv &
     WORKER_ENV?: string;
     STS_ENVIRONMENT?: string;
     STS_RESOURCE_ORIGIN?: string;
+    /** The STS broker binding, including its token minter for outbound service calls. */
+    STS?: StsBinding;
+    /** The Session Ingest service binding; absent until its companion Worker is deployed. */
+    SESSION_INGEST?: Fetcher;
     /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
     UTS_FEED?: UtsFeedBinding;
     /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
@@ -344,6 +350,12 @@ export const EXPORT_CHUNK_CHARS = 65_536;
 
 export type ExportChunkWriter = { write(chunk: Uint8Array): Promise<unknown> };
 
+function isAsyncRecordIterable(
+  records: Iterable<ExportRecord> | AsyncIterable<ExportRecord>
+): records is AsyncIterable<ExportRecord> {
+  return Symbol.asyncIterator in records;
+}
+
 /**
  * Serialize records as JSONL and write them to `writer` in bounded chunks, returning
  * the exact number of UTF-8 bytes written.
@@ -351,10 +363,12 @@ export type ExportChunkWriter = { write(chunk: Uint8Array): Promise<unknown> };
  * Output is byte-for-byte identical to encoding each `jsonLine(record)` on its own.
  * Lines are flushed before adding a record that would push the buffer past
  * `maxChunkChars`, and a single record larger than the bound is flushed on its own
- * rather than splitting a line. Writer rejections propagate unchanged.
+ * rather than splitting a line. A lazy async iterable is consumed one record at a
+ * time, so a large record never forces the rest of its batch into memory. Writer
+ * rejections propagate unchanged.
  */
 export async function writeExportRecords(
-  records: Iterable<ExportRecord>,
+  records: Iterable<ExportRecord> | AsyncIterable<ExportRecord>,
   writer: ExportChunkWriter,
   options: { encoder?: TextEncoder; maxChunkChars?: number } = {}
 ): Promise<number> {
@@ -371,7 +385,7 @@ export async function writeExportRecords(
     buffered = '';
     bufferedChars = 0;
   };
-  for (const record of records) {
+  const writeRecord = async (record: ExportRecord) => {
     const line = jsonLine(record);
     if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
       await flush();
@@ -381,6 +395,22 @@ export async function writeExportRecords(
     if (bufferedChars >= maxChunkChars) {
       await flush();
     }
+  };
+  if (isAsyncRecordIterable(records)) {
+    const iterator = records[Symbol.asyncIterator]();
+    while (true) {
+      let next: IteratorResult<ExportRecord>;
+      try {
+        next = await iterator.next();
+      } catch (error) {
+        await flush();
+        throw error;
+      }
+      if (next.done === true) break;
+      await writeRecord(next.value);
+    }
+  } else {
+    for (const record of records) await writeRecord(record);
   }
   await flush();
   return writtenBytes;
@@ -526,7 +556,7 @@ type SourceReadTarget = {
 
 type PageReadOutcome = { ok: true; page: SourcePage } | { ok: false; error: unknown };
 
-type StartedPageResult = { page: SourcePage; pageBytes: number };
+type StartedPageResult = { page: SourcePage; pageBytes: number; recordCount: number };
 
 type StartedPageRead = {
   adapter: SourceAdapter;
@@ -573,7 +603,19 @@ export async function streamExportSources(
       try {
         return {
           ok: true,
-          page: await readPage({ subject, snapshotAt, cursor, limit: pageLimit }),
+          page: await readPage({
+            subject,
+            snapshotAt,
+            cursor,
+            limit: pageLimit,
+            assertActive: () => {
+              const expired = deadlineTriggered();
+              if (expired) throw expired;
+              if (sourceDeadlineExceeded()) {
+                throw deadlineTriggered() ?? exportDeadlineError();
+              }
+            },
+          }),
         };
       } catch (error) {
         return { ok: false, error };
@@ -610,14 +652,30 @@ export async function streamExportSources(
             // stream that cannot be written to is the export's problem, so those throw
             // bare and stay fatal. See `SourceReadError`.
             const result = read.page;
-            const pageBytes = await writeExportRecords(result.records, writer, { encoder });
+            let pageBytes: number;
+            let recordCount: number;
+            if (result.recordStream !== undefined) {
+              const recordStream = result.recordStream;
+              let streamedRecords = 0;
+              const counted = (async function* (): AsyncIterable<ExportRecord> {
+                for await (const record of recordStream) {
+                  streamedRecords += 1;
+                  yield record;
+                }
+              })();
+              pageBytes = await writeExportRecords(counted, writer, { encoder });
+              recordCount = streamedRecords;
+            } else {
+              pageBytes = await writeExportRecords(result.records, writer, { encoder });
+              recordCount = result.records.length;
+            }
             // Records, not database rows: an adapter can fan one row out to several
             // records, so this deliberately differs from db.response.returned_rows on the
             // nested read span.
-            span.setAttribute('export.page.records', result.records.length);
+            span.setAttribute('export.page.records', recordCount);
             span.setAttribute('export.page.uncompressed_bytes', pageBytes);
             span.setAttribute('export.page.has_more', result.nextCursor !== null);
-            return { page: result, pageBytes };
+            return { page: result, pageBytes, recordCount };
           }
         ),
     };
@@ -686,7 +744,7 @@ export async function streamExportSources(
     if (!processed) continue;
 
     pageCount += 1;
-    recordCount += processed.page.records.length;
+    recordCount += processed.recordCount;
     uncompressedBytes += processed.pageBytes;
   }
 

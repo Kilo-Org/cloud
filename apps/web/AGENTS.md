@@ -8,7 +8,7 @@ For `apps/web`, that skill replaces the root `DESIGN.md`. Its `src/tokens.cloud.
 
 ## Web Environment Variables
 
-When a shared web secret needs to be added or rotated, add or rotate it in Infisical under the service's workload folder and grant the STS workload read. See [DEVELOPMENT.md](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret). Non-secret environment variables belong in this repository (`apps/web/.env` and [ENVIRONMENT.md](../../ENVIRONMENT.md)), not set ad hoc on the Vercel project.
+When a shared web secret needs to be added or rotated, add or rotate it in Infisical under the service's workload folder and grant the STS workload read. See [DEVELOPMENT.md](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret). Non-secret environment variables belong in `config/env/vercel.yaml` (reconciled by `.github/workflows/reconcile-env-vars.yml` via `@kilocode/env-config`) and [ENVIRONMENT.md](../../ENVIRONMENT.md), not set ad hoc on the Vercel project.
 
 ## Webhook events bucket
 

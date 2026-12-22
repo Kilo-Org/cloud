@@ -3893,6 +3893,13 @@
       "when": 1797946985214,
       "tag": "0555_usage_v2_numeric_organization",
       "breakpoints": true
+    },
+    {
+      "idx": 556,
+      "version": "7",
+      "when": 1797961463778,
+      "tag": "0556_cli_sessions_user_created",
+      "breakpoints": true
     }
   ]
 }

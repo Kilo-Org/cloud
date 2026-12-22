@@ -9,10 +9,97 @@ import {
   type Organization,
   type User,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { unifiedSessionsRouter } from './unified-sessions-router';
+
+const sqlDialect = new PgDialect();
+
+describe('unifiedSessionsRouter query shape and search pagination', () => {
+  let user: User;
+  const needle = `unifiedquery${crypto.randomUUID().replaceAll('-', '')}`;
+  const sessionIds: string[] = [];
+
+  beforeAll(async () => {
+    user = await insertTestUser();
+    const v1 = crypto.randomUUID();
+    const v2 = `ses_unified_query_${crypto.randomUUID()}`;
+    sessionIds.push(v1, v2);
+    await db.insert(cliSessions).values({
+      session_id: v1,
+      kilo_user_id: user.id,
+      title: `${needle} v1`,
+      created_on_platform: 'unknown',
+    });
+    await db.insert(cli_sessions_v2).values({
+      session_id: v2,
+      kilo_user_id: user.id,
+      title: `${needle} v2`,
+      created_on_platform: 'unknown',
+    });
+  });
+
+  afterAll(async () => {
+    await db.delete(cliSessions).where(inArray(cliSessions.session_id, sessionIds.slice(0, 1)));
+    await db
+      .delete(cli_sessions_v2)
+      .where(inArray(cli_sessions_v2.session_id, sessionIds.slice(1)));
+  });
+
+  it('pushes a bounded ORDER BY ... LIMIT into each union branch of list', async () => {
+    const caller = await createCallerForUser(user.id);
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      await caller.unifiedSessions.list({ orderBy: 'created_at', limit: 5 });
+
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const query = sqlDialect.sqlToQuery(executeSpy.mock.calls[0][0] as SQL).sql;
+      const branchOrderLimits = query.match(/ORDER BY created_at DESC\s+LIMIT \$\d+/g) ?? [];
+      // Two bounded branch queries plus the outer merge limit.
+      expect(branchOrderLimits).toHaveLength(3);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('runs search in one materialized query with exact counts and no extra fields', async () => {
+    const caller = await createCallerForUser(user.id);
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      const page = await caller.unifiedSessions.search({
+        search_string: needle,
+        limit: 1,
+        offset: 0,
+      });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const query = sqlDialect.sqlToQuery(executeSpy.mock.calls[0][0] as SQL).sql;
+      expect(query).toMatch(/AS MATERIALIZED/);
+      expect(page.total).toBe(2);
+      expect(page.results).toHaveLength(1);
+      expect(page.results[0]).not.toHaveProperty('__total');
+
+      executeSpy.mockClear();
+      const beyond = await caller.unifiedSessions.search({
+        search_string: needle,
+        limit: 1,
+        offset: 10,
+      });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      expect(beyond.results).toEqual([]);
+      expect(beyond.total).toBe(2);
+
+      const missing = await caller.unifiedSessions.search({
+        search_string: `${needle}_missing`,
+      });
+      expect(missing.results).toEqual([]);
+      expect(missing.total).toBe(0);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+});
 
 describe('unifiedSessionsRouter organization scope', () => {
   let user: User;

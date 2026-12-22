@@ -338,21 +338,26 @@ export const unifiedSessionsRouter = createTRPCRouter({
     }
 
     const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+    const branchLimit = effectiveLimit + 1;
 
     const query = sql`
         SELECT * FROM (
-          SELECT ${v1Columns()}
+          (SELECT ${v1Columns()}
           FROM ${cliSessions}
           WHERE ${joinWithAnd(v1Where)}
+          ORDER BY ${orderColumn} DESC
+          LIMIT ${branchLimit})
 
           UNION ALL
 
-          SELECT ${v2Columns()}
+          (SELECT ${v2Columns()}
           FROM ${cli_sessions_v2}
           WHERE ${joinWithAnd(v2Where)}
+          ORDER BY ${orderColumn} DESC
+          LIMIT ${branchLimit})
         ) unified
         ORDER BY ${orderColumn} DESC
-        LIMIT ${effectiveLimit + 1}`;
+        LIMIT ${branchLimit}`;
 
     const { rows } = await db.execute<UnifiedSession>(query);
 
@@ -464,31 +469,50 @@ export const unifiedSessionsRouter = createTRPCRouter({
       )`
     );
 
-    const unionQuery = sql`
-        SELECT ${v1Columns()}
-        FROM ${cliSessions}
-        WHERE ${joinWithAnd(v1Where)}
+    // Materialize the UNION scan once and join the exact count to the page so
+    // pagination and counting share a single database round-trip and scan.
+    const query = sql`
+        WITH matched AS MATERIALIZED (
+          SELECT ${v1Columns()}
+          FROM ${cliSessions}
+          WHERE ${joinWithAnd(v1Where)}
 
-        UNION ALL
+          UNION ALL
 
-        SELECT ${v2Columns()}
-        FROM ${cli_sessions_v2}
-        WHERE ${joinWithAnd(v2Where)}`;
-
-    const [{ rows }, countResult] = await Promise.all([
-      db.execute<UnifiedSession>(sql`
-          SELECT * FROM (${unionQuery}) unified
+          SELECT ${v2Columns()}
+          FROM ${cli_sessions_v2}
+          WHERE ${joinWithAnd(v2Where)}
+        ),
+        paged AS MATERIALIZED (
+          SELECT * FROM matched
           ORDER BY updated_at DESC
           LIMIT ${limit}
-          OFFSET ${offset}`),
-      db.execute<{ count: string }>(sql`
-          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`),
-    ]);
+          OFFSET ${offset}
+        ),
+        total AS (
+          SELECT COUNT(*) AS count FROM matched
+        )
+        SELECT paged.*, total.count AS __total
+        FROM total
+        LEFT JOIN paged ON true
+        ORDER BY paged.updated_at DESC`;
 
-    const total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
+    const { rows: rawRows } = await db.execute<Record<string, unknown> & { __total: string }>(
+      query
+    );
+
+    let total = 0;
+    const results: UnifiedSession[] = [];
+    for (const rawRow of rawRows) {
+      const { __total, ...session } = rawRow;
+      total = Number(__total);
+      if (typeof session.session_id === 'string') {
+        results.push(session as unknown as UnifiedSession);
+      }
+    }
 
     return {
-      results: rows,
+      results,
       total,
       limit,
       offset,

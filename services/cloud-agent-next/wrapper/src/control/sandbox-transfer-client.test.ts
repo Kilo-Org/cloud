@@ -138,6 +138,49 @@ describe('sandbox transfer client', () => {
     expect(result).toEqual({ status: 'rejected', statusCode: 409, grant: 'grant-one' });
   });
 
+  it('preserves rejected status when a non-2xx JSON body is empty or malformed', async () => {
+    const cases: Array<[number, () => Response]> = [
+      [
+        409,
+        () =>
+          new Response('', {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ],
+      [
+        422,
+        () => {
+          const response = truncatedJsonResponse();
+          return new Response(response.body, {
+            status: 422,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      ],
+    ];
+    for (const [statusCode, makeResponse] of cases) {
+      let attempts = 0;
+      const subject = client({
+        attempts: 3,
+        fetch: () => {
+          attempts += 1;
+          return Promise.resolve(makeResponse());
+        },
+      });
+      try {
+        expect(await subject.put('artifacts/objects', { body: new Uint8Array([1]) })).toEqual({
+          status: 'rejected',
+          statusCode,
+          grant: 'grant-one',
+        });
+      } finally {
+        subject.stop();
+      }
+      expect(attempts).toBe(1);
+    }
+  });
+
   it('retries 5xx with a fresh body and gives up after the attempt bound', async () => {
     let attempts = 0;
     const bodies: BodyInit[] = [];

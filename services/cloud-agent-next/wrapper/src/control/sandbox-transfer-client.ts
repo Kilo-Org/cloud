@@ -434,9 +434,18 @@ export function createSandboxTransferClient(
         await cancelBody(response);
         throw new Error('Control transfer request interrupted');
       }
-      const parsed = await responseBody(response, reader => {
-        activeReader = reader;
-      });
+      let parsed: unknown;
+      try {
+        parsed = await responseBody(response, reader => {
+          activeReader = reader;
+        });
+      } catch (error) {
+        if (!response.ok && !controller.signal.aborted && !isAborted(signal) && !timedOut) {
+          await cancelBody(response);
+          return { response, parsed: undefined };
+        }
+        throw error;
+      }
       return { response, parsed };
     })();
     try {

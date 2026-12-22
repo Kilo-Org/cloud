@@ -96,6 +96,26 @@ async function createBearerCallerForUser(userId: string) {
   });
 }
 
+async function createScopedCallerForUser(
+  userId: string,
+  scope: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  }
+) {
+  const user = await findUserById(userId);
+  if (!user) throw new Error(`Test user not found: ${userId}`);
+  return createCaller({
+    user,
+    authViaToken: true,
+    credential: 'human_bearer',
+    tokenSource: null,
+    headersList: new Headers(),
+    ...scope,
+  });
+}
+
 const mockedQuote = jest.mocked(requestPaidBenchmarkQuote);
 const mockedStart = jest.mocked(startPaidBenchmark);
 const mockedProgress = jest.mocked(getPaidBenchmarkProgress);
@@ -474,6 +494,131 @@ describe('customRouterBenchmarks', () => {
       quoteId: REQUEST_ID,
       actorUserId: user.id,
     });
+  });
+
+  test('requires a signed organization credential to match the requested scope', async () => {
+    const organization = await createTestOrganization('Signed Scope Org', user.id, 0);
+    const otherOrganization = await createTestOrganization('Other Scope Org', user.id, 0);
+    const personalRow = await createRouter({ userId: user.id, slug: 'coding' });
+    const organizationRow = await createRouter({ organizationId: organization.id, slug: 'team' });
+    const otherRow = await createRouter({
+      organizationId: otherOrganization.id,
+      slug: 'other-team',
+    });
+    mockedProgress.mockResolvedValue({ ok: true, body: progress('preparing') });
+    mockedPause.mockResolvedValue({ ok: true, body: progress('paused') });
+    mockedTable.mockResolvedValue({ status: 200, body: { table: null } });
+
+    const scopedCaller = await createScopedCallerForUser(user.id, {
+      signedOrganizationId: organization.id,
+    });
+    await expect(
+      scopedCaller.customRouterBenchmarks.quote({ slug: 'coding' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      scopedCaller.customRouterBenchmarks.progress({ slug: 'coding' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      scopedCaller.customRouterBenchmarks.pause({ slug: 'coding', requestId: REQUEST_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      scopedCaller.customRouterBenchmarks.table({ slug: 'coding' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      scopedCaller.customRouterBenchmarks.blockedModels({
+        models: [SONNET],
+        baseRouter: 'efficient',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      scopedCaller.customRouterBenchmarks.table({
+        slug: 'other-team',
+        organizationId: otherOrganization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockedQuote).not.toHaveBeenCalled();
+    expect(mockedProgress).not.toHaveBeenCalled();
+    expect(mockedPause).not.toHaveBeenCalled();
+    expect(mockedTable).not.toHaveBeenCalled();
+    expect(mockedBlocked).not.toHaveBeenCalled();
+
+    await expect(
+      scopedCaller.customRouterBenchmarks.table({
+        slug: 'team',
+        organizationId: organization.id.toUpperCase(),
+      })
+    ).resolves.toEqual({ table: null });
+    expect(mockedTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ownerType: 'org',
+        ownerId: organization.id,
+        entries: expect.any(Array),
+      })
+    );
+    expect(personalRow.owned_by_user_id).toBe(user.id);
+    expect(organizationRow.owned_by_organization_id).toBe(organization.id);
+    expect(otherRow.owned_by_organization_id).toBe(otherOrganization.id);
+  });
+
+  test('rejects organization scope for a personal-only credential and keeps personal calls', async () => {
+    const organization = await createTestOrganization('Personal Scope Org', user.id, 0);
+    await createRouter({ userId: user.id, slug: 'coding' });
+    await createRouter({ organizationId: organization.id, slug: 'team' });
+
+    const personalOnlyCaller = await createScopedCallerForUser(user.id, {
+      utsPersonalScopeOnly: true,
+    });
+    await expect(
+      personalOnlyCaller.customRouterBenchmarks.table({
+        slug: 'team',
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockedTable).not.toHaveBeenCalled();
+
+    mockedTable.mockResolvedValue({ status: 200, body: { table: null } });
+    await expect(
+      personalOnlyCaller.customRouterBenchmarks.table({ slug: 'coding' })
+    ).resolves.toEqual({ table: null });
+    expect(mockedTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ownerType: 'user', ownerId: user.id })
+    );
+  });
+
+  test('requires a UTS-signed organization credential to match the requested scope', async () => {
+    const organization = await createTestOrganization('UTS Signed Org', user.id, 0);
+    const otherOrganization = await createTestOrganization('UTS Other Org', user.id, 0);
+    await createRouter({ userId: user.id, slug: 'coding' });
+    await createRouter({ organizationId: organization.id, slug: 'team' });
+    await createRouter({ organizationId: otherOrganization.id, slug: 'other-team' });
+
+    const utsCaller = await createScopedCallerForUser(user.id, {
+      utsSignedOrganizationId: organization.id,
+    });
+    await expect(utsCaller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      utsCaller.customRouterBenchmarks.table({
+        slug: 'other-team',
+        organizationId: otherOrganization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockedQuote).not.toHaveBeenCalled();
+    expect(mockedTable).not.toHaveBeenCalled();
+
+    mockedTable.mockResolvedValue({ status: 200, body: { table: null } });
+    await expect(
+      utsCaller.customRouterBenchmarks.table({
+        slug: 'team',
+        organizationId: organization.id.toUpperCase(),
+      })
+    ).resolves.toEqual({ table: null });
   });
 
   test('surfaces a second start as the already-running request, not an error', async () => {

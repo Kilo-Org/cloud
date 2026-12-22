@@ -2336,6 +2336,117 @@ describe('generate_content', () => {
     );
   });
 
+  it('scans both fields of dual tool schema pairs', () => {
+    const parameters = { type: 'object', properties: { a: { description: 'parameters' } } };
+    const parametersJsonSchema = {
+      type: 'object',
+      properties: { b: { description: 'parametersJsonSchema' } },
+    };
+    const response = { type: 'object', properties: { c: { description: 'response' } } };
+    const responseJsonSchema = {
+      type: 'object',
+      properties: { d: { description: 'responseJsonSchema' } },
+    };
+    const { tools } = render(
+      generateContent({
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'both',
+                parameters,
+                parametersJsonSchema,
+                response,
+                responseJsonSchema,
+              },
+              {
+                name: 'emptyJsonSchemas',
+                parameters,
+                parametersJsonSchema: {},
+                response,
+                responseJsonSchema: {},
+              },
+              {
+                name: 'nonObjectJsonSchemas',
+                parameters,
+                parametersJsonSchema: 5,
+                response,
+                responseJsonSchema: false,
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(tools).toBe(
+      lines(
+        seg(
+          'tool definition: both',
+          JSON.stringify(parametersJsonSchema),
+          JSON.stringify(parameters),
+          JSON.stringify(responseJsonSchema),
+          JSON.stringify(response)
+        ),
+        seg(
+          'tool definition: emptyJsonSchemas',
+          '{}',
+          JSON.stringify(parameters),
+          '{}',
+          JSON.stringify(response)
+        ),
+        seg(
+          'tool definition: nonObjectJsonSchemas',
+          JSON.stringify(parameters),
+          JSON.stringify(response)
+        )
+      )
+    );
+  });
+
+  it('scans non-text parts of the system instruction with the system role', () => {
+    const { system } = render(
+      generateContent({
+        systemInstruction: {
+          role: 'model',
+          parts: [
+            { text: 'policy' },
+            { text: 'more policy' },
+            { text: 'internal', thought: true, thoughtSignature: 'sig' },
+            { functionCall: { name: 'tool', args: { x: 1 } } },
+            {
+              functionResponse: {
+                name: 'tool',
+                response: { ok: true },
+                parts: [{ text: 'nested' }, { inlineData: { mimeType: 'image/png' } }],
+              },
+            },
+            { executableCode: { language: 'PYTHON', code: 'print(1)' } },
+            { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '1' } },
+            { inlineData: { mimeType: 'image/png', data: 'secret' } },
+            { futurePart: { text: 'future text', id: 3 } },
+          ],
+        },
+      })
+    );
+
+    expect(system).toBe(
+      lines(
+        seg('system', 'policy', 'more policy'),
+        seg('system reasoning', 'internal'),
+        seg('system tool call: tool', '{"x":1}'),
+        seg('tool result: tool', '{"ok":true}', 'nested'),
+        omit('tool result: tool image'),
+        seg('system code', 'print(1)'),
+        seg('code execution result', '1'),
+        omit('system image'),
+        seg('system futurePart', '{"text":"future text","id":3}')
+      )
+    );
+    expect(system).not.toContain('sig');
+    expect(system).not.toContain('secret');
+  });
+
   it('scans the parts of a function response', () => {
     const { conversation } = render(
       generateContent({

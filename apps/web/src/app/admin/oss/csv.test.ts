@@ -1,0 +1,68 @@
+import { describe, expect, it } from '@jest/globals';
+import { parseCsv } from '@/app/admin/oss/csv';
+
+describe('parseCsv', () => {
+  it('parses valid four-column sponsorship rows and deduplicates repos case-insensitively', () => {
+    const csv = [
+      'github,email,credits,tier',
+      'https://github.com/Owner/Repo,alice@example.com,100,1',
+      'https://github.com/owner/repo.git,bob@example.com,200.5,2',
+      'github.com/other/project,carl@example.com,300,3',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/Owner/Repo',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+      {
+        githubUrl: 'github.com/other/project',
+        email: 'carl@example.com',
+        creditsDollars: 300,
+        tier: 3,
+      },
+    ]);
+    expect(result.skippedRows).toHaveLength(1);
+    expect(result.skippedRows[0].reason).toMatch(/Duplicate repository/);
+  });
+
+  it('rejects quoted-newline fields that would forge extra rows', () => {
+    const csv =
+      'github,email,credits,tier\n' +
+      '"https://github.com/a/b\nhttps://github.com/evil/x,c@example.com,10000,3",x@example.com,1,1\n';
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([]);
+    expect(result.skippedRows).toHaveLength(1);
+    expect(result.skippedRows[0].reason).toMatch(/embedded newlines/);
+    expect(result.skippedRows[0].lineNumber).toBe(2);
+  });
+
+  it('rejects trailing garbage in credits and tier values', () => {
+    const csv = [
+      'github,email,credits,tier',
+      'https://github.com/a/b,a@example.com,"10""",1',
+      'https://github.com/c/d,c@example.com,10,"1"""',
+      'https://github.com/e/f,e@example.com,10abc,2',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([]);
+    expect(result.skippedRows).toHaveLength(3);
+    expect(result.skippedRows[0].reason).toMatch(/Invalid credits value/);
+    expect(result.skippedRows[1].reason).toMatch(/Tier must be 1, 2, or 3/);
+    expect(result.skippedRows[2].reason).toMatch(/Invalid credits value/);
+  });
+
+  it('fails closed on malformed quoting', () => {
+    const csv = 'github,email,credits,tier\nhttps://github.com/a/b,"a@example.com,10,1\n';
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([]);
+    expect(result.skippedRows).toHaveLength(1);
+    expect(result.skippedRows[0].reason).toMatch(/CSV parse error/);
+    expect(result.skippedRows[0].lineNumber).toBe(2);
+  });
+});

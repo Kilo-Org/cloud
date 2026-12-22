@@ -1,5 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
-import { csvField, csvLiteral } from '@/lib/admin-csv';
+import {
+  CsvParseError,
+  csvField,
+  csvLiteral,
+  parseCsvRecords,
+  parseCsvToTable,
+} from '@/lib/admin-csv';
 
 describe('csvLiteral', () => {
   it.each(['=SUM(A1)', '+1', '-1', '@handle'])('prefixes %s', value => {
@@ -17,6 +23,51 @@ describe('csvLiteral', () => {
     expect(csvLiteral('')).toBe('');
     expect(csvLiteral('a=b')).toBe('a=b');
     expect(csvLiteral('\nvalue')).toBe('\nvalue');
+  });
+});
+
+describe('parseCsvRecords', () => {
+  it('parses RFC 4180 quoted fields, commas, escaped quotes, and line endings', () => {
+    const csv = '\uFEFFname,notes\r\n"Ada, Lovelace","said ""hi""\nline two"\rlast,plain\n';
+    expect(parseCsvRecords(csv)).toEqual([
+      { lineNumber: 1, rawLine: 'name,notes', fields: ['name', 'notes'] },
+      {
+        lineNumber: 2,
+        rawLine: '"Ada, Lovelace","said ""hi""\nline two"',
+        fields: ['Ada, Lovelace', 'said "hi"\nline two'],
+      },
+      { lineNumber: 4, rawLine: 'last,plain', fields: ['last', 'plain'] },
+    ]);
+  });
+
+  it('keeps quoted newlines inside a single field instead of splitting records', () => {
+    const records = parseCsvRecords('email,notes\n"a@example.com\nforged@example.com",ok\n');
+    expect(records).toHaveLength(2);
+    expect(records[1].fields).toEqual(['a@example.com\nforged@example.com', 'ok']);
+  });
+
+  it.each([
+    ['unclosed quote', 'a,"b\nc', 1],
+    ['stray quote in unquoted field', 'a,b"c', 1],
+    ['trailing character after closing quote', 'a,"b"x,c', 1],
+  ])('throws on %s', (_name, csv, lineNumber) => {
+    expect(() => parseCsvRecords(csv)).toThrow(CsvParseError);
+    try {
+      parseCsvRecords(csv);
+    } catch (error) {
+      expect(error).toBeInstanceOf(CsvParseError);
+      expect((error as CsvParseError).lineNumber).toBe(lineNumber);
+    }
+  });
+});
+
+describe('parseCsvToTable', () => {
+  it('keeps quoted commas and newlines in their cells', () => {
+    const table = parseCsvToTable('name,email\n"Smith, Jane","jane@example.com"\n');
+    expect(table).toEqual({
+      headers: ['name', 'email'],
+      rows: [{ name: 'Smith, Jane', email: 'jane@example.com' }],
+    });
   });
 });
 

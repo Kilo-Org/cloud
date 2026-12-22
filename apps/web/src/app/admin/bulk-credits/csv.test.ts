@@ -1,0 +1,52 @@
+import { describe, expect, it } from '@jest/globals';
+import { parseCsvEmails } from '@/app/admin/bulk-credits/csv';
+
+describe('parseCsvEmails', () => {
+  it('parses a headerless single-column email list with trimming, lowercasing, and deduplication', () => {
+    const result = parseCsvEmails(' Alice@Example.com \n\nbob@example.com\nalice@example.com\n');
+    expect(result.emails).toEqual(['alice@example.com', 'bob@example.com']);
+    expect(result.skippedLines).toEqual(['Line 4: Duplicate email "alice@example.com"']);
+  });
+
+  it('resolves only the email header column and ignores @ values in earlier columns', () => {
+    const csv = [
+      'name,email,notes',
+      'attacker@evil.example,victim@example.com,ok',
+      'evil@example.com,second@example.com,yes',
+    ].join('\n');
+
+    const result = parseCsvEmails(csv);
+    expect(result.emails).toEqual(['victim@example.com', 'second@example.com']);
+    expect(result.skippedLines).toEqual([]);
+  });
+
+  it('rejects quoted-newline fields instead of emitting extra rows', () => {
+    const csv = 'email,notes\n"attacker@evil.example\nvictim@example.com",ok\n';
+    const result = parseCsvEmails(csv);
+    expect(result.emails).toEqual([]);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/^Line 2: Invalid email/);
+  });
+
+  it('fails closed on headerless multi-column CSVs without an email header', () => {
+    const csv = 'alice@example.com,100\nbob@example.com,200\n';
+    const result = parseCsvEmails(csv);
+    expect(result.emails).toEqual([]);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/Missing email column/);
+  });
+
+  it('fails closed on malformed quoting and reports a parse error', () => {
+    const result = parseCsvEmails('email,notes\n"unterminated,value\n');
+    expect(result.emails).toEqual([]);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/CSV parse error on line 2/);
+  });
+
+  it('skips rows with the wrong column count in single-column CSVs', () => {
+    const result = parseCsvEmails('alice@example.com\nbob@example.com,extra\nbob@example.com\n');
+    expect(result.emails).toEqual(['alice@example.com', 'bob@example.com']);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/Expected 1 column/);
+  });
+});

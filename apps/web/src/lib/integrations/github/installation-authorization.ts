@@ -37,7 +37,10 @@ type GitHubInstallationAuthorizationClient = {
           organization: { id: number; login: string };
         }>;
       }>;
-      getMembershipForAuthenticatedUser: (input: { org: string }) => Promise<{
+      getMembershipForAuthenticatedUser: (input: {
+        org: string;
+        request: { signal: AbortSignal };
+      }) => Promise<{
         data: {
           state: string;
           role: string;
@@ -246,7 +249,7 @@ export async function discoverAuthorizedGitHubInstallations(params: {
               account_id: target.account?.id ?? null,
               account_type: target.account?.type ?? null,
               account_login_present: Boolean(target.account?.login),
-              active_membership_visible: Boolean(membership),
+              active_membership_visible: membership?.state === 'active',
               membership_role: membership?.role ?? null,
               personal_account_matches_user: target.account?.id === user.id,
               authorized_candidate: candidates.some(
@@ -296,13 +299,19 @@ export async function verifyGitHubInstallationAuthorization(params: {
     accountLogin &&
     isOrganizationAccountType(account?.type)
   ) {
+    const budget = new GitHubListingBudget('GitHub organization membership lookup');
     try {
-      const { data } = await client.rest.orgs.getMembershipForAuthenticatedUser({
-        org: accountLogin,
+      membership = await withListingDeadline(budget, async () => {
+        const { data } = await client.rest.orgs.getMembershipForAuthenticatedUser({
+          org: accountLogin,
+          request: { signal: budget.signal },
+        });
+        return data;
       });
-      membership = data;
     } catch (error) {
       if (!isGitHubNotFoundError(error)) throw error;
+    } finally {
+      budget.dispose();
     }
   }
 
@@ -345,7 +354,7 @@ export async function verifyGitHubInstallationAuthorization(params: {
             account_id: account?.id ?? null,
             account_type: account?.type ?? null,
             account_login_present: Boolean(account?.login),
-            active_membership_visible: Boolean(membership),
+            active_membership_visible: membership?.state === 'active',
             membership_role: membership?.role ?? null,
             personal_account_matches_user: account?.id === user.id,
             authorized_candidate: candidates.some(

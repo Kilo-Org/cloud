@@ -33,7 +33,7 @@ const listInstallations = jest.fn<
   }>
 >();
 const getMembership = jest.fn<
-  (_params: { org: string }) => Promise<{
+  (_params: { org: string; request: { signal: AbortSignal } }) => Promise<{
     data: {
       state: string;
       role: string;
@@ -418,7 +418,96 @@ describe('verifyGitHubInstallationAuthorization', () => {
     expect(listInstallations).toHaveBeenCalledTimes(1);
     expect(listMemberships).not.toHaveBeenCalled();
     expect(getMembership).toHaveBeenCalledTimes(1);
-    expect(getMembership).toHaveBeenCalledWith({ org: 'allowed' });
+    expect(getMembership).toHaveBeenCalledWith({
+      org: 'allowed',
+      request: { signal: expect.any(AbortSignal) },
+    });
+  });
+
+  test('reports a pending membership as not active in the diagnostic log', async () => {
+    listInstallations.mockResolvedValueOnce(
+      installationPage([
+        { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+      ])
+    );
+    getMembership.mockResolvedValueOnce({
+      data: { state: 'pending', role: 'admin', organization: { id: 99, login: 'allowed' } },
+    });
+
+    await expect(
+      verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      })
+    ).resolves.toBeNull();
+
+    expect(console.log).toHaveBeenCalledWith(
+      '[github_admin_proof:discovery]',
+      JSON.stringify({
+        github_app_type: 'standard',
+        expected_app_id: 7,
+        github_user_id: '12',
+        installation_id: '44',
+        target: {
+          app_id: 7,
+          app_id_matches: true,
+          account_id: 99,
+          account_type: 'Organization',
+          account_login_present: true,
+          active_membership_visible: false,
+          membership_role: 'admin',
+          personal_account_matches_user: false,
+          authorized_candidate: false,
+        },
+      })
+    );
+  });
+
+  test('bounds the membership lookup with the listing deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      listInstallations.mockResolvedValueOnce(
+        installationPage([
+          { id: 44, app_id: 7, account: { id: 99, login: 'allowed', type: 'Organization' } },
+        ])
+      );
+      let membershipSignal: AbortSignal | undefined;
+      const membershipStarted = Promise.withResolvers<void>();
+      getMembership.mockImplementationOnce(
+        (params: { org: string; request: { signal: AbortSignal } }) => {
+          const { signal } = params.request;
+          membershipSignal = signal;
+          membershipStarted.resolve();
+          const { promise, reject } = Promise.withResolvers<never>();
+          const abort = () => reject(signal.reason);
+          if (signal.aborted) {
+            abort();
+            return promise;
+          }
+          signal.addEventListener('abort', abort, { once: true });
+          return promise;
+        }
+      );
+
+      const verification = verifyGitHubInstallationAuthorization({
+        accessToken: 'token',
+        githubAppType: 'standard',
+        expectedAppId: '7',
+        installationId: '44',
+      });
+      const settled = verification.catch((error: unknown) => error);
+      await membershipStarted.promise;
+      expect(getMembership).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(GITHUB_LISTING_TIMEOUT_MS);
+      const thrown: unknown = await settled;
+
+      expect(thrown).toBeInstanceOf(GitHubListingBudgetExceededError);
+      expect(membershipSignal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test.each(membershipRejections)(

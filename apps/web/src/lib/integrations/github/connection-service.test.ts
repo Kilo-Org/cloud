@@ -227,7 +227,11 @@ describe('GitHub connection attempt persistence', () => {
 
     // The installation exposes all repositories, so the attach must still
     // populate the cache rather than leaving repositories=null.
-    expect(mockedFetchRepositories).toHaveBeenCalledWith(candidate.installationId, 'standard');
+    expect(mockedFetchRepositories).toHaveBeenCalledWith(
+      candidate.installationId,
+      'standard',
+      expect.any(AbortSignal)
+    );
     const [row] = await db
       .select()
       .from(platform_integrations)
@@ -758,7 +762,11 @@ describe('GitHub connection attempt persistence', () => {
       Promise.withResolvers<Awaited<ReturnType<typeof fetchGitHubInstallationDetails>>>();
     const inventory =
       Promise.withResolvers<Awaited<ReturnType<typeof fetchGitHubRepositoriesForMaintenance>>>();
-    mockedFetchInstallation.mockReturnValueOnce(details.promise as never);
+    const detailsStarted = Promise.withResolvers<void>();
+    mockedFetchInstallation.mockImplementationOnce(() => {
+      detailsStarted.resolve();
+      return details.promise as never;
+    });
     mockedFetchRepositories.mockReturnValueOnce(inventory.promise as never);
     const attemptId = await prepareSelectedAttempt();
 
@@ -769,12 +777,7 @@ describe('GitHub connection attempt persistence', () => {
       candidate,
       authorizeOwner: async () => {},
     });
-    for (
-      let attempts = 0;
-      attempts < 100 && mockedFetchInstallation.mock.calls.length === 0;
-      attempts++
-    )
-      await new Promise(resolve => setTimeout(resolve, 5));
+    await detailsStarted.promise;
 
     expect(mockedFetchInstallation).toHaveBeenCalledTimes(1);
     expect(mockedFetchRepositories).toHaveBeenCalledTimes(1);
@@ -842,6 +845,8 @@ describe('GitHub connection attempt persistence', () => {
       })
     ).resolves.toEqual({ ok: false, reason: 'installation_unavailable' });
     expect(mockedFetchRepositories).toHaveBeenCalledTimes(1);
+    const inventorySignal = mockedFetchRepositories.mock.calls[0]?.[2];
+    expect(inventorySignal?.aborted).toBe(true);
   });
 
   test('propagates a details failure without an unhandled inventory rejection', async () => {
@@ -866,6 +871,9 @@ describe('GitHub connection attempt persistence', () => {
       ).rejects.toThrow('details failed');
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(unhandled).toEqual([]);
+      expect(mockedFetchRepositories).toHaveBeenCalledTimes(1);
+      const inventorySignal = mockedFetchRepositories.mock.calls[0]?.[2];
+      expect(inventorySignal?.aborted).toBe(true);
       expect(mockedCaptureException).not.toHaveBeenCalled();
     } finally {
       process.off('unhandledRejection', listener);

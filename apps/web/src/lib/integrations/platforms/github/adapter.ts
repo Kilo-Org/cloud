@@ -347,21 +347,26 @@ type GitHubBranch = {
  * Both callers mint their own token, so this takes the authenticated client and
  * keeps the archived filter, the projection and the stop condition in one place.
  */
-async function listInstallationRepositories(octokit: Octokit): Promise<GitHubRepository[]> {
+async function listInstallationRepositories(
+  octokit: Octokit,
+  signal?: AbortSignal
+): Promise<GitHubRepository[]> {
   const perPage = 100;
   const context = 'repository listing';
   const budget = new GitHubListingBudget(context);
+  const requestSignal = signal ? AbortSignal.any([budget.signal, signal]) : budget.signal;
 
   try {
     const repositories: GitHubRepository[] = [];
     let page = 1;
 
     while (true) {
+      signal?.throwIfAborted();
       const { data } = await withListingDeadline(budget, () =>
         octokit.apps.listReposAccessibleToInstallation({
           per_page: perPage,
           page,
-          request: { signal: budget.signal },
+          request: { signal: requestSignal },
         })
       );
       budget.retain(Buffer.byteLength(JSON.stringify(data.repositories)));
@@ -411,10 +416,18 @@ export async function fetchGitHubRepositories(
 
 export async function fetchGitHubRepositoriesForMaintenance(
   installationId: string,
-  appType: GitHubAppType
+  appType: GitHubAppType,
+  signal?: AbortSignal
 ): Promise<GitHubRepository[]> {
-  const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
-  return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
+  signal?.throwIfAborted();
+  const tokenData = await generateGitHubInstallationTokenForMaintenance(
+    installationId,
+    appType,
+    signal
+  );
+  signal?.throwIfAborted();
+  const octokit = await installationOctokit(installationId, tokenData.token);
+  return listInstallationRepositories(octokit, signal);
 }
 
 function repositoryMovedOrRenamedError(repositoryFullName: string): Error {

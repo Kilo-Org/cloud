@@ -211,23 +211,34 @@ export async function completeGitHubConnectionAttempt(input: {
   // The installation details and repository inventory are independent reads
   // for the same installation, so start both before awaiting either. The
   // inventory outcome is settled through a result object so an early return or
-  // a details failure can never leave an unhandled rejection behind.
+  // a details failure can never leave an unhandled rejection behind, and its
+  // signal aborts the detached fetch when details reject or do not match.
+  const inventoryController = new AbortController();
   const inventory = fetchGitHubRepositoriesForMaintenance(
     storedCandidate.installationId,
-    initialAttempt.github_app_type
+    initialAttempt.github_app_type,
+    inventoryController.signal
   ).then(
     repositories => ({ ok: true as const, repositories }),
     error => ({ ok: false as const, error })
   );
-  const details = await fetchGitHubInstallationDetails(
-    storedCandidate.installationId,
-    initialAttempt.github_app_type
-  );
+  let details: Awaited<ReturnType<typeof fetchGitHubInstallationDetails>>;
+  try {
+    details = await fetchGitHubInstallationDetails(
+      storedCandidate.installationId,
+      initialAttempt.github_app_type
+    );
+  } catch (error) {
+    inventoryController.abort();
+    throw error;
+  }
   if (
     details.account.id.toString() !== storedCandidate.accountId ||
     details.account.login !== storedCandidate.accountLogin
-  )
+  ) {
+    inventoryController.abort();
     return { ok: false as const, reason: 'installation_unavailable' as const };
+  }
   const inventoryResult = await inventory;
   let repositories: Awaited<ReturnType<typeof fetchGitHubRepositoriesForMaintenance>> | null;
   if (details.repository_selection === 'selected') {

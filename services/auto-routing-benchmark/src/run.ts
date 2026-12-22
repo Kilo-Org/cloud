@@ -29,6 +29,7 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
+import { currentProfileContextFromConfig } from './profiles';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
 import caseComplexity from './datasets/case-complexity.json';
 import type { RunModelRow, RunRow } from './db';
@@ -676,15 +677,7 @@ export async function syncPlatformRegistry(
     { fetchImpl, ctx }
   );
   const desired = snapshotPairs(snapshot);
-  await syncPlatformRegistryRows(
-    env.BENCH_DB,
-    {
-      router,
-      engineIdentity: computeEngineIdentity('decider', router),
-      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-    },
-    desired
-  );
+  await syncPlatformRegistryRows(env.BENCH_DB, currentProfileContextFromConfig(config), desired);
   return { desiredEntries: desired.length };
 }
 
@@ -729,11 +722,7 @@ export async function publishPlatformRoutingTable(
     return null;
   }
 
-  const current = {
-    router,
-    engineIdentity: computeEngineIdentity('decider', router),
-    repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-  };
+  const current = currentProfileContextFromConfig(config);
   const catalog = await fetchBenchmarkModelCatalog(env, fetchImpl);
   const snapshot = await servingSubscriptionSnapshot(
     env.BENCH_DB,
@@ -1682,11 +1671,9 @@ export async function drainQueue(
   if (queue === 'platform' && !options.skipPlatformSync)
     await syncPlatformRegistry(env, fetch, router, options.ctx);
 
-  const engineIdentity = computeEngineIdentity('decider', router);
-  const repetitions = resolveEffectivePolicy(config).deciderRepetitions;
   const maxEntries = 100;
 
-  const current = { router, engineIdentity, repetitions, requestedAfter: cutoverAt };
+  const current = { ...currentProfileContextFromConfig(config), requestedAfter: cutoverAt };
   const pending = await listPendingCurrentProfiles(env.BENCH_DB, current, queue);
   const remeasures = await listQueuedRemeasures(env.BENCH_DB, current, queue);
   if (pending.length === 0 && remeasures.length === 0) {
@@ -6321,7 +6308,8 @@ export async function startPaidRequestRun(
   if (!config) throw new BenchmarkRunConfigError('benchmark config not set');
   const policy = resolveEffectivePolicy(config);
   const identity = resolveRunIdentity(config);
-  const engineIdentity = computeEngineIdentity('decider', router);
+  const current = currentProfileContextFromConfig(config);
+  const engineIdentity = current.engineIdentity;
   if (request.engine_identity !== engineIdentity) {
     throw new BenchmarkPaidPlanError(
       'Paid benchmark request was quoted for a different engine identity.'
@@ -6345,9 +6333,9 @@ export async function startPaidRequestRun(
   if (!frozenPlan.success) {
     throw new BenchmarkPaidPlanError('Paid benchmark request has no readable frozen plan.');
   }
-  if (frozenPlan.data.repetitions !== policy.deciderRepetitions) {
+  if (frozenPlan.data.repetitions !== current.repetitions) {
     throw new BenchmarkPaidPlanError(
-      `Paid benchmark request was confirmed for ${frozenPlan.data.repetitions} repetitions but the engine now runs ${policy.deciderRepetitions}.`
+      `Paid benchmark request was confirmed for ${frozenPlan.data.repetitions} repetitions but the engine now runs ${current.repetitions}.`
     );
   }
   if (frozenPlan.data.engineIdentity !== engineIdentity) {
@@ -6395,7 +6383,6 @@ export async function startPaidRequestRun(
     ]);
     return { runId: null, claimed: 0, skipped: ['nothing_left'] };
   }
-  const current = { router, engineIdentity, repetitions: policy.deciderRepetitions };
   const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, entries);
   // Serving evidence is a ready row that names a real measuring run, the same rule the quote
   // and the alias promotion use: a `ready` row with no (or empty) `run_id` ranks nothing and
@@ -6428,7 +6415,7 @@ export async function startPaidRequestRun(
         requestId: request.id,
         router,
         engineIdentity,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
         model: pair.model,
         variant: pair.variant,
         recount: false,
@@ -6447,7 +6434,7 @@ export async function startPaidRequestRun(
         pairs: readyPairs,
         router,
         engineIdentity,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
       }),
     ]);
     const liveRows = (results[livePairResultIndex]?.results ?? []) as Array<{
@@ -6516,7 +6503,7 @@ export async function startPaidRequestRun(
       readPlatformRequestedPairs(env.BENCH_DB, {
         router,
         engineIdentity,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
         pairs: coveredEntries,
       }),
       readCoveredPairsNeedingOwnership(env.BENCH_DB, {
@@ -6539,7 +6526,7 @@ export async function startPaidRequestRun(
           runId,
           router,
           engineIdentity,
-          repetitions: policy.deciderRepetitions,
+          repetitions: current.repetitions,
           pairs: coverageLost.map(entry => ({
             model: entry.model,
             variant: variantToStorage(entry.variant),
@@ -6588,13 +6575,13 @@ export async function startPaidRequestRun(
     ...enrollPaidPairStatements(env.BENCH_DB, {
       router,
       engineIdentity,
-      repetitions: policy.deciderRepetitions,
+      repetitions: current.repetitions,
       entries: measured,
       requestedAt: request.activated_at ?? request.created_at,
     }),
     ...reopenUnrankedReadyPairStatements(
       env.BENCH_DB,
-      { router, engineIdentity, repetitions: policy.deciderRepetitions },
+      current,
       measured,
       request.activated_at ?? request.created_at
     ),
@@ -6603,7 +6590,7 @@ export async function startPaidRequestRun(
     // reopens. The row keeps its failure counters, so the permanent-failure budget is unchanged.
     ...reopenRetryableFailedPairStatements(
       env.BENCH_DB,
-      { router, engineIdentity, repetitions: policy.deciderRepetitions },
+      current,
       measured,
       request.activated_at ?? request.created_at
     ),
@@ -6658,7 +6645,7 @@ export async function startPaidRequestRun(
           runId,
           router,
           engineIdentity,
-          repetitions: policy.deciderRepetitions,
+          repetitions: current.repetitions,
           pairs: unclaimed.map(entry => ({
             model: entry.model,
             variant: variantToStorage(entry.variant),
@@ -6707,7 +6694,7 @@ export async function startPaidRequestRun(
         max_concurrency: 0,
         benchmark_user_id: identity.benchmarkUserId,
         benchmark_org_id: identity.benchmarkOrgId,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
         classifier_max_p95_latency_ms: null,
         engine_identity: engineIdentity,
         measurement_revision: ACTIVE_MEASUREMENT_REVISION,

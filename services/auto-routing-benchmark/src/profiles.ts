@@ -66,7 +66,7 @@ export function isCurrentBenchmarkProfile(
 
 export function currentProfileContextFromConfig(
   config: PolicySettingSource
-): CurrentProfileContext {
+): CurrentProfileContext & { router: AutoRouter } {
   return {
     router: config.router,
     engineIdentity: computeEngineIdentity('decider', config.router),

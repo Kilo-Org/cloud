@@ -2520,10 +2520,17 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(NOT_C1, scope))).toEqual([]);
   });
 
-  it('grants web the org pending-interactions scopes in production', () => {
-    const policy = policyIndex.get('production', 'web');
-    expect(policy?.scopes).toContain('cloud-agent-next:org-pending-interactions.forward');
-    expect(policy?.scopes).toContain('uts:selected-organization-grants.current');
+  it.each([
+    'cloud-agent-next:org-pending-interactions.forward',
+    'uts:selected-organization-grants.current',
+  ])('grants %s exclusively to web in production and to no policy in development', scope => {
+    for (const environment of STS_ENVIRONMENTS) {
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(scope))
+        .map(policy => policy.workload);
+      expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+    }
   });
 
   it.each(Object.entries(SENDERS))(

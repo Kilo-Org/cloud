@@ -172,6 +172,12 @@ describe('callback tokens', () => {
     expect(info.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
       { event: 'callback_token_v1_verified', scope: BASE_PARAMS.scope, receiver: 'web' },
     ]);
+    info.mockImplementation(() => {
+      throw new Error('log sink unavailable');
+    });
+    await expect(
+      verifyCallbackToken({ ...BASE_PARAMS, token: v1Token, observation: { receiver: 'web' } })
+    ).resolves.toBe(true);
     info.mockRestore();
     resetInternalAuthObservation();
   });

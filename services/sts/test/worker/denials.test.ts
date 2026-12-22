@@ -586,6 +586,131 @@ describe('denial stream', () => {
     expect(minutes).toEqual([utcMinute(Date.now())]);
   });
 
+  it('keeps warm record batches off the oldest-window and audit tables without storage alarm round trips', async () => {
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const minute = now();
+      await stub.record([
+        { denial: githubDenial('refs/heads/warm'), count: 1, overflow: false, minute },
+      ]);
+      const alarmBefore = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.getAlarm()
+      );
+      const observed = await runInDurableObject(stub, async (instance, state) => {
+        const queries: string[] = [];
+        const sql = state.storage.sql;
+        const originalExec = sql.exec.bind(sql);
+        const execSpy = vi.spyOn(sql, 'exec').mockImplementation(((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          queries.push(query);
+          return originalExec(query, ...bindings);
+        }) as typeof sql.exec);
+        const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm');
+        const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
+        try {
+          await instance.record([
+            { denial: githubDenial('refs/heads/warm'), count: 2, overflow: false, minute },
+          ]);
+        } finally {
+          execSpy.mockRestore();
+          getAlarmSpy.mockRestore();
+          setAlarmSpy.mockRestore();
+        }
+        return {
+          queries,
+          getAlarmCalls: getAlarmSpy.mock.calls.length,
+          setAlarmCalls: setAlarmSpy.mock.calls.length,
+        };
+      });
+      expect(
+        observed.queries.filter(
+          query => /\bdenial_window\b/i.test(query) && /\border by\b/i.test(query)
+        )
+      ).toEqual([]);
+      expect(
+        observed.queries.filter(query => /\baudit_(event|watermark|prune)\b/i.test(query))
+      ).toEqual([]);
+      expect(observed.getAlarmCalls).toBe(0);
+      expect(observed.setAlarmCalls).toBe(0);
+      expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+        alarmBefore
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('brings the alarm forward when a later batch carries an earlier closed minute', async () => {
+    const frozen = Math.ceil((Date.now() + 60 * 60 * 1000) / 60_000) * 60_000 + 30_000;
+    vi.useFakeTimers({ now: frozen, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const observedAt = Date.now();
+      await stub.record([
+        {
+          denial: githubDenial('refs/heads/current'),
+          count: 1,
+          overflow: false,
+          minute: utcMinute(observedAt),
+        },
+      ]);
+      const initialAlarm = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.getAlarm()
+      );
+      await stub.record([
+        {
+          denial: githubDenial('refs/heads/earlier'),
+          count: 1,
+          overflow: false,
+          minute: utcMinute(observedAt - 3 * 60_000),
+        },
+      ]);
+      const broughtForward = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.getAlarm()
+      );
+      expect(broughtForward).toBe(observedAt + 1_000);
+      expect(initialAlarm ?? 0).toBeGreaterThan(observedAt + 1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resets the earliest window after an alarm flushes every window', async () => {
+    const frozen = Math.ceil((Date.now() + 60 * 60 * 1000) / 60_000) * 60_000 + 30_000;
+    vi.useFakeTimers({ now: frozen, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const observedAt = Date.now();
+      await stub.record([
+        {
+          denial: githubDenial('refs/heads/closed'),
+          count: 1,
+          overflow: false,
+          minute: utcMinute(observedAt - 3 * 60_000),
+        },
+      ]);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await remainingWindows()).toBe(0);
+      expect(await events()).toHaveLength(1);
+
+      await stub.record([
+        {
+          denial: githubDenial('refs/heads/open'),
+          count: 1,
+          overflow: false,
+          minute: utcMinute(observedAt),
+        },
+      ]);
+      const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+      expect(alarm).toBe(Date.parse(`${utcMinute(observedAt)}:00.000Z`) + 61_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps a window open until its minute ends', async () => {
     const stub = getDenialStub(env, config);
     await stub.record([

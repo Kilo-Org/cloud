@@ -81,6 +81,49 @@ function isTimeoutError(error: unknown): boolean {
   return error.name === 'TimeoutError' || error.name === 'AbortError';
 }
 
+const PAGES_HEALTH_MAX_BODY_BYTES = 16 * 1024;
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string | undefined> {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength !== null) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel();
+      return undefined;
+    }
+  }
+  if (!response.body) {
+    const text = await response.text();
+    return text.length <= maxBytes ? text : undefined;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const readResult = await reader.read();
+      if (readResult.done) break;
+      const value: unknown = readResult.value;
+      if (!(value instanceof Uint8Array)) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 export async function probePagesHealthTarget(
   target: PagesHealthTarget,
   fetchFn: typeof fetch = fetch,
@@ -95,14 +138,16 @@ export async function probePagesHealthTarget(
       signal: AbortSignal.timeout(PAGES_HEALTH_TIMEOUT_MS),
     });
 
-    const rawText = await response.text();
+    const rawText = await readBoundedText(response, PAGES_HEALTH_MAX_BODY_BYTES);
     const latencyMs = Math.max(0, Math.round(nowMs() - startedAt));
 
     let body: unknown;
-    try {
-      body = JSON.parse(rawText);
-    } catch {
-      body = undefined;
+    if (rawText !== undefined) {
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        body = undefined;
+      }
     }
 
     const bodyCode = isRecord(body) ? sanitizeHealthCode(body.code) : undefined;
@@ -273,21 +318,35 @@ async function evaluateSingleTarget(
     const shouldAlert = thresholdMet && cooldownElapsed;
 
     if (shouldAlert) {
-      await notifyFn(
-        {
-          alertType: 'pages_health',
-          state: 'down',
-          severity: target.severity,
-          name: target.name,
-          url: target.url,
-          status: result.status,
-          code: result.code,
-          consecutiveFailures,
-          latencyMs: result.latencyMs,
-        },
-        env,
-        ctx
-      );
+      try {
+        await notifyFn(
+          {
+            alertType: 'pages_health',
+            state: 'down',
+            severity: target.severity,
+            name: target.name,
+            url: target.url,
+            status: result.status,
+            code: result.code,
+            consecutiveFailures,
+            latencyMs: result.latencyMs,
+          },
+          env,
+          ctx
+        );
+      } catch (notifyError) {
+        try {
+          await writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
+            consecutiveFailures,
+            alertOpen: state.alertOpen,
+            lastAlertedAtMs: state.lastAlertedAtMs,
+            firstFailedAtMs,
+          });
+        } catch {
+          // Best-effort counter persistence; surface original notification error.
+        }
+        throw notifyError;
+      }
       await writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
         consecutiveFailures,
         alertOpen: true,
@@ -308,7 +367,7 @@ async function evaluateSingleTarget(
       target,
       result,
       consecutiveFailures,
-      alertAction: state.alertOpen ? 'suppressed' : 'none',
+      alertAction: thresholdMet ? 'suppressed' : 'none',
       now,
     });
   } catch (error) {

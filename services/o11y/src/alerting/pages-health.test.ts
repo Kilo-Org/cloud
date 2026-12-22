@@ -111,13 +111,21 @@ describe('probePagesHealthTarget', () => {
   });
 
   it('maps TimeoutError and AbortError to timeout', async () => {
-    const timeoutErr = new DOMException('timed out', 'TimeoutError');
-    const fetchFn = vi.fn(async () => {
-      throw timeoutErr;
-    });
+    for (const name of ['TimeoutError', 'AbortError']) {
+      const fetchFn = vi.fn(async () => {
+        throw new DOMException('timed out', name);
+      });
+      const result = await probePagesHealthTarget(TARGET, fetchFn as unknown as typeof fetch);
+      expect(result).toMatchObject({ ok: false, code: 'timeout' });
+      expect(result.status).toBeUndefined();
+    }
+  });
+
+  it('rejects oversized 200 health bodies without buffering unbounded text', async () => {
+    const huge = JSON.stringify({ ok: true, pad: 'x'.repeat(32 * 1024) });
+    const fetchFn = vi.fn(async () => new Response(huge, { status: 200 }));
     const result = await probePagesHealthTarget(TARGET, fetchFn as unknown as typeof fetch);
-    expect(result).toMatchObject({ ok: false, code: 'timeout' });
-    expect(result.status).toBeUndefined();
+    expect(result).toMatchObject({ ok: false, status: 200, code: 'invalid_health_body' });
   });
 
   it('maps generic network errors to fetch_error', async () => {
@@ -309,7 +317,7 @@ describe('evaluatePagesHealth', () => {
       nowMs: () => 1_700_000_120_000,
     });
     expect(notifications).toHaveLength(1);
-    expect(notifications[0]).toMatchObject({ state: 'down', status: 503 });
+    expect(notifications[0]).toMatchObject({ state: 'down', status: 503, consecutiveFailures: 3 });
   });
 
   it('alerts after 2 consecutive network timeouts with code timeout', async () => {

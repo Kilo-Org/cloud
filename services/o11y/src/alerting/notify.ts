@@ -352,6 +352,8 @@ function formatDurationSeconds(seconds: number): string {
   return remSeconds === 0 ? `${minutes}m` : `${minutes}m ${remSeconds}s`;
 }
 
+const PAGES_RUNBOOK_URL = 'https://github.com/Kilo-Org/cloud/blob/main/services/pages/README.md';
+
 function buildPagesHealthSlackMessage(alert: PagesHealthAlertPayload): object {
   const statusLabel = alert.status !== undefined ? `HTTP ${alert.status}` : 'No response';
 
@@ -371,16 +373,28 @@ function buildPagesHealthSlackMessage(alert: PagesHealthAlertPayload): object {
         type: 'section',
         text: { type: 'mrkdwn', text: `URL: ${escapeSlackText(alert.url)} is healthy again.` },
       },
+      ...(alert.severity === 'page'
+        ? [
+            {
+              type: 'section',
+              text: {
+                type: 'mrkdwn',
+                text: `Next step: verify recent STS broker/deploy changes and close any open incident. Runbook: ${PAGES_RUNBOOK_URL}`,
+              },
+            },
+          ]
+        : []),
     ];
     const pageBody =
       alert.severity === 'page'
-        ? `Recovered: ${escapeSlackText(alert.name)} (${escapeSlackText(alert.url)}) returned ${statusLabel}.`
+        ? `Affected: ${escapeSlackText(alert.name)} (${escapeSlackText(alert.url)}). Recovered with ${statusLabel}. Next step: verify recent STS broker/deploy changes and close any open incident. Runbook: ${PAGES_RUNBOOK_URL}`
         : undefined;
     return slackBody(alert.severity, headerText, blocks, pageBody);
   }
 
   const headerText = `${formatSeverityLabel(alert.severity)} — Pages Health Probe Failed`;
   const reason = alert.code ?? 'unhealthy';
+  const nextStep = `Next step: curl ${escapeSlackText(alert.url)}, inspect recent deploys and STS SecretsBroker auth logs, and notify the Pages owner. Runbook: ${PAGES_RUNBOOK_URL}`;
   const fields = [
     plainTextField('Target', alert.name),
     plainTextField('Status', statusLabel),
@@ -396,10 +410,13 @@ function buildPagesHealthSlackMessage(alert: PagesHealthAlertPayload): object {
       type: 'section',
       text: { type: 'mrkdwn', text: `URL: ${escapeSlackText(alert.url)}` },
     },
+    ...(alert.severity === 'page'
+      ? [{ type: 'section', text: { type: 'mrkdwn', text: nextStep } }]
+      : []),
   ];
   const pageBody =
     alert.severity === 'page'
-      ? `Affected: ${escapeSlackText(alert.name)} (${escapeSlackText(alert.url)}). Status: ${statusLabel}, reason: ${escapeSlackText(reason)}.`
+      ? `Affected: ${escapeSlackText(alert.name)} (${escapeSlackText(alert.url)}). Status: ${statusLabel}, reason: ${escapeSlackText(reason)}. ${nextStep}`
       : undefined;
   return slackBody(alert.severity, headerText, blocks, pageBody);
 }

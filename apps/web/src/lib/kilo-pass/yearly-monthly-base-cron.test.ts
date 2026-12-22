@@ -51,7 +51,7 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
         tier: KiloPassTier.Tier49,
         cadence: KiloPassCadence.Yearly,
         status: 'active',
-        started_at: now.toISOString(),
+        started_at: '2025-11-01T00:00:00.000Z',
         ended_at: null,
         current_streak_months: 0,
         next_yearly_issue_at: dueAtIso,
@@ -226,7 +226,7 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
     expect(allIssuances.length).toBeLessThanOrEqual(12);
   });
 
-  test('yearly subscription at the 12-issuance cap is not selected again after one run', async () => {
+  test('yearly subscription at the 12-issuance cap does not advance next_yearly_issue_at', async () => {
     // Period starts with the invoice-sourced issuance; all 12 months are already issued.
     const invoiceIssuanceMonth = '2024-12-01';
     const subscriptionStartedAt = '2024-12-01T00:00:00.000Z';
@@ -271,8 +271,8 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
 
     await runKiloPassYearlyMonthlyBaseCron(db, { now });
 
-    // The cap branch advanced the cursor past `now`, so the subscription
-    // leaves the due set for this period.
+    // The cap branch leaves the cursor at the current due boundary until the
+    // Year 2 invoice.paid handler advances it.
     const afterFirstRun = await db
       .select({ nextYearlyIssueAt: kilo_pass_subscriptions.next_yearly_issue_at })
       .from(kilo_pass_subscriptions)
@@ -281,9 +281,9 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
     const cursorAfterFirstRun = afterFirstRun[0]?.nextYearlyIssueAt;
     expect(cursorAfterFirstRun).toBeTruthy();
     if (!cursorAfterFirstRun) throw new Error('Expected next_yearly_issue_at to be set');
-    expect(new Date(cursorAfterFirstRun).toISOString()).toBe('2026-01-01T00:00:00.000Z');
+    expect(new Date(cursorAfterFirstRun).toISOString()).toBe(dueAtIso);
 
-    // Second run: the subscription is no longer in the due set.
+    // The subscription stays due, but a second run still issues nothing further.
     const dueSubscriptions = await db
       .select({ subscriptionId: kilo_pass_subscriptions.id })
       .from(kilo_pass_subscriptions)
@@ -297,24 +297,79 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
           lte(kilo_pass_subscriptions.next_yearly_issue_at, now.toISOString())
         )
       );
-    expect(dueSubscriptions.map(row => row.subscriptionId)).not.toContain(subscriptionId);
+    expect(dueSubscriptions.map(row => row.subscriptionId)).toContain(subscriptionId);
 
     await runKiloPassYearlyMonthlyBaseCron(db, { now });
 
-    // The second run issued nothing further for the subscription.
     const afterSecondRun = await db
       .select({ nextYearlyIssueAt: kilo_pass_subscriptions.next_yearly_issue_at })
       .from(kilo_pass_subscriptions)
       .where(eq(kilo_pass_subscriptions.id, subscriptionId))
       .limit(1);
-    expect(new Date(afterSecondRun[0]!.nextYearlyIssueAt!).toISOString()).toBe(
-      '2026-01-01T00:00:00.000Z'
-    );
+    expect(new Date(afterSecondRun[0]!.nextYearlyIssueAt!).toISOString()).toBe(dueAtIso);
 
     const issuanceCount = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(kilo_pass_issuances)
       .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId));
     expect(issuanceCount[0]?.count).toBe(12);
+  });
+
+  test('anchors monthly due dates to the subscription start day instead of drifting', async () => {
+    // Started Jan 31. The due cursor drifted to Feb 28; the next due date must be
+    // Mar 31 (not Mar 28), then Apr 30.
+    const now = new Date('2026-04-02T00:00:00.000Z');
+
+    const user = await insertTestUser();
+
+    const inserted = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        ...stripeSubscriptionFields(),
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        started_at: '2026-01-31T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 0,
+        next_yearly_issue_at: '2026-02-28T00:00:00.000Z',
+      })
+      .returning({ subscriptionId: kilo_pass_subscriptions.id });
+
+    const subscriptionId = inserted[0]?.subscriptionId;
+    expect(subscriptionId).toBeTruthy();
+    if (!subscriptionId) throw new Error('Failed to insert kilo_pass_subscriptions row');
+
+    await db.insert(kilo_pass_issuances).values({
+      kilo_pass_subscription_id: subscriptionId,
+      issue_month: '2026-01-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripe_invoice_id: `in_seed_invoice_${crypto.randomUUID()}`,
+    });
+
+    const summary = await runKiloPassYearlyMonthlyBaseCron(db, { now });
+    expect(summary.processedSubscriptionCount).toBeGreaterThanOrEqual(1);
+    expect(summary.catchupStepCount).toBeGreaterThanOrEqual(2);
+
+    const updated = await db
+      .select({ nextYearlyIssueAt: kilo_pass_subscriptions.next_yearly_issue_at })
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.id, subscriptionId))
+      .limit(1);
+    const nextYearlyIssueAt = updated[0]?.nextYearlyIssueAt;
+    expect(nextYearlyIssueAt).toBeTruthy();
+    if (!nextYearlyIssueAt) throw new Error('Expected next_yearly_issue_at to be set');
+    expect(new Date(nextYearlyIssueAt).toISOString()).toBe('2026-04-30T00:00:00.000Z');
+
+    const issuances = await db
+      .select({ issueMonth: kilo_pass_issuances.issue_month })
+      .from(kilo_pass_issuances)
+      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId));
+    expect(issuances.map(row => row.issueMonth).sort()).toEqual([
+      '2026-01-01',
+      '2026-02-01',
+      '2026-03-01',
+    ]);
   });
 });

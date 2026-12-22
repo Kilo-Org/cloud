@@ -1,7 +1,12 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import {
+  playIntegrityDecodeAccountRedisKey,
+  playIntegrityDecodeIpRedisKey,
+} from '@kilocode/web-shared/lib/redis-keys';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   native_admission_challenges,
@@ -433,6 +438,17 @@ export type VerifyAdmissionOk = {
   assertionPersisted?: boolean;
 };
 
+export type PlayIntegrityBudgetScope = 'authenticated' | 'unauthenticated';
+
+export type PlayIntegrityAdmissionOptions = {
+  /** Defaults to `unauthenticated` so unauthenticated traffic never consumes authenticated headroom. */
+  budgetScope?: PlayIntegrityBudgetScope;
+  /** The caller's IP address: enables the per-IP decode cap, keyed on its SHA-256. */
+  callerIp?: string;
+  /** The identity's account key: enables the per-account decode cap, keyed on its SHA-256. */
+  accountKey?: string;
+};
+
 /**
  * Perform full async admission verification BEFORE user settlement.
  *
@@ -449,7 +465,8 @@ export type VerifyAdmissionOk = {
  * recovery hint when the client may produce a new proof.
  */
 export async function verifyAdmissionAsync(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  budgetOptions: PlayIntegrityAdmissionOptions = {}
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   // Atomically consume the challenge
   const now = new Date().toISOString();
@@ -487,7 +504,7 @@ export async function verifyAdmissionAsync(
   // is total.
   return admission.platform === 'ios'
     ? verifyAppleAdmission(admission)
-    : verifyAndroidAdmission(admission);
+    : verifyAndroidAdmission(admission, budgetOptions);
 }
 
 // ── Apple (iOS) admission ──────────────────────────────────────────────────
@@ -860,6 +877,30 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  */
 export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
 
+/**
+ * The most unauthenticated traffic may spend of the daily decode budget. The
+ * remaining 1,500 decodes stay reserved for authenticated Android flows, and
+ * the same ceiling is enforced in Postgres so Redis being unavailable cannot
+ * let unauthenticated routes consume the authenticated headroom.
+ */
+export const PLAY_INTEGRITY_UNAUTHENTICATED_BUDGET_CAP = 500;
+
+/** The most decodes one caller IP may spend in one Pacific day. */
+export const PLAY_INTEGRITY_IP_DECODE_BUDGET_CAP = 20;
+
+/** The most decodes one account may spend in one Pacific day. */
+export const PLAY_INTEGRITY_ACCOUNT_DECODE_BUDGET_CAP = 10;
+
+/** Two days covers the Pacific day key even if cleanup lags behind the date rollover. */
+const PLAY_INTEGRITY_REDIS_TTL_SECONDS = 2 * 24 * 60 * 60;
+
+const PACIFIC_DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
 
@@ -890,22 +931,81 @@ async function secondsUntilPacificMidnight(): Promise<number> {
  * Atomically charge one decode against today's Pacific-day budget. True when
  * the charge landed; false once the day's cap is spent, charged by no one.
  */
-async function reservePlayIntegrityDecode(): Promise<boolean> {
+async function reservePlayIntegrityDecode(scope: PlayIntegrityBudgetScope): Promise<boolean> {
   const budget = play_integrity_decode_budget;
+  const cap =
+    scope === 'unauthenticated'
+      ? PLAY_INTEGRITY_UNAUTHENTICATED_BUDGET_CAP
+      : PLAY_INTEGRITY_DECODE_BUDGET_CAP;
   const rows = await db
     .insert(budget)
     .values({ budget_day: PACIFIC_BUDGET_DAY, decodes: 1 })
     .onConflictDoUpdate({
       target: budget.budget_day,
       set: { decodes: sql`${budget.decodes} + 1` },
-      setWhere: sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP}`,
+      setWhere: sql`${budget.decodes} < ${cap}`,
     })
     .returning({ decodes: budget.decodes });
   return rows.length !== 0;
 }
 
+function sha256Digest(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+async function incrementRedisDecodeCounter(key: string): Promise<number | undefined> {
+  try {
+    const redis = await getRedisClient();
+    const result = await redis
+      .multi()
+      .incr(key)
+      .expire(key, PLAY_INTEGRITY_REDIS_TTL_SECONDS)
+      .exec();
+    const count = Array.isArray(result) ? Number(result[0]) : Number.NaN;
+    return Number.isFinite(count) ? count : undefined;
+  } catch {
+    // Redis is best-effort for the per-caller caps; Postgres still enforces the
+    // global and unauthenticated ceilings when Redis cannot answer.
+    return undefined;
+  }
+}
+
+async function exhaustedPlayIntegrityBudgetError(): Promise<PlayIntegrityDecodeBudgetExhaustedError> {
+  countAdmissionCondition('play_integrity_decode_budget_spent');
+  return new PlayIntegrityDecodeBudgetExhaustedError(await secondsUntilPacificMidnight());
+}
+
+/**
+ * Enforce the per-IP and per-account daily decode caps before charging the
+ * global Postgres budget or calling Google. An over-cap caller is refused
+ * locally without touching the global budget.
+ */
+async function enforceCallerPlayIntegrityDecodeCaps(
+  callerIp: string | undefined,
+  accountKey: string | undefined
+): Promise<void> {
+  const day = PACIFIC_DAY_FORMATTER.format(new Date());
+  if (callerIp) {
+    const count = await incrementRedisDecodeCounter(
+      playIntegrityDecodeIpRedisKey(sha256Digest(callerIp), day)
+    );
+    if (count !== undefined && count > PLAY_INTEGRITY_IP_DECODE_BUDGET_CAP) {
+      throw await exhaustedPlayIntegrityBudgetError();
+    }
+  }
+  if (accountKey) {
+    const count = await incrementRedisDecodeCounter(
+      playIntegrityDecodeAccountRedisKey(sha256Digest(accountKey), day)
+    );
+    if (count !== undefined && count > PLAY_INTEGRITY_ACCOUNT_DECODE_BUDGET_CAP) {
+      throw await exhaustedPlayIntegrityBudgetError();
+    }
+  }
+}
+
 async function verifyAndroidAdmission(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  budgetOptions: PlayIntegrityAdmissionOptions = {}
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   const { kind, challenge, payload } = admission;
 
@@ -923,12 +1023,17 @@ async function verifyAndroidAdmission(
     };
   }
 
+  const { budgetScope = 'unauthenticated', callerIp, accountKey } = budgetOptions;
+
+  // Bound one abusive IP or account before charging the global Postgres
+  // budget or calling Google. Over-cap callers are refused locally.
+  await enforceCallerPlayIntegrityDecodeCaps(callerIp, accountKey);
+
   // Charge the decode budget before Google decodes anything. An exhausted
   // budget is a retryable 503 (typed, with the Pacific-midnight Retry-After),
   // never a refusal of this device, and the charge is kept on any verdict.
-  if (!(await reservePlayIntegrityDecode())) {
-    countAdmissionCondition('play_integrity_decode_budget_spent');
-    throw new PlayIntegrityDecodeBudgetExhaustedError(await secondsUntilPacificMidnight());
+  if (!(await reservePlayIntegrityDecode(budgetScope))) {
+    throw await exhaustedPlayIntegrityBudgetError();
   }
 
   // verifyPlayIntegrity throws on infrastructure faults — caller must

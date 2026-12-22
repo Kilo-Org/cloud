@@ -98,13 +98,16 @@ describe('POST /api/auth/native/otp', () => {
       success: true,
       challengeId: 'c0000000-0000-0000-0000-000000000001',
     });
-    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith({
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'challenge-abc',
-      payload: 'attestation-payload',
-      keyId: VALID_KEY_ID,
-    });
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(
+      {
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'challenge-abc',
+        payload: 'attestation-payload',
+        keyId: VALID_KEY_ID,
+      },
+      { budgetScope: 'unauthenticated', callerIp: 'unknown' }
+    );
     expect(mockCountAdmissionCondition).not.toHaveBeenCalledWith('native_otp_without_admission');
     expect(mockCreateSignInCode).toHaveBeenCalledWith('user@example.com');
     expect(mockSendSignInCodeEmail).toHaveBeenCalledWith('user@example.com', '123456');

@@ -21,6 +21,10 @@ jest.mock('./native-admission-google', () => ({
   verifyPlayIntegrity: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(),
+}));
+
 import { describe, test, expect, beforeEach, afterEach, jest as jestGlobal } from '@jest/globals';
 import {
   requireAdmissionPayload,
@@ -34,6 +38,10 @@ import {
   persistAttestedKey,
   reportAttestedKeyCollision,
   PlayIntegrityDecodeBudgetExhaustedError,
+  PLAY_INTEGRITY_DECODE_BUDGET_CAP,
+  PLAY_INTEGRITY_UNAUTHENTICATED_BUDGET_CAP,
+  PLAY_INTEGRITY_IP_DECODE_BUDGET_CAP,
+  PLAY_INTEGRITY_ACCOUNT_DECODE_BUDGET_CAP,
   DEV_SENTINEL_PAYLOAD,
   MAX_ADMISSION_PAYLOAD_CHARS,
   ChallengeRateLimitError,
@@ -59,6 +67,7 @@ import { __test__ as rateLimitTest } from './firewall-rate-limit';
 import { verifyAppleAttestation, verifyAppleAssertion } from './native-admission-apple';
 import { verifyPlayIntegrity } from './native-admission-google';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { native_attested_keys } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
@@ -1745,6 +1754,90 @@ describe('play integrity decode budget', () => {
     expect(values).toHaveBeenCalled();
     expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ ok: false, errorCode: 'ADMISSION_REQUIRED' });
+  });
+
+  function mockRedisDecodeCounts(counts: number[]): Array<{ key: string; ttl: number }> {
+    const queue = [...counts];
+    const commands: Array<{ key: string; ttl: number }> = [];
+    jest.mocked(getRedisClient).mockResolvedValue({
+      multi: () => {
+        const chain: {
+          incr: jest.Mock;
+          expire: jest.Mock;
+          exec: jest.Mock;
+        } = {
+          incr: jest.fn((key: string) => {
+            commands.push({ key, ttl: -1 });
+            return chain;
+          }),
+          expire: jest.fn((_key: string, ttl: number) => {
+            if (commands.length > 0) commands[commands.length - 1]!.ttl = ttl;
+            return chain;
+          }),
+          exec: jest.fn(async () => [queue.shift() ?? 1, 1]),
+        };
+        return chain;
+      },
+    } as never);
+    return commands;
+  }
+
+  test('unauthenticated scope is capped at 500 while authenticated scope keeps the full 2000', async () => {
+    mockChallengeConsumed();
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+
+    const captureCap = async (options?: Parameters<typeof verifyAdmissionAsync>[1]) => {
+      const onConflictDoUpdate = jest
+        .fn()
+        .mockReturnValue({ returning: jest.fn().mockResolvedValue([{ decodes: 1 }]) });
+      const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+      jest.mocked(db.insert).mockReturnValue({ values } as any);
+      await verifyAdmissionAsync(androidAdmission, options);
+      const config = onConflictDoUpdate.mock.calls[0][0] as { setWhere: unknown };
+      return new PgDialect().sqlToQuery(config.setWhere as never).params;
+    };
+
+    const defaultParams = await captureCap();
+    expect(defaultParams).toContain(PLAY_INTEGRITY_UNAUTHENTICATED_BUDGET_CAP);
+    expect(defaultParams).not.toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+
+    const unauthParams = await captureCap({ budgetScope: 'unauthenticated' });
+    expect(unauthParams).toContain(PLAY_INTEGRITY_UNAUTHENTICATED_BUDGET_CAP);
+
+    const authParams = await captureCap({ budgetScope: 'authenticated' });
+    expect(authParams).toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+  });
+
+  test('per-IP Redis cap refuses locally before charging Postgres or calling Google', async () => {
+    mockChallengeConsumed();
+    const commands = mockRedisDecodeCounts([PLAY_INTEGRITY_IP_DECODE_BUDGET_CAP + 1]);
+    jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 1234 }] } as any);
+
+    await expect(
+      verifyAdmissionAsync(androidAdmission, { callerIp: '203.0.113.7' })
+    ).rejects.toBeInstanceOf(PlayIntegrityDecodeBudgetExhaustedError);
+
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+    expect(commands).toHaveLength(1);
+    expect(commands[0]!.key).not.toContain('203.0.113.7');
+  });
+
+  test('per-account Redis cap refuses locally before charging Postgres or calling Google', async () => {
+    mockChallengeConsumed();
+    mockRedisDecodeCounts([1, PLAY_INTEGRITY_ACCOUNT_DECODE_BUDGET_CAP + 1]);
+    jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 1234 }] } as any);
+
+    await expect(
+      verifyAdmissionAsync(androidAdmission, {
+        budgetScope: 'authenticated',
+        callerIp: '203.0.113.7',
+        accountKey: 'user-1',
+      })
+    ).rejects.toBeInstanceOf(PlayIntegrityDecodeBudgetExhaustedError);
+
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
   });
 });
 

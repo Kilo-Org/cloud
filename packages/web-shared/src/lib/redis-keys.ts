@@ -151,3 +151,11 @@ export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
  */
 export const turnstileJwtConsumptionRedisKey = (guid: string, scope: 'discovery' | 'auth') =>
   redisKey(`turnstile:used:v1:${guid}:${scope}`);
+
+/** One caller IP's daily Play Integrity decode count; `digest` is a SHA-256 of the address. */
+export const playIntegrityDecodeIpRedisKey = (digest: string, day: string) =>
+  redisKey(`native-play-integrity-decode:ip:v1:${digest}:${day}`);
+
+/** One account's daily Play Integrity decode count; `digest` is a SHA-256 of the account key. */
+export const playIntegrityDecodeAccountRedisKey = (digest: string, day: string) =>
+  redisKey(`native-play-integrity-decode:account:v1:${digest}:${day}`);

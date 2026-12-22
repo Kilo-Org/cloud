@@ -167,7 +167,8 @@ describe('POST /api/auth/native/exchange', () => {
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
   });
 
-  it('refuses a device the verifier rejects', async () => {
+  it('refuses a device the verifier rejects after authenticating the caller', async () => {
+    mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
     mockVerifyAdmissionAsync.mockResolvedValue({
       ok: false,
       errorCode: 'ADMISSION_REQUIRED',
@@ -182,17 +183,33 @@ describe('POST /api/auth/native/exchange', () => {
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
-    expect(mockGetUserFromBearer).not.toHaveBeenCalled();
+    expect(mockGetUserFromBearer).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
   });
 
-  it('reports a provider outage as a retryable 500', async () => {
+  it('reports a provider outage as a retryable 500 after authenticating the caller', async () => {
+    mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
     mockVerifyAdmissionAsync.mockRejectedValue(new Error('provider unavailable'));
 
     const response = await POST(createRequest(bearerHeaders));
 
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
-    expect(mockGetUserFromBearer).not.toHaveBeenCalled();
+    expect(mockGetUserFromBearer).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unauthenticated request without decoding any device proof', async () => {
+    mockGetUserFromBearer.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('Invalid token'), { status: 401 }),
+    });
+
+    const response = await POST(createRequest(bearerHeaders));
+
+    expect(response.status).toBe(401);
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
   });
 
   it('refuses an SSO-required domain account and writes no session', async () => {

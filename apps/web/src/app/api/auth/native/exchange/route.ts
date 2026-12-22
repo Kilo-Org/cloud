@@ -15,7 +15,11 @@ import {
   reportAttestedKeyCollision,
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  parseNativeAdmissionOrRefuse,
+  verifyParsedNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -102,9 +106,11 @@ async function exchangeForDeviceSession(
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
-  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody);
-  if (!admission.ok) return admission.response;
-  const { verification } = admission;
+  // Validate the proof's shape synchronously before any credential read, then
+  // authenticate the caller before decoding the proof so unauthenticated
+  // requests can never spend the Play Integrity decode budget or call Google.
+  const parsedAdmission = parseNativeAdmissionOrRefuse(exchangeBody);
+  if (!parsedAdmission.ok) return parsedAdmission.response;
 
   const auth = request.headers.has('authorization')
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
@@ -143,6 +149,14 @@ async function exchangeForDeviceSession(
     await checkNativeTokenUserRateLimit(request, auth.user.id)
   );
   if (userLimitRefusal) return userLimitRefusal;
+
+  const admission = await verifyParsedNativeAdmissionOrRefuse(parsedAdmission.payload, {
+    budgetScope: 'authenticated',
+    callerIp: callerAddressFromHeaders(request.headers),
+    accountKey: auth.user.id,
+  });
+  if (!admission.ok) return admission.response;
+  const { verification } = admission;
 
   const userAgent = request.headers.get('user-agent') ?? undefined;
 

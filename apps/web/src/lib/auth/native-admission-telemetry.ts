@@ -106,7 +106,8 @@ export type RequestRejectionReason =
   | 'invalid_json'
   | 'invalid_request'
   | 'address_rate_limited'
-  | 'legacy_credential_issuance_retired';
+  | 'legacy_credential_issuance_retired'
+  | 'identity_rejected_before_admission';
 
 type AdmissionState =
   | { state: 'none' }

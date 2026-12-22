@@ -10,6 +10,7 @@ import {
   persistVerifiedNativeAdmission,
   verifyNativeAdmissionOrRefuse,
 } from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   admitPasskeyManagementCaller,
   createPasskeyManagementSsoRequest,
@@ -44,7 +45,12 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const admission = await verifyNativeAdmissionOrRefuse(parsed.data, { recovery: true });
+  const admission = await verifyNativeAdmissionOrRefuse(parsed.data, {
+    recovery: true,
+    budgetScope: 'authenticated',
+    callerIp: callerAddressFromHeaders(request.headers),
+    accountKey: user.id,
+  });
   if (!admission.ok) return admission.response;
   const persisted = await persistVerifiedNativeAdmission(user.id, admission.verification);
   if (!persisted.ok) return persisted.response;

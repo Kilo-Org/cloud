@@ -140,6 +140,34 @@ describe('extractSkillZip', () => {
     });
   });
 
+  test('validates and retains a companion path named __proto__', async () => {
+    await expect(
+      extractSkillZip(
+        zipFile(
+          'proto-over.zip',
+          buildZip({
+            'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+            'deploy/__proto__': 'x'.repeat(100_001),
+          })
+        )
+      )
+    ).rejects.toThrow('File "__proto__" exceeds 100000 characters');
+
+    const extracted = await extractSkillZip(
+      zipFile(
+        'proto.zip',
+        buildZip({
+          'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+          'deploy/__proto__': 'payload',
+        })
+      )
+    );
+    expect(Object.prototype.hasOwnProperty.call(extracted.files, '__proto__')).toBe(true);
+    expect(extracted.files['__proto__']).toBe('payload');
+    expect(extracted.fileCount).toBe(1);
+    expect(extracted.totalBytes).toBe('payload'.length);
+  });
+
   test('measures companion content in characters, and the message says so', async () => {
     // 60000 CJK characters are 180000 UTF-8 bytes: accepted, because the limit
     // counts characters, and the copy must state the enforced unit.

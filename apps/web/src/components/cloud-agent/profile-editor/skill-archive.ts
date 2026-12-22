@@ -88,7 +88,7 @@ export async function extractSkillZip(file: SkillZipFile): Promise<ExtractedSkil
   }
 
   let skillMd: string | null = null;
-  const files: Record<string, string> = {};
+  const companionEntries: Array<[string, string]> = [];
 
   for (const entry of decoded.entries) {
     const rel = entry.path;
@@ -99,8 +99,12 @@ export async function extractSkillZip(file: SkillZipFile): Promise<ExtractedSkil
       skillMd = entry.content;
       continue;
     }
-    files[rel] = entry.content;
+    companionEntries.push([rel, entry.content]);
   }
+
+  // Object.fromEntries defines own properties, so a path named `__proto__`
+  // survives instead of hitting the prototype setter and escaping validation.
+  const files: Record<string, string> = Object.fromEntries(companionEntries);
 
   skillCompanionFileIssues(
     files,

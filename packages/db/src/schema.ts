@@ -1,3 +1,4 @@
+import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 import {
   ENVIRONMENT_SETUP_RUN_STATUSES,
   OPEN_SETUP_RUN_STATUSES,
@@ -14651,7 +14652,7 @@ export const user_terms_acceptances = pgTable(
       .notNull(),
     kilo_user_id: text().notNull(),
     terms_version: text().notNull(),
-    age_posture: text().notNull().default('13_plus'),
+    age_posture: text().notNull().default(UGC_AGE_POSTURE),
     accepted_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   table => [

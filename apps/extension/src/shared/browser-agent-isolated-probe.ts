@@ -665,9 +665,55 @@ export const maskIsolatedAgentScreenshotWithProbes = async (input: {
     return { error: MASK_GEOMETRY_ERROR, ok: false };
   }
 
-  return maskCapturedScreenshot({
+  const masked = await maskCapturedScreenshot({
     boxes: mergeScreenshotBoxes(input.pre.mask.boxes, input.post.mask.boxes),
     capture: input.capture,
     viewport: input.pre.mask.viewport ?? input.post.mask.viewport,
+  });
+
+  return masked;
+};
+
+/**
+ * Captures an agent's screenshot on the scripting backend: starts a fresh
+ * pre-capture probe alongside the capture, runs a post-capture probe once the
+ * capture settles, and masks the result from both. Fails closed when the probe
+ * is absent, either probe is incomplete, or the main frame or viewport changed.
+ */
+export const captureIsolatedAgentScreenshot = async (input: {
+  readonly capture: () => Promise<EvalTabResult>;
+  readonly probe: IsolatedAgentProbe | undefined;
+  readonly readableOrigins: readonly string[];
+}): Promise<EvalTabResult> => {
+  const { probe, readableOrigins } = input;
+  const preProbePromise =
+    probe === undefined ? undefined : readIsolatedScreenshotMaskProbe(probe, readableOrigins);
+  const callPromise = input.capture();
+  const postProbePromise = (async () => {
+    const result = await callPromise;
+
+    return result.ok && probe !== undefined
+      ? readIsolatedScreenshotMaskProbe(probe, readableOrigins)
+      : undefined;
+  })();
+  const [result, preProbe, postProbe] = await Promise.all([
+    callPromise,
+    preProbePromise,
+    postProbePromise,
+  ]);
+
+  if (!result.ok) {
+    return result;
+  }
+
+  if (probe === undefined || preProbe === undefined || postProbe === undefined) {
+    return { error: MASK_FAILED_ERROR, ok: false };
+  }
+
+  return maskIsolatedAgentScreenshotWithProbes({
+    capture: result,
+    post: postProbe,
+    pre: preProbe,
+    readableOrigins,
   });
 };

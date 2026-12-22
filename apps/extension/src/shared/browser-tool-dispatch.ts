@@ -16,11 +16,7 @@ import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import { createAgentFrameReader } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
-import {
-  maskIsolatedAgentScreenshotWithProbes,
-  readIsolatedScreenshotMaskProbe,
-} from './browser-agent-isolated-probe';
-import { MASK_FAILED_ERROR } from './browser-screenshot-masking';
+import { captureIsolatedAgentScreenshot } from './browser-agent-isolated-probe';
 import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
 import type { BrowserToolSession } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
@@ -282,38 +278,10 @@ export const runKiloBrowserTool = async ({
         return await session.callTool(toolName, parsedArgs.data, callScope);
       }
 
-      const probe = session.isolatedProbe;
-      const readableOrigins = scope.readableOrigins;
-      // Fresh frame and box probes overlap the capture, and a post-capture probe catches changes during it.
-      const preProbePromise =
-        probe === undefined
-          ? Promise.resolve(undefined)
-          : readIsolatedScreenshotMaskProbe(probe, readableOrigins);
-      const callPromise = session.callTool(toolName, parsedArgs.data, callScope);
-      const postProbePromise = callPromise.then(result =>
-        result.ok && probe !== undefined
-          ? readIsolatedScreenshotMaskProbe(probe, readableOrigins)
-          : undefined
-      );
-      const [result, preProbe, postProbe] = await Promise.all([
-        callPromise,
-        preProbePromise,
-        postProbePromise,
-      ]);
-
-      if (!result.ok) {
-        return result;
-      }
-
-      if (probe === undefined || preProbe === undefined || postProbe === undefined) {
-        return { error: MASK_FAILED_ERROR, ok: false };
-      }
-
-      return maskIsolatedAgentScreenshotWithProbes({
-        capture: result,
-        post: postProbe,
-        pre: preProbe,
-        readableOrigins,
+      return await captureIsolatedAgentScreenshot({
+        capture: () => session.callTool(toolName, parsedArgs.data, callScope),
+        probe: session.isolatedProbe,
+        readableOrigins: scope.readableOrigins,
       });
     }
 

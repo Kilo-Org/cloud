@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions, and the coverage test inspects every handler family's tool names. */
+/* eslint-disable import/max-dependencies, max-classes-per-file, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test -- Fake browser-tool session returns verbatim responses for assertions, the screenshot probe fakes branch on the probe request kind and model browser globals with classes, and the coverage test inspects every handler family's tool names. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BROWSER_TOOL_CONTRACT } from './browser-tool-contract';
 import { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-interact-actions';
@@ -450,6 +450,28 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
         toolName: 'browser_take_screenshot',
       })
     ).resolves.toMatchObject({ ok: false });
+  });
+
+  it('reports a masker failure as a tool error instead of rejecting', async () => {
+    const throwingCapture: BrowserToolCallResult = {
+      ok: true,
+      get value(): never {
+        throw new Error('masker failed');
+      },
+    };
+    const session = {
+      ...createScriptingFakeSession(throwingCapture),
+      isolatedProbe: framedProbe,
+    };
+
+    await expect(
+      runKiloBrowserTool({
+        arguments: { scale: 'css' },
+        options: { agentScope: { readableOrigins: ['https://shop.example.com'] } },
+        session,
+        toolName: 'browser_take_screenshot',
+      })
+    ).resolves.toStrictEqual({ error: 'masker failed', ok: false });
   });
 
   const SHOP = 'https://shop.example.com';

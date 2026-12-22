@@ -202,6 +202,7 @@ import {
   sweepStaleRunsAndDrain,
 } from './run';
 import { settleProfileRunAttempts } from './profile-failure-history';
+import { SETTLED_PENDING_RECOVERY_WINDOW_MS } from './settled-pending-recovery';
 
 const queueSendBatch = vi.fn<(messages: { body: BenchmarkJobMessage }[]) => Promise<void>>();
 const queueSend =
@@ -2123,6 +2124,24 @@ describe('drainQueue', () => {
 });
 
 describe('sweepStaleRunsAndDrain', () => {
+  it('sweeps stale runs using the shared pending-output recovery window', async () => {
+    const now = Date.parse('2026-07-01T12:00:00.000Z');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const result = await sweepStaleRunsAndDrain(env, 'efficient', undefined, {
+        skipSchedulerDispatch: true,
+      });
+
+      expect(result.staleRunIds).toEqual([]);
+      expect(listStaleRunningDeciderRuns).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString()
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('salvages a timed-out run per entry instead of failing every entry', async () => {
     // vendor/done finished; vendor/stuck never produced rows. Only vendor/stuck
     // may be lost — re-measuring vendor/done would cost money again.

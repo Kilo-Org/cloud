@@ -1053,6 +1053,7 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     releaseGate = resolve;
   });
   let enteredBlocked = false;
+  let pollDone = false;
   state.blockSettingsFromCall = 1;
   state.settingsGate = gate;
   state.onSettingsBlocked = () => {
@@ -1067,7 +1068,9 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     run = runBriefingSummary(row.id);
     await Promise.race([
       (async () => {
-        while (!enteredBlocked) await new Promise<void>(resolve => setImmediate(resolve));
+        while (!enteredBlocked && !pollDone) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
       })(),
       run,
     ]);
@@ -1085,6 +1088,7 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     ]);
     expect(select).toHaveBeenCalledTimes(11);
   } finally {
+    pollDone = true;
     releaseGate();
     state.blockSettingsFromCall = null;
     state.settingsGate = null;

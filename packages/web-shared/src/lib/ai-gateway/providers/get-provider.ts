@@ -62,6 +62,7 @@ import {
 import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import {
   createDirectByokGatewayProvider,
+  directByokEstimatePricing,
   getDirectByokCatalogModelId,
   getDirectByokKeyLabel,
   getDirectByokModelChatApis,
@@ -296,8 +297,12 @@ async function directByokRoute(
   });
   return {
     provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream),
-    pricing: directByokModel.pricing,
-    userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
+    pricing: directByokEstimatePricing(
+      credential.providerId,
+      directByokModel,
+      credential.managedCodingPlan
+    ),
+    userByok: [credential],
     // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
     // named by its provider or organization, and catalog-mode keys never serve free models.
     isFree: false,

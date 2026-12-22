@@ -313,6 +313,89 @@ describe('admin action audit logging', () => {
     expect(audits.every(audit => audit.action === 'user.unblock')).toBe(true);
   });
 
+  test('bulk unblock skips blocked admin and superadmin accounts', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const blockedAt = '2026-01-15T12:00:00.000Z';
+    const blockedAdmin = await insertTestUser({
+      is_admin: true,
+      blocked_reason: 'bulk spam wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    const blockedSuperadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      blocked_reason: 'bulk spam wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    const regular = await insertTestUser({
+      blocked_reason: 'bulk spam wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.bulkBlock.unblockRecentBlock({
+      blocked_reason: 'bulk spam wave',
+      date: '2026-01-15',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(result).toEqual({ updatedCount: 1 });
+
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits.map(audit => audit.target_id)).toEqual([regular.id]);
+    const blockedAdminState = await getBlockState(blockedAdmin.id);
+    expect(blockedAdminState).toMatchObject({
+      blocked_reason: 'bulk spam wave',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(new Date(blockedAdminState!.blocked_at!).toISOString()).toBe(blockedAt);
+    const blockedSuperadminState = await getBlockState(blockedSuperadmin.id);
+    expect(blockedSuperadminState).toMatchObject({
+      blocked_reason: 'bulk spam wave',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(new Date(blockedSuperadminState!.blocked_at!).toISOString()).toBe(blockedAt);
+    expect(await getBlockState(regular.id)).toMatchObject({
+      blocked_reason: null,
+      blocked_at: null,
+      blocked_by_kilo_user_id: null,
+    });
+  });
+
+  test('bulk unblock of only admin accounts records one summary row', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const blockedAt = '2026-01-15T12:00:00.000Z';
+    await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      blocked_reason: 'only privileged wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.bulkBlock.unblockRecentBlock({
+      blocked_reason: 'only privileged wave',
+      date: '2026-01-15',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(result).toEqual({ updatedCount: 0 });
+
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits).toEqual([
+      expect.objectContaining({
+        action: 'user.unblock',
+        outcome: 'success',
+        target_type: null,
+        target_id: null,
+        message: 'Unblocked users via bulk unblock: no users affected',
+        metadata: expect.objectContaining({ previousBlockedReason: 'only privileged wave' }),
+      }),
+    ]);
+  });
+
   test('a bulk unblock that matches no users records one summary row', async () => {
     const admin = await insertTestUser({ is_admin: true });
 

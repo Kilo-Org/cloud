@@ -2,10 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_PROJECT_PREFIX,
+  BENCHMARK_PROJECT_SLUG_PATTERN,
   benchmarkProjectId,
   isBenchmarkProjectId,
   parseBenchmarkProjectId,
 } from './benchmark-project';
+import { CUSTOM_ROUTER_SLUG_PATTERN } from './custom-router';
+import { OwnerTypeSchema } from './owner';
 import {
   BENCHMARK_ADMISSION_HEADERS,
   BENCHMARK_CASE_CLOCK_SKEW_MS,
@@ -73,6 +76,18 @@ describe('benchmark project id', () => {
       slug: 'my-pool',
       routerId: ROUTER_ID,
     });
+  });
+
+  it('shares the custom-router slug grammar and owner scope vocabulary', () => {
+    expect(BENCHMARK_PROJECT_SLUG_PATTERN).toBe(CUSTOM_ROUTER_SLUG_PATTERN);
+    for (const scope of OwnerTypeSchema.options) {
+      const id = benchmarkProjectId({ scope, slug: 'my-pool', routerId: ROUTER_ID });
+      expect(parseBenchmarkProjectId(id)).toEqual({
+        scope,
+        slug: 'my-pool',
+        routerId: ROUTER_ID,
+      });
+    }
   });
 
   it('refuses to emit an unparseable id', () => {

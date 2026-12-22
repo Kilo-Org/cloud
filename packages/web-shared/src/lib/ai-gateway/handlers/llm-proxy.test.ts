@@ -12749,9 +12749,9 @@ describe('BYOK failover', () => {
   });
 
   it('uses the final key’s request-start rates for both accounting and the response', async () => {
-    const direct = byokRoute('zai-coding', byokProvider('second-key', { type: 'direct-byok' }), {
+    const direct = byokRoute('neuralwatt', byokProvider('second-key', { type: 'direct-byok' }), {
       kind: 'provider',
-      providerSlug: 'z-ai',
+      providerSlug: 'neuralwatt',
     });
     direct.pricing = [
       {
@@ -12791,9 +12791,9 @@ describe('BYOK failover', () => {
         }),
       });
       const failoverProvider = byokProvider('failover-byok-key', { type: 'direct-byok' });
-      const failoverRoute = byokRoute('zai-coding', failoverProvider, {
+      const failoverRoute = byokRoute('neuralwatt', failoverProvider, {
         kind: 'provider',
-        providerSlug: 'z-ai',
+        providerSlug: 'neuralwatt',
       });
       failoverRoute.pricing = [
         {

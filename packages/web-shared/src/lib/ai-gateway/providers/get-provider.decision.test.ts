@@ -366,9 +366,9 @@ describe('getProvider routing decision', () => {
   });
 
   describe.each([
-    { provider: zaiCodingDefinition, inferenceProviderId: 'z-ai' },
-    { provider: neuralwattDefinition, inferenceProviderId: 'neuralwatt' },
-  ])('$provider.id inference provider attribution', ({ provider, inferenceProviderId }) => {
+    { provider: zaiCodingDefinition, inferenceProviderId: 'z-ai', estimate: false },
+    { provider: neuralwattDefinition, inferenceProviderId: 'neuralwatt', estimate: true },
+  ])('$provider.id attribution and pricing', ({ provider, inferenceProviderId, estimate }) => {
     test.each([false, true])('uses the policy ID with catalog mode=%s', async catalogMode => {
       const user = await insertTestUser();
       await insertKeys(user, [{ providerId: provider.id, catalogMode }]);
@@ -377,7 +377,8 @@ describe('getProvider routing decision', () => {
         name: 'Model',
         context_length: 1,
         max_completion_tokens: 1,
-      };
+        pricing: [{ start_context_length: 0, input: 1, output: 2 }],
+      } satisfies DirectByokCatalogModel['model'];
       const requestedModel = catalogMode ? MODEL : `${provider.id}/${model.id}`;
       if (catalogMode) {
         jest.mocked(findDirectByokCatalogModels).mockResolvedValue([{ provider, model }]);
@@ -394,7 +395,9 @@ describe('getProvider routing decision', () => {
         })
       );
 
-      expect(await onlyRoute(result)).toMatchObject({
+      const route = await onlyRoute(result);
+      expect(route.pricing).toEqual(estimate ? model.pricing : undefined);
+      expect(route).toMatchObject({
         provider: { type: 'direct-byok', inferenceProviderId },
         userByok: [{ providerId: provider.id }],
       });

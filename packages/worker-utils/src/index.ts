@@ -4,6 +4,7 @@ export { withCallScope, stubRetryForDeadline } from './call-scope.js';
 export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
+  isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
@@ -231,11 +232,17 @@ export { chunkArray } from './chunk-array.js';
 export { webUrlHost } from './web-url-host.js';
 
 export {
+  CALLBACK_TOKEN_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
   deriveCallbackTokenV2,
   verifyCallbackToken,
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
+
+export type { SecurityLifecycleEvent } from '@kilocode/app-shared/security-agent';
 
 export {
   BILLING_FLOW,
@@ -341,6 +348,12 @@ export {
   autoCommitRecordSchema,
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
+
+export {
+  classifySlaNotificationKindSql,
+  getSecurityNotificationSeverityRankSql,
+  meetsSecurityNotificationSeverityMinimumSql,
+} from './security-notification-policy-sql.js';
 
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';

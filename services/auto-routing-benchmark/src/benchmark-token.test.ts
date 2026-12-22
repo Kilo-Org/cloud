@@ -2,6 +2,7 @@ import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
 } from '@kilocode/auto-routing-contracts';
+import type * as UtsContractsModule from '@kilocode/uts-contracts';
 import {
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
@@ -9,6 +10,8 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_BOT_TOKEN_PATH,
+  UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -22,6 +25,7 @@ import {
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import {
   UTS_MINT_STS_REQUEST,
+  UTS_TEST_ISSUER,
   UTS_TEST_MINT_URL,
   mintingStsBinding,
   utsBotTokenAnswer,
@@ -187,6 +191,49 @@ describe('direct benchmark catalog bot mint', () => {
       wire
     );
     expect(wire.mock.calls[0][0]).toEqual(new URL(UTS_TEST_MINT_URL));
+  });
+
+  it('derives the fixture issuer and mint URL from the canonical development endpoints', async () => {
+    expect(UTS_TEST_ISSUER).toBe(UTS_ENDPOINTS.development.issuer);
+    expect(UTS_TEST_MINT_URL).toBe(`${UTS_ENDPOINTS.development.issuer}${UTS_BOT_TOKEN_PATH}`);
+
+    const customIssuer = 'https://uts-dev.example.test';
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UtsContractsModule>();
+      return {
+        ...actual,
+        UTS_ENDPOINTS: {
+          ...actual.UTS_ENDPOINTS,
+          development: {
+            ...actual.UTS_ENDPOINTS.development,
+            issuer: customIssuer,
+          },
+        },
+      };
+    });
+    try {
+      const [mockedFixture, mockedToken] = await Promise.all([
+        import('./test-support/uts-bot-token'),
+        import('./benchmark-token'),
+      ]);
+      expect(mockedFixture.UTS_TEST_ISSUER).toBe(customIssuer);
+      expect(mockedFixture.UTS_TEST_MINT_URL).toBe(`${customIssuer}${UTS_BOT_TOKEN_PATH}`);
+
+      const answer = mockedFixture.utsBotTokenAnswer(
+        KILO_API_AUDIENCE,
+        KILO_API_BENCHMARK_CATALOG_SCOPE
+      );
+      const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(answer));
+      const { env } = fixture();
+      expect(
+        await mockedToken.fetchBenchmarkUserToken(env, account, org, KILO_API_AUDIENCE, wire)
+      ).toBe(answer.access_token);
+      expect(wire.mock.calls[0][0]).toEqual(new URL(mockedFixture.UTS_TEST_MINT_URL));
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 });
 

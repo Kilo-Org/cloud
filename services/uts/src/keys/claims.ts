@@ -21,7 +21,7 @@ import { z } from 'zod';
 export const UTS_TOKEN_ALG = ACCESS_TOKEN_ALGORITHM;
 export const UTS_TOKEN_TYPE = UTS_ACCESS_TOKEN_TYPE;
 
-/** OIDC Core 2: an ID token is a plain JWT, signed with the same `EdDSA` keys as access tokens. */
+/** OIDC Core 2: an ID token is a plain JWT, signed with the same `ML-DSA-87`/`EdDSA` keys as access tokens. */
 export const UTS_ID_TOKEN_TYPE = UTS_ID_TOKEN_JWT_TYPE;
 
 /** The longest lifetime of a UTS ID token. */
@@ -116,8 +116,8 @@ const ClientAudienceSchema = z
  * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
  * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
  * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
- * `SignableClaimsSchema`. `at_hash` is the base64url left half of the access token's SHA-512 digest
- * (the Ed25519 hash, OpenID Connect Token Hash Algorithm Implementer's Guide, table 1): 32 bytes.
+ * `SignableClaimsSchema`. `at_hash` is 32 base64url-encoded octets: the left half of SHAKE256 (64-byte
+ * output) for `ML-DSA-87` or SHA-512 for `EdDSA` (OpenID Connect Token Hash Algorithms, table 1).
  * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
  * only IANA-registered RFC 8176 values and is absent when no registered value applies.
  */

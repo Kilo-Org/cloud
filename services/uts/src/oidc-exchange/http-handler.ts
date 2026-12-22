@@ -7,7 +7,13 @@ import {
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import { verifyDpopProof } from '../oauth/dpop';
-import { RETRY_AFTER_SECONDS, invalidDpopProof, oauthError } from '../oauth/errors';
+import { type DpopNonceState, issueDpopNonce } from '../oauth/dpop-nonce';
+import {
+  RETRY_AFTER_SECONDS,
+  invalidDpopProof,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import type { OAuthDeps } from '../oauth/routes';
 import { jsonResponse } from '../responses';
@@ -151,12 +157,27 @@ export async function handleIdJagGrant(
       'resource must name an allowed AI gateway or MCP target'
     );
   }
+  const nonce: DpopNonceState =
+    deps.dpopNonce === undefined ? { status: 'off' } : await deps.dpopNonce();
+  if (nonce.status === 'unavailable') return temporarilyUnavailable();
+  const nowSeconds = Math.floor(Date.now() / 1000);
   const dpop = await verifyDpopProof(
     request,
     'POST',
     `${deps.config.endpoints.issuer}${UTS_TOKEN_PATH}`,
-    Math.floor(Date.now() / 1000)
+    nowSeconds,
+    nonce.status === 'on' ? nonce : undefined
   );
+  if (dpop.status === 'use_dpop_nonce') {
+    const headers: Record<string, string> =
+      nonce.status === 'on' ? { 'DPoP-Nonce': await issueDpopNonce(nonce, nowSeconds) } : {};
+    return oauthError(
+      'use_dpop_nonce',
+      400,
+      'the authorization server requires a DPoP nonce',
+      headers
+    );
+  }
 
   const result = await withStore(store =>
     exchangeIdJagAssertion({

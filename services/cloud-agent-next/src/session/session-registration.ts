@@ -2545,6 +2545,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         allowUserAuthorization: repository.allowUserAuthorization === true ? true : undefined,
         pullRequestNumber: repository.pullRequestNumber,
         expectedHeadSha: repository.expectedHeadSha,
+        reviewBaseBranch: repository.reviewBaseBranch,
         branch: repository.branch,
       };
     case 'gitlab':
@@ -2552,6 +2553,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         type: 'gitlab',
         url: repository.url,
         mergeRequestIid: repository.mergeRequestIid,
+        reviewBaseBranch: repository.reviewBaseBranch,
         branch: repository.branch,
       };
     case 'bitbucket':

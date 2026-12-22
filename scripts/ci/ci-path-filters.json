@@ -17,6 +17,7 @@
     "apps/web/sentry.*",
     "packages/db/**",
     "packages/encryption/**",
+    "packages/notifications/**",
     "packages/trpc/**",
     "packages/web-shared/**",
     "packages/worker-utils/**",

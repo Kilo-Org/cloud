@@ -10,6 +10,8 @@ import {
   REVIEW_PUBLICATION_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
@@ -40,6 +42,7 @@ export type FakeWrapperConnectInput = {
   reviewPublication?: boolean;
   /** Advertise review expected-head commit support on the upgrade. */
   reviewExpectedHead?: boolean;
+  reviewBaseBranch?: boolean;
   cloudWakeups?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
@@ -147,6 +150,9 @@ export class FakeWrapper {
           : {}),
         ...(input.reviewExpectedHead
           ? { [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION }
+          : {}),
+        ...(input.reviewBaseBranch
+          ? { [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION }
           : {}),
         ...(input.cloudWakeups ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY } : {}),
         ...(input.runtimeHarness === undefined

@@ -325,6 +325,37 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target: 'vendor/new' }]);
   });
 
+  it('clears only the pending switch when an omitted alias is a day overdue', () => {
+    const pin = { alias: ALIAS, target: 'vendor/old' };
+    const entry = {
+      ...pin,
+      pending: { target: 'vendor/new', effective_at: new Date(NOW).toISOString() },
+    };
+    const sync = {
+      previous: stored(entry),
+      models: { 'vendor/old': model('vendor/old'), 'vendor/new': model('vendor/new') },
+      createdAtMs: new Map<string, number>(),
+    };
+    const cutoff = NOW + 24 * HOUR;
+    expect(updateLatestAliasTargets({ ...sync, nowMs: cutoff - 1 })).toEqual([entry]);
+    expect(updateLatestAliasTargets({ ...sync, nowMs: cutoff })).toEqual([pin]);
+  });
+
+  it('still promotes an overdue switch when the alias confirms the target', () => {
+    expect(
+      updateLatestAliasTargets({
+        previous: stored({
+          alias: ALIAS,
+          target: 'vendor/old',
+          pending: { target: 'vendor/new', effective_at: new Date(NOW).toISOString() },
+        }),
+        models: models('vendor/new', 'vendor/old', 'vendor/new'),
+        createdAtMs: new Map(),
+        nowMs: NOW + 48 * HOUR,
+      })
+    ).toEqual([{ alias: ALIAS, target: 'vendor/new' }]);
+  });
+
   it('keeps the stored entry while a refresh reports no live target', () => {
     const entry = {
       alias: ALIAS,

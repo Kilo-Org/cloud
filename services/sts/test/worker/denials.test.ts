@@ -8,9 +8,11 @@ import {
   DB_MIGRATION_LEASE_DENIAL_REASONS,
   GITHUB_APP_TOKEN_DENIAL_REASONS,
   MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
+  MAX_DISTINCT_PER_ACTOR_PER_MINUTE,
   MAX_ISOLATE_DISTINCT_PER_MINUTE,
   MAX_OVERFLOW_KEYS,
   TOKEN_DENIED_REASONS,
+  denialKey,
   utcMinute,
   type Denial,
   type DenialCount,
@@ -247,6 +249,158 @@ describe('denial stream', () => {
     expect(folded?.count).toBe(30);
     expect(rows.find(row => row.key.endsWith(':actor-0'))?.count).toBe(3);
     expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(actors + 2);
+  });
+
+  it('keeps named and overflow caps exact within one batch and merges duplicates', async () => {
+    const stub = getDenialStub(env, config);
+    const minute = now();
+    const batch: DenialCount[] = [];
+    const namedTotal = MAX_DISTINCT_PER_ACTOR_PER_MINUTE + 2;
+    for (let index = 0; index < namedTotal; index += 1) {
+      batch.push({
+        denial: githubDenial(`refs/heads/batch-${index}`),
+        count: 1,
+        overflow: false,
+        minute,
+      });
+    }
+    batch.push({
+      denial: githubDenial('refs/heads/batch-0'),
+      count: 3,
+      overflow: false,
+      minute,
+    });
+    const overflowTotal = MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE + 2;
+    for (let index = 0; index < overflowTotal; index += 1) {
+      batch.push({
+        denial: {
+          channel: 'http',
+          reason: 'unknown_workload',
+          actor: `batch-overflow-${index}`,
+          claims: {},
+        },
+        count: 1,
+        overflow: true,
+        minute,
+      });
+    }
+    batch.push({
+      denial: {
+        channel: 'http',
+        reason: 'unknown_workload',
+        actor: 'batch-overflow-0',
+        claims: {},
+      },
+      count: 2,
+      overflow: true,
+      minute,
+    });
+    await stub.record(batch);
+    const rows = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ key: string; count: number }>(
+          'SELECT key, count FROM denial_window WHERE minute = ? ORDER BY key',
+          minute
+        )
+        .toArray()
+    );
+    expect(rows.filter(row => !row.key.startsWith('overflow:'))).toHaveLength(
+      MAX_DISTINCT_PER_ACTOR_PER_MINUTE
+    );
+    expect(rows.find(row => row.key === denialKey(githubDenial('refs/heads/batch-0')))?.count).toBe(
+      4
+    );
+    expect(rows.find(row => row.key.endsWith(':identity_rejected:ci-configured'))?.count).toBe(2);
+    const bucketRows = rows.filter(row => row.key.startsWith('overflow:http:unknown_workload:'));
+    expect(bucketRows).toHaveLength(MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE + 1);
+    expect(rows.find(row => row.key.endsWith(':unknown_workload:batch-overflow-0'))?.count).toBe(3);
+    expect(rows.find(row => row.key.endsWith(':unknown_workload:overflow'))?.count).toBe(2);
+    expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(namedTotal + 3 + overflowTotal + 2);
+  });
+
+  it('queries each minute and overflow bucket at most once per record batch', async () => {
+    // Freeze JS Date ahead of the native clock so the closed minute's alarm cannot auto-fire
+    // and flush its rows before the key assertions.
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const observedAt = Date.now();
+      const minutes = [utcMinute(observedAt), utcMinute(observedAt - 60_000)];
+      const batch: DenialCount[] = [];
+      for (const [minuteIndex, minute] of minutes.entries()) {
+        for (let index = 0; index < 4; index += 1) {
+          batch.push({
+            denial: githubDenial(`refs/heads/query-${minute}-${index}`),
+            count: 1,
+            overflow: false,
+            minute,
+          });
+          batch.push({
+            denial: {
+              channel: 'http',
+              reason: 'unknown_workload',
+              actor: `query-overflow-${minute}-${index}`,
+              claims: {},
+            },
+            count: 1,
+            overflow: true,
+            minute,
+          });
+        }
+        if (minuteIndex === 0) {
+          // A second overflow bucket in the same minute must load independently.
+          batch.push({
+            denial: {
+              channel: 'worker-binding',
+              reason: 'unknown_workload',
+              actor: `query-overflow-${minute}-worker-binding`,
+              claims: {},
+            },
+            count: 1,
+            overflow: true,
+            minute,
+          });
+        }
+      }
+      const queries = await runInDurableObject(stub, async (instance, state) => {
+        const seen: string[] = [];
+        const sql = state.storage.sql;
+        const original = sql.exec.bind(sql);
+        const spy = vi.spyOn(sql, 'exec').mockImplementation(((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          seen.push(query);
+          return original(query, ...bindings);
+        }) as typeof sql.exec);
+        try {
+          await instance.record(batch);
+        } finally {
+          spy.mockRestore();
+        }
+        return seen;
+      });
+      // The alarm's oldest-window lookup is excluded: count only the batch's distinct-state loads.
+      const denialSelects = queries.filter(
+        query =>
+          /^\s*select\b/i.test(query) &&
+          query.includes('denial_window') &&
+          !/\border by\b/i.test(query)
+      );
+      // One named load per minute, plus one overflow load per (minute, bucket): each
+      // minute has an http bucket and the first also has a worker-binding bucket.
+      expect(denialSelects).toHaveLength(minutes.length * 2 + 1);
+      const keys = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ key: string }>('SELECT key FROM denial_window')
+          .toArray()
+          .map(row => row.key)
+      );
+      expect(keys.filter(key => key.startsWith('overflow:'))).toHaveLength(9);
+      expect(keys.filter(key => !key.startsWith('overflow:'))).toHaveLength(8);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps a flooded isolate batch within DenialCountsSchema when overflow folds collapse', async () => {

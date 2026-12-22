@@ -6,6 +6,22 @@ import { assertManifestIdentity, checkWatchdog } from './perf-identity.mjs';
 
 export const nativeSHA = '5b3069885d3223b96fdf1b1db51a7bda54e566e8';
 export const nativeBundleHash = '9388572658ea4c0a6a3184e872485f51e4959637cafd369fea4d4b70885b6120';
+export const checkpointSeconds = 5;
+export const workloadDefaults = Object.freeze({
+  sourceTrafficMode: 'all-streaming-sources',
+  warmSeconds: 10,
+  measuredSeconds: 45,
+  drainSeconds: 10,
+  checkpointSeconds,
+  requestConcurrency: 512,
+  pendingLimit: 100000,
+  pendingTTLms: 10000,
+  maxBufferedBytes: 1048576,
+  maxRequests: 1000000,
+});
+export const maxShards = 64;
+export const maxShardIndex = 63;
+export const maxShardsPerNode = 16;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.number().int().positive();
 const receiptSchema = z.strictObject({
@@ -34,25 +50,25 @@ export const configSchema = z.strictObject({
   keysFile: z.string(),
   sessions: positive.max(100000),
   streamingSources: positive.max(100000),
-  sourceTrafficMode: z.literal('all-streaming-sources'),
+  sourceTrafficMode: z.literal(workloadDefaults.sourceTrafficMode),
   watched: positive.max(10000),
   sdkViewers: z.number().int().min(0).max(10000),
   rawViewers: z.number().int().min(0).max(10000).default(0),
   rawMirror: z.boolean().default(false),
   shard: z.number().int().min(0),
-  shards: positive.max(64),
+  shards: positive.max(maxShards),
   eventHz: positive.max(20),
-  warmSeconds: positive.max(10),
-  measuredSeconds: positive.max(45),
-  drainSeconds: positive.max(10),
+  warmSeconds: positive.max(workloadDefaults.warmSeconds),
+  measuredSeconds: positive.max(workloadDefaults.measuredSeconds),
+  drainSeconds: positive.max(workloadDefaults.drainSeconds),
   startAt: positive,
   stopAt: positive,
-  checkpointSeconds: z.literal(5),
+  checkpointSeconds: z.literal(checkpointSeconds),
   maxRequests: positive,
-  requestConcurrency: positive.min(65).max(512),
+  requestConcurrency: positive.min(65).max(workloadDefaults.requestConcurrency),
   pendingLimit: positive.max(200000),
-  pendingTTLms: positive.max(10000),
-  maxBufferedBytes: positive.max(1048576),
+  pendingTTLms: positive.max(workloadDefaults.pendingTTLms),
+  maxBufferedBytes: positive.max(workloadDefaults.maxBufferedBytes),
   audience: z.enum(['development', 'staging']),
   organizationID: z.string().optional(),
   rawCopies: positive.max(100).default(1),
@@ -555,7 +571,7 @@ export function validateCloudAdmission(
   );
   assert(
     stage.checkpoints >=
-      config.sessions * Math.ceil((config.warmSeconds + config.measuredSeconds) / 5)
+      config.sessions * Math.ceil((config.warmSeconds + config.measuredSeconds) / checkpointSeconds)
   );
   assert(stage.finalCheckpoints >= config.sessions);
   assert(

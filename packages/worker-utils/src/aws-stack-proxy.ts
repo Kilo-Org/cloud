@@ -13,6 +13,7 @@ import {
   networkSecretStoredPolicySchema,
 } from './network-secrets';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
+import { isNetworkSecretAlias } from './network-secret-substitution';
 
 export {
   AWS_STACK_PROXY_ENV_HEADER_PREFIX,
@@ -366,7 +367,7 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       id: requestIdSchema,
       sandboxId: sandboxIdSchema,
       allocationId: z.uuid(),
-      credential: z.string().regex(/^kcp\d+\.[A-Za-z0-9_-]{1,256}\.secret\.[0-9a-f]{64}$/),
+      credential: z.string().refine(isNetworkSecretAlias),
       method: z.string().regex(/^[A-Z]{1,16}$/),
       url: z.url({ protocol: /^https$/ }).max(8192),
     })

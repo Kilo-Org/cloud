@@ -1,4 +1,6 @@
 import * as z from 'zod';
+import { CustomRouterSlugSchema, CUSTOM_ROUTER_SLUG_PATTERN } from './custom-router';
+import { OwnerTypeSchema } from './owner';
 
 /**
  * The project namespace reserved for benchmark inference. `microdollar_usage.project_id` of
@@ -16,17 +18,19 @@ import * as z from 'zod';
  */
 export const BENCHMARK_PROJECT_PREFIX = 'Auto-routing benchmarks';
 
-/** The saved-pool slug grammar, so every prefixed id round-trips through the parser. */
-export const BENCHMARK_PROJECT_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+/** The saved-pool slug grammar, shared with the custom-router slug contract. */
+export const BENCHMARK_PROJECT_SLUG_PATTERN = CUSTOM_ROUTER_SLUG_PATTERN;
 
 export const BENCHMARK_PLATFORM_PROJECT_ID = `${BENCHMARK_PROJECT_PREFIX} / platform`;
 
+const BenchmarkProjectRefSchema = z.object({
+  scope: OwnerTypeSchema,
+  slug: CustomRouterSlugSchema,
+  routerId: z.uuid(),
+});
+
 /** A pool id: the only form that names a saved user or organization pool. */
-export type BenchmarkProjectRef = {
-  scope: 'user' | 'org';
-  slug: string;
-  routerId: string;
-};
+export type BenchmarkProjectRef = z.infer<typeof BenchmarkProjectRefSchema>;
 
 export const BenchmarkProjectIdSchema = z
   .string()
@@ -35,16 +39,10 @@ export const BenchmarkProjectIdSchema = z
 
 /** Throws instead of emitting an id the parser would reject. */
 export function benchmarkProjectId(ref: BenchmarkProjectRef): string {
-  if (ref.scope !== 'user' && ref.scope !== 'org') {
-    throw new Error(`invalid benchmark project scope: ${String(ref.scope)}`);
-  }
-  if (!BENCHMARK_PROJECT_SLUG_PATTERN.test(ref.slug)) {
-    throw new Error(`invalid benchmark project slug: ${ref.slug}`);
-  }
-  if (!z.uuid().safeParse(ref.routerId).success) {
-    throw new Error(`invalid benchmark project router id: ${ref.routerId}`);
-  }
-  return `${BENCHMARK_PROJECT_PREFIX} / ${ref.scope}/${ref.slug}/${ref.routerId}`;
+  const parsed = BenchmarkProjectRefSchema.safeParse(ref);
+  if (!parsed.success) throw new Error(`invalid benchmark project ref: ${parsed.error.message}`);
+  const { scope, slug, routerId } = parsed.data;
+  return `${BENCHMARK_PROJECT_PREFIX} / ${scope}/${slug}/${routerId}`;
 }
 
 /**
@@ -58,13 +56,10 @@ export function parseBenchmarkProjectId(
   if (!value || value.length > 256) return null;
   const prefix = `${BENCHMARK_PROJECT_PREFIX} / `;
   if (!value.startsWith(prefix)) return null;
-  const match = /^(user|org)\/([^/]+)\/([^/]+)$/.exec(value.slice(prefix.length));
-  if (!match) return null;
-  const [, scope, slug, routerId] = match;
-  if (scope !== 'user' && scope !== 'org') return null;
-  if (!BENCHMARK_PROJECT_SLUG_PATTERN.test(slug)) return null;
-  if (!z.uuid().safeParse(routerId).success) return null;
-  return { scope, slug, routerId };
+  const [scope, slug, routerId, extra] = value.slice(prefix.length).split('/');
+  if (!scope || !slug || !routerId || extra !== undefined) return null;
+  const parsed = BenchmarkProjectRefSchema.safeParse({ scope, slug, routerId });
+  return parsed.success ? parsed.data : null;
 }
 
 /** True for any reserved benchmark project id: a pool id or the platform value. */

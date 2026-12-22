@@ -519,9 +519,9 @@ export async function mintForTrustPolicies(params: {
   if (assertionReplay && !replay.assertionConsumed) {
     return {
       ok: false,
-      status: 401,
-      error: 'invalid_client',
-      description: 'the client assertion jti was used before',
+      status: authFailure.status,
+      error: authFailure.error,
+      description: 'the assertion jti was used before',
     };
   }
 

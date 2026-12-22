@@ -7,7 +7,8 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children }: { children: ReactNode }) => children,
+  Dialog: ({ children, open }: { children: ReactNode; open?: boolean }) => (open ? children : null),
+  DialogTrigger: 'button',
   DialogContent: ({ children }: { children: ReactNode }) => children,
   DialogHeader: ({ children }: { children: ReactNode }) => children,
   DialogTitle: ({ children }: { children: ReactNode }) => children,

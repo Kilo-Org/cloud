@@ -15,6 +15,7 @@ import {
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
+import { optionalReviewBaseBranchSchema } from '../shared/git-branch.js';
 import {
   sessionIdSchema,
   githubRepoSchema,
@@ -583,6 +584,7 @@ const PrepareSessionSharedFields = {
   upstreamBranch: branchNameSchema
     .optional()
     .describe('Optional upstream branch to checkout during session initialization'),
+  reviewBaseBranch: optionalReviewBaseBranchSchema,
   ...StackedWorkspaceFields,
   autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
   autoBranch: z

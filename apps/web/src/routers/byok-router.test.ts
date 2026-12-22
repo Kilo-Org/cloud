@@ -1793,6 +1793,7 @@ describe('BYOK Router', () => {
                 context_length: 200000,
                 max_completion_tokens: 32000,
                 catalog_model_id: 'z-ai/glm-5.2',
+                pricing: [{ start_context_length: 0, input: 1, output: 2 }],
               },
               {
                 id: 'glm-4.7',
@@ -1867,6 +1868,12 @@ describe('BYOK Router', () => {
       expect(result['zai-coding']).toEqual(['GLM-4.7 (z-ai/glm-4.7)', 'GLM-5.2 (z-ai/glm-5.2)']);
       expect(result).not.toHaveProperty('morph-byok');
       expect(result).not.toHaveProperty('kimi-coding');
+
+      const details = await caller.byok.listModelDetails({ catalogMode: true });
+      expect(details['zai-coding']).toEqual([
+        { id: 'z-ai/glm-4.7', name: 'GLM-4.7', costTracking: false },
+        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: false },
+      ]);
     });
 
     test('stores catalog mode in the key settings', async () => {
@@ -2440,6 +2447,15 @@ describe('BYOK Router', () => {
         expect(result['byteplus-coding']).toContain(
           'Dola-Seed-2.0-Lite (byteplus-coding/dola-seed-2.0-lite)'
         );
+        const details = await caller.byok.listModelDetails({ catalogMode: false });
+        expect(details.anthropic).toEqual([
+          { id: 'anthropic/claude-fixture', name: 'Claude Fixture', costTracking: true },
+        ]);
+        expect(details['byteplus-coding']).toContainEqual({
+          id: 'byteplus-coding/dola-seed-2.0-lite',
+          name: 'Dola-Seed-2.0-Lite',
+          costTracking: false,
+        });
       } finally {
         await db.delete(ai_gateway_metadata_cache).where(
           inArray(

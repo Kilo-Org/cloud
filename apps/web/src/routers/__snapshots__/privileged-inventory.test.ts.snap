@@ -309,7 +309,6 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.modelStats.list query [admin] -> trpc.admin.modelStats",
   "admin.modelStats.triggerSync mutation [admin] -> trpc.admin.modelStats",
   "admin.modelStats.update mutation [admin] -> trpc.admin.modelStats",
-  "admin.modelTraffic.get query [admin] -> trpc.admin.modelTraffic",
   "admin.ossSponsorship.addExistingOrgToOss mutation [admin,credit_manager] -> trpc.admin.ossSponsorship",
   "admin.ossSponsorship.listOssSponsorships query [admin] -> trpc.admin.ossSponsorship",
   "admin.ossSponsorship.processOssCsv mutation [admin,credit_manager] -> trpc.admin.ossSponsorship",

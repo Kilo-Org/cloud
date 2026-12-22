@@ -466,6 +466,89 @@ describe('invariants', () => {
     );
   });
 
+  it('fails closed on malformed numeric fields instead of coercing them to zero', () => {
+    const malformedByokAmounts: unknown[] = [
+      null,
+      '',
+      '   ',
+      false,
+      true,
+      [],
+      -1,
+      1.5,
+      '01x',
+      9007199254740992,
+      '9007199254740993',
+    ];
+    for (const billedAmountMicrousd of malformedByokAmounts) {
+      const result = evaluateInvariant(
+        'byok_errored_billed_managed',
+        [
+          {
+            requestId: 'r1',
+            credentialSource: 'byok',
+            outcome: 'errored',
+            billedSource: 'managed',
+            billedAmountMicrousd,
+          },
+        ],
+        { nowMs }
+      );
+      expect(result.kind, JSON.stringify(billedAmountMicrousd)).toBe('schema_error');
+    }
+
+    const malformedActivity: unknown[] = [
+      '',
+      '   ',
+      false,
+      true,
+      [],
+      -1,
+      1.5,
+      9007199254740992,
+      '9007199254740993',
+    ];
+    for (const lastActivityAtMs of malformedActivity) {
+      const result = evaluateInvariant(
+        'live_session_null_last_activity',
+        [{ sessionId: 's1', status: 'live', lastActivityAtMs }],
+        { nowMs }
+      );
+      expect(result.kind, JSON.stringify(lastActivityAtMs)).toBe('schema_error');
+    }
+
+    // Valid JS numbers and PostgreSQL bigint numeric strings still parse.
+    expect(
+      evaluateInvariant(
+        'byok_errored_billed_managed',
+        [
+          {
+            requestId: 'r1',
+            credentialSource: 'byok',
+            outcome: 'errored',
+            billedSource: 'managed',
+            billedAmountMicrousd: '0',
+          },
+        ],
+        { nowMs }
+      ).kind
+    ).toBe('compliant');
+    expect(
+      evaluateInvariant(
+        'live_session_null_last_activity',
+        [{ sessionId: 's1', status: 'live', lastActivityAtMs: String(T0) }],
+        { nowMs }
+      ).kind
+    ).toBe('compliant');
+    expect(
+      evaluateInvariant(
+        'live_session_null_last_activity',
+        [{ sessionId: 's1', status: 'live', lastActivityAtMs: T0 }],
+        { nowMs }
+      ).kind
+    ).toBe('compliant');
+  });
+
   it('stuck_job_zero_completions fires only past two intervals with zero completions', () => {
     expect(
       evaluateInvariant(

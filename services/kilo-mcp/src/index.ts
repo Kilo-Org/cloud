@@ -242,10 +242,6 @@ const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromE
 const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
   LEGACY_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
 );
-const TOOLS_WITH_PATH_HEADER: Readonly<Record<string, true>> = {
-  call: true,
-  call_protected: true,
-};
 export const SERVER_INFO = {
   name: 'kilo-mcp',
   title: 'Kilo MCP',
@@ -565,6 +561,34 @@ const PROTECTED_TOOLS = [
     },
   },
 ] as const;
+
+/** Tool names whose published input schema declares `x-mcp-header: 'Path'`. */
+export function deriveToolsWithPathHeader(
+  tools: ReadonlyArray<{
+    name: string;
+    inputSchema: { properties: Record<string, unknown> };
+  }>
+): Readonly<Record<string, true>> {
+  const result: Record<string, true> = {};
+  for (const tool of tools) {
+    const declaresPathHeader = Object.values(tool.inputSchema.properties).some(
+      property =>
+        typeof property === 'object' &&
+        property !== null &&
+        (property as Record<string, unknown>)['x-mcp-header'] === 'Path'
+    );
+    if (declaresPathHeader) {
+      result[tool.name] = true;
+    }
+  }
+  return result;
+}
+
+const TOOLS_WITH_PATH_HEADER = deriveToolsWithPathHeader([
+  ...TOOLS,
+  SEND_FEEDBACK_TOOL,
+  ...PROTECTED_TOOLS,
+]);
 
 /**
  * Whether this grant may use the OTP-protected admin and debug tools. Fail-closed

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createMcpHandler, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED } from './index';
+import {
+  createMcpHandler,
+  deriveToolsWithPathHeader,
+  SERVER_INFO,
+  SUPPORTED_PROTOCOL_VERSIONS_ORDERED,
+} from './index';
 import {
   decodeMcpHeaderValue,
   HEADER_MISMATCH_ERROR_CODE,
@@ -102,6 +107,94 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
     expect(body.result._meta[META_SERVER_INFO]).toEqual(SERVER_INFO);
     const callTool = body.result.tools.find(t => t.name === 'call');
     expect(callTool?.inputSchema.properties['path']?.['x-mcp-header']).toBe('Path');
+  });
+
+  it('classifies path-header tools solely from schema x-mcp-header annotations', () => {
+    const derived = deriveToolsWithPathHeader([
+      {
+        name: 'annotated',
+        inputSchema: {
+          properties: { path: { type: 'string', 'x-mcp-header': 'Path' } },
+        },
+      },
+      {
+        name: 'unannotated',
+        inputSchema: { properties: { path: { type: 'string' } } },
+      },
+      {
+        name: 'other_header',
+        inputSchema: {
+          properties: { path: { type: 'string', 'x-mcp-header': 'Other' } },
+        },
+      },
+    ]);
+    expect(derived).toEqual({ annotated: true });
+  });
+
+  it('derives Mcp-Param-Path recognition from each published tool schema annotation', async () => {
+    const catalog: Catalog = {
+      ...CATALOG,
+      'feedback.submit': {
+        path: 'feedback.submit',
+        kind: 'mutation',
+        summary: 'Submit feedback.',
+        inputSchema: {},
+        tags: ['feedback'],
+        searchBlob: 'feedback',
+      },
+    };
+    const fetchImpl = vi.fn(async () => Response.json({ result: { data: [{ id: 'org-1' }] } }));
+    const handler = createMcpHandler({
+      catalog,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl,
+    });
+
+    const listRes = await handler(modernRequest('tools/list'), AUTH);
+    const listed = (
+      (await listRes.json()) as {
+        result: {
+          tools: Array<{
+            name: string;
+            inputSchema: { properties: Record<string, Record<string, unknown>> };
+          }>;
+        };
+      }
+    ).result.tools;
+    expect(
+      listed.find(t => t.name === 'call')?.inputSchema.properties['path']?.['x-mcp-header']
+    ).toBe('Path');
+    expect(
+      listed.find(t => t.name === 'send_feedback')?.inputSchema.properties['path']?.['x-mcp-header']
+    ).toBeUndefined();
+
+    const callWithHeader = await handler(
+      modernRequest(
+        'tools/call',
+        { name: 'call', arguments: { path: 'organizations.list' } },
+        { 'Mcp-Name': 'call', 'Mcp-Param-Path': 'organizations.list' }
+      ),
+      AUTH
+    );
+    expect(callWithHeader.status).toBe(200);
+
+    // send_feedback has a `path` argument but no x-mcp-header annotation, so an
+    // unexpected Mcp-Param-Path header must still be rejected.
+    const feedbackWithHeader = await handler(
+      modernRequest(
+        'tools/call',
+        {
+          name: 'send_feedback',
+          arguments: { feedback_text: 'schema drift check', path: 'organizations.list' },
+        },
+        { 'Mcp-Name': 'send_feedback', 'Mcp-Param-Path': 'organizations.list' }
+      ),
+      AUTH
+    );
+    expect(feedbackWithHeader.status).toBe(400);
+    expect(((await feedbackWithHeader.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
   });
 
   it('validates SEP-2243 standard headers and custom Mcp-Param-Path on tools/call', async () => {

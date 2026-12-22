@@ -85,6 +85,27 @@ describe('the grant liveness read', () => {
     expect(answer.live.map(pair => pair.sid)).not.toContain(unasked);
   });
 
+  it('answers the exact asked sid casing for uppercase and mixed-case UUIDs', async () => {
+    const account = await insertAccount(owner);
+    const grant = await insertGrant(account);
+    const upper = grant.toUpperCase();
+    const mixed = grant.slice(0, 8).toUpperCase() + grant.slice(8);
+
+    const answer = await read()([
+      { user_id: account, sid: upper },
+      { user_id: account, sid: mixed },
+      { user_id: account, sid: upper },
+    ]);
+
+    expect(answer).toEqual({
+      live: [
+        { user_id: account, sid: upper },
+        { user_id: account, sid: mixed },
+      ],
+      held: [],
+    });
+  });
+
   it('leaves out a revoked grant, session or account, another client, and an expired grant', async () => {
     const account = await insertAccount(owner);
     const revoked = await insertGrant(account);

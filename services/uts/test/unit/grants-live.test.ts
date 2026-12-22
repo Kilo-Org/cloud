@@ -1,11 +1,12 @@
 import { UTS_GRANTS_LIVE_PATH, type GrantPair } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { IdentityStoreError } from '../../src/db/client';
+import { IdentityStoreError, type UtsDb } from '../../src/db/client';
 import {
   GRANTS_LIVE_DEADLINE_MS,
   MAX_GRANTS_LIVE_BODY_BYTES,
   type GrantsLiveDeps,
   handleGrantsLiveRequest,
+  readGrantsLive,
 } from '../../src/grants/live';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 
@@ -16,8 +17,14 @@ import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
  */
 
 const ISSUER = 'http://localhost:8800';
-const SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
-const OTHER_SID = '6a8f8e43-1d2f-4c84-9f62-0d6c4c1b2e33';
+// RFC 4122 example/test UUIDs; both include hex letters so case preservation is exercised.
+const SID = '123e4567-e89b-12d3-a456-426614174000';
+const OTHER_SID = '123e4567-e89b-12d3-a456-426614174001';
+
+/** Uppercases only the first hex letter so both cases are present. */
+function mixedCase(uuid: string): string {
+  return uuid.replace(/[a-f]/, char => char.toUpperCase());
+}
 
 /** The bearer a test sends: `<workload> <scope>`; the stub check reads it back. */
 const tokens: ServiceTokenVerifier = async (authorization, scope) => {
@@ -56,6 +63,28 @@ const PAIRS: GrantPair[] = [
   { user_id: 'user-b', sid: OTHER_SID },
 ];
 
+type GrantsLiveRow = {
+  user_id: string;
+  sid: string;
+  accountActive: boolean;
+  accountHeld: boolean;
+};
+
+function grantsDb(rows: GrantsLiveRow[]): UtsDb {
+  const builder = {
+    from: () => builder,
+    innerJoin: () => builder,
+    where: () => builder,
+    then<Result = unknown>(
+      onFulfilled?: (value: unknown) => Result,
+      onRejected?: (reason: unknown) => unknown
+    ) {
+      return Promise.resolve(rows).then(onFulfilled, onRejected);
+    },
+  };
+  return { selectDistinct: () => builder } as unknown as UtsDb;
+}
+
 describe('POST /internal/grants/live', () => {
   it('rejects a valid JSON body over the contract-derived cap before the liveness read', async () => {
     const request = new Request(post({ pairs: PAIRS }), {
@@ -66,6 +95,69 @@ describe('POST /internal/grants/live', () => {
     expect(response.status).toBe(400);
     expect(read).not.toHaveBeenCalled();
   });
+  it('projects matched rows back to every exact asked sid casing without duplicates', async () => {
+    const upper = SID.toUpperCase();
+    const mixed = mixedCase(SID);
+    const otherUpper = OTHER_SID.toUpperCase();
+    const otherMixed = mixedCase(OTHER_SID);
+    const db = grantsDb([
+      { user_id: 'user-a', sid: SID, accountActive: true, accountHeld: false },
+      { user_id: 'user-b', sid: OTHER_SID, accountActive: false, accountHeld: true },
+    ]);
+
+    const answer = await readGrantsLive(db, [
+      { user_id: 'user-a', sid: upper },
+      { user_id: 'user-a', sid: mixed },
+      { user_id: 'user-a', sid: upper },
+      { user_id: 'user-b', sid: otherUpper },
+      { user_id: 'user-b', sid: otherMixed },
+      { user_id: 'user-b', sid: otherUpper },
+    ]);
+
+    expect(answer).toEqual({
+      live: [
+        { user_id: 'user-a', sid: upper },
+        { user_id: 'user-a', sid: mixed },
+      ],
+      held: [
+        { user_id: 'user-b', sid: otherUpper },
+        { user_id: 'user-b', sid: otherMixed },
+      ],
+    });
+    const returned = [...answer.live, ...answer.held];
+    expect(new Set(returned).size).toBe(returned.length);
+  });
+
+  it('keeps user_id matching case-sensitive when projecting rows back', async () => {
+    const db = grantsDb([{ user_id: 'user-a', sid: SID, accountActive: true, accountHeld: false }]);
+    expect(await readGrantsLive(db, [{ user_id: 'USER-A', sid: SID.toUpperCase() }])).toEqual({
+      live: [],
+      held: [],
+    });
+  });
+
+  it('answers exact asked sid casing through POST /internal/grants/live', async () => {
+    const upper = SID.toUpperCase();
+    const otherMixed = mixedCase(OTHER_SID);
+    const db = grantsDb([
+      { user_id: 'user-a', sid: SID, accountActive: true, accountHeld: false },
+      { user_id: 'user-b', sid: OTHER_SID, accountActive: false, accountHeld: true },
+    ]);
+    const pairs: GrantPair[] = [
+      { user_id: 'user-a', sid: upper },
+      { user_id: 'user-b', sid: otherMixed },
+    ];
+    const response = await call(post({ pairs, held: true }), {
+      serviceTokens: tokens,
+      read: asked => readGrantsLive(db, asked),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      live: [{ user_id: 'user-a', sid: upper }],
+      held: [{ user_id: 'user-b', sid: otherMixed }],
+    });
+  });
+
   it('answers a maximum 200-pair batch with multi-byte subjects', async () => {
     // 255 characters per subject (the contract max), each a 3-byte UTF-8 character, so the
     // body is well over the old 64 KiB cap while still a valid maximum batch.

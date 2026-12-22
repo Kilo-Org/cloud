@@ -389,6 +389,9 @@ describe('api metrics sender, sts', () => {
       return { status: 'not_held' };
     });
     const { sender } = await loadSender({});
+    // Warm the lazy STS module before measuring so the timing covers the
+    // cold-token drop, not Jest's first evaluation of the dynamic import.
+    await import('./api-metrics-sts');
 
     sender.emitApiMetrics(params);
     const startedAt = performance.now();

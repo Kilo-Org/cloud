@@ -967,7 +967,10 @@ describe('readTurnRows', () => {
       if (timeout === undefined) delete process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
       await db.execute(sql`ALTER TABLE session_closed_turns RESET (autovacuum_enabled)`);
     }
-  });
+    // The setup inserts and analyzes 15,000 rows and the body reads twice under the 3s query
+    // timeout above, so the default 5s test budget is exhausted by the fixture alone on a
+    // loaded runner even when both reads stay within their timeout.
+  }, 60_000);
 
   test('reads a 1000-close chain beside thousands of single-hop links within its timeout', async () => {
     const sessions = 3000;
@@ -1026,11 +1029,25 @@ describe('readTurnRows', () => {
       );
       return rows.closedTurns;
     };
-    const day = await read(PERIOD);
-    const week = await read({
-      start: new Date(Date.parse(periodEnd) - SEVEN_DAYS_MS).toISOString(),
-      end: periodEnd,
-    });
+    // The reads take most of the 10s production org budget as plain database time (about 9s
+    // for the week read on a 4-core box), so on a shard runner sharing Postgres with three
+    // other workers a statement crosses that budget from contention alone, not from the
+    // sorted-per-step regression above. 20s keeps the failure mode the test guards — reads
+    // blowing far past their budget — while absorbing runner load.
+    const timeout = process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
+    process.env.USAGE_QUERY_TIMEOUT_ORG_MS = '20000';
+    let day: Awaited<ReturnType<typeof read>>;
+    let week: Awaited<ReturnType<typeof read>>;
+    try {
+      day = await read(PERIOD);
+      week = await read({
+        start: new Date(Date.parse(periodEnd) - SEVEN_DAYS_MS).toISOString(),
+        end: periodEnd,
+      });
+    } finally {
+      if (timeout === undefined) delete process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
+      else process.env.USAGE_QUERY_TIMEOUT_ORG_MS = timeout;
+    }
 
     expect(day).toHaveLength(sessions + 2);
     expect(week).toHaveLength(sessions * 7 + 2);

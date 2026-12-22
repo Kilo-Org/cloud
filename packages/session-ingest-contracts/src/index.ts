@@ -23,6 +23,7 @@ export * from './session-live-protocol';
 export * from './cloud-agent-session-scope';
 export * from './cloud-agent-worktree-scope';
 export * from './public-worktree-projection';
+export * from './hosted-workspace-pull-request';
 export * from './session-share';
 export * from './session-title';
 export * from './message-id';

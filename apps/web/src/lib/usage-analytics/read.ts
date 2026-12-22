@@ -3,6 +3,14 @@ import { sql, type SQL } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  resolveEffectiveOrganizationSsoPolicies,
+  type SsoProof,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -89,6 +97,51 @@ export async function ensureScopeAccess(
       message: 'Personal analytics can only filter to own user.',
     });
   }
+}
+
+/**
+ * The organizations an account-wide `include-orgs` read may include: live
+ * organizations where the caller currently holds direct or inherited
+ * membership, narrowed by the caller's SSO proof when the credential carries
+ * one. A personal-only delegated credential includes none.
+ */
+async function resolveIncludedOrganizationIds(ctx: TRPCContext): Promise<string[]> {
+  if (ctx.utsPersonalScopeOnly === true) return [];
+
+  const memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
+  const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
+  if (organizationIds.length === 0) return [];
+
+  let proof: SsoProof | null = null;
+  const sso = ctx.utsInteractiveSso;
+  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+    proof = interactiveSsoProof({
+      amr: sso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: sso.ssoOrganizationId,
+    });
+  } else if (ctx.browserSso !== undefined) {
+    proof = browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  if (proof === null) return organizationIds;
+
+  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
+  let policies: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicies>>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  return organizationIds.filter(organizationId => {
+    const policy = policies.get(organizationId.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -212,7 +265,12 @@ function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCo
  * organizations.
  */
 export type UsagePlan =
-  | { mode: 'rollup'; window: HourWindow; builtEnd: string }
+  | {
+      mode: 'rollup';
+      window: HourWindow;
+      builtEnd: string;
+      includedOrganizationIds?: string[];
+    }
   | { mode: 'live'; window: HourWindow; organizationIds: string[] };
 
 /**
@@ -243,6 +301,10 @@ export async function authorizeAndPlan(
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
     return window && { mode: 'live', window, organizationIds };
   }
+  const includedOrganizationIds =
+    !organizationIds && filters.personalScope === 'include-orgs'
+      ? await resolveIncludedOrganizationIds(ctx)
+      : undefined;
   let { coverage, builtEnd } = await readableCoverage();
   if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
     ({ coverage, builtEnd } = await readableCoverage({
@@ -271,7 +333,14 @@ export async function authorizeAndPlan(
     }
   }
   const window = resolveHourWindow(filters, coverage);
-  return window && { mode: 'rollup', window, builtEnd };
+  return (
+    window && {
+      mode: 'rollup',
+      window,
+      builtEnd,
+      ...(includedOrganizationIds !== undefined && { includedOrganizationIds }),
+    }
+  );
 }
 
 /**
@@ -356,8 +425,13 @@ export async function queryUsage(
       snapshot: true,
     },
     async (tx, { timeoutMs }) => {
-      const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
-      const scope = scopeConditions(filters, ctx.user.id, ids);
+      const includedOrganizationIds =
+        plan.mode === 'rollup' ? plan.includedOrganizationIds : undefined;
+      const ids = await resolveNumericIds(
+        tx,
+        scopeIdsToResolve(filters, ctx.user.id, includedOrganizationIds)
+      );
+      const scope = scopeConditions(filters, ctx.user.id, ids, includedOrganizationIds);
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);

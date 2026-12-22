@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 import {
   organization_membership_removals,
@@ -35,6 +35,21 @@ import {
 } from './usage-analytics-router';
 
 const createCaller = createCallerFactory(usageAnalyticsRouter);
+const mockSsoPolicyState = { fail: false };
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<
+    typeof import('@kilocode/web-shared/lib/organizations/organization-sso-policy')
+  >('@kilocode/web-shared/lib/organizations/organization-sso-policy');
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicies: (
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicies>
+    ) => {
+      if (mockSsoPolicyState.fail) return Promise.reject(new Error('SSO policy lookup failed'));
+      return actual.resolveEffectiveOrganizationSsoPolicies(...args);
+    },
+  };
+});
 
 type TestUser = Awaited<ReturnType<typeof insertTestUser>>;
 
@@ -99,6 +114,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  mockSsoPolicyState.fail = false;
   jest.restoreAllMocks();
   clearUsageCoverageCacheForTest();
 });
@@ -1065,6 +1081,78 @@ describe('scopes', () => {
 
   test('include-orgs reads all of the caller usage', async () => {
     await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
+  });
+
+  test('include-orgs excludes revoked memberships and soft-deleted organizations', async () => {
+    const revoked = await createTestOrganization('Revoked', user.id, 0);
+    const deleted = await createTestOrganization('Deleted', user.id, 0);
+    await orgUsage(user, revoked, 256);
+    await orgUsage(user, deleted, 512);
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, revoked.id),
+          eq(organization_memberships.kilo_user_id, user.id)
+        )
+      );
+    await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, deleted.id));
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
+  });
+
+  test('include-orgs includes organizations whose access is inherited from a parent', async () => {
+    const parent = await createTestOrganization('Inherited parent', user.id, 0);
+    const child = await createTestOrganization('Inherited child', other.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    await orgUsage(user, child, 256);
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(391);
+  });
+
+  test('include-orgs applies the live SSO policy to organization-attributed usage', async () => {
+    await db.insert(organization_sso_domains).values({
+      organization_id: orgA.id,
+      domain: `analytics-include-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      const input = { ...baseInput, personalScope: 'include-orgs' as const };
+      await expect(createCaller({ user, browserSso: {} }).getSummary(input)).resolves.toMatchObject(
+        { requestCount: 133 }
+      );
+      await expect(
+        createCaller({ user, browserSso: { ssoOrganizationId: orgA.id } }).getSummary(input)
+      ).resolves.toMatchObject({ requestCount: 135 });
+
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: undefined } }).getSummary(input)
+      ).resolves.toMatchObject({ requestCount: 133 });
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } }).getSummary(input)
+      ).resolves.toMatchObject({ requestCount: 135 });
+
+      mockSsoPolicyState.fail = true;
+      await expect(createCaller({ user, browserSso: {} }).getSummary(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+    } finally {
+      mockSsoPolicyState.fail = false;
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, orgA.id));
+    }
+  });
+
+  test('include-orgs reads personal usage only for a personal-only delegated credential', async () => {
+    await expect(
+      createCaller({ user, utsPersonalScopeOnly: true }).getSummary({
+        ...baseInput,
+        personalScope: 'include-orgs',
+      })
+    ).resolves.toMatchObject({ requestCount: 1 });
   });
 
   test('an organization in self view reads only the caller usage in it', async () => {

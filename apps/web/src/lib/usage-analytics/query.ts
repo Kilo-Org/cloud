@@ -455,7 +455,8 @@ export type NumericIds = {
 /** The text user ids and organization ids a request's scope and filters name. */
 export function scopeIdsToResolve(
   filters: UsageAnalyticsFilters,
-  ctxUserId: string
+  ctxUserId: string,
+  includedOrganizationIds: readonly string[] = []
 ): { userIds: string[]; organizationIds: string[] } {
   const userIds = new Set([...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])]);
   const multiOrg = (filters.organizationIds?.length ?? 0) > 0;
@@ -464,7 +465,7 @@ export function scopeIdsToResolve(
     ? (filters.organizationIds ?? [])
     : filters.organizationId
       ? [filters.organizationId]
-      : [];
+      : [...includedOrganizationIds];
   return { userIds: [...userIds], organizationIds: [...new Set(organizationIds)] };
 }
 
@@ -535,11 +536,17 @@ const ORGANIZATION_COLUMN = sql.raw('u.organization_numeric_id');
  * and usage without an account (a NULL user) never matches a user or
  * organization scope. Returns null when the scope can match no row, such as an
  * organization the replica does not have yet, so callers can skip the query.
+ *
+ * For an account-wide `include-orgs` read, `includedOrganizationIds` are the
+ * organizations the caller was authorized to include. Only personal usage and
+ * usage from those organizations matches; with none resolved, the read fails
+ * closed to personal usage only.
  */
 export function scopeConditions(
   filters: UsageAnalyticsFilters,
   ctxUserId: string,
-  ids: NumericIds
+  ids: NumericIds,
+  includedOrganizationIds?: readonly string[]
 ): SQL[] | null {
   const conditions: SQL[] = [];
   let matchesNothing = false;
@@ -571,6 +578,18 @@ export function scopeConditions(
     requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
     if (filters.personalScope === 'personal-only') {
       conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
+    } else if (filters.personalScope === 'include-orgs') {
+      const includedNumericIds = numericIdsOf(
+        ids.organizations,
+        includedOrganizationIds ?? []
+      ).sort((a, b) => a - b);
+      if (includedNumericIds.length === 0) {
+        conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
+      } else {
+        conditions.push(
+          sql`(${ORGANIZATION_COLUMN} IS NULL OR ${numericIn(ORGANIZATION_COLUMN, includedNumericIds)})`
+        );
+      }
     }
   }
   return matchesNothing ? null : conditions;

@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { TAXONOMY_ROUTE_KEYS } from '@kilocode/auto-routing-contracts';
 import { SUBTASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
@@ -87,8 +88,16 @@ async function readAnswerRows(
     granularity: 'day',
     ...filters,
   });
-  const ids = await resolveNumericIds(db, scopeIdsToResolve(parsed, as.id));
-  const scope = scopeConditions(parsed, as.id, ids);
+  const accountWide = !parsed.organizationId && (parsed.organizationIds?.length ?? 0) === 0;
+  const includedOrganizationIds =
+    accountWide && parsed.personalScope === 'include-orgs'
+      ? (await loadEffectiveMembershipRowsForUser(as.id)).map(row => row.organizationId)
+      : undefined;
+  const ids = await resolveNumericIds(
+    db,
+    scopeIdsToResolve(parsed, as.id, includedOrganizationIds)
+  );
+  const scope = scopeConditions(parsed, as.id, ids, includedOrganizationIds);
   if (!scope) throw new Error('empty scope');
   const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(parsed, mode)];
   const source = savingsRowSource(start)(
@@ -207,7 +216,7 @@ describe('savingsRowSource', () => {
     expect(await costs({ organizationId: orgA.id })).toEqual([2]);
     expect(await costs({ ...orgWide, autoModels: [EFFICIENT] })).toEqual([2]);
     expect(await costs({ organizationIds: [orgA.id, orgB.id] })).toEqual([2, 4, 8]);
-    expect(await costs({ personalScope: 'include-orgs' }, other)).toEqual([4, 8]);
+    expect(await costs({ personalScope: 'include-orgs' }, other)).toEqual([8]);
   });
 
   test('applies the read scope on every rollup segment', async () => {

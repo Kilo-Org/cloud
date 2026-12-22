@@ -1,12 +1,16 @@
 import { describe, expect, test } from '@jest/globals';
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
   planRollupSegments,
   rollupReadCoverage,
+  scopeConditions,
   splitAtBuiltEnd,
   type RollupSegment,
 } from '@/lib/usage-analytics/query';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
+import { UsageAnalyticsFiltersSchema } from '@/routers/usage-analytics-schemas';
 
 const HOUR_MS = 60 * 60 * 1000;
 const NOW_MS = Date.parse('2026-12-15T12:30:00.000Z');
@@ -79,6 +83,47 @@ function hourly(start: string, end: string): RollupSegment {
 function daily(start: string, end: string): RollupSegment {
   return { table: 'usage_daily', start, end };
 }
+
+describe('scopeConditions include-orgs', () => {
+  const filters = UsageAnalyticsFiltersSchema.parse({
+    startDate: '2026-11-10T00:00:00.000Z',
+    endDate: '2026-11-11T00:00:00.000Z',
+    granularity: 'day',
+    personalScope: 'include-orgs',
+  });
+  const ids = {
+    users: new Map([['user-1', 1]]),
+    organizations: new Map([
+      ['org-1', 2],
+      ['org-2', 3],
+    ]),
+  };
+  const dialect = new PgDialect();
+  const queryOf = (conditions: ReturnType<typeof scopeConditions>) => {
+    if (!conditions) throw new Error('Expected scope conditions');
+    return dialect.sqlToQuery(sql.join(conditions, sql` AND `));
+  };
+
+  test('restricts organization-attributed rows to the included organizations', () => {
+    const query = queryOf(scopeConditions(filters, 'user-1', ids, ['org-1']));
+
+    expect(query.sql).toContain(
+      '(u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY'
+    );
+    expect(query.params).toEqual([[1], [2]]);
+  });
+
+  test.each([
+    ['none', []],
+    ['unresolved ids', ['missing-org']],
+  ])('fails closed to personal usage with %s included organizations', (_name, included) => {
+    const query = queryOf(scopeConditions(filters, 'user-1', ids, included));
+
+    expect(query.sql).toContain('u.organization_numeric_id IS NULL');
+    expect(query.sql).not.toContain('u.organization_numeric_id = ANY');
+    expect(query.params).toEqual([[1]]);
+  });
+});
 
 describe('planRollupSegments', () => {
   test('reads the whole window from usage_hourly when no day is built', () => {

@@ -829,7 +829,10 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       [
         "usage-read-sql-owner",
       ],
-      [],
+      [
+        "<organization>",
+        "<sales-demo-organization>",
+      ],
     ],
     "sql": "
       SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
@@ -873,6 +876,10 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       "2026-12-15T12:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
       256,
       256,
@@ -924,6 +931,10 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "",
       15,
     ],
@@ -945,7 +956,7 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -988,22 +999,22 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $4) AS model,
-      left(mu.requested_model, $5) AS requested_model,
+      left(mu.model, $5) AS model,
+      left(mu.requested_model, $6) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $6) AS provider,
-      left(mu.inference_provider, $7) AS inference_provider,
+      left(mu.provider, $7) AS provider,
+      left(mu.inference_provider, $8) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $8) AS project,
+      left(mu.project_id, $9) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -1012,10 +1023,10 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -1024,23 +1035,23 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $17
+      AND meta.created_at < $18
+    WHERE mu.created_at >= $19
+      AND mu.created_at < $20
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $21) u
+      WHERE u.user_numeric_id = ANY($22::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($23::int[]))) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_organization_numeric_id.id::text, $22) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT COALESCE(l_organization_numeric_id.id::text, $24) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN organizations l_organization_numeric_id ON l_organization_numeric_id.organization_numeric_id = agg.d_organization_numeric_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $23
+    LIMIT $25
   ",
   },
   {
@@ -1050,10 +1061,18 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "2026-12-15T12:00:00.000Z",
       "2026-12-15T13:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
       "",
       15,
@@ -1076,18 +1095,18 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $4::timestamptz AND u.hour < $5::timestamptz AND u.user_numeric_id = ANY($6::int[])) u
+      WHERE u.hour >= $5::timestamptz AND u.hour < $6::timestamptz AND u.user_numeric_id = ANY($7::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($8::int[]))) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_organization_numeric_id.id::text, $7) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT COALESCE(l_organization_numeric_id.id::text, $9) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN organizations l_organization_numeric_id ON l_organization_numeric_id.organization_numeric_id = agg.d_organization_numeric_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $8
+    LIMIT $10
   ",
   },
 ]
@@ -1766,7 +1785,10 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       [
         "usage-read-sql-owner",
       ],
-      [],
+      [
+        "<organization>",
+        "<sales-demo-organization>",
+      ],
     ],
     "sql": "
       SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
@@ -1810,6 +1832,10 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       "2026-12-15T12:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
       256,
       256,
@@ -1861,6 +1887,10 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
     ],
     "sql": "
           SELECT
@@ -1883,7 +1913,7 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
           FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -1926,22 +1956,22 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $4) AS model,
-      left(mu.requested_model, $5) AS requested_model,
+      left(mu.model, $5) AS model,
+      left(mu.requested_model, $6) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $6) AS provider,
-      left(mu.inference_provider, $7) AS inference_provider,
+      left(mu.provider, $7) AS provider,
+      left(mu.inference_provider, $8) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $8) AS project,
+      left(mu.project_id, $9) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -1950,10 +1980,10 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -1962,15 +1992,15 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $17
+      AND meta.created_at < $18
+    WHERE mu.created_at >= $19
+      AND mu.created_at < $20
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $21) u
+      WHERE u.user_numeric_id = ANY($22::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($23::int[]))) u
         ",
   },
   {
@@ -1980,10 +2010,18 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "2026-12-15T12:00:00.000Z",
       "2026-12-15T13:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
     ],
     "sql": "
@@ -2007,10 +2045,10 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
           FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $4::timestamptz AND u.hour < $5::timestamptz AND u.user_numeric_id = ANY($6::int[])) u
+      WHERE u.hour >= $5::timestamptz AND u.hour < $6::timestamptz AND u.user_numeric_id = ANY($7::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($8::int[]))) u
         ",
   },
 ]
@@ -4799,7 +4837,10 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       [
         "usage-read-sql-owner",
       ],
-      [],
+      [
+        "<organization>",
+        "<sales-demo-organization>",
+      ],
     ],
     "sql": "
       SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
@@ -4843,6 +4884,10 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       "2026-12-15T12:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
       256,
       256,
@@ -4894,6 +4939,10 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "",
       15,
     ],
@@ -4915,7 +4964,7 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -4958,22 +5007,22 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $4) AS model,
-      left(mu.requested_model, $5) AS requested_model,
+      left(mu.model, $5) AS model,
+      left(mu.requested_model, $6) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $6) AS provider,
-      left(mu.inference_provider, $7) AS inference_provider,
+      left(mu.provider, $7) AS provider,
+      left(mu.inference_provider, $8) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $8) AS project,
+      left(mu.project_id, $9) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -4982,10 +5031,10 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -4994,23 +5043,23 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $17
+      AND meta.created_at < $18
+    WHERE mu.created_at >= $19
+      AND mu.created_at < $20
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $21) u
+      WHERE u.user_numeric_id = ANY($22::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($23::int[]))) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_organization_numeric_id.id::text, $22) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT COALESCE(l_organization_numeric_id.id::text, $24) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN organizations l_organization_numeric_id ON l_organization_numeric_id.organization_numeric_id = agg.d_organization_numeric_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $23
+    LIMIT $25
   ",
   },
 ]
@@ -5584,7 +5633,10 @@ exports[`the mixed plan summary, personal 1`] = `
       [
         "usage-read-sql-owner",
       ],
-      [],
+      [
+        "<organization>",
+        "<sales-demo-organization>",
+      ],
     ],
     "sql": "
       SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
@@ -5628,6 +5680,10 @@ exports[`the mixed plan summary, personal 1`] = `
       "2026-12-15T12:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
       256,
       256,
@@ -5679,6 +5735,10 @@ exports[`the mixed plan summary, personal 1`] = `
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
     ],
     "sql": "
           SELECT
@@ -5701,7 +5761,7 @@ exports[`the mixed plan summary, personal 1`] = `
           FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -5744,22 +5804,22 @@ exports[`the mixed plan summary, personal 1`] = `
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $4) AS model,
-      left(mu.requested_model, $5) AS requested_model,
+      left(mu.model, $5) AS model,
+      left(mu.requested_model, $6) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $6) AS provider,
-      left(mu.inference_provider, $7) AS inference_provider,
+      left(mu.provider, $7) AS provider,
+      left(mu.inference_provider, $8) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $8) AS project,
+      left(mu.project_id, $9) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -5768,10 +5828,10 @@ exports[`the mixed plan summary, personal 1`] = `
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -5780,15 +5840,15 @@ exports[`the mixed plan summary, personal 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $17
+      AND meta.created_at < $18
+    WHERE mu.created_at >= $19
+      AND mu.created_at < $20
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $21) u
+      WHERE u.user_numeric_id = ANY($22::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($23::int[]))) u
         ",
   },
 ]
@@ -7881,7 +7941,10 @@ exports[`the rollup plan breakdown by organization, personal 1`] = `
       [
         "usage-read-sql-owner",
       ],
-      [],
+      [
+        "<organization>",
+        "<sales-demo-organization>",
+      ],
     ],
     "sql": "
       SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
@@ -7922,15 +7985,27 @@ exports[`the rollup plan breakdown by organization, personal 1`] = `
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "2026-11-10",
       "2026-11-11",
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "2026-11-11T00:00:00.000Z",
       "2026-11-12T00:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
       "",
       15,
@@ -7953,21 +8028,21 @@ exports[`the rollup plan breakdown by organization, personal 1`] = `
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
     SELECT (u.day::timestamp AT TIME ZONE 'UTC') AS hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
     FROM usage_daily u
-    WHERE u.day >= $4::date AND u.day < $5::date AND u.user_numeric_id = ANY($6::int[]) UNION ALL 
+    WHERE u.day >= $5::date AND u.day < $6::date AND u.user_numeric_id = ANY($7::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($8::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $7::timestamptz AND u.hour < $8::timestamptz AND u.user_numeric_id = ANY($9::int[])) u
+      WHERE u.hour >= $9::timestamptz AND u.hour < $10::timestamptz AND u.user_numeric_id = ANY($11::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($12::int[]))) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_organization_numeric_id.id::text, $10) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT COALESCE(l_organization_numeric_id.id::text, $13) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN organizations l_organization_numeric_id ON l_organization_numeric_id.organization_numeric_id = agg.d_organization_numeric_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $11
+    LIMIT $14
   ",
   },
 ]
@@ -8295,7 +8370,10 @@ exports[`the rollup plan summary, personal 1`] = `
       [
         "usage-read-sql-owner",
       ],
-      [],
+      [
+        "<organization>",
+        "<sales-demo-organization>",
+      ],
     ],
     "sql": "
       SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
@@ -8336,15 +8414,27 @@ exports[`the rollup plan summary, personal 1`] = `
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "2026-11-10",
       "2026-11-11",
       [
         91000001,
       ],
+      [
+        92000001,
+        92000002,
+      ],
       "2026-11-11T00:00:00.000Z",
       "2026-11-12T00:00:00.000Z",
       [
         91000001,
+      ],
+      [
+        92000001,
+        92000002,
       ],
     ],
     "sql": "
@@ -8368,13 +8458,13 @@ exports[`the rollup plan summary, personal 1`] = `
           FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.user_numeric_id = ANY($3::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($4::int[])) UNION ALL 
     SELECT (u.day::timestamp AT TIME ZONE 'UTC') AS hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
     FROM usage_daily u
-    WHERE u.day >= $4::date AND u.day < $5::date AND u.user_numeric_id = ANY($6::int[]) UNION ALL 
+    WHERE u.day >= $5::date AND u.day < $6::date AND u.user_numeric_id = ANY($7::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($8::int[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $7::timestamptz AND u.hour < $8::timestamptz AND u.user_numeric_id = ANY($9::int[])) u
+      WHERE u.hour >= $9::timestamptz AND u.hour < $10::timestamptz AND u.user_numeric_id = ANY($11::int[]) AND (u.organization_numeric_id IS NULL OR u.organization_numeric_id = ANY($12::int[]))) u
         ",
   },
 ]

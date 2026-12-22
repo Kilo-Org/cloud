@@ -1573,9 +1573,14 @@ describe('handleGitHubWebhook', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'standard', {
-      includeEligibleRolelessOrganizationWorkflow: true,
-    });
+    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith(
+      'github',
+      '98765',
+      'standard',
+      {
+        includeEligibleRolelessOrganizationWorkflow: true,
+      }
+    );
     expect(mockHandleRepositoryRenamed).toHaveBeenCalledWith(
       expect.objectContaining(payload),
       'standard'

@@ -7,6 +7,10 @@ const DEFAULT_MAX_DELAY_MS = 4_000;
 const RETRYABLE_STATUS_CODES = new Set([429]);
 const NO_BODY_STATUS_CODES = new Set([204, 205, 304]);
 const REQUEST_GRANT_RETRY_DELAY_MS = 30_000;
+const MIN_RENEWAL_DELAY_MS = 1_000;
+const SHORT_RENEWAL_BACKOFF_BASE_MS = 1_000;
+const SHORT_RENEWAL_BACKOFF_MAX_MS = 30_000;
+const MAX_SHORT_RENEWAL_BACKOFF_EXPONENT = 30;
 const CANCELLED = Symbol('sandbox-transfer-cancelled');
 type Cancelled = typeof CANCELLED;
 
@@ -206,6 +210,7 @@ export function createSandboxTransferClient(
   const stopController = new AbortController();
   let renewalTimer: ReturnType<typeof setTimeout> | undefined;
   let renewing: Promise<boolean> | undefined;
+  let shortRenewalBackoff = 0;
 
   function isAborted(signal: AbortSignal | undefined): boolean {
     return stopped || stopController.signal.aborted || signal?.aborted === true;
@@ -298,33 +303,61 @@ export function createSandboxTransferClient(
     }
   }
 
-  function scheduleRenewal(): void {
+  function shortRenewalBackoffDelay(): number {
+    const exponent = Math.max(
+      0,
+      Math.min(MAX_SHORT_RENEWAL_BACKOFF_EXPONENT, shortRenewalBackoff - 1)
+    );
+    const baseDelay = Math.min(
+      SHORT_RENEWAL_BACKOFF_MAX_MS,
+      SHORT_RENEWAL_BACKOFF_BASE_MS * 2 ** exponent
+    );
+    return baseDelay + Math.floor(random() * SHORT_RENEWAL_BACKOFF_BASE_MS);
+  }
+
+  function scheduleRenewalAfterDelay(delay: number): void {
+    renewalTimer = setTimer(() => {
+      renewalTimer = undefined;
+      void renew().then(renewed => {
+        if (!renewed && connected) scheduleRenewalRetry();
+      });
+    }, delay);
+    renewalTimer.unref?.();
+  }
+
+  function scheduleRenewal(source: 'connect' | 'renew'): void {
     clearRenewalTimer();
     if (stopped || !connected || options.renewGrant === undefined || renewing !== undefined) return;
     const activeGrant = current;
     if (activeGrant === undefined) {
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
-      return;
-    }
-    const remaining = activeGrant.expiresAt - now();
-    if (remaining <= 0) {
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
-      return;
-    }
-    renewalTimer = setTimer(
-      () => {
-        renewalTimer = undefined;
+      if (source === 'connect') {
         void renew().then(renewed => {
           if (!renewed && connected) scheduleRenewalRetry();
         });
-      },
-      Math.max(0, Math.floor(remaining / 2))
-    );
-    renewalTimer.unref?.();
+        return;
+      }
+      shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
+      scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
+      return;
+    }
+    const remaining = activeGrant.expiresAt - now();
+    const halfLife = Math.floor(remaining / 2);
+    const healthy = Number.isFinite(remaining) && remaining > 0 && halfLife >= MIN_RENEWAL_DELAY_MS;
+    if (healthy) {
+      shortRenewalBackoff = 0;
+      scheduleRenewalAfterDelay(halfLife);
+      return;
+    }
+    if (source === 'connect' && shortRenewalBackoff === 0 && remaining <= 0) {
+      void renew().then(renewed => {
+        if (!renewed && connected) scheduleRenewalRetry();
+      });
+      return;
+    }
+    if (source === 'renew' || shortRenewalBackoff === 0) {
+      shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
+    }
+    scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
   }
 
   function scheduleRenewalRetry(): void {
@@ -372,7 +405,7 @@ export function createSandboxTransferClient(
       )
       .finally(() => {
         renewing = undefined;
-        if (renewed) scheduleRenewal();
+        if (renewed) scheduleRenewal('renew');
       });
     return renewing;
   }
@@ -594,9 +627,14 @@ export function createSandboxTransferClient(
       return request('DELETE', path, input);
     },
     setConnected(next) {
-      connected = next;
-      if (connected) scheduleRenewal();
-      else clearRenewalTimer();
+      if (next) {
+        if (connected) return;
+        connected = true;
+        scheduleRenewal('connect');
+      } else {
+        connected = false;
+        clearRenewalTimer();
+      }
     },
     currentGrant() {
       return current;

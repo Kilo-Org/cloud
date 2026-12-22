@@ -4,6 +4,7 @@ import {
   sandboxTransferArchivePath,
   sandboxTransferPath,
   type SandboxTransferClientOptions,
+  type SandboxTransferGrant,
 } from './sandbox-transfer-client.js';
 
 const baseUrl = 'https://worker.example/sandbox-transfer/a/b/c';
@@ -64,6 +65,57 @@ function stalledJsonResponse(): Response {
     }),
     { headers: { 'content-type': 'application/json' } }
   );
+}
+
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 4_294_967_296;
+  };
+}
+
+type FakeTimer = {
+  id: number;
+  fn: () => void;
+  ms: number;
+  cleared: boolean;
+};
+
+function fakeTimers() {
+  let nextId = 1;
+  const timers: FakeTimer[] = [];
+  const active = (): FakeTimer[] => timers.filter(timer => !timer.cleared);
+  return {
+    timers,
+    active,
+    run(timer: FakeTimer): void {
+      timer.cleared = true;
+      timer.fn();
+    },
+    setTimeout: ((fn: () => void, ms: number) => {
+      const timer: FakeTimer = { id: nextId++, fn, ms, cleared: false };
+      timers.push(timer);
+      return timer;
+    }) as unknown as typeof setTimeout,
+    clearTimeout: ((handle: FakeTimer | undefined) => {
+      if (handle !== undefined) handle.cleared = true;
+    }) as unknown as typeof clearTimeout,
+  };
+}
+
+function controlledRenewals() {
+  const deferreds: Array<ReturnType<typeof deferred<SandboxTransferGrant>>> = [];
+  const renewGrant = vi.fn(() => {
+    const next = deferred<SandboxTransferGrant>();
+    deferreds.push(next);
+    return next.promise;
+  });
+  return { renewGrant, deferreds };
+}
+
+async function flushMicrotasks(turns = 20): Promise<void> {
+  for (let index = 0; index < turns; index += 1) await Promise.resolve();
 }
 
 function client(overrides: Partial<SandboxTransferClientOptions> = {}) {
@@ -287,6 +339,227 @@ describe('sandbox transfer client', () => {
       grant: 'grant-one',
     });
     expect(renewGrant).not.toHaveBeenCalled();
+  });
+
+  it('backs off after an expired renewal instead of immediately renewing in a loop', async () => {
+    const timers = fakeTimers();
+    const random = seededRandom(0x51ed);
+    const { renewGrant, deferreds } = controlledRenewals();
+    const subject = createSandboxTransferClient({
+      baseUrl,
+      grant: 'launch-grant',
+      expiresAt: 9_000,
+      renewGrant,
+      now: () => 10_000,
+      random,
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+    });
+    try {
+      subject.setConnected(true);
+      expect(renewGrant).toHaveBeenCalledTimes(1);
+
+      deferreds[0]?.resolve({ grant: 'expired-grant', expiresAt: 9_000 });
+      await flushMicrotasks();
+
+      expect(renewGrant).toHaveBeenCalledTimes(1);
+      const scheduled = timers.active();
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0]?.ms).toBeGreaterThanOrEqual(1_000);
+      expect(scheduled[0]?.ms).toBeLessThan(2_000);
+
+      subject.setConnected(false);
+      expect(timers.active()).toHaveLength(0);
+
+      subject.setConnected(true);
+      expect(renewGrant).toHaveBeenCalledTimes(1);
+      expect(timers.active()).toHaveLength(1);
+
+      subject.setConnected(true);
+      expect(renewGrant).toHaveBeenCalledTimes(1);
+      expect(timers.active()).toHaveLength(1);
+    } finally {
+      subject.stop();
+    }
+    expect(timers.active()).toHaveLength(0);
+  });
+
+  it('does not schedule a zero-delay renewal for a nearly-expired launch grant', () => {
+    const timers = fakeTimers();
+    const { renewGrant } = controlledRenewals();
+    const subject = createSandboxTransferClient({
+      baseUrl,
+      grant: 'launch-grant',
+      expiresAt: 10_001,
+      renewGrant,
+      now: () => 10_000,
+      random: seededRandom(0x1234),
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+    });
+    try {
+      subject.setConnected(true);
+      expect(renewGrant).not.toHaveBeenCalled();
+      const scheduled = timers.active();
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0]?.ms).toBeGreaterThanOrEqual(1_000);
+      expect(scheduled[0]?.ms).toBeLessThan(2_000);
+    } finally {
+      subject.stop();
+    }
+    expect(timers.active()).toHaveLength(0);
+  });
+
+  it('uses seeded jitter and caps exponential backoff across short renewals', async () => {
+    const timers = fakeTimers();
+    const rng = seededRandom(0xc0ffee);
+    const randomValues: number[] = [];
+    const random = (): number => {
+      const value = rng();
+      randomValues.push(value);
+      return value;
+    };
+    const { renewGrant, deferreds } = controlledRenewals();
+    const subject = createSandboxTransferClient({
+      baseUrl,
+      grant: 'launch-grant',
+      expiresAt: 9_000,
+      renewGrant,
+      now: () => 10_000,
+      random,
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+    });
+    const shortGrants: SandboxTransferGrant[] = [
+      { grant: 'expired', expiresAt: 9_000 },
+      { grant: 'nearly-expired', expiresAt: 10_001 },
+      { grant: 'non-finite-nan', expiresAt: Number.NaN },
+      { grant: 'non-finite-infinity', expiresAt: Number.POSITIVE_INFINITY },
+      { grant: 'expired-again', expiresAt: 9_500 },
+      { grant: 'nearly-expired-again', expiresAt: 10_001 },
+      { grant: 'non-finite-again', expiresAt: Number.NEGATIVE_INFINITY },
+    ];
+    const expectedBaseDelays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+    try {
+      subject.setConnected(true);
+      expect(renewGrant).toHaveBeenCalledTimes(1);
+
+      for (let index = 0; index < shortGrants.length; index += 1) {
+        deferreds[index]?.resolve(shortGrants[index]!);
+        await flushMicrotasks();
+
+        expect(renewGrant).toHaveBeenCalledTimes(index + 1);
+        const scheduled = timers.active();
+        expect(scheduled).toHaveLength(1);
+        const expectedDelay = expectedBaseDelays[index]! + Math.floor(randomValues[index]! * 1_000);
+        expect(scheduled[0]?.ms).toBe(expectedDelay);
+        expect(scheduled[0]?.ms).toBeGreaterThanOrEqual(expectedBaseDelays[index]!);
+
+        if (index < shortGrants.length - 1) {
+          timers.run(scheduled[0]!);
+          await flushMicrotasks();
+          expect(renewGrant).toHaveBeenCalledTimes(index + 2);
+        }
+      }
+    } finally {
+      subject.stop();
+    }
+    expect(timers.active()).toHaveLength(0);
+  });
+
+  it('keeps the short-renewal backoff strictly positive when random returns zero', async () => {
+    const timers = fakeTimers();
+    const { renewGrant, deferreds } = controlledRenewals();
+    const subject = createSandboxTransferClient({
+      baseUrl,
+      grant: 'launch-grant',
+      expiresAt: 9_000,
+      renewGrant,
+      now: () => 10_000,
+      random: () => 0,
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+    });
+    try {
+      subject.setConnected(true);
+      deferreds[0]?.resolve({ grant: 'expired', expiresAt: 9_000 });
+      await flushMicrotasks();
+
+      expect(renewGrant).toHaveBeenCalledTimes(1);
+      const scheduled = timers.active();
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0]?.ms).toBe(1_000);
+    } finally {
+      subject.stop();
+    }
+    expect(timers.active()).toHaveLength(0);
+  });
+
+  it('resumes half-lifetime scheduling and resets backoff after a healthy renewal', async () => {
+    const timers = fakeTimers();
+    const rng = seededRandom(0xbeef);
+    const randomValues: number[] = [];
+    const random = (): number => {
+      const value = rng();
+      randomValues.push(value);
+      return value;
+    };
+    const { renewGrant, deferreds } = controlledRenewals();
+    const subject = createSandboxTransferClient({
+      baseUrl,
+      grant: 'launch-grant',
+      expiresAt: 9_000,
+      renewGrant,
+      now: () => 10_000,
+      random,
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+    });
+    try {
+      subject.setConnected(true);
+      deferreds[0]?.resolve({ grant: 'expired-one', expiresAt: 9_000 });
+      await flushMicrotasks();
+
+      for (let index = 1; index <= 2; index += 1) {
+        const scheduled = timers.active();
+        expect(scheduled).toHaveLength(1);
+        timers.run(scheduled[0]!);
+        await flushMicrotasks();
+        expect(renewGrant).toHaveBeenCalledTimes(index + 1);
+        deferreds[index]?.resolve({
+          grant: index === 2 ? 'nearly-expired' : 'non-finite',
+          expiresAt: index === 2 ? 10_001 : Number.NaN,
+        });
+        await flushMicrotasks();
+      }
+      expect(renewGrant).toHaveBeenCalledTimes(3);
+      const thirdShortTimer = timers.active();
+      expect(thirdShortTimer).toHaveLength(1);
+      expect(thirdShortTimer[0]?.ms).toBe(4_000 + Math.floor(randomValues[2]! * 1_000));
+
+      timers.run(thirdShortTimer[0]!);
+      await flushMicrotasks();
+      expect(renewGrant).toHaveBeenCalledTimes(4);
+      deferreds[3]?.resolve({ grant: 'healthy', expiresAt: 15_000 });
+      await flushMicrotasks();
+
+      const healthyTimer = timers.active();
+      expect(healthyTimer).toHaveLength(1);
+      expect(healthyTimer[0]?.ms).toBe(2_500);
+
+      timers.run(healthyTimer[0]!);
+      await flushMicrotasks();
+      expect(renewGrant).toHaveBeenCalledTimes(5);
+      deferreds[4]?.resolve({ grant: 'short-after-healthy', expiresAt: 9_000 });
+      await flushMicrotasks();
+
+      const resetBackoffTimer = timers.active();
+      expect(resetBackoffTimer).toHaveLength(1);
+      expect(resetBackoffTimer[0]?.ms).toBe(1_000 + Math.floor(randomValues[3]! * 1_000));
+    } finally {
+      subject.stop();
+    }
+    expect(timers.active()).toHaveLength(0);
   });
 
   it('renews at half of the grant lifetime while connected', async () => {

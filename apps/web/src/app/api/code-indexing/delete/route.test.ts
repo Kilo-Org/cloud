@@ -310,6 +310,36 @@ describe('POST /api/code-indexing/delete', () => {
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
   });
 
+  test('returns the UTS discovery challenge on an anonymous 401 and changes nothing', async () => {
+    const challenge =
+      'Bearer resource_metadata="https://api.example.test/.well-known/oauth-protected-resource"';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Unauthorized' },
+        { status: 401, headers: { 'www-authenticate': challenge, 'cache-control': 'no-store' } }
+      ),
+      utsDiscoveryChallenge: true,
+    });
+
+    const response = await POST(
+      createRequest(JSON.stringify({ organizationId: organization.id, projectId: 'acme/app' }))
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(challenge);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      error: 'User not authenticated - no user to set on context',
+      message: 'User not authenticated - no user to set on context',
+    });
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ uts: expect.any(Object) })
+    );
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
   test('returns a selected UTS session 503 unchanged, without deleting', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,

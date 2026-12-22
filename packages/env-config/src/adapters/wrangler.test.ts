@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadManifest } from '../load';
+import { syncTrackedFiles } from '../reconcile';
 import {
   parseJsonc,
   readWranglerRawVars,
@@ -6,6 +11,26 @@ import {
   readWranglerVars,
   updateWranglerVars,
 } from './wrangler';
+
+const tempDirs: string[] = [];
+
+function writeTempFiles(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-wrangler-'));
+  tempDirs.push(dir);
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = path.join(dir, relPath);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, content, 'utf8');
+  }
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const SAMPLE_WRANGLER = `{
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -166,9 +191,7 @@ describe('wrangler JSONC adapter', () => {
       '    "KEEP": "keep",',
       '    // hidden stray start\r"STRAY": "injected",\r',
       '    "OVERRIDE": "old",',
-      '    // hidden override start\r"OVERRIDE": "injected",\r',
-      '    "DUP": "first",',
-      '    // hidden duplicate start\r"DUP": "second"\r',
+      '    // hidden added start\r"ADDED": "injected"\r',
       '  },',
       '  // crlf comment\r',
       '  "main": "src/index.ts"',
@@ -178,29 +201,26 @@ describe('wrangler JSONC adapter', () => {
     const parsed = parseJsonc(source) as { vars: Record<string, unknown>; main: string };
     expect(parsed.main).toBe('src/index.ts');
     expect(parsed.vars.STRAY).toBe('injected');
-    expect(parsed.vars.OVERRIDE).toBe('injected');
-    expect(parsed.vars.DUP).toBe('second');
 
     expect(readWranglerVarEntries(source).get('STRAY')).toEqual({
       value: 'injected',
       isStringLiteral: true,
     });
-    expect(readWranglerRawVars(source).get('DUP')).toBe('second');
-    expect(readWranglerVars(source).get('OVERRIDE')).toBe('injected');
+    expect(readWranglerRawVars(source).get('ADDED')).toBe('injected');
+    expect(readWranglerVars(source).get('OVERRIDE')).toBe('old');
 
     const desired = new Map([
       ['KEEP', 'keep'],
       ['OVERRIDE', 'managed'],
-      ['DUP', 'managed-dup'],
     ]);
     const updated = updateWranglerVars(source, desired);
     expect(updated).toContain('// hidden stray start');
-    expect(updated).toContain('// hidden override start');
+    expect(updated).toContain('// hidden added start');
     expect(updated).toContain('// crlf comment');
     expect(readWranglerVars(updated)).toEqual(desired);
     expect(parseJsonc(updated)).toEqual({
       name: 'demo',
-      vars: { KEEP: 'keep', OVERRIDE: 'managed', DUP: 'managed-dup' },
+      vars: { KEEP: 'keep', OVERRIDE: 'managed' },
       main: 'src/index.ts',
     });
   });
@@ -217,25 +237,119 @@ describe('wrangler JSONC adapter', () => {
     expect(() => readWranglerVars(src, '__proto__')).toThrow(/does not define env\.__proto__/);
   });
 
-  it('fails closed when duplicate JSONC blocks drift from the manifest without needing an edit', () => {
+  it('rejects duplicate JSONC object keys at any nesting depth', () => {
+    expect(() => parseJsonc('{"vars":{"A":"1"},"vars":{"A":"2"}}')).toThrow(
+      /Duplicate JSONC object key 'vars'/
+    );
+    expect(() => parseJsonc('{"vars":{"A":"1","A":"2"}}')).toThrow(
+      /Duplicate JSONC object key 'A'/
+    );
+    expect(() => parseJsonc('{"vars":{},"\\u0076ars":{}}')).toThrow(
+      /Duplicate JSONC object key 'vars'/
+    );
+    expect(() => parseJsonc('{"arr":[{"a":1,"a":2}]}')).toThrow(/Duplicate JSONC object key 'a'/);
+    expect(() => parseJsonc('{"vars":{"A":"1",\r// hidden\r"A":"2"\r}}')).toThrow(
+      /Duplicate JSONC object key 'A'/
+    );
+  });
+
+  it('fails closed when duplicate wrangler blocks or inner var keys match the manifest last', () => {
     const duplicateVars = `{
   "name": "demo",
+  "vars": { "APP_URL": "https://unauthorized.example" },
   "vars": { "APP_URL": "https://app.kilo.ai" },
-  "vars": { "APP_URL": "https://drifted.example" },
 }
 `;
     expect(() =>
       updateWranglerVars(duplicateVars, new Map([['APP_URL', 'https://app.kilo.ai']]))
-    ).toThrow(/does not match manifest/);
+    ).toThrow(/Duplicate JSONC object key 'vars'/);
+    expect(() => readWranglerVarEntries(duplicateVars)).toThrow(/Duplicate JSONC object key/);
+    expect(() => readWranglerRawVars(duplicateVars)).toThrow(/Duplicate JSONC object key/);
+    expect(() => readWranglerVars(duplicateVars)).toThrow(/Duplicate JSONC object key/);
+
+    const duplicateInnerKey = `{
+  "name": "demo",
+  "vars": {
+    "APP_URL": "https://unauthorized.example",
+    "APP_URL": "https://app.kilo.ai",
+  },
+}
+`;
+    expect(() => readWranglerVarEntries(duplicateInnerKey)).toThrow(
+      /Duplicate JSONC object key 'APP_URL'/
+    );
+    expect(() =>
+      updateWranglerVars(duplicateInnerKey, new Map([['APP_URL', 'https://app.kilo.ai']]))
+    ).toThrow(/Duplicate JSONC object key 'APP_URL'/);
 
     const duplicateEnv = `{
   "name": "demo",
+  "env": { "local": { "vars": { "MODE": "unauthorized" } } },
   "env": { "local": { "vars": { "MODE": "local" } } },
-  "env": { "local": { "vars": { "MODE": "drifted" } } },
 }
 `;
-    expect(() => updateWranglerVars(duplicateEnv, new Map([['MODE', 'local']]), 'local')).toThrow(
-      /does not match manifest/
+    expect(() => readWranglerVarEntries(duplicateEnv, 'local')).toThrow(
+      /Duplicate JSONC object key 'env'/
     );
+    expect(() => updateWranglerVars(duplicateEnv, new Map([['MODE', 'local']]), 'local')).toThrow(
+      /Duplicate JSONC object key 'env'/
+    );
+
+    const duplicateNamedEnv = `{
+  "name": "demo",
+  "env": {
+    "local": { "vars": { "MODE": "unauthorized" } },
+    "local": { "vars": { "MODE": "local" } },
+  },
+}
+`;
+    expect(() =>
+      updateWranglerVars(duplicateNamedEnv, new Map([['MODE', 'local']]), 'local')
+    ).toThrow(/Duplicate JSONC object key 'local'/);
+
+    const duplicateNestedValue = `{
+  "name": "demo",
+  "vars": { "APP_URL": "https://app.kilo.ai" },
+  "durable_objects": {
+    "bindings": [{ "name": "A", "name": "B" }],
+  },
+}
+`;
+    expect(() => parseJsonc(duplicateNestedValue)).toThrow(/Duplicate JSONC object key 'name'/);
+  });
+
+  it('fails closed in sync-files and check-files on duplicate wrangler keys', () => {
+    const wrangler = `{
+  "name": "demo",
+  "vars": { "APP_URL": "https://unauthorized.example" },
+  "vars": { "APP_URL": "https://app.kilo.ai" },
+}
+`;
+    const dir = writeTempFiles({
+      'env.yaml': `
+version: 1
+visibility: private
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: wrangler.jsonc
+vars:
+  APP_URL:
+    description: App URL.
+    production: https://app.kilo.ai
+    targets:
+      - worker:demo
+`,
+      'wrangler.jsonc': wrangler,
+    });
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+
+    expect(() => syncTrackedFiles({ manifest, repoRoot: dir, write: false })).toThrow(
+      /Duplicate JSONC object key 'vars'/
+    );
+    expect(() => syncTrackedFiles({ manifest, repoRoot: dir, write: true })).toThrow(
+      /Duplicate JSONC object key 'vars'/
+    );
+    expect(fs.readFileSync(path.join(dir, 'wrangler.jsonc'), 'utf8')).toBe(wrangler);
   });
 });

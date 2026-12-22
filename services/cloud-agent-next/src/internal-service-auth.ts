@@ -1,6 +1,7 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
@@ -104,7 +105,7 @@ export const internalServiceReceiver = createInternalServiceReceiver({
   routes: [],
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   resourcePath: '/internal',
-  resourceOrigins: { production: 'https://cloud-agent-next.kilosessions.ai' },
+  resourceOrigins: { production: CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN },
   localOrigin: 'http://localhost:8794',
 });
 

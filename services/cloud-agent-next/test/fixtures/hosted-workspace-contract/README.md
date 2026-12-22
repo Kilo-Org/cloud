@@ -90,9 +90,10 @@ before, including the absence of a message ID for a promptless create.
 ## Saved environment selection
 
 Probe the passive catalog with the active personal or organization scope and
-primary repository. Follow `nextPage` until omitted. An absent route, a
-different capability version, or an error never falls back to a
-no-environment create. Listing is passive: it starts no compute and projects
+primary repository. Follow `nextPage` until omitted; a nonterminal page at the
+100-page cap fails with `hosted_workspace_environment_catalog_unavailable`
+instead of silently truncating. An absent route, a different capability version,
+or an error never falls back to a no-environment create. Listing is passive: it starts no compute and projects
 only display-safe fields, never variables, secrets, commands, egress rules,
 provider credentials or resolved runtime configuration.
 

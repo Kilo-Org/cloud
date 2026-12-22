@@ -14,6 +14,7 @@ import {
   loadEnvironmentForSession,
   loadHostedEnvironmentForSession,
   loadSetupRunForSession,
+  mergeExplicitProfileConfiguration,
   mergeProfileConfiguration,
   mergeRequiredHosts,
   profileMcpServersToClientRecord,
@@ -199,15 +200,10 @@ async function protectAwsSecretReferences(
   }
 }
 
-export type HostedEnvironmentSelectionOptions = {
-  allowStaleRevision: boolean;
-};
-
 async function resolveHostedEnvironment(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
-  db: WorkerDb | undefined,
-  selection: HostedEnvironmentSelectionOptions
+  db: WorkerDb | undefined
 ): Promise<EnvironmentForSession> {
   const requested = input.requestedEnvironment;
   if (requested === undefined) throw hostedEnvironmentError('unsupported');
@@ -221,13 +217,6 @@ async function resolveHostedEnvironment(
     environmentId: requested.id,
   });
   if (resolution.status !== 'match') throw hostedEnvironmentError(resolution.status);
-  if (
-    requested.configurationRevision !== undefined &&
-    requested.configurationRevision !== resolution.environment.reference.configurationRevision &&
-    !selection.allowStaleRevision
-  ) {
-    throw hostedEnvironmentError('stale');
-  }
   const lookup: EnvironmentLookup = {
     owner,
     repository,
@@ -243,10 +232,10 @@ async function resolveEnvironment(
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
   binding?: EnvironmentSetupBinding,
-  hostedSelection?: HostedEnvironmentSelectionOptions
+  hostedSelection?: boolean
 ): Promise<EnvironmentForSession | null> {
-  if (hostedSelection !== undefined) {
-    return resolveHostedEnvironment(ctx, input, db, hostedSelection);
+  if (hostedSelection === true) {
+    return resolveHostedEnvironment(ctx, input, db);
   }
   if (
     policy.defaultProfileResolution !== 'include-web-defaults' &&
@@ -320,13 +309,18 @@ async function resolveProfileForSessionCreateRequest(
   ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   environment: EnvironmentSessionLayer | undefined,
+  policy: ProfileResolutionPolicy,
   db?: WorkerDb
 ): Promise<MergeProfileConfigurationResult> {
   const owner: ProfileOwner = environmentOwnerForSession(ctx, input);
   const userId = input.options?.kilocodeOrganizationId ? ctx.userId : undefined;
 
   try {
-    return await mergeProfileConfiguration(db ?? getPgDb(ctx.env), {
+    const merge =
+      environment !== undefined && policy.defaultProfileResolution === 'explicit-profile-only'
+        ? mergeExplicitProfileConfiguration
+        : mergeProfileConfiguration;
+    return await merge(db ?? getPgDb(ctx.env), {
       profileId: input.profile?.id,
       owner,
       userId,
@@ -509,7 +503,7 @@ export async function resolveEffectiveSessionConfiguration(
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
   binding?: EnvironmentSetupBinding,
-  hostedEnvironmentSelection?: HostedEnvironmentSelectionOptions
+  hostedEnvironmentSelection?: boolean
 ): Promise<SessionCreateRequest> {
   const environment = await resolveEnvironment(
     ctx,
@@ -535,7 +529,7 @@ export async function resolveEffectiveSessionConfiguration(
   const createdOnPlatform = input.options?.createdOnPlatform;
   const [resolved, userSettings] = await Promise.all([
     environment !== null || shouldResolveProfile(input, policy)
-      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
+      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, policy, db)
       : Promise.resolve(null),
     loadUserSettingsForSession(
       ctx,
@@ -730,7 +724,7 @@ export type SessionCreationPolicyOptions = {
   includeWebDefaults?: boolean;
   continuationModeResolution?: boolean;
   hostedAdditionalRepositoryIds?: number[] | undefined;
-  hostedEnvironmentSelection?: HostedEnvironmentSelectionOptions | undefined;
+  hostedEnvironmentSelection?: boolean | undefined;
 };
 
 type SessionCreationContext = Pick<

@@ -232,14 +232,6 @@ const createHostedWorkspaceHandler = protectedProcedure
     if (input.environment !== undefined && (input.additionalRepositoryIds?.length ?? 0) > 0) {
       throw hostedEnvironmentError('repository_conflict');
     }
-    const existingOperation =
-      input.environment === undefined
-        ? null
-        : await getOperation(getPgDb(ctx.env), {
-            userId: ctx.userId,
-            domain: 'session',
-            operationKey: input.operationKey,
-          });
     const request = await preflightSessionCreation(
       hostedWorkspaceCreateRequest(input),
       ctx,
@@ -247,9 +239,7 @@ const createHostedWorkspaceHandler = protectedProcedure
       undefined,
       {
         hostedAdditionalRepositoryIds: input.additionalRepositoryIds,
-        ...(input.environment !== undefined
-          ? { hostedEnvironmentSelection: { allowStaleRevision: existingOperation != null } }
-          : {}),
+        ...(input.environment !== undefined ? { hostedEnvironmentSelection: true } : {}),
       }
     );
     const registration = await createSessionWithLedger(

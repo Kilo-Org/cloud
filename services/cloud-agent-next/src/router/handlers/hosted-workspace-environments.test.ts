@@ -137,7 +137,7 @@ describe('hosted workspace environments catalog', () => {
     expect(mocks.listHostedEnvironmentSummaries).not.toHaveBeenCalled();
   });
 
-  it('pages with a next page only when more compatible environments exist', async () => {
+  it('pages with a next page and fails closed at the page cap instead of truncating', async () => {
     mocks.listHostedEnvironmentSummaries.mockResolvedValue({
       environments: [summary()],
       hasMore: true,
@@ -152,6 +152,20 @@ describe('hosted workspace environments catalog', () => {
       offset: 50,
     });
 
+    const penultimate = await caller().listHostedWorkspaceEnvironments({ repository, page: 99 });
+    expect(penultimate.nextPage).toBe(100);
+
+    await expect(
+      caller().listHostedWorkspaceEnvironments({ repository, page: 100 })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'hosted_workspace_environment_catalog_unavailable',
+    });
+
+    mocks.listHostedEnvironmentSummaries.mockResolvedValue({
+      environments: [summary()],
+      hasMore: false,
+    });
     const last = await caller().listHostedWorkspaceEnvironments({ repository, page: 100 });
     expect(last.nextPage).toBeUndefined();
   });

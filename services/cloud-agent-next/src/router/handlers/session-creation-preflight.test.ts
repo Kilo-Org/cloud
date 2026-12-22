@@ -13,8 +13,10 @@ import type { TRPCContext } from '../../types.js';
 const {
   db,
   mergeProfileConfigurationMock,
+  mergeExplicitProfileConfigurationMock,
   getCloudAgentUserSettingsMock,
   loadEnvironmentForSessionMock,
+  loadHostedEnvironmentForSessionMock,
   loadSetupRunForSessionMock,
   assertKiloModelAvailableMock,
   assertRepositoryAccessMock,
@@ -28,6 +30,7 @@ const {
 } = vi.hoisted(() => ({
   db: { mockedDb: true },
   mergeProfileConfigurationMock: vi.fn(),
+  mergeExplicitProfileConfigurationMock: vi.fn(),
   getCloudAgentUserSettingsMock: vi.fn(async () => ({
     builtinAgents: {},
     modelContextLimits: {},
@@ -35,6 +38,7 @@ const {
     autoGit: { autoCommit: true, autoBranch: true },
   })),
   loadEnvironmentForSessionMock: vi.fn(),
+  loadHostedEnvironmentForSessionMock: vi.fn(),
   loadSetupRunForSessionMock: vi.fn(),
   assertKiloModelAvailableMock: vi.fn(),
   assertRepositoryAccessMock: vi.fn(),
@@ -52,8 +56,10 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   return {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
+    mergeExplicitProfileConfiguration: mergeExplicitProfileConfigurationMock,
     getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
+    loadHostedEnvironmentForSession: loadHostedEnvironmentForSessionMock,
     loadSetupRunForSession: loadSetupRunForSessionMock,
   };
 });
@@ -177,6 +183,7 @@ describe('session creation preflight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    mergeExplicitProfileConfigurationMock.mockResolvedValue({});
     recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
@@ -845,6 +852,46 @@ describe('session creation preflight', () => {
       expect(resolved.profile?.resolved?.environmentSetupCommandCount).toBe(1);
       expect(resolved.environment).toEqual(environmentLoad({}, environmentId).reference);
       expect(resolved.environmentSandboxAllocation).toBe('cloudflare-containers-standard-4');
+    });
+
+    it('uses explicit profile resolution for a hosted environment on an explicit-profile-only origin', async () => {
+      const layer = { envVars: { FROM_ENV: 'env' }, setupCommands: ['env-command'] };
+      loadHostedEnvironmentForSessionMock.mockResolvedValueOnce({
+        status: 'match',
+        environment: environmentLoad(layer, environmentId),
+      });
+      mergeExplicitProfileConfigurationMock.mockResolvedValueOnce({
+        envVars: { FROM_ENV: 'env' },
+        setupCommands: ['env-command'],
+        environmentSetupCommandCount: 1,
+      });
+
+      const resolved = await preflightSessionCreation(
+        request({
+          repository: githubRepository,
+          requestedEnvironment: { id: environmentId, configurationRevision: 4 },
+          options: { createdOnPlatform: 'agent-manager' },
+        }),
+        context,
+        'createHostedWorkspace',
+        undefined,
+        { hostedEnvironmentSelection: true }
+      );
+
+      expect(loadEnvironmentForSessionMock).not.toHaveBeenCalled();
+      expect(loadHostedEnvironmentForSessionMock).toHaveBeenCalledWith(db, {
+        owner: { type: 'user', id: 'user-123' },
+        repository: { platform: 'github', repoFullName: 'acme/repo' },
+        environmentId,
+      });
+      expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ environment: layer, profileId: undefined })
+      );
+      expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+      expect(resolved.profile?.resolved?.setupCommands).toEqual(['env-command']);
+      expect(resolved.profile?.resolved?.environmentSetupCommandCount).toBe(1);
+      expect(resolved.environment).toEqual(environmentLoad({}, environmentId).reference);
     });
 
     it('refuses a start whose AWS reference was cleaned up after it was read', async () => {

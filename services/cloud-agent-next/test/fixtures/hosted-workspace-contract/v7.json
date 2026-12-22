@@ -1,7 +1,9 @@
 {
   "contractVersion": 7,
   "baseContractVersion": 6,
-  "procedures": { "listHostedWorkspaceEnvironments": "query" },
+  "procedures": {
+    "listHostedWorkspaceEnvironments": "query"
+  },
   "requests": [
     {
       "procedure": "listHostedWorkspaceEnvironments",
@@ -40,13 +42,20 @@
           "githubIntegrationId": "22222222-2222-4222-8222-222222222222",
           "branch": "main"
         },
-        "options": { "kilocodeOrganizationId": "11111111-1111-4111-8111-111111111111" },
+        "options": {
+          "kilocodeOrganizationId": "11111111-1111-4111-8111-111111111111"
+        },
         "environment": {
           "id": "33333333-3333-4333-8333-333333333333",
           "configurationRevision": 4
         },
-        "profile": { "id": "44444444-4444-4444-8444-444444444444" },
-        "agent": { "mode": "code", "model": "anthropic/claude-sonnet-4" }
+        "profile": {
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        "agent": {
+          "mode": "code",
+          "model": "anthropic/claude-sonnet-4"
+        }
       }
     }
   ],
@@ -63,8 +72,14 @@
             "description": null,
             "configurationRevision": 4,
             "repositories": [
-              { "platform": "github", "repoFullName": "example/primary" },
-              { "platform": "github", "repoFullName": "example/additional" }
+              {
+                "platform": "github",
+                "repoFullName": "example/primary"
+              },
+              {
+                "platform": "github",
+                "repoFullName": "example/additional"
+              }
             ]
           }
         ],
@@ -73,13 +88,41 @@
     }
   ],
   "errors": [
-    { "code": "BAD_REQUEST", "message": "hosted_workspace_environment_draft" },
-    { "code": "BAD_REQUEST", "message": "hosted_workspace_environment_incompatible" },
-    { "code": "BAD_REQUEST", "message": "hosted_workspace_environment_unsupported" },
-    { "code": "BAD_REQUEST", "message": "hosted_workspace_environment_repository_conflict" },
-    { "code": "FORBIDDEN", "message": "hosted_workspace_environment_foreign" },
-    { "code": "NOT_FOUND", "message": "hosted_workspace_environment_revoked" },
-    { "code": "CONFLICT", "message": "hosted_workspace_environment_stale" },
-    { "code": "CONFLICT", "message": "session_create_intent_conflict" }
+    {
+      "code": "BAD_REQUEST",
+      "message": "hosted_workspace_environment_draft"
+    },
+    {
+      "code": "BAD_REQUEST",
+      "message": "hosted_workspace_environment_incompatible"
+    },
+    {
+      "code": "BAD_REQUEST",
+      "message": "hosted_workspace_environment_unsupported"
+    },
+    {
+      "code": "BAD_REQUEST",
+      "message": "hosted_workspace_environment_repository_conflict"
+    },
+    {
+      "code": "FORBIDDEN",
+      "message": "hosted_workspace_environment_foreign"
+    },
+    {
+      "code": "NOT_FOUND",
+      "message": "hosted_workspace_environment_revoked"
+    },
+    {
+      "code": "CONFLICT",
+      "message": "hosted_workspace_environment_stale"
+    },
+    {
+      "code": "CONFLICT",
+      "message": "session_create_intent_conflict"
+    },
+    {
+      "code": "SERVICE_UNAVAILABLE",
+      "message": "hosted_workspace_environment_catalog_unavailable"
+    }
   ]
 }

@@ -2850,6 +2850,57 @@ async function assertCreateIntentUnchanged(
   throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
 }
 
+function hostedEnvironmentRevisionStale(input: SessionRegistrationInput): boolean {
+  const requestedRevision = input.requestedEnvironment?.configurationRevision;
+  const resolvedRevision = input.environment?.configurationRevision;
+  return (
+    requestedRevision !== undefined &&
+    resolvedRevision !== undefined &&
+    requestedRevision !== resolvedRevision
+  );
+}
+
+function environmentRevisionStaleError(): TRPCError {
+  return new TRPCError({ code: 'CONFLICT', message: 'hosted_workspace_environment_stale' });
+}
+
+/**
+ * A stale environment revision may only replay a terminal completed create:
+ * `replaySettledCreate` returns the recorded session without using the resolved
+ * environment. Fresh creates and takeover/reconcile rows would execute with the
+ * newer environment revision and must reject the stale selection instead.
+ */
+function allowsStaleEnvironmentReplay(
+  row: OperationLedgerRow | undefined,
+  input: SessionRegistrationInput
+): boolean {
+  if (row === undefined) return false;
+  if (row.domain !== 'session' || row.intent !== 'create_cloud' || row.status !== 'completed') {
+    return false;
+  }
+  if (!sameOrganizationId(row.organization_id, input.options?.kilocodeOrganizationId)) return false;
+  return new Date(row.expires_at).getTime() >= Date.now();
+}
+
+async function discardFreshStaleEnvironmentAdmission(
+  db: WorkerDb,
+  row: OperationLedgerRow,
+  ctx: SessionRegistrationContext,
+  operationKey: string
+): Promise<void> {
+  await db
+    .delete(operation_ledgers)
+    .where(
+      and(
+        eq(operation_ledgers.id, row.id),
+        eq(operation_ledgers.kilo_user_id, ctx.userId),
+        eq(operation_ledgers.domain, 'session'),
+        eq(operation_ledgers.operation_key, operationKey),
+        eq(operation_ledgers.status, 'admitted')
+      )
+    );
+}
+
 /**
  * Creates a session under the operation ledger. Call only when the caller (the
  * prepare handler) has already gated on `operationKey` present AND effective
@@ -2869,6 +2920,13 @@ export async function createSessionWithLedger(
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
   const reportStore = createCloudAgentReportStore(db);
+  const environmentRevisionStale = hostedEnvironmentRevisionStale(rawInput);
+  if (environmentRevisionStale) {
+    const existing = await findOperationLedgerRow(db, ctx.userId, options.operationKey);
+    if (!allowsStaleEnvironmentReplay(existing, rawInput)) {
+      throw environmentRevisionStaleError();
+    }
+  }
   let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;
@@ -2950,11 +3008,14 @@ export async function createSessionWithLedger(
     }
   }
   // A V2 environment that no allocation can serve fails before the ledger admits
-  // the create, so the client sees the reason and no row waits on a lease.
-  assertEnvironmentSupportsSandbox({
-    environment: input.environment,
-    allocation: requestedSandboxAllocation(input),
-  });
+  // the create, so the client sees the reason and no row waits on a lease. A
+  // stale completed replay never uses the resolved environment.
+  if (!environmentRevisionStale) {
+    assertEnvironmentSupportsSandbox({
+      environment: input.environment,
+      allocation: requestedSandboxAllocation(input),
+    });
+  }
   const initialWorktreeEnabled = isEligibleFirstWorktreeSession(input, ctx);
   const initialEffectiveInput = effectiveSessionRegistrationInput(input, initialWorktreeEnabled, 2);
   const savedSandboxAllocation = input.savedSandboxAllocation;
@@ -3004,6 +3065,12 @@ export async function createSessionWithLedger(
     organizationId: input.options?.kilocodeOrganizationId,
     resourceKey: null,
   });
+  if (environmentRevisionStale && admission.admission !== 'duplicate_settled') {
+    if (admission.admission === 'admitted') {
+      await discardFreshStaleEnvironmentAdmission(db, admission.row, ctx, options.operationKey);
+    }
+    throw environmentRevisionStaleError();
+  }
   const resolvedInput = await withLedgerSavedAllocation(
     input,
     ctx,

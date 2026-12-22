@@ -537,6 +537,135 @@ describe('assertSessionOperationIdentity', () => {
   });
 });
 
+describe('stale environment revision admission', () => {
+  const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
+
+  function staleEnvironmentRequest(): SessionCreateRequest {
+    return makeRequest({
+      requestedEnvironment: { id: ENVIRONMENT_ID, configurationRevision: 4 },
+      environment: {
+        environmentId: ENVIRONMENT_ID,
+        owner: { type: 'user', id: USER_ID },
+        configurationRevision: 5,
+        repository: { platform: 'github', repoFullName: 'acme/repo' },
+      },
+      options: { operationKey: OPERATION_KEY },
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    admitOperationMock.mockReset();
+    authorizeBotSessionMock.mockReset();
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    generateKiloSessionIdMock.mockReturnValue(KILO_SESSION_ID);
+    settleOperationMock.mockResolvedValue({ settled: true });
+    recordOperationProgressMock.mockResolvedValue(undefined);
+  });
+
+  it('rejects a stale revision on a fresh create before ledger admission', async () => {
+    getPgDbMock.mockReturnValue(makeDb([[]]));
+    const doStub = makeDoStub();
+
+    await expect(runCreate(makeContext(doStub), staleEnvironmentRequest())).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'hosted_workspace_environment_stale',
+    });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+    expect(generateSessionIdMock).not.toHaveBeenCalled();
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
+  it.each(['admitted', 'reconcile_pending', 'failed'] as const)(
+    'rejects a stale revision for a live or unfinished %s operation before admission',
+    async status => {
+      getPgDbMock.mockReturnValue(makeDb([[makeLedgerRow({ status })]]));
+      const doStub = makeDoStub();
+
+      await expect(runCreate(makeContext(doStub), staleEnvironmentRequest())).rejects.toMatchObject(
+        {
+          code: 'CONFLICT',
+          message: 'hosted_workspace_environment_stale',
+        }
+      );
+      expect(admitOperationMock).not.toHaveBeenCalled();
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a stale revision against an expired completed row', async () => {
+    getPgDbMock.mockReturnValue(
+      makeDb([
+        [
+          makeLedgerRow({
+            status: 'completed',
+            expires_at: new Date(Date.now() - 1_000).toISOString(),
+          }),
+        ],
+      ])
+    );
+    const doStub = makeDoStub();
+
+    await expect(runCreate(makeContext(doStub), staleEnvironmentRequest())).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'hosted_workspace_environment_stale',
+    });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('allows a stale selection to replay a completed create without using the resolved environment', async () => {
+    const request = staleEnvironmentRequest();
+    const row = makeLedgerRow({
+      status: 'completed',
+      canonical_result: {
+        cloudAgentSessionId: WORKSPACE_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(request),
+      },
+    });
+    const doStub = makeDoStub();
+    getPgDbMock.mockReturnValue(makeDb([[row], []]));
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_settled', row });
+
+    await expect(runCreate(makeContext(doStub), request)).resolves.toEqual({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      replayed: true,
+    });
+    expect(generateSessionIdMock).not.toHaveBeenCalled();
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
+  it('discards a freshly admitted stale row when a completed row expires before admission', async () => {
+    const request = staleEnvironmentRequest();
+    const completedRow = makeLedgerRow({
+      status: 'completed',
+      canonical_result: {
+        cloudAgentSessionId: WORKSPACE_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(request),
+      },
+    });
+    const freshRow = makeLedgerRow({ status: 'admitted' });
+    const deleteWhere = vi.fn(async () => []);
+    const deleteMock = vi.fn(() => ({ where: deleteWhere }));
+    const db = makeDb([[completedRow]]);
+    Object.assign(db, { delete: deleteMock });
+    getPgDbMock.mockReturnValue(db);
+    admitOperationMock.mockResolvedValue({ admission: 'admitted', row: freshRow });
+    const doStub = makeDoStub();
+
+    await expect(runCreate(makeContext(doStub), request)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'hosted_workspace_environment_stale',
+    });
+    expect(deleteMock).toHaveBeenCalledOnce();
+    expect(deleteWhere).toHaveBeenCalledOnce();
+    expect(recordOperationProgressMock).not.toHaveBeenCalled();
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+});
+
 describe('explicit sandbox session creation', () => {
   const orgId = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
   const requestForPreset = (sandboxAllocation: SandboxAllocation) =>

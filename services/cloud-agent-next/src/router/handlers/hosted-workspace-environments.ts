@@ -55,10 +55,10 @@ type HostedEnvironmentFailure =
   | 'draft'
   | 'foreign'
   | 'revoked'
-  | 'stale'
   | 'incompatible'
   | 'unsupported'
-  | 'repository_conflict';
+  | 'repository_conflict'
+  | 'catalog_unavailable';
 
 export function hostedEnvironmentError(failure: HostedEnvironmentFailure): TRPCError {
   switch (failure) {
@@ -77,11 +77,6 @@ export function hostedEnvironmentError(failure: HostedEnvironmentFailure): TRPCE
         code: 'NOT_FOUND',
         message: 'hosted_workspace_environment_revoked',
       });
-    case 'stale':
-      return new TRPCError({
-        code: 'CONFLICT',
-        message: 'hosted_workspace_environment_stale',
-      });
     case 'incompatible':
       return new TRPCError({
         code: 'BAD_REQUEST',
@@ -96,6 +91,11 @@ export function hostedEnvironmentError(failure: HostedEnvironmentFailure): TRPCE
       return new TRPCError({
         code: 'BAD_REQUEST',
         message: 'hosted_workspace_environment_repository_conflict',
+      });
+    case 'catalog_unavailable':
+      return new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'hosted_workspace_environment_catalog_unavailable',
       });
   }
 }
@@ -135,9 +135,12 @@ export const listHostedWorkspaceEnvironments = protectedProcedure
       limit: HOSTED_ENVIRONMENT_PAGE_SIZE,
       offset: (page - 1) * HOSTED_ENVIRONMENT_PAGE_SIZE,
     });
+    if (result.hasMore && page === 100) {
+      throw hostedEnvironmentError('catalog_unavailable');
+    }
     return {
       hostedEnvironmentsVersion: 1 as const,
       environments: result.environments,
-      ...(result.hasMore && page < 100 ? { nextPage: page + 1 } : {}),
+      ...(result.hasMore ? { nextPage: page + 1 } : {}),
     };
   });

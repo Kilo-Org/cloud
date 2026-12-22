@@ -158,6 +158,7 @@ afterAll(async () => {
     .where(inArray(organization_memberships.kilo_user_id, [userA, userB]));
   await client.db.delete(organizations).where(inArray(organizations.id, [orgActive, orgDeleted]));
   await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, [userA, userB]));
+  await client.pool.end();
 });
 
 describe('hosted workspace environment catalog', () => {

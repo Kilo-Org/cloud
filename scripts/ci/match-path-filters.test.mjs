@@ -43,7 +43,7 @@ test('docs-only PR matches zero filters', () => {
   assert.equal(out.manifests, 'false');
 });
 
-test('scoped PR and merge_group web source changes select related web test mode while push selects full 6 shards', () => {
+test('scoped PR web source changes select related web test mode while merge_group and push select full 6 shards', () => {
   const prOut = evaluateFilters({
     changedFiles: ['apps/web/src/routers/user-router.ts'],
     baseValid: true,
@@ -55,30 +55,15 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(prOut.web_test_shards, '[1]');
   assert.deepEqual(JSON.parse(prOut.web_test_files), ['apps/web/src/routers/user-router.ts']);
 
-  const mgOut = evaluateFilters({
-    changedFiles: ['apps/web/src/routers/user-router.ts'],
-    baseValid: true,
-    eventName: 'merge_group',
-  });
-  assert.equal(mgOut.web_test_mode, 'related');
-  assert.equal(mgOut.web_test_shards, '[1]');
-  assert.deepEqual(JSON.parse(mgOut.web_test_files), ['apps/web/src/routers/user-router.ts']);
-
-  const pushOut = evaluateFilters({
-    changedFiles: ['apps/web/src/routers/user-router.ts'],
-    baseValid: true,
-    eventName: 'push',
-  });
-  assert.equal(pushOut.web_test_mode, 'full');
-  assert.equal(pushOut.web_test_shards, '[1,2,3,4,5,6]');
-
-  const dbOut = evaluateFilters({
-    changedFiles: ['packages/db/src/schema.ts', 'apps/web/src/routers/user-router.ts'],
-    baseValid: true,
-    eventName: 'merge_group',
-  });
-  assert.equal(dbOut.web_test_mode, 'full');
-  assert.equal(dbOut.web_test_shards, '[1,2,3,4,5,6]');
+  for (const eventName of ['merge_group', 'push']) {
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/routers/user-router.ts'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.equal(out.web_test_shards, '[1,2,3,4,5,6]', eventName);
+  }
 });
 
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {

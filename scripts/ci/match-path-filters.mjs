@@ -87,7 +87,7 @@ export function evaluateFilters({
   outputs.manifests = changedFiles.some(isDependencyInput) ? 'true' : 'false';
 
   const forceFullWeb =
-    (eventName !== 'pull_request' && eventName !== 'merge_group') ||
+    eventName !== 'pull_request' ||
     changedFiles.length === 0 ||
     changedFiles.length > MAX_RELATED_FILES ||
     changedFiles.some(file =>

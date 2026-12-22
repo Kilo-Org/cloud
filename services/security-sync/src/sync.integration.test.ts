@@ -382,7 +382,7 @@ describe('security sync owner lease in PostgreSQL', () => {
         await cleanupRelink(repository, [integration]);
         await client.db
           .update(agent_configs)
-          .set({ config: {}, config_revision: 1, is_enabled: false })
+          .set({ config: {}, config_revision: 1, is_enabled: true })
           .where(scope);
       }
     }

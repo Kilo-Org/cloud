@@ -1,6 +1,7 @@
 import { copyFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { copyMonacoAssets } from './copy-monaco-assets.mjs';
 
 const require = createRequire(import.meta.url);
 const swaggerUiDist = require('swagger-ui-dist');
@@ -20,4 +21,5 @@ await Promise.all([
     new URL('swagger-ui-bundle.js', destinationDir)
   ),
   copyFile(join(sourceDir, 'swagger-ui.css'), new URL('swagger-ui.css', destinationDir)),
+  copyMonacoAssets(),
 ]);

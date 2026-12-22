@@ -177,7 +177,7 @@ export class SignalStateDO extends DurableObject<Env> {
       baseline:
         baseline === undefined
           ? null
-          :             {
+          : {
               startedAtMs: baseline.started_at_ms,
               backfilledFromMs: baseline.backfilled_from_ms,
               backfillFailures: baseline.backfill_failures,

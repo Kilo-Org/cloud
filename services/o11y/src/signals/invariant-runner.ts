@@ -12,7 +12,12 @@
  */
 import type { AxiomClient } from './axiom';
 import type { SignalFinding } from './detectors';
-import { evaluateStuckJobs, JobCompletionRowSchema, STUCK_JOB_LOOKBACK_MINUTES, stuckJobApl } from './invariants';
+import {
+  evaluateStuckJobs,
+  JobCompletionRowSchema,
+  STUCK_JOB_LOOKBACK_MINUTES,
+  stuckJobApl,
+} from './invariants';
 
 const MINUTE_MS = 60 * 1000;
 export const HOUR_MS = 60 * MINUTE_MS;

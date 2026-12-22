@@ -33,11 +33,7 @@ import {
   routeAggregateKey,
   type SignalFinding,
 } from './detectors';
-import {
-  invariantHourStartMs,
-  isInvariantCheckDue,
-  runInvariantChecks,
-} from './invariant-runner';
+import { invariantHourStartMs, isInvariantCheckDue, runInvariantChecks } from './invariant-runner';
 import { isFailureStatus, isNotFoundOrMethodNotAllowed } from './noise-filters';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 import {

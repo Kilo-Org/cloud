@@ -500,6 +500,9 @@ describe('scheduled signal tick against Axiom and the KWF intake', () => {
       startedAtMs: T0,
       backfilledFromMs: T0 - 90 * MINUTE,
       backfillFailures: 0,
+      // The fake Axiom answered the stuck-job query with healthy
+      // completions, so this tick also completed the hour's invariant check.
+      lastInvariantCompletedHourMs: T0,
     });
     expect(
       state.episodes.map(({ fingerprint, episode, dispatchedOpen }) => ({

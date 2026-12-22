@@ -6,11 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { MAX_FINDINGS_PER_DETECTOR } from './detectors';
-import {
-  invariantHourStartMs,
-  isInvariantCheckDue,
-  runInvariantChecks,
-} from './invariant-runner';
+import { invariantHourStartMs, isInvariantCheckDue, runInvariantChecks } from './invariant-runner';
 import {
   evaluateStuckJobs,
   MONITORED_JOBS,
@@ -224,7 +220,8 @@ describe('monitored jobs match the repository', () => {
       if (lastFireMinute >= 0) maxInterval = Math.max(maxInterval, minute - lastFireMinute);
       lastFireMinute = minute;
     }
-    if (maxInterval === 0) throw new Error(`cron schedule never fires twice in 14 days: ${schedule}`);
+    if (maxInterval === 0)
+      throw new Error(`cron schedule never fires twice in 14 days: ${schedule}`);
     return maxInterval;
   }
 

@@ -38,6 +38,7 @@ import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
+import { completedOrganizationCodeReviewPredicate } from '@/lib/oss-sponsorship/completed-review-predicate';
 
 const OssCsvRowSchema = z.object({
   githubUrl: z.string().url(),
@@ -192,23 +193,30 @@ async function processOssRow(
     });
 
     try {
-      if (existingUser) {
-        await sendOssInviteExistingUserEmail({
-          to: normalizedEmail,
-          organizationName: orgName,
-          organizationId: result.id,
-          tier,
-          monthlyCreditsUsd: creditsDollars,
-        });
-      } else {
-        await sendOssInviteNewUserEmail({
-          to: normalizedEmail,
-          organizationName: orgName,
-          organizationId: result.id,
-          acceptInviteUrl: getAcceptInviteUrl(inviteToken),
-          tier,
-          monthlyCreditsUsd: creditsDollars,
-        });
+      const sendResult = existingUser
+        ? await sendOssInviteExistingUserEmail({
+            to: normalizedEmail,
+            organizationName: orgName,
+            organizationId: result.id,
+            tier,
+            monthlyCreditsUsd: creditsDollars,
+          })
+        : await sendOssInviteNewUserEmail({
+            to: normalizedEmail,
+            organizationName: orgName,
+            organizationId: result.id,
+            acceptInviteUrl: getAcceptInviteUrl(inviteToken),
+            tier,
+            monthlyCreditsUsd: creditsDollars,
+          });
+
+      if (!sendResult.sent) {
+        return {
+          email,
+          orgId: result.id,
+          success: false,
+          error: `Organization was created, but sending the invite email failed: ${sendResult.reason}`,
+        };
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -407,12 +415,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
         completed_at: cloud_agent_code_reviews.completed_at,
       })
       .from(cloud_agent_code_reviews)
-      .where(
-        and(
-          inArray(cloud_agent_code_reviews.owned_by_organization_id, orgIds),
-          eq(cloud_agent_code_reviews.status, 'completed')
-        )
-      )
+      .where(completedOrganizationCodeReviewPredicate(orgIds))
       .orderBy(
         cloud_agent_code_reviews.owned_by_organization_id,
         sql`${cloud_agent_code_reviews.completed_at} DESC NULLS LAST`

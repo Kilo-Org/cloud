@@ -19,6 +19,8 @@ import {
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, inArray } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { completedOrganizationCodeReviewPredicate } from '@/lib/oss-sponsorship/completed-review-predicate';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
@@ -77,8 +79,8 @@ async function deleteOssTestOrgs(orgIds: string[]) {
 describe('OSS sponsorship router', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockSendOssInviteNewUserEmail.mockReset();
-    mockSendOssInviteExistingUserEmail.mockReset();
+    mockSendOssInviteNewUserEmail.mockReset().mockResolvedValue({ sent: true });
+    mockSendOssInviteExistingUserEmail.mockReset().mockResolvedValue({ sent: true });
   });
 
   it('denies both enrollment mutations to staff without credit management access', async () => {
@@ -441,6 +443,86 @@ describe('OSS sponsorship router', () => {
       await deleteOssTestOrgs(createdOrgs.map(org => org.id));
     }
   });
+
+  it('aligns the latest completed review query with the partial index predicate', () => {
+    const dialect = new PgDialect();
+    const orgIds = [randomUUID()];
+    const query = dialect.sqlToQuery(completedOrganizationCodeReviewPredicate(orgIds));
+
+    expect(query.sql).toContain(
+      '"cloud_agent_code_reviews"."owned_by_organization_id" is not null'
+    );
+    expect(query.sql).toContain(`"cloud_agent_code_reviews"."status" = 'completed'`);
+    expect(query.params).toEqual(orgIds);
+  });
+
+  it.each([false, true])(
+    'treats an unsent invite email result as a post-commit failure (existing user: %s)',
+    async existingUserExists => {
+      const { staff, caller } = await createStaffAdmin(true);
+      const existingUser = existingUserExists ? await insertTestUser() : null;
+      const name = `oss-email-unsent-${randomUUID()}`;
+      const email = existingUser?.google_user_email ?? `${name}@example.com`;
+      const sendMock = existingUserExists
+        ? mockSendOssInviteExistingUserEmail
+        : mockSendOssInviteNewUserEmail;
+      sendMock.mockResolvedValueOnce({ sent: false, reason: 'provider_not_configured' });
+      let orgId: string | null = null;
+      try {
+        const [result] = await caller.processOssCsv([
+          {
+            githubUrl: `https://github.com/example/${name}`,
+            email,
+            creditsDollars: 100,
+            tier: 2,
+          },
+        ]);
+        expect(result).toMatchObject({
+          email,
+          orgId: expect.any(String),
+          success: false,
+          error: expect.stringContaining('provider_not_configured'),
+        });
+        orgId = result?.orgId ?? null;
+        if (!orgId) throw new Error('Expected committed organization id');
+        expect(sendMock).toHaveBeenCalledTimes(1);
+
+        const [storedOrg] = await db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, orgId));
+        expect(storedOrg?.id).toBe(orgId);
+
+        const audits = await db
+          .select({
+            actor_id: admin_action_audit_logs.actor_id,
+            target_type: admin_action_audit_logs.target_type,
+            target_id: admin_action_audit_logs.target_id,
+            message: admin_action_audit_logs.message,
+            metadata: admin_action_audit_logs.metadata,
+          })
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.target_id, orgId));
+        expect(audits).toContainEqual(
+          expect.objectContaining({
+            actor_id: staff.id,
+            target_type: 'organization',
+            target_id: orgId,
+            message: expect.stringContaining('invite email failed'),
+            metadata: expect.objectContaining({
+              inviteEmailError: expect.stringContaining('provider_not_configured'),
+            }),
+          })
+        );
+      } finally {
+        const createdOrgs = await db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.name, name));
+        await deleteOssTestOrgs(createdOrgs.map(org => org.id));
+      }
+    }
+  );
 
   it('keeps the committed org and audits it when post-commit email throws', async () => {
     const { staff, caller } = await createStaffAdmin(true);

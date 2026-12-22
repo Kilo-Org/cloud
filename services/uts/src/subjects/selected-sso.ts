@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { browserSessions, subjectOperations } from '../db/schema';
 import {
@@ -114,21 +114,7 @@ export function authorityVersionFenceSql(
   )`;
 }
 
-/**
- * Whether a prepared hold masks a blocked account while a credential removal is in flight. A
- * hold that began on an active account masks temporarily; one that began blocked stays terminal.
- */
-export function preparedHoldAccountMaskSql(
-  status: SQLWrapper,
-  accountId: SQLWrapper
-): SQL<boolean> {
-  return sql<boolean>`(${status} = 'blocked' AND EXISTS (
-    SELECT 1 FROM uts.authority_holds AS h
-    WHERE h.subject = ${accountId}
-      AND h.state = 'prepared'
-      AND h.saved_status = 'active'
-  ))`;
-}
+export { preparedHoldAccountMaskSql } from './predicates';
 
 /** The prepared-hold predicate for an already locked subject. */
 export function preparedHoldSql(subject: string | SQL): SQL<boolean> {
@@ -381,7 +367,8 @@ function enforcedSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
   if (answer === null) return null;
   if (answer.kind === 'unavailable') orgAuthorityUnavailable();
   if (answer.kind === 'not_member') return null;
-  return answer.sso.kind === 'not_checked' ? null : answer.sso;
+  if (answer.sso.kind !== 'not_checked') return answer.sso;
+  return answer.organization.ssoEnforcement === 'required' ? { kind: 'absent' } : null;
 }
 
 /**
@@ -522,9 +509,10 @@ export function browserSessionSatisfiesOrgSsoLocked(
   answer: OrgAuthorityAnswer | null,
   session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
 ): boolean {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
-  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
-  return browserSessionProofMatches(sso, session);
+  return sso !== null && browserSessionProofMatches(sso, session);
 }
 
 /**
@@ -537,8 +525,10 @@ export async function browserSessionSatisfiesOrgSsoById(
   browserSessionId: string,
   accountId: string
 ): Promise<boolean> {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
-  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
+  if (sso === null) return false;
   const [session] = await tx
     .select({
       ssoConnectionId: browserSessions.ssoConnectionId,

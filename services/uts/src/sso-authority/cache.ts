@@ -4,6 +4,7 @@ import type {
   UtsSsoResolveRequest,
   UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
+import { AUTHORITY_CALL_DEADLINE_MS } from './ports';
 
 const MAX_CACHE_ENTRIES = 1024;
 
@@ -12,7 +13,7 @@ const MAX_CACHE_ENTRIES = 1024;
  * `WORKER_ATTEMPT_TIMEOUT_MS` (10 s) for cold STS token minting and `postWeb`'s 8 s HTTP timeout
  * so a slow-but-healthy cold call does not trigger false `retry` answers or duplicate Web reads.
  */
-const INFLIGHT_TTL_MS = 18_000;
+const INFLIGHT_TTL_MS = AUTHORITY_CALL_DEADLINE_MS;
 /** Initial backoff between polls of an in-flight slot by a coalesced waiter. */
 const INFLIGHT_POLL_MS = 5;
 /** Maximum backoff between polls of an in-flight slot by a coalesced waiter. */

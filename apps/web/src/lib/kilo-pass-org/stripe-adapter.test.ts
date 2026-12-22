@@ -30,7 +30,13 @@ const retrieve =
     (id: string, params?: Stripe.SubscriptionRetrieveParams) => Promise<Stripe.Subscription>
   >();
 const update =
-  jest.fn<(id: string, input: Stripe.SubscriptionUpdateParams) => Promise<Stripe.Subscription>>();
+  jest.fn<
+    (
+      id: string,
+      input: Stripe.SubscriptionUpdateParams,
+      options?: Stripe.RequestOptions
+    ) => Promise<Stripe.Subscription>
+  >();
 const scheduleCreate = jest.fn<(input: unknown) => Promise<Stripe.SubscriptionSchedule>>();
 const scheduleUpdate = jest.fn<(id: string, input: unknown) => Promise<unknown>>();
 const scheduleRetrieve = jest.fn<(id: string) => Promise<Stripe.SubscriptionSchedule>>();
@@ -78,6 +84,7 @@ const createPendingAgreement =
   jest.fn<(input: unknown) => Promise<{ agreementId: string; created: boolean }>>();
 const bindProviderSeatAddOnItem = jest.fn();
 const endAgreementAfterPassItemRemoved = jest.fn();
+const scheduleOrganizationPassCapacity = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {
@@ -117,6 +124,7 @@ jest.mock('./service', () => ({
   createParentSupplement,
   createPendingAgreement,
   endAgreementAfterPassItemRemoved,
+  scheduleOrganizationPassCapacity,
   suspendAgreementForPaymentReview: jest.fn(),
 }));
 jest.mock('@/lib/organizations/organization-billing', () => ({
@@ -749,6 +757,68 @@ describe('organization Kilo Pass Stripe adapter', () => {
       })
     ).rejects.toThrow('KILO_PASS_ORG_ALREADY_EXISTS');
     expect(update).not.toHaveBeenCalled();
+  });
+
+  test('ends the pending agreement when the seat subscription update fails', async () => {
+    retrieve.mockResolvedValue(
+      subscription({ items: { ...subscription().items, data: [subscription().items.data[0]!] } })
+    );
+    createPendingAgreement.mockResolvedValue({ agreementId: 'agreement_1', created: true });
+    update.mockRejectedValueOnce(new Error('stripe unavailable'));
+    const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');
+
+    await expect(
+      createOrganizationKiloPassCheckout({
+        organizationId: 'org_1',
+        actorUserId: 'user_1',
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toThrow('stripe unavailable');
+    expect(retrieve).toHaveBeenCalledTimes(2);
+    expect(updateSet).toHaveBeenCalledWith({ state: 'ended' });
+  });
+
+  test('keeps the pending agreement when a failed update already committed the pass add-on', async () => {
+    const seatOnly = subscription({
+      items: { ...subscription().items, data: [subscription().items.data[0]!] },
+    });
+    retrieve.mockResolvedValueOnce(seatOnly).mockResolvedValueOnce(subscription());
+    createPendingAgreement.mockResolvedValue({ agreementId: 'agreement_1', created: true });
+    update.mockRejectedValueOnce(new Error('stripe timeout'));
+    const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');
+
+    await expect(
+      createOrganizationKiloPassCheckout({
+        organizationId: 'org_1',
+        actorUserId: 'user_1',
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toThrow('stripe timeout');
+    expect(retrieve).toHaveBeenCalledTimes(2);
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+
+  test('keeps the pending agreement when the failed update fresh read cannot be confirmed', async () => {
+    const seatOnly = subscription({
+      items: { ...subscription().items, data: [subscription().items.data[0]!] },
+    });
+    retrieve.mockResolvedValueOnce(seatOnly).mockRejectedValueOnce(new Error('stripe unavailable'));
+    createPendingAgreement.mockResolvedValue({ agreementId: 'agreement_1', created: true });
+    update.mockRejectedValueOnce(new Error('stripe timeout'));
+    const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');
+
+    await expect(
+      createOrganizationKiloPassCheckout({
+        organizationId: 'org_1',
+        actorUserId: 'user_1',
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toThrow('stripe timeout');
+    expect(retrieve).toHaveBeenCalledTimes(2);
+    expect(updateSet).not.toHaveBeenCalled();
   });
 
   test('releases a stale owned schedule before adding the pass at checkout', async () => {
@@ -1695,6 +1765,141 @@ describe('organization Kilo Pass Stripe adapter', () => {
     expect(activatePaidAgreement).toHaveBeenCalledWith(
       expect.objectContaining({ agreementId: 'agreement_1' })
     );
+  });
+
+  test('syncs a reduced external seat count to the pass item and schedules capacity', async () => {
+    const { handleOrganizationKiloPassSubscriptionEvent } = await import('./stripe-adapter');
+    select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          orderBy: () => ({
+            limit: async () => [
+              dbAgreement({ parent_organization_id: 'org_1', purchased_pass_capacity: 3 }),
+            ],
+          }),
+        }),
+      }),
+    });
+    const seat = subscription().items.data[0]!;
+    const pass = subscription().items.data[1]!;
+    const reduced = subscription({
+      items: {
+        data: [
+          { ...seat, quantity: 2, price: { ...seat.price, unit_amount: 1900 } },
+          { ...pass, quantity: 3 },
+        ],
+      } as Stripe.ApiList<Stripe.SubscriptionItem>,
+    });
+
+    retrieve.mockResolvedValue(reduced);
+    await expect(handleOrganizationKiloPassSubscriptionEvent(reduced)).resolves.toBe(true);
+    expect(retrieve).toHaveBeenCalledWith('sub_1');
+    expect(update).toHaveBeenCalledWith(
+      'sub_1',
+      {
+        proration_behavior: 'none',
+        items: [{ id: 'si_pass', quantity: 2 }],
+      },
+      { idempotencyKey: 'kpo-sync-pass-qty:sub_1:si_pass:2' }
+    );
+    expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
+      organizationId: 'org_1',
+      paidSeatCount: 2,
+    });
+  });
+
+  test('does not sync an increased external seat count to the pass item', async () => {
+    const { handleOrganizationKiloPassSubscriptionEvent } = await import('./stripe-adapter');
+    select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          orderBy: () => ({
+            limit: async () => [
+              dbAgreement({ parent_organization_id: 'org_1', purchased_pass_capacity: 3 }),
+            ],
+          }),
+        }),
+      }),
+    });
+    const seat = subscription().items.data[0]!;
+    const pass = subscription().items.data[1]!;
+    const increased = subscription({
+      items: {
+        data: [
+          { ...seat, quantity: 5, price: { ...seat.price, unit_amount: 1900 } },
+          { ...pass, quantity: 3 },
+        ],
+      } as Stripe.ApiList<Stripe.SubscriptionItem>,
+    });
+    retrieve.mockResolvedValue(increased);
+
+    await expect(handleOrganizationKiloPassSubscriptionEvent(increased)).resolves.toBe(true);
+    expect(retrieve).toHaveBeenCalledWith('sub_1');
+    expect(update).not.toHaveBeenCalled();
+    expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
+  });
+
+  test('does not mutate the pass item from a stale event snapshot', async () => {
+    const { handleOrganizationKiloPassSubscriptionEvent } = await import('./stripe-adapter');
+    select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          orderBy: () => ({
+            limit: async () => [
+              dbAgreement({ parent_organization_id: 'org_1', purchased_pass_capacity: 3 }),
+            ],
+          }),
+        }),
+      }),
+    });
+    const seat = subscription().items.data[0]!;
+    const pass = subscription().items.data[1]!;
+    const stale = subscription({
+      items: {
+        data: [
+          { ...seat, quantity: 2, price: { ...seat.price, unit_amount: 1900 } },
+          { ...pass, quantity: 3 },
+        ],
+      } as Stripe.ApiList<Stripe.SubscriptionItem>,
+    });
+    retrieve.mockResolvedValue(subscription());
+
+    await expect(handleOrganizationKiloPassSubscriptionEvent(stale)).resolves.toBe(true);
+    expect(retrieve).toHaveBeenCalledWith('sub_1');
+    expect(update).not.toHaveBeenCalled();
+    expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
+  });
+
+  test('skips external seat sync when a cancellation schedule is attached', async () => {
+    const { handleOrganizationKiloPassSubscriptionEvent } = await import('./stripe-adapter');
+    select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          orderBy: () => ({
+            limit: async () => [
+              dbAgreement({ parent_organization_id: 'org_1', purchased_pass_capacity: 3 }),
+            ],
+          }),
+        }),
+      }),
+    });
+    const seat = subscription().items.data[0]!;
+    const pass = subscription().items.data[1]!;
+    const reduced = subscription({
+      schedule: 'sched_cancel',
+      items: {
+        data: [
+          { ...seat, quantity: 2, price: { ...seat.price, unit_amount: 1900 } },
+          { ...pass, quantity: 3 },
+        ],
+      } as Stripe.ApiList<Stripe.SubscriptionItem>,
+    });
+    retrieve.mockResolvedValue(reduced);
+
+    await expect(handleOrganizationKiloPassSubscriptionEvent(reduced)).resolves.toBe(true);
+    expect(retrieve).toHaveBeenCalledWith('sub_1');
+    expect(update).not.toHaveBeenCalled();
+    expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
   });
 
   test('reverses a scheduled cancellation once the provider has no pending removal', async () => {

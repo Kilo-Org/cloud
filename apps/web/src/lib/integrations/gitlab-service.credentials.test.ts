@@ -3383,6 +3383,50 @@ describe('GitLab encrypted credential persistence', () => {
     expect(refusalMessage).not.toContain('Try again in a moment');
   });
 
+  it('reports a transient credential reload failure as retryable instead of unreadable', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    mockRevokeProjectAccessToken.mockRejectedValueOnce(
+      new GitLabProjectAccessTokenRevocationError(42, 503, 'GitLab responded with HTTP 503.')
+    );
+
+    const originalSelect = db.select.bind(db) as (...args: unknown[]) => unknown;
+    let settlementSelects = 0;
+    const selectImpl = (...args: unknown[]) => {
+      settlementSelects += 1;
+      if (settlementSelects === 2 || settlementSelects === 3) {
+        throw new Error('connection terminated unexpectedly');
+      }
+      return originalSelect(...args);
+    };
+    const selectSpy = jest
+      .spyOn(db, 'select')
+      .mockImplementation(selectImpl as unknown as typeof db.select);
+    try {
+      await expect(settleStoredProjectTokens(integration, 'glpat-primary-token')).resolves.toEqual({
+        revoked: 0,
+        scrubbed: 0,
+        retained: 1,
+        unattempted: 0,
+        blocking: [{ projectId: '42', reason: 'provider_unconfirmed' }],
+      });
+    } finally {
+      selectSpy.mockRestore();
+    }
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledTimes(1);
+  });
+
   it('reports an unreadable stored credential row without a resolved credential as the permanent cause', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(

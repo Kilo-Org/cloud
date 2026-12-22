@@ -41,9 +41,10 @@ export function fixtureRpcAuth(
         ? [UTS_FEED_DO_CLASS, feedRpcIdentity(config, index)]
         : [UTS_MANAGER_AUTH_DO_CLASS, managerAuthRpcIdentity(config)];
   const bucket = Math.floor(Date.now() / 30_000);
-  return createHmac('sha256', DO_RPC_FIXTURE_KEY)
-    .update(`v1\n${className}\n${method}\n${object}\n${bucket}`)
+  const tag = createHmac('sha384', DO_RPC_FIXTURE_KEY)
+    .update(`v2\n${className}\n${method}\n${object}\n${bucket}`)
     .digest('base64url');
+  return `v2.${tag}`;
 }
 
 /**

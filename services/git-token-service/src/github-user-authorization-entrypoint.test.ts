@@ -439,6 +439,39 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     });
   });
 
+  it('projects the personal signing grant without leaking githubUserId at the RPC boundary', async () => {
+    serviceMocks.selectUserAuthorization.mockResolvedValueOnce({
+      selected: true,
+      token: 'user-token',
+      credentialSource: 'github_app',
+      gitAuthor: { name: 'octocat', email: 'octocat@example.test' },
+      gitSigning: {
+        authorizationId: '123e4567-e89b-12d3-a456-426614174000',
+        githubUserId: 'synthetic-github-user',
+        connectionGeneration: '123e4567-e89b-12d3-a456-426614174001',
+        signingKeyVersion: 3,
+        publicKey: 'ssh-ed25519 AAAA',
+        email: 'octocat@example.test',
+      },
+    });
+
+    const result = await createService().getCloudAgentAuthForRepo({
+      githubRepo: 'acme/repo',
+      userId: 'synthetic-user',
+      allowUserAuthorization: true,
+    });
+    if (!result.success) throw new Error('Expected personal auth');
+    expect(result.source).toBe('user');
+    expect(result.gitSigning).toEqual({
+      authorizationId: '123e4567-e89b-12d3-a456-426614174000',
+      connectionGeneration: '123e4567-e89b-12d3-a456-426614174001',
+      signingKeyVersion: 3,
+      publicKey: 'ssh-ed25519 AAAA',
+      email: 'octocat@example.test',
+    });
+    expect(result.gitSigning).not.toHaveProperty('githubUserId');
+  });
+
   it('preserves the legacy connected identity without depending on the scoped-token endpoint', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 403 }));
     await expect(

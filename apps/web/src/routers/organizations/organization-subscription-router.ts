@@ -515,7 +515,10 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         throw error;
       }
       if (result.success && newSeatCount < currentStripeSeatCount) {
-        await scheduleOrganizationPassCapacity({ organizationId, paidSeatCount: newSeatCount });
+        await scheduleOrganizationPassCapacity({
+          organizationId,
+          paidSeatCount: newSeatCount - freeSeatCount,
+        });
       }
       return result;
     }),

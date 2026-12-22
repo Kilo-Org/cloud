@@ -139,7 +139,7 @@ function fakeDb(response: {
         } else if (tables.includes('accounts')) {
           rows = keys.includes('fenced')
             ? [{ status: 'active', fenced: false }]
-            : [{ id: ACCOUNT_ID }];
+            : [{ id: ACCOUNT_ID, status: 'active' }];
         } else if (tables.includes('device_codes')) {
           rows = keys.includes('clientId') ? [code] : [{ id: CODE_ID }];
         } else if (tables.includes('third_party_clients')) {
@@ -193,6 +193,8 @@ function fakeDb(response: {
         return {
           rows: [
             {
+              session_active: true,
+              client_active: true,
               existing_consent_id: existing?.id ?? null,
               recent: true,
               passkey: true,

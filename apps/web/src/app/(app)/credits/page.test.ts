@@ -35,6 +35,7 @@ jest.mock('@/lib/trpc/utils', () => ({
     user: {
       getCreditBlocks: { queryOptions: () => ({ queryKey: ['creditBlocks'] }) },
       getCreditPurchaseHistory: { queryOptions: () => ({ queryKey: ['purchaseHistory'] }) },
+      getCreditGrantHistory: { queryOptions: () => ({ queryKey: ['creditGrants'] }) },
       getCreditPurchaseConfirmation: { queryOptions: () => ({ queryKey: ['confirmation'] }) },
       getPaidCreditPolicy: { queryOptions: () => ({ queryKey: ['policy'] }) },
       getCreditPurchaseReceipt: { mutationOptions: () => ({}) },
@@ -107,6 +108,7 @@ const deductions = [
 type PageOverrides = {
   creditBlocks?: Partial<QueryResult>;
   purchaseHistory?: Partial<QueryResult>;
+  creditGrants?: Partial<QueryResult>;
   policy?: Partial<QueryResult>;
 };
 
@@ -136,6 +138,14 @@ function renderPage(
       error: undefined,
       refetch: () => {},
       ...overrides.purchaseHistory,
+    },
+    creditGrants: {
+      data: { grants: [], hasMore: false },
+      isLoading: false,
+      isError: false,
+      error: undefined,
+      refetch: () => {},
+      ...overrides.creditGrants,
     },
     confirmation: {
       data: undefined,
@@ -386,6 +396,111 @@ describe('CreditsPage', () => {
 
     expect(html).toContain('role="alert"');
     expect(html).toContain('Try again');
+  });
+
+  it('renders credit grants with grant kind, positive amount, expiry, and a bounded-history note', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditGrants: {
+          data: {
+            grants: [
+              {
+                id: 'grant-1',
+                date: '2026-07-01T10:00:00.000Z',
+                amount_mUsd: 15_000_000,
+                kind: 'welcome',
+                expiryDate: '2026-07-31T10:00:00.000Z',
+              },
+            ],
+            hasMore: true,
+          },
+        },
+      }
+    );
+
+    expect(html).toContain('Credit grants');
+    expect(html).toContain('Welcome credits');
+    expect(html).toContain('+$15.00');
+    expect(html).toContain('Jul 31, 2026');
+    expect(html).toContain('Showing the most recent credit grants.');
+  });
+
+  it('renders the empty credit grants state', () => {
+    const html = renderPage({ creditExpiryPolicy: 'one_year' });
+
+    expect(html).toContain('Credit grants');
+    expect(html).toContain('No credit grants yet.');
+  });
+
+  it('renders a loading skeleton for credit grants', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditGrants: {
+          data: undefined,
+          isLoading: true,
+        },
+      }
+    );
+
+    const grantCardStart = html.indexOf('Credit grants');
+    const grantCard = html.slice(
+      grantCardStart,
+      html.indexOf('Credit deductions and adjustments', grantCardStart)
+    );
+    expect(grantCard).toContain('data-slot="skeleton"');
+    expect(grantCard).toContain('Grant date');
+    expect(grantCard).not.toContain('No credit grants yet.');
+  });
+
+  it('renders a retryable credit grants error with a retry action', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditGrants: {
+          data: undefined,
+          isError: true,
+          error: new Error('Grant history unavailable'),
+        },
+      }
+    );
+
+    const grantCardStart = html.indexOf('Credit grants');
+    const grantCard = html.slice(
+      grantCardStart,
+      html.indexOf('Credit deductions and adjustments', grantCardStart)
+    );
+    expect(grantCard).toContain('role="alert"');
+    expect(grantCard).toContain('Could not load credit grants.');
+    expect(grantCard).toContain('Try again');
+  });
+
+  it('renders a non-retryable credit grants error without a retry action', () => {
+    const { TRPCClientError } = require('@trpc/client') as {
+      TRPCClientError: new (message: string) => Error;
+    };
+    const forbidden = new TRPCClientError('Forbidden');
+    Object.defineProperty(forbidden, 'data', { value: { code: 'FORBIDDEN' } });
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditGrants: {
+          data: undefined,
+          isError: true,
+          error: forbidden,
+        },
+      }
+    );
+
+    const grantCardStart = html.indexOf('Credit grants');
+    const grantCard = html.slice(
+      grantCardStart,
+      html.indexOf('Credit deductions and adjustments', grantCardStart)
+    );
+    expect(grantCard).toContain('role="alert"');
+    expect(grantCard).toContain('Could not load credit grants.');
+    expect(grantCard).not.toContain('Try again');
   });
 
   it('renders a non-retryable unauthorized state without a retry action', () => {

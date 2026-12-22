@@ -1,7 +1,7 @@
 import { UTS_TICKET_SCOPE_MAPPING, type UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
-import { preparedHoldAccountMaskSql } from '../subjects/selected-sso';
+import { preparedHoldAccountMaskSql, refreshGrantLivenessSql } from '../subjects/predicates';
 
 /**
  * Grant-level liveness: the grant and device session are active, the absolute and idle deadlines
@@ -9,10 +9,12 @@ import { preparedHoldAccountMaskSql } from '../subjects/selected-sso';
  * can tell a temporary prepared-hold mask from a terminal account state.
  */
 export const refreshGrantLive = sql`
-  ${refreshGrants.status} = 'active'
-  AND ${deviceSessions.status} = 'active'
-  AND ${refreshGrants.expiresAt} > now()
-  AND ${refreshGrants.idleExpiresAt} > now()
+  ${refreshGrantLivenessSql({
+    status: refreshGrants.status,
+    deviceStatus: deviceSessions.status,
+    expiresAt: refreshGrants.expiresAt,
+    idleExpiresAt: refreshGrants.idleExpiresAt,
+  })}
   AND ${refreshGrants.parentGrantId} IS NULL
 `;
 

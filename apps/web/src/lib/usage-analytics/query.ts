@@ -1,12 +1,8 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
-import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
-import {
-  MODEL_REWRITE_EXEMPT_MODELS,
-  MODEL_REWRITE_EXEMPT_PREFIXES,
-} from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { usageModelSql } from '@/lib/reported-model-sql';
 import {
   RENAMED_FEATURES,
   rawFeatureNamesFor,
@@ -596,8 +592,6 @@ export type UsageDimension = {
    * filters on the text.
    */
   liveColumn?: string;
-  /** The dimension's id, or text, on a row, when it is not read from a column as is. */
-  idSql?: (mode: UsageReadMode) => SQL;
   /** The API value of a stored lookup value, when it is not used as stored. */
   canonicalValue?: (value: SQL) => SQL;
 };
@@ -611,7 +605,7 @@ export type UsageDimensionRegistry<D extends string> = Readonly<Record<D, UsageD
 
 /**
  * How each API dimension maps onto `usage_hourly`. `model` is the requested
- * model, or the served one for routed models (see `responseModelSql`), and `provider` the
+ * model, or the served one for routed models (see `usageModelSql`), and `provider` the
  * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
  * missing values to. Feature values are canonicalized.
  */
@@ -631,7 +625,6 @@ export const USAGE_DIMENSIONS = {
     tableValue: 'usage_model',
     placeholder: 'unknown',
     liveColumn: 'model',
-    idSql: responseModelSql,
   },
   autoModel: {
     idColumn: 'auto_model_id',
@@ -699,44 +692,12 @@ function rawValuesFor(dimension: BreakdownDimension, value: string): string[] {
   return dimension === 'feature' ? rawFeatureNamesFor(value) : [value];
 }
 
-/** Whether `model` names a model whose gateway responses report the model that served them. */
-function rewriteExemptModelSql(model: SQL): SQL {
-  const servedPrefixes = [...MODEL_REWRITE_EXEMPT_PREFIXES, KILO_AUTO_MODEL_PREFIX];
-  return sql.join(
-    [
-      ...servedPrefixes.map(prefix => sql`starts_with(${model}, ${prefix})`),
-      sql`${model} = ANY(${sql.param([...MODEL_REWRITE_EXEMPT_MODELS])}::text[])`,
-    ],
-    sql` OR `
-  );
-}
-
-/**
- * The reported model: the requested model, except for routed models, which
- * report the model that served them. This follows how
- * `rewriteResponseMetadata` names the model in gateway responses
- * (`isModelRewriteExempt`). Kilo Auto requests are recorded with the model they
- * resolved to, so a `kilo-auto/` requested model only remains on synthetic rows
- * such as classifier overhead, which keep their served name too. Rows recorded
- * without a requested model fall back to the served model, and vice versa.
- * Rollup rows give its `usage_model` id, live rows its text.
- */
-function responseModelSql(mode: UsageReadMode): SQL {
-  if (mode === 'live') {
-    return sql`(CASE
-      WHEN u.requested_model IS NULL OR ${rewriteExemptModelSql(sql.raw('u.requested_model'))}
-      THEN COALESCE(u.model, u.requested_model)
-      ELSE u.requested_model
-    END)`;
-  }
-  const exempt = rewriteExemptModelSql(sql.raw('usage_model'));
-  return sql`(CASE
-    WHEN u.requested_model_id IS NULL
-      OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE ${exempt})
-    THEN COALESCE(u.model_id, u.requested_model_id)
-    ELSE u.requested_model_id
-  END)`;
-}
+// Keep both IDs until after aggregation so normalization runs once per group.
+const requestedModelDimension: UsageDimension = {
+  ...USAGE_DIMENSIONS.model,
+  idColumn: 'requested_model_id',
+  liveColumn: 'requested_model',
+};
 
 /** The text column a live read groups and filters a dimension on, or undefined when it uses the id. */
 function liveTextColumn(def: UsageDimension, mode: UsageReadMode): string | undefined {
@@ -746,7 +707,6 @@ function liveTextColumn(def: UsageDimension, mode: UsageReadMode): string | unde
 
 /** A dimension's id on a row, or its text for a live read of a text dimension. */
 function idSql(def: UsageDimension, mode: UsageReadMode): SQL {
-  if (def.idSql) return def.idSql(mode);
   const column = liveTextColumn(def, mode) ?? def.idColumn;
   return sql.raw(`u.${column}`);
 }
@@ -792,11 +752,10 @@ function lookupJoin(def: UsageDimension, mode: UsageSource['mode']): SQL {
 }
 
 /**
- * The API value of a dimension in the outer query, with the placeholder for
- * missing values. In a mixed source, a group from rollup rows is labelled by
+ * Raw text for a grouped dimension. In a mixed source, a group from rollup rows is labelled by
  * its id and a group from live rows by its text.
  */
-function labelSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
+function groupedValueSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
   const lookupValue = sql.raw(`${lookupAlias(def)}.${def.tableValue}`);
   let value = lookupValue;
   if (hasLiveText(def) && mode === 'live') {
@@ -804,7 +763,15 @@ function labelSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
   } else if (hasLiveText(def) && mode === 'mixed') {
     value = sql`COALESCE(${lookupValue}, agg.${aggTextColumn(def)})`;
   }
-  const label = def.canonicalValue ? def.canonicalValue(value) : value;
+  return value;
+}
+
+function labelSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
+  const value = groupedValueSql(def, mode);
+  const label =
+    def === USAGE_DIMENSIONS.model
+      ? usageModelSql(groupedValueSql(requestedModelDimension, mode), value)
+      : (def.canonicalValue?.(value) ?? value);
   return sql`COALESCE(${label}, ${def.placeholder})`;
 }
 
@@ -821,6 +788,13 @@ function dimensionFilterSql(
 ): SQL {
   const def: UsageDimension = USAGE_DIMENSIONS[dimension];
   const column = idSql(def, mode);
+  if (dimension === 'model') {
+    const matches = usageModelSql(idSql(requestedModelDimension, mode), column, {
+      values,
+      byId: mode === 'rollup',
+    });
+    return exclude ? sql`NOT ${matches}` : matches;
+  }
   const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
   const matching = liveTextColumn(def, mode)
     ? sql`${column} = ANY(${sql.param(raw)}::text[])`
@@ -1002,9 +976,14 @@ export function groupedUsageSql<D extends string>({
     innerColumns.push(sql.raw(`date_trunc('${unit}', u.hour, 'UTC') AS bucket`));
     outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
   }
+  const joins: SQL[] = [];
   for (const dimension of dimensions) {
     const def = registry[dimension];
-    innerColumns.push(...aggColumns(def, source.mode));
+    const inputs = def === USAGE_DIMENSIONS.model ? [def, requestedModelDimension] : [def];
+    for (const input of inputs) {
+      innerColumns.push(...aggColumns(input, source.mode));
+      joins.push(lookupJoin(input, source.mode));
+    }
     outerColumns.push(
       sql`${labelSql(def, source.mode)} AS ${sql.identifier(dimensionColumn(dimension))}`
     );
@@ -1022,10 +1001,7 @@ export function groupedUsageSql<D extends string>({
     )
     SELECT ${sql.join([...outerColumns, select], sql`, `)}
     FROM agg
-    ${sql.join(
-      dimensions.map(dimension => lookupJoin(registry[dimension], source.mode)),
-      sql` `
-    )}
+    ${sql.join(joins, sql` `)}
     ${groupPositions(outerColumns.length)}
     ORDER BY ${orderBy}
     ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}

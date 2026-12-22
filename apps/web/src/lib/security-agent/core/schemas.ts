@@ -6,6 +6,7 @@ import {
   SECURITY_FINDING_STATUSES,
   SECURITY_SEVERITIES,
   SORT_OPTIONS,
+  SecurityAutomationMinSeveritySchema,
 } from '@kilocode/app-shared/security-agent';
 import {
   SecurityNotificationSeveritySchema,
@@ -24,8 +25,8 @@ export type DismissReason = z.infer<typeof DismissReasonSchema>;
 export const RepositorySelectionModeSchema = z.enum(['all', 'selected']);
 export const AutoDismissConfidenceThresholdSchema = z.enum(['high', 'medium', 'low']);
 export const AnalysisModeSchema = z.enum(['auto', 'shallow', 'deep']);
-export const AutoAnalysisMinSeveritySchema = z.enum(['critical', 'high', 'medium', 'all']);
-export const AutoRemediationMinSeveritySchema = z.enum(['critical', 'high', 'medium', 'all']);
+export const AutoAnalysisMinSeveritySchema = SecurityAutomationMinSeveritySchema;
+export const AutoRemediationMinSeveritySchema = SecurityAutomationMinSeveritySchema;
 export const NotificationMinSeveritySchema = SecurityNotificationSeveritySchema;
 export const SecurityAgentUiInteractionSchema = z.enum([
   'finding_detail_opened',

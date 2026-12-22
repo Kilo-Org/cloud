@@ -29,7 +29,7 @@ import type {
   AutoCommitRecord,
 } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
-import type { cloudSessionMetadataSchema } from './schemas';
+import type { cloudSessionMetadataSchema, CloudRuntimeAgents } from './schemas';
 import type { CloudMessageFailedPayload } from './cloud-conversation-schemas';
 
 export type {
@@ -383,17 +383,7 @@ export type SessionConfig = {
   providerID?: string | null | undefined;
   variant?: string | null | undefined;
   /** Installed custom agents, including picker visibility and model overrides. */
-  runtimeAgents?:
-    | Array<{
-        slug: string;
-        name: string;
-        mode?: 'primary' | 'subagent' | 'all' | undefined;
-        hidden?: boolean | undefined;
-        disable?: boolean | undefined;
-        model?: string | undefined;
-        variant?: string | undefined;
-      }>
-    | undefined;
+  runtimeAgents?: CloudRuntimeAgents;
 };
 
 /** Derived from the shared PR contract; older payloads omit the added fields. */

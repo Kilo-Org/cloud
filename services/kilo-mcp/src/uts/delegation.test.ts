@@ -1,6 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import type * as UtsContracts from '@kilocode/uts-contracts';
-import { UTS_EXCHANGE_MIN_SUBJECT_SECONDS } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
+} from '@kilocode/uts-contracts';
 
 vi.mock('@kilocode/uts-contracts', async importOriginal => {
   const actual = await importOriginal<typeof UtsContracts>();
@@ -9,9 +14,21 @@ vi.mock('@kilocode/uts-contracts', async importOriginal => {
 import {
   createKiloApiAuthorizer,
   DELEGATION_TIMEOUT_MS,
+  delegatedApiScope,
   type KiloApiDelegationRequest,
   type KiloApiDelegationResult,
 } from './delegation';
+
+it('derives the same delegated API scope for exchange requests and verification', () => {
+  expect(delegatedApiScope(undefined)).toBe(KILO_API_MCP_READ_SCOPE);
+  expect(delegatedApiScope('models.list')).toBe(KILO_API_MCP_CALL_SCOPE);
+  expect(delegatedApiScope(undefined, KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE)).toBe(
+    KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+  );
+  expect(delegatedApiScope('models.list', KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE)).toBe(
+    KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+  );
+});
 
 it.each<KiloApiDelegationResult>([
   { status: 'issued', accessToken: 'stale', expiresInSeconds: 300 },

@@ -635,7 +635,9 @@ export async function handleRequest(
       }
       const workloadRouteRequest = route.parse(workloadBodyRead.value);
       if (workloadRouteRequest === null) {
-        return invalidRequest(route.invalidBodyMessage);
+        return invalidRequest(
+          route.describeInvalidBody?.(workloadBodyRead.value) ?? route.invalidBodyMessage
+        );
       }
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
@@ -856,7 +858,9 @@ export async function handleRequest(
     }
     const routeRequest = route.parse(bodyRead.value);
     if (routeRequest === null) {
-      return invalidRequest(route.invalidBodyMessage);
+      return invalidRequest(
+        route.describeInvalidBody?.(bodyRead.value) ?? route.invalidBodyMessage
+      );
     }
 
     const tokenHash = await sha256Hex(rawToken);

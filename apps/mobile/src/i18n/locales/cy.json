@@ -3798,7 +3798,7 @@
         "dataCollection": {
           "allowed": "Caniatëedig",
           "denied": "Gwaharddedig",
-          "followSetting": "Dilyn gosodiad yr estyniad"
+          "followSetting": "Rhagosodiad Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5351,6 +5351,23 @@
       "page": "Tudalen {{page}} · Hyd at 100 o resi",
       "previous": "Blaenorol",
       "next": "Nesaf"
+    },
+    "filters": {
+      "title": "Hidlo defnydd",
+      "open": "Ychwanegu hidlydd",
+      "dimensionPicker": "Dimensiwn hidlo",
+      "directionPicker": "Cyfeiriad hidlo",
+      "exclude": "Eithrio",
+      "searchPlaceholder": "Chwilio gwerthoedd",
+      "emptyTitle": "Dim gwerthoedd sy'n cyd-fynd",
+      "emptyDescription": "Rhowch gynnig ar chwiliad neu ddimensiwn gwahanol.",
+      "activeFilters": "Hidlau gweithredol",
+      "removeFilter": "Tynnu hidlydd {{filter}}",
+      "chipInclude": "Cynnwys {{dimension}}: {{value}}",
+      "chipExclude": "Eithrio {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Nodwedd"
+      }
     }
   },
   "integrations": {

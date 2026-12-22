@@ -1,4 +1,8 @@
-import { AuditEventSchema } from '@kilocode/sts-contracts';
+import {
+  AUDIT_SHARD_COUNT,
+  AuditEventSchema,
+  UtsAuditEventSourceSchema,
+} from '@kilocode/sts-contracts';
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -20,7 +24,11 @@ import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 export const AuditEventRowSchema = z.strictObject({
   id: z.bigint(),
   txid: z.bigint(),
-  shard: z.number().int().min(0).max(7),
+  shard: z
+    .number()
+    .int()
+    .min(0)
+    .max(AUDIT_SHARD_COUNT - 1),
   created_at: z.date(),
   event_id: z.uuid(),
   event_type: z.string(),
@@ -92,7 +100,7 @@ const CombinedWaitingSchema = z.looseObject({ waiting_behind_horizon: z.boolean(
  * UTS sources `AuditEventSchema` accepts. The table check also admits the retired `staging`
  * source, so the relay rejects any other source here before sending the row.
  */
-const AuditEventSource = z.enum(['kilo:uts:development', 'kilo:uts:production']);
+const AuditEventSource = UtsAuditEventSourceSchema;
 
 /**
  * Audit event JSON text from the `jsonb` column (`jsonb::text` is always valid JSON). The
@@ -190,7 +198,11 @@ const END_LONG_TRANSACTIONS = `SELECT pid, login,
   FROM uts.end_long_transactions()`;
 
 const ShardAgeSchema = z.strictObject({
-  shard: z.number().int().min(0).max(7),
+  shard: z
+    .number()
+    .int()
+    .min(0)
+    .max(AUDIT_SHARD_COUNT - 1),
   age_seconds: z.number(),
 });
 const PartitionStepSchema = z.strictObject({

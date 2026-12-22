@@ -412,12 +412,18 @@ async function deliverAuthorityBatch(send: WebAuthoritySender, operationIds?: re
       counts.retry++;
     } else {
       counts.dead++;
-      console.warn('[uts-web-authority] operation dead-lettered', {
-        operationId: row.operation_id,
-        kind: knownKind(row.kind) ? row.kind : 'unknown',
-        deadReason,
-        attempts: row.attempts,
-      });
+      // A settled dead row is an identity event that will never reach UTS.
+      // The settlement itself stays silent in the database, so name the
+      // transition here, once per row, with its reason.
+      console.warn(
+        JSON.stringify({
+          event: 'web.uts_bff.authority_outbox_dead',
+          reason: deadReason,
+          operationId: row.operation_id,
+          kind: knownKind(row.kind) ? row.kind : 'unknown',
+          attempts: row.attempts,
+        })
+      );
     }
   };
   const deliveries = await Promise.allSettled(

@@ -9,8 +9,8 @@ import {
   useReviewMemoryProposalActions,
 } from '@/lib/hooks/use-review-memory';
 import { isLeaveAction } from '@/lib/navigation/leave-actions';
+import { isReviewMemoryProposalEditable } from '@kilocode/app-shared/code-review';
 import {
-  isProposalActionable,
   proposalDraft,
   type ProposalDraft,
   type ReviewMemoryProposal,
@@ -70,8 +70,8 @@ export function useReviewMemoryProposalEditor({
     available &&
     permission.status === 'ready' &&
     permission.canEdit &&
-    isProposalActionable(proposal.status) &&
-    isProposalActionable(record.status);
+    isReviewMemoryProposalEditable(proposal.status) &&
+    isReviewMemoryProposalEditable(record.status);
   const busy = pending !== null || actions.isPending;
 
   useEffect(() => {

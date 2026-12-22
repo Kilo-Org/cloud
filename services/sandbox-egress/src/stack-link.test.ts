@@ -618,6 +618,60 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
+  it('bounds pending RPCs per sandbox without starving co-located sandboxes or leaking slots', async () => {
+    const other = grantFor(1);
+    const f = link({ maxPendingRequests: 4, maxPendingRequestsPerSandbox: 2 });
+    const [socket] = f.sockets;
+    await handshake(socket, [grant, other]);
+    const leaseA = await f.stack.grants.acquire(
+      grant.address,
+      'example.com',
+      () => {},
+      new AbortController().signal
+    );
+    const leaseB = await f.stack.grants.acquire(
+      other.address,
+      'example.com',
+      () => {},
+      new AbortController().signal
+    );
+    const audits = () => socket.sent.filter(message => message.type === 'audit');
+    try {
+      const first = leaseA.audit(row(), new AbortController().signal);
+      const second = leaseA.audit(row(), new AbortController().signal);
+      await vi.waitFor(() => expect(audits()).toHaveLength(2));
+      const controller = new AbortController();
+      const excess = leaseA.audit(row(), controller.signal);
+      const refused = excess.then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await flushMicrotasks();
+      controller.abort();
+      expect(await refused).toBeInstanceOf(ControlPlaneUnavailable);
+      expect(audits()).toHaveLength(2);
+
+      const fromB = leaseB.audit(row(), new AbortController().signal);
+      await vi.waitFor(() => expect(audits()).toHaveLength(3));
+      for (const message of audits()) {
+        socket.receive({ type: 'audit_result', id: message.id, accepted: true });
+      }
+      await Promise.all([first, second]);
+      await fromB;
+
+      const afterRelease = leaseA.audit(row(), new AbortController().signal);
+      await vi.waitFor(() => expect(audits()).toHaveLength(4));
+      const last = audits().at(-1);
+      if (!last) throw new Error('Missing audit message');
+      socket.receive({ type: 'audit_result', id: last.id, accepted: true });
+      await afterRelease;
+    } finally {
+      leaseA.release();
+      leaseB.release();
+      await f.stop();
+    }
+  });
+
   it('asks the Worker for SCM credentials per request and sends it from the proxy', async () => {
     const f = link();
     const [socket] = f.sockets;

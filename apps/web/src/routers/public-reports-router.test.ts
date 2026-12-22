@@ -61,10 +61,6 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
-  resolveOpenRouterModelAlias: async (model: string) => model,
-}));
-
 const createRootCaller = createCallerFactory(rootRouter);
 
 const PROCEDURE_PATHS = [

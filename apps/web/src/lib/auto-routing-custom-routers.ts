@@ -650,6 +650,9 @@ async function toSummary(
 function gatewayEntryRejection(model: string, catalog: EligibleCatalog): string | null {
   if (catalog.byId.has(model) || catalog.byokOnlyIds.has(model)) return null;
   if (isVirtualAutoModelId(model)) return 'Auto routers cannot be pool members';
+  if (catalog.dataCollectionDeniedIds.has(model)) {
+    return 'Custom routers cannot use this model while the organization denies data collection';
+  }
   if (catalog.managedIds.has(model) && !catalog.ownerCatalogIds.has(model)) {
     return catalog.organizationId
       ? 'This model is not allowed for the organization'

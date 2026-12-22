@@ -1,4 +1,4 @@
-import { audienceOfScope } from '@kilocode/uts-contracts';
+import { StoredServiceAccountUserIdSchema, audienceOfScope } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from './client';
 import { botKeyStatus } from './tables';
@@ -25,7 +25,7 @@ export const PatLookupRowSchema = z.strictObject({
 export const BotKeyLookupRowSchema = z.strictObject({
   bot_key_id: z.uuid(),
   org_id: z.uuid(),
-  bot_user_id: z.string().min(1).nullable(),
+  bot_user_id: StoredServiceAccountUserIdSchema.nullable(),
   audience: z.string(),
   scope: z.string(),
   status: z.enum(botKeyStatus.enumValues),

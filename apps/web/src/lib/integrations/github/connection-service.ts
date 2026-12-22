@@ -196,15 +196,6 @@ export async function completeGitHubConnectionAttempt(input: {
     input.candidate
   );
   if (!storedCandidate) return { ok: false as const, reason: 'installation_unavailable' as const };
-  const details = await fetchGitHubInstallationDetails(
-    storedCandidate.installationId,
-    initialAttempt.github_app_type
-  );
-  if (
-    details.account.id.toString() !== storedCandidate.accountId ||
-    details.account.login !== storedCandidate.accountLogin
-  )
-    return { ok: false as const, reason: 'installation_unavailable' as const };
   // Cache the repository inventory for both selections, not only
   // `selected`. A newly attached shared association starts with
   // repositories=null, and discovery/Slack read the cached list, so an
@@ -216,20 +207,51 @@ export async function completeGitHubConnectionAttempt(input: {
   // be populated later — the pending-install completion path treats the same
   // call the same way. A `selected` install keeps surfacing the failure
   // because that listing is the user's own selection.
-  const fetchInventory = () =>
-    fetchGitHubRepositoriesForMaintenance(
+  //
+  // The installation details and repository inventory are independent reads
+  // for the same installation, so start both before awaiting either. The
+  // inventory outcome is settled through a result object so an early return or
+  // a details failure can never leave an unhandled rejection behind, and its
+  // signal aborts the detached fetch when details reject or do not match.
+  const inventoryController = new AbortController();
+  const inventory = fetchGitHubRepositoriesForMaintenance(
+    storedCandidate.installationId,
+    initialAttempt.github_app_type,
+    inventoryController.signal
+  ).then(
+    repositories => ({ ok: true as const, repositories }),
+    error => ({ ok: false as const, error })
+  );
+  let details: Awaited<ReturnType<typeof fetchGitHubInstallationDetails>>;
+  try {
+    details = await fetchGitHubInstallationDetails(
       storedCandidate.installationId,
       initialAttempt.github_app_type
     );
-  const repositories =
-    details.repository_selection === 'selected'
-      ? await fetchInventory()
-      : await fetchInventory().catch(error => {
-          captureException(error, {
-            tags: { operation: 'github-connect-attach-repository-sync' },
-          });
-          return null;
-        });
+  } catch (error) {
+    inventoryController.abort();
+    throw error;
+  }
+  if (
+    details.account.id.toString() !== storedCandidate.accountId ||
+    details.account.login !== storedCandidate.accountLogin
+  ) {
+    inventoryController.abort();
+    return { ok: false as const, reason: 'installation_unavailable' as const };
+  }
+  const inventoryResult = await inventory;
+  let repositories: Awaited<ReturnType<typeof fetchGitHubRepositoriesForMaintenance>> | null;
+  if (details.repository_selection === 'selected') {
+    if (!inventoryResult.ok) throw inventoryResult.error;
+    repositories = inventoryResult.repositories;
+  } else if (inventoryResult.ok) {
+    repositories = inventoryResult.repositories;
+  } else {
+    captureException(inventoryResult.error, {
+      tags: { operation: 'github-connect-attach-repository-sync' },
+    });
+    repositories = null;
+  }
   const completed = await db.transaction(async tx => {
     const [attempt] = await tx
       .select()

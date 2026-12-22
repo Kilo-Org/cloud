@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "অনুমোদিত",
           "denied": "অননুমোদিত",
-          "followSetting": "এক্সটেনশন সেটিং অনুসরণ করে"
+          "followSetting": "Kilo-এর ডিফল্ট"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "পৃষ্ঠা {{page}} · সর্বোচ্চ ১০০টি সারি",
       "previous": "পূর্ববর্তী",
       "next": "পরবর্তী"
+    },
+    "filters": {
+      "title": "ব্যবহার ফিল্টার",
+      "open": "ফিল্টার যোগ করুন",
+      "dimensionPicker": "ফিল্টারের মাত্রা",
+      "directionPicker": "ফিল্টারের দিক",
+      "exclude": "বাদ দিন",
+      "searchPlaceholder": "মান খুঁজুন",
+      "emptyTitle": "মিলে যাওয়া কোনো মান নেই",
+      "emptyDescription": "ভিন্ন অনুসন্ধান বা মাত্রা চেষ্টা করুন।",
+      "activeFilters": "সক্রিয় ফিল্টার",
+      "removeFilter": "ফিল্টার {{filter}} সরান",
+      "chipInclude": "{{dimension}} অন্তর্ভুক্ত করুন: {{value}}",
+      "chipExclude": "{{dimension}} বাদ দিন: {{value}}",
+      "dimensions": {
+        "feature": "ফিচার"
+      }
     }
   },
   "integrations": {

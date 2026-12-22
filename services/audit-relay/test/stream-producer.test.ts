@@ -1,12 +1,15 @@
 import {
   AUDIT_QUEUES,
+  AUDIT_SHARD_COUNT,
   CREDENTIAL_ISSUANCE_QUEUES,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
   auditDeadLetterQueue,
+  auditStreamName,
   internalReadProxyAuditSource,
+  utsSource,
   type AuditBatch,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
@@ -138,5 +141,45 @@ describe('internal-read-proxy stream producer contracts', () => {
     );
     expect(streamRefusal(development, auditDeadLetterQueue(LOCAL_QUEUE), 'development')).toBeNull();
     expect(isInternalReadProxyDelivery(auditDeadLetterQueue(LOCAL_QUEUE), {})).toBe(true);
+  });
+});
+
+describe('UTS audit stream producer contracts', () => {
+  const queue = AUDIT_QUEUES.uts.development;
+  const source = utsSource('development');
+  const type = 'ai.kilo.uts.token.issued';
+
+  it('accepts exactly the canonical 0-7 shard streams', () => {
+    expect(AUDIT_SHARD_COUNT).toBe(8);
+    for (let shard = 0; shard < AUDIT_SHARD_COUNT; shard += 1) {
+      const stream = auditStreamName('development', shard);
+      expect(stream).toBe(`uts:development:${shard}`);
+      expect(streamRefusal(queryBatch(stream, source, type), queue, 'development')).toBeNull();
+    }
+  });
+
+  it.each([
+    'uts:development:8',
+    'uts:development:10',
+    'uts:development:x',
+    'uts:development:',
+    'sts:development:0',
+  ])('refuses non-canonical UTS stream %s', stream => {
+    expect(streamRefusal(queryBatch(stream, source, type), queue, 'development')).toBe(
+      'stream_not_allowed'
+    );
+  });
+
+  it('refuses UTS batches whose events name another producer, environment, or type', () => {
+    const valid = queryBatch('uts:development:0', source, type);
+    for (const event of [
+      { ...valid.events[0]!, source: 'kilo:sts:development' },
+      { ...valid.events[0]!, source: 'kilo:uts:production' },
+      { ...valid.events[0]!, type: 'ai.kilo.sts.bundle.delivered' },
+    ]) {
+      expect(streamRefusal({ ...valid, events: [event] }, queue, 'development')).toBe(
+        'source_mismatch'
+      );
+    }
   });
 });

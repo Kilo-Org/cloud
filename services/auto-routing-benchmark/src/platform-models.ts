@@ -44,6 +44,14 @@ const BenchmarkCatalogPricingSchema = OpenRouterCatalogPricingSchema.pick({
   .catch(null)
   .optional();
 
+const BenchmarkCatalogArchitectureSchema = z
+  .object({
+    input_modalities: z.array(z.string()).optional(),
+    output_modalities: z.array(z.string()).optional(),
+  })
+  .optional()
+  .catch(undefined);
+
 export const BenchmarkModelCatalogSchema = z.object({
   data: z.array(
     OpenRouterClientCatalogModelSchema.pick({
@@ -52,6 +60,7 @@ export const BenchmarkModelCatalogSchema = z.object({
       supported_parameters: true,
     }).extend({
       id: z.string().trim().min(1),
+      architecture: BenchmarkCatalogArchitectureSchema,
       description: z.string().optional(),
       context_length: z.number().nullable().catch(null).optional(),
       max_completion_tokens: z.number().nullable().catch(null).optional(),
@@ -68,8 +77,21 @@ export const BenchmarkModelCatalogSchema = z.object({
 
 export type CatalogModel = z.infer<typeof BenchmarkModelCatalogSchema>['data'][number];
 
-export function catalogModelSupportsTools(model: CatalogModel): boolean {
+export type CatalogCapabilityModel = {
+  supported_parameters?: readonly string[];
+  architecture?: { output_modalities?: readonly string[] } | null;
+};
+
+export function catalogModelSupportsTools(model: CatalogCapabilityModel): boolean {
   return model.supported_parameters?.includes('tools') ?? true;
+}
+
+export function catalogModelSupportsTextOutput(model: CatalogCapabilityModel): boolean {
+  return model.architecture?.output_modalities?.includes('text') ?? true;
+}
+
+export function catalogModelIsBenchmarkEligible(model: CatalogCapabilityModel): boolean {
+  return catalogModelSupportsTools(model) && catalogModelSupportsTextOutput(model);
 }
 
 /**
@@ -90,6 +112,8 @@ export const CATALOG_PAIR_UNAVAILABLE_REASON =
 export const CATALOG_CONTEXT_TOO_SMALL_REASON = `Model context window leaves fewer than ${MIN_BENCHMARK_INPUT_TOKENS} input tokens after the CLI completion reservation.`;
 export const CATALOG_NO_TOOL_SUPPORT_REASON =
   'Model does not support tool calls, which the benchmark CLI requires.';
+export const CATALOG_NO_TEXT_OUTPUT_REASON =
+  'Model does not support text output, which the benchmark CLI requires.';
 
 /**
  * Input room after the completion budget the CLI reserves on every request, derived
@@ -109,7 +133,7 @@ export function catalogSupportsBenchmarkPair(
   pair: { model: string; variant: string | null }
 ): boolean {
   const model = catalog.data.find(model => model.id === pair.model);
-  if (!model || model.id.startsWith('~') || !catalogModelSupportsTools(model)) return false;
+  if (!model || model.id.startsWith('~') || !catalogModelIsBenchmarkEligible(model)) return false;
   const variants = getReasoningVariantKeys(model.opencode?.variants);
   return variants.length > 0 ? variants.includes(pair.variant ?? '') : pair.variant === null;
 }
@@ -128,6 +152,9 @@ export function benchmarkPairUnavailability(
   }
   if (!catalogModelSupportsTools(model)) {
     return { failureClass: 'catalog_absent', reason: CATALOG_NO_TOOL_SUPPORT_REASON };
+  }
+  if (!catalogModelSupportsTextOutput(model)) {
+    return { failureClass: 'catalog_absent', reason: CATALOG_NO_TEXT_OUTPUT_REASON };
   }
   if (!catalogSupportsBenchmarkPair(catalog, pair)) {
     const requested = (pair.variant ?? 'default').slice(0, 60);
@@ -165,7 +192,7 @@ export function platformRegistryEntries(
     const model = selectedModel?.id.startsWith('~')
       ? modelsById.get(selectedModel.alias_target ?? '')
       : selectedModel;
-    if (!model || model.id.startsWith('~') || !catalogModelSupportsTools(model)) continue;
+    if (!model || model.id.startsWith('~') || !catalogModelIsBenchmarkEligible(model)) continue;
     const variants = getReasoningVariantKeys(model.opencode?.variants);
     for (const variant of variants.length > 0 ? variants : [null]) {
       const key = exactPairKey(model.id, variant);

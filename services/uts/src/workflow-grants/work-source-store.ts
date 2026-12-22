@@ -1,4 +1,6 @@
 import {
+  UTS_GIT_FORGE_PURPOSE,
+  UTS_GIT_FORGE_WORKLOAD,
   type UtsEnvironment,
   type WorkGrantExchangeRule,
   utsScopeEntry,
@@ -659,8 +661,8 @@ export async function revokeGitForgeGrant(
         .for('update');
       if (
         grant &&
-        (grant.purpose !== 'git-forge' ||
-          grant.requestingWorkload !== 'web' ||
+        (grant.purpose !== UTS_GIT_FORGE_PURPOSE ||
+          grant.requestingWorkload !== UTS_GIT_FORGE_WORKLOAD ||
           scope !== 'git-token-service:github-user-authorizations.read' ||
           grant.scopes.length !== 1 ||
           grant.scopes[0] !== scope)
@@ -676,7 +678,7 @@ export async function revokeGitForgeGrant(
           activityId: 2,
           outcome: 'success',
           accountId: grant.accountId,
-          attributes: { grantId: id, requestingWorkload: 'web' },
+          attributes: { grantId: id, requestingWorkload: UTS_GIT_FORGE_WORKLOAD },
         });
       }
       return {

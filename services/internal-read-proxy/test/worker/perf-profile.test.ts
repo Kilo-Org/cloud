@@ -304,7 +304,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       expect(this).toBeUndefined();
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const headers = new Headers(init?.headers);
-      const body = JSON.parse(String(init?.body)) as {
+      const body = JSON.parse(init?.body as string) as {
         duration_ms: number;
         profile_type: 'cpu' | 'heap';
       };
@@ -474,7 +474,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
   it('forwards Durable Object namespace_id and actor_id in the Cloudflare profile body', async () => {
     const bodies: Record<string, unknown>[] = [];
     const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
-      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      bodies.push(JSON.parse(init?.body as string) as Record<string, unknown>);
       return new Response(Uint8Array.of(1, 2, 3, 4));
     });
     const proxy = await setup(fetchUpstream, stsVerifier());
@@ -652,7 +652,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
   it('enforces the 1-active-lease perf-profile single-flight cap with a 429 rate_limited refusal', async () => {
     const fetchStarted = Promise.withResolvers<void>();
     const releaseFetch = Promise.withResolvers<void>();
-    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
@@ -681,7 +681,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
 
   it('skips valid zero-sample pprof captures on quiet Workers and keeps populated flamegraphs', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
       const worker = workerOf(input);
       if (worker === 'cloud-agent-next') {
         const raw = pprofProfile(
@@ -712,7 +712,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     ]);
 
     const allEmptyFetch = vi.fn<typeof fetch>(async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
       return new Response(new Uint8Array(emptyPprofProfile(body.profile_type)), {
         status: 200,
         headers: { 'content-type': 'application/protobuf' },
@@ -724,7 +724,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(emptyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
 
     const missingBodyFetch = vi.fn<typeof fetch>(async (input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
       const worker = workerOf(input);
       if (worker === 'cloud-agent-next') {
         const raw = pprofProfile(
@@ -752,7 +752,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       concatBytes(fieldVarint(1, 1), fieldVarint(2, 2))
     );
     const truncatedFetch = vi.fn<typeof fetch>(async (input, init) => {
-      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
       const worker = workerOf(input);
       if (worker === 'cloud-agent-next') {
         const raw = pprofProfile(
@@ -774,5 +774,91 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const truncatedResult = await truncatedProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
     expect(truncatedResult.status).toBe(503);
     expect(truncatedResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+  });
+
+  it('advances queued pprof captures past a stalled capture without exceeding concurrency four', async () => {
+    let started = 0;
+    let active = 0;
+    let peakActive = 0;
+    let releaseStall!: () => void;
+    const stall = new Promise<void>(resolve => {
+      releaseStall = resolve;
+    });
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+      const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
+      const call = (started += 1);
+      active += 1;
+      peakActive = Math.max(peakActive, active);
+      try {
+        if (call === 1) await stall;
+        const gzipped = await gzip(
+          pprofProfile(body.profile_type, SYNTHETIC_SYMBOL, 'services/example/src/index.ts')
+        );
+        return new Response(gzipped, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        });
+      } finally {
+        active -= 1;
+      }
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const pending = proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    try {
+      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(5), {
+        interval: 5,
+        timeout: 2_000,
+      });
+      expect(peakActive).toBeLessThanOrEqual(4);
+    } finally {
+      releaseStall();
+    }
+    const result = await pending;
+    expect(result.status).toBe(200);
+    expect(started).toBe(PERF_PROFILE_MAX_PROFILES);
+    expect(peakActive).toBeLessThanOrEqual(4);
+    const parsed = InternalReadProxyPprofResultSchema.parse(result.body);
+    expect(parsed.status).toBe('ok');
+    if (parsed.status !== 'ok') throw new Error('expected ok');
+    expect(parsed.profiles).toHaveLength(PERF_PROFILE_MAX_PROFILES);
+  });
+
+  it('cancels sibling pprof captures and preserves the first fatal error', async () => {
+    let started = 0;
+    let siblingAborted = false;
+    const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
+      const call = (started += 1);
+      if (call === 2) {
+        return new Response(null, { status: 403 });
+      }
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        const onAbort = () => {
+          clearTimeout(timer);
+          siblingAborted = true;
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 100);
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      return new Response(null, { status: 500 });
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(result.status).toBe(400);
+    expect(result.body).toEqual({
+      status: 'query_error',
+      code: 'upstream_denied',
+      message: 'upstream refused the read credential',
+    });
+    expect(siblingAborted).toBe(true);
+    expect(started).toBe(4);
   });
 });

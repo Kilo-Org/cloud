@@ -1,6 +1,7 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake fetch rejects on abort without awaiting */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 
 import {
@@ -105,7 +106,7 @@ describe('requestToolSummaryTranslations', () => {
     expect(init.headers).toEqual({
       Authorization: 'Bearer token-1',
       'Content-Type': 'application/json',
-      'X-KILOCODE-FEATURE': 'tool-summary-translation',
+      [FEATURE_HEADER]: 'tool-summary-translation',
       'X-KiloCode-OrganizationId': 'org-1',
     });
     const body = lastRequestBody();
@@ -128,7 +129,7 @@ describe('requestToolSummaryTranslations', () => {
     expect(lastFetchCall().init.headers).toEqual({
       Authorization: 'Bearer token-1',
       'Content-Type': 'application/json',
-      'X-KILOCODE-FEATURE': 'tool-summary-translation',
+      [FEATURE_HEADER]: 'tool-summary-translation',
     });
   });
 

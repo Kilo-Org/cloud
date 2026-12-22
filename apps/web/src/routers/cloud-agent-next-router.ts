@@ -51,7 +51,10 @@ import {
   buildGitLabCloneUrl,
   fetchGitLabRepositoriesForUser,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
-import { orderRepositoriesByUsage } from '@/lib/cloud-agent/order-repositories';
+import {
+  fetchRepositoryUsageByKey,
+  sortRepositoriesByUsage,
+} from '@/lib/cloud-agent/order-repositories';
 import {
   listProviderRepositoryBranches,
   ProviderBranchListingSchema,
@@ -61,6 +64,7 @@ import {
   assertSuppliedRepositoryMatchesParent,
   resolveStackedWorkspacePreparation,
   resolveStackedWorkspaceSource,
+  type ResolvedStackedWorkspace,
   type StackedWorkspaceRepository,
 } from '@/lib/cloud-agent/stacked-workspace-preparation';
 import { runWorktreeBranchOperation } from '@/lib/cloud-agent/worktree-branch-operations';
@@ -259,7 +263,7 @@ async function assertUserOwnsSession(
       message: 'Session not found or access denied',
     });
   }
-  if (expectedWorktreeId !== undefined) {
+  if (expectedWorktreeId !== undefined && sessionOwnership.worktreeId !== expectedWorktreeId) {
     await assertSessionWorktree(db, {
       kiloSessionId: sessionOwnership.kiloSessionId,
       cloudAgentSessionId,
@@ -267,6 +271,82 @@ async function assertUserOwnsSession(
     });
   }
   return sessionOwnership;
+}
+
+type PrepareSessionGitParams = {
+  githubRepo?: string;
+  githubIntegrationId?: string;
+  gitUrl?: string;
+  platform?: 'github' | 'gitlab' | 'bitbucket';
+  bitbucketWorkspaceUuid?: string;
+  bitbucketRepositoryUuid?: string;
+};
+
+type PrepareSessionRepositoryResolution = {
+  gitParams: PrepareSessionGitParams;
+  repository: StackedWorkspaceRepository | undefined;
+};
+
+async function resolveNonStackedRepositoryParams(params: {
+  userId: string;
+  gitlabProject: string | undefined;
+  expectedGitLabInstanceUrl: string | undefined;
+  githubRepo: string | undefined;
+  githubIntegrationId: string | undefined;
+  publicRepoUrl: string | undefined;
+}): Promise<PrepareSessionRepositoryResolution> {
+  const { userId, gitlabProject, expectedGitLabInstanceUrl, githubRepo, githubIntegrationId } =
+    params;
+
+  if (gitlabProject) {
+    const instanceUrl = await getGitLabInstanceUrlForUser(userId);
+    if (
+      expectedGitLabInstanceUrl &&
+      expectedGitLabInstanceUrl !== normalizeGitLabInstanceUrl(instanceUrl)
+    ) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'The connected GitLab instance does not match the source repository.',
+      });
+    }
+    const gitUrl = buildGitLabCloneUrl(gitlabProject, instanceUrl);
+    return {
+      gitParams: { gitUrl, platform: PLATFORM.GITLAB },
+      repository: { platform: 'gitlab', fullName: gitlabProject, canonicalUrl: gitUrl },
+    };
+  }
+
+  if (params.publicRepoUrl) {
+    if (!isPublicRepoUrlEnabled()) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Public repository URLs are only available in local development',
+      });
+    }
+    const publicRepoUrl = params.publicRepoUrl;
+    return {
+      gitParams: { gitUrl: publicRepoUrl },
+      repository: { platform: 'git', fullName: publicRepoUrl, canonicalUrl: publicRepoUrl },
+    };
+  }
+
+  const gitParams = await resolveGitHubPrepareParams({
+    userId,
+    githubRepo,
+    ...(githubIntegrationId === undefined ? {} : { githubIntegrationId }),
+  });
+  if (!githubRepo) return { gitParams, repository: undefined };
+  return {
+    gitParams,
+    repository: {
+      platform: 'github',
+      fullName: githubRepo,
+      canonicalUrl: `https://github.com/${githubRepo}`,
+      ...(gitParams.githubIntegrationId
+        ? { githubIntegrationId: gitParams.githubIntegrationId }
+        : {}),
+    },
+  };
 }
 
 type SessionAuthorizationContext = {
@@ -383,24 +463,6 @@ export const cloudAgentNextRouter = createTRPCRouter({
                 }),
           }
         : undefined;
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
-        fromDb: db,
-        user: ctx.user,
-        modelId: input.model,
-      });
-      const sidebarParentAdmission =
-        ctx.scopedUtsBrowserSession === true &&
-        !ctx.cloudAgentAuthority &&
-        !ctx.headersList?.has('authorization')
-          ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE)
-          : undefined;
-      const client = createCloudAgentNextClientForModel(authToken, {
-        ...eligibility,
-        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
-        ...(sidebarParentAdmission === undefined ? {} : { sidebarParentAdmission }),
-      });
-
       const {
         gitlabProject,
         expectedGitLabInstanceUrl,
@@ -413,33 +475,63 @@ export const cloudAgentNextRouter = createTRPCRouter({
         ...restInput
       } = input;
 
-      const stackedParent =
+      // Independent read-only preflight stages all start together; the Worker
+      // client still waits for every one of them before construction.
+      const repositoryPreflight =
         stackOnWorktreeId === undefined
-          ? undefined
-          : await resolveStackedWorkspaceSource({
-              db,
-              client: ctx.cloudAgentAuthority
-                ? { getSession: id => client.getSession(id, undefined, stackOnWorktreeId) }
-                : client,
+          ? resolveNonStackedRepositoryParams({
               userId: ctx.user.id,
-              worktreeId: stackOnWorktreeId,
-            });
+              gitlabProject,
+              expectedGitLabInstanceUrl,
+              githubRepo,
+              githubIntegrationId,
+              publicRepoUrl,
+            }).then(resolution => ({ kind: 'resolved' as const, resolution }))
+          : Promise.resolve({ kind: 'stacked' as const, worktreeId: stackOnWorktreeId });
+
+      const [authToken, eligibility, sidebarParentAdmission, resolvedRepository] =
+        await Promise.all([
+          createCloudAgentControlToken(ctx.user, ctx.headersList),
+          computeCloudAgentNextBalanceCheckEligibility({
+            fromDb: db,
+            user: ctx.user,
+            modelId: input.model,
+          }),
+          ctx.scopedUtsBrowserSession === true &&
+          !ctx.cloudAgentAuthority &&
+          !ctx.headersList?.has('authorization')
+            ? mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE)
+            : Promise.resolve(undefined),
+          repositoryPreflight,
+        ]);
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...eligibility,
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+        ...(sidebarParentAdmission === undefined ? {} : { sidebarParentAdmission }),
+      });
 
       // Tokens are resolved inside cloud-agent-next via GIT_TOKEN_SERVICE.
       // Profile resolution (repo binding + default + explicit override) also
       // happens in cloud-agent-next; we just forward profileId and any inline
       // envVars/setupCommands/mcpServers overrides.
-      let gitParams: {
-        githubRepo?: string;
-        githubIntegrationId?: string;
-        gitUrl?: string;
-        platform?: 'github' | 'gitlab' | 'bitbucket';
-        bitbucketWorkspaceUuid?: string;
-        bitbucketRepositoryUuid?: string;
-      };
+      let gitParams: PrepareSessionGitParams;
       let repository: StackedWorkspaceRepository | undefined;
+      let stackedParent: ResolvedStackedWorkspace | undefined;
 
-      if (stackedParent) {
+      if (resolvedRepository.kind === 'resolved') {
+        gitParams = resolvedRepository.resolution.gitParams;
+        repository = resolvedRepository.resolution.repository;
+      } else {
+        stackedParent = await resolveStackedWorkspaceSource({
+          db,
+          client: ctx.cloudAgentAuthority
+            ? {
+                getSession: id => client.getSession(id, undefined, resolvedRepository.worktreeId),
+              }
+            : client,
+          userId: ctx.user.id,
+          worktreeId: resolvedRepository.worktreeId,
+        });
         assertSuppliedRepositoryMatchesParent({
           supplied: { githubRepo, githubIntegrationId, gitlabProject, publicRepoUrl },
           parent: stackedParent,
@@ -473,49 +565,6 @@ export const cloudAgentNextRouter = createTRPCRouter({
             code: 'PRECONDITION_FAILED',
             message: 'That workspace has no provider branch to stack on.',
           });
-        }
-      } else if (gitlabProject) {
-        const instanceUrl = await getGitLabInstanceUrlForUser(ctx.user.id);
-        if (
-          expectedGitLabInstanceUrl &&
-          expectedGitLabInstanceUrl !== normalizeGitLabInstanceUrl(instanceUrl)
-        ) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: 'The connected GitLab instance does not match the source repository.',
-          });
-        }
-        const gitUrl = buildGitLabCloneUrl(gitlabProject, instanceUrl);
-        gitParams = { gitUrl, platform: PLATFORM.GITLAB };
-        repository = {
-          platform: 'gitlab',
-          fullName: gitlabProject,
-          canonicalUrl: gitUrl,
-        };
-      } else if (publicRepoUrl) {
-        if (!isPublicRepoUrlEnabled()) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Public repository URLs are only available in local development',
-          });
-        }
-        gitParams = { gitUrl: publicRepoUrl };
-        repository = { platform: 'git', fullName: publicRepoUrl, canonicalUrl: publicRepoUrl };
-      } else {
-        gitParams = await resolveGitHubPrepareParams({
-          userId: ctx.user.id,
-          githubRepo,
-          ...(githubIntegrationId === undefined ? {} : { githubIntegrationId }),
-        });
-        if (githubRepo) {
-          repository = {
-            platform: 'github',
-            fullName: githubRepo,
-            canonicalUrl: `https://github.com/${githubRepo}`,
-            ...(gitParams.githubIntegrationId
-              ? { githubIntegrationId: gitParams.githubIntegrationId }
-              : {}),
-          };
         }
       }
 
@@ -1690,13 +1739,15 @@ export const cloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const result = await fetchGitHubRepositoriesForUser(ctx.user.id, input.forceRefresh);
+      const [result, usageByKey] = await Promise.all([
+        fetchGitHubRepositoriesForUser(ctx.user.id, input.forceRefresh),
+        fetchRepositoryUsageByKey({ userId: ctx.user.id, organizationId: null }),
+      ]);
       return {
-        repositories: await orderRepositoriesByUsage({
-          userId: ctx.user.id,
-          organizationId: null,
+        repositories: sortRepositoriesByUsage({
           platform: 'github',
           repositories: result.repositories,
+          usageByKey,
         }),
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
@@ -1732,13 +1783,15 @@ export const cloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const result = await fetchGitLabRepositoriesForUser(ctx.user.id, input.forceRefresh);
+      const [result, usageByKey] = await Promise.all([
+        fetchGitLabRepositoriesForUser(ctx.user.id, input.forceRefresh),
+        fetchRepositoryUsageByKey({ userId: ctx.user.id, organizationId: null }),
+      ]);
       return {
-        repositories: await orderRepositoriesByUsage({
-          userId: ctx.user.id,
-          organizationId: null,
+        repositories: sortRepositoriesByUsage({
           platform: 'gitlab',
           repositories: result.repositories,
+          usageByKey,
           gitlabInstanceUrl: result.instanceUrl,
         }),
         integrationInstalled: result.integrationInstalled,

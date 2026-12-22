@@ -87,6 +87,7 @@ import {
 import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 
 type RequestProviderPrivacy = Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr'>;
 
@@ -437,6 +438,7 @@ export async function handleUsageEndpointRequest<Body>(
   if (bouncerRejection) return bouncerRejection;
 
   const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
+  const traceContext = parseTraceContext(request.headers);
   const upstream = await fetchUpstream({
     provider,
     path: endpoint.path,
@@ -444,6 +446,7 @@ export async function handleUsageEndpointRequest<Body>(
     body: upstreamBody.body,
     signal: request.signal,
     vercelRequestId,
+    ...(traceContext ? { traceContext } : {}),
     durationBudgetMs: endpoint.durationBudgetMs,
   });
 

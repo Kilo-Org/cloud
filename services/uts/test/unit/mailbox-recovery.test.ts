@@ -1,4 +1,5 @@
 import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { openContinuation, sealContinuation } from '../../src/signin/continuation-seal';
@@ -16,7 +17,7 @@ import {
 // A distinct lifetime proves recovery cookies, claims and proof deadlines derive from the contract
 // constant rather than repeating its current value.
 vi.mock('@kilocode/uts-contracts', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  const actual = await importOriginal<typeof UtsContracts>();
   return { ...actual, UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS: 900 };
 });
 

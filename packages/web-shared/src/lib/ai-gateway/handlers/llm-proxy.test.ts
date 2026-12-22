@@ -11907,8 +11907,8 @@ describe('Enkrypt input guardrail', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  it.each([503, 429, 402])(
-    'sends the request upstream when Enkrypt fails with HTTP %i, without retrying',
+  it.each([503, 429])(
+    'sends the request upstream when Enkrypt fails transiently with HTTP %i, without retrying',
     async status => {
       setOrganization({
         enkrypt: { input_guardrail: { enabled: true, detectors: blockingDetectors } },
@@ -11920,6 +11920,23 @@ describe('Enkrypt input guardrail', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('retry-after')).toBeNull();
       expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+      expect(enkryptRequestBodies()).toHaveLength(1);
+    }
+  );
+
+  it.each([400, 402, 413])(
+    'rejects the request when Enkrypt rejects it with HTTP %i, without retrying',
+    async status => {
+      setOrganization({
+        enkrypt: { input_guardrail: { enabled: true, detectors: blockingDetectors } },
+      });
+      enkryptAnswers({ detail: 'unavailable' }, status);
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error_type: 'guardrail_unavailable' });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
       expect(enkryptRequestBodies()).toHaveLength(1);
     }
   );
@@ -12149,12 +12166,19 @@ describe('Enkrypt input guardrail', () => {
         summary: { pii: 1 },
         scanStatus: 200,
         status: 400,
-        error: 'guardrail_blocked',
+        errorType: 'guardrail_blocked',
+        message:
+          'The request contains personal data or credentials, which your organization does not allow to be sent to AI models.',
       },
-      { summary: {}, scanStatus: 402, status: 200, error: null },
+      {
+        summary: {},
+        scanStatus: 402,
+        status: 503,
+        errorType: 'guardrail_unavailable',
+      },
     ])(
-      'blocks detected personal data, but fails open when its scan returns $scanStatus',
-      async ({ summary, scanStatus, status, error }) => {
+      'handles a blocking personal-data scan that returns HTTP $scanStatus',
+      async ({ summary, scanStatus, status, errorType, message }) => {
         const detectors = createDefaultEnkryptInputDetectors();
         detectors.injection_attack.enabled = false;
         detectors.pii = { enabled: true, action: 'block', groups: ['api_key', 'credentials'] };
@@ -12169,20 +12193,16 @@ describe('Enkrypt input guardrail', () => {
         const response = await handleLlmProxyRequest(makeRequest(makeBody()));
 
         expect(response.status).toBe(status);
-        if (error) {
-          const body = (await response.json()) as {
-            error_type: string;
-            error: { message: string };
-          };
-          expect(body).toMatchObject({ error_type: error });
-          expect(body.error.message).toContain(
-            'The request contains personal data or credentials, which your organization does not allow to be sent to AI models.'
-          );
-          expect(body.error.message).not.toContain('<GENERIC_API_KEY_0>');
-          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-        } else {
-          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+        const body = (await response.json()) as {
+          error_type: string;
+          error?: { message: string };
+        };
+        expect(body).toMatchObject({ error_type: errorType });
+        if (message) {
+          expect(body.error?.message).toContain(message);
+          expect(body.error?.message).not.toContain('<GENERIC_API_KEY_0>');
         }
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
         expect(enkryptRequestBodies().map(body => body.detectors)).toEqual([
           { pii: defaultPiiRequest },
         ]);
@@ -12193,12 +12213,12 @@ describe('Enkrypt input guardrail', () => {
       }
     );
 
-    it('sends the request when the blocking scan fails even if the log-only scan succeeds', async () => {
+    it('sends the request when the blocking scan fails transiently even if the log-only scan succeeds', async () => {
       setBlockingInjectionAndLogOnlyPii();
       enkryptResponds(async detectors =>
         'pii' in detectors
           ? Response.json({ summary: { pii: 0 } }, { headers: credits })
-          : Response.json({ detail: 'payment required' }, { status: 402, headers: credits })
+          : Response.json({ detail: 'unavailable' }, { status: 503, headers: credits })
       );
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody()));
@@ -12344,54 +12364,92 @@ describe('Enkrypt input guardrail', () => {
         }
       );
 
-      it.each([503, 402])(
-        'archives the body of a failed-open Enkrypt call once when all requests are logged (HTTP %i)',
-        async status => {
-          mockedGetDynamicRequestLoggingMode.mockResolvedValue('all');
-          configureGuardrail('block');
-          const failed = failedResponse(status);
-          enkryptFails(failed.response);
-          const actual = jest.requireActual<typeof RewriteModelResponseModule>(
-            '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
-          );
-          mockedRewriteModelResponse.mockImplementationOnce(actual.rewriteModelResponse);
+      it('archives the body of a failed-open Enkrypt call once when all requests are logged', async () => {
+        mockedGetDynamicRequestLoggingMode.mockResolvedValue('all');
+        configureGuardrail('block');
+        const failed = failedResponse(503);
+        enkryptFails(failed.response);
+        const actual = jest.requireActual<typeof RewriteModelResponseModule>(
+          '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
+        );
+        mockedRewriteModelResponse.mockImplementationOnce(actual.rewriteModelResponse);
 
-          const response = await handleLlmProxyRequest(
-            makeRequest(makeBody(), { 'x-vercel-id': vercelRequestId })
-          );
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { 'x-vercel-id': vercelRequestId })
+        );
 
-          expect(response.status).toBe(200);
-          expect(await response.json()).toMatchObject({
-            choices: [{ message: { content: 'hello back' } }],
-          });
-          await Promise.all(
-            jest
-              .mocked(after)
-              .mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
-          );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+          choices: [{ message: { content: 'hello back' } }],
+        });
+        await Promise.all(
+          jest
+            .mocked(after)
+            .mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
+        );
 
-          const rows = await loggedRows();
-          expect(rows).toHaveLength(1);
-          const archived = archivedBlob(rows[0]);
-          const record = apiRequestLogBlobSchema.parse(JSON.parse(archived));
-          expect(record.enkrypt).toEqual([
-            expect.objectContaining({
-              guardrail: 'input',
-              scan: 'blocking',
-              part: 'conversation',
-              response: failedBody,
-              status_code: status,
-              error: `http_${status}`,
-            }),
-          ]);
-          expect(fetchSpy).toHaveBeenCalledTimes(1);
-          expect(failed.pull).toHaveBeenCalledTimes(1);
-          expect(send).toHaveBeenCalledTimes(1);
-          expect(fakeR2.objects.size).toBe(1);
-          expect(archived).not.toContain('test-enkrypt-key');
-          expect(archived).not.toContain('apikey');
-        }
-      );
+        const rows = await loggedRows();
+        expect(rows).toHaveLength(1);
+        const archived = archivedBlob(rows[0]);
+        const record = apiRequestLogBlobSchema.parse(JSON.parse(archived));
+        expect(record.enkrypt).toEqual([
+          expect.objectContaining({
+            guardrail: 'input',
+            scan: 'blocking',
+            part: 'conversation',
+            response: failedBody,
+            status_code: 503,
+            error: 'http_503',
+          }),
+        ]);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(failed.pull).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(fakeR2.objects.size).toBe(1);
+        expect(archived).not.toContain('test-enkrypt-key');
+        expect(archived).not.toContain('apikey');
+      });
+
+      it('archives the body of a rejected Enkrypt call once when all requests are logged', async () => {
+        mockedGetDynamicRequestLoggingMode.mockResolvedValue('all');
+        configureGuardrail('block');
+        const failed = failedResponse(402);
+        enkryptFails(failed.response);
+
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { 'x-vercel-id': vercelRequestId })
+        );
+
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({ error_type: 'guardrail_unavailable' });
+        await Promise.all(
+          jest
+            .mocked(after)
+            .mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
+        );
+
+        const rows = await loggedRows();
+        expect(rows).toHaveLength(1);
+        const archived = archivedBlob(rows[0]);
+        const record = apiRequestLogBlobSchema.parse(JSON.parse(archived));
+        expect(record).toMatchObject({ error: { guardrail_rejection: 'unavailable' } });
+        expect(record.enkrypt).toEqual([
+          expect.objectContaining({
+            guardrail: 'input',
+            scan: 'blocking',
+            part: 'conversation',
+            response: failedBody,
+            status_code: 402,
+            error: 'http_402',
+          }),
+        ]);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(failed.pull).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(fakeR2.objects.size).toBe(1);
+        expect(archived).not.toContain('test-enkrypt-key');
+        expect(archived).not.toContain('apikey');
+      });
     });
 
     it.each([

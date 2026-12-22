@@ -1811,16 +1811,18 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
 
     const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
 
-    expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'transient' });
     expect(mockedScanRequest).toHaveBeenCalledWith(
       scanOf(scan),
       expect.objectContaining({ timeoutMs: 2_000, maxScanCharacters: 30_000 })
     );
     expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledTimes(1);
-    expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledWith(23);
+    expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledWith(23, scan.organizationId);
     const report = await guardrail.report();
     expect(report?.deadline_ms).toBe(2_000);
+    expect(report).toMatchObject({ verdict: 'unavailable', unavailable_reason: 'transient' });
     expect(report?.scans[0]).toMatchObject({
+      decision: 'error_fail_closed',
       error: 'rate_limited',
       attempts: 0,
       failed_calls_cached: 0,
@@ -2204,40 +2206,40 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
       expect(mockedRecordUsage).not.toHaveBeenCalled();
     });
 
-    it('fails open when one chunk fails although the others allow', async () => {
+    it('fails closed when one chunk fails although the others allow', async () => {
       respondingFetch(text =>
         text.includes('[end of file 2]') ? detectResponse(400) : detectResponse()
       );
 
       const guardrail = startEnkryptInputGuardrail(Promise.resolve(longRequest), signal);
 
-      expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
+      expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
       const logs = await guardrail.requestLogs();
       expect(logs.find(log => log.status_code === 400)?.chunk).toEqual({
         index: 2,
         count: conversationChunks,
       });
       const report = await guardrail.report();
-      expect(report).toMatchObject({ verdict: 'fail_open', unavailable_reason: null });
+      expect(report).toMatchObject({ verdict: 'unavailable', unavailable_reason: 'failed' });
       expect(report?.scans).toEqual([
         expect.objectContaining({
           part: 'conversation',
-          decision: 'error_fail_open',
+          decision: 'error_fail_closed',
           error: 'http_400',
           chunks: conversationChunks,
           attempts: conversationChunks,
+          failed_calls_cached: 0,
           verdict_cache_write: 'written',
         }),
       ]);
-      // The segments of the allowed chunks are cached for the full lifetime, and those of the
-      // failed chunk only briefly, so the next request rescans only the failed one once that expires.
+      // The segments of the allowed chunks are cached for the full lifetime; the failed chunk is
+      // not cached as allowed, so the next request rescans it.
       const keys = conversationKeys(scan.config);
       // Each call is written as it finishes, so concurrent calls may settle in any order.
-      expect(mockedRedisSet.mock.calls).toHaveLength(conversationChunks);
+      expect(mockedRedisSet.mock.calls).toHaveLength(conversationChunks - 1);
       expect(mockedRedisSet.mock.calls).toEqual(
         expect.arrayContaining([
           ...allowWrites(keys.slice(3).toReversed()),
-          ...allowWrites(keys.slice(2, 3), ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS),
           ...allowWrites(keys.slice(0, 2).toReversed()),
         ])
       );

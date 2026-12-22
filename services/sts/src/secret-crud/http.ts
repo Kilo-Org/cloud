@@ -143,8 +143,10 @@ export async function handleSecretCrudRequest(params: {
   const { request, env, config } = params;
   const pathname = new URL(request.url).pathname as SecretCrudPath;
 
-  // No body buffering and no key-set RPC before this gate and the credential checks below:
-  // an unauthenticated caller costs this route nothing but header reads.
+  // The configuration gate and header parsing reject missing configuration and missing or
+  // malformed Authorization / X-Uts-Staff-Authorization credentials before any body read.
+  // Presenting both headers as non-empty Bearer tokens does load the token key set below,
+  // before verifyWorkloadToken checks the workload credential's signature.
   if (
     config.crud === null ||
     (secretCrudTargetEnvironment(pathname) === 'dev' && config.devCrud === null)

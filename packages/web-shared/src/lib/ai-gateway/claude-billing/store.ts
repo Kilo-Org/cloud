@@ -41,6 +41,11 @@ import {
   invalidateAllClaudeBillingByokEligibility,
   invalidateClaudeBillingByokEligibility,
 } from './byok-eligibility-cache';
+import {
+  claudeBillingPayerStateOwnerKey,
+  invalidateAllClaudeBillingPayerState,
+  invalidateClaudeBillingPayerState,
+} from './payer-state-cache';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -208,6 +213,7 @@ export async function activateClaudeBillingGrant(
     .set({ payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null })
     .where(claudeBillingGrantOwnerWhere(owner));
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
 }
 
 /**
@@ -468,6 +474,7 @@ async function freeClaudeBillingOwnerColumns(
     .limit(1);
   if (!occupant) return;
   invalidateAllClaudeBillingByokEligibility();
+  invalidateAllClaudeBillingPayerState();
 
   const otherGrant = await selectNextActiveGrant(onDb, occupant.id, owner);
 
@@ -609,6 +616,8 @@ export async function shareClaudeBillingConnection(
   );
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(sourceOwner));
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(targetOwner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(sourceOwner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(targetOwner));
   return shared;
 }
 
@@ -639,6 +648,7 @@ async function reassignPayerOwnerColumns(
   await writePayerOwnerColumns(tx, payerConnectionId, remaining);
   if (nextOwner) {
     invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(nextOwner));
+    invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(nextOwner));
   }
 }
 
@@ -776,6 +786,7 @@ export async function completeClaudeBillingConnection(
     return saved;
   });
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(input.owner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(input.owner));
   return payer;
 }
 
@@ -840,6 +851,7 @@ export async function removeClaudeBillingGrant(
     onDb
   );
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
   return removed;
 }
 
@@ -1152,6 +1164,7 @@ export async function removeUserClaudeBillingGrants(
     }
   });
   invalidateAllClaudeBillingByokEligibility();
+  invalidateAllClaudeBillingPayerState();
 }
 
 /**
@@ -1212,6 +1225,7 @@ export async function markClaudeBillingUnavailable(
     onDb
   );
   invalidateAllClaudeBillingByokEligibility();
+  invalidateAllClaudeBillingPayerState();
 }
 
 /** Records a refusal that leaves the connection usable, such as a spend limit. */
@@ -1238,6 +1252,7 @@ export async function recordClaudeBillingRefusal(
     },
     onDb
   );
+  invalidateAllClaudeBillingPayerState();
 }
 
 /** A request the customer paid for succeeded, so an earlier refusal no longer applies. */
@@ -1259,4 +1274,5 @@ export async function clearClaudeBillingRefusal(
       isNotNull(claude_billing_connections.last_refusal_at)
     )
   );
+  invalidateAllClaudeBillingPayerState();
 }

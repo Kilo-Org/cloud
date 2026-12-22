@@ -1,4 +1,3 @@
-import { createServer, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import jwt from 'jsonwebtoken';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
@@ -43,25 +42,6 @@ describe('balance-validation', () => {
     global.fetch = fetchMock as unknown as typeof fetch;
   });
 
-  const servers = new Set<Server>();
-
-  async function startStubServer(listener: RequestListener): Promise<string> {
-    const server = createServer(listener);
-    servers.add(server);
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        server.off('error', reject);
-        resolve();
-      });
-    });
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-      throw new Error('Expected a TCP stub address');
-    }
-    return `http://127.0.0.1:${address.port}`;
-  }
-
   async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     void promise.catch(() => {});
@@ -77,19 +57,11 @@ describe('balance-validation', () => {
     }
   }
 
-  afterEach(async () => {
-    global.fetch = originalFetch;
+  afterEach(() => {
     vi.useRealTimers();
-    await Promise.all(
-      [...servers].map(
-        server =>
-          new Promise<void>(resolve => {
-            server.closeAllConnections();
-            server.close(() => resolve());
-          })
-      )
-    );
-    servers.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    global.fetch = originalFetch;
   });
 
   describe('validateBalanceOnly', () => {
@@ -399,33 +371,69 @@ describe('balance-validation', () => {
         return shuffled;
       }
 
-      function injectFault(fault: (typeof INJECTED_FAULTS)[number], response: ServerResponse) {
-        switch (fault) {
-          case 'rate_limited_429':
-            response.writeHead(429, { 'content-type': 'text/plain' });
-            response.end('rate limited');
-            return;
-          case 'bad_gateway_502':
-            response.writeHead(502, { 'content-type': 'text/event-stream' });
-            response.write('data: upstream failure\n\n');
-            return;
-          case 'truncated_stream':
-            response.writeHead(502, {
-              'content-type': 'application/json',
-              'content-length': '128',
-            });
-            response.flushHeaders();
-            response.end('{"balance":');
-            return;
-          case 'socket_crash':
-            response.destroy();
-            return;
-          case 'timeout':
-            return;
-          default:
-            response.writeHead(404);
-            response.end();
-        }
+      type InjectedFault = (typeof INJECTED_FAULTS)[number];
+
+      function unreadStream(
+        chunk: string,
+        cancel: () => Promise<void>
+      ): ReadableStream<Uint8Array> {
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(chunk));
+          },
+          cancel,
+        });
+      }
+
+      function createFaultFetch(fault: InjectedFault) {
+        const state: { abortSignal?: AbortSignal; cancel?: ReturnType<typeof vi.fn> } = {};
+        const fetchImpl = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+          state.abortSignal = init?.signal ?? undefined;
+          switch (fault) {
+            case 'rate_limited_429': {
+              const cancel = vi.fn(async () => {});
+              state.cancel = cancel;
+              return Promise.resolve(
+                new Response(unreadStream('rate limited', cancel), { status: 429 })
+              );
+            }
+            case 'bad_gateway_502': {
+              const cancel = vi.fn(async () => {});
+              state.cancel = cancel;
+              return Promise.resolve(
+                new Response(unreadStream('data: upstream failure\n\n', cancel), {
+                  status: 502,
+                  headers: { 'content-type': 'text/event-stream' },
+                })
+              );
+            }
+            case 'truncated_stream': {
+              const cancel = vi.fn(async () => {});
+              state.cancel = cancel;
+              return Promise.resolve(
+                new Response(unreadStream('{"balance":', cancel), {
+                  status: 502,
+                  headers: { 'content-type': 'application/json', 'content-length': '128' },
+                })
+              );
+            }
+            case 'socket_crash':
+              return Promise.reject(new TypeError('fetch failed'));
+            case 'timeout':
+              return new Promise<Response>((_resolve, reject) => {
+                const signal = init?.signal;
+                if (!signal) return;
+                if (signal.aborted) {
+                  reject(signal.reason);
+                  return;
+                }
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+              });
+            default:
+              return Promise.resolve(new Response('not found', { status: 404 }));
+          }
+        });
+        return { fetchImpl, state };
       }
 
       it('clears the bounded timeout on fast responses', async () => {
@@ -456,63 +464,45 @@ describe('balance-validation', () => {
         }
       });
 
-      it('cancels unread non-OK streaming response bodies promptly', async () => {
-        const closed = Promise.withResolvers<void>();
-        const baseUrl = await startStubServer((_request, response) => {
-          response.writeHead(502, { 'content-type': 'text/event-stream' });
-          response.write('data: upstream failure\n\n');
-          response.once('close', () => closed.resolve());
+      it('propagates the bounded timeout abort to fetch and clears the timer', async () => {
+        vi.useFakeTimers();
+        let abortSignal: AbortSignal | undefined;
+        const fetchImpl = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+          const signal = init?.signal ?? undefined;
+          abortSignal = signal;
+          if (!signal) return new Promise<Response>(() => {});
+          return new Promise<Response>((_resolve, reject) => {
+            if (signal.aborted) {
+              reject(signal.reason);
+              return;
+            }
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
         });
-        global.fetch = originalFetch;
+        vi.stubGlobal('fetch', fetchImpl);
 
-        await expect(
-          validateBalanceOnly('valid-token', undefined, {
-            ...mockEnv,
-            KILOCODE_BACKEND_BASE_URL: baseUrl,
-          } as Env)
-        ).resolves.toEqual({
+        const pending = validateBalanceOnly('valid-token', undefined, mockEnv);
+        await Promise.resolve();
+        expect(abortSignal).toBeInstanceOf(AbortSignal);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        await vi.advanceTimersByTimeAsync(BALANCE_VALIDATION_TIMEOUT_MS - 1);
+        expect(abortSignal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toEqual({
           success: false,
           status: 500,
           message: 'Failed to verify balance',
         });
-
-        await withDeadline(closed.promise, 1_000);
+        expect(abortSignal?.aborted).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
       });
 
-      it.each(seededShuffle(INJECTED_FAULTS, 0xc10d))(
-        'fails closed on locally injected %s fault without hanging',
-        async fault => {
-          const baseUrl = await startStubServer((_request, response) => {
-            injectFault(fault, response);
-          });
-          global.fetch = originalFetch;
-
-          const outcome = await withDeadline(
-            validateBalanceOnly('valid-token', undefined, {
-              ...mockEnv,
-              KILOCODE_BACKEND_BASE_URL: baseUrl,
-            } as Env),
-            6_000
-          );
-
-          expect(outcome).toEqual({
-            success: false,
-            status: 500,
-            message: 'Failed to verify balance',
-          });
-        },
-        10_000
-      );
-
-      it('does not stall when unread non-OK body cancellation never settles', async () => {
-        const cancel = vi.fn(() => new Promise<void>(() => {}));
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode('unread upstream body'));
-          },
-          cancel,
+      it('cancels unread non-OK streaming response bodies promptly', async () => {
+        const cancel = vi.fn(async () => {});
+        const response = new Response(unreadStream('data: upstream failure\n\n', cancel), {
+          status: 502,
+          headers: { 'content-type': 'text/event-stream' },
         });
-        const response = new Response(stream, { status: 429 });
         vi.stubGlobal(
           'fetch',
           vi.fn(async () => response)
@@ -523,7 +513,134 @@ describe('balance-validation', () => {
           status: 500,
           message: 'Failed to verify balance',
         });
+        await Promise.resolve();
         expect(cancel).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(seededShuffle(INJECTED_FAULTS, 0xc10d))(
+        'fails closed on seeded %s stub fault without hanging',
+        async fault => {
+          vi.useFakeTimers();
+          const { fetchImpl, state } = createFaultFetch(fault);
+          vi.stubGlobal('fetch', fetchImpl);
+
+          const pending = validateBalanceOnly('valid-token', undefined, mockEnv);
+          if (fault === 'timeout') {
+            await Promise.resolve();
+            expect(state.abortSignal).toBeInstanceOf(AbortSignal);
+            expect(vi.getTimerCount()).toBeGreaterThan(0);
+            await vi.advanceTimersByTimeAsync(BALANCE_VALIDATION_TIMEOUT_MS);
+          }
+
+          await expect(pending).resolves.toEqual({
+            success: false,
+            status: 500,
+            message: 'Failed to verify balance',
+          });
+          if (state.cancel) {
+            await Promise.resolve();
+            expect(state.cancel).toHaveBeenCalledTimes(1);
+          }
+        }
+      );
+
+      it('does not stall when unread non-OK body cancellation never settles', async () => {
+        const cancel = vi.fn(() => new Promise<void>(() => {}));
+        const response = new Response(unreadStream('unread upstream body', cancel), {
+          status: 429,
+        });
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => response)
+        );
+
+        await expect(
+          withDeadline(validateBalanceOnly('valid-token', undefined, mockEnv), 1_000)
+        ).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Failed to verify balance',
+        });
+        expect(cancel).toHaveBeenCalledTimes(1);
+      });
+
+      it('ignores unread body cancellation failures without changing the result', async () => {
+        const cancel = vi.fn(async () => {
+          throw new Error('cancel teardown failed');
+        });
+        const response = new Response(unreadStream('partial upstream failure', cancel), {
+          status: 502,
+        });
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => response)
+        );
+
+        await expect(
+          withDeadline(validateBalanceOnly('valid-token', undefined, mockEnv), 1_000)
+        ).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Failed to verify balance',
+        });
+        expect(cancel).toHaveBeenCalledTimes(1);
+      });
+
+      it('finalizes an unread OK response body when JSON parsing fails', async () => {
+        const cancel = vi.fn(async () => {});
+        const response = {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          body: { cancel },
+          json: async () => {
+            throw new SyntaxError('Unexpected end of JSON input');
+          },
+        } as unknown as Response;
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => response)
+        );
+
+        await expect(validateBalanceOnly('valid-token', undefined, mockEnv)).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Invalid balance response',
+        });
+        await Promise.resolve();
+        expect(cancel).toHaveBeenCalledTimes(1);
+      });
+
+      it('bounds a stalled successful response body read', async () => {
+        vi.useFakeTimers();
+        let abortSignal: AbortSignal | undefined;
+        const fetchImpl = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+          abortSignal = init?.signal ?? undefined;
+          const signal = abortSignal;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"balance":'));
+              if (!signal) return;
+              signal.addEventListener('abort', () => controller.error(signal.reason), {
+                once: true,
+              });
+            },
+          });
+          return Promise.resolve(new Response(stream, { status: 200 }));
+        });
+        vi.stubGlobal('fetch', fetchImpl);
+
+        const pending = validateBalanceOnly('valid-token', undefined, mockEnv);
+        await Promise.resolve();
+        expect(abortSignal).toBeInstanceOf(AbortSignal);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        await vi.advanceTimersByTimeAsync(BALANCE_VALIDATION_TIMEOUT_MS);
+        await expect(pending).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Invalid balance response',
+        });
+        expect(vi.getTimerCount()).toBe(0);
       });
     });
 

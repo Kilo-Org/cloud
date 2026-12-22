@@ -1,9 +1,9 @@
 import jwt from 'jsonwebtoken';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
 import type { Env } from './types.js';
-import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
@@ -133,30 +133,33 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Failed to verify balance' };
   }
 
-  if (!response.ok) {
-    cancelUnreadResponseBody(response);
-    logger
-      .withFields({ status: response.status, statusText: response.statusText })
-      .error('Balance API returned error');
-    return { success: false, status: 500, message: 'Failed to verify balance' };
-  }
-
-  let data: { balance: number; isDepleted: boolean };
   try {
-    data = await response.json();
-  } catch {
-    return { success: false, status: 500, message: 'Invalid balance response' };
-  }
+    if (!response.ok) {
+      logger
+        .withFields({ status: response.status, statusText: response.statusText })
+        .error('Balance API returned error');
+      return { success: false, status: 500, message: 'Failed to verify balance' };
+    }
 
-  if (
-    data.isDepleted ||
-    typeof data.balance !== 'number' ||
-    !meetsCloudAgentMinimumBalance(data.balance)
-  ) {
-    return { success: false, status: 402, message: CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE };
-  }
+    let data: { balance: number; isDepleted: boolean };
+    try {
+      data = await response.json();
+    } catch {
+      return { success: false, status: 500, message: 'Invalid balance response' };
+    }
 
-  return { success: true };
+    if (
+      data.isDepleted ||
+      typeof data.balance !== 'number' ||
+      !meetsCloudAgentMinimumBalance(data.balance)
+    ) {
+      return { success: false, status: 402, message: CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE };
+    }
+
+    return { success: true };
+  } finally {
+    cancelUnreadResponseBody(response);
+  }
 }
 
 /**

@@ -45,10 +45,6 @@ const kiloMcpConfig = vi.hoisted(() => ({
   KILO_MCP_URL: 'https://mcp.example' as string | undefined,
 }));
 vi.mock('@/lib/config', () => kiloMcpConfig);
-// The signed-in session's own token: the one credential a discovery sends.
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve('token-one'),
-}));
 // One epoch for the whole file: nothing here bumps it, and the secure-store
 // preference a boundary clears writes through `isCurrentAuthEpoch`.
 vi.mock('@/lib/auth/auth-epoch', () => ({

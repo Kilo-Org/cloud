@@ -2314,8 +2314,20 @@ it.each([
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
+  const fence = jest.requireActual<{
+    precomputeDeletionEmailHmac: (email: string) => Promise<unknown>;
+  }>('@/lib/user/deletion-queue/deletion-identity-fence');
+  // settleMirror runs loadWebAccountMirror in parallel with the initial owner check; wait until
+  // that owner check has passed (signalled by precomputeDeletionEmailHmac) before mutating the
+  // user row so the mutation deterministically hits deliverSnapshot's post-snapshot recheck.
+  const ownerCheckPassed = Promise.withResolvers<void>();
+  mockPrecomputeDeletionHmac.mockImplementationOnce(email => {
+    ownerCheckPassed.resolve();
+    return fence.precomputeDeletionEmailHmac(email);
+  });
   mockMirror.mockImplementationOnce(async id => {
     const snapshot = await actual.loadWebAccountMirror(id);
+    await ownerCheckPassed.promise;
     if (change === 'pending authority') {
       await db.insert(uts_web_authority_outbox).values({
         operation_id: randomUUID(),
@@ -2338,11 +2350,15 @@ it.each([
     }
     return snapshot;
   });
-  expect(
-    await (
-      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
-    ).json()
-  ).toEqual({ outcome });
+  try {
+    expect(
+      await (
+        await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+      ).json()
+    ).toEqual({ outcome });
+  } finally {
+    ownerCheckPassed.resolve();
+  }
   expect(await proofOf(fixture.id)).toBeNull();
   expect(mockSend).not.toHaveBeenCalled();
 });

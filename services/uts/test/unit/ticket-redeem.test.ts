@@ -1,7 +1,7 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { describe, expect, it, vi } from 'vitest';
-import type { UtsDb } from '../../src/db/client';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IdentityStoreError, type UtsDb } from '../../src/db/client';
 import type { tickets } from '../../src/db/schema';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
@@ -9,6 +9,7 @@ vi.mock('../../src/bff/session-audit', () => ({
   writeSessionAudit: vi.fn().mockResolvedValue(undefined),
 }));
 
+import { writeSessionAudit } from '../../src/bff/session-audit';
 import { redeemTicket } from '../../src/tickets/redeem';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
@@ -18,6 +19,10 @@ const BROWSER_SESSION_ID = '44444444-4444-4444-8444-444444444444';
 const HASH = Buffer.alloc(32, 1);
 
 const dialect = new PgDialect();
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 type LoggedStatement =
   | { kind: 'select' | 'update'; detail: string }
@@ -59,6 +64,7 @@ function fakeTx(
     unexpired?: boolean;
     lock?: boolean;
     sourceRows?: Record<string, unknown>[];
+    sourceFault?: unknown;
   } = {}
 ) {
   const logs: LoggedStatement[] = [];
@@ -125,6 +131,7 @@ function fakeTx(
           ? 'source:refresh_grants'
           : 'source:browser_sessions';
         logs.push({ kind: 'execute', label, text, params: compiled.params });
+        if (options.sourceFault !== undefined) throw options.sourceFault;
         return Promise.resolve({ rows: sourceRows, rowCount: sourceRows.length });
       }
       if (text.includes('refresh_grants')) {
@@ -219,13 +226,25 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     expect(source.text).toMatch(/uts\.subject_operations/);
     expect(source.text).toContain('as fenced');
     expect(source.text).toContain('from (select 1) as anchor');
-    expect(source.text).toContain('left join (');
-    expect(source.text).toContain('as live on true');
-    expect(source.text).toContain('live.id =');
+    expect(source.text).toContain('left join live on live.deadline > clock_timestamp()');
+    expect(source.text).not.toContain('left join (');
+    expect(source.text).not.toContain('live.id =');
     expect(source.text).toContain('refresh_grants');
     expect(source.text).toMatch(/parent_grant_id"? is null/);
     expect(source.text).toContain('accounts');
     expect(source.text).toMatch(/accounts.*status.*=.*'active'/);
+    expect(source.text).toMatch(/"uts"\."refresh_grants"\."id" = \$\d+/);
+    expect(source.text).toContain('for share of "refresh_grants"');
+    expect(source.text).not.toMatch(/for share of[^)]*"accounts"/);
+    expect(source.text).toContain('as deadline');
+    const withStart = source.text.indexOf('with live as materialized (');
+    const idPredicate = source.text.search(/"uts"\."refresh_grants"\."id" = \$\d+/);
+    const lock = source.text.indexOf('for share of "refresh_grants"');
+    const anchor = source.text.indexOf('from (select 1) as anchor');
+    expect(withStart).toBeGreaterThanOrEqual(0);
+    expect(idPredicate).toBeGreaterThan(withStart);
+    expect(lock).toBeGreaterThan(idPredicate);
+    expect(anchor).toBeGreaterThan(lock);
   });
 
   it('redeems a browser-session ticket through the combined browser lookup', async () => {
@@ -257,10 +276,22 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     expect(source.params).toContain(BROWSER_SESSION_ID);
     expect(source.text).toContain('as fenced');
     expect(source.text).toContain('from (select 1) as anchor');
-    expect(source.text).toContain('left join (');
-    expect(source.text).toContain('as live on true');
-    expect(source.text).toContain('live.id =');
+    expect(source.text).toContain('left join live on live.deadline > clock_timestamp()');
+    expect(source.text).not.toContain('left join (');
+    expect(source.text).not.toContain('live.id =');
     expect(source.text).toMatch(/from "uts"\."revocations"/);
+    expect(source.text).toMatch(/"uts"\."browser_sessions"\."id" = \$\d+::uuid/);
+    expect(source.text).toContain('for share of "browser_sessions"');
+    expect(source.text).not.toMatch(/for share of[^)]*"accounts"/);
+    expect(source.text).toContain('as deadline');
+    const withStart = source.text.indexOf('with live as materialized (');
+    const idPredicate = source.text.search(/"uts"\."browser_sessions"\."id" = \$\d+::uuid/);
+    const lock = source.text.indexOf('for share of "browser_sessions"');
+    const anchor = source.text.indexOf('from (select 1) as anchor');
+    expect(withStart).toBeGreaterThanOrEqual(0);
+    expect(idPredicate).toBeGreaterThan(withStart);
+    expect(lock).toBeGreaterThan(idPredicate);
+    expect(anchor).toBeGreaterThan(lock);
   });
 
   it('throws retryable from the projected fence before inspecting source liveness', async () => {
@@ -300,8 +331,79 @@ describe('redeemTicket authority fence and live-source lookup', () => {
         );
         if (source?.kind !== 'execute') throw new Error('missing source statement');
         expect(source.text).toContain('as fenced');
-        expect(source.text).toContain('live.id =');
+        expect(source.text).toContain('from (select 1) as anchor');
+        expect(source.text).toContain('left join live on live.deadline > clock_timestamp()');
+        expect(source.text).not.toContain('live.id =');
+        expect(source.text).toContain(
+          branch === 'grant' ? 'for share of "refresh_grants"' : 'for share of "browser_sessions"'
+        );
       }
+    }
+  });
+
+  it('returns unknown without consuming or auditing when the locked source is revoked', async () => {
+    for (const branch of ['grant', 'browser'] as const) {
+      const { tx, logs } = fakeTx({
+        row:
+          branch === 'grant'
+            ? ticket()
+            : ticket({ grantId: null, webSessionId: BROWSER_SESSION_ID }),
+        sourceRows: [
+          branch === 'grant'
+            ? {
+                fenced: false,
+                connection: null,
+                organization: null,
+                activation: null,
+                expires_at: null,
+              }
+            : {
+                fenced: false,
+                sso_connection_id: null,
+                sso_organization_id: null,
+                expires_at: null,
+              },
+        ],
+      });
+
+      await expect(
+        redeemTicket(tx, 'development', HASH, 'aud', 'preview', null, null)
+      ).resolves.toEqual({ outcome: 'unknown' });
+
+      expect(statementLog(logs)).toEqual([
+        'select:tickets',
+        'subject-lock',
+        branch === 'grant' ? 'source:refresh_grants' : 'source:browser_sessions',
+      ]);
+      expect(logs.some(entry => entry.kind === 'update')).toBe(false);
+      expect(writeSessionAudit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('propagates retryable 55P03 lock timeout without consuming or auditing', async () => {
+    for (const branch of ['grant', 'browser'] as const) {
+      const { tx, logs } = fakeTx({
+        row:
+          branch === 'grant'
+            ? ticket()
+            : ticket({ grantId: null, webSessionId: BROWSER_SESSION_ID }),
+        sourceFault: new IdentityStoreError('retryable', {
+          sqlState: '55P03',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        }),
+      });
+
+      await expect(
+        redeemTicket(tx, 'development', HASH, 'aud', 'preview', null, null)
+      ).rejects.toMatchObject({
+        name: 'IdentityStoreError',
+        failure: 'retryable',
+        sqlState: '55P03',
+      });
+      expect(logs.some(entry => entry.kind === 'update')).toBe(false);
+      expect(writeSessionAudit).not.toHaveBeenCalled();
     }
   });
 

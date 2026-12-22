@@ -2181,6 +2181,30 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
             cardFingerprint: warnedCharge.payment_method_details?.card?.fingerprint ?? null,
           }
         );
+
+        const client = await getStripeClient();
+        const invoice = await getStripeChargeInvoice(client, warnedCharge);
+        await suspendOrganizationKiloPassForAdverseCharge(invoice);
+        await recordPersonalStripeKiloPassAdversePayment({
+          db,
+          invoice,
+          eventId: event.id,
+          eventType: event.type,
+          adverseEvent: 'fraud',
+          stripeChargeId: warnedCharge.id,
+        });
+        const referralAdverseCharge = await getAffiliateDisputeChargeContext(
+          warnedCharge.id,
+          invoice
+        );
+        if (referralAdverseCharge?.saleKind === 'kilo-pass') {
+          await markPersonalKiloPassReferralPaymentAdverse({
+            sourcePaymentId: referralAdverseCharge.invoiceId,
+            paymentProvider: ImpactReferralPaymentProvider.Stripe,
+            reason: 'fraud',
+            occurredAt: new Date((earlyFraudWarning.created ?? event.created) * 1000),
+          });
+        }
       }
       break;
     }

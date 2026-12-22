@@ -1122,6 +1122,188 @@ describe('processStripePaymentEventHook', () => {
     retrieveSpy.mockRestore();
   });
 
+  test('radar.early_fraud_warning.created records personal Kilo Pass adverse payment and clears threshold', async () => {
+    await cleanupDbForTest();
+    testUser = await insertTestUser({ kilo_pass_threshold: 19_000_000 });
+    const invoiceId = 'in_personal_kilo_pass_radar_fraud_adverse';
+    const stripeSubscriptionId = `sub_${crypto.randomUUID()}`;
+    const chargeId = `ch_${crypto.randomUUID()}`;
+    await seedPersonalKiloPassWebhookContext({
+      userId: testUser.id,
+      invoiceId,
+      stripeSubscriptionId,
+    });
+    const invoice = personalKiloPassWebhookInvoice({
+      invoiceId,
+      stripeSubscriptionId,
+      userId: testUser.id,
+    });
+    const provider = mockChargeInvoice(invoice, {
+      customer: testUser.stripe_customer_id,
+      payment_intent: 'pi_invoice_context',
+    });
+    const event = sampleEarlyFraudWarningEvent({
+      eventId: 'evt_personal_kilo_pass_radar_fraud_adverse',
+      warningId: 'issfr_personal_kilo_pass_radar_fraud_adverse',
+      charge: chargeId,
+    });
+    try {
+      await processStripePaymentEventHook(event);
+      await processStripePaymentEventHook(event);
+
+      expect(provider.charges).toHaveBeenCalledTimes(2);
+      expect(provider.payments).toHaveBeenCalledTimes(2);
+      const audits = await db
+        .select()
+        .from(kilo_pass_audit_log)
+        .where(
+          and(
+            eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId),
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeWebhookReceived)
+          )
+        );
+      const adverse = audits.filter(audit => {
+        const payload = audit.payload_json as Record<string, unknown>;
+        return payload.adverseEvent === 'fraud';
+      });
+      expect(adverse).toHaveLength(1);
+      expect(adverse[0]).toMatchObject({
+        kilo_user_id: testUser.id,
+        stripe_invoice_id: invoiceId,
+      });
+      expect(adverse[0]?.payload_json).toEqual(
+        expect.objectContaining({
+          adverseEvent: 'fraud',
+          stripeChargeId: chargeId,
+        })
+      );
+
+      const userRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, testUser.id),
+      });
+      expect(userRow?.kilo_pass_threshold).toBeNull();
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  test('radar.early_fraud_warning.created cancels earned Kilo Pass referral rewards', async () => {
+    await cleanupDbForTest();
+    testUser = await insertTestUser();
+    const invoiceId = 'in_kilo_pass_referral_radar_fraud';
+    const stripeSubscriptionId = `sub_${crypto.randomUUID()}`;
+    const chargeId = `ch_${crypto.randomUUID()}`;
+    const rewardId = await seedKiloPassReferralReward({
+      userId: testUser.id,
+      invoiceId,
+      status: ImpactReferralRewardStatus.Earned,
+    });
+    const invoice = personalKiloPassWebhookInvoice({
+      invoiceId,
+      stripeSubscriptionId,
+      userId: testUser.id,
+    });
+    const provider = mockChargeInvoice(invoice, {
+      customer: testUser.stripe_customer_id,
+      payment_intent: 'pi_invoice_context',
+    });
+    try {
+      await processStripePaymentEventHook(
+        sampleEarlyFraudWarningEvent({
+          eventId: 'evt_fraud_kilo_pass_referral_radar_reward',
+          warningId: 'issfr_fraud_kilo_pass_referral_radar_reward',
+          charge: chargeId,
+        })
+      );
+      expect(provider.charges).toHaveBeenCalledTimes(1);
+      expect(provider.payments).toHaveBeenCalledTimes(1);
+
+      const reward = await db.query.impact_referral_rewards.findFirst({
+        where: eq(impact_referral_rewards.id, rewardId),
+      });
+      expect(reward).toEqual(
+        expect.objectContaining({
+          status: ImpactReferralRewardStatus.Canceled,
+          review_reason: 'referral_payment_fraud',
+        })
+      );
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  test('radar.early_fraud_warning.created suspends organization Kilo Pass agreements', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser();
+    const organization = await createOrganization('Organization radar fraud', user.id);
+    const subscriptionId = `sub_org_radar_${crypto.randomUUID()}`;
+    const chargeId = `ch_org_radar_${crypto.randomUUID()}`;
+    const window = {
+      start: new Date('2026-07-01T00:00:00.000Z'),
+      end: new Date('2026-08-01T00:00:00.000Z'),
+    };
+    const pending = await createPendingAgreement({
+      parentOrganizationId: organization.id,
+      actorUserId: user.id,
+      tier: 'tier_19',
+      cadence: 'monthly',
+      paidSeatCount: 1,
+      issuanceAnchorAt: window.start,
+      providerSubscriptionId: subscriptionId,
+      providerSeatAddOnItemId: `si_${crypto.randomUUID()}`,
+      initialAllocations: [],
+    });
+    await activatePaidAgreement({
+      agreementId: pending.agreementId,
+      recipientUserId: user.id,
+      paidFrom: window.start,
+      paidUntil: window.end,
+      paidSeatCount: 1,
+      firstWindow: window,
+      isBridge: false,
+    });
+    const invoice = {
+      id: `in_${chargeId}`,
+      object: 'invoice',
+      parent: {
+        subscription_details: {
+          subscription: subscriptionId,
+          metadata: {
+            type: 'kilo-pass-org',
+            organizationId: organization.id,
+            kiloUserId: user.id,
+            tier: 'tier_19',
+            cadence: 'monthly',
+          },
+        },
+      },
+      lines: { data: [] },
+    } as unknown as Stripe.Invoice;
+    const provider = mockChargeInvoice(invoice, { customer: user.stripe_customer_id });
+    try {
+      await processStripePaymentEventHook(
+        sampleEarlyFraudWarningEvent({
+          eventId: 'evt_org_kilo_pass_radar_fraud',
+          warningId: 'issfr_org_kilo_pass_radar_fraud',
+          charge: chargeId,
+        })
+      );
+      expect(provider.charges).toHaveBeenCalledTimes(1);
+      expect(provider.payments).toHaveBeenCalledTimes(1);
+
+      const observed = await db.query.kilo_pass_org_agreements.findFirst({
+        where: eq(kilo_pass_org_agreements.id, pending.agreementId),
+      });
+      expect(observed?.state).toBe(KiloPassOrgAgreementState.Active);
+      expect(observed?.processing_condition).toBe(
+        KiloPassOrgProcessingCondition.SuspendedForReview
+      );
+      expect(observed?.payment_review_required_at).not.toBeNull();
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
   test('radar.early_fraud_warning.created does not link a new case to a soft-deleted user', async () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();

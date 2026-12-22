@@ -187,13 +187,31 @@ describe('device-sessions', () => {
         await createDeviceSession({ userId: testUserId });
       }
       const legacyPush = `cap-legacy-push-${randomUUID()}`;
+      const utsPush = `cap-uts-push-${randomUUID()}`;
       const legacyActivity = `cap-legacy-activity-${randomUUID()}`;
+      const utsActivity = `cap-uts-activity-${randomUUID()}`;
+      const grantWidget = `cap-grant-widget-${randomUUID()}`;
       const retiredWidget = `cap-retired-widget-${randomUUID()}`;
-      await db
-        .insert(user_push_tokens)
-        .values({ user_id: testUserId, token: legacyPush, platform: 'ios' });
+      await db.insert(user_push_tokens).values([
+        { user_id: testUserId, token: legacyPush, platform: 'ios' },
+        { user_id: testUserId, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+      ]);
       await db.insert(user_activity_tokens).values([
         { user_id: testUserId, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+        {
+          user_id: testUserId,
+          token: utsActivity,
+          kind: 'ios_session_activity',
+          platform: 'ios',
+          uts_sid: 'uts-session',
+        },
+        {
+          user_id: testUserId,
+          token: grantWidget,
+          kind: 'ios_widget',
+          platform: 'ios',
+          grant_id: 'grant',
+        },
         {
           user_id: testUserId,
           token: retiredWidget,
@@ -210,12 +228,14 @@ describe('device-sessions', () => {
         .select({ token: user_push_tokens.token })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, testUserId));
-      expect(pushes).toEqual([]);
+      expect(pushes.map(row => row.token)).toEqual([utsPush]);
       const activities = await db
         .select({ token: user_activity_tokens.token })
         .from(user_activity_tokens)
         .where(eq(user_activity_tokens.user_id, testUserId));
-      expect(activities.map(row => row.token)).toEqual([retiredWidget]);
+      expect(activities.map(row => row.token).sort()).toEqual(
+        [utsActivity, grantWidget, retiredWidget].sort()
+      );
     });
 
     test('does not count or retire device-auth sessions', async () => {
@@ -1407,6 +1427,7 @@ describe('device-sessions', () => {
       const utsPush = `ds-uts-push-${randomUUID()}`;
       const legacyActivity = `ds-legacy-activity-${randomUUID()}`;
       const utsActivity = `ds-uts-activity-${randomUUID()}`;
+      const grantWidget = `ds-grant-widget-${randomUUID()}`;
       const retiredWidget = `ds-retired-widget-${randomUUID()}`;
 
       await db.insert(user_push_tokens).values([
@@ -1421,6 +1442,13 @@ describe('device-sessions', () => {
           kind: 'ios_session_activity',
           platform: 'ios',
           uts_sid: 'uts-session',
+        },
+        {
+          user_id: testUserId,
+          token: grantWidget,
+          kind: 'ios_widget',
+          platform: 'ios',
+          grant_id: 'grant',
         },
         {
           user_id: testUserId,
@@ -1444,9 +1472,9 @@ describe('device-sessions', () => {
         .from(user_activity_tokens)
         .where(eq(user_activity_tokens.user_id, testUserId));
       expect(activities.map(row => row.token)).toEqual(
-        expect.arrayContaining([utsActivity, retiredWidget])
+        expect.arrayContaining([utsActivity, grantWidget, retiredWidget])
       );
-      expect(activities).toHaveLength(2);
+      expect(activities).toHaveLength(3);
 
       const lateLegacyPush = `ds-late-legacy-push-${randomUUID()}`;
       await db

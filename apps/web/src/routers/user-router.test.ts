@@ -3368,7 +3368,9 @@ describe('user router - device sessions', () => {
     const legacyPush = `router-legacy-push-${crypto.randomUUID()}`;
     const utsPush = `router-uts-push-${crypto.randomUUID()}`;
     const legacyActivity = `router-legacy-activity-${crypto.randomUUID()}`;
+    const utsActivity = `router-uts-activity-${crypto.randomUUID()}`;
     const grantWidget = `router-grant-widget-${crypto.randomUUID()}`;
+    const retiredWidget = `router-retired-widget-${crypto.randomUUID()}`;
     const bystanderLegacyPush = `router-bystander-push-${crypto.randomUUID()}`;
 
     await db.insert(user_push_tokens).values([
@@ -3380,10 +3382,25 @@ describe('user router - device sessions', () => {
       { user_id: owner.id, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
       {
         user_id: owner.id,
+        token: utsActivity,
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        uts_sid: 'uts-session',
+      },
+      {
+        user_id: owner.id,
         token: grantWidget,
         kind: 'ios_widget',
         platform: 'ios',
         grant_id: 'grant',
+      },
+      {
+        user_id: owner.id,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 2,
       },
     ]);
 
@@ -3406,7 +3423,9 @@ describe('user router - device sessions', () => {
       .select({ token: user_activity_tokens.token })
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, owner.id));
-    expect(activities.map(row => row.token)).toEqual([grantWidget]);
+    expect(activities.map(row => row.token).sort()).toEqual(
+      [utsActivity, grantWidget, retiredWidget].sort()
+    );
 
     // A repeated revoke is not a live-to-revoked transition, so it leaves a
     // newly registered legacy token untouched.

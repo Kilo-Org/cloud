@@ -3,11 +3,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import type { SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
 import pg from 'pg';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   PgDbMigrationClient,
   buildMigrationConnectionUrl,
@@ -33,78 +30,6 @@ const DB_NAME = 'prod_operator_entrypoints_test';
 const CUTOFF = '2026-06-01T00:00:00.000Z';
 const PRE_CUTOFF = '2026-01-01T00:00:00.000Z';
 const POST_CUTOFF = '2026-07-01T00:00:00.000Z';
-
-const bulkRevokeMocks = vi.hoisted(() => ({
-  execute: vi.fn(),
-  transaction: vi.fn(),
-  invalidateDeviceSession: vi.fn(),
-  enqueueCloses: vi.fn(),
-}));
-
-vi.mock('server-only', () => ({}));
-vi.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: {
-    execute: bulkRevokeMocks.execute,
-    transaction: bulkRevokeMocks.transaction,
-  },
-}));
-vi.mock('@kilocode/web-shared/lib/auth/device-session-cache', () => ({
-  invalidateDeviceSession: bulkRevokeMocks.invalidateDeviceSession,
-}));
-vi.mock('@kilocode/db/device-session-realtime-outbox', () => ({
-  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS: ['session-ingest', 'event-service'],
-  enqueueDeviceSessionRealtimeCloses: bulkRevokeMocks.enqueueCloses,
-}));
-vi.mock('../../../../apps/web/src/lib/auth/device-session-realtime', () => ({
-  accumulateUnconfirmedDeviceClosures: vi.fn(),
-  closeDeviceSessionRealtimeConnections: vi.fn(),
-  emptyUnconfirmedDeviceClosures: vi.fn(() => ({ 'session-ingest': 0, 'event-service': 0 })),
-}));
-
-type BulkRevokeModule = {
-  revokeAllLiveDeviceSessions(params: {
-    createdBefore: Date;
-    batchSize?: number;
-    realtimeClose?: 'send' | 'enqueue' | 'skip';
-  }): Promise<{ revoked: number; batches: number; realtimeClosesEnqueued: number }>;
-};
-
-describe('bulk device session revocation delivery cleanup', () => {
-  it('clears legacy delivery rows for revoked accounts and keeps UTS-owned and retired rows', async () => {
-    bulkRevokeMocks.execute.mockReset();
-    bulkRevokeMocks.invalidateDeviceSession.mockReset();
-    const modulePath = fileURLToPath(
-      new URL('../../../../apps/web/src/lib/auth/revoke-all-device-sessions.ts', import.meta.url)
-        .href
-    );
-    const { revokeAllLiveDeviceSessions } = (await import(
-      /* @vite-ignore */ modulePath
-    )) as BulkRevokeModule;
-    bulkRevokeMocks.execute
-      .mockResolvedValueOnce({ rows: [{ id: 'session-1', kilo_user_id: 'user-1' }] })
-      .mockResolvedValue({ rows: [] });
-
-    const result = await revokeAllLiveDeviceSessions({
-      createdBefore: new Date('2026-06-01T00:00:00.000Z'),
-      batchSize: 500,
-      realtimeClose: 'skip',
-    });
-
-    expect(result).toMatchObject({ revoked: 1, batches: 1, realtimeClosesEnqueued: 0 });
-    expect(bulkRevokeMocks.invalidateDeviceSession).toHaveBeenCalledWith('session-1');
-    expect(bulkRevokeMocks.execute).toHaveBeenCalledTimes(2);
-    const statement = new PgDialect()
-      .sqlToQuery(bulkRevokeMocks.execute.mock.calls[0]?.[0] as SQL)
-      .sql.replace(/\s+/g, ' ');
-    expect(statement).toContain('UPDATE device_sessions');
-    expect(statement).toContain(
-      'DELETE FROM user_push_tokens WHERE user_id IN (SELECT kilo_user_id FROM revoked_rows) AND uts_sid IS NULL'
-    );
-    expect(statement).toContain(
-      'DELETE FROM user_activity_tokens WHERE user_id IN (SELECT kilo_user_id FROM revoked_rows) AND uts_sid IS NULL AND grant_id IS NULL AND retired_at IS NULL'
-    );
-  });
-});
 
 type PsqlConnection = {
   host: string;
@@ -450,7 +375,7 @@ describe.skipIf(!PG15_SUPER_URL)(
             ('user-legacy', 'legacy-activity', 'ios_activity', 'ios', NULL, NULL, 0, NULL),
             ('user-legacy', 'retired-widget', 'ios_widget', 'ios', NULL, '2026-11-01T00:00:00Z', 2, NULL),
             ('user-legacy', 'grant-widget', 'ios_widget', 'ios', 'grant-1', NULL, 0, NULL),
-            ('user-legacy', 'grant-activity', 'ios_activity', 'ios', NULL, NULL, 0, 'sid-grant')
+            ('user-legacy', 'grant-activity', 'ios_push_to_start', 'ios', NULL, NULL, 0, 'sid-grant')
         `);
         await admin.query('RESET ROLE');
       });

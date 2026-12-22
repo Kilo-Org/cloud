@@ -337,7 +337,9 @@ describe('blockUser (integration)', () => {
     const legacyPush = `block-legacy-push-${crypto.randomUUID()}`;
     const utsPush = `block-uts-push-${crypto.randomUUID()}`;
     const legacyActivity = `block-legacy-activity-${crypto.randomUUID()}`;
+    const utsActivity = `block-uts-activity-${crypto.randomUUID()}`;
     const grantWidget = `block-grant-widget-${crypto.randomUUID()}`;
+    const retiredWidget = `block-retired-widget-${crypto.randomUUID()}`;
 
     await db.insert(user_push_tokens).values([
       { user_id: user.id, token: legacyPush, platform: 'ios' },
@@ -347,10 +349,25 @@ describe('blockUser (integration)', () => {
       { user_id: user.id, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
       {
         user_id: user.id,
+        token: utsActivity,
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        uts_sid: 'uts-session',
+      },
+      {
+        user_id: user.id,
         token: grantWidget,
         kind: 'ios_widget',
         platform: 'ios',
         grant_id: 'grant',
+      },
+      {
+        user_id: user.id,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 2,
       },
     ]);
 
@@ -368,7 +385,9 @@ describe('blockUser (integration)', () => {
       .select({ token: user_activity_tokens.token })
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, user.id));
-    expect(activities.map(row => row.token)).toEqual([grantWidget]);
+    expect(activities.map(row => row.token).sort()).toEqual(
+      [utsActivity, grantWidget, retiredWidget].sort()
+    );
   });
 
   test('deletes native attested keys for a blocked user', async () => {

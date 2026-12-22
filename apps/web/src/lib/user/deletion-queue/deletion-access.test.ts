@@ -73,7 +73,9 @@ describe('disableUserAccessForDeletion', () => {
     const legacyPush = `deletion-legacy-push-${crypto.randomUUID()}`;
     const utsPush = `deletion-uts-push-${crypto.randomUUID()}`;
     const legacyActivity = `deletion-legacy-activity-${crypto.randomUUID()}`;
+    const utsActivity = `deletion-uts-activity-${crypto.randomUUID()}`;
     const grantWidget = `deletion-grant-widget-${crypto.randomUUID()}`;
+    const retiredWidget = `deletion-retired-widget-${crypto.randomUUID()}`;
 
     await db.insert(user_push_tokens).values([
       { user_id: user.id, token: legacyPush, platform: 'ios' },
@@ -83,10 +85,25 @@ describe('disableUserAccessForDeletion', () => {
       { user_id: user.id, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
       {
         user_id: user.id,
+        token: utsActivity,
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        uts_sid: 'uts-session',
+      },
+      {
+        user_id: user.id,
         token: grantWidget,
         kind: 'ios_widget',
         platform: 'ios',
         grant_id: 'grant',
+      },
+      {
+        user_id: user.id,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 2,
       },
     ]);
 
@@ -108,7 +125,9 @@ describe('disableUserAccessForDeletion', () => {
       .select({ token: user_activity_tokens.token })
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, user.id));
-    expect(activities.map(row => row.token)).toEqual([grantWidget]);
+    expect(activities.map(row => row.token).sort()).toEqual(
+      [utsActivity, grantWidget, retiredWidget].sort()
+    );
   });
 
   it('defers connector cache invalidation until after the transaction commits', async () => {

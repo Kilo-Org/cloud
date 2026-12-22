@@ -613,7 +613,9 @@ const CloudflareRoutePatternSchema = z
  * Workers the job deploys (empty for a job that deploys none) and `intendedRoutes` the zone route
  * patterns it may add or change for audit and review. `scriptTags` maps each Worker to its Cloudflare script tag.
  * A mint selects one tag by name, or every tag when `allowAllScripts` is set and the request
- * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide.
+ * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide,
+ * except for the two `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions allowed by
+ * `allowsAccountWideScripts`.
  */
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
@@ -669,7 +671,10 @@ export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
 
 export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 
-/** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
+/**
+ * The most mints a `github-oidc` grant may allow per hour through `maxPerHour`; `maxPerRun`
+ * has the separate `GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING`.
+ */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
 /** The most mints a read-only Vercel or non-fleet GCP grant may allow per hour. */
 export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
@@ -1015,7 +1020,11 @@ export const PolicySchema = z
     sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
     /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
     scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
+    /**
+     * CI deploy, migration-lease, and GitHub App token grants it may request: up to
+     * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
+     * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
+     */
     dynamic: z
       .array(DynamicGrantSchema)
       .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
@@ -1072,8 +1081,10 @@ export const PolicySnapshotEntrySchema = z.strictObject({
 export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
 
 /**
- * Dynamic grants (design 6.3): at most one entry per grant, lifetimes within the grant's ceiling,
- * and each grant only for the identity it was built for. `cloudflare-deploy` serves GitHub jobs.
+ * Dynamic grants (design 6.3): at most one `cloudflare-deploy` and one `db-migration-lease`
+ * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries,
+ * lifetimes within each grant's ceiling, and each grant only for the identity it was built for.
+ * `cloudflare-deploy` serves GitHub jobs.
  */
 function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   const problems: string[] = [];

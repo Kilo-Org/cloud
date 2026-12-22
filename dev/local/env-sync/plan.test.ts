@@ -110,10 +110,10 @@ test('local webhook dispatch mints only against the loopback broker and calls th
   assert.deepEqual(secrets_store_secrets, []);
 });
 
-// `kiloclaw` is not migrated to the strict local profile, so the generic
+// `cloudflare-o11y` is not migrated to the strict local profile, so the generic
 // Secrets Store plan paths still provision it from its Wrangler config.
-const annotatedSecretWorkerDir = 'services/kiloclaw';
-const annotatedSecretService = 'kiloclaw';
+const annotatedSecretWorkerDir = 'services/o11y';
+const annotatedSecretService = 'cloudflare-o11y';
 const annotatedCapabilitySecretBinding = `{
   "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
   "store_id": "store-id",
@@ -1015,7 +1015,8 @@ test('renders kilo-chat without local Secrets Store bindings', () => {
   const kiloChatDir = 'services/kilo-chat';
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/kiloclaw/.dev.vars.example': 'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw\n',
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]:
+      'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw\n',
     [`${kiloChatDir}/package.json`]: fs.readFileSync(
       new URL(`../../../${kiloChatDir}/package.json`, import.meta.url),
       'utf-8'
@@ -1040,7 +1041,7 @@ test('renders kilo-chat without local Secrets Store bindings', () => {
 test('only provisions the selected local binding, not the production binding', () => {
   const repo = createRepo({
     '.env.local': 'GATEWAY_TOKEN_SECRET=base-secret\n',
-    'services/kiloclaw/.dev.vars.example': [
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: [
       'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw',
       'GATEWAY_TOKEN_SECRET_DEV=dev-gateway-secret-kiloclaw-dev',
       '',
@@ -1082,7 +1083,7 @@ test('only provisions the selected local binding, not the production binding', (
             store_id: 'store-id',
             secret_name: 'GATEWAY_TOKEN_SECRET_DEV',
           },
-          sourceKey: 'services/kiloclaw/.dev.vars.example:GATEWAY_TOKEN_SECRET_DEV',
+          sourceKey: `${annotatedSecretWorkerDir}/.dev.vars.example:GATEWAY_TOKEN_SECRET_DEV`,
           value: 'dev-gateway-secret-kiloclaw-dev',
         },
       ]);

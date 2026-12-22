@@ -34,7 +34,7 @@ const AuthProviderMetadata = {
   email: { icon: <Mail /> },
   apple: { icon: <AppleLogo /> },
   openai: {
-    signInLabel: 'Continue with ChatGPT',
+    signInLabel: `Continue with ${AUTH_PROVIDER_DISPLAY_NAMES.openai}`,
     icon: <OpenAILogo />,
   },
   google: { icon: <GoogleLogo /> },
@@ -45,7 +45,7 @@ const AuthProviderMetadata = {
   linkedin: { icon: <LinkedInLogo /> },
   discord: { icon: <DiscordLogo /> },
   claude: {
-    signInLabel: 'Continue with Claude',
+    signInLabel: `Continue with ${AUTH_PROVIDER_DISPLAY_NAMES.claude}`,
     icon: <ClaudeLogo />,
   },
   'fake-login': { icon: fakeLoginIcon },

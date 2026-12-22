@@ -3908,26 +3908,26 @@ describe('manual request label partitions', () => {
     ).rejects.toBe(rollback);
   });
 
-  it('migration 0553 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
+  it('migration 0554 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
     const migration = fs.readFileSync(
-      path.join(__dirname, 'migrations/0553_backfill_raced_yearly_upgrade_issuance_source.sql'),
+      path.join(__dirname, 'migrations/0554_backfill_raced_yearly_upgrade_issuance_source.sql'),
       'utf-8'
     );
-    const rollback = new Error('rollback migration 0553 execution test');
+    const rollback = new Error('rollback migration 0554 execution test');
 
     await expect(
       schemaTestDb.db.transaction(async tx => {
-        const userId = `kp-m0553-${crypto.randomUUID()}`;
+        const userId = `kp-m0554-${crypto.randomUUID()}`;
         await tx.insert(schema.kilocode_users).values({
           id: userId,
           google_user_email: `${userId}@example.com`,
-          google_user_name: 'Migration 0553 test',
+          google_user_name: 'Migration 0554 test',
           google_user_image_url: '',
           stripe_customer_id: `cus_${crypto.randomUUID()}`,
         });
 
-        const subId1 = `sub_m0553_1_${crypto.randomUUID()}`;
-        const subId2 = `sub_m0553_2_${crypto.randomUUID()}`;
+        const subId1 = `sub_m0554_1_${crypto.randomUUID()}`;
+        const subId2 = `sub_m0554_2_${crypto.randomUUID()}`;
         const [sub1, sub2] = await tx
           .insert(schema.kilo_pass_subscriptions)
           .values([

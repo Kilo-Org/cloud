@@ -16,6 +16,11 @@ async function download(id = versionId, url = `https://example.com/api/factory/c
   return GET(new Request(url), { params: Promise.resolve({ versionId: id }) });
 }
 
+async function headDownload(id = versionId, url = `https://example.com/api/factory/content/${id}`) {
+  const { HEAD } = await import('./route');
+  return HEAD(new Request(url, { method: 'HEAD' }), { params: Promise.resolve({ versionId: id }) });
+}
+
 async function expectPrivateEmpty(response: Response, status: number) {
   expect(response.status).toBe(status);
   expect([...response.headers.entries()]).toEqual([['cache-control', 'private, no-store']]);
@@ -100,16 +105,56 @@ describe('Factory content download API', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
   });
 
-  it('rejects HEAD without admitting or reading content', async () => {
-    const { HEAD } = await import('./route');
+  it('returns GET headers with an empty body for HEAD and cancels the stream', async () => {
+    const bytes = new TextEncoder().encode('# Private content\n');
+    const stream = new Response(bytes).body!;
+    const cancel = jest.spyOn(stream, 'cancel');
+    mockDownloadFactoryContent.mockResolvedValue(stream);
 
-    const response = HEAD();
+    const response = await headDownload();
 
-    expect(response.status).toBe(405);
-    expect(response.headers.get('allow')).toBe('GET, OPTIONS');
+    expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
-    expect(mockAdmitFactoryApiRequest).not.toHaveBeenCalled();
+    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(response.headers.get('content-disposition')).toBe(
+      'attachment; filename="factory-content.txt"'
+    );
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.has('location')).toBe(false);
+    expect(response.headers.has('etag')).toBe(false);
+    expect(await response.text()).toBe('');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(mockDownloadFactoryContent).toHaveBeenCalledWith(ownerId, versionId);
+  });
+
+  it('matches GET admission refusal status and empty-body conventions for HEAD', async () => {
+    const refusal = new Response(null, {
+      status: 404,
+      headers: { 'Cache-Control': 'private, no-store' },
+    });
+    mockAdmitFactoryApiRequest.mockResolvedValue({ allowed: false, response: refusal });
+
+    const response = await headDownload();
+
+    await expectPrivateEmpty(response, 404);
     expect(mockDownloadFactoryContent).not.toHaveBeenCalled();
+  });
+
+  it.each(['not-a-version', versionId])(
+    'matches GET 404 for HEAD with version %s when content is unavailable',
+    async id => {
+      const response = await headDownload(id);
+      await expectPrivateEmpty(response, 404);
+    }
+  );
+
+  it('returns 503 with a fixed warning and no storage details on HEAD failure', async () => {
+    mockDownloadFactoryContent.mockRejectedValue(new Error('private.blob.example secret'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await expectPrivateEmpty(await headDownload(), 503);
+
+    expect(warn).toHaveBeenCalledWith('Factory content download unavailable');
   });
 });
 

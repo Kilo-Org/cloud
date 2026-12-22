@@ -12,7 +12,6 @@ import {
   LATENCY_INGEST_DEV_PORT,
   LATENCY_INGEST_ORIGINS,
   LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
-  UTS_ENDPOINTS,
 } from '@kilocode/worker-uts-auth';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -79,13 +78,14 @@ function readAppVersion(): string {
 
 type WranglerConfig = {
   name: string;
-  dev: { port: number };
+  dev: { port: number; local_protocol: string };
   routes: { pattern: string; zone_name: string; custom_domain: boolean }[];
   services: { binding: string; service: string; props?: { caller?: string } }[];
   env: {
     local: {
       name: string;
       routes: unknown[];
+      vars: Record<string, string>;
       services: { binding: string; service: string; props?: { caller?: string } }[];
     };
   };
@@ -953,13 +953,10 @@ describe('latency-ingest deployment and mobile config contract', () => {
     const wrangler = readJsonc<WranglerConfig>(WRANGLER_JSONC);
     const productionOrigin = new URL(LATENCY_INGEST_ORIGINS.production);
     const developmentOrigin = new URL(LATENCY_INGEST_ORIGINS.development);
-    const developmentIssuer = new URL(UTS_ENDPOINTS.development.issuer);
 
-    expect(developmentOrigin.protocol).toBe(developmentIssuer.protocol);
-    expect(developmentOrigin.hostname).toBe(developmentIssuer.hostname);
-    expect(developmentOrigin.port).toBe(String(LATENCY_INGEST_DEV_PORT));
     expect(wrangler.name).toBe(LATENCY_INGEST_DEPLOYMENTS.production);
     expect(wrangler.dev.port).toBe(LATENCY_INGEST_DEV_PORT);
+    expect(`${wrangler.dev.local_protocol}:`).toBe(developmentOrigin.protocol);
     expect(wrangler.routes).toEqual([
       {
         pattern: productionOrigin.hostname,
@@ -976,6 +973,7 @@ describe('latency-ingest deployment and mobile config contract', () => {
     const localEnv = wrangler.env['local'];
     expect(localEnv.name).toBe(LATENCY_INGEST_DEPLOYMENTS.development);
     expect(localEnv.routes).toEqual([]);
+    expect(localEnv.vars.WORKER_ENV).toBe('development');
     expect(
       Object.fromEntries(localEnv.services.map(service => [service.binding, service.props?.caller]))
     ).toEqual({

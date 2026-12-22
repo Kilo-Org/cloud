@@ -86,6 +86,21 @@ describe('OpenAI OAuth config', () => {
     );
   });
 
+  test('requires every delegated scope advertised by the token-sharing request', () => {
+    const identityScopes = new Set(OPENAI_IDENTITY_SCOPE.split(' '));
+    const delegatedScopes = OPENAI_TOKEN_SHARING_SCOPE.split(' ').filter(
+      scope => !identityScopes.has(scope)
+    );
+    expect(delegatedScopes.length).toBeGreaterThan(0);
+    for (const scope of delegatedScopes) {
+      const grantedWithoutScope = [
+        OPENAI_IDENTITY_SCOPE,
+        ...delegatedScopes.filter(other => other !== scope),
+      ].join(' ');
+      expect(isOpenAiTokenSharingGrant({ scope: grantedWithoutScope })).toBe(false);
+    }
+  });
+
   test('reads OPENAI_CLIENT_ID from the environment at module load', () => {
     const previous = process.env.OPENAI_CLIENT_ID;
     process.env.OPENAI_CLIENT_ID = 'oaiapp_test_value_from_env';

@@ -144,6 +144,31 @@ export async function runRepairSecurityFindingsBatch(
       );
     const byId = new Map<string, SecurityFinding>(rows.map(row => [row.id, row]));
 
+    if (context.mode === 'apply') {
+      const openCloseIds = closeIds.filter(id => byId.get(id)?.status === 'open');
+      if (openCloseIds.length > 0) {
+        // Transition queued/pending analysis rows before locking any security_findings row
+        // (including combined rename+close findings) to match the analysis lifecycle's lock order
+        // (queue row first, then finding row) and preserve reopen_requeue_count.
+        await tx
+          .update(security_analysis_queue)
+          .set({
+            queue_status: 'completed',
+            failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+            claim_token: null,
+            claimed_at: null,
+            claimed_by_job_id: null,
+            updated_at: new Date().toISOString(),
+          })
+          .where(
+            and(
+              inArray(security_analysis_queue.finding_id, openCloseIds),
+              inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
+            )
+          );
+      }
+    }
+
     // Evaluate and apply renames before closes so any finding that is both renamed and closed
     // records its updated repository coordinates in the close audit snapshot.
     const plannedRepoTargets = new Set<string>();
@@ -277,26 +302,6 @@ export async function runRepairSecurityFindingsBatch(
       }
 
       const occurredAt = new Date().toISOString();
-      // Transition queued/pending analysis rows before locking security_findings to match the
-      // analysis lifecycle's lock order (queue row first, then finding row) and preserve
-      // reopen_requeue_count.
-      await tx
-        .update(security_analysis_queue)
-        .set({
-          queue_status: 'completed',
-          failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
-          claim_token: null,
-          claimed_at: null,
-          claimed_by_job_id: null,
-          updated_at: occurredAt,
-        })
-        .where(
-          and(
-            eq(security_analysis_queue.finding_id, existing.id),
-            inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
-          )
-        );
-
       const updated = await tx
         .update(security_findings)
         .set({

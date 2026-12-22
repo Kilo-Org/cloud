@@ -292,6 +292,7 @@ type LockedState = Partial<InitialState> & {
   gatePassId?: string | null;
   scopes?: string[] | null;
   orgId?: string | null;
+  resources?: string[] | null;
   selectedSsoConnection?: string | null;
   selectedSsoOrganization?: string | null;
   selectedSsoActivation?: string | null;
@@ -321,6 +322,7 @@ function lockedRows(row: LockedState = {}) {
       row.gatePassId ?? null,
       row.scopes ?? [],
       row.orgId ?? null,
+      row.resources ?? null,
       row.selectedSsoConnection ?? null,
       row.selectedSsoOrganization ?? null,
       row.selectedSsoActivation ?? null,
@@ -865,6 +867,8 @@ describe('device code exchange store', () => {
             'conn_disabled',
             'workos_org_1',
             'org_sso_1',
+            null,
+            null,
             'activation_1',
           ],
         ];
@@ -928,6 +932,8 @@ describe('device code exchange store', () => {
             'conn_family',
             'workos_org_1',
             'org_sso_1',
+            null,
+            null,
             'activation_1',
           ],
         ];

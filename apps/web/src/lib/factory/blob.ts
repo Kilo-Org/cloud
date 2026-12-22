@@ -2,7 +2,7 @@ import 'server-only';
 
 import { del, get, put } from '@vercel/blob';
 import { getVercelOidcToken } from '@vercel/oidc';
-import type { FactoryBlobStore } from './instructions';
+import type { FactoryBlobStore } from './blob-store';
 
 export async function factoryBlobStore(): Promise<FactoryBlobStore> {
   const storeId = process.env.FACTORY_BLOB_STORE_ID?.trim();
@@ -14,8 +14,8 @@ export async function factoryBlobStore(): Promise<FactoryBlobStore> {
   const options = { storeId, oidcToken };
 
   return {
-    async put(key, instructions) {
-      await put(key, instructions, {
+    async put(key, text) {
+      await put(key, text, {
         ...options,
         access: 'private',
         contentType: 'text/plain; charset=utf-8',

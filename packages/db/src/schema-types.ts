@@ -292,6 +292,29 @@ export const WorkspaceFolderColor = {
 
 export type WorkspaceFolderColor = (typeof WorkspaceFolderColor)[keyof typeof WorkspaceFolderColor];
 
+export const WorkspaceFolderKind = {
+  Manual: 'manual',
+  Smart: 'smart',
+} as const;
+
+export type WorkspaceFolderKind = (typeof WorkspaceFolderKind)[keyof typeof WorkspaceFolderKind];
+
+export const SmartFolderPreset = {
+  NeedsYou: 'needs_you',
+  InReview: 'in_review',
+  Done: 'done',
+} as const;
+
+export type SmartFolderPreset = (typeof SmartFolderPreset)[keyof typeof SmartFolderPreset];
+
+export const WorkspaceSortMode = {
+  Manual: 'manual',
+  Created: 'created',
+  Activity: 'activity',
+} as const;
+
+export type WorkspaceSortMode = (typeof WorkspaceSortMode)[keyof typeof WorkspaceSortMode];
+
 export const TodoItemSessionOrigin = {
   Started: 'started',
   Linked: 'linked',
@@ -2356,20 +2379,7 @@ export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
 
 // --- AuthProviderId ---
 
-export type AuthProviderId =
-  | 'apple'
-  | 'email'
-  | 'google'
-  | 'passkey'
-  | 'anaconda'
-  | 'github'
-  | 'gitlab'
-  | 'linkedin'
-  | 'discord'
-  | 'openai'
-  | 'claude'
-  | 'fake-login'
-  | 'workos';
+export type { AuthProviderId } from '@kilocode/app-shared/auth';
 
 // --- Integration types ---
 
@@ -3236,6 +3246,7 @@ export const OpenRouterProvider = z.object({
     .object({
       url: z.string(),
       className: z.string().optional(),
+      treatment: z.string().optional().catch(undefined),
     })
     .optional(),
 });
@@ -3262,12 +3273,7 @@ export const NormalizedProvider = z.object({
   }),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+  icon: OpenRouterProvider.shape.icon,
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.
@@ -3788,7 +3794,7 @@ export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
 
 export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
 
-const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
 const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
   `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
 );

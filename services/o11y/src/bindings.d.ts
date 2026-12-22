@@ -6,6 +6,9 @@ declare global {
   interface Env {
     STS: Service & BundleBinding;
     O11Y_ENVIRONMENT?: 'local';
+    O11Y_SIGNALS_ENABLED?: string;
+    SIGNALS_DISPATCH_MODE?: string;
+    SIGNALS_WEBHOOK_URL?: string;
     STS_BROKER_CALLER_HMAC_KEY?: string;
   }
 }

@@ -3804,6 +3804,63 @@ describe('one-time tickets', () => {
     if (short.outcome !== 'issued') throw new Error('expected a ticket');
     expect(short.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(5_000);
   });
+
+  it('mint a mobile terminal ticket only from a grant holding the session write scope', async () => {
+    const WRITE_SCOPE = 'kilo-api:cloud-agent.sessions.write';
+    const accountId = await insertAccount(owner);
+    const writer = await mobileGrant(accountId, ['gateway:models.read', WRITE_SCOPE]);
+    const reader = await mobileGrant(accountId, [
+      'gateway:models.read',
+      'kilo-api:cloud-agent.sessions.read',
+    ]);
+    const resource = 'terminal:session-1:pty_1';
+    const issue = (
+      from: { refreshToken: string; grantId: string; jkt: Buffer },
+      ticketHash: Buffer,
+      overrides: Partial<Parameters<TicketStore['issueForScope']>[0]> = {}
+    ) =>
+      tickets.issueForScope({
+        environment,
+        tokenHash: sha256(from.refreshToken),
+        grantId: from.grantId,
+        clientId: 'kilo-mobile',
+        proof: proofOf(from.jkt),
+        ticketHash,
+        purpose: 'terminal',
+        audience: 'cloud-agent-terminal',
+        resource,
+        scope: WRITE_SCOPE,
+        orgId: null,
+        ...overrides,
+      });
+
+    const ticket = token();
+    expect((await issue(writer, sha256(ticket))).outcome).toBe('issued');
+    expect(
+      await tickets.redeem(
+        environment,
+        sha256(ticket),
+        'cloud-agent-terminal',
+        'terminal',
+        'terminal:session-1:pty_2'
+      )
+    ).toEqual({ outcome: 'unknown' });
+    expect(
+      await tickets.redeem(
+        environment,
+        sha256(ticket),
+        'cloud-agent-terminal',
+        'terminal',
+        resource
+      )
+    ).toMatchObject({ outcome: 'redeemed', accountId, orgId: null, grantId: writer.grantId });
+
+    // A grant without the write scope, or a request naming the read scope, mints nothing.
+    expect(await issue(reader, sha256(token()))).toEqual({ outcome: 'invalid_target' });
+    expect(
+      await issue(reader, sha256(token()), { scope: 'kilo-api:cloud-agent.sessions.read' })
+    ).toEqual({ outcome: 'invalid_target' });
+  });
 });
 
 describe('sign-in row maintenance', () => {

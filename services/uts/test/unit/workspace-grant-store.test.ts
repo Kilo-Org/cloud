@@ -1,6 +1,16 @@
 import { and, getTableName, sql, Table, type SQL } from 'drizzle-orm';
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  advisoryHashLockSql,
+  advisoryLockNamespaces,
+  advisoryLockSql,
+  advisoryTryLockSharedSql,
+  issuanceLockSql,
+} from '../../src/db/advisory-locks';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { sidebarGrant, worktreeGrant } from '../../src/exchange/workspace-grant-store';
 
@@ -1137,5 +1147,53 @@ describe('sidebarGrant query and admission optimization', () => {
     expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
     expect(countQueries('insert', 'workspace_sidebar_grant_revocations')).toBe(1);
     expect(state.sidebarRetired).toBe(true);
+  });
+});
+
+function advisoryNamespacesInSql(directory: string): string[] {
+  const namespaces = new Set<string>();
+  for (const file of readdirSync(directory)) {
+    if (!file.endsWith('.sql')) continue;
+    const text = readFileSync(resolve(directory, file), 'utf8');
+    for (const match of text.matchAll(/hashtext(?:extended)?\(\s*'([^']+)'\s*\|\|/g)) {
+      namespaces.add(match[1]!);
+    }
+  }
+  return [...namespaces].sort();
+}
+
+describe('advisory lock namespace registry', () => {
+  it('keeps every PostgreSQL advisory lock prefix aligned with the canonical registry', () => {
+    const utsRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const sqlNamespaces = [
+      ...advisoryNamespacesInSql(resolve(utsRoot, 'migrations')),
+      ...advisoryNamespacesInSql(resolve(utsRoot, 'drizzle')),
+    ];
+    const registry = new Set<string>(Object.values(advisoryLockNamespaces));
+    expect([...new Set(sqlNamespaces)].filter(namespace => !registry.has(namespace))).toEqual([]);
+    expect([...new Set(sqlNamespaces)].sort()).toEqual(
+      Object.entries(advisoryLockNamespaces)
+        .filter(([name]) => name !== 'issuance' && name !== 'oidcPolicy')
+        .map(([, prefix]) => prefix)
+        .sort()
+    );
+  });
+
+  it('emits the canonical lock-key hash expressions for every mode', () => {
+    expect(
+      dialect.sqlToQuery(advisoryLockSql('subject', sql`subject::text`, 'exclusive')).sql
+    ).toBe("pg_advisory_xact_lock(hashtextextended('uts.subject:' || subject::text, 0))");
+    expect(dialect.sqlToQuery(advisoryLockSql('subject', sql`subject::text`, 'shared')).sql).toBe(
+      "pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || subject::text, 0))"
+    );
+    expect(dialect.sqlToQuery(advisoryTryLockSharedSql('subject', sql`subject::text`)).sql).toBe(
+      "pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || subject::text, 0))"
+    );
+    expect(dialect.sqlToQuery(advisoryHashLockSql('oidcPolicy', sql`user_id`)).sql).toBe(
+      "pg_advisory_xact_lock(hashtext('oidc_policy:' || user_id))"
+    );
+    const issuance = dialect.sqlToQuery(issuanceLockSql('code', 'acct'));
+    expect(issuance.sql).toBe('pg_advisory_xact_lock(hashtextextended($1, 0))');
+    expect(issuance.params).toEqual(['uts.issuance:code:acct']);
   });
 });

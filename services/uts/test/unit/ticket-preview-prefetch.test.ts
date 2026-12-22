@@ -448,12 +448,23 @@ describe('ticket and preview-session authority prefetch', () => {
       purpose: 'stream',
       scope: 'kilo-api:cloud-agent.sessions.read',
     };
+    const terminal = {
+      clientId: 'kilo-mobile',
+      audience: 'cloud-agent-terminal',
+      purpose: 'terminal',
+      scope: 'kilo-api:cloud-agent.sessions.write',
+    };
+    const admitted = [allowed, terminal];
     const variants = [
       allowed,
+      terminal,
       { ...allowed, clientId: 'other-client' },
       { ...allowed, audience: 'cloud-agent-terminal' },
       { ...allowed, purpose: 'preview' },
       { ...allowed, scope: 'kilo-api:other' },
+      { ...terminal, clientId: 'kilo-cli' },
+      { ...terminal, scope: 'kilo-api:cloud-agent.sessions.read' },
+      { ...terminal, purpose: 'stream' },
     ];
     for (const variant of variants) {
       const queries: QueryRecord[] = [];
@@ -471,7 +482,7 @@ describe('ticket and preview-session authority prefetch', () => {
         orgId: null,
         ...variant,
       } as never);
-      if (variant === allowed) {
+      if (admitted.includes(variant)) {
         expect(queries).toHaveLength(1);
         expect(result).toEqual({ outcome: 'invalid_grant' });
       } else {

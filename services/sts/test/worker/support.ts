@@ -40,9 +40,14 @@ export async function signToken(
     expiresAt?: number | null;
   }
 ): Promise<string> {
-  const token = new SignJWT(claims)
+  const issuer = options?.issuer ?? provider.issuer;
+  const payload =
+    issuer === 'https://token.actions.githubusercontent.com' && !('jti' in claims)
+      ? { jti: crypto.randomUUID(), ...claims }
+      : claims;
+  const token = new SignJWT(payload)
     .setProtectedHeader({ alg: 'RS256', kid: `${provider.issuer}-key` })
-    .setIssuer(options?.issuer ?? provider.issuer)
+    .setIssuer(issuer)
     .setAudience(options?.audience ?? provider.audience);
   if (options?.issuedAt !== null) token.setIssuedAt(options?.issuedAt);
   if (options?.expiresAt !== null) token.setExpirationTime(options?.expiresAt ?? '10m');

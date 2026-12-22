@@ -2,11 +2,14 @@
  * MCP Apps (`io.modelcontextprotocol/ui`, SEP-1865) views for Kilo MCP.
  *
  * Self-contained, sandboxed HTML views (`text/html;profile=mcp-app`) with zero
- * external network or script origins (`connectDomains: []`, `resourceDomains: []`).
- * Both views speak the `@modelcontextprotocol/ext-apps/app-bridge` JSON-RPC 2.0
- * postMessage protocol (`ui/initialize`, `ui/notifications/tool-result`,
- * `ui/notifications/host-context-changed`, `ui/notifications/size-changed`) and
- * construct all DOM nodes via `textContent` (never `innerHTML`).
+ * external network or script origins (`connectDomains: []`, `resourceDomains: []`,
+ * `frameDomains: []`, `baseUriDomains: []`). Both views speak the
+ * `@modelcontextprotocol/ext-apps/app-bridge` JSON-RPC 2.0 postMessage protocol
+ * (`ui/initialize`, `ui/notifications/initialized`, `ui/notifications/tool-input`,
+ * `ui/notifications/tool-result`, `ui/notifications/host-context-changed`,
+ * `ui/notifications/size-changed`, `ui/resource-teardown`, `ping`), honor
+ * standardized host CSS variables and `containerDimensions`, and construct all
+ * DOM nodes via `textContent` (never `innerHTML`).
  */
 
 export const MCP_APPS_EXTENSION_ID = 'io.modelcontextprotocol/ui';
@@ -15,6 +18,19 @@ export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';
 export const CATALOG_EXPLORER_URI = 'ui://kilo-mcp/catalog-explorer.html';
 export const CALL_RESULT_VIEWER_URI = 'ui://kilo-mcp/call-result-viewer.html';
 
+export type McpAppResourceMeta = {
+  ui: {
+    csp: {
+      connectDomains: readonly string[];
+      resourceDomains: readonly string[];
+      frameDomains: readonly string[];
+      baseUriDomains: readonly string[];
+    };
+    permissions: Record<string, never>;
+    prefersBorder: boolean;
+  };
+};
+
 export type McpAppResourceEntry = {
   uri: string;
   name: string;
@@ -22,48 +38,38 @@ export type McpAppResourceEntry = {
   description: string;
   mimeType: typeof MCP_APP_MIME_TYPE;
   size: number;
-  _meta: {
-    ui: {
-      csp: {
-        connectDomains: readonly string[];
-        resourceDomains: readonly string[];
-      };
-      permissions: Record<string, never>;
-    };
-  };
+  _meta: McpAppResourceMeta;
 };
 
 export type McpAppResourceContent = {
   uri: string;
   mimeType: typeof MCP_APP_MIME_TYPE;
   text: string;
-  _meta: {
-    ui: {
-      csp: {
-        connectDomains: readonly string[];
-        resourceDomains: readonly string[];
-      };
-      permissions: Record<string, never>;
-    };
-  };
+  _meta: McpAppResourceMeta;
 };
 
-const STRICT_APP_META = {
+const STRICT_APP_META: McpAppResourceMeta = {
   ui: {
-    csp: { connectDomains: [] as readonly string[], resourceDomains: [] as readonly string[] },
-    permissions: {} as Record<string, never>,
+    csp: {
+      connectDomains: [] as readonly string[],
+      resourceDomains: [] as readonly string[],
+      frameDomains: [] as readonly string[],
+      baseUriDomains: [] as readonly string[],
+    },
+    permissions: {},
+    prefersBorder: true,
   },
-} as const;
+};
 
 const SHARED_STYLES = `
-  :root { color-scheme: light dark; --bg: transparent; --fg: #111827; --muted: #6b7280; --card: #f9fafb; --border: #e5e7eb; --accent: #2563eb; --ok: #059669; --warn: #d97706; --err: #dc2626; }
+  :root { color-scheme: light dark; --bg: var(--color-background-primary, transparent); --fg: var(--color-text-primary, #111827); --muted: var(--color-text-secondary, #6b7280); --card: var(--color-background-secondary, #f9fafb); --border: var(--color-border-primary, #e5e7eb); --accent: var(--color-text-info, #2563eb); --ok: var(--color-text-success, #059669); --warn: var(--color-text-warning, #d97706); --err: var(--color-text-danger, #dc2626); --radius: var(--border-radius-md, 8px); --sans: var(--font-sans, ui-sans-serif, system-ui, -apple-system, sans-serif); --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
   @media (prefers-color-scheme: dark) {
-    :root { --fg: #f3f4f6; --muted: #9ca3af; --card: #1f2937; --border: #374151; --accent: #60a5fa; --ok: #34d399; --warn: #fbbf24; --err: #f87171; }
+    :root { --fg: var(--color-text-primary, #f3f4f6); --muted: var(--color-text-secondary, #9ca3af); --card: var(--color-background-secondary, #1f2937); --border: var(--color-border-primary, #374151); --accent: var(--color-text-info, #60a5fa); --ok: var(--color-text-success, #34d399); --warn: var(--color-text-warning, #fbbf24); --err: var(--color-text-danger, #f87171); }
   }
-  :root[data-theme="dark"] { --fg: #f3f4f6; --muted: #9ca3af; --card: #1f2937; --border: #374151; --accent: #60a5fa; --ok: #34d399; --warn: #fbbf24; --err: #f87171; }
-  :root[data-theme="light"] { --fg: #111827; --muted: #6b7280; --card: #f9fafb; --border: #e5e7eb; --accent: #2563eb; --ok: #059669; --warn: #d97706; --err: #dc2626; }
+  :root[data-theme="dark"] { color-scheme: dark; --fg: var(--color-text-primary, #f3f4f6); --muted: var(--color-text-secondary, #9ca3af); --card: var(--color-background-secondary, #1f2937); --border: var(--color-border-primary, #374151); --accent: var(--color-text-info, #60a5fa); --ok: var(--color-text-success, #34d399); --warn: var(--color-text-warning, #fbbf24); --err: var(--color-text-danger, #f87171); }
+  :root[data-theme="light"] { color-scheme: light; --fg: var(--color-text-primary, #111827); --muted: var(--color-text-secondary, #6b7280); --card: var(--color-background-secondary, #f9fafb); --border: var(--color-border-primary, #e5e7eb); --accent: var(--color-text-info, #2563eb); --ok: var(--color-text-success, #059669); --warn: var(--color-text-warning, #d97706); --err: var(--color-text-danger, #dc2626); }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 12px; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; font-size: 13px; line-height: 1.45; color: var(--fg); background: var(--bg); }
+  body { margin: 0; padding: 12px; font-family: var(--sans); font-size: 13px; line-height: 1.45; color: var(--fg); background: var(--bg); }
   .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
   .title { font-weight: 600; font-size: 14px; }
   .meta { color: var(--muted); font-size: 12px; }
@@ -71,37 +77,87 @@ const SHARED_STYLES = `
   .badge-query { color: var(--ok); border-color: var(--ok); }
   .badge-mutation { color: var(--warn); border-color: var(--warn); }
   .badge-error { color: var(--err); border-color: var(--err); }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
-  .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; font-size: 12.5px; word-break: break-all; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 8px; }
+  .path { font-family: var(--mono); font-weight: 600; font-size: 12.5px; word-break: break-all; }
   .summary { color: var(--muted); margin-top: 4px; }
-  pre { margin: 6px 0 0; padding: 8px; border-radius: 6px; border: 1px solid var(--border); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  pre { margin: 6px 0 0; padding: 8px; border-radius: 6px; border: 1px solid var(--border); overflow-x: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { color: var(--muted); font-weight: 600; }
   input[type="search"] { width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--fg); font-size: 12.5px; margin-bottom: 10px; }
+  details { margin-top: 6px; }
+  summary { cursor: pointer; }
 `;
 
 const BRIDGE_BOOTSTRAP = `
+  var lastSizeKey = '';
+  var resizeTimer = null;
   function post(msg) { window.parent.postMessage(msg, '*'); }
-  function reportSize() {
-    const h = Math.max(80, Math.ceil(document.documentElement.scrollHeight));
-    post({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: h } });
+  function reportSizeNow() {
+    var w = Math.max(200, Math.ceil(document.documentElement.scrollWidth));
+    var h = Math.max(80, Math.ceil(document.documentElement.scrollHeight));
+    var key = w + 'x' + h;
+    if (key === lastSizeKey) return;
+    lastSizeKey = key;
+    post({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { width: w, height: h } });
   }
-  function applyTheme(ctx) {
-    if (ctx && (ctx.theme === 'dark' || ctx.theme === 'light')) {
+  function reportSize() {
+    if (resizeTimer !== null) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function() { resizeTimer = null; reportSizeNow(); }, 16);
+  }
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (ctx.theme === 'dark' || ctx.theme === 'light') {
       document.documentElement.dataset.theme = ctx.theme;
     }
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === 'object') {
+      Object.keys(vars).forEach(function(k) {
+        var v = vars[k];
+        if (k.indexOf('--') === 0 && typeof v === 'string' && !/[;{}]/.test(v)) {
+          document.documentElement.style.setProperty(k, v);
+        }
+      });
+    }
+    var dims = ctx.containerDimensions;
+    if (dims && typeof dims === 'object') {
+      document.documentElement.style.height = '';
+      document.documentElement.style.maxHeight = '';
+      document.documentElement.style.overflowY = '';
+      if (typeof dims.height === 'number') {
+        document.documentElement.style.height = '100vh';
+      } else if (typeof dims.maxHeight === 'number') {
+        document.documentElement.style.maxHeight = dims.maxHeight + 'px';
+        document.documentElement.style.overflowY = 'auto';
+      }
+      document.documentElement.style.width = '';
+      document.documentElement.style.maxWidth = '';
+      if (typeof dims.width === 'number') {
+        document.documentElement.style.width = '100vw';
+      } else if (typeof dims.maxWidth === 'number') {
+        document.documentElement.style.maxWidth = dims.maxWidth + 'px';
+      }
+    }
+  }
+  if (typeof ResizeObserver === 'function' && document.body) {
+    new ResizeObserver(reportSize).observe(document.body);
   }
   window.addEventListener('message', function(ev) {
     if (ev.source !== window.parent) return;
-    const msg = ev.data;
+    var msg = ev.data;
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
-    if (msg.id === 1 && msg.result && msg.result.hostContext) {
-      applyTheme(msg.result.hostContext);
+    if (msg.id === 1 && msg.result) {
+      if (msg.result.hostContext) applyHostContext(msg.result.hostContext);
       post({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
-      reportSize();
+      reportSizeNow();
+    } else if (msg.id !== undefined && (msg.method === 'ui/resource-teardown' || msg.method === 'ping')) {
+      post({ jsonrpc: '2.0', id: msg.id, result: {} });
     } else if (msg.method === 'ui/notifications/host-context-changed') {
-      applyTheme(msg.params);
+      applyHostContext(msg.params);
+      reportSize();
+    } else if (msg.method === 'ui/notifications/tool-input') {
+      if (typeof renderInput === 'function') renderInput(msg.params);
+      reportSize();
     } else if (msg.method === 'ui/notifications/tool-result') {
       renderResult(msg.params);
       reportSize();
@@ -113,7 +169,7 @@ const BRIDGE_BOOTSTRAP = `
     method: 'ui/initialize',
     params: {
       appInfo: { name: 'kilo-mcp-view', version: '1.0.0' },
-      appCapabilities: {},
+      appCapabilities: { availableDisplayModes: ['inline'] },
       protocolVersion: '2026-01-26'
     }
   });
@@ -145,6 +201,13 @@ const CATALOG_EXPLORER_HTML = `<!doctype html>
     if (cls) node.className = cls;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function renderInput(params) {
+    var q = params && params.arguments && params.arguments.query;
+    if (typeof q === 'string' && q.trim()) {
+      countEl.textContent = 'Searching for "' + q.trim() + '"...';
+    }
   }
 
   function draw() {
@@ -179,15 +242,16 @@ const CATALOG_EXPLORER_HTML = `<!doctype html>
     });
   }
 
-  function renderResult(params) {
+  function extractPayload(params) {
+    if (params && params.structuredContent !== undefined) return params.structuredContent;
     var text = params && Array.isArray(params.content) && params.content[0] && params.content[0].text;
-    if (typeof text !== 'string') return;
-    try {
-      var parsed = JSON.parse(text);
-      allItems = Array.isArray(parsed && parsed.results) ? parsed.results : (Array.isArray(parsed) ? parsed : []);
-    } catch {
-      allItems = [];
-    }
+    if (typeof text !== 'string') return null;
+    try { return JSON.parse(text); } catch { return null; }
+  }
+
+  function renderResult(params) {
+    var parsed = extractPayload(params);
+    allItems = Array.isArray(parsed && parsed.results) ? parsed.results : (Array.isArray(parsed) ? parsed : []);
     draw();
   }
 
@@ -207,7 +271,7 @@ const CALL_RESULT_VIEWER_HTML = `<!doctype html>
 </head>
 <body>
 <div class="header">
-  <span class="title">Kilo API Result</span>
+  <span class="title" id="title">Kilo API Result</span>
   <span class="badge meta" id="status">Waiting for call result...</span>
 </div>
 <div id="root"></div>
@@ -215,12 +279,38 @@ const CALL_RESULT_VIEWER_HTML = `<!doctype html>
 (function() {
   var rootEl = document.getElementById('root');
   var statusEl = document.getElementById('status');
+  var titleEl = document.getElementById('title');
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls) node.className = cls;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function renderInput(params) {
+    var path = params && params.arguments && params.arguments.path;
+    if (typeof path === 'string' && path.trim()) {
+      titleEl.textContent = path.trim();
+      statusEl.textContent = 'Running...';
+      statusEl.className = 'badge meta';
+    }
+  }
+
+  function findRowArray(parsed) {
+    if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null && !Array.isArray(parsed[0])) {
+      return { label: null, rows: parsed };
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      var keys = Object.keys(parsed);
+      for (var i = 0; i < keys.length; i += 1) {
+        var val = parsed[keys[i]];
+        if (Array.isArray(val) && val.length > 0 && typeof val[0] === 'object' && val[0] !== null && !Array.isArray(val[0])) {
+          return { label: keys[i], rows: val };
+        }
+      }
+    }
+    return null;
   }
 
   function renderTable(rows) {
@@ -258,24 +348,37 @@ const CALL_RESULT_VIEWER_HTML = `<!doctype html>
     var isError = Boolean(params && params.isError);
     statusEl.textContent = isError ? 'Error' : 'OK';
     statusEl.className = isError ? 'badge badge-error' : 'badge badge-query';
+    var parsed = params && params.structuredContent !== undefined ? params.structuredContent : undefined;
     var text = params && Array.isArray(params.content) && params.content[0] && params.content[0].text;
-    if (typeof text !== 'string') {
-      rootEl.appendChild(el('div', 'meta', 'No textual payload.'));
-      return;
-    }
-    try {
-      var parsed = JSON.parse(text);
-      if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null) {
-        var table = renderTable(parsed);
-        if (table) {
-          rootEl.appendChild(table);
-          return;
-        }
+    if (parsed === undefined) {
+      if (typeof text !== 'string') {
+        rootEl.appendChild(el('div', 'meta', 'No textual payload.'));
+        return;
       }
-      rootEl.appendChild(el('pre', '', JSON.stringify(parsed, null, 2)));
-    } catch {
-      rootEl.appendChild(el('pre', '', text));
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        rootEl.appendChild(el('pre', '', text));
+        return;
+      }
     }
+    var found = !isError ? findRowArray(parsed) : null;
+    if (found) {
+      var table = renderTable(found.rows);
+      if (table) {
+        if (found.label) {
+          rootEl.appendChild(el('div', 'meta', found.label + ' (' + found.rows.length + ')'));
+        }
+        rootEl.appendChild(table);
+        var raw = el('details');
+        raw.appendChild(el('summary', 'meta', 'Raw JSON'));
+        raw.appendChild(el('pre', '', JSON.stringify(parsed, null, 2)));
+        raw.addEventListener('toggle', reportSize);
+        rootEl.appendChild(raw);
+        return;
+      }
+    }
+    rootEl.appendChild(el('pre', '', JSON.stringify(parsed, null, 2)));
   }
 
   ${BRIDGE_BOOTSTRAP}

@@ -1,9 +1,6 @@
 import {
   MANAGER_LOGIN_ALGORITHM,
   MANAGER_LOGIN_JWT_LIFETIME_SECONDS,
-  ManagerPrivateJwkSchema,
-  ManagerPublicJwkSchema,
-  toManagerJwk,
   type ManagerJwks,
 } from '@kilocode/sts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
@@ -13,9 +10,20 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
 import migrations from '../../drizzle.signer/migrations';
-import { loadOrCreateKey } from '../crypto/key-store';
+import { AlarmTracker } from '../audit/log';
 import * as schema from '../db/signer-schema';
 import { readConfig, type Env, type ManagerLoginClaims, type ManagerPrincipal } from '../env';
+import {
+  ManagerKeyRingSchema,
+  adoptLegacyManagerKey,
+  advanceManagerKeyRing,
+  currentManagerKey,
+  managerKeyRingDueAt,
+  parseManagerPrivateJwk,
+  publishedManagerJwks,
+  type GeneratedManagerKey,
+  type ManagerKeyRing,
+} from '../tokens/manager-key-ring';
 import { doCapabilityRefused } from './capability-auth';
 import { ensureSchemaVersion } from './common';
 
@@ -36,8 +44,10 @@ type ManagerAssertionIdentity = z.input<typeof ManagerAssertionIdentitySchema>;
 
 type SigningState = { key: CryptoKey; kid: string; jwks: ManagerJwks };
 
-/** KV storage key of the signing key (see `crypto/key-store.ts`). */
-const SIGNING_KEY_NAME = 'manager-signing-key';
+/** Legacy single-key KV storage key (adopted seamlessly into the ring on first load). */
+const LEGACY_SIGNING_KEY_NAME = 'manager-signing-key';
+/** KV storage key of the rotating ES256 key ring. */
+const KEY_RING_NAME = 'manager-key-ring';
 
 /**
  * The bundled schema version: one step per migration. A later deploy with a new migration bumps
@@ -68,13 +78,17 @@ export class SignerDO extends DurableObject<Env> {
 
   readonly #logins: Partial<Record<ManagerPrincipal, ManagerLoginClaims>>;
   readonly #db: SignerDatabase;
+  readonly #alarm: AlarmTracker;
   readonly #environment: string;
+  #ring: ManagerKeyRing = { keys: [] };
   #signing: SigningState | null = null;
+  #advancing: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
     this.#environment = config.environment;
+    this.#alarm = new AlarmTracker(ctx.storage);
     this.#logins = {
       refresher: config.manager.login,
       minting: config.minting.login,
@@ -83,11 +97,7 @@ export class SignerDO extends DurableObject<Env> {
     };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {
-      // Signing needs no SQL table, so a cold start waits for the slower of the key read and the
-      // schema check, not for both: a request arriving after a hibernation must not spend the
-      // caller's assertion deadline on migrations it already ran.
-      const [signing] = await Promise.all([this.#loadOrCreateKey(), this.#ensureSchema()]);
-      this.#signing = signing;
+      await Promise.all([this.#loadOrMigrateRing(), this.#ensureSchema()]);
     });
   }
 
@@ -112,6 +122,7 @@ export class SignerDO extends DurableObject<Env> {
     if (Math.abs(now - issuedAt) > MAX_ASSERTION_CLOCK_DRIFT_SECONDS) {
       throw new RangeError('manager assertion issuedAt is outside the signing window');
     }
+    await this.#advanceIfDue();
     const signing = this.#requireSigning();
     const login = this.#logins[principal];
     if (login === undefined) throw new Error('manager principal is not configured');
@@ -126,7 +137,15 @@ export class SignerDO extends DurableObject<Env> {
     if (await doCapabilityRefused(this.env, 'SignerDO', 'getJwks', this.#environment, capability)) {
       throw new Error('sts do capability refused');
     }
+    await this.#advanceIfDue();
     return this.#requireSigning().jwks;
+  }
+
+  async alarm(): Promise<void> {
+    this.#alarm.clear();
+    await this.#advanceIfDue();
+    const dueAt = managerKeyRingDueAt(this.#ring);
+    if (dueAt !== null) await this.#alarm.replaceAt(dueAt);
   }
 
   #managerJwt(signing: SigningState, login: ManagerLoginClaims): SignJWT {
@@ -142,46 +161,89 @@ export class SignerDO extends DurableObject<Env> {
     return this.#signing;
   }
 
-  /**
-   * Runs the bundled migrations unless this object already holds them, then records the version.
-   * A missing or unreadable marker runs them, so a wiped object, or one created by a build before
-   * the marker, migrates as it did before; the marker is an optimization, never a precondition.
-   */
   async #ensureSchema(): Promise<void> {
     await ensureSchemaVersion(this.ctx.storage, SCHEMA_VERSION, () =>
       migrate(this.#db, migrations)
     );
   }
 
-  async #loadOrCreateKey(): Promise<SigningState> {
-    const stored = await loadOrCreateKey({
-      storage: this.ctx.storage,
-      name: SIGNING_KEY_NAME,
-      schema: StoredSigningKeySchema,
-      create: async () => {
-        // Generated extractable only so the private JWK can be stored in this object's own
-        // storage; the key used for signing is re-imported non-extractable.
-        const pair = await generateKeyPair(MANAGER_LOGIN_ALGORITHM, { extractable: true });
-        const publicJwk = await exportJWK(pair.publicKey);
-        return {
-          kid: await calculateJwkThumbprint(publicJwk),
-          privateJwk: JSON.stringify(await exportJWK(pair.privateKey)),
-          publicJwk: JSON.stringify(publicJwk),
-        };
-      },
-    });
-    return await this.#adoptKey(stored.kid, stored.privateJwk, stored.publicJwk);
+  async #generateManagerKey(): Promise<GeneratedManagerKey> {
+    const pair = await generateKeyPair(MANAGER_LOGIN_ALGORITHM, { extractable: true });
+    const publicJwk = await exportJWK(pair.publicKey);
+    return {
+      kid: await calculateJwkThumbprint(publicJwk),
+      privateJwk: JSON.stringify(await exportJWK(pair.privateKey)),
+      publicJwk: JSON.stringify(publicJwk),
+    };
   }
 
-  async #adoptKey(
-    kid: string,
-    privateJwkJson: string,
-    publicJwkJson: string
-  ): Promise<SigningState> {
-    const privateJwk = ManagerPrivateJwkSchema.parse(JSON.parse(privateJwkJson));
-    const publicJwk = ManagerPublicJwkSchema.parse(JSON.parse(publicJwkJson));
-    const key = await importJWK(privateJwk, MANAGER_LOGIN_ALGORITHM, { extractable: false });
-    if (!(key instanceof CryptoKey)) throw new Error('signing key did not import as a CryptoKey');
-    return { key, kid, jwks: { keys: [toManagerJwk(publicJwk, kid)] } };
+  async #loadOrMigrateRing(): Promise<void> {
+    const now = Date.now();
+    const storedRing: unknown = this.ctx.storage.kv.get(KEY_RING_NAME);
+    if (storedRing !== undefined) {
+      this.#ring = ManagerKeyRingSchema.parse(storedRing);
+    } else {
+      const legacyRaw: unknown = this.ctx.storage.kv.get(LEGACY_SIGNING_KEY_NAME);
+      if (legacyRaw !== undefined) {
+        const legacy = StoredSigningKeySchema.parse(legacyRaw);
+        // Keep `manager-signing-key` while this adopted key remains `current` so a Worker rollback
+        // reuses the same key without a JWKS cache mismatch; `#advanceRing` wipes it on retirement.
+        this.#ring = adoptLegacyManagerKey(legacy, now);
+        this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
+      }
+    }
+    await this.#advanceRing(now);
+  }
+
+  async #advanceIfDue(): Promise<void> {
+    const dueAt = managerKeyRingDueAt(this.#ring);
+    if (
+      this.#signing !== null &&
+      this.#ring.keys.length > 0 &&
+      this.#signing.kid === currentManagerKey(this.#ring).kid &&
+      dueAt !== null &&
+      dueAt > Date.now()
+    ) {
+      return;
+    }
+    if (this.#advancing === null) {
+      this.#advancing = this.#advanceRing(Date.now()).finally(() => {
+        this.#advancing = null;
+      });
+    }
+    await this.#advancing;
+  }
+
+  async #advanceRing(now: number): Promise<void> {
+    const { ring, changed } = await advanceManagerKeyRing(this.#ring, now, () =>
+      this.#generateManagerKey()
+    );
+    const current = currentManagerKey(ring);
+    const jwks = publishedManagerJwks(ring);
+    let nextSigning: SigningState;
+    if (this.#signing?.kid !== current.kid) {
+      const privateJwk = parseManagerPrivateJwk(current.privateJwk ?? '');
+      const key = await importJWK(privateJwk, MANAGER_LOGIN_ALGORITHM, { extractable: false });
+      if (!(key instanceof CryptoKey)) throw new Error('signing key did not import as a CryptoKey');
+      nextSigning = { key, kid: current.kid, jwks };
+    } else {
+      nextSigning = { ...this.#signing, jwks };
+    }
+    if (changed) {
+      this.ctx.storage.kv.put(KEY_RING_NAME, ring);
+      this.#ring = ring;
+    }
+    // Once a rotated key replaces an adopted legacy key, wipe the legacy KV entry immediately so
+    // retired private material never lingers in storage.
+    const legacyRaw: unknown = this.ctx.storage.kv.get(LEGACY_SIGNING_KEY_NAME);
+    if (legacyRaw !== undefined) {
+      const legacy = StoredSigningKeySchema.safeParse(legacyRaw);
+      if (!legacy.success || legacy.data.kid !== current.kid) {
+        this.ctx.storage.kv.delete(LEGACY_SIGNING_KEY_NAME);
+      }
+    }
+    this.#signing = nextSigning;
+    const dueAt = managerKeyRingDueAt(this.#ring);
+    if (dueAt !== null) await this.#alarm.scheduleAt(dueAt);
   }
 }

@@ -312,10 +312,13 @@ export const OAuthErrorSchema = z.strictObject({
   error_description: z.string().optional(),
 });
 
+/** RFC 6749 / RFC 9449 token type returned for issued access tokens. */
+export const TokenTypeSchema = z.enum(['Bearer', 'DPoP']);
+
 /** One access token of a token response: one audience and one scope. */
 export const IssuedTokenSchema = z.strictObject({
   access_token: z.string().min(1),
-  token_type: z.literal('Bearer'),
+  token_type: TokenTypeSchema,
   expires_in: z.number().int().positive(),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
@@ -332,7 +335,7 @@ export type IssuedToken = z.infer<typeof IssuedTokenSchema>;
 export const TokenResponseSchema = z
   .strictObject({
     access_token: z.string().min(1),
-    token_type: z.literal('Bearer'),
+    token_type: TokenTypeSchema,
     expires_in: z.number().int().positive(),
     scope: UtsScopeSchema,
     issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
@@ -346,6 +349,7 @@ export const TokenResponseSchema = z
   .refine(
     response =>
       response.issued_tokens[0]?.access_token === response.access_token &&
+      response.issued_tokens[0].token_type === response.token_type &&
       response.issued_tokens[0].scope === response.scope,
     'the standard members describe the first issued token'
   )

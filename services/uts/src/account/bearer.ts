@@ -13,6 +13,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+import {
+  createDpopReplayCache,
+  verifyResourceDpopProof,
+  type DpopFailureReason,
+  type DpopRequestInput,
+} from '@kilocode/verify';
 import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 import type { UtsConfig } from '../env';
 import { isUtsSigningAlg } from '../keys/ed25519';
@@ -35,6 +41,9 @@ import { identifyClient } from '../oauth/clients';
 const SKEW_SECONDS = 60;
 /** RFC 6750 section 2.1: `Bearer` (any case, RFC 9110 section 11.1), 1*SP, and a b64token. */
 export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+/** RFC 6750 / RFC 9449 §7.1: `Bearer` or `DPoP` (any case), 1*SP, and a b64token. */
+const ACCOUNT_AUTH = /^(Bearer|DPoP) +([A-Za-z0-9\-._~+/]+=*)$/i;
+const accountDpopReplay = createDpopReplayCache();
 
 /** RFC 9068 section 4: `at+jwt` or its full media type `application/at+jwt`, in any case. */
 function isAccessTokenTyp(typ: unknown): boolean {
@@ -72,6 +81,7 @@ export type BearerCheck =
   | { status: 'ok'; caller: AccountCaller }
   | { status: 'missing' }
   | { status: 'invalid' }
+  | { status: 'invalid_dpop'; reason: DpopFailureReason }
   | { status: 'insufficient_scope' }
   | { status: 'invalid_scope' }
   /** The scope registry does not allow the token's client for the route's scope. */
@@ -386,7 +396,8 @@ export async function checkAccountBearer(
   requiredScope: string,
   config: UtsConfig,
   keys: AccessTokenKeys,
-  nowSeconds: number
+  nowSeconds: number,
+  dpop?: DpopRequestInput | null
 ): Promise<BearerCheck> {
   const entry = utsScopeEntry(requiredScope);
   if (entry === null || !entry.requiresSession) {
@@ -394,8 +405,11 @@ export async function checkAccountBearer(
     throw new Error(`account route scope ${requiredScope} is not registered as session-bound`);
   }
   if (authorization === null) return { status: 'missing' };
-  const token = BEARER.exec(authorization)?.[1];
-  if (token === undefined || token.startsWith(PAT_PREFIX)) return { status: 'invalid' };
+  const match = ACCOUNT_AUTH.exec(authorization);
+  if (match === null) return { status: 'invalid' };
+  const scheme = match[1].toLowerCase() === 'dpop' ? 'dpop' : 'bearer';
+  const token = match[2];
+  if (token.startsWith(PAT_PREFIX)) return { status: 'invalid' };
 
   const verified = await verifyUtsAccessToken(
     token,
@@ -406,6 +420,28 @@ export async function checkAccountBearer(
   );
   if (verified.status !== 'ok') return verified;
   const { claims, kid } = verified;
+  // RFC 9449 §7.1: a DPoP-bound token (`cnf.jkt`) must be presented with `Authorization: DPoP`
+  // and a valid `DPoP` proof matching `cnf.jkt`, `htm`, `htu`, `iat`, and `ath`; an unbound token
+  // must not be presented with the `DPoP` scheme.
+  const expectedJkt = claims.cnf?.jkt;
+  if (expectedJkt !== undefined) {
+    if (scheme !== 'dpop') return { status: 'invalid_dpop', reason: 'dpop_required' };
+    if (dpop == null || dpop.proof === null) {
+      return { status: 'invalid_dpop', reason: 'dpop_missing' };
+    }
+    const checked = await verifyResourceDpopProof({
+      proof: dpop.proof,
+      method: dpop.method,
+      url: dpop.url,
+      accessToken: token,
+      expectedJkt,
+      nowSeconds,
+      consumeJti: accountDpopReplay,
+    });
+    if (!checked.ok) return { status: 'invalid_dpop', reason: checked.reason };
+  } else if (scheme === 'dpop') {
+    return { status: 'invalid_dpop', reason: 'dpop_unbound_token' };
+  }
   // The scope requires a session (checked above), and a token names its session by `sid`.
   const grantId = claims.sid;
   if (grantId === undefined) return { status: 'invalid' };

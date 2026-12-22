@@ -341,6 +341,7 @@ export function secretCrudResultHttpStatus(
     case 'refused':
       if (result.reason === 'requester_limit_reached') return 429;
       if (result.reason === 'not_configured') return 503;
+      if (result.reason === 'step_up_stale') return 401;
       // A wrong-scope token or a revoked approver is an authorization refusal, not a
       // conflicting ledger state.
       return result.reason === 'scope_mismatch' || result.reason === 'approver_revoked' ? 403 : 409;

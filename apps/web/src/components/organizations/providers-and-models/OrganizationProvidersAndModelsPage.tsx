@@ -41,7 +41,6 @@ import {
   modelTrains,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
-import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   kiloByokOnlyOfferings,
@@ -334,7 +333,7 @@ function EnterpriseModelAccess({
       offerings.push({
         providerSlug,
         providerDisplayName: provider.displayName,
-        providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
+        providerIcon: provider.icon,
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
         safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
@@ -388,7 +387,7 @@ function EnterpriseModelAccess({
       rows.push({
         providerSlug: normalizeInferenceProviderId(provider.slug),
         providerDisplayName: provider.displayName,
-        providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
+        providerIcon: provider.icon,
         modelCount: providerModels.length,
         trains: provider.dataPolicy.training,
         retainsPrompts: provider.dataPolicy.retainsPrompts,

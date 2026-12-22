@@ -91,12 +91,23 @@ describe('MCP Apps (io.modelcontextprotocol/ui, SEP-1865)', () => {
       AUTH
     );
     const body = (await res.json()) as {
-      result: { tools: Array<{ name: string; _meta?: { ui?: { resourceUri?: string } } }> };
+      result: {
+        tools: Array<{
+          name: string;
+          _meta?: { ui?: { resourceUri?: string; visibility?: string[] } };
+        }>;
+      };
     };
     const searchTool = body.result.tools.find(t => t.name === 'search');
     const callTool = body.result.tools.find(t => t.name === 'call');
-    expect(searchTool?._meta?.ui?.resourceUri).toBe(CATALOG_EXPLORER_URI);
-    expect(callTool?._meta?.ui?.resourceUri).toBe(CALL_RESULT_VIEWER_URI);
+    expect(searchTool?._meta?.ui).toEqual({
+      resourceUri: CATALOG_EXPLORER_URI,
+      visibility: ['model', 'app'],
+    });
+    expect(callTool?._meta?.ui).toEqual({
+      resourceUri: CALL_RESULT_VIEWER_URI,
+      visibility: ['model', 'app'],
+    });
   });
 
   it('lists and serves sandboxed self-contained HTML views via resources/list and resources/read', async () => {
@@ -142,10 +153,30 @@ describe('MCP Apps (io.modelcontextprotocol/ui, SEP-1865)', () => {
       const content = readBody.result.contents[0]!;
       expect(content.uri).toBe(uri);
       expect(content.mimeType).toBe(MCP_APP_MIME_TYPE);
-      expect(content._meta.ui.csp).toEqual({ connectDomains: [], resourceDomains: [] });
+      expect(content._meta.ui).toEqual({
+        csp: {
+          connectDomains: [],
+          resourceDomains: [],
+          frameDomains: [],
+          baseUriDomains: [],
+        },
+        permissions: {},
+        prefersBorder: true,
+      });
       expect(content.text).toContain('ui/initialize');
+      expect(content.text).toContain('ui/notifications/initialized');
+      expect(content.text).toContain('ui/notifications/tool-input');
       expect(content.text).toContain('ui/notifications/tool-result');
       expect(content.text).toContain('ui/notifications/size-changed');
+      expect(content.text).toContain('ui/resource-teardown');
+      expect(content.text).toContain('ResizeObserver');
+      expect(content.text).toContain('--color-text-primary');
+      expect(content.text).toContain('containerDimensions');
+      expect(content.text).toContain("document.documentElement.style.maxHeight = ''");
+      expect(content.text).toContain('structuredContent');
+      // Regression guard: initialized handshake must NOT require optional hostContext.
+      expect(content.text).not.toContain('msg.result && msg.result.hostContext');
+      expect(content.text).toContain('if (msg.id === 1 && msg.result)');
       // Security invariant: DOM-only rendering with no HTML-injection sinks and parent-source validation
       expect(content.text).toContain('ev.source !== window.parent');
       expect(content.text).toContain('textContent');

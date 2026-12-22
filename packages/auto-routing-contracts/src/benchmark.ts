@@ -629,6 +629,10 @@ export type RefreshBenchmarkProfilesResponse = z.infer<
   typeof RefreshBenchmarkProfilesResponseSchema
 >;
 
+/** Worker admin paths governed by the routing-tables STS read family. */
+export const BENCHMARK_ROUTING_TABLE_PATH = '/admin/routing-table';
+export const BENCHMARK_CLASSIFIER_WINNER_PATH = '/admin/classifier-winner';
+
 export const BenchmarkRoutingTableResponseSchema = z.object({
   table: RoutingTableSchema.nullable(),
   publishedAt: z.string().nullable(),

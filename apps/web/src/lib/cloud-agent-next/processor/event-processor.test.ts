@@ -1960,5 +1960,107 @@ describe('createEventProcessor', () => {
 
       expect(callbacks.onMessageUpdated).not.toHaveBeenCalled();
     });
+
+    it('should ignore malformed nested payloads without throwing or corrupting state', () => {
+      const callbacks: EventProcessorCallbacks = {
+        onMessageUpdated: jest.fn(),
+        onMessageCompleted: jest.fn(),
+        onPartUpdated: jest.fn(),
+        onPartRemoved: jest.fn(),
+        onSessionStatusChanged: jest.fn(),
+        onSessionCreated: jest.fn(),
+        onSessionUpdated: jest.fn(),
+        onError: jest.fn(),
+        onQuestionAsked: jest.fn(),
+        onQuestionResolved: jest.fn(),
+        onAutocommitUpdated: jest.fn(),
+      };
+      const processor = createEventProcessor({ callbacks });
+
+      processor.processEvent(
+        createKilocodeEvent('message.updated', { info: createAssistantInfo('msg-1') })
+      );
+
+      const malformedEvents: CloudAgentEvent[] = [
+        createKilocodeEvent('message.updated', null),
+        createKilocodeEvent('message.updated', { info: null }),
+        createKilocodeEvent('message.updated', { info: {} }),
+        createKilocodeEvent('message.part.updated', null),
+        createKilocodeEvent('message.part.updated', { part: null }),
+        createKilocodeEvent('message.part.updated', { part: { id: 'part-1' } }),
+        createKilocodeEvent('message.part.removed', null),
+        createKilocodeEvent('message.part.removed', { sessionID: 'session-123' }),
+        createKilocodeEvent('session.status', null),
+        createKilocodeEvent('session.status', { sessionID: 'session-123', status: null }),
+        createKilocodeEvent('session.status', { sessionID: 'session-123' }),
+        createKilocodeEvent('session.created', null),
+        createKilocodeEvent('session.created', { info: null }),
+        createKilocodeEvent('session.updated', null),
+        createKilocodeEvent('session.error', null),
+        createKilocodeEvent('question.asked', null),
+        createKilocodeEvent('question.replied', null),
+        createKilocodeEvent('session.turn.close', null),
+        createKilocodeEvent('autocommit_started', null),
+        createKilocodeEvent('autocommit_completed', null),
+      ];
+
+      for (const event of malformedEvents) {
+        expect(() => processor.processEvent(event)).not.toThrow();
+      }
+
+      expect(callbacks.onMessageUpdated).toHaveBeenCalledTimes(1);
+      expect(callbacks.onMessageCompleted).not.toHaveBeenCalled();
+      expect(callbacks.onPartUpdated).not.toHaveBeenCalled();
+      expect(callbacks.onPartRemoved).not.toHaveBeenCalled();
+      expect(callbacks.onSessionStatusChanged).not.toHaveBeenCalled();
+      expect(callbacks.onSessionCreated).not.toHaveBeenCalled();
+      expect(callbacks.onSessionUpdated).not.toHaveBeenCalled();
+      expect(callbacks.onQuestionAsked).not.toHaveBeenCalled();
+      expect(callbacks.onQuestionResolved).not.toHaveBeenCalled();
+      expect(callbacks.onAutocommitUpdated).not.toHaveBeenCalled();
+      expect(callbacks.onError).toHaveBeenCalledWith('Session error occurred', undefined);
+
+      processor.processEvent(
+        createKilocodeEvent('message.updated', { info: createAssistantInfo('msg-1') })
+      );
+      expect(callbacks.onMessageUpdated).toHaveBeenCalledTimes(2);
+    });
+
+    it('should tolerate missing or non-object data in terminal events', () => {
+      const callbacks: EventProcessorCallbacks = {
+        onMessageCompleted: jest.fn(),
+        onStreamingChanged: jest.fn(),
+        onBranchChanged: jest.fn(),
+      };
+      const processor = createEventProcessor({ callbacks });
+
+      processor.processEvent(
+        createKilocodeEvent('message.updated', { info: createAssistantInfo('msg-1') })
+      );
+      processor.processEvent(
+        createKilocodeEvent('session.status', {
+          sessionID: 'session-123',
+          status: { type: 'busy' },
+        })
+      );
+
+      expect(() => processor.processEvent(createEvent('interrupted', null))).not.toThrow();
+      expect(callbacks.onMessageCompleted).toHaveBeenCalledTimes(1);
+
+      processor.clear();
+      processor.processEvent(
+        createKilocodeEvent('session.status', {
+          sessionID: 'session-123',
+          status: { type: 'busy' },
+        })
+      );
+      expect(() => processor.processEvent(createEvent('error', null))).not.toThrow();
+      expect(() => processor.processEvent(createEvent('complete', 42))).not.toThrow();
+      expect(() =>
+        processor.processEvent(createEvent('wrapper_disconnected', undefined))
+      ).not.toThrow();
+      expect(callbacks.onBranchChanged).not.toHaveBeenCalled();
+      expect(callbacks.onStreamingChanged).toHaveBeenLastCalledWith(false);
+    });
   });
 });

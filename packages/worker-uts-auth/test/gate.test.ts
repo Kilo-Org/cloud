@@ -715,7 +715,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('keeps the STS document when either document leaves the published shape', async () => {
     const sts = Response.json({ resource: RESOURCE });
     expect(await mergeProtectedResourceMetadata(sts, Response.json({}))).toBe(sts);
-    const malformedSts = Response.json({ resource: RESOURCE });
+    const malformedSts = Response.json({ resource: RESOURCE, authorization_servers: [] });
     const uts = Response.json({
       resource: RESOURCE,
       authorization_servers: ['https://uts.kiloapps.io'],
@@ -723,6 +723,28 @@ describe('the RFC 9728 metadata merge', () => {
       scopes_supported: ['example-service:things.read'],
     });
     expect(await mergeProtectedResourceMetadata(malformedSts, uts)).toBe(malformedSts);
+  });
+
+  it('merges documents that omit optional members without fabricating arrays', async () => {
+    const bareSts = Response.json({ resource: RESOURCE });
+    const bareUts = Response.json({ resource: RESOURCE });
+    const bare = await mergeProtectedResourceMetadata(bareSts, bareUts);
+    expect(await bare?.json()).toEqual({ resource: RESOURCE });
+
+    const sts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+    });
+    const uts = Response.json({
+      resource: RESOURCE,
+      scopes_supported: ['example-service:things.read'],
+    });
+    const merged = await mergeProtectedResourceMetadata(sts, uts);
+    expect(await merged?.json()).toEqual({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+      scopes_supported: ['example-service:things.read'],
+    });
   });
 
   it('keeps the STS document when either body is not JSON', async () => {

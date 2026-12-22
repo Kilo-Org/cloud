@@ -32,6 +32,13 @@ import { nonEmptyStringSchema } from './non-empty-string';
  */
 
 /**
+ * The session card's registered Live Activity type name. The notifications
+ * service puts it in each APNs content-state envelope, and the mobile widget
+ * extension registers its factory under the same name.
+ */
+export const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
+
+/**
  * The card's status kinds: the shared glanceable vocabulary plus a turn that
  * failed. `pushDataSchema` validates a pushed `statusKind` against this list,
  * and the type derived from it types the kind the builder produces.

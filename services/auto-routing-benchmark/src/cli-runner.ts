@@ -776,7 +776,7 @@ export function decodeContainerScopeHeader(value: string | null): string | null 
   }
 }
 
-const PaidCaseGenerationSchema = z.object({
+export const PaidCaseGenerationSchema = z.object({
   runId: z.string().min(1),
   // The claim token that admitted this paid start; the canonical row stores it as
   // `executor_token`, so a re-claim is a different generation, not the same one.

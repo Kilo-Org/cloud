@@ -144,10 +144,19 @@ enum HomeWidgetUts {
   private static let serverNonces = ServerNonces()
 
   static func tokenProof(_ target: Target, nonce: String? = nil) throws -> String {
+    try proof(target, path: "/token", nonce: nonce)
+  }
+
+  /// The app's one-time ticket request (`POST /tickets`) with the same device-bound key.
+  static func ticketProof(_ target: Target, nonce: String? = nil) throws -> String {
+    try proof(target, path: "/tickets", nonce: nonce)
+  }
+
+  private static func proof(_ target: Target, path: String, nonce: String?) throws -> String {
     let key = try target.privateKey()
     let header = try JSONSerialization.data(withJSONObject: ["typ": "dpop+jwt", "alg": "ES256", "jwk": publicJwk(key)])
     let claims = try JSONSerialization.data(withJSONObject: HomeWidgetUtsPolicy.proofClaims(
-      htu: target.issuer + "/token", iat: Int(now / 1000), jti: UUID().uuidString.lowercased(), nonce: nonce))
+      htu: target.issuer + path, iat: Int(now / 1000), jti: UUID().uuidString.lowercased(), nonce: nonce))
     let message = base64url(header) + "." + base64url(claims)
     guard let der = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, Data(message.utf8) as CFData, nil) as Data? else {
       throw Failure.unavailable

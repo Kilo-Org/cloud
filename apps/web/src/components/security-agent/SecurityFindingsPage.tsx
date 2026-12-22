@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { isStatusImplyingOutcome } from '@kilocode/app-shared/security-agent';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   OutcomeFilterSchema,
@@ -67,7 +68,7 @@ function createInitialPageState(searchParams: SearchParamsReader): PageState {
   const statusParam = searchParams.get('status') ?? undefined;
   const outcomeFilter = searchParams.get('outcomeFilter') ?? undefined;
   const overdue = searchParams.get('overdue') === 'true';
-  const outcomeImpliesStatus = outcomeFilter === 'fixed' || outcomeFilter === 'dismissed';
+  const outcomeImpliesStatus = isStatusImplyingOutcome(outcomeFilter);
 
   return {
     page: 1,

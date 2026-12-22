@@ -31,7 +31,6 @@ import { createWorktreeReviewSend, type WorktreeReviewSendApi } from './worktree
 import { MarkdownParseCacheProvider } from './markdown-parse-cache';
 import { createWebSessionTranscriptCache, transcriptCacheScope } from './session-transcript-cache';
 import { createWebSessionResolver } from './session-resolver';
-import { dbSessionsAtom } from './store/db-session-atoms';
 import { serializeBackgroundActivityReads } from '@kilocode/cloud-agent-sdk/background-activity';
 import {
   activeSessionsForResolution,
@@ -253,14 +252,7 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
               ),
             ]
           );
-          if (workspaceSessionId) return workspaceSessionId;
-          return storeRef.current
-            .get(dbSessionsAtom)
-            .find(
-              session =>
-                session.session_id === kiloSessionId &&
-                session.organization_id === (organizationId ?? null)
-            )?.cloud_agent_session_id;
+          return workspaceSessionId;
         },
         getSession: kiloSessionId =>
           trpcClient.cliSessionsV2.get.query(

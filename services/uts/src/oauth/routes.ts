@@ -1,6 +1,7 @@
 import {
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
+  UTS_CHALLENGE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
@@ -27,10 +28,11 @@ import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
+import { handleAttestationChallenge } from '../attest/challenge';
 import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
-import type { HandleWindows } from '../bff/limits';
+import { browserSessionWindows } from '../bff/limits';
 import { handleBrowserSessionRequest, isBrowserSessionPath } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
@@ -235,9 +237,6 @@ export type OAuthDeps = {
 /** The OAuth endpoints are served only where the identity store is bound. */
 export type OAuthService = { kind: 'unprovisioned' } | { kind: 'ready'; deps: OAuthDeps };
 
-/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
-const handleWindows: HandleWindows = new Map();
-
 /**
  * Turns the sign-in pages' hand-off into the one the authorization endpoint uses. The deployed
  * entry uses it as is; only the development entry wraps it (src/dev.ts).
@@ -411,6 +410,9 @@ export function oauthService(
                 userCodeSecret: secret.secret,
                 scopes,
                 thirdParty: { clients: service.deps.clients, store: thirdParty },
+                grants: service.deps.grants,
+                clientAttesters: service.deps.clientAttesters,
+                dpopNonce: service.deps.dpopNonce,
               },
             }
           : { status: secret.status },
@@ -464,7 +466,7 @@ export function oauthService(
         sign: signer,
         scopes,
         publish,
-        windows: handleWindows,
+        windows: browserSessionWindows,
         now: Date.now,
         // Only `method-add` reads it, so every other browser-session call never waits for STS.
         sealKey: async () => sealKeyOf((await service.deps.secretDeps()).signIn.methods),
@@ -605,6 +607,7 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_REGISTRATION_PATH ||
+    pathname === UTS_CHALLENGE_PATH ||
     pathname === UTS_TICKETS_PATH ||
     pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
@@ -701,6 +704,12 @@ async function handleOtherOAuthRequest(
   deps: OAuthDeps
 ): Promise<Response | null> {
   if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
+  if (pathname === UTS_CHALLENGE_PATH) {
+    return await handleAttestationChallenge(request, {
+      clientAttesters: deps.clientAttesters,
+      dpopNonce: deps.dpopNonce,
+    });
+  }
   if (pathname === UTS_REGISTRATION_PATH) {
     return await handleClientRegistration(request, {
       store: deps.thirdParty,

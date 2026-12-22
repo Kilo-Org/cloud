@@ -9,11 +9,16 @@ import {
   credentialRemovalFences,
   passkeyCredentials,
   pendingMailboxMoves,
+  REVOKING_TOMBSTONE_OPERATIONS,
   signInMethods,
   subjectTombstones,
   webAuthorityReadiness,
 } from '../../src/db/schema';
-import { abortedImport, importAccountRows } from '../../src/subjects/account-import';
+import {
+  abortedImport,
+  importAccountRows,
+  tombstoneRevocationCutoff,
+} from '../../src/subjects/account-import';
 import type { ImportAuthority } from '../../src/subjects/account-import';
 import { identityRef, importBytes } from '../../src/subjects/credential-authority';
 import type { OrgAuthority } from '../../src/sso-authority/ports';
@@ -796,5 +801,24 @@ describe('account import consolidated pre-write queries', () => {
     const { tx } = fixture(options as FixtureOptions);
 
     expect(await importAccountRows(tx, input(req), false, notRequired)).toEqual(expected);
+  });
+});
+
+describe('tombstoneRevocationCutoff', () => {
+  it('keeps the latest timestamp among the shared revoking operations only', () => {
+    const tombstones = [
+      ...REVOKING_TOMBSTONE_OPERATIONS.map((operation, index) => ({
+        operation,
+        createdAt: `2026-01-0${index + 1}T00:00:00Z`,
+      })),
+      { operation: 'membership_sync', createdAt: '2026-02-01T00:00:00Z' },
+      { operation: 'unblock', createdAt: '2026-02-02T00:00:00Z' },
+    ];
+
+    expect(tombstoneRevocationCutoff(tombstones)).toBe(
+      `2026-01-0${REVOKING_TOMBSTONE_OPERATIONS.length}T00:00:00Z`
+    );
+    const nonRevoking = { operation: 'email_sync', createdAt: '2026-01-01T00:00:00Z' };
+    expect(tombstoneRevocationCutoff([nonRevoking])).toBeNull();
   });
 });

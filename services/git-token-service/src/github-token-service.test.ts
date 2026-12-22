@@ -778,6 +778,119 @@ describe('GitHubTokenService', () => {
     }
   );
 
+  it.each([
+    {
+      status: 403,
+      message: 'Provider responded: Secondary rate-limit reached',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 429,
+      message: 'Provider responded: Secondary rate-limit reached',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: secondary_rate_limit',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: secondary_rate_limit and API rate limit exceeded',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: Abuse detected',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 429,
+      message: 'Provider responded: Abuse detected',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: abuse_detection',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: Primary rate limit reached',
+      causeCode: 'rate_limit',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: rate-limit exceeded',
+      causeCode: 'rate_limit',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: Exceeded the rate limit',
+      causeCode: 'rate_limit',
+    },
+    {
+      status: 403,
+      message: 'The upstream service is unavailable.',
+      causeCode: 'forbidden',
+    },
+    {
+      status: 403,
+      message: 'Provider responded: Too many requests',
+      causeCode: 'forbidden',
+    },
+    {
+      status: 429,
+      message: 'Provider responded: Too many requests',
+      causeCode: 'rate_limit',
+    },
+  ] as const)(
+    'classifies variant GitHub $status phrase "$message" as $causeCode on the error and log',
+    async ({ status, message, causeCode }) => {
+      const secret = 'provider-detail-secret';
+      const upstreamError = Object.assign(new Error(`provider detail: ${secret}`), {
+        status,
+        response: { data: { message, token: secret } },
+      });
+      vi.mocked(createAppAuth).mockReturnValue(
+        Object.assign(vi.fn().mockRejectedValue(upstreamError), { hook: vi.fn() })
+      );
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const service = new GitHubTokenService({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        GITHUB_APP_ID: 'app-id',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
+      } as CloudflareEnv);
+
+      const error = await service
+        .getTokenForRepo('123', 'repository')
+        .catch((error: unknown) => error);
+
+      expect(error).toBeInstanceOf(GitHubTokenGenerationError);
+      expect(error).toMatchObject({
+        status,
+        reason: undefined,
+        rejectionProvenance: undefined,
+        causeCode,
+        message: 'Failed to generate GitHub installation token',
+      });
+      expectNoUpstreamDetail(error, [message, secret]);
+      expect(consoleWarn).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledOnce();
+      expect(consoleError).toHaveBeenCalledWith(
+        JSON.stringify({
+          message: 'Failed to generate GitHub installation token',
+          status,
+          reason: undefined,
+          causeCode,
+        })
+      );
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain(message);
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain(secret);
+    }
+  );
+
   it('never logs the GitHub response message, which can name repositories, or a credential', async () => {
     const repositoryName = 'sensitive-repository-name';
     const secret = 'sensitive-credential-value';

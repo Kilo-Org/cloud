@@ -46,15 +46,15 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
   findingOwnerPredicate,
-  ownerAuditKeyPart,
   securitySeveritySchema,
   supersedeDuplicateFindingsInRepositories,
   toAuditEventFinding,
-  toSecurityFindingAuditOwner,
   upsertSecurityFindingResultSchema,
   type UpsertSecurityFindingResult,
 } from './security-finding-supersession';
@@ -1538,7 +1538,7 @@ async function writeSyncFindingAuditEvents(
   const { owner, upserted, finding, runId, occurredAt } = params;
   const auditOwner = toSecurityFindingAuditOwner(owner);
   const auditFinding = toAuditEventFinding(upserted);
-  const keyBase = [ownerAuditKeyPart(owner), upserted.findingId];
+  const keyBase = [securityFindingAuditOwnerKeyPart(owner), upserted.findingId];
   const commonMetadata = {
     run_id: runId,
     repo_full_name: upserted.repoFullName,

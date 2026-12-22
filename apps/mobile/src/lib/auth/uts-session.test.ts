@@ -17,6 +17,7 @@ import type * as protocol from './uts-protocol';
 import {
   mobileAccessToken,
   type MobileUtsSession,
+  mobileUtsTicket,
   persistMobileGrant,
   publishMobileGrant,
   restoreMobileGrant,
@@ -27,6 +28,7 @@ import {
 const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
   requestUtsTokens: vi.fn(),
+  requestUtsTicket: vi.fn(),
   revokeMobileGrant: vi.fn(),
 }));
 const widgetKeyMock = vi.hoisted(() => ({ deleteUtsWidgetKey: vi.fn() }));
@@ -54,6 +56,7 @@ vi.mock('./secure-store-read', () => ({
 vi.mock('./uts-protocol', async importOriginal => ({
   ...(await importOriginal<typeof protocol>()),
   requestUtsTokens: deps.requestUtsTokens,
+  requestUtsTicket: deps.requestUtsTicket,
   revokeMobileGrant: deps.revokeMobileGrant,
 }));
 
@@ -185,6 +188,7 @@ beforeEach(() => {
   setSignOutActive(false);
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
+  deps.requestUtsTicket.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
   widgetKeyMock.deleteUtsWidgetKey.mockReset().mockResolvedValue(undefined);
 });
@@ -743,5 +747,119 @@ describe('mobile UTS grant ownership', () => {
 
     expect(restored?.key).toBe(p384Key);
     expect(deps.requestUtsTokens).toHaveBeenCalledWith(p384Key, expect.any(URLSearchParams));
+  });
+});
+
+describe('mobileUtsTicket', () => {
+  const terminal = {
+    purpose: 'terminal',
+    audience: 'cloud-agent-terminal',
+    resourceId: 'terminal:session-1:pty_1',
+  } as const;
+  const terminalTicket = {
+    ticket: 'one-time-ticket',
+    expires_in: 60,
+    purpose: 'terminal',
+    audience: 'cloud-agent-terminal',
+  };
+
+  it('mints from the held grant with its key, naming the purpose, audience resource and object', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTicket.mockResolvedValueOnce(terminalTicket);
+    const before = Date.now();
+
+    const minted = await mobileUtsTicket({ ...terminal, epoch });
+
+    expect(minted.ticket).toBe('one-time-ticket');
+    expect(minted.expiresAt).toBeGreaterThanOrEqual(before + 60_000);
+    expect(deps.requestUtsTicket).toHaveBeenCalledExactlyOnceWith(
+      key,
+      new URLSearchParams({
+        refresh_token: refreshToken,
+        purpose: 'terminal',
+        resource: 'urn:kilo:service:cloud-agent-terminal',
+        resource_id: 'terminal:session-1:pty_1',
+      })
+    );
+    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+  });
+
+  it('names the organization that owns the object', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTicket.mockResolvedValueOnce(terminalTicket);
+    const organizationId = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+
+    await mobileUtsTicket({ ...terminal, organizationId, epoch });
+
+    const form = deps.requestUtsTicket.mock.calls[0]?.[1];
+    expect(form).toBeInstanceOf(URLSearchParams);
+    expect(form instanceof URLSearchParams ? form.getAll('org') : []).toStrictEqual([
+      organizationId,
+    ]);
+  });
+
+  it('refuses without a current owner and never contacts the issuer', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    bumpAuthEpoch();
+
+    await expect(mobileUtsTicket({ ...terminal, epoch })).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+    expect(deps.requestUtsTicket).not.toHaveBeenCalled();
+  });
+
+  it('rejects a ticket the issuer minted for another audience or purpose', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTicket.mockResolvedValueOnce({
+      ...terminalTicket,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+
+    await expect(mobileUtsTicket({ ...terminal, epoch })).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+
+  it.each(['access_denied', 'invalid_target', 'temporarily_unavailable'])(
+    'keeps the grant when the issuer refuses the ticket with %s',
+    async code => {
+      const epoch = currentAuthEpoch();
+      const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
+      const remove = setMobileGrantRefusedHandler(refused);
+      publishMobileGrant(newSession(), epoch);
+      deps.requestUtsTicket
+        .mockRejectedValueOnce(new MobileUtsError(code))
+        .mockResolvedValueOnce(terminalTicket);
+
+      await expect(mobileUtsTicket({ ...terminal, epoch })).rejects.toMatchObject({ code });
+
+      expect(refused).not.toHaveBeenCalled();
+      await expect(mobileUtsTicket({ ...terminal, epoch })).resolves.toMatchObject({
+        ticket: 'one-time-ticket',
+      });
+      remove();
+    }
+  );
+
+  it('retires the grant when the issuer refuses the ticket with invalid_grant', async () => {
+    const epoch = currentAuthEpoch();
+    const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
+    const remove = setMobileGrantRefusedHandler(refused);
+    publishMobileGrant(newSession(), epoch);
+
+    deps.requestUtsTicket.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+    await expect(mobileUtsTicket({ ...terminal, epoch })).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    await expect(mobileUtsTicket({ ...terminal, epoch })).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+    remove();
   });
 });

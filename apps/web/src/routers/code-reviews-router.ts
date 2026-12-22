@@ -45,6 +45,7 @@ import {
   ManualCodeReviewJobInputSchema,
 } from '@/lib/code-reviews/manual-code-review-jobs';
 import {
+  PERSONAL_REVIEW_PLATFORMS,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
   type CodeReviewStoredConfig,
@@ -58,7 +59,7 @@ import {
   storedExclusionFieldsForWrite,
 } from '@/lib/code-reviews/core/branch-exclusion-config';
 
-const PlatformSchema = z.enum(['github', 'gitlab']).default('github');
+const PlatformSchema = z.enum(PERSONAL_REVIEW_PLATFORMS).default('github');
 
 const ManuallyAddedRepositoryInputSchema = z.object({
   id: z.number(),

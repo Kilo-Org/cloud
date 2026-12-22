@@ -1,6 +1,8 @@
 import {
   BENCHMARK_ALIAS_PROMOTION_PATH,
   BENCHMARK_CASE_ADMIT_PATH,
+  BENCHMARK_CLASSIFIER_WINNER_PATH,
+  BENCHMARK_ROUTING_TABLE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
@@ -127,8 +129,8 @@ const CLIENT_EVAL_PATHS: readonly string[] = [
  * path segment.
  */
 export const GOVERNED_ROUTES: readonly { method: string; path: string; family: RouteFamily }[] = [
-  { method: 'GET', path: '/admin/routing-table', family: 'routingTablesRead' },
-  { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
+  { method: 'GET', path: BENCHMARK_ROUTING_TABLE_PATH, family: 'routingTablesRead' },
+  { method: 'GET', path: BENCHMARK_CLASSIFIER_WINNER_PATH, family: 'routingTablesRead' },
   { method: 'POST', path: CUSTOM_ROUTER_TABLE_PATH, family: 'routingTablesRead' },
   { method: 'POST', path: CUSTOM_ROUTER_TABLE_VERSION_PATH, family: 'routingTablesRead' },
   { method: 'POST', path: CUSTOM_ROUTER_EPOCH_PATH, family: 'routingTablesRead' },

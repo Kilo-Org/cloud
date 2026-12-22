@@ -13,7 +13,6 @@ import type {
   ModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
 import {
   providerLocations,
   sortedCountries,
@@ -104,7 +103,7 @@ export function ModelAccessPolicyEditor({
       .map(provider => ({
         providerSlug: provider.slug,
         providerDisplayName: provider.displayName,
-        providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
+        providerIcon: provider.icon,
         modelCount: provider.models.filter(model => model.endpoint).length,
         trains: provider.dataPolicy.training,
         retainsPrompts: provider.dataPolicy.retainsPrompts,

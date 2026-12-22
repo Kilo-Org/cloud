@@ -4,42 +4,16 @@
  * static artifact (`import catalog from '../catalog.json'`).
  */
 
-/**
- * One published tRPC procedure, as recorded in services/kilo-mcp/catalog.json.
- * `kind` is the procedure's own kind: a `query` reads data, a `mutation`
- * changes it. The transport, and what a failure means, differ per kind.
- */
 import type {
+  Catalog,
+  CatalogRow,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
 
-export type CatalogRow = {
-  path: string;
-  kind: 'query' | 'mutation';
-  summary: string;
-  /** Published JSON Schema (draft 2020-12) of the procedure input, `{}` when it takes none. */
-  inputSchema: Record<string, unknown>;
-  tags: string[];
-  searchBlob: string;
-  /**
-   * Set by the catalog dump only on rows whose tRPC procedure sits behind
-   * `adminProcedure` (or a guard derived from it); absent means the row is
-   * available to every grant.
-   */
-  admin?: true;
-  /**
-   * Set by the catalog dump only on rows from the `debug` router; absent means
-   * the row is available to every grant. A row is *guarded* when either this or
-   * `admin` is present (`isGuardedRow` in src/search.ts).
-   */
-  debug?: true;
-};
-
-/** The whole catalog: keyed by procedure path. */
-export type Catalog = Record<string, CatalogRow>;
+export type { Catalog, CatalogRow };
 
 /**
  * The per-grant props the OAuth provider library decrypts into `ctx.props` for
@@ -240,6 +214,11 @@ export type ProtectedRequestsApi = {
     code: string;
     nowIso: string;
   }): Promise<OtpSubmitOutcome>;
+  /**
+   * Explicitly invalidate a pending protected request owned by `sessionId`
+   * (for example, when the user declines or cancels an MRTR OTP elicitation).
+   */
+  cancelProtectedRequest?(id: string, sessionId: string): Promise<void>;
 };
 
 /**

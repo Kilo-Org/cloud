@@ -15,7 +15,7 @@ import {
 } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
 import { toast } from 'sonner';
 import { useActiveSessionsBrowserFamily } from './active-sessions-query';
 import {
@@ -36,7 +36,6 @@ import {
   type SidebarWorktreeDetails,
 } from './hooks/useSidebarSessions';
 import { useActiveSessions } from './hooks/useActiveSessions';
-import { dbSessionsAtom } from './store/db-session-atoms';
 import { useWorkspaceSummaryLookup } from './hooks/useWorkspaceSummaries';
 import {
   mergeWorkspaceChats,
@@ -727,7 +726,6 @@ function CloudSidebarLayoutContent({
       .filter(r => r.displayName);
   }, [recentReposData?.repositories]);
   const queryClient = useQueryClient();
-  const setDbSessions = useSetAtom(dbSessionsAtom);
 
   const { mutateAsync: renameCliSessionV2 } = useMutation(
     trpc.cliSessionsV2.rename.mutationOptions()
@@ -1233,7 +1231,6 @@ function CloudSidebarLayoutContent({
           sessionIds: deletedSessionIds,
           queryClient,
           trpc,
-          setDbSessions,
         });
         navigateAfterWorkspaceDeletion(worktreeId, deletedSessionIds);
         await invalidateSessionQueries({ queryClient, trpc });
@@ -1262,7 +1259,6 @@ function CloudSidebarLayoutContent({
     navigateAfterWorkspaceDeletion,
     organizationId,
     queryClient,
-    setDbSessions,
     trpc,
     worktreePendingDeletion,
   ]);

@@ -78,6 +78,10 @@ export {
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
+  USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
+  USER_DATA_EXPORT_AUDIENCE,
+  USER_DATA_EXPORT_MAX_FUTURE_IAT_SECONDS,
+  withinExportAssertionBounds,
 } from './internal-service-token-audiences.js';
 export {
   EXPORT_DISPATCH_TARGET_AUDIENCE,
@@ -278,6 +282,7 @@ export type {
 export {
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
   SECURITY_FINDING_AUDIT_EVENT_KEY_PREFIX,
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
   SECURITY_FINDING_AUDIT_SCHEMA_VERSION,
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   SecurityFindingAuditActorSchema,
@@ -291,6 +296,8 @@ export {
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   insertSecurityFindingAuditEvents,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
 } from './security-finding-audit.js';
 export type {
   NewSecurityFindingAuditLogValues,
@@ -301,6 +308,7 @@ export type {
   SecurityFindingAuditHumanActor,
   SecurityFindingAuditLogEntry,
   SecurityFindingAuditOwner,
+  SecurityFindingAuditOwnerSource,
   SecurityFindingAuditSnapshot,
   SecurityFindingAuditSnapshotExtras,
   SecurityFindingAuditSnapshotSource,

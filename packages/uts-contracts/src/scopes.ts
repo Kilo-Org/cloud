@@ -17,6 +17,11 @@ import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchan
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
+  USER_DATA_EXPORT_AUDIENCE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+} from './user-data-export';
+import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from './session-ingest-runtime';
@@ -1201,12 +1206,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [SANDBOX_V1_SCOPES.read]: sandboxV1Scope(SANDBOX_V1_SCOPES.read),
   [SANDBOX_V1_SCOPES.use]: sandboxV1Scope(SANDBOX_V1_SCOPES.use),
   [SANDBOX_V1_SCOPES.config]: sandboxV1Scope(SANDBOX_V1_SCOPES.config),
-  'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
+  [USER_DATA_EXPORT_DISPATCH_SCOPE]: firstPartyScope(USER_DATA_EXPORT_AUDIENCE, [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
     browserSessionMint: true,
   }),
-  'user-data-export:exports.download': firstPartyScope('user-data-export', [BFF], {
+  [USER_DATA_EXPORT_DOWNLOAD_SCOPE]: firstPartyScope(USER_DATA_EXPORT_AUDIENCE, [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
     browserSessionMint: true,

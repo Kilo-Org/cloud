@@ -1,12 +1,27 @@
 import { exportJWK, generateKeyPair, SignJWT, type GenerateKeyPairResult, type JWK } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  UTS_CHALLENGE_PATH,
+  UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER,
+  UTS_CLIENT_ATTESTATION_HEADERS,
+  UTS_SCOPE_REGISTRY,
+} from '@kilocode/uts-contracts';
+import {
+  ATTESTATION_CHALLENGE_BUCKET_SECONDS,
+  attestationChallengeIsValid,
+  handleAttestationChallenge,
+  issueAttestationChallenge,
+} from '../../src/attest/challenge';
+import {
   type ClientAttesters,
   clientAttesters,
   verifyClientAttestation,
 } from '../../src/attest/client-attestation';
+import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
+import { issueDpopNonce } from '../../src/oauth/dpop-nonce';
 import { paramsOf } from '../../src/oauth/params';
 import { clientAttestationRefusal, mixedClientAttestation } from '../../src/oauth/token-endpoint';
+import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
 
 const ISSUER = 'https://uts.example.test';
 const ATTESTER = 'https://attester.example.test';
@@ -83,16 +98,22 @@ async function verify(att: string, popJwt: string) {
 }
 
 describe('verifyClientAttestation', () => {
-  it('accepts a valid header pair', async () => {
-    expect(await verify(await attestation(), await pop())).toEqual({
+  it('accepts a valid header pair and returns a single-use jtiUse marker', async () => {
+    const res = await verify(await attestation(), await pop());
+    expect(res).toMatchObject({
       status: 'valid',
       clientId: CLIENT_ID,
       attester: ATTESTER,
     });
+    if (res.status === 'valid') {
+      expect(res.jtiUse.jkt).toBeInstanceOf(Uint8Array);
+      expect(res.jtiUse.jti).toMatch(/^[0-9a-f]{64}$/);
+      expect(res.jtiUse.expiresAt.getTime()).toBeGreaterThan(NOW.getTime());
+    }
   });
 
   it('accepts a draft-11 PoP that carries no iss', async () => {
-    expect(await verify(await attestation(), await pop({ iss: null }))).toEqual({
+    expect(await verify(await attestation(), await pop({ iss: null }))).toMatchObject({
       status: 'valid',
       clientId: CLIENT_ID,
       attester: ATTESTER,
@@ -174,7 +195,7 @@ describe('verifyClientAttestation', () => {
       attesterKey: iss => (edAttesters.status === 'ready' ? edAttesters.keyOf(iss) : null),
       now: NOW,
     });
-    expect(outcome).toEqual({ status: 'valid', clientId: CLIENT_ID, attester: ATTESTER });
+    expect(outcome).toMatchObject({ status: 'valid', clientId: CLIENT_ID, attester: ATTESTER });
   });
 
   it('rejects an expired attestation and a stale PoP', async () => {
@@ -299,10 +320,30 @@ describe('clientAttestationRefusal', () => {
     expect(mixedClientAttestation(await request(false), withSecret)).toBe(null);
   });
 
-  it('accepts a valid pair under a ready config', async () => {
+  it('accepts a valid pair under a ready config and fails closed without grants ledger', async () => {
+    const consumed = new Set<string>();
+    const grants = (async <T>(
+      fn: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => Promise<T>
+    ) =>
+      fn({
+        consumeJti: async u => {
+          if (consumed.has(u.jti)) return false;
+          consumed.add(u.jti);
+          return true;
+        },
+      })) as never;
     expect(
-      await clientAttestationRefusal(await request(true), params, ISSUER, () => attesters)
+      await clientAttestationRefusal(await request(true), params, ISSUER, () => attesters, {
+        grants,
+      })
     ).toBe(null);
+    const noLedger = await clientAttestationRefusal(
+      await request(true),
+      params,
+      ISSUER,
+      () => attesters
+    );
+    expect(noLedger?.status).toBe(503);
   });
 
   it('fails closed with invalid_client when unconfigured or the pair fails', async () => {
@@ -324,5 +365,269 @@ describe('clientAttestationRefusal', () => {
       () => attesters
     );
     expect(wrongIssuer?.status).toBe(401);
+  });
+
+  it('consumes PoP jti single-use, verifies stateless HMAC challenges, and guards /device_authorization', async () => {
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(32).fill(9),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const dpopNonce = async () => ({ status: 'on' as const, key: hmacKey, strict: false });
+
+    // POST /attestation/challenge issues a valid challenge in JSON body and header.
+    const chRes = await handleAttestationChallenge(
+      new Request(`${ISSUER}${UTS_CHALLENGE_PATH}`, { method: 'POST' }),
+      { clientAttesters: () => attesters, dpopNonce, nowSeconds: () => now }
+    );
+    expect(chRes.status).toBe(200);
+    const chHeader = chRes.headers.get(UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER);
+    const chBody = (await chRes.json()) as { attestation_challenge: string };
+    expect(chHeader).toBe(chBody.attestation_challenge);
+    expect(await attestationChallengeIsValid(hmacKey, chBody.attestation_challenge, now)).toBe(
+      true
+    );
+    expect(
+      await attestationChallengeIsValid(
+        hmacKey,
+        chBody.attestation_challenge,
+        now + ATTESTATION_CHALLENGE_BUCKET_SECONDS
+      )
+    ).toBe(true);
+    expect(
+      await attestationChallengeIsValid(
+        hmacKey,
+        chBody.attestation_challenge,
+        now + ATTESTATION_CHALLENGE_BUCKET_SECONDS * 2
+      )
+    ).toBe(false);
+    // Domain-separated from DPoP nonces on the same HMAC key.
+    const dpopVal = await issueDpopNonce({ key: hmacKey, strict: false }, now);
+    expect(await attestationChallengeIsValid(hmacKey, dpopVal, now)).toBe(false);
+    // Method / unconfigured / missing key guards.
+    expect(
+      (
+        await handleAttestationChallenge(
+          new Request(`${ISSUER}${UTS_CHALLENGE_PATH}`, { method: 'GET' }),
+          { clientAttesters: () => attesters, dpopNonce }
+        )
+      ).status
+    ).toBe(405);
+    expect(
+      (
+        await handleAttestationChallenge(
+          new Request(`${ISSUER}${UTS_CHALLENGE_PATH}`, { method: 'POST' }),
+          { clientAttesters: () => ({ status: 'unconfigured' }), dpopNonce }
+        )
+      ).status
+    ).toBe(404);
+    expect(
+      (
+        await handleAttestationChallenge(
+          new Request(`${ISSUER}${UTS_CHALLENGE_PATH}`, { method: 'POST' }),
+          { clientAttesters: () => attesters }
+        )
+      ).status
+    ).toBe(503);
+
+    // PoP with valid challenge succeeds once and fails on replay via grants.consumeJti.
+    const seen = new Set<string>();
+    const grants = (async (
+      work: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => unknown
+    ) =>
+      work({
+        consumeJti: async u => {
+          if (seen.has(u.jti)) return false;
+          seen.add(u.jti);
+          return true;
+        },
+      })) as never;
+    const attJwt = await new SignJWT({ cnf: { jwk: instanceJwk } })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt' })
+      .setIssuer(ATTESTER)
+      .setSubject(CLIENT_ID)
+      .setExpirationTime(now + 3600)
+      .sign(attester.privateKey);
+    const popWithChallenge = await new SignJWT({
+      jti: crypto.randomUUID(),
+      challenge: chBody.attestation_challenge,
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    const reqWithChallenge = () =>
+      new Request(`${ISSUER}/token`, {
+        method: 'POST',
+        headers: {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popWithChallenge,
+        },
+      });
+    expect(
+      await clientAttestationRefusal(reqWithChallenge(), params, ISSUER, () => attesters, {
+        grants,
+        dpopNonce,
+      })
+    ).toBe(null);
+    // Replaying the exact same PoP fails closed with 401 invalid_client.
+    const replayed = await clientAttestationRefusal(
+      reqWithChallenge(),
+      params,
+      ISSUER,
+      () => attesters,
+      { grants, dpopNonce }
+    );
+    expect(replayed?.status).toBe(401);
+
+    // Tampered challenge in PoP fails closed with 401 invalid_client.
+    const badChallengePop = await new SignJWT({
+      jti: crypto.randomUUID(),
+      challenge: await issueAttestationChallenge(hmacKey, now - 3600),
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    const badChRes = await clientAttestationRefusal(
+      new Request(`${ISSUER}/token`, {
+        method: 'POST',
+        headers: {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: badChallengePop,
+        },
+      }),
+      params,
+      ISSUER,
+      () => attesters,
+      { grants, dpopNonce }
+    );
+    expect(badChRes?.status).toBe(401);
+
+    // A PoP carrying a challenge claim fails closed when no challenge verifier is configured.
+    const unverifiedChallengePop = await new SignJWT({
+      jti: crypto.randomUUID(),
+      challenge: chBody.attestation_challenge,
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    const unverifiedChRes = await clientAttestationRefusal(
+      new Request(`${ISSUER}/token`, {
+        method: 'POST',
+        headers: {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: unverifiedChallengePop,
+        },
+      }),
+      params,
+      ISSUER,
+      () => attesters,
+      { grants }
+    );
+    expect(unverifiedChRes?.status).toBe(401);
+
+    // POST /device_authorization accepts a fresh valid attestation+PoP (with challenge), consumes
+    // its jti, and refuses both a tampered attestation and a replayed PoP with 401.
+    const deviceClientId = 'kilo-cli';
+    const deviceAttJwt = await new SignJWT({ cnf: { jwk: instanceJwk } })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt' })
+      .setIssuer(ATTESTER)
+      .setSubject(deviceClientId)
+      .setExpirationTime(now + 3600)
+      .sign(attester.privateKey);
+    const freshDevicePop = await new SignJWT({
+      jti: crypto.randomUUID(),
+      challenge: chBody.attestation_challenge,
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    const deviceDeps = {
+      config: { endpoints: { issuer: ISSUER }, environment: 'production' },
+      scopes: (scope: string) => UTS_SCOPE_REGISTRY[scope as keyof typeof UTS_SCOPE_REGISTRY],
+      userCodeSecret: Buffer.alloc(32, 7).toString('base64url'),
+      signIn: async <T>(
+        fn: (s: {
+          createDeviceCode: () => Promise<{ outcome: string; expiresAt: Date; interval: number }>;
+        }) => Promise<T>
+      ) =>
+        fn({
+          createDeviceCode: async () => ({
+            outcome: 'created',
+            expiresAt: new Date(Date.now() + 600_000),
+            interval: 5,
+          }),
+        }),
+      clientAttesters: () => attesters,
+      grants,
+      dpopNonce,
+    } as never;
+    const deviceOk = await handleDeviceAuthorization(
+      new Request(`${ISSUER}/device_authorization`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '198.51.100.42',
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: deviceAttJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: freshDevicePop,
+        },
+        body: new URLSearchParams({ client_id: deviceClientId, scope: 'kilo-gateway:inference' }),
+      }),
+      deviceDeps
+    );
+    expect(deviceOk.status).toBe(200);
+
+    const deviceReplay = await handleDeviceAuthorization(
+      new Request(`${ISSUER}/device_authorization`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '198.51.100.42',
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: deviceAttJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: freshDevicePop,
+        },
+        body: new URLSearchParams({ client_id: deviceClientId, scope: 'kilo-gateway:inference' }),
+      }),
+      deviceDeps
+    );
+    expect(deviceReplay.status).toBe(401);
+
+    const deviceInvalid = await handleDeviceAuthorization(
+      new Request(`${ISSUER}/device_authorization`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '198.51.100.42',
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: 'not-a-jwt',
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: freshDevicePop,
+        },
+        body: new URLSearchParams({ client_id: deviceClientId, scope: 'kilo-gateway:inference' }),
+      }),
+      deviceDeps
+    );
+    expect(deviceInvalid.status).toBe(401);
+
+    // RFC 8414 metadata advertises challenge_endpoint when attesters + HMAC key are ready.
+    const meta = authorizationServerMetadata(
+      {
+        endpoints: { issuer: ISSUER, jwksUri: `${ISSUER}/jwks` },
+        environment: 'production',
+      } as never,
+      {
+        kind: 'ready',
+        deps: {
+          scopes: () => undefined,
+          clientAttesters: () => attesters,
+        } as never,
+      },
+      { webClientReady: false, deviceServed: false, parServed: false, challengeServed: true }
+    );
+    expect(meta.challenge_endpoint).toBe(`${ISSUER}${UTS_CHALLENGE_PATH}`);
   });
 });

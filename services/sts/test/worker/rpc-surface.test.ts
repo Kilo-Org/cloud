@@ -66,7 +66,7 @@ const surfaces: Record<string, Surface> = {
   },
   SignerDO: {
     prototype: SignerDO.prototype,
-    rpc: ['getJwks', 'signManagerAssertion'],
+    rpc: ['alarm', 'getJwks', 'signManagerAssertion'],
     stub: () => getSignerStub(env, config),
     internal: [
       ['requireSigning', []],

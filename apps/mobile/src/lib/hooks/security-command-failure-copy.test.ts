@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { SECURITY_COMMAND_FAILURE_RESULT_CODES } from '@kilocode/app-shared/security-agent';
+
 import { i18n } from '@/i18n';
 import { type SecurityCommand } from '@/lib/security-agent';
 
@@ -69,5 +71,13 @@ describe('getSecurityCommandFailureMessage (mobile mirror)', () => {
         command({ resultCode: null, lastErrorRedacted: 'raw backend text' })
       )
     ).toBe(i18n.t('securityAgent.commandFailure.generic'));
+  });
+
+  it('maps every shared curated result code away from the generic catalog copy', () => {
+    for (const resultCode of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
+      expect(getSecurityCommandFailureMessage(command({ resultCode }))).not.toBe(
+        i18n.t('securityAgent.commandFailure.generic')
+      );
+    }
   });
 });

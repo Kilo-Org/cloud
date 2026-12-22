@@ -1689,7 +1689,7 @@ def validate_pilot_evidence(out, manifest, plan, evidence_path):
         raise ValueError("Both router protocol pilots must succeed without unexplained failures")
     if not isinstance(evidence["parser"], dict) or set(evidence["parser"]) != {"revision", "files", "model_settings", "action_regex"} or not evidence["parser"]["files"] or not evidence["parser"]["action_regex"]:
         raise ValueError("Pinned text parser identity and configuration required")
-    if evidence["parser"]["revision"] != helper("router-replay").MINI_REVISION:
+    if evidence["parser"]["revision"] != helper("router-replay").mini_revision():
         raise ValueError("Pilot parser revision differs from the pinned text transport")
     observations = evidence["observations"]
     if not isinstance(observations, list) or len(observations) != len(pilot) or not all(isinstance(item, dict) for item in observations) or [item.get("run") for item in observations] != evidence["runs"]:

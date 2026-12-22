@@ -79,17 +79,77 @@ export function syncKiloRoleSource(source: string): string {
   return result;
 }
 
+/** Find the index of the closing brace matching the object that opens at `openIndex`. */
+function findObjectEnd(source: string, openIndex: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = openIndex; index < source.length; index++) {
+    const char = source[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === '{') {
+      depth++;
+    } else if (char === '}') {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  throw new Error('unterminated JSON object in template.ec2.json');
+}
+
+/** Find the object value of the first `"key": {` property within `[from, to]`. */
+function findPropertyObject(
+  source: string,
+  from: number,
+  to: number,
+  key: string
+): { openIndex: number; end: number } | undefined {
+  const pattern = new RegExp(`"${key}"\\s*:\\s*\\{`);
+  const match = pattern.exec(source.slice(from, to));
+  if (!match) return undefined;
+  const openIndex = from + match.index + match[0].length - 1;
+  return { openIndex, end: findObjectEnd(source, openIndex) };
+}
+
 /** Replace the ProxyInstance UserData literal while preserving the template's formatting. */
 export function syncTemplateSource(source: string): string {
-  const userDataPattern =
-    /("UserData":\s*\{\s*"Fn::Base64":\s*\{\s*"Fn::Sub":\s*\[\s*)"(?:[^"\\]|\\.)*"/;
-  if (!userDataPattern.test(source))
-    throw new Error('template.ec2.json is missing ProxyInstance UserData');
+  const resources = findPropertyObject(source, 0, source.length, 'Resources');
+  if (!resources) throw new Error('template.ec2.json is missing Resources');
+  const proxyInstance = findPropertyObject(
+    source,
+    resources.openIndex + 1,
+    resources.end,
+    'ProxyInstance'
+  );
+  if (!proxyInstance) throw new Error('template.ec2.json is missing Resources.ProxyInstance');
+  const properties = findPropertyObject(
+    source,
+    proxyInstance.openIndex + 1,
+    proxyInstance.end,
+    'Properties'
+  );
+  if (!properties) throw new Error('template.ec2.json is missing ProxyInstance.Properties');
+  const userData = findPropertyObject(source, properties.openIndex + 1, properties.end, 'UserData');
+  if (!userData) throw new Error('template.ec2.json is missing ProxyInstance UserData');
+
+  const userDataSource = source.slice(userData.openIndex, userData.end + 1);
+  const subPattern = /("Fn::Sub"\s*:\s*(?:\[\s*)?)"(?:[^"\\]|\\.)*"/;
+  const subMatch = subPattern.exec(userDataSource);
+  if (!subMatch) throw new Error('template.ec2.json is missing ProxyInstance UserData');
+
   const expected = renderTemplateUserData();
-  const result = source.replace(
-    userDataPattern,
+  const updatedUserData = userDataSource.replace(
+    subPattern,
     (_, prefix: string) => `${prefix}${JSON.stringify(expected)}`
   );
+  const result =
+    source.slice(0, userData.openIndex) + updatedUserData + source.slice(userData.end + 1);
+
   type Ec2Template = {
     Resources: {
       ProxyInstance: {

@@ -4,6 +4,8 @@ import {
   UTS_PAT_LOOKUP_PATH,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as identityClient from '../../src/db/client';
 import type { WaitUntil } from '../../src/db/client';
@@ -504,6 +506,40 @@ describe('the PAT last-used touch', () => {
     expect(updates).toContain(personalAccessTokens);
     expect(updates).toContain(orgBotKeys);
     await expect(Promise.all(promises)).resolves.toBeDefined();
+  });
+
+  it('derives both last-used cutoffs from the shared touch interval', async () => {
+    const predicates: SQL[] = [];
+    const fakeDb = {
+      update: () => ({
+        set: () => ({
+          where: async (condition: SQL) => {
+            predicates.push(condition);
+          },
+        }),
+      }),
+    };
+    vi.spyOn(identityClient, 'withIdentityStore').mockImplementation(
+      async (_connection, _context, work) => {
+        const store = {
+          drizzle: <Result>(run: (db: typeof fakeDb) => PromiseLike<Result>) =>
+            Promise.resolve(run(fakeDb)),
+        } as unknown as identityClient.IdentityStore;
+        return work(store);
+      }
+    );
+
+    const { context } = waitUntilCollector();
+    await touchPatLastUsed('postgres://example.test/identity', context, 'pat-cutoff');
+    await touchBotKeyLastUsed('postgres://example.test/identity', context, 'bot-cutoff');
+
+    expect(predicates).toHaveLength(2);
+    const dialect = new PgDialect();
+    for (const predicate of predicates) {
+      const { sql: text, params } = dialect.sqlToQuery(predicate);
+      expect(text).toContain('make_interval(secs => $');
+      expect(params).toContain(PAT_TOUCH_INTERVAL_MS / 1000);
+    }
   });
 
   it('keeps a delayed batch inside the waitUntil promise it registered', async () => {

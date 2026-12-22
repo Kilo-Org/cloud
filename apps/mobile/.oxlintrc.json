@@ -449,6 +449,7 @@
         "src/lib/chat/chat-fixture.test.ts",
         "src/lib/chat/store.test.ts",
         "src/lib/auth/uts-procedure-coverage.test.ts",
+        "src/lib/ssh/store.test.ts",
         "src/lib/expo-router-linking.mounted.test.tsx",
         "src/test/renderer.mounted.test.tsx"
       ],

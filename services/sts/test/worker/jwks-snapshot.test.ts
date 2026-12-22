@@ -1,7 +1,7 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
+import { CompactSign, compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
@@ -10,11 +10,14 @@ import {
   SNAPSHOT_KEY_PREFIX,
   TokenKeySetDO,
 } from '../../src/dos/TokenKeySetDO';
-import type { Env } from '../../src/env';
+import { EnvVarsSchema, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import {
   JWKS_SNAPSHOT_LIFETIME_MS,
   JWKS_SNAPSHOT_PATH,
+  JWKS_SNAPSHOT_TYPE,
+  parseJwksSnapshotPins,
+  verifyJwksSnapshot,
   type JwksSnapshotPayload,
 } from '../../src/jwks-snapshot';
 import type { TokenJwk } from '../../src/tokens/key-ring';
@@ -416,5 +419,135 @@ describe('signed key-set snapshot', () => {
       const after = await instance.signSnapshot(KEY_VERSION, revoked);
       expect(after.jws).not.toBeNull();
     });
+  });
+
+  it('signs and verifies an ML-DSA-87 snapshot and supports dual EdDSA + ML-DSA-87 pin rotation', async () => {
+    const pqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const pqPrivateJwk = await exportJWK(pqPair.privateKey);
+    const pqPub =
+      'pub' in pqPrivateJwk && typeof pqPrivateJwk.pub === 'string' ? pqPrivateJwk.pub : '';
+    expect(pqPub.length).toBe(3456);
+
+    const dualPinHeader = `${signing.x},${pqPub}`;
+    const pins = parseJwksSnapshotPins(dualPinHeader);
+    expect(pins).not.toBeNull();
+    expect(pins).toHaveLength(2);
+
+    // Seed a fresh ML-DSA-87 snapshot key version via bootstrap secret + dual pin.
+    const pqVersion = 'snapshot-mldsa87-v2';
+    const revoked = [unusedKid()];
+    const pqSigned = await runInDurableObject(keySet(), async (_instance, state) => {
+      const bootstrapped = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: pqVersion,
+        JWKS_SNAPSHOT_PUBLIC_KEY: dualPinHeader,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: JSON.stringify(pqPrivateJwk),
+      });
+      return await bootstrapped.signSnapshot(pqVersion, revoked);
+    });
+    expect(pqSigned.jws).not.toBeNull();
+    const verifiedPq = await verifyJwksSnapshot(pqSigned.jws ?? '', pins!, {
+      issuer: config.issuer,
+    });
+    expect(verifiedPq.ok).toBe(true);
+    if (verifiedPq.ok) {
+      expect(verifiedPq.alg).toBe('ML-DSA-87');
+      expect(verifiedPq.payload.key_version).toBe(pqVersion);
+    }
+
+    // The same dual-pin set still verifies an EdDSA snapshot during expand-and-contract rollout.
+    const edResponse = await snapshot({
+      JWKS_SNAPSHOT_KEY_VERSION: KEY_VERSION,
+      TOKEN_SIGNING_KIDS_REVOKED: unusedKid(),
+    });
+    expect(edResponse.status).toBe(200);
+    const verifiedEd = await verifyJwksSnapshot(await edResponse.text(), pins!, {
+      issuer: config.issuer,
+    });
+    expect(verifiedEd.ok).toBe(true);
+    if (verifiedEd.ok) {
+      expect(verifiedEd.alg).toBe('EdDSA');
+      expect(verifiedEd.payload.key_version).toBe(KEY_VERSION);
+    }
+
+    // Negative lifetime (expires_at <= issued_at) is rejected even when expires_at > now.
+    const futureNow = Date.now();
+    const badLifetimeJws = await new CompactSign(
+      new TextEncoder().encode(
+        JSON.stringify({
+          issuer: config.issuer,
+          key_version: 'snapshot-bad-lifetime',
+          issued_at: futureNow + 30_000,
+          expires_at: futureNow + 20_000,
+          jwks: { keys: [] },
+        })
+      )
+    )
+      .setProtectedHeader({
+        alg: 'ML-DSA-87',
+        typ: JWKS_SNAPSHOT_TYPE,
+        kid: 'snapshot-bad-lifetime',
+      })
+      .sign(pqPair.privateKey);
+    const badLifetime = await verifyJwksSnapshot(badLifetimeJws, pins!, {
+      issuer: config.issuer,
+      nowMs: futureNow,
+    });
+    expect(badLifetime.ok).toBe(false);
+
+    // RFC 9964 seed-only ML-DSA-87 AKP JWK (priv=43 chars + pub=3,456 chars = ~3,549 bytes) fits
+    // under Cloudflare's 5,120-byte Worker binding limit, and dual ML-DSA-87 pins split across
+    // JWKS_SNAPSHOT_PUBLIC_KEY + JWKS_SNAPSHOT_PUBLIC_KEY_NEXT keep each var under 5,120 bytes.
+    const pqJwkJson = JSON.stringify(pqPrivateJwk);
+    expect(pqJwkJson.length).toBeLessThan(5120);
+    const pqPairNext = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const pqPrivateJwkNext = await exportJWK(pqPairNext.privateKey);
+    const pqPubNext =
+      'pub' in pqPrivateJwkNext && typeof pqPrivateJwkNext.pub === 'string'
+        ? pqPrivateJwkNext.pub
+        : '';
+    expect(pqPub.length).toBeLessThan(5120);
+    expect(pqPubNext.length).toBeLessThan(5120);
+    const dualPqPins = parseJwksSnapshotPins(pqPub, pqPubNext);
+    expect(dualPqPins).toHaveLength(2);
+    const pqNextVersion = 'snapshot-pq-next-v3';
+    const pqNextSigned = await runInDurableObject(keySet(), async (_instance, state) => {
+      const bootstrapped = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: pqNextVersion,
+        JWKS_SNAPSHOT_PUBLIC_KEY: pqPub,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqPubNext,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: JSON.stringify(pqPrivateJwkNext),
+      });
+      return await bootstrapped.signSnapshot(pqNextVersion, [unusedKid()]);
+    });
+    expect(pqNextSigned.jws).not.toBeNull();
+    const verifiedNext = await verifyJwksSnapshot(pqNextSigned.jws ?? '', dualPqPins!, {
+      issuer: config.issuer,
+    });
+    expect(verifiedNext.ok).toBe(true);
+
+    // Empty comma segments and duplicate pins are rejected by parseJwksSnapshotPins.
+    expect(parseJwksSnapshotPins(`${signing.x},`)).toBeNull();
+    expect(parseJwksSnapshotPins(`,${signing.x}`)).toBeNull();
+    expect(parseJwksSnapshotPins(`${signing.x},,${pqPub}`)).toBeNull();
+    expect(parseJwksSnapshotPins(`${signing.x},${signing.x}`)).toBeNull();
+    expect(parseJwksSnapshotPins(pqPub, pqPub)).toBeNull();
+
+    // EnvVarsSchema validates JWKS_SNAPSHOT_PUBLIC_KEY and JWKS_SNAPSHOT_PUBLIC_KEY_NEXT together.
+    expect(
+      EnvVarsSchema.safeParse({
+        ...env,
+        JWKS_SNAPSHOT_PUBLIC_KEY: pqPub,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqPub,
+      }).success
+    ).toBe(false);
+    expect(
+      EnvVarsSchema.safeParse({
+        ...env,
+        JWKS_SNAPSHOT_PUBLIC_KEY: `${signing.x},${pqPub}`,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqPubNext,
+      }).success
+    ).toBe(false);
   });
 });

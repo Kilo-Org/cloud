@@ -14,7 +14,7 @@ import {
   cloudAgentWorktreeIdSchema,
   sessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
-import { normalizeAlias } from './session-config';
+import { isBuiltinAgentMode, normalizeAlias } from './session-config';
 
 export type WorktreeReviewSubmission = {
   destinationKiloSessionId: KiloSessionId;
@@ -91,8 +91,6 @@ const promptSchema = z
   .min(1)
   .max(CLOUD_AGENT_PROMPT_MAX_LENGTH)
   .refine(prompt => prompt.trim().length > 0);
-const builtinModes = new Set(['code', 'plan', 'debug', 'orchestrator', 'ask']);
-
 function reviewError(error: unknown): string {
   const failure = parseCustomerBillingFailure(error);
   if (failure?.code === 'COMPUTE_STOPPING') {
@@ -180,7 +178,7 @@ export function createWorktreeReviewSend(deps: ReviewSendDependencies): Worktree
       : selectedConfiguration
         ? selectedConfiguration.variant
         : runtime.variant;
-    if (!mode || (!builtinModes.has(mode) && !agent) || !model?.trim()) {
+    if (!mode || (!isBuiltinAgentMode(mode) && !agent) || !model?.trim()) {
       throw new Error('The destination chat does not have an available agent and model.');
     }
     const submission: WorktreeReviewSubmission = Object.freeze({

@@ -13,6 +13,47 @@ export const GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_VERSION = 1;
 
 const GitLabPositiveDecimalIdSchema = z.string().regex(/^[1-9][0-9]*$/);
 
+export const GitLabCredentialBrokerRequestSchema = z.discriminatedUnion('credential', [
+  z
+    .object({
+      credential: z.literal('integration'),
+      integrationId: z.uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      credential: z.literal('project-exact'),
+      integrationId: z.uuid(),
+      projectId: GitLabPositiveDecimalIdSchema,
+    })
+    .strict(),
+]);
+
+export type GitLabCredentialBrokerRequest = z.infer<typeof GitLabCredentialBrokerRequestSchema>;
+
+export const GitLabCredentialSelectorSchema = GitLabCredentialBrokerRequestSchema;
+export type GitLabCredentialSelector = GitLabCredentialBrokerRequest;
+
+export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      token: z.string().min(1).max(10_000),
+      instanceUrl: z.url().max(2048),
+      glabIsOAuth2: z.boolean(),
+      // The exact credential the broker released, for a project-exact read.
+      credentialId: z.uuid().optional(),
+      credentialVersion: z.number().int().positive().optional(),
+    })
+    .strict(),
+  z.object({ status: z.literal('invalid_request') }).strict(),
+  z.object({ status: z.literal('not_connected') }).strict(),
+  z.object({ status: z.literal('reconnect_required') }).strict(),
+  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
+]);
+
+export type GitLabCredentialBrokerResult = z.infer<typeof GitLabCredentialBrokerResultSchema>;
+
 export const GitLabPersonalAccessTokenMetadataSchema = z
   .object({
     providerCredentialId: GitLabPositiveDecimalIdSchema.optional(),
@@ -241,9 +282,6 @@ export function buildGitLabProjectAccessTokenAad(input: GitLabProjectAccessToken
     providerCredentialType: 'project_access_token',
   });
 }
-
-/** The UTS scope of one GitLab project-exact credential read through a durable workflow grant. */
-export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
 
 /** The integration metadata key that holds the integration's durable `git-forge` grant. */
 export const GITLAB_FORGE_GRANT_METADATA_KEY = 'uts_forge_grant';

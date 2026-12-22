@@ -815,6 +815,12 @@ export const cloudAgentTerminalPtySchema = z.object({
 export const baseCreateTerminalNextSchema = z
   .object({
     cloudAgentSessionId: z.string(),
+    /**
+     * `false` creates the PTY without a connection ticket: a bearer caller (the mobile app) mints
+     * its terminal ticket at UTS `POST /tickets` from its own grant. Absent or `true`, the browser
+     * session mints the ticket here.
+     */
+    mintTicket: z.boolean().optional(),
   })
   .extend(cloudAgentTerminalSizeSchema.partial().shape)
   .refine(data => (data.cols === undefined) === (data.rows === undefined), {
@@ -833,12 +839,13 @@ export const baseCloseTerminalNextSchema = z.object({
   ptyId: cloudAgentTerminalPtyIdSchema,
 });
 
+/** The ticket fields are absent exactly when the input asked for no ticket (`mintTicket: false`). */
 export const baseCreateTerminalNextOutputSchema = z.object({
   pty: cloudAgentTerminalPtySchema,
   ptyId: cloudAgentTerminalPtyIdSchema,
-  wsUrl: z.string().min(1),
-  ticket: z.string().min(1),
-  expiresAt: z.number().int().positive(),
+  wsUrl: z.string().min(1).optional(),
+  ticket: z.string().min(1).optional(),
+  expiresAt: z.number().int().positive().optional(),
 });
 
 export const baseRefreshTerminalTicketNextSchema = z.object({

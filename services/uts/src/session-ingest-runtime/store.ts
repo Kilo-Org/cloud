@@ -5,6 +5,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
+import { advisoryLockSql } from '../db/advisory-locks';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -139,9 +140,7 @@ export function identityStoreRuntimeTokens(
             select account_id from ${parents} where id = ${input.parentId}
           )
           select account_id,
-                 pg_advisory_xact_lock_shared(
-                   hashtextextended('uts.subject:' || account_id::text, 0)
-                 )
+                 ${advisoryLockSql('subject', sql`account_id::text`, 'shared')}
           from located
         `);
         const found = located.rows[0];

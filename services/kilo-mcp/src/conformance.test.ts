@@ -24,6 +24,8 @@ const InitializeResultSchema = z.strictObject({
     tools: z.object({ listChanged: z.boolean().optional() }).optional(),
     resources: z.object({}).passthrough().optional(),
     prompts: z.object({}).passthrough().optional(),
+    completions: z.object({}).passthrough().optional(),
+    tasks: z.object({}).passthrough().optional(),
     extensions: z.record(z.string(), z.unknown()).optional(),
   }),
   serverInfo: z.strictObject({
@@ -229,36 +231,59 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
     'passes official @modelcontextprotocol/conformance@0.2.0 (2026-07-28 & 2025-11-25)',
     async () => {
       await withLoopbackServer(async mcpUrl => {
+        // Every server-agnostic official conformance scenario for 2026-07-28 and 2025-11-25
+        // (scenarios like `server-stateless` require synthetic SDK fixture tools such as
+        // `test_missing_capability` and `test_logging_tool` that production servers do not expose).
         const scenarios: Array<[string, string]> = [
           ['2026-07-28', 'tools-list'],
+          ['2026-07-28', 'resources-list'],
+          ['2026-07-28', 'sep-2164-resource-not-found'],
+          ['2026-07-28', 'prompts-list'],
+          ['2026-07-28', 'dns-rebinding-protection'],
+          ['2026-07-28', 'caching'],
+          ['2026-07-28', 'http-header-validation'],
           ['2025-11-25', 'server-initialize'],
           ['2025-11-25', 'ping'],
           ['2025-11-25', 'tools-list'],
+          ['2025-11-25', 'resources-list'],
+          ['2025-11-25', 'prompts-list'],
+          ['2025-11-25', 'dns-rebinding-protection'],
         ];
-        for (const [specVersion, scenario] of scenarios) {
-          const code = await new Promise<number>((resolve, reject) => {
-            const child = spawn(
-              'npx',
-              [
-                '--yes',
-                '@modelcontextprotocol/conformance@0.2.0',
-                'server',
-                '--url',
-                mcpUrl,
-                '--spec-version',
-                specVersion,
-                '--scenario',
-                scenario,
-              ],
-              { stdio: 'inherit' }
-            );
-            child.on('error', reject);
-            child.on('exit', exitCode => resolve(exitCode ?? 1));
-          });
-          expect(code, `conformance ${specVersion}/${scenario}`).toBe(0);
+        const runScenario = ([specVersion, scenario]: [string, string]) =>
+          new Promise<{ specVersion: string; scenario: string; code: number }>(
+            (resolve, reject) => {
+              const child = spawn(
+                'npx',
+                [
+                  '--yes',
+                  '@modelcontextprotocol/conformance@0.2.0',
+                  'server',
+                  '--url',
+                  mcpUrl,
+                  '--spec-version',
+                  specVersion,
+                  '--scenario',
+                  scenario,
+                ],
+                { stdio: 'inherit' }
+              );
+              child.on('error', reject);
+              child.on('exit', exitCode => resolve({ specVersion, scenario, code: exitCode ?? 1 }));
+            }
+          );
+        // Warm npx cache with the first scenario before fanning out in batches of 4.
+        const firstScenario = scenarios[0];
+        if (!firstScenario) throw new Error('Expected at least one conformance scenario');
+        const first = await runScenario(firstScenario);
+        expect(first.code, `conformance ${first.specVersion}/${first.scenario}`).toBe(0);
+        for (let i = 1; i < scenarios.length; i += 4) {
+          const results = await Promise.all(scenarios.slice(i, i + 4).map(runScenario));
+          for (const outcome of results) {
+            expect(outcome.code, `conformance ${outcome.specVersion}/${outcome.scenario}`).toBe(0);
+          }
         }
       });
     },
-    90_000
+    180_000
   );
 });

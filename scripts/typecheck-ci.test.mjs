@@ -305,6 +305,11 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // The UTS migration launcher runs these trees with the identity store's admin
   // login, so no shared cache another workflow can write feeds them.
   'uts-production-migrations.yml:build',
+  // Reusable env-config workflows bootstrap pnpm via corepack (avoiding third-party
+  // pnpm/action-setup for strict-allowlist sibling repos) and install only
+  // @kilocode/env-config cold so reconciled engines never trust a mutable cache.
+  'reconcile-env-vars.yml:prepare-engine',
+  'validate-env-vars.yml:validate',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

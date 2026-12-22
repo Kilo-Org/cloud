@@ -1,12 +1,14 @@
 import { fail, ok, type Result } from './protocol';
-
-const PERIOD_MS = 60_000;
-const BLOCK_REQUESTS = 10;
-const SESSION_REQUESTS = 1200;
+import {
+  RATE_LIMIT_BLOCK_REQUESTS,
+  RATE_LIMIT_MESSAGE,
+  RATE_LIMIT_PERIOD_MS,
+  RATE_LIMIT_SESSION_REQUESTS,
+} from './rate-limit';
 
 /** Instance-local session bucket and prepaid user credits; eviction only loses credits. */
 export class DataRateLimit {
-  private tokens = SESSION_REQUESTS;
+  private tokens = RATE_LIMIT_SESSION_REQUESTS;
   private updatedAt = Date.now();
   private windowEnd = 0;
   private credits = new Map<string, number>();
@@ -20,15 +22,15 @@ export class DataRateLimit {
     try {
       let now = Date.now();
       this.tokens = Math.min(
-        SESSION_REQUESTS,
-        this.tokens + ((now - this.updatedAt) * SESSION_REQUESTS) / PERIOD_MS
+        RATE_LIMIT_SESSION_REQUESTS,
+        this.tokens + ((now - this.updatedAt) * RATE_LIMIT_SESSION_REQUESTS) / RATE_LIMIT_PERIOD_MS
       );
       this.updatedAt = now;
       if (this.tokens < 1) return this.denied(now);
       for (;;) {
         if (now >= this.windowEnd) {
           this.credits.clear();
-          this.windowEnd = (Math.floor(now / PERIOD_MS) + 1) * PERIOD_MS;
+          this.windowEnd = (Math.floor(now / RATE_LIMIT_PERIOD_MS) + 1) * RATE_LIMIT_PERIOD_MS;
         }
         const remaining = this.credits.get(userID) ?? 0;
         if (remaining > 0) {
@@ -41,7 +43,7 @@ export class DataRateLimit {
         now = Date.now();
         // Never carry credits purchased in the preceding window across its boundary.
         if (now >= chargedWindowEnd) continue;
-        this.credits.set(userID, BLOCK_REQUESTS);
+        this.credits.set(userID, RATE_LIMIT_BLOCK_REQUESTS);
       }
     } finally {
       resolve();
@@ -49,6 +51,6 @@ export class DataRateLimit {
   }
 
   private denied(now: number): Result<never> {
-    return fail('rate_limited', 'Too many requests; retry later', { retryAt: now + PERIOD_MS });
+    return fail('rate_limited', RATE_LIMIT_MESSAGE, { retryAt: now + RATE_LIMIT_PERIOD_MS });
   }
 }

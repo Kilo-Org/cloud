@@ -120,12 +120,19 @@ function runAnnotateIn(dir, env) {
   spawnSync('mkdir', ['-p', bin, capture]);
   writeFileSync(
     join(bin, 'sleep'),
-    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CURL_CAPTURE/sleep"\nexit 0\n'
+    [
+      '#!/bin/sh',
+      'printf "%s\\n" "$*" >> "$CURL_CAPTURE/sleep"',
+      'printf "token=%s url=%s\\n" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN+set}" "${ACTIONS_ID_TOKEN_REQUEST_URL+set}" >> "$CURL_CAPTURE/sleep-env"',
+      'exit 0',
+      '',
+    ].join('\n')
   );
   writeFileSync(
     join(bin, 'curl'),
     [
       '#!/bin/sh',
+      'printf "token=%s url=%s\\n" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN+set}" "${ACTIONS_ID_TOKEN_REQUEST_URL+set}" >> "$CURL_CAPTURE/curl-env"',
       'printf "%s\\n" "$@" > "$CURL_CAPTURE/args"',
       'cat > "$CURL_CAPTURE/stdin"',
       'count=$(cat "$CURL_CAPTURE/count" 2>/dev/null || echo 0)',
@@ -164,6 +171,8 @@ function runAnnotateIn(dir, env) {
     stdin: read('stdin'),
     count: read('count'),
     sleeps: read('sleep').split('\n').filter(Boolean),
+    curlEnv: read('curl-env'),
+    sleepEnv: read('sleep-env'),
   };
 }
 
@@ -199,6 +208,28 @@ describe('axiom-deploy-annotation script', () => {
     assert.match(payload.description, new RegExp(`service=kilo-app sha=${SHA} version=1\\.2\\.3`));
     assert.equal(payload.url, 'https://example.invalid/run');
     assert.match(payload.time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  });
+
+  test('scrubs GitHub OIDC request environment variables before subprocesses', () => {
+    const token = 'oidc-request-token-secret';
+    const url = 'https://token.actions.githubusercontent.com/oidc-request?value=secret';
+    const { result, args, stdin, count, sleeps, curlEnv, sleepEnv } = runAnnotate({
+      ...BASE_ENV,
+      CURL_FAIL_ATTEMPTS: '1',
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: token,
+      ACTIONS_ID_TOKEN_REQUEST_URL: url,
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(count, '2', 'transient retry must exercise both curl and sleep stubs');
+    assert.deepEqual(sleeps, ['2']);
+    assert.equal(curlEnv, 'token= url=\n'.repeat(2), 'stubbed curl must see OIDC vars unset');
+    assert.equal(sleepEnv, 'token= url=\n', 'stubbed sleep must see OIDC vars unset');
+    for (const value of [token, url]) {
+      assert.ok(!result.stdout.includes(value), `stdout leaked ${value}`);
+      assert.ok(!result.stderr.includes(value), `stderr leaked ${value}`);
+      assert.ok(!args.includes(value), `curl args leaked ${value}`);
+      assert.ok(!stdin.includes(value), `curl stdin leaked ${value}`);
+    }
   });
 
   test('a missing token skips without calling Axiom', () => {

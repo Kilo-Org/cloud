@@ -3578,6 +3578,22 @@ export async function findUserIdByAuthProvider(
   return result?.kilo_user_id ?? null;
 }
 
+export type AuthProviderUserLookup = { userId: string; user: User | null };
+
+/**
+ * Resolves a provider identity to its user in one primary LEFT JOIN. A dangling provider row (a
+ * method whose user was deleted) still resolves its user id beside a null user, matching the
+ * serial provider-then-user reads without treating the provider as unlinked.
+ */
+export async function findUserByAuthProvider(
+  provider: AuthProviderId,
+  providerAccountId: string
+): Promise<AuthProviderUserLookup | null> {
+  const joined = await findProviderUserJoin(provider, providerAccountId);
+  if (!joined) return null;
+  return { userId: joined.kiloUserId, user: (joined.user as User | null) ?? null };
+}
+
 /**
  * Get all auth providers for a user by email.
  * Returns all providers the user has linked, categorized by type.

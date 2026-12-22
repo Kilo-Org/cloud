@@ -271,15 +271,17 @@ consuming a seat.
 
 1. The system MUST update the organization's seat count when
    processing an active subscription event.
-2. The organization's effective seat count MUST equal the highest
-   seat count among all purchase records that share the most recent
-   billing-period start date for that organization.
-3. The system MUST apply seat upgrades (higher count with a more
-   recent start date) within the same transaction that records
-   the purchase.
-4. The system MUST NOT apply seat downgrades within the same billing
-   period; the current higher seat count MUST be retained until a
-   new billing period begins.
+2. The organization's effective seat count MUST equal the seat count
+   of the most recently recorded non-terminal purchase record that
+   shares the most recent billing-period start date for that
+   organization.
+3. The system MUST apply seat upgrades and downgrades within the
+   same transaction that records the purchase, including decreases
+   within the same billing period.
+4. A delayed creation event MUST NOT override a newer purchase record
+   for the same subscription, and the organization's seat count MUST
+   immediately enforce the decreased count for invitations and role
+   promotions.
 5. The system MUST apply seat downgrades when a subscription event
    arrives with a more recent start date (new billing period).
 6. The system MUST handle out-of-order subscription events correctly
@@ -381,9 +383,11 @@ consuming a seat.
    is less than the number of seats currently in use.
 3. The system MUST apply prorated billing (immediate invoice) when
    increasing seats.
-4. The system MUST NOT prorate when decreasing seats; the decrease
-   takes effect at the end of the billing cycle. This applies to
-   both monthly and yearly billing cycles.
+4. The system MUST NOT prorate when decreasing seats. The requested
+   seat quantity is applied immediately and the organization's
+   enforceable seat capacity MUST reflect the decreased count
+   immediately, while existing over-quota members are not removed.
+   This applies to both monthly and yearly billing cycles.
 5. The system MUST support payment authentication challenges (e.g.,
    3D Secure) for seat increases that require additional
    verification, returning a client secret for frontend handling.

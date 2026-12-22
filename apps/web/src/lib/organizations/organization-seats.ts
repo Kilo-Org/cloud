@@ -390,6 +390,25 @@ async function handleSubscriptionEventInternal(
   const isSubscriptionActive = subscription.status === 'active';
 
   await db.transaction(async tx => {
+    // A delayed creation event can arrive after an update for the same
+    // subscription. Backdate its created_at so the update remains the latest
+    // row for seat derivation and getMostRecentSeatPurchase.
+    let createdAt: string | undefined;
+    if (isCreation) {
+      const [existing] = await tx
+        .select({ earliest: sql<string | null>`min(${organization_seats_purchases.created_at})` })
+        .from(organization_seats_purchases)
+        .where(
+          and(
+            eq(organization_seats_purchases.organization_id, meta.organizationId),
+            eq(organization_seats_purchases.subscription_stripe_id, subscription.id)
+          )
+        );
+      if (existing?.earliest) {
+        createdAt = new Date(new Date(existing.earliest).getTime() - 1).toISOString();
+      }
+    }
+
     const { rowCount } = await tx
       .insert(organization_seats_purchases)
       .values({
@@ -397,6 +416,7 @@ async function handleSubscriptionEventInternal(
         organization_id: meta.organizationId,
         seat_count: isSubscriptionEnded ? 0 : seatCount,
         amount_usd: isSubscriptionEnded ? 0 : amountUsd,
+        ...(createdAt ? { created_at: createdAt } : {}),
         expires_at: endDate.toISOString(),
         starts_at: startDate.toISOString(),
         // set undefined to autogen a key in the database if one is not supplied
@@ -433,16 +453,16 @@ async function handleSubscriptionEventInternal(
 
     // Sync from the active seat purchases to handle out-of-order subscription events
     // and delayed cancellations that overlap a replacement subscription.
-    const { seatCount: maxSeatsForSubPeriod, latestPeriodPurchaseCount } =
+    const { seatCount: effectiveSeatCount, latestPeriodPurchaseCount } =
       await syncOrganizationSeatCount(tx, meta.organizationId);
     logExceptInTest(
-      `setting seatCount to ${maxSeatsForSubPeriod} for organization ${meta.organizationId}`
+      `setting seatCount to ${effectiveSeatCount} for organization ${meta.organizationId}`
     );
 
     // send subscription updated email event..we only want to log and email if this
     // is the first seat purchase in the time period. e.g. we don't send emails when they update seats mid-month
     if (!isCreation && latestPeriodPurchaseCount === 1) {
-      handleSubscriptionUpdatedNonEssential(meta, maxSeatsForSubPeriod);
+      handleSubscriptionUpdatedNonEssential(meta, effectiveSeatCount);
     }
   });
 

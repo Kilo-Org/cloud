@@ -1,5 +1,11 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
-import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import {
+  assertInviteSeatCapacity,
+  handleSubscriptionEvent,
+  lockOrganizationInvites,
+} from '@/lib/organizations/organization-seats';
+import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
+import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import type { User, Organization } from '@kilocode/db/schema';
 import {
   organization_seats_purchases,
@@ -679,7 +685,7 @@ describe('Organization seat count tracking', () => {
     expect(updatedOrg.seat_count).toBe(15);
   });
 
-  test('should not downgrade seats until next billing cycle (more recent starts_at)', async () => {
+  test('should apply seat downgrades immediately within the same billing period', async () => {
     const baseTime = Math.floor(Date.now() / 1000);
 
     const firstSubscription = createMockSubscription({
@@ -744,7 +750,7 @@ describe('Organization seat count tracking', () => {
       .from(organizations)
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
-    expect(updatedOrg.seat_count).toBe(20);
+    expect(updatedOrg.seat_count).toBe(8);
 
     const nextBillingCycleSubscription = createMockSubscription({
       metadata: {
@@ -1029,17 +1035,14 @@ describe('Organization seat count tracking', () => {
     await handleSubscriptionEvent(firstSubscription, 'test-same-starts-1');
     await handleSubscriptionEvent(secondSubscription, 'test-same-starts-2');
 
-    // With same starts_at, the query will return one of them (database dependent)
-    // The important thing is that it uses the seat count from the most recent starts_at
     const updatedOrg = await db
       .select()
       .from(organizations)
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
 
-    // Should be either 10 or 15, depending on which record the database returns first
-    // when multiple records have the same starts_at
-    expect([10, 15]).toContain(updatedOrg.seat_count);
+    // The most recently recorded purchase in the billing period wins.
+    expect(updatedOrg.seat_count).toBe(15);
   });
 
   test('should maintain seat count consistency across transaction', async () => {
@@ -1205,6 +1208,129 @@ describe('Organization seat count tracking', () => {
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
     expect(updatedOrg.seat_count).toBe(25);
+  });
+
+  test('rejects invites immediately after a same-period downgrade to one seat', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    await db
+      .update(organizations)
+      .set({ plan: 'teams', require_seats: true })
+      .where(eq(organizations.id, testOrganization.id));
+
+    const initialSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '10',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 10,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(initialSubscription, 'test-downgrade-capacity-initial');
+
+    const downgradeSubscription = createMockSubscription({
+      id: initialSubscription.id,
+      metadata: initialSubscription.metadata,
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 1,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(downgradeSubscription, 'test-downgrade-capacity-to-1');
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(1);
+
+    await expect(
+      db.transaction(async tx => {
+        await lockOrganizationInvites(tx, testOrganization.id);
+        await assertInviteSeatCapacity(tx, testOrganization.id, 'member');
+      })
+    ).rejects.toThrow(ORGANIZATION_INVITE_SEAT_LIMIT_REACHED);
+  });
+
+  test('preserves latest seat count when a delayed creation event arrives after an update', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const subscriptionId = 'sub_delayed_creation';
+
+    const updateSubscription = createMockSubscription({
+      id: subscriptionId,
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '10',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 10,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(updateSubscription, 'test-delayed-creation-update');
+
+    const delayedCreation = createMockSubscription({
+      id: subscriptionId,
+      metadata: updateSubscription.metadata,
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 5,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(delayedCreation, 'test-delayed-creation-created', true);
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(10);
+
+    const mostRecentPurchase = await getMostRecentSeatPurchase(testOrganization.id);
+    expect(mostRecentPurchase?.seat_count).toBe(10);
   });
 
   test('should handle out-of-order subscription events correctly', async () => {

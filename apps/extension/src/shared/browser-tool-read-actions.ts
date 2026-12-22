@@ -712,27 +712,26 @@ interface AgentMaskBoxes {
   readonly boxes: readonly ScreenshotBox[];
 }
 
+const FRAME_LIST_UNREADABLE_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+
 /**
- * Probes the withheld frames and sensitive fields for an agent capture while
- * the screenshot itself is still being captured. The boxes are viewport-relative
+ * The boxes to mask for one frame inventory: the withheld frames and the
+ * readable frames' sensitive fields. The boxes are viewport-relative
  * (`DOM.getBoxModel` quads); the capture translates them into its coordinate
  * space once its geometry is known.
  */
-const readAgentMaskBoxes = async (
-  deps: BrowserReadActionDeps
+const maskBoxesForInventory = async (
+  deps: BrowserReadActionDeps,
+  inventory: AgentFrameInventory
 ): Promise<AgentMaskBoxes | { readonly error: string }> => {
   if (deps.agentScope === undefined) {
     return { boxes: [] };
   }
 
-  const inventory = await readAgentFrames(deps.session);
-
   if (!inventory.complete) {
     // An unread frame list cannot be masked: blacking out nothing would ship the very pixels scoping exists to hide.
-    return {
-      error:
-        'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-    };
+    return { error: FRAME_LIST_UNREADABLE_ERROR };
   }
 
   const { frames } = inventory;
@@ -753,6 +752,81 @@ const readAgentMaskBoxes = async (
   }
 
   return { boxes: [...maskedRegions.boxes, ...fields.boxes] };
+};
+
+interface AgentMaskProbe {
+  readonly inventory: AgentFrameInventory;
+  readonly probes: AgentMaskBoxes | { readonly error: string };
+}
+
+const readAgentMaskProbe = async (deps: BrowserReadActionDeps): Promise<AgentMaskProbe> => {
+  const inventory = await readAgentFrames(deps.session);
+
+  return { inventory, probes: await maskBoxesForInventory(deps, inventory) };
+};
+
+const sameAgentFrameInventory = (
+  first: AgentFrameInventory,
+  second: AgentFrameInventory
+): boolean => {
+  if (
+    first.complete !== second.complete ||
+    first.frames.length !== second.frames.length ||
+    first.childSessions.size !== second.childSessions.size
+  ) {
+    return false;
+  }
+
+  for (const [index, frame] of first.frames.entries()) {
+    const other = second.frames[index];
+
+    if (
+      other === undefined ||
+      other.id !== frame.id ||
+      other.origin !== frame.origin ||
+      other.parentId !== frame.parentId
+    ) {
+      return false;
+    }
+  }
+
+  for (const [frameId, sessionId] of first.childSessions) {
+    if (second.childSessions.get(frameId) !== sessionId) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
+const mergeMaskBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  if (first.length === 0) {
+    return second;
+  }
+
+  if (second.length === 0) {
+    return first;
+  }
+
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
+    }
+  }
+
+  return merged;
 };
 
 const maskAgentScreenshot = async (
@@ -1090,17 +1164,19 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     );
   }
 
+  const probeMaskBoxes = async (): Promise<
+    | { readonly ok: true; readonly probe: AgentMaskProbe }
+    | { readonly error: unknown; readonly ok: false }
+  > => {
+    try {
+      return { ok: true, probe: await readAgentMaskProbe(deps) };
+    } catch (error: unknown) {
+      return { error, ok: false };
+    }
+  };
+
   // The mask-box probes do not depend on the captured pixels; start them alongside capture instead of after it.
-  const probesPromise =
-    deps.agentScope === undefined
-      ? Promise.resolve()
-      : (async () => {
-          try {
-            return { ok: true as const, probes: await readAgentMaskBoxes(deps) };
-          } catch (error: unknown) {
-            return { error, ok: false as const };
-          }
-        })();
+  const probesPromise = deps.agentScope === undefined ? Promise.resolve() : probeMaskBoxes();
 
   const capturePromise = (async () => {
     const measured =
@@ -1131,18 +1207,63 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     return { clip, clipScale, data, geometry, requestedScale };
   })();
 
-  const [capture, probeSettled] = await Promise.all([capturePromise, probesPromise]);
+  // A frame can appear or change origin while the capture is in flight. Re-read the frame
+  // Tree once the pixels exist, and re-measure the mask from it whenever it differs from the probed list.
+  const verificationPromise =
+    deps.agentScope === undefined
+      ? Promise.resolve()
+      : (async () => {
+          await capturePromise;
+
+          try {
+            return { inventory: await readAgentFrames(deps.session), ok: true as const };
+          } catch (error: unknown) {
+            return { error, ok: false as const };
+          }
+        })();
+
+  const [capture, probeSettled, verified] = await Promise.all([
+    capturePromise,
+    probesPromise,
+    verificationPromise,
+  ]);
   const { clip, clipScale, data, geometry, requestedScale } = capture;
 
   if (data === undefined) {
     return fail('The browser did not return screenshot data.');
   }
 
+  if (verified !== undefined && !verified.ok) {
+    throw verified.error;
+  }
+
   if (probeSettled !== undefined && !probeSettled.ok) {
     throw probeSettled.error;
   }
 
-  const probes = probeSettled === undefined ? { boxes: [] } : probeSettled.probes;
+  let probes: AgentMaskBoxes | { readonly error: string } = { boxes: [] };
+
+  if (probeSettled !== undefined) {
+    const { probe: preProbe } = probeSettled;
+    const { probes: preProbeBoxes } = preProbe;
+
+    if ('error' in preProbeBoxes) {
+      probes = preProbeBoxes;
+    } else if (
+      verified !== undefined &&
+      !sameAgentFrameInventory(preProbe.inventory, verified.inventory)
+    ) {
+      const postProbes = await maskBoxesForInventory(deps, verified.inventory);
+
+      if ('error' in postProbes) {
+        return fail(postProbes.error);
+      }
+
+      probes = { boxes: mergeMaskBoxes(preProbeBoxes.boxes, postProbes.boxes) };
+    } else {
+      probes = preProbeBoxes;
+    }
+  }
 
   const mediaType = screenshotMediaType(type);
   const masked = await maskAgentScreenshot(deps, {

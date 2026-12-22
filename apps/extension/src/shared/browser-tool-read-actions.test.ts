@@ -833,6 +833,102 @@ describe('browser_take_screenshot', () => {
     };
   };
 
+  const frameTreeWithChild = (childOrigin: string | undefined): Record<string, unknown> => ({
+    frameTree: {
+      ...(childOrigin === undefined
+        ? {}
+        : {
+            childFrames: [
+              {
+                frame: {
+                  id: 'f1',
+                  parentId: 'main',
+                  securityOrigin: childOrigin,
+                  url: `${childOrigin}/widget`,
+                },
+              },
+            ],
+          }),
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://app.example.com',
+        url: 'https://app.example.com/dashboard',
+      },
+    },
+  });
+
+  const sessionChangingFramesOnCapture = (
+    before: Record<string, unknown>,
+    after: Record<string, unknown>
+  ): BrowserToolPageSession => {
+    let current = before;
+    const base = createSession({
+      boxes: { 99: { content: [0, 0, 100, 0, 100, 50, 0, 50], height: 50, width: 100 } },
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+
+    return {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'Page.captureScreenshot') {
+          current = after;
+        }
+
+        if (method === 'Page.getFrameTree') {
+          await base.session.send(method, params);
+
+          return current;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+  };
+
+  const captureAcrossFrameChange = async (
+    before: Record<string, unknown>,
+    after: Record<string, unknown>
+  ): Promise<{
+    readonly inputs: readonly ScreenshotMaskInput[];
+    readonly ok: boolean;
+  }> => {
+    const session = sessionChangingFramesOnCapture(before, after);
+    const { inputs, mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    return { inputs, ok: result.ok };
+  };
+
+  it('masks a frame inserted while the screenshot is being captured', async () => {
+    const { inputs, ok } = await captureAcrossFrameChange(
+      frameTreeWithChild(undefined),
+      frameTreeWithChild('https://pay.example.com')
+    );
+
+    expect(ok).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.boxes).toStrictEqual([{ height: 50, left: 0, top: 0, width: 100 }]);
+  });
+
+  it('masks a frame moved to another origin while the screenshot is being captured', async () => {
+    const { inputs, ok } = await captureAcrossFrameChange(
+      frameTreeWithChild('https://app.example.com'),
+      frameTreeWithChild('https://pay.example.com')
+    );
+
+    expect(ok).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.boxes).toStrictEqual([{ height: 50, left: 0, top: 0, width: 100 }]);
+  });
+
   it('starts mask-box probes while the screenshot capture is still pending', async () => {
     const base = createSession({
       frameTree: FRAME_TREE_WITH_PAY,

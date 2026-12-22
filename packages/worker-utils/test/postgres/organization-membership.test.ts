@@ -246,4 +246,22 @@ describe('findEffectiveOrganizationMemberRole', () => {
 
     await expectEffectiveRole({ kiloUserId, organizationId: childOrganizationId }, null);
   });
+
+  it('keeps an active service account working when a peer is suspended or deleted', async () => {
+    const activeUserId = await insertUser();
+    const suspendedUserId = await insertUser();
+    const deletedUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, activeUserId, 'member');
+    await insertMembership(organizationId, suspendedUserId, 'member');
+    await insertMembership(organizationId, deletedUserId, 'member');
+    await insertServiceAccount(organizationId, activeUserId, 'active');
+    await insertServiceAccount(organizationId, suspendedUserId, 'suspended');
+    await insertServiceAccount(organizationId, deletedUserId, 'active');
+    await softDeleteServiceAccount(deletedUserId);
+
+    await expectEffectiveRole({ kiloUserId: activeUserId, organizationId }, 'member');
+    await expectEffectiveRole({ kiloUserId: suspendedUserId, organizationId }, null);
+    await expectEffectiveRole({ kiloUserId: deletedUserId, organizationId }, null);
+  });
 });

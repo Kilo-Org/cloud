@@ -85,6 +85,14 @@ beforeAll(async () => {
     kilo_user_id text NOT NULL,
     role text NOT NULL
   )`);
+  await client.db.execute(sql`CREATE TEMP TABLE organization_service_accounts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id uuid NOT NULL,
+    kilo_user_id text NOT NULL,
+    name text NOT NULL,
+    status text NOT NULL DEFAULT 'active',
+    deleted_at timestamptz
+  )`);
   await client.db.execute(sql`CREATE TEMP TABLE cli_sessions_v2 (
     session_id text NOT NULL,
     kilo_user_id text NOT NULL,
@@ -121,6 +129,7 @@ beforeEach(async () => {
   await client.db.execute(sql`DELETE FROM shared_cloud_agent_sessions`);
   await client.db.execute(sql`DELETE FROM cli_sessions_v2`);
   await client.db.execute(sql`DELETE FROM cloud_agent_worktrees`);
+  await client.db.execute(sql`DELETE FROM organization_service_accounts`);
   await client.db.execute(sql`DELETE FROM kilocode_users`);
   await client.db.execute(sql`
     INSERT INTO kilocode_users (id, google_user_name) VALUES (${USER_ID}, 'Shared owner')

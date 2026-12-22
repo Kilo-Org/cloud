@@ -22,7 +22,7 @@ const ORG_ID = '11111111-1111-4111-8111-111111111111';
 
 type SelectStub = {
   from(): SelectStub;
-  where(): SelectStub;
+  where(...conditions: unknown[]): SelectStub;
   orderBy(): SelectStub;
   limit(): SelectStub;
   then(
@@ -92,7 +92,10 @@ function fakeStore(options: {
         from() {
           return select;
         },
-        where() {
+        where(...conditions: unknown[]) {
+          for (const condition of conditions) {
+            options.queries?.push(dialect.sqlToQuery(condition as SQL).sql);
+          }
           return select;
         },
         orderBy() {
@@ -212,6 +215,19 @@ describe('consent view pre-read', () => {
     expect(queries[0]).toContain('CASE WHEN');
     expect(queries[0]).toContain('passkey_credentials');
     expect(queries[0]).toContain('jsonb_agg');
+    expect(queries[0]).toContain('\"requires_review\" = false');
+  });
+
+  it('excludes review-bound consents from exactConsentedOrganizations', async () => {
+    const queries: string[] = [];
+    const fake = fakeStore({ queries });
+    const thirdParty = identityStoreThirdParty(fake.store, null, null);
+
+    await thirdParty.exactConsentedOrganizations('acc-1', 'client-1', ['kilo-mcp:catalog.read']);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toMatch(/\"requires_review\" = (?:false|\$\d+)/);
+    expect(queries[0]).toContain('\"status\" = ');
   });
 
   it('returns undefined for the step-up checks a fresh gate step-up short-circuits', async () => {
@@ -624,6 +640,9 @@ describe('grant consent folded statements', () => {
     expect(combined?.text).toContain('WITH existing_consent AS MATERIALIZED');
     expect(combined?.text).toContain('(SELECT id FROM existing_consent LIMIT 1)');
     expect(combined?.text).toContain('FOR SHARE');
+    expect(combined?.text).toMatch(
+      /existing_consent AS MATERIALIZED[\s\S]*?AND requires_review = false[\s\S]*?AND status = 'active' FOR SHARE/
+    );
     expect(fake.statements.some(statement => statement.text.includes('WITH pass AS'))).toBe(false);
   });
 

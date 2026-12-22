@@ -763,7 +763,8 @@ export const thirdPartyConsents = uts.table(
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.credential_status)`),
     // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL) over account_id,
-    // client_id, org_id, scopes, selected_sso_activation, service_account_id and resources.
+    // client_id, org_id, scopes, selected_sso_activation, service_account_id and resources,
+    // scoped to active reusable consents (`requires_review = false`).
     index('third_party_consents_client_idx').using('btree', table.clientId),
     foreignKey({
       columns: [table.accountId],

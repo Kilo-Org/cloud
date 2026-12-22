@@ -40,7 +40,7 @@ export function fakeMigrationClient(options: FakeMigrationClientOptions = {}): {
       applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
       return { rows: [] };
     }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
+    if (options.failOnCreate && /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/.test(text)) {
       throw new Error('interrupted index build');
     }
     return { rows: [] };

@@ -1079,6 +1079,20 @@
       "when": 1797884657084,
       "tag": "0153_pushed_authorization_requests_access",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1797884658084,
+      "tag": "0154_third_party_consents_reusable_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1797884659084,
+      "tag": "0155_third_party_consents_reusable_key_swap",
+      "breakpoints": true
     }
   ]
 }

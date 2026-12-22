@@ -255,7 +255,7 @@ describe('Drizzle declarations match the PostgreSQL catalog', () => {
       'btree',
       true,
       true,
-      "(status = 'active'::uts.credential_status)",
+      "((status = 'active'::uts.credential_status) AND (requires_review = false))",
       [
         ['account_id', 0],
         ['client_id', 0],

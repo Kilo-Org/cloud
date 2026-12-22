@@ -150,6 +150,7 @@ export async function grantConsent(
         AND selected_sso_activation IS NOT DISTINCT FROM ${selectedSso?.activation ?? null}::uuid
         AND service_account_id IS NOT DISTINCT FROM ${serviceAccountId}
         AND resources IS NOT DISTINCT FROM ${sql.param(resources)}::text[]
+        AND requires_review = false
         AND status = 'active' FOR SHARE
     ),
     gate AS (

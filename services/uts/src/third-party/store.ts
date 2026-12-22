@@ -641,6 +641,7 @@ function identityStoreThirdPartyWithRunner(
               sameResources(resources),
               isNull(thirdPartyConsents.selectedSsoActivation),
               isNull(thirdPartyConsents.serviceAccountId),
+              eq(thirdPartyConsents.requiresReview, false),
               eq(thirdPartyConsents.status, 'active')
             )
           );
@@ -714,6 +715,7 @@ function identityStoreThirdPartyWithRunner(
             AND ${sameResources(input.resources)}
             AND ${thirdPartyConsents.selectedSsoActivation} IS NULL
             AND ${thirdPartyConsents.serviceAccountId} IS NULL
+            AND ${thirdPartyConsents.requiresReview} = false
             AND ${thirdPartyConsents.status} = 'active'
         ) END AS exact_consented_organizations`);
       }

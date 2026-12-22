@@ -1690,19 +1690,84 @@ describe('consent', () => {
       [detailed.consentId]
     );
     expect(stored.rows).toEqual([{ requires_review: true }]);
+    // The consent picker does not treat a review-bound consent as step-up-exempt.
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE])).toEqual(
+      new Set()
+    );
+    const { rows } = await owner.query<{ id: string }>(
+      'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+      [session]
+    );
+    const browserSessionId = rows[0]?.id;
+    if (browserSessionId === undefined) throw new Error('expected the browser session');
+    const view = await thirdParty.readConsentView({
+      accountId,
+      clientId,
+      browserSessionId,
+      rpId: RP_ID,
+      scopes: [SCOPE],
+      organizations: true,
+      freshGateStepUp: true,
+      passkey: false,
+      exactConsentedOrganizations: true,
+    });
+    expect(view.exactConsentedOrganizations).toEqual(new Set());
 
-    // A plain consent the user gives for the same set stays reusable as before.
-    const otherClient = await client();
-    const plain = await thirdParty.grantConsent({ ...input, clientId: otherClient });
+    // Repeating the request neither reuses the review-bound consent nor collides with it: it
+    // writes a fresh gate pass, consent, audit row and security notice.
+    const repeated = await thirdParty.grantConsent({ ...input, requiresReview: true });
+    if (repeated.outcome !== 'granted')
+      throw new Error(`expected granted, got ${repeated.outcome}`);
+    expect(repeated.consentId).not.toBe(detailed.consentId);
+    expect(await auditRows(accountId)).toHaveLength(2);
+    const notices = await owner.query(
+      'SELECT kind, details FROM uts.notices WHERE account_id = $1 ORDER BY id',
+      [accountId]
+    );
+    expect(notices.rows).toEqual([
+      { kind: 'third_party_client_approved', details: { clientId } },
+      { kind: 'third_party_client_approved', details: { clientId } },
+    ]);
+
+    // A plain consent the user gives for the same set coexists with the active review-bound
+    // consents and stays reusable as before.
+    const plain = await thirdParty.grantConsent(input);
     if (plain.outcome !== 'granted') throw new Error(`expected granted, got ${plain.outcome}`);
+    expect(await find()).toBe(plain.consentId);
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE])).toEqual(
+      new Set([null])
+    );
     expect(
-      await thirdParty.findConsent({
-        accountId,
-        clientId: otherClient,
-        orgId: null,
-        scopes: [SCOPE],
-      })
+      await thirdParty.findConsent({ accountId, clientId, orgId: null, scopes: [SCOPE] })
     ).toBe(plain.consentId);
+  });
+
+  it('requires step-up when only a review-bound consent matches', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId, 20);
+    await owner.query(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, org_id, scopes, gate_pass_id, requires_review)
+       VALUES ($1, $2, NULL, $3, $4, true)`,
+      [accountId, clientId, [SCOPE], await insertGatePass(owner, accountId, 'third_party_approve')]
+    );
+    const input = {
+      environment,
+      sessionTokenHash: session,
+      clientId,
+      orgId: null,
+      scopes: [SCOPE],
+    };
+    expect(await thirdParty.grantConsent(input)).toEqual({ outcome: 'gate_required' });
+    expect(await thirdParty.grantConsent({ ...input, requiresReview: true })).toEqual({
+      outcome: 'gate_required',
+    });
+    const consentCount = await owner.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM uts.third_party_consents WHERE account_id = $1',
+      [accountId]
+    );
+    expect(consentCount.rows[0]?.count).toBe('1');
   });
 
   it('accepts only a canonical resource set and keeps one active consent per set', async () => {

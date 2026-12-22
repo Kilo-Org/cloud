@@ -17,6 +17,8 @@ import {
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_term_versions,
   cli_sessions_v2,
+  kiloclaw_instances,
+  shared_cloud_agent_sessions,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -31,6 +33,11 @@ import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 
 const mockAfterResponse = jest.fn(async (_work: () => void | Promise<void>) => {});
+const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
+
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
+}));
 
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
@@ -81,6 +88,7 @@ let testOrganization: Organization;
 describe('organization admin router', () => {
   beforeEach(() => {
     mockAfterResponse.mockClear();
+    mockDestroy.mockClear();
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
     getWorkOsGroup.mockReset();
@@ -2196,6 +2204,211 @@ describe('organization admin router', () => {
         } finally {
           process.env = previous;
           await cleanupHierarchy([parent.id, newParent.id, child.id], subjects);
+        }
+      });
+
+      it('clears child organization artifacts when a former parent member loses inherited access', async () => {
+        const parentOwner = await insertTestUser();
+        const childOwner = await insertTestUser();
+        const losingAdmin = await insertTestUser();
+        const retainedAdmin = await insertTestUser();
+        const parent = await createTestOrganization(
+          `Artifacts parent ${crypto.randomUUID()}`,
+          parentOwner.id,
+          0
+        );
+        const child = await createTestOrganization(
+          `Artifacts child ${crypto.randomUUID()}`,
+          childOwner.id,
+          0
+        );
+        const subjects = [parentOwner.id, childOwner.id, losingAdmin.id, retainedAdmin.id];
+        const previous = process.env;
+        let instanceIds: string[] = [];
+        const sessionIds = {
+          losing: `ses_${crypto.randomUUID()}`,
+          retained: `ses_${crypto.randomUUID()}`,
+        };
+        const shareIds = {
+          losing: crypto.randomUUID(),
+          retained: crypto.randomUUID(),
+        };
+        try {
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: parent.id })
+            .where(eq(organizations.id, child.id));
+          await db.insert(organization_memberships).values([
+            { organization_id: parent.id, kilo_user_id: losingAdmin.id, role: 'admin' },
+            { organization_id: parent.id, kilo_user_id: retainedAdmin.id, role: 'admin' },
+            { organization_id: child.id, kilo_user_id: retainedAdmin.id, role: 'admin' },
+          ]);
+
+          const [losingInstance, personalInstance, retainedInstance] = await db
+            .insert(kiloclaw_instances)
+            .values([
+              {
+                user_id: losingAdmin.id,
+                sandbox_id: `losing-${crypto.randomUUID()}`,
+                organization_id: child.id,
+              },
+              { user_id: losingAdmin.id, sandbox_id: `personal-${crypto.randomUUID()}` },
+              {
+                user_id: retainedAdmin.id,
+                sandbox_id: `retained-${crypto.randomUUID()}`,
+                organization_id: child.id,
+              },
+            ])
+            .returning({ id: kiloclaw_instances.id });
+          instanceIds = [losingInstance.id, personalInstance.id, retainedInstance.id];
+
+          await db.insert(cli_sessions_v2).values([
+            {
+              session_id: sessionIds.losing,
+              kilo_user_id: losingAdmin.id,
+              organization_id: child.id,
+              public_id: crypto.randomUUID(),
+            },
+            {
+              session_id: sessionIds.retained,
+              kilo_user_id: retainedAdmin.id,
+              organization_id: child.id,
+              public_id: crypto.randomUUID(),
+            },
+          ]);
+          await db.insert(shared_cloud_agent_sessions).values([
+            {
+              public_id: shareIds.losing,
+              kilo_user_id: losingAdmin.id,
+              organization_id: child.id,
+              session_id: sessionIds.losing,
+              cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+            },
+            {
+              public_id: shareIds.retained,
+              kilo_user_id: retainedAdmin.id,
+              organization_id: child.id,
+              session_id: sessionIds.retained,
+              cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+            },
+          ]);
+
+          process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
+          const caller = await createSessionCallerForUser(adminUser.id);
+          await caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: null,
+          });
+          await runScheduledAfterResponse();
+
+          const instances = await db
+            .select({
+              id: kiloclaw_instances.id,
+              destroyedAt: kiloclaw_instances.destroyed_at,
+            })
+            .from(kiloclaw_instances)
+            .where(inArray(kiloclaw_instances.id, instanceIds));
+          const destroyedAtById = new Map(instances.map(row => [row.id, row.destroyedAt]));
+          expect(destroyedAtById.get(losingInstance.id)).not.toBeNull();
+          expect(destroyedAtById.get(personalInstance.id)).toBeNull();
+          expect(destroyedAtById.get(retainedInstance.id)).toBeNull();
+          expect(mockDestroy).toHaveBeenCalledTimes(1);
+          expect(mockDestroy).toHaveBeenCalledWith(losingAdmin.id, losingInstance.id, {
+            reason: 'org_member_cleanup',
+          });
+
+          const sessions = await db
+            .select({
+              sessionId: cli_sessions_v2.session_id,
+              publicId: cli_sessions_v2.public_id,
+            })
+            .from(cli_sessions_v2)
+            .where(inArray(cli_sessions_v2.session_id, [sessionIds.losing, sessionIds.retained]));
+          const publicIdBySession = new Map(sessions.map(row => [row.sessionId, row.publicId]));
+          expect(publicIdBySession.get(sessionIds.losing)).toBeNull();
+          expect(publicIdBySession.get(sessionIds.retained)).not.toBeNull();
+
+          const shares = await db
+            .select({
+              publicId: shared_cloud_agent_sessions.public_id,
+              revokedAt: shared_cloud_agent_sessions.revoked_at,
+            })
+            .from(shared_cloud_agent_sessions)
+            .where(
+              inArray(shared_cloud_agent_sessions.public_id, [shareIds.losing, shareIds.retained])
+            );
+          const revokedAtByShare = new Map(shares.map(row => [row.publicId, row.revokedAt]));
+          expect(revokedAtByShare.get(shareIds.losing)).not.toBeNull();
+          expect(revokedAtByShare.get(shareIds.retained)).toBeNull();
+        } finally {
+          process.env = previous;
+          await db
+            .delete(shared_cloud_agent_sessions)
+            .where(
+              inArray(shared_cloud_agent_sessions.public_id, [shareIds.losing, shareIds.retained])
+            );
+          await db
+            .delete(cli_sessions_v2)
+            .where(inArray(cli_sessions_v2.session_id, [sessionIds.losing, sessionIds.retained]));
+          if (instanceIds.length > 0) {
+            await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.id, instanceIds));
+          }
+          await cleanupHierarchy([parent.id, child.id], subjects);
+        }
+      });
+
+      it('refuses a hierarchy change when an affected former parent member is hold-enrolled', async () => {
+        const parentOwner = await insertTestUser();
+        const childOwner = await insertTestUser();
+        const heldAdmin = await insertTestUser();
+        const parent = await createTestOrganization(
+          `Held parent ${crypto.randomUUID()}`,
+          parentOwner.id,
+          0
+        );
+        const child = await createTestOrganization(
+          `Held child ${crypto.randomUUID()}`,
+          childOwner.id,
+          0
+        );
+        const subjects = [parentOwner.id, childOwner.id, heldAdmin.id];
+        const previous = process.env;
+        try {
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: parent.id })
+            .where(eq(organizations.id, child.id));
+          await db.insert(organization_memberships).values({
+            organization_id: parent.id,
+            kilo_user_id: heldAdmin.id,
+            role: 'admin',
+          });
+          await db.insert(uts_web_authority_versions).values({
+            stream: 'user',
+            subject: heldAdmin.id,
+            source_version: 40,
+            hold_required: true,
+          });
+
+          process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
+          const caller = await createSessionCallerForUser(adminUser.id);
+          await expect(
+            caller.organizations.admin.setParent({
+              organizationId: child.id,
+              parentOrganizationId: null,
+            })
+          ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+          const [row] = await db
+            .select({ parentOrganizationId: organizations.parent_organization_id })
+            .from(organizations)
+            .where(eq(organizations.id, child.id));
+          expect(row.parentOrganizationId).toBe(parent.id);
+          await expect(authorityRows(heldAdmin.id)).resolves.toEqual([]);
+          expect(mockAfterResponse).not.toHaveBeenCalled();
+        } finally {
+          process.env = previous;
+          await cleanupHierarchy([parent.id, child.id], subjects);
         }
       });
 

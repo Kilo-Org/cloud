@@ -17073,72 +17073,6 @@
     ],
     "searchBlob": "cloudEnvironments.setupRuns.agent.recordVerification Record reported smoke check results alongside observed preparation, revision and network facts. cloudenvironments setupruns agent recordverification runid childsessionid results runId childSessionId results"
   },
-  "cloudEnvironments.setupRuns.agent.requestNetworkHosts": {
-    "path": "cloudEnvironments.setupRuns.agent.requestNetworkHosts",
-    "kind": "mutation",
-    "summary": "Recommend required hosts from the setup discovery audit or a bound verification audit for user approval before restricted verification.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "runId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "childSessionId": {
-          "type": "string",
-          "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "auditCursor": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "hosts": {
-          "minItems": 1,
-          "maxItems": 20,
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "host": {
-                "type": "string",
-                "maxLength": 254,
-                "pattern": "^[A-Za-z0-9.-]+$"
-              },
-              "reason": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 500
-              }
-            },
-            "required": [
-              "host",
-              "reason"
-            ],
-            "additionalProperties": false
-          }
-        }
-      },
-      "required": [
-        "runId",
-        "hosts"
-      ],
-      "additionalProperties": false
-    },
-    "tags": [
-      "cloudenvironments",
-      "setupruns",
-      "agent",
-      "requestnetworkhosts",
-      "runid",
-      "childsessionid",
-      "auditcursor",
-      "hosts"
-    ],
-    "searchBlob": "cloudEnvironments.setupRuns.agent.requestNetworkHosts Recommend required hosts from the setup discovery audit or a bound verification audit for user approval before restricted verification. cloudenvironments setupruns agent requestnetworkhosts runid childsessionid auditcursor hosts runId childSessionId auditCursor hosts"
-  },
   "cloudEnvironments.setupRuns.agent.requestSecrets": {
     "path": "cloudEnvironments.setupRuns.agent.requestSecrets",
     "kind": "mutation",
@@ -17290,7 +17224,7 @@
   "cloudEnvironments.setupRuns.agent.updateDraft": {
     "path": "cloudEnvironments.setupRuns.agent.updateDraft",
     "kind": "mutation",
-    "summary": "Save setup script, variables, generated secrets, sandbox allocation or required hosts in the authorized draft.",
+    "summary": "Save setup script, variables, generated secrets, or sandbox allocation in the authorized draft.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -17379,15 +17313,6 @@
               "type": "null"
             }
           ]
-        },
-        "requiredHosts": {
-          "maxItems": 50,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "maxLength": 254,
-            "pattern": "^[A-Za-z0-9.-]+$"
-          }
         }
       },
       "required": [
@@ -17406,10 +17331,9 @@
       "script",
       "plainvars",
       "secrets",
-      "sandboxallocation",
-      "requiredhosts"
+      "sandboxallocation"
     ],
-    "searchBlob": "cloudEnvironments.setupRuns.agent.updateDraft Save setup script, variables, generated secrets, sandbox allocation or required hosts in the authorized draft. cloudenvironments setupruns agent updatedraft runid expectedrevision script plainvars secrets sandboxallocation requiredhosts runId expectedRevision script plainVars secrets sandboxAllocation requiredHosts"
+    "searchBlob": "cloudEnvironments.setupRuns.agent.updateDraft Save setup script, variables, generated secrets, or sandbox allocation in the authorized draft. cloudenvironments setupruns agent updatedraft runid expectedrevision script plainvars secrets sandboxallocation runId expectedRevision script plainVars secrets sandboxAllocation"
   },
   "cloudEnvironments.setupRuns.buildSnapshot": {
     "path": "cloudEnvironments.setupRuns.buildSnapshot",

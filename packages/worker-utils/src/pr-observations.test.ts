@@ -160,4 +160,29 @@ describe('reducePrObservations', () => {
     reducePrObservations(null, head, events);
     expect(safeParse).toHaveBeenCalledTimes(1);
   });
+
+  it('persists compact check and thread summary counts alongside the raw arrays', () => {
+    const state = reducePrObservations(null, head, [
+      checkEvent(1, 'build'),
+      checkEvent(2, 'lint'),
+      threadEvent({ rootId: '100', threadId: 'T1', state: 'unresolved' }),
+      threadEvent({ rootId: '101', threadId: 'T2', state: 'resolved' }),
+    ]);
+    expect(state?.summary).toEqual({
+      checks: { total: 2, failed: 0, passed: 2, pending: 0, skipped: 0, unknown: 0 },
+      unresolvedThreads: 1,
+      hasUnknownThread: false,
+    });
+
+    const unknownThread = reducePrObservation(
+      null,
+      head,
+      threadEvent({ rootId: null, threadId: null })
+    );
+    expect(unknownThread?.summary).toEqual({
+      checks: null,
+      unresolvedThreads: null,
+      hasUnknownThread: true,
+    });
+  });
 });

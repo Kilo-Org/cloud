@@ -26,6 +26,7 @@ import {
   prObservationIdSchema,
   prObservationsSchema,
   reducePrObservations,
+  withPrObservationSummary,
   type PrObservationEvent,
   type PrObservations,
   type PrUnavailableReason,
@@ -519,7 +520,7 @@ export async function fetchPullRequestObservations(
   if (mergeability) working.mergeability = mergeability;
 
   return {
-    observations: prObservationsSchema.parse(working),
+    observations: prObservationsSchema.parse(withPrObservationSummary(working)),
     reviewDecision: reviews?.reviewDecision ?? null,
     reviewDecisionFetched: reviewsResult.status === 'fulfilled',
   };

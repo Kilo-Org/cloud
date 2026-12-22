@@ -4,6 +4,7 @@ import * as shared from '@kilocode/app-shared/cloud-agent';
 export {
   PR_OBSERVATION_LIMIT,
   getPrObservationSummary,
+  prObservationStoredSummarySchema,
   prCheckRunStatusSchema,
   prCommitStatusStateSchema,
   prMergeabilitySchema,
@@ -15,8 +16,11 @@ export {
   prObservationsSchema,
   prThreadStateSchema,
   prUnavailableReasonSchema,
+  summarizePrObservations,
+  withPrObservationSummary,
   type PrMergeability,
   type PrObservationSummary,
+  type PrObservationStoredSummary,
   type PrObservations,
   type PrUnavailableReason,
 } from '@kilocode/app-shared/cloud-agent';
@@ -373,7 +377,7 @@ export function reducePrObservations(
     }
     stateIsValid = true;
   }
-  return state;
+  return state === null ? null : shared.withPrObservationSummary(state);
 }
 
 export function reducePrObservation(
@@ -390,8 +394,9 @@ export function reducePrObservation(
         checksTruncated: raw != null,
         threadsTruncated: raw != null,
       };
+  const finish = () => shared.withPrObservationSummary(state);
   if (event.kind === 'check') {
-    if (event.sha !== currentHeadSha?.toLowerCase()) return parsed.success ? state : null;
+    if (event.sha !== currentHeadSha?.toLowerCase()) return parsed.success ? finish() : null;
     if (state.headSha !== event.sha) {
       state.headSha = event.sha;
       state.checks = [];
@@ -408,10 +413,10 @@ export function reducePrObservation(
     if (old) {
       const nextId = BigInt(next.id);
       const oldId = BigInt(old.id);
-      if (nextId < oldId || (nextId === oldId && next.attempt < old.attempt)) return state;
+      if (nextId < oldId || (nextId === oldId && next.attempt < old.attempt)) return finish();
       if (nextId === oldId && next.attempt === old.attempt) {
-        if (old.at && (!next.at || Date.parse(next.at) < Date.parse(old.at))) return state;
-        if (next.at === old.at && next.phase < old.phase) return state;
+        if (old.at && (!next.at || Date.parse(next.at) < Date.parse(old.at))) return finish();
+        if (next.at === old.at && next.phase < old.phase) return finish();
         if (next.at === old.at && next.phase === old.phase) {
           next.failed ||= old.failed;
           if (old.failed || old.outcome === 'failed') {
@@ -423,7 +428,7 @@ export function reducePrObservation(
       state.checks[index] = next;
     } else if (state.checks.length < shared.PR_OBSERVATION_LIMIT) state.checks.push(next);
     else state.checksTruncated = true;
-    return state;
+    return finish();
   }
   state.threadsObserved = true;
   const old = state.threads.find(
@@ -433,7 +438,7 @@ export function reducePrObservation(
   );
   if (!event.rootId && !old) {
     state.threadsUnknown = true;
-    return state;
+    return finish();
   }
   if (old) {
     if (event.fromComment) {
@@ -441,7 +446,7 @@ export function reducePrObservation(
         old.state = 'unknown';
         state.threadsTruncated = true;
       }
-      return state;
+      return finish();
     }
     if (event.threadId) old.threadId = event.threadId;
     // GitHub supplies no resolution revision; this cache reflects the last received action.
@@ -451,5 +456,5 @@ export function reducePrObservation(
       state.threads.push({ rootId: event.rootId, threadId: event.threadId, state: event.state });
     else state.threadsTruncated = true;
   }
-  return state;
+  return finish();
 }

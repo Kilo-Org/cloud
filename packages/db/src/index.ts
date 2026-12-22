@@ -95,8 +95,10 @@ export {
   type WaiveTerminalRenewalFailureInput,
 } from './kiloclaw-terminal-renewal-failure-repository';
 export {
+  compactPrObservationsSql,
   createSessionAssociatedPr,
   sessionAssociatedPr,
+  sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
   type SessionAssociatedPrQueryOptions,

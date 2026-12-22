@@ -29,6 +29,12 @@ import {
 } from './egress-audit';
 
 export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+export {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  meetsCloudAgentMinimumBalance,
+} from '@kilocode/app-shared/cloud-agent';
 
 const UnconfirmedSessionRegistrationResponseSchema = z.object({
   error: z.object({

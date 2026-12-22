@@ -9,7 +9,13 @@ import {
   WORKTREE_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
 
-import { cloudAgentFileLabel } from './cloud-agent';
+import {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  cloudAgentFileLabel,
+  meetsCloudAgentMinimumBalance,
+} from './cloud-agent';
 
 describe('cloudAgentFileLabel', () => {
   it('strips a personal session workspace root', () => {
@@ -128,5 +134,20 @@ describe('cloudAgentFileLabel', () => {
     expect(
       cloudAgentFileLabel(`/workspace/user-1/worktrees/${WORKTREE_ID_PREFIX}${uuid}/src/a.ts`)
     ).toBe('src/a.ts');
+  });
+});
+
+describe('Cloud Agent minimum balance contract', () => {
+  it('derives the microdollar floor and refusal message from the dollar threshold', () => {
+    expect(CLOUD_AGENT_MIN_BALANCE_DOLLARS).toBe(1);
+    expect(CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS).toBe(1_000_000);
+    expect(CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE).toBe(
+      'Insufficient credits: $1 minimum required'
+    );
+  });
+
+  it('admits the threshold exactly and refuses below it', () => {
+    expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS)).toBe(true);
+    expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS - 0.01)).toBe(false);
   });
 });

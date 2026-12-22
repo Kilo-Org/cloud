@@ -100,6 +100,23 @@ export type WebSearchPreference = z.infer<typeof webSearchPreferenceSchema>;
 
 export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';
 
+/**
+ * Canonical minimum balance floor ($1) enforced by the Cloud Agent worker,
+ * backend admission, and web balance/eligibility gates.
+ */
+export const CLOUD_AGENT_MIN_BALANCE_DOLLARS = 1;
+
+/** The canonical minimum balance floor expressed in microdollars. */
+export const CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS = CLOUD_AGENT_MIN_BALANCE_DOLLARS * 1_000_000;
+
+/** The 402 refusal text derived from the canonical minimum balance floor. */
+export const CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE = `Insufficient credits: $${CLOUD_AGENT_MIN_BALANCE_DOLLARS} minimum required`;
+
+/** Whether a dollar-denominated balance meets the canonical minimum floor. */
+export function meetsCloudAgentMinimumBalance(balanceDollars: number): boolean {
+  return balanceDollars >= CLOUD_AGENT_MIN_BALANCE_DOLLARS;
+}
+
 /** The stable failure-responsibility taxonomy shared across services. */
 export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
   'platform',

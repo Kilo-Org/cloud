@@ -24,10 +24,11 @@ import {
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
+import { runAfterResponse } from '@/lib/after-response';
 import {
-  deleteWorkerTrigger,
-  isWebhookAgentConfigured,
-} from '@/lib/webhook-agent/webhook-agent-client';
+  completeWebhookTriggerCleanup,
+  enqueueWebhookTriggerCleanups,
+} from '@/lib/webhook-agent/trigger-cleanup';
 import {
   credentialResetAuthorityEvent,
   enqueueUserAuthority,
@@ -131,8 +132,8 @@ export async function resetAccountToMagicLink(
     // pre-reset account, and leaving the row lets its completion reattach a
     // provider after the reset.
     await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
-    // Personal triggers and delivery tokens are attacker-controlled automation
-    // and notification endpoints: a reset must not leave them behind.
+    // Personal triggers and delivery tokens are account-scoped automation and
+    // notification endpoints: a reset removes them with the account's methods.
     const removedTriggers = await tx
       .delete(cloud_agent_webhook_triggers)
       .where(
@@ -142,6 +143,10 @@ export async function resetAccountToMagicLink(
         )
       )
       .returning({ trigger_id: cloud_agent_webhook_triggers.trigger_id });
+    await enqueueWebhookTriggerCleanups(
+      tx,
+      removedTriggers.map(row => ({ userId: kiloUserId, triggerId: row.trigger_id }))
+    );
     await tx.delete(user_push_tokens).where(eq(user_push_tokens.user_id, kiloUserId));
     await tx.delete(user_activity_tokens).where(eq(user_activity_tokens.user_id, kiloUserId));
     // Delegated credentials prove the removed methods, not the mailbox: the
@@ -313,25 +318,20 @@ export async function resetAccountToMagicLink(
 
   if (!outcome) return null;
 
-  if (outcome.removedTriggerIds.length > 0 && isWebhookAgentConfigured()) {
-    for (const triggerId of outcome.removedTriggerIds) {
-      try {
-        await deleteWorkerTrigger(kiloUserId, undefined, triggerId);
-      } catch (error) {
-        console.warn(
-          '[account-recovery] Failed to delete worker trigger after recovery:',
-          triggerId,
-          error
-        );
-      }
-    }
-  }
-
   for (const sessionId of outcome.revokedSessionIds) {
     invalidateDeviceSession(sessionId);
   }
 
   await scheduleDeviceSessionRealtimeClose({ kiloUserId });
+
+  if (outcome.removedTriggerIds.length > 0) {
+    const triggerIds = outcome.removedTriggerIds;
+    await runAfterResponse(async () => {
+      await Promise.allSettled(
+        triggerIds.map(triggerId => completeWebhookTriggerCleanup(kiloUserId, triggerId))
+      );
+    });
+  }
 
   return {
     removedProviders: outcome.removedProviders,

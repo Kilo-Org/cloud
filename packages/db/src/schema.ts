@@ -6629,6 +6629,31 @@ export const webhook_event_signatures = pgTable(
 // Registry for webhook triggers - PostgreSQL is listing/ownership index only
 // Authoritative config data lives in the worker's TriggerDO
 
+// Durable queue for personal worker triggers whose registry rows were removed
+// together with their account reset. Rows are retried by the cleanup cron
+// until the worker confirms deletion.
+export const cloud_agent_webhook_trigger_cleanups = pgTable(
+  'cloud_agent_webhook_trigger_cleanups',
+  {
+    id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    user_id: text('user_id').notNull(),
+    trigger_id: text('trigger_id').notNull(),
+    attempts: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_cloud_agent_webhook_trigger_cleanups_user_trigger').on(
+      table.user_id,
+      table.trigger_id
+    ),
+    index('IDX_cloud_agent_webhook_trigger_cleanups_next_attempt_at').on(table.next_attempt_at),
+  ]
+);
+
 export const cloud_agent_webhook_triggers = pgTable(
   'cloud_agent_webhook_triggers',
   {

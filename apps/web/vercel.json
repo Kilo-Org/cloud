@@ -311,6 +311,11 @@
       "schedule": "43 * * * *",
       "path": "/api/cron/cleanup-github-signing-keys",
       "requestMethod": "GET"
+    },
+    "cleanup-webhook-triggers": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/cleanup-webhook-triggers",
+      "requestMethod": "GET"
     }
   },
   "build": {

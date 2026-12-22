@@ -51,6 +51,7 @@ import {
   cloud_agent_feedback,
   code_indexing_manifest,
   code_indexing_search,
+  cloud_agent_webhook_trigger_cleanups,
   cloud_agent_webhook_triggers,
   user_admin_notes,
   magic_link_tokens,
@@ -472,6 +473,7 @@ describe('User', () => {
     await db.delete(operation_ledgers);
     await db.delete(analytics_event_outbox);
     await db.delete(device_session_realtime_closes);
+    await db.delete(cloud_agent_webhook_trigger_cleanups);
     await db.delete(user_data_export_parts);
     await db.delete(user_data_export_outbox);
     await db.delete(user_data_exports);
@@ -5931,6 +5933,30 @@ describe('User', () => {
           .from(device_session_realtime_closes)
           .where(inArray(device_session_realtime_closes.id, [userClose.id, otherClose.id]))
       ).toEqual([expect.objectContaining({ id: otherClose.id })]);
+    });
+
+    it('deletes queued trigger cleanup rows for the deleted user and keeps another user row', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const [userCleanup, otherCleanup] = await db
+        .insert(cloud_agent_webhook_trigger_cleanups)
+        .values([
+          { user_id: user.id, trigger_id: 'deleted-user-trigger' },
+          { user_id: otherUser.id, trigger_id: 'other-user-trigger' },
+        ])
+        .returning();
+      if (!userCleanup || !otherCleanup) throw new Error('Failed to seed cleanup rows');
+
+      await softDeleteUser(user.id);
+
+      expect(
+        await db
+          .select()
+          .from(cloud_agent_webhook_trigger_cleanups)
+          .where(
+            inArray(cloud_agent_webhook_trigger_cleanups.id, [userCleanup.id, otherCleanup.id])
+          )
+      ).toEqual([expect.objectContaining({ id: otherCleanup.id })]);
     });
 
     it("deletes the user's activity tokens and leaves other users' tokens", async () => {

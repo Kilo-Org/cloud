@@ -1,6 +1,7 @@
 import '@/tests/setup/mock-device-session-realtime';
 import { randomUUID } from 'node:crypto';
 import {
+  cloud_agent_webhook_trigger_cleanups,
   cloud_agent_webhook_triggers,
   device_sessions,
   kilocode_users,
@@ -103,6 +104,9 @@ afterEach(async () => {
   await db
     .delete(uts_web_authority_versions)
     .where(inArray(uts_web_authority_versions.subject, subjects));
+  await db
+    .delete(cloud_agent_webhook_trigger_cleanups)
+    .where(inArray(cloud_agent_webhook_trigger_cleanups.user_id, subjects));
 });
 
 async function insertRecoverableAccount({ withEmailMethod }: { withEmailMethod: boolean }) {
@@ -657,18 +661,31 @@ describe('personal triggers and delivery tokens a reset removes', () => {
       },
     ]);
 
+    const order: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    jest.mocked(scheduleDeviceSessionRealtimeClose).mockImplementationOnce(async () => {
+      order.push('device-session-close');
+    });
     let triggerRowsAtWorkerDelete: Array<{ id: string }> = [];
     mockDeleteWorkerTrigger.mockImplementation(async (_userId, _organizationId, triggerId) => {
+      order.push(`worker-trigger-delete:${triggerId}`);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
       triggerRowsAtWorkerDelete = await db
         .select({ id: cloud_agent_webhook_triggers.id })
         .from(cloud_agent_webhook_triggers)
         .where(eq(cloud_agent_webhook_triggers.trigger_id, triggerId));
+      inFlight -= 1;
       return { success: true };
     });
 
     await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
 
     expect(triggerRowsAtWorkerDelete).toEqual([]);
+    expect(order[0]).toBe('device-session-close');
+    expect(maxInFlight).toBe(2);
     expect(mockDeleteWorkerTrigger).toHaveBeenCalledTimes(2);
     expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
       user.id,
@@ -680,6 +697,12 @@ describe('personal triggers and delivery tokens a reset removes', () => {
       undefined,
       `personal-scheduled-${user.id}`
     );
+    expect(
+      await db
+        .select()
+        .from(cloud_agent_webhook_trigger_cleanups)
+        .where(eq(cloud_agent_webhook_trigger_cleanups.user_id, user.id))
+    ).toEqual([]);
 
     const remainingTriggers = await db
       .select({ trigger_id: cloud_agent_webhook_triggers.trigger_id })
@@ -707,7 +730,7 @@ describe('personal triggers and delivery tokens a reset removes', () => {
     expect(remainingActivityTokens).toEqual([{ token: `other-widget-${other.id}` }]);
   });
 
-  it('keeps the recovery committed when worker trigger deletion fails', async () => {
+  it('keeps the recovery committed and queues a retry when worker trigger deletion rejects', async () => {
     const { user } = await insertRecoverableAccount({ withEmailMethod: false });
     const triggerId = `personal-failing-worker-${user.id}`;
     await db.insert(cloud_agent_webhook_triggers).values({
@@ -725,12 +748,45 @@ describe('personal triggers and delivery tokens a reset removes', () => {
     }
     expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(user.id, undefined, triggerId);
     expect(await methodsOf(user.id)).toEqual([expect.objectContaining({ provider: 'email' })]);
+    expect(
+      await db
+        .select()
+        .from(cloud_agent_webhook_trigger_cleanups)
+        .where(eq(cloud_agent_webhook_trigger_cleanups.user_id, user.id))
+    ).toEqual([expect.objectContaining({ trigger_id: triggerId, attempts: 1 })]);
   });
 
-  it('does not call the worker when webhook agents are not configured', async () => {
+  it('keeps the recovery committed and queues a retry on an unsuccessful worker result', async () => {
     const { user } = await insertRecoverableAccount({ withEmailMethod: false });
+    const triggerId = `personal-worker-error-${user.id}`;
     await db.insert(cloud_agent_webhook_triggers).values({
-      trigger_id: `personal-unconfigured-${user.id}`,
+      trigger_id: triggerId,
+      user_id: user.id,
+      github_repo: 'owner/personal',
+    });
+    mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: false, error: 'worker unavailable' });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(user.id, undefined, triggerId);
+    expect(await methodsOf(user.id)).toEqual([expect.objectContaining({ provider: 'email' })]);
+    expect(
+      await db
+        .select()
+        .from(cloud_agent_webhook_trigger_cleanups)
+        .where(eq(cloud_agent_webhook_trigger_cleanups.user_id, user.id))
+    ).toEqual([expect.objectContaining({ trigger_id: triggerId, attempts: 1 })]);
+  });
+
+  it('queues trigger cleanup when webhook agents are not configured', async () => {
+    const { user } = await insertRecoverableAccount({ withEmailMethod: false });
+    const triggerId = `personal-unconfigured-${user.id}`;
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
       user_id: user.id,
       github_repo: 'owner/personal',
     });
@@ -739,6 +795,12 @@ describe('personal triggers and delivery tokens a reset removes', () => {
     await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
 
     expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(
+      await db
+        .select()
+        .from(cloud_agent_webhook_trigger_cleanups)
+        .where(eq(cloud_agent_webhook_trigger_cleanups.user_id, user.id))
+    ).toEqual([expect.objectContaining({ trigger_id: triggerId, attempts: 0 })]);
   });
 
   it('leaves personal triggers and delivery tokens intact when the reset aborts', async () => {
@@ -785,6 +847,12 @@ describe('personal triggers and delivery tokens a reset removes', () => {
         .from(user_activity_tokens)
         .where(eq(user_activity_tokens.user_id, user.id))
     ).toEqual([{ token: `recovery-aborted-widget-${user.id}` }]);
+    expect(
+      await db
+        .select()
+        .from(cloud_agent_webhook_trigger_cleanups)
+        .where(eq(cloud_agent_webhook_trigger_cleanups.user_id, user.id))
+    ).toEqual([]);
     expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
   });
 });

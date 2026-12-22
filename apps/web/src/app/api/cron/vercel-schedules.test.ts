@@ -19,6 +19,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('retries queued worker trigger cleanups on a schedule', () => {
+    expect(vercelConfig.schedules['cleanup-webhook-triggers']).toEqual({
+      schedule: '*/5 * * * *',
+      path: '/api/cron/cleanup-webhook-triggers',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules each path once', () => {
     const paths = schedules.map(schedule => schedule.path);
 

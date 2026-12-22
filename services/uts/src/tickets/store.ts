@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { byteaParameter } from '../bff/session-queries';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
+import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../grants/refresh-queries';
 import {
   noPersonalGrantSso,
   resolvePersonalGrantSso,
@@ -16,7 +17,7 @@ import {
   type AuthorityPorts,
 } from '../sso-authority/ports';
 import { issueGrantTicket, issueScopedGrantTicket } from './issue';
-import { liveRefreshGrant, scopedTicketTargetAllowed, ticketEligibility } from './predicates';
+import { issuableRefreshGrant, scopedTicketTargetAllowed, ticketEligibility } from './predicates';
 import { redeemTicket } from './redeem';
 
 /** One-time tickets and their audit rows are committed in the same transaction. */
@@ -35,7 +36,14 @@ export type IssueTicketInput = {
 
 export type IssueTicketResult =
   | { outcome: 'issued'; expiresAt: Date }
-  | { outcome: 'invalid_grant' | 'invalid_target' | 'dpop_mismatch' | 'dpop_replay' };
+  | {
+      outcome:
+        | 'invalid_grant'
+        | 'invalid_target'
+        | 'dpop_mismatch'
+        | 'dpop_replay'
+        | 'temporarily_unavailable';
+    };
 
 /**
  * A ticket for an audience a ticket scope mapping names (migration `0050_grant_scope_tickets.sql`):
@@ -110,7 +118,7 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
         eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
         eq(refreshGrants.id, input.grantId),
         eq(refreshGrants.clientId, input.clientId),
-        liveRefreshGrant
+        issuableRefreshGrant
       )
     );
   return row ?? null;
@@ -143,8 +151,9 @@ export function identityStoreTickets(
     async issue(input) {
       const prefetched = await issueAuthority(input, null);
       if (prefetched === null) return { outcome: 'invalid_grant' };
-      return store.transaction(tx =>
-        issueGrantTicket(tx, input, prefetched.authority, prefetched.personal)
+      return store.transaction(
+        tx => issueGrantTicket(tx, input, prefetched.authority, prefetched.personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
     async issueForScope(input) {
@@ -153,8 +162,9 @@ export function identityStoreTickets(
       }
       const prefetched = await issueAuthority(input, input.orgId);
       if (prefetched === null) return { outcome: 'invalid_grant' };
-      return store.transaction(tx =>
-        issueScopedGrantTicket(tx, input, prefetched.authority, prefetched.personal)
+      return store.transaction(
+        tx => issueScopedGrantTicket(tx, input, prefetched.authority, prefetched.personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
 

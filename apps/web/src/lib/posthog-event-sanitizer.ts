@@ -1,7 +1,11 @@
 import type { CaptureResult, Properties } from 'posthog-js';
 import {
+  SENSITIVE_PATHS,
+  SENSITIVE_QUERY_PARAMS,
+  sanitizeAnalyticsFragment,
   sanitizeAnalyticsPathname,
   sanitizeAnalyticsText,
+  sanitizeAnalyticsUrl,
   sanitizeAnalyticsUrlValue,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 
@@ -31,12 +35,99 @@ const ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['attr__href', 'attr__src', 'attr__ac
 
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
+// Embedded absolute, custom-scheme, and root-relative URLs in text fields.
+const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+|(^|[\s"'=(:,\[])(\/[^\s"'<>]+)/gi;
+const NESTED_PATH_QUERY_PARAM = 'callbackpath';
+const MAX_NESTED_PATH_DEPTH = 4;
+
 function isRecord(value: unknown): value is Properties {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isSensitivePath(path: string): boolean {
+  try {
+    const pathname = new URL(path, 'https://example.test').pathname;
+    try {
+      return SENSITIVE_PATHS.has(decodeURIComponent(pathname));
+    } catch {
+      return SENSITIVE_PATHS.has(pathname);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function hasSensitiveFragment(fragment: string): boolean {
+  return fragment.includes('=') && sanitizeAnalyticsFragment(fragment) !== fragment;
+}
+
+function hasSensitiveNestedPath(value: string, depth: number): boolean {
+  if (depth >= MAX_NESTED_PATH_DEPTH) return true;
+  const fragmentStart = value.indexOf('#');
+  const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
+  const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
+  const queryStart = beforeFragment.indexOf('?');
+  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const query = queryStart === -1 ? '' : beforeFragment.slice(queryStart + 1);
+
+  if (isSensitivePath(path)) return true;
+  if (query && hasSensitiveQuery(query, depth + 1)) return true;
+  return fragment !== '' && hasSensitiveFragment(fragment);
+}
+
+function hasSensitiveQuery(searchParams: string, depth: number): boolean {
+  for (const [key, value] of new URLSearchParams(searchParams)) {
+    const name = key.toLowerCase();
+    if (SENSITIVE_QUERY_PARAMS.has(name)) return true;
+    if (name === NESTED_PATH_QUERY_PARAM && hasSensitiveNestedPath(value, depth)) return true;
+  }
+  return false;
+}
+
+function hasSensitiveUrlData(value: string): boolean {
+  try {
+    const url = new URL(value, 'https://example.test');
+    if (sanitizeAnalyticsText(url.pathname) !== url.pathname) return true;
+    if (isSensitivePath(url.pathname)) return true;
+    if (url.search && hasSensitiveQuery(url.search.slice(1), 0)) return true;
+    const fragment = url.hash.slice(1);
+    return fragment !== '' && hasSensitiveFragment(fragment);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeEmbeddedUrl(value: string): string {
+  if (!hasSensitiveUrlData(value)) return value;
+
+  if (value.startsWith('/')) {
+    try {
+      const url = new URL(value, 'https://example.test');
+      return sanitizeAnalyticsUrl('', url.pathname, url.searchParams.toString());
+    } catch {
+      return value;
+    }
+  }
+
+  const sanitized = sanitizeAnalyticsUrlValue(value);
+  return typeof sanitized === 'string' ? sanitized : value;
+}
+
+function sanitizeEmbeddedUrls(value: string): string {
+  return value.replace(
+    EMBEDDED_URL_PATTERN,
+    (match, prefix: string | undefined, rootRelative: string | undefined) => {
+      if (rootRelative !== undefined) {
+        return `${prefix ?? ''}${sanitizeEmbeddedUrl(rootRelative)}`;
+      }
+      return sanitizeEmbeddedUrl(match);
+    }
+  );
+}
+
 function sanitizeTextValue(value: unknown): unknown {
-  return typeof value === 'string' ? sanitizeAnalyticsText(value) : value;
+  if (typeof value !== 'string') return value;
+  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(value));
 }
 
 function sanitizeAttributes(attributes: Properties): Properties {
@@ -88,7 +179,13 @@ function sanitizeElement(element: unknown): unknown {
 
 function sanitizeElements(elements: unknown): unknown {
   if (!Array.isArray(elements)) return elements;
-  return elements.map(sanitizeElement);
+  let changed = false;
+  const sanitized = elements.map(element => {
+    const next = sanitizeElement(element);
+    if (next !== element) changed = true;
+    return next;
+  });
+  return changed ? sanitized : elements;
 }
 
 function decodeValue(value: string): string | null {

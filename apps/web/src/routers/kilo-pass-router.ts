@@ -64,6 +64,7 @@ import {
   KiloPassCadence,
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
+  KiloPassIssuanceSource,
   KiloPassScheduledChangeStatus,
   KiloPassTier,
   KiloPassPaymentProvider,
@@ -83,6 +84,8 @@ import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
+import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
 import { createOrReuseKiloPassCheckoutSession } from '@/lib/kilo-pass/checkout-session';
 import {
@@ -2592,7 +2595,7 @@ export const kiloPassRouter = createTRPCRouter({
       assertStripeManagedSubscription(subscription);
 
       const scheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
-        columns: { id: true, stripe_schedule_id: true },
+        columns: { id: true, stripe_schedule_id: true, effective_at: true },
         where: and(
           eq(kilo_pass_scheduled_changes.stripe_subscription_id, subscription.stripeSubscriptionId),
           isNull(kilo_pass_scheduled_changes.deleted_at)
@@ -2606,10 +2609,59 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
+      const stripe = await getStripeClient();
+      const hasTakenEffect =
+        dayjs(scheduledChange.effective_at).utc().valueOf() <= dayjs().utc().valueOf();
+      if (hasTakenEffect) {
+        const effectiveMonth = computeIssueMonth(dayjs(scheduledChange.effective_at).utc());
+        const [paidIssuance] = await db
+          .select({ id: kilo_pass_issuances.id })
+          .from(kilo_pass_issuances)
+          .where(
+            and(
+              eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId),
+              eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+              gte(kilo_pass_issuances.issue_month, effectiveMonth)
+            )
+          )
+          .limit(1);
+        if (paidIssuance) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Scheduled change has already been paid and cannot be canceled.',
+          });
+        }
+
+        const paidInvoices = await stripe.invoices.list({
+          subscription: subscription.stripeSubscriptionId,
+          status: 'paid',
+          limit: 12,
+        });
+        const matchingPaidInvoice = paidInvoices.data.find(inv => {
+          const invMeta =
+            getKiloPassMetadataFromStripeMetadata(inv.parent?.subscription_details?.metadata) ??
+            getKiloPassMetadataFromStripeMetadata(inv.metadata);
+          return invMeta?.kiloPassScheduledChangeId === scheduledChange.id;
+        });
+        if (matchingPaidInvoice) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Scheduled change has already been paid and cannot be canceled.',
+          });
+        }
+
+        // Abandon draft/open upgrade invoices before releasing the schedule so Stripe
+        // cannot collect the upgraded invoice after the scheduled change row is deleted.
+        await abandonCollectibleInvoicesForStripeSubscription({
+          stripe,
+          stripeSubscriptionId: subscription.stripeSubscriptionId,
+        });
+      }
+
       const scheduleId = scheduledChange.stripe_schedule_id;
       await releaseScheduledChangeForSubscription({
         dbOrTx: db,
-        stripe: await getStripeClient(),
+        stripe,
         stripeSubscriptionId: subscription.stripeSubscriptionId,
         stripeScheduleIdIfMissingRow: scheduleId,
         kiloUserIdIfMissingRow: ctx.user.id,

@@ -1123,19 +1123,19 @@ export async function handleKiloPassInvoicePaid(params: {
 }
 
 /**
- * Release an active personal Kilo Pass scheduled change when its invoice becomes
- * permanently terminal (`invoice.voided` or `invoice.marked_uncollectible`), such as
- * when a subscription is paused with `pause_collection.behavior = 'void'`.
- * Releasing the row unblocks the yearly cron to resume `from_tier` issuance under the
- * prior paid term's 12-month cap without ever granting unpaid `to_tier` credits.
+ * Release an active personal Kilo Pass scheduled change when its invoice is voided
+ * (`invoice.voided`), such as when a subscription is paused with
+ * `pause_collection.behavior = 'void'`. Unlike `uncollectible` (which Stripe still
+ * allows to be paid later), a voided invoice is strictly terminal. Releasing the row
+ * unblocks the yearly cron to resume `from_tier` issuance under the prior paid term's
+ * 12-month cap without ever granting unpaid `to_tier` credits.
  */
-export async function handleKiloPassTerminalScheduledChangeInvoice(params: {
+export async function handleKiloPassVoidedScheduledChangeInvoice(params: {
   eventId: string;
-  eventType: 'invoice.voided' | 'invoice.marked_uncollectible';
   invoice: Stripe.Invoice;
   stripe?: Stripe;
 }): Promise<{ released: boolean }> {
-  const { eventId, eventType, invoice } = params;
+  const { eventId, invoice } = params;
   const metadata =
     getKiloPassMetadataFromStripeMetadata(invoice.parent?.subscription_details?.metadata) ??
     getKiloPassMetadataFromStripeMetadata(invoice.metadata);
@@ -1216,7 +1216,7 @@ export async function handleKiloPassTerminalScheduledChangeInvoice(params: {
       stripeSubscriptionId,
       payload: {
         scope: 'kilo_pass_scheduled_change',
-        type: eventType,
+        type: 'invoice.voided',
         scheduledChangeId: activeScheduledChange.id,
         action: 'released_unpaid_scheduled_change',
       },

@@ -76,6 +76,43 @@ describe('stored session event payload schemas', () => {
     ).toBe(true);
   });
 
+  it('rejects stored part payloads whose event literal does not match the schema', () => {
+    const updatedProperties = { part: { id: 'part_1', messageID: 'msg_1' } };
+    const removedProperties = { messageID: 'msg_1', partID: 'part_1' };
+
+    expect(
+      storedPartUpdatedPayloadSchema.safeParse({
+        event: 'message.part.removed',
+        properties: updatedProperties,
+      }).success
+    ).toBe(false);
+    expect(
+      storedPartUpdatedPayloadSchema.safeParse({
+        event: 'message.updated',
+        properties: updatedProperties,
+      }).success
+    ).toBe(false);
+    expect(
+      storedPartUpdatedPayloadSchema.safeParse({ properties: updatedProperties }).success
+    ).toBe(false);
+
+    expect(
+      storedPartRemovedPayloadSchema.safeParse({
+        event: 'message.part.updated',
+        properties: removedProperties,
+      }).success
+    ).toBe(false);
+    expect(
+      storedPartRemovedPayloadSchema.safeParse({
+        event: 'message.updated',
+        properties: removedProperties,
+      }).success
+    ).toBe(false);
+    expect(
+      storedPartRemovedPayloadSchema.safeParse({ properties: removedProperties }).success
+    ).toBe(false);
+  });
+
   it('keeps writer validation constraints separate from reader tolerance', () => {
     expect(
       storedMessageInfoWriteSchema.safeParse({ id: 'msg_1', sessionID: kiloSessionId }).success

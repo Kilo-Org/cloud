@@ -27,7 +27,7 @@ jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => ({
   admitPendingUploads: jest.fn(),
   updatePendingUploadByteSize: jest.fn(),
   linkAttachmentsForDispatch: jest.fn(),
-  releasePendingUploads: jest.fn(),
+  discardServerPendingUploads: jest.fn(),
   releaseUnadmittedUploads: jest.fn(),
 }));
 
@@ -80,8 +80,8 @@ let mockAdmitPendingUploads: jest.Mock<(items: AdmissionItem[]) => Promise<Admis
 let mockUpdatePendingUploadByteSize: jest.Mock<
   (params: { kiloUserId: string; objectKey: string; byteSize: number }) => Promise<void>
 >;
-let mockReleasePendingUploads: jest.Mock<
-  (kiloUserId: string, objectKeys: string[]) => Promise<void>
+let mockDiscardServerPendingUploads: jest.Mock<
+  (kiloUserId: string, objectKeys: string[]) => Promise<{ claimed: number; deleted: number }>
 >;
 
 function createAttachment(
@@ -127,9 +127,11 @@ describe('extractAndUploadAttachments', () => {
     ) as unknown as jest.Mock<
       (params: { kiloUserId: string; objectKey: string; byteSize: number }) => Promise<void>
     >;
-    mockReleasePendingUploads = jest.mocked(
-      pendingUploads.releasePendingUploads
-    ) as unknown as jest.Mock<(kiloUserId: string, objectKeys: string[]) => Promise<void>>;
+    mockDiscardServerPendingUploads = jest.mocked(
+      pendingUploads.discardServerPendingUploads
+    ) as unknown as jest.Mock<
+      (kiloUserId: string, objectKeys: string[]) => Promise<{ claimed: number; deleted: number }>
+    >;
     extractAndUploadAttachments = uploader.extractAndUploadAttachments;
   });
 
@@ -144,7 +146,7 @@ describe('extractAndUploadAttachments', () => {
       items.map(item => ({ admitted: true as const, objectKey: item.objectKey }))
     );
     mockUpdatePendingUploadByteSize.mockResolvedValue(undefined);
-    mockReleasePendingUploads.mockResolvedValue(undefined);
+    mockDiscardServerPendingUploads.mockResolvedValue({ claimed: 0, deleted: 0 });
   });
 
   afterEach(() => {
@@ -289,7 +291,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads).toHaveBeenCalledTimes(1);
     expect(mockAdmitPendingUploads.mock.calls[0]?.[0]).toHaveLength(2);
     // The body the cap refused gives its reserved capacity straight back.
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -317,7 +319,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({ attachmentId: TEXT_ID, byteSize: MAX_SIZE_BYTES }),
     ]);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -348,7 +350,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({ attachmentId: TEXT_ID, byteSize: 4 }),
     ]);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -374,7 +376,7 @@ describe('extractAndUploadAttachments', () => {
     // A resident body is checked against the cap before it is copied.
     expect(result).toEqual({ objectKeys: [], declinedFilenames: ['resident.txt'] });
     expect(mockSend).not.toHaveBeenCalled();
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -435,7 +437,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockSend).toHaveBeenCalledTimes(2);
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
     // The row of the failed write must not hold ceiling budget for its lease.
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
     ]);
   });
@@ -590,7 +592,7 @@ describe('extractAndUploadAttachments', () => {
     });
     // A bound is an expected answer to the message, not an incident.
     expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(mockReleasePendingUploads).not.toHaveBeenCalled();
+    expect(mockDiscardServerPendingUploads).not.toHaveBeenCalled();
   });
 
   it('reports a declined file by name and forwards the rest', async () => {
@@ -727,7 +729,7 @@ describe('extractAndUploadAttachments', () => {
     expect(result).toEqual({ objectKeys: [], declinedFilenames: ['big.txt'] });
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -779,7 +781,7 @@ describe('extractAndUploadAttachments', () => {
     expect(refusedFetch).not.toHaveBeenCalled();
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(mockReleasePendingUploads).not.toHaveBeenCalled();
+    expect(mockDiscardServerPendingUploads).not.toHaveBeenCalled();
   });
 
   it('records the exact size of a streamed body and forwards it', async () => {
@@ -1017,8 +1019,8 @@ describe('extractAndUploadAttachments', () => {
       objectKeys: [],
       declinedFilenames: ['first.png', 'second.md'],
     });
-    expect(mockReleasePendingUploads).toHaveBeenCalledTimes(1);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledTimes(1);
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
       `user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`,
     ]);
@@ -1074,7 +1076,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads.mock.calls[1]?.[0]).toEqual([
       expect.objectContaining({ attachmentId: MARKDOWN_ID }),
     ]);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
     ]);
     expect(mockSend).toHaveBeenCalledTimes(1);

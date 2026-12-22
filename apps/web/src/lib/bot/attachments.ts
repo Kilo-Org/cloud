@@ -11,8 +11,8 @@ import {
 } from '@/lib/cloud-agent/constants';
 import {
   admitPendingUploads,
+  discardServerPendingUploads,
   linkAttachmentsForDispatch,
-  releasePendingUploads,
   releaseUnadmittedUploads,
   updatePendingUploadByteSize,
 } from '@/lib/r2/cloud-agent-pending-uploads';
@@ -565,7 +565,7 @@ export async function extractAndUploadAttachments(
 /** Delete pending ledger rows and their objects, never throwing. */
 async function discardPendingUploads(kiloUserId: string, objectKeys: string[]): Promise<void> {
   try {
-    await releasePendingUploads(kiloUserId, objectKeys);
+    await discardServerPendingUploads(kiloUserId, objectKeys);
   } catch (error) {
     logAttachmentFailure('discard-bot-attachments', error);
   }

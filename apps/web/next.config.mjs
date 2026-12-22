@@ -160,6 +160,11 @@ const nextConfig = {
         permanent: true,
       },
       {
+        source: '/organizations/:id/usage',
+        destination: '/organizations/:id/usage-details',
+        permanent: true,
+      },
+      {
         source: '/admin/:tool(safety-identifiers|bulk-block|blacklisted-domains)',
         destination: '/admin/abuse?tool=:tool',
         permanent: false,

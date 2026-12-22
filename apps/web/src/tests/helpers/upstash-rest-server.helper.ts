@@ -56,30 +56,40 @@ export async function startUpstashRestTestServer(
     return { result: Buffer.from(reply.result, 'utf8').toString('base64') };
   };
 
-  const server: Server = createServer(async (req, res) => {
-    if (req.headers.authorization !== `Bearer ${token}`) {
-      res.writeHead(401, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'UNAUTHORIZED' }));
-      return;
-    }
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-    }
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    const useBase64 = req.headers['upstash-encoding'] === 'base64';
+  const server: Server = createServer((req, res) => {
+    void (async () => {
+      try {
+        if (req.headers.authorization !== `Bearer ${token}`) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'UNAUTHORIZED' }));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        }
+        const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const useBase64 = req.headers['upstash-encoding'] === 'base64';
 
-    if (req.url === '/pipeline') {
-      const commands = pipelineCommandSchema.parse(body);
-      const replies = commands.map(command => encodeResponse(execute(command), useBase64));
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(replies));
-      return;
-    }
+        if (req.url === '/pipeline') {
+          const commands = pipelineCommandSchema.parse(body);
+          const replies = commands.map(command => encodeResponse(execute(command), useBase64));
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(replies));
+          return;
+        }
 
-    const reply = execute(singleCommandSchema.parse(body));
-    res.writeHead('error' in reply ? 400 : 200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(encodeResponse(reply, useBase64)));
+        const reply = execute(singleCommandSchema.parse(body));
+        res.writeHead('error' in reply ? 400 : 200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(encodeResponse(reply, useBase64)));
+      } catch (error) {
+        if (!res.writableEnded) {
+          const message = error instanceof Error ? error.message : 'invalid request';
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: message }));
+        }
+      }
+    })();
   });
 
   const listening = Promise.withResolvers<void>();

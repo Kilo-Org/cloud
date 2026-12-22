@@ -134,15 +134,15 @@ describe('GitHub bot consent persistence (real @upstash/redis automaticDeseriali
     await expect(consumeGitHubBotConsent(state, orgA)).resolves.toBe(false);
   });
 
-  test.each([
-    ['malformed JSON', '{not-json'],
-    ['non-UUID organizationId', JSON.stringify({ organizationId: 'not-a-uuid' })],
-    ['unexpected extra fields', JSON.stringify({ organizationId: null, extra: true })],
-  ])('rejects stored consent with %s', async (_label, raw) => {
+  test.each<[string, string, string | null]>([
+    ['malformed JSON', '{not-json', null],
+    ['non-UUID organizationId', JSON.stringify({ organizationId: 'not-a-uuid' }), 'not-a-uuid'],
+    ['unexpected extra fields', JSON.stringify({ organizationId: null, extra: true }), null],
+  ])('rejects stored consent with %s', async (_label, raw, expectedOrgId) => {
     const state = `signed.github-state-bad-${_label}`;
     const key = `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`;
     redisServer.store.set(key, { value: raw, ex: 600 });
 
-    await expect(consumeGitHubBotConsent(state, null)).resolves.toBe(false);
+    await expect(consumeGitHubBotConsent(state, expectedOrgId)).resolves.toBe(false);
   });
 });

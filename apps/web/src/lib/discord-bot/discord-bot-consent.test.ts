@@ -64,10 +64,18 @@ describe('Discord bot consent persistence (real @upstash/redis automaticDeserial
   });
 
   test.each([
-    ['null token', null],
-    ['short token', 'abc'],
-    ['missing key', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
-  ])('returns null for %s', async (_label, token) => {
+    ['null token', null, 'discord-bot-consent:null'],
+    ['short token', 'abc', 'discord-bot-consent:abc'],
+  ])('rejects %s before querying Redis', async (_label, token, seededKey) => {
+    redisServer.store.set(seededKey, { value: JSON.stringify(BASE_CONSENT), ex: 600 });
+
+    await expect(readDiscordBotConsent(token)).resolves.toBeNull();
+    await expect(readDiscordBotConsent(token, true)).resolves.toBeNull();
+    expect(redisServer.store.has(seededKey)).toBe(true);
+  });
+
+  test('returns null for a missing key', async () => {
+    const token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     await expect(readDiscordBotConsent(token)).resolves.toBeNull();
     await expect(readDiscordBotConsent(token, true)).resolves.toBeNull();
   });

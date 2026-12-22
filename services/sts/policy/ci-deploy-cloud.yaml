@@ -41,9 +41,8 @@ dynamic:
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
-    # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
-    # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
-    # account-wide Workers Scripts Write group; sts, uts, uts-feed, audit-relay,
+    # the manual single-Worker dispatch, and the pinned-version path (o11y inherits its Pipelines
+    # bindings via scripts/ci/inherit-secret-bindings.mjs). sts, uts, uts-feed, audit-relay,
     # internal-read-proxy and cloud-agent-next deploy through their own workflows and policies (ci-deploy-sts.yaml,
     # ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml,
     # ci-deploy-internal-read-proxy.yaml, ci-deploy-cloud-agent-next.yaml) so
@@ -124,6 +123,10 @@ dynamic:
       - 'ai-attribution.kiloapps.io/*'
       - 'ops.kiloapps.io/*'
       - '*.kiloclaw.ai/*'
+    permissionGroupsByScript:
+      o11y:
+        - '28f4b596e7d643029c524985477ae49a' # Workers Routes Write
+        - 'c8fed203ed3043cba015a93ad1616f1f' # Zone Read
     intendedRoutesByScript:
       kilo-ai-attribution: ['ai-attribution.kiloapps.io/*']
       kilo-ops: ['ops.kiloapps.io/*']

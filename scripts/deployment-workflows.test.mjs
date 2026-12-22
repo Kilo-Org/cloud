@@ -5075,6 +5075,20 @@ test('dedicated Workers pin in their own workflows while o11y pins through deplo
       'cloud-agent-next',
     ].includes(worker);
     assert.equal(evaluateExpression(pinnedWorker.jobs.deploy.if, context), generic, worker);
+    assert.equal(
+      evaluateExpression(workers.jobs['deploy-pinned-version'].if, {
+        ...satisfiedConditions,
+        github: {
+          ...satisfiedConditions.github,
+          event_name: 'workflow_dispatch',
+          workflow_ref:
+            'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+        },
+        inputs: { ...satisfiedConditions.inputs, pinned_worker: worker },
+      }),
+      generic,
+      `deploy-pinned-version for ${worker}`
+    );
   }
   // The dedicated Workers pin in their own workflows, under their own STS policies.
   for (const [id, file, name] of [

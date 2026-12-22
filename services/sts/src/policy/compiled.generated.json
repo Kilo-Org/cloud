@@ -790,6 +790,12 @@
           "ops.kiloapps.io/*",
           "*.kiloclaw.ai/*"
         ],
+        "permissionGroupsByScript": {
+          "o11y": [
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ]
+        },
         "intendedRoutesByScript": {
           "kilo-ai-attribution": [
             "ai-attribution.kiloapps.io/*"

@@ -704,8 +704,17 @@ const seedFirefoxStorage = async (
         }
       ).browser;
 
+      const scoped = new Set([
+        'kiloAgentWorkflows',
+        'kiloAgentWorkflowsIndex',
+        'kiloAgentWorkflowsIndexRevision',
+        'kiloPendingWorkflowSave',
+        'kiloWorkflowSettings',
+      ]);
+      const resolvedKey = scoped.has(storageKey) ? `${storageKey}:user-1` : storageKey;
+
       browserApi?.storage?.local
-        ?.set({ [storageKey]: storageValue })
+        ?.set({ [resolvedKey]: storageValue })
         .then(() => {
           done('ok');
           return null;
@@ -739,10 +748,27 @@ const readFirefoxStorage = async (
         }
       ).browser;
 
+      const scoped = new Set([
+        'kiloAgentWorkflows',
+        'kiloAgentWorkflowsIndex',
+        'kiloAgentWorkflowsIndexRevision',
+        'kiloPendingWorkflowSave',
+        'kiloWorkflowSettings',
+      ]);
+      const resolvedKeys = storageKeys.map(key => {
+        return scoped.has(key) ? `${key}:user-1` : key;
+      });
       browserApi?.storage?.local
-        ?.get(storageKeys)
+        ?.get(resolvedKeys)
         .then(items => {
-          done(items);
+          const result: Record<string, unknown> = {};
+          for (const [index, key] of storageKeys.entries()) {
+            const resolvedKey = resolvedKeys[index];
+            if (resolvedKey !== undefined) {
+              result[key] = items[resolvedKey];
+            }
+          }
+          done(result);
           return null;
         })
         .catch((error: unknown) => {

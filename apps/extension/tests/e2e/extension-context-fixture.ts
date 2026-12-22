@@ -472,7 +472,12 @@ export const seedExtensionStorageAndReload = async (
       'kiloAgentConversation',
       'kiloAgentConversations',
       'kiloAgentDrafts',
+      'kiloAgentWorkflows',
+      'kiloAgentWorkflowsIndex',
+      'kiloAgentWorkflowsIndexRevision',
+      'kiloPendingWorkflowSave',
       'kiloRemoteMcpServers',
+      'kiloWorkflowSettings',
     ]);
     const mirrored: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(storageItems)) {
@@ -536,7 +541,12 @@ export const setExtensionStorage = async (
           'kiloAgentConversation',
           'kiloAgentConversations',
           'kiloAgentDrafts',
+          'kiloAgentWorkflows',
+          'kiloAgentWorkflowsIndex',
+          'kiloAgentWorkflowsIndexRevision',
+          'kiloPendingWorkflowSave',
           'kiloRemoteMcpServers',
+          'kiloWorkflowSettings',
         ]);
         const mirrored: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(storageItems)) {
@@ -756,7 +766,19 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
           return;
         }
 
-        storage.get([storageKey], items => {
+        const subject =
+          (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
+          'user-1';
+        const scoped = new Set([
+          'kiloAgentWorkflows',
+          'kiloAgentWorkflowsIndex',
+          'kiloAgentWorkflowsIndexRevision',
+          'kiloPendingWorkflowSave',
+          'kiloWorkflowSettings',
+        ]);
+        const resolvedKey = scoped.has(storageKey) ? `${storageKey}:${subject}` : storageKey;
+
+        storage.get([resolvedKey], items => {
           const message = runtime.lastError?.message;
 
           if (message !== undefined && message !== '') {
@@ -764,7 +786,7 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
             return;
           }
 
-          resolve(items[storageKey]);
+          resolve(items[resolvedKey]);
         });
       }),
     key

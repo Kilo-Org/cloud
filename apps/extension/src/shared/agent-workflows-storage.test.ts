@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/no-conditional-in-test -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures. */
 import { describe, expect, it, vi } from 'vitest';
+import { setAccountScope, scopedStoreKey } from './account-scope';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -994,5 +995,187 @@ describe('workflow metadata index and cache', () => {
     });
     const second = await loadWorkflowSettings(storage);
     expect(second.autoApproveWorkflowRuns).toBe(true);
+  });
+});
+
+describe('account scoping', () => {
+  it('isolates workflows, drafts, and settings per account', async () => {
+    setAccountScope('account-a');
+    try {
+      const storage = createBatchedStorage();
+      const workflowA = await baseCreate(storage, { name: 'Account A workflow' });
+      const draftA: PendingAgentWorkflowDraft = {
+        createdAt: 1,
+        description: 'Account A draft',
+        name: 'Draft A',
+        scopeOrigin: 'https://example.com',
+        script: 'return 1;',
+      };
+      await savePendingWorkflowDraft(storage, draftA);
+      await saveWorkflowSettings(storage, {
+        allowWorkflowsInSafeMode: true,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      });
+
+      setAccountScope('account-b');
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
+      await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);
+      await expect(loadAgentWorkflowById(storage, workflowA.id)).resolves.toBeUndefined();
+      await expect(loadPendingWorkflowDraft(storage)).resolves.toBeUndefined();
+      await expect(loadWorkflowSettings(storage)).resolves.toStrictEqual(DEFAULT_WORKFLOW_SETTINGS);
+
+      const workflowB = await baseCreate(storage, { name: 'Account B workflow' });
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([workflowB]);
+      expect(storage.values.has('local:kiloAgentWorkflows:account-a')).toBe(true);
+      expect(storage.values.has('local:kiloAgentWorkflows:account-b')).toBe(true);
+      expect(storage.values.has(scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY))).toBe(true);
+      expect(storage.values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY)).toBe(false);
+      expect(storage.values.has(WORKFLOW_SETTINGS_STORAGE_KEY)).toBe(false);
+      expect(storage.values.has('local:kiloPendingWorkflowSave:account-a')).toBe(true);
+      expect(storage.values.has('local:kiloWorkflowSettings:account-a')).toBe(true);
+
+      setAccountScope('account-a');
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([workflowA]);
+      const metadata = await loadAgentWorkflowMetadata(storage);
+      expect(metadata.map(item => item.id)).toStrictEqual([workflowA.id]);
+      await expect(loadAgentWorkflowById(storage, workflowA.id)).resolves.toStrictEqual(workflowA);
+      await expect(loadPendingWorkflowDraft(storage)).resolves.toStrictEqual(draftA);
+      await expect(loadWorkflowSettings(storage)).resolves.toStrictEqual({
+        allowWorkflowsInSafeMode: true,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      });
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache();
+    }
+  });
+
+  it('does not populate the next account cache from a stale in-flight read', async () => {
+    setAccountScope('account-a');
+    try {
+      const workflowA: AgentWorkflow = {
+        ...baseInput,
+        approvedScriptHash: undefined,
+        createdAt: 1,
+        id: 'account-a-workflow',
+        name: 'A',
+        updatedAt: 1,
+      };
+      const workflowB: AgentWorkflow = { ...workflowA, id: 'account-b-workflow', name: 'B' };
+      const { promise: staleRead, resolve } = Promise.withResolvers<unknown>();
+      const values = new Map<string, unknown>();
+      let calls = 0;
+      const storage: AgentWorkflowsStorageArea = {
+        getItem: () => {
+          calls += 1;
+          return calls === 1 ? staleRead : values.get('local:kiloAgentWorkflows:account-b');
+        },
+        removeItem: vi.fn(),
+        setItem: vi.fn(),
+      };
+
+      const pending = loadAgentWorkflows(storage);
+      setAccountScope('account-b');
+      values.set('local:kiloAgentWorkflows:account-b', [workflowB]);
+      resolve([workflowA]);
+
+      await expect(pending).resolves.toStrictEqual([]);
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([workflowB]);
+      expect(calls).toBe(2);
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache();
+    }
+  });
+
+  it('returns default settings and no draft for a stale in-flight read', async () => {
+    setAccountScope('account-a');
+    try {
+      const { promise: settingsRead, resolve } = Promise.withResolvers<unknown>();
+      const storage: AgentWorkflowsStorageArea = {
+        getItem: () => settingsRead,
+        removeItem: vi.fn(),
+        setItem: vi.fn(),
+      };
+
+      const pending = loadWorkflowSettings(storage);
+      setAccountScope('account-b');
+      resolve({
+        allowWorkflowsInSafeMode: true,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      });
+
+      await expect(pending).resolves.toStrictEqual(DEFAULT_WORKFLOW_SETTINGS);
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache();
+    }
+  });
+
+  it('aborts a mutation instead of persisting stale data after an account switch', async () => {
+    setAccountScope('account-a');
+    try {
+      const { promise: staleRead, resolve } = Promise.withResolvers<unknown>();
+      const values = new Map<string, unknown>();
+      const setItem = vi.fn((key: string, value: unknown) => {
+        values.set(key, value);
+      });
+      const storage: AgentWorkflowsStorageArea = {
+        getItem: () => staleRead,
+        removeItem: vi.fn(),
+        setItem,
+      };
+
+      const pending = addAgentWorkflow(storage, baseInput);
+      setAccountScope('account-b');
+      resolve([]);
+
+      await expect(pending).rejects.toThrow('Account changed while saving workflow.');
+      expect(setItem).not.toHaveBeenCalled();
+      expect(values.size).toBe(0);
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache();
+    }
+  });
+
+  it('re-subscribes watchers to the active account keys and clears the cache on switch', async () => {
+    setAccountScope('account-a');
+    try {
+      const values = new Map<string, unknown>();
+      const watch = vi.fn((_key: string, _callback: () => void) => vi.fn());
+      const storage: AgentWorkflowsStorageArea = {
+        getItem: key => values.get(key),
+        removeItem: vi.fn(),
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
+        watch: (key, callback) => watch(key, callback),
+      };
+
+      await loadAgentWorkflows(storage);
+      expect(watch.mock.calls.map(call => call[0])).toStrictEqual([
+        'local:kiloAgentWorkflows:account-a',
+        'local:kiloAgentWorkflowsIndex:account-a',
+      ]);
+
+      setAccountScope('account-b');
+      values.set('local:kiloAgentWorkflows:account-b', [
+        { ...baseInput, approvedScriptHash: undefined, createdAt: 2, id: 'b', updatedAt: 2 },
+      ]);
+      await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([{ id: 'b' }]);
+      expect(watch.mock.calls.map(call => call[0])).toStrictEqual([
+        'local:kiloAgentWorkflows:account-a',
+        'local:kiloAgentWorkflowsIndex:account-a',
+        'local:kiloAgentWorkflows:account-b',
+        'local:kiloAgentWorkflowsIndex:account-b',
+      ]);
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache();
+    }
   });
 });

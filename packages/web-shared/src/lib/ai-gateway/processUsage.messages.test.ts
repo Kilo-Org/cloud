@@ -11,6 +11,7 @@ import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { createVercelProviderMetadataCollector } from '@kilocode/web-shared/lib/r2/vercel-provider-metadata';
+import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
@@ -362,6 +363,45 @@ describe('parseMessagesMicrodollarUsageFromStream', () => {
       finish_reason: 'end_turn',
     });
     jest.mocked(captureException).mockClear();
+  });
+
+  test('bounds responseContent while still parsing later usage and finish reason', async () => {
+    const events = [
+      {
+        type: 'message_start',
+        message: { id: 'msg_bounded', model: 'model', usage: { input_tokens: 10 } },
+      },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'prefix' } },
+      {
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text: 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS * 2) },
+      },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { output_tokens: 4, cost: 0.001 },
+      },
+    ];
+
+    const result = await parseMessagesMicrodollarUsageFromStream(
+      streamFromText(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')),
+      'fake-user-id',
+      undefined,
+      'openrouter',
+      200,
+      false
+    );
+
+    expect(result.responseContent).toBe(
+      'prefix' + 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS - 'prefix'.length)
+    );
+    expect(result).toMatchObject({
+      messageId: 'msg_bounded',
+      inputTokens: 10,
+      outputTokens: 4,
+      finish_reason: 'end_turn',
+      hasError: false,
+    });
   });
 
   test('treats error:null as no error', async () => {

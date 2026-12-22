@@ -1,8 +1,10 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  appendBoundedResponseContent,
   computeUsageQuote,
   drainSseStream,
+  MAX_RESPONSE_CONTENT_CHARS,
   parseUsageWithRecovery,
   processSseUsageStream,
   readResponseText,
@@ -378,6 +380,29 @@ describe('processSseUsageStream', () => {
       'SUSPICIOUS: No usage in Generate Content API stream',
       expect.anything()
     );
+  });
+});
+
+describe('appendBoundedResponseContent', () => {
+  test('keeps content exactly up to the cap and ignores later chunks', () => {
+    const exact = 'a'.repeat(MAX_RESPONSE_CONTENT_CHARS);
+    expect(appendBoundedResponseContent('', exact)).toBe(exact);
+    expect(appendBoundedResponseContent(exact, 'more')).toBe(exact);
+  });
+
+  test('truncates a chunk crossing the cap and keeps the prefix', () => {
+    const prefix = 'a'.repeat(MAX_RESPONSE_CONTENT_CHARS - 5);
+    const result = appendBoundedResponseContent(prefix, 'b'.repeat(MAX_RESPONSE_CONTENT_CHARS));
+
+    expect(result).toHaveLength(MAX_RESPONSE_CONTENT_CHARS);
+    expect(result).toBe(prefix + 'bbbbb');
+  });
+
+  test('keeps an oversized single chunk non-empty without exceeding the cap', () => {
+    const result = appendBoundedResponseContent('', 'c'.repeat(MAX_RESPONSE_CONTENT_CHARS * 3));
+
+    expect(result).toHaveLength(MAX_RESPONSE_CONTENT_CHARS);
+    expect(result).toBe('c'.repeat(MAX_RESPONSE_CONTENT_CHARS));
   });
 });
 

@@ -11,7 +11,9 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayGenerateContentRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  appendBoundedResponseContent,
   createSseUsageStreamState,
+  MAX_RESPONSE_CONTENT_CHARS,
   processSseUsageStream,
   reportUpstreamStreamError,
   selectUsageCostFields,
@@ -173,7 +175,12 @@ export async function parseGenerateContentMicrodollarUsageFromStream(
     state.hasUsage = usage != null;
     providerMetadata = json.provider_metadata ?? providerMetadata;
     state.finish_reason = responseFinishReason(json) ?? state.finish_reason;
-    state.responseContent += responseText(json);
+    if (state.responseContent.length < MAX_RESPONSE_CONTENT_CHARS) {
+      state.responseContent = appendBoundedResponseContent(
+        state.responseContent,
+        responseText(json)
+      );
+    }
 
     return hasGeneratedOutput(json);
   };

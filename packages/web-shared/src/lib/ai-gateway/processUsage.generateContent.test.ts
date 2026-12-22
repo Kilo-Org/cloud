@@ -7,6 +7,7 @@ import {
   parseGenerateContentMicrodollarUsageFromString,
   processGenerateContentUsage,
 } from './processUsage.generateContent';
+import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
@@ -148,6 +149,39 @@ describe('parseGenerateContentMicrodollarUsageFromStream', () => {
       cost_mUsd: 2500,
     });
     expect(captureMessage).not.toHaveBeenCalled();
+  });
+
+  test('bounds responseContent while still parsing later usage and finish reason', async () => {
+    const result = await parseStream(
+      sse(
+        { responseId: 'resp-bounded', candidates: [{ content: { parts: [{ text: 'prefix' }] } }] },
+        {
+          responseId: 'resp-bounded',
+          candidates: [
+            { content: { parts: [{ text: 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS * 2) }] } },
+          ],
+        },
+        {
+          responseId: 'resp-bounded',
+          modelVersion: 'gemini-4-argon',
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'later' }] } }],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 8, cost: 0.002 },
+        }
+      )
+    );
+
+    expect(result.responseContent).toBe(
+      'prefix' + 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS - 'prefix'.length)
+    );
+    expect(result).toMatchObject({
+      messageId: 'resp-bounded',
+      model: 'gemini-4-argon',
+      finish_reason: 'stop',
+      hasError: false,
+      inputTokens: 20,
+      outputTokens: 8,
+      cost_mUsd: 2000,
+    });
   });
 
   test('records function calls without text', async () => {

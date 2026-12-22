@@ -11,8 +11,10 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayMessagesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  appendBoundedResponseContent,
   contentPartSchema,
   createSseUsageStreamState,
+  MAX_RESPONSE_CONTENT_CHARS,
   processSseUsageStream,
   reportUpstreamStreamError,
   selectUsageCostFields,
@@ -209,8 +211,12 @@ export async function parseMessagesMicrodollarUsageFromStream(
       if (!firstOutputObserved) {
         generatedOutput = isGeneratedOutputDelta(delta);
       }
-      if (delta.type === 'text_delta' && delta.text) {
-        state.responseContent += delta.text;
+      if (
+        delta.type === 'text_delta' &&
+        delta.text &&
+        state.responseContent.length < MAX_RESPONSE_CONTENT_CHARS
+      ) {
+        state.responseContent = appendBoundedResponseContent(state.responseContent, delta.text);
       }
     } else if (!firstOutputObserved && json.type === 'content_block_start') {
       generatedOutput = isGeneratedOutputContentBlock(json.content_block);

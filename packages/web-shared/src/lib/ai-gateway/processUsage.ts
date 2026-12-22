@@ -115,7 +115,9 @@ import {
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import { isAnonymousUserId } from '@kilocode/web-shared/lib/anonymous/ip-rate-limiter';
 import {
+  appendBoundedResponseContent,
   byokNonInferenceCost_mUsd,
+  MAX_RESPONSE_CONTENT_CHARS,
   selectUsageCostFields,
   providerReportsIsByok,
   drainSseStream,
@@ -1799,7 +1801,12 @@ export async function parseMicrodollarUsageFromStream(
       json.provider ?? chunkProviderMetadata?.gateway?.routing?.finalProvider ?? inference_provider;
     finish_reason = choice?.finish_reason ?? finish_reason;
 
-    responseContent += chatContentText(choice?.delta?.content);
+    if (responseContent.length < MAX_RESPONSE_CONTENT_CHARS) {
+      responseContent = appendBoundedResponseContent(
+        responseContent,
+        chatContentText(choice?.delta?.content)
+      );
+    }
 
     return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
   };

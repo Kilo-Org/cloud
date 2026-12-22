@@ -30,6 +30,7 @@ import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import type { GatewayResponsesRequest } from './providers/openrouter/types';
+import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 
 const sampleDir = join(process.cwd(), 'src/tests/sample');
 
@@ -509,6 +510,45 @@ describe('parseResponsesMicrodollarUsageFromStream validation', () => {
       Array.from({ length: 20 }, (_, index) => `token-${index} `).join('')
     );
     expect(state.__kwfZodStringAllocations).toBe(0);
+  });
+
+  test('bounds responseContent while still parsing later usage and finish reason', async () => {
+    const events = [
+      { type: 'response.output_text.delta', delta: 'prefix' },
+      {
+        type: 'response.output_text.delta',
+        delta: 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS * 2),
+      },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_bounded',
+          model: 'test-model',
+          status: 'completed',
+          usage: { input_tokens: 10, output_tokens: 7, cost: 0.002, is_byok: false },
+        },
+      },
+    ];
+
+    const result = await parseResponsesMicrodollarUsageFromStream(
+      streamFromText(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')),
+      'fake-user-id',
+      undefined,
+      'openrouter',
+      200,
+      false
+    );
+
+    expect(result.responseContent).toBe(
+      'prefix' + 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS - 'prefix'.length)
+    );
+    expect(result).toMatchObject({
+      messageId: 'resp_bounded',
+      inputTokens: 10,
+      outputTokens: 7,
+      finish_reason: 'completed',
+      hasError: false,
+    });
   });
 
   test('treats error:null as no error', async () => {

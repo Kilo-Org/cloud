@@ -710,6 +710,29 @@ export async function drainSseStream(
   };
 }
 
+/**
+ * The most generated text kept for empty-stream classification. Parsers only
+ * need to distinguish empty from non-empty output, and untrusted upstream
+ * providers can stream arbitrarily large deltas.
+ */
+export const MAX_RESPONSE_CONTENT_CHARS = 16 * 1024;
+
+/**
+ * Appends a streamed text chunk without exceeding {@link MAX_RESPONSE_CONTENT_CHARS}.
+ * Returns `current` without allocating once the cap is reached. A chunk that
+ * crosses the cap is truncated and copied so a slice never pins the oversized
+ * incoming delta in memory.
+ */
+export function appendBoundedResponseContent(current: string, chunk: string): string {
+  if (chunk === '' || current.length >= MAX_RESPONSE_CONTENT_CHARS) return current;
+  const remaining = MAX_RESPONSE_CONTENT_CHARS - current.length;
+  if (chunk.length <= remaining) return current + chunk;
+  const bounded = current + chunk.slice(0, remaining);
+  // Prefixing and slicing flattens the concatenation into a fresh string
+  // instead of a SlicedString that retains `chunk`.
+  return `\n${bounded}`.slice(1);
+}
+
 /** Mutable parser state read once the stream has been drained. */
 export type SseUsageStreamState = {
   messageId: string | null;

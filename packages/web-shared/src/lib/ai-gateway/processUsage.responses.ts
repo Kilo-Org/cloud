@@ -12,8 +12,10 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayResponsesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  appendBoundedResponseContent,
   contentPartSchema,
   createSseUsageStreamState,
+  MAX_RESPONSE_CONTENT_CHARS,
   processSseUsageStream,
   reasoningTokenDetailsSchema,
   reportUpstreamStreamError,
@@ -170,8 +172,13 @@ export async function parseResponsesMicrodollarUsageFromStream(
       });
     }
 
-    if (json.type === 'response.output_text.delta' && typeof json.delta === 'string') {
-      if (json.delta) state.responseContent += json.delta;
+    if (
+      json.type === 'response.output_text.delta' &&
+      typeof json.delta === 'string' &&
+      json.delta &&
+      state.responseContent.length < MAX_RESPONSE_CONTENT_CHARS
+    ) {
+      state.responseContent = appendBoundedResponseContent(state.responseContent, json.delta);
     }
 
     // Extract metadata whenever json.response is present so that aborted

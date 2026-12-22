@@ -72,6 +72,7 @@ import {
   OVERSIZED_METADATA_VALUE,
 } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
+import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { PgDialect, alias } from 'drizzle-orm/pg-core';
 import {
@@ -394,6 +395,43 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
   });
   afterEach(() => {
     performanceNow.mockRestore();
+  });
+
+  test('bounds responseContent while still parsing later usage and finish reason', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            'data: {"id":"gen-bounded","model":"test-model","choices":[{"delta":{"content":"prefix"}}]}\n\n' +
+              `data: ${JSON.stringify({ id: 'gen-bounded', model: 'test-model', choices: [{ delta: { content: 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS * 2) } }] })}\n\n` +
+              'data: {"id":"gen-bounded","model":"test-model","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4,"cost":0.002}}\n\n'
+          )
+        );
+        controller.close();
+      },
+    });
+
+    const result = await parseMicrodollarUsageFromStream(
+      stream,
+      'fake-user-id',
+      undefined,
+      'openrouter',
+      200,
+      false
+    );
+
+    expect(result.responseContent).toBe(
+      'prefix' + 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS - 'prefix'.length)
+    );
+    expect(result).toMatchObject({
+      messageId: 'gen-bounded',
+      model: 'test-model',
+      finish_reason: 'stop',
+      hasError: false,
+      inputTokens: 10,
+      outputTokens: 4,
+      cost_mUsd: 2000,
+    });
   });
 
   const normalAnthropic = 'normal-anthropic.log.resp.sse';

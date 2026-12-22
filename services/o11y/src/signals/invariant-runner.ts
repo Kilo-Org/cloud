@@ -37,6 +37,11 @@ export const JOB_RECENT_MINUTES = 120;
 
 const MINUTE_MS = 60 * 1000;
 
+/** Invariants run hourly, on the first signal tick of each UTC hour. */
+export function isInvariantRunMinute(scheduledTimeMs: number): boolean {
+  return new Date(scheduledTimeMs).getUTCMinutes() === 0;
+}
+
 /** The slice of a Postgres connection the checks need; a test seam for the runner. */
 export type InvariantPostgresSource = {
   /** True only when the connected server reports itself a standby in recovery. */
@@ -79,7 +84,7 @@ export function createPostgresInvariantSource(connectionString: string): Invaria
   client.on('error', () => undefined);
   let connected: Promise<void> | null = null;
   const connect = () => {
-    connected ??= client.connect();
+    connected ??= client.connect().then(() => undefined);
     return connected;
   };
   const query = async (sql: string): Promise<unknown[]> => {

@@ -35,6 +35,7 @@ import {
 } from './detectors';
 import {
   createPostgresInvariantSource,
+  isInvariantRunMinute,
   runInvariants,
   type InvariantPostgresSource,
 } from './invariant-runner';
@@ -92,11 +93,6 @@ const DETECTORS: readonly DetectorId[] = [
 
 export function isSignalRunMinute(scheduledTimeMs: number): boolean {
   return new Date(scheduledTimeMs).getUTCMinutes() % SIGNAL_RUN_INTERVAL_MINUTES === 0;
-}
-
-/** Invariants run hourly, on the first signal tick of each UTC hour. */
-export function isInvariantRunMinute(scheduledTimeMs: number): boolean {
-  return new Date(scheduledTimeMs).getUTCMinutes() === 0;
 }
 
 export function isBaselineComplete(baseline: SignalBaselineRecord, nowMs: number): boolean {

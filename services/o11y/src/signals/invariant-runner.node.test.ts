@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AxiomClient } from './axiom';
 import { createClosedEpisode, transitionSignalEpisode } from './episode-machine';
 import {
+  isInvariantRunMinute,
   jobInvariantApl,
   runInvariants,
   type InvariantPostgresSource,
@@ -12,7 +13,6 @@ import {
   invariantFingerprint,
 } from './invariants';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
-import { isInvariantRunMinute } from './tick';
 
 const NOW = Date.UTC(2026, 0, 5, 12, 0, 0);
 const HOUR = 60 * 60 * 1000;
@@ -91,7 +91,7 @@ describe('invariant runner', () => {
         return [];
       },
     });
-    const stuckAxiom: AxiomClient = async () => ({
+    const stuckAxiom: AxiomClient = async query => ({
       status: 'ok',
       rows: [
         {
@@ -100,7 +100,7 @@ describe('invariant runner', () => {
           completionsInWindow: 0,
           expectedIntervalMinutes: 60,
         },
-      ],
+      ].map(row => query.rowSchema.parse(row)),
     });
     const result = await runInvariants({ postgres: source, axiomClient: stuckAxiom, nowMs: NOW });
     const mechanisms = result.findings.map(finding => finding.mechanism).sort();

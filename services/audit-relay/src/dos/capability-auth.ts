@@ -36,6 +36,8 @@ export type DoCapabilityVerdict =
   | { mode: 'refused' };
 
 export const DO_CAPABILITY_BUCKET_MS = 30_000;
+const MAX_OBJECT_NAME_LENGTH = 512;
+const MAX_LOG_OBJECT_NAME_LENGTH = 128;
 
 /** A configured key: opaque secret text; its UTF-8 bytes are the HMAC key. */
 const CapabilityKeySchema = z.string().min(32).max(512);
@@ -199,6 +201,9 @@ export async function mintDoCapability(
     logMalformedConfig();
     throw new Error('audit-relay do capability secret is missing or malformed');
   }
+  if (objectName.length > MAX_OBJECT_NAME_LENGTH) {
+    throw new Error('audit-relay do capability objectName exceeds maximum length');
+  }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
   const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
   return (await capabilityMac(config.current, doClass, method, objectName, bucket)).token;
@@ -218,6 +223,16 @@ export async function verifyDoCapability(
     logMalformedConfig();
     return { mode: 'refused' };
   }
+  const safeObjectName = objectName.slice(0, MAX_LOG_OBJECT_NAME_LENGTH);
+  if (objectName.length > MAX_OBJECT_NAME_LENGTH) {
+    console.warn('audit-relay: do rpc capability refused (objectName too long)', {
+      event: 'audit_relay.do_rpc.capability_refused',
+      doClass,
+      method,
+      objectName: safeObjectName,
+    });
+    return { mode: 'refused' };
+  }
   if (config.kind === 'unconfigured') {
     if (env.AUDIT_ENVIRONMENT !== 'development' && !warnedUnconfiguredKey) {
       warnedUnconfiguredKey = true;
@@ -235,7 +250,7 @@ export async function verifyDoCapability(
         event: 'audit_relay.do_rpc.capability_unconfigured_with_token',
         doClass,
         method,
-        objectName,
+        objectName: safeObjectName,
       });
     }
     return { mode: 'legacy', reason: 'unconfigured' };
@@ -245,7 +260,7 @@ export async function verifyDoCapability(
       event: 'audit_relay.do_rpc.capability_refused',
       doClass,
       method,
-      objectName,
+      objectName: safeObjectName,
     });
     return { mode: 'refused' };
   }

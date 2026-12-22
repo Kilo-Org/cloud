@@ -11,6 +11,7 @@ import {
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
+import { decodeJwt } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
@@ -335,10 +336,16 @@ afterEach(() => {
 async function postJson<T>(
   path: string,
   body: unknown,
-  claims: Record<string, string | undefined>,
+  claims: Record<string, string | number | undefined>,
   testEnv: Env = env,
   signOptions?: Parameters<typeof signToken>[2]
-): Promise<{ status: number; body: T; headers: Headers; pending: Promise<unknown>[] }> {
+): Promise<{
+  status: number;
+  body: T;
+  headers: Headers;
+  pending: Promise<unknown>[];
+  token: string;
+}> {
   const token = await signToken(github, { aud: config.issuer, ...claims }, signOptions);
   const pending: Promise<unknown>[] = [];
   const ctx = {
@@ -361,6 +368,7 @@ async function postJson<T>(
     body: (await response.json()) as T,
     headers: response.headers,
     pending,
+    token,
   };
 }
 
@@ -687,20 +695,23 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     const first = await postJson<DbMigrationLeaseResult>(
       STS_DB_MIGRATION_LEASE_HTTP_PATH,
       { target: 'app' },
-      replayClaims,
+      { ...replayClaims, exp: fractionalExp },
       env,
-      { expiresAt: fractionalExp }
+      { expiresAt: null }
     );
     expect(first.status).toBe(200);
     expect(first.body.status).toBe('ok');
     expect(fakePg.created).toHaveLength(1);
+    const decodedExp = decodeJwt(first.token).exp;
+    expect(decodedExp).toBe(fractionalExp);
+    expect(Number.isInteger(decodedExp)).toBe(false);
 
     const replay = await postJson<DbMigrationLeaseResult>(
       STS_DB_MIGRATION_LEASE_HTTP_PATH,
       { target: 'app' },
-      replayClaims,
+      { ...replayClaims, exp: fractionalExp },
       env,
-      { expiresAt: fractionalExp }
+      { expiresAt: null }
     );
     expect(replay.status).toBe(401);
     expect(replay.body).toEqual({ status: 'denied', reason: 'identity_rejected' });

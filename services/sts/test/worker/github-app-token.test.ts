@@ -2102,11 +2102,15 @@ dynamic:
   it('accepts a fractional OIDC exp once, refuses jti replay without a duplicate GitHub mint, and fails closed without jti', async () => {
     const installed = fake();
     const nowSeconds = Math.floor(Date.now() / 1000);
+    const fractionalExp = nowSeconds + 600.5;
     const token = await signToken(
       github,
-      { ...JOB_CLAIMS, jti: 'app-token-replay-jti-1' },
-      { expiresAt: nowSeconds + 600.5 }
+      { ...JOB_CLAIMS, jti: 'app-token-replay-jti-1', exp: fractionalExp },
+      { expiresAt: null }
     );
+    const decodedExp = decodeJwt(token).exp;
+    expect(decodedExp).toBe(fractionalExp);
+    expect(Number.isInteger(decodedExp)).toBe(false);
 
     const first = await post('', token);
     expect(first.status).toBe(200);

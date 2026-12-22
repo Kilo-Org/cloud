@@ -1,7 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
-import { BenchmarkPairSchema, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
+import {
+  BenchmarkPairSchema,
+  benchmarkPairKey,
+  taxonomyRouteKey,
+} from '@kilocode/auto-routing-contracts';
 import type { DeciderCase } from '../datasets/decider-cases';
 import { promptText } from '../decider-prompt';
 import { materializeLongContext } from '../datasets/long-context';
@@ -181,7 +185,7 @@ export async function runOfflineSweep(
       if (
         !benchCase ||
         result.rep >= reps ||
-        result.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}` ||
+        result.routeKey !== taxonomyRouteKey(benchCase) ||
         result.split !== caseSplitForId(result.caseId) ||
         done.has(key)
       ) {
@@ -337,7 +341,7 @@ export async function runOfflineSweep(
       pair.results.push({
         caseId: benchCase.id,
         rep,
-        routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
+        routeKey: taxonomyRouteKey(benchCase),
         split: caseSplitForId(benchCase.id),
         score,
         costUsd: modelCostUsd,

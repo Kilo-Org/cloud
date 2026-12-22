@@ -16,6 +16,7 @@ import {
   rankValue,
   RANKING_POLICY_VERSION,
   RoutingTableSchema,
+  taxonomyRouteKey,
   wilsonLowerBound,
   type CandidatePricing,
   type BenchmarkPair,
@@ -119,7 +120,7 @@ export function restoreScreenMeasurements(
     new Set(previous.sampledCases.map(benchCase => benchCase.id)).size !== cases.length ||
     previous.sampledCases.some(saved => {
       const benchCase = casesById.get(saved.id);
-      return !benchCase || saved.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}`;
+      return !benchCase || saved.routeKey !== taxonomyRouteKey(benchCase);
     })
   )
     throw new Error('Resume screen must use the same sampled cases');
@@ -138,7 +139,7 @@ export function restoreScreenMeasurements(
           !benchCase ||
           result.rep !== 0 ||
           result.split !== 'train' ||
-          result.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}` ||
+          result.routeKey !== taxonomyRouteKey(benchCase) ||
           completed.has(result.caseId)
         ) {
           throw new Error('Resume screen has incompatible or duplicate case results');
@@ -285,7 +286,7 @@ export function sampleScreenCases(cases: readonly DeciderCase[], casesPerRoute: 
   const routes = new Map<string, { benchCase: DeciderCase; hash: string }[]>();
   for (const benchCase of cases) {
     if (benchCase.taskType === 'agentic_execution') continue;
-    const route = `${benchCase.taskType}/${benchCase.subtaskType}`;
+    const route = taxonomyRouteKey(benchCase);
     const group = routes.get(route) ?? [];
     group.push({ benchCase, hash: createHash('sha256').update(benchCase.id).digest('hex') });
     routes.set(route, group);
@@ -490,7 +491,7 @@ async function main() {
     : null;
   const casesByRoute = new Map<string, number>();
   for (const benchCase of cases) {
-    const route = `${benchCase.taskType}/${benchCase.subtaskType}`;
+    const route = taxonomyRouteKey(benchCase);
     casesByRoute.set(route, (casesByRoute.get(route) ?? 0) + 1);
   }
   const apiKey = process.env.OPENROUTER_API_KEY;
@@ -545,12 +546,12 @@ async function main() {
       ...new Set(
         suiteCases
           .filter(benchCase => benchCase.taskType === 'agentic_execution')
-          .map(benchCase => `${benchCase.taskType}/${benchCase.subtaskType}`)
+          .map(benchCase => taxonomyRouteKey(benchCase))
       ),
     ].sort(),
     sampledCases: cases.map(benchCase => ({
       id: benchCase.id,
-      routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
+      routeKey: taxonomyRouteKey(benchCase),
     })),
   };
   const budget = createScreenBudget(
@@ -751,7 +752,7 @@ async function main() {
       pair.results.push({
         caseId: benchCase.id,
         rep: 0,
-        routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
+        routeKey: taxonomyRouteKey(benchCase),
         split: 'train',
         score: completion.output === '' ? 0 : (grade?.score ?? null),
         costUsd: completion.costUsd,

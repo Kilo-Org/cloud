@@ -192,7 +192,7 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
 /* A disabled primary is no longer the primary action: a secondary fill and a muted label,
    rather than the brand fill at half opacity. Outline and link controls keep the dimmed
    treatment, so a disabled Deny still reads as the outline button it was. */
-button:disabled:not(.button-outline, .button-ghost, .button-danger-outline, .account button, .app-list button, .is-busy) {
+button:disabled:not(.button-outline, .button-ghost, .button-danger-outline, .account button, .app-list button, .is-busy, [aria-busy='true']) {
   opacity: 1;
   border-color: var(--border);
   background: var(--secondary);

@@ -528,7 +528,7 @@ const SCRIPT = `'use strict';
       releaseBusy = busyLabel === null ? () => {} : setBusy(element, busyLabel);
       element.disabled = true;
       try {
-        await handler();
+        await handler(() => releaseBusy(false));
       } catch (error) {
         releaseBusy(true);
         element.disabled = false;
@@ -700,7 +700,9 @@ const SCRIPT = `'use strict';
       if (autofill === controller) autofill = null;
     }
   };
+  let releaseTile = () => {};
   onRestore(() => {
+    releaseTile(false);
     if (signInOwner !== null) releaseSignIn(signInOwner);
     endAutofill();
     startAutofill();
@@ -718,7 +720,7 @@ const SCRIPT = `'use strict';
       // a press that still reaches the listener from starting a second verification.
       if (!claimSignIn(TILE)) return;
       hideSsoNotice();
-      const releaseTile = setBusy(passkeyTile, 'Waiting for passkey…');
+      releaseTile = setBusy(passkeyTile, 'Waiting for passkey…');
       try {
         endAutofill();
         status('');
@@ -1081,10 +1083,14 @@ const SCRIPT = `'use strict';
     });
   }
   if (PAGE === 'secret-crud-confirm') {
-    on('secret-crud-confirm-button', async () => {
+    on('secret-crud-confirm-button', async stopBusy => {
       const box = document.getElementById('secret-crud-confirm');
-      if (!box) return;
+      if (!box) {
+        stopBusy();
+        return;
+      }
       const refuse = data => {
+        stopBusy();
         const error = failure(data);
         // An ended issuer session does not tell us if the operator is still signed in on Web,
         // so offer both admin re-authentication and direct Web sign-in.
@@ -1160,11 +1166,12 @@ const SCRIPT = `'use strict';
     }, 'Waiting for passkey…');
   }
   if (PAGE === 'passkey-step-up') {
-    on('passkey-step-up-button', async () => {
+    on('passkey-step-up-button', async stopBusy => {
       const box = document.getElementById('passkey-step-up');
       const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
       const stepUpPurpose = box === null ? undefined : box.dataset.stepUpPurpose;
       const fail = () => {
+        stopBusy();
         const button = document.getElementById('passkey-step-up-button');
         const failed = document.getElementById('passkey-step-up-failed');
         if (button) button.hidden = true;
@@ -1187,6 +1194,7 @@ const SCRIPT = `'use strict';
         // No passkey of this account: asking again cannot succeed, so the button stays disabled
         // (the \`on\` helper re-enables only a thrown failure) and the status says what to do.
         if (error instanceof Error && error.message === 'no_passkey') {
+          stopBusy();
           status(
             'This account has no passkey. Add a passkey in your Kilo account settings, then try again.',
             'warning'
@@ -1195,6 +1203,7 @@ const SCRIPT = `'use strict';
         }
         // Only a device-bound passkey may answer, and asking again with the same ones cannot.
         if (error instanceof Error && error.message === 'hardware_passkey_required') {
+          stopBusy();
           status(
             'This check needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then try again.',
             'warning'

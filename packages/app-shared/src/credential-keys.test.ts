@@ -10,6 +10,9 @@ describe('credential-key policy', () => {
     expect(splitCredentialKeyTokens('X-API-KEY')).toEqual(['x', 'api', 'key']);
     expect(splitCredentialKeyTokens('accessKeyId')).toEqual(['access', 'key', 'id']);
     expect(splitCredentialKeyTokens('db_pass2value')).toEqual(['db', 'pass', 'value']);
+    expect(splitCredentialKeyTokens('XMLHttpRequest')).toEqual(['xml', 'http', 'request']);
+    expect(splitCredentialKeyTokens('APIKey')).toEqual(['api', 'key']);
+    expect(splitCredentialKeyTokens('HTTPSConnection')).toEqual(['https', 'connection']);
   });
 
   it.each([
@@ -62,6 +65,14 @@ describe('credential-key policy', () => {
     const repeated = 'a' + 'key'.repeat(200_000);
     const started = Date.now();
     expect(isCredentialToken(repeated)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('splits a long uppercase key in linear time', () => {
+    const repeated = 'A'.repeat(200_000);
+    const started = Date.now();
+    expect(splitCredentialKeyTokens(repeated)).toEqual(['a'.repeat(200_000)]);
+    expect(isCredentialKeyName(repeated)).toBe(false);
     expect(Date.now() - started).toBeLessThan(2000);
   });
 });

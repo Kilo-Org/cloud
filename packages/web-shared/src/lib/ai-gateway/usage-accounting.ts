@@ -3,6 +3,7 @@ import * as z from 'zod';
 import {
   countAndStoreUsage,
   logMicrodollarUsageAndReportToBouncer,
+  prepareTokenData,
   processTokenData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { captureMessage } from '@sentry/nextjs';
@@ -25,6 +26,7 @@ import {
   upstreamStreamErrorSchema,
   usageCostSchema,
   vercelProviderMetadataSchema,
+  vercelUsageQuote,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
 
@@ -221,10 +223,26 @@ function priceTranscriptionUsage(
 }
 
 /**
+ * How long a response waits for the generation lookup before it reports the token-derived cost.
+ * The ledger keeps waiting for the lookup and records its result.
+ */
+export const EMBEDDING_RESPONSE_PRICE_WAIT_MS = 2_000;
+
+function waitForPriceWithin<T>(pricePromise: Promise<T>, waitMs: number): Promise<T | null> {
+  let timer!: ReturnType<typeof setTimeout>;
+  const wait = new Promise<null>(resolve => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  return Promise.race([pricePromise, wait]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Reads the upstream response body once, for both the ledger and the response: `bodyPromise`
  * hands the body to the response and rejects with the read error. `pricedStatsPromise` resolves
- * to the stats the ledger bills, or null when the body cannot be priced and the ledger falls back
- * to the generation lookup.
+ * to the stats the response reports, waiting at most `EMBEDDING_RESPONSE_PRICE_WAIT_MS` for the
+ * generation lookup when a paid response carries no inline cost, or null when the body cannot be
+ * priced (or the lookup outlasts that wait) and the response prices itself from tokens. The
+ * ledger still waits for the full lookup result and records that.
  */
 export function countAndStoreEmbeddingUsage(
   response: Response,
@@ -251,21 +269,43 @@ export function countAndStoreEmbeddingUsage(
     return { ...stats, ...read.timing };
   });
 
-  const pricedStatsPromise = usageStatsPromise.then(async usageStats => {
+  const ledgerStatsPromise = usageStatsPromise.then(async usageStats => {
     requestSpan?.end();
     if (!json) return null;
-    priceEmbeddingUsage(usageStats, json, usageContext.provider);
+    const provider = usageContext.provider;
+    const hasVercelCost =
+      vercelUsageQuote((json.provider_metadata ?? json.providerMetadata)?.gateway) != null;
+    if (
+      usageStats.status_code < 400 &&
+      !usageStats.hasError &&
+      !usageContext.is_free &&
+      !usageContext.user_byok &&
+      (provider === 'openrouter' || provider === 'vercel') &&
+      json.usage?.cost == null &&
+      !hasVercelCost
+    ) {
+      // The ledger bills the generation-derived cost, and the response reports the same cost
+      // when the lookup finishes within its wait.
+      return prepareTokenData(usageStats, usageContext, servingProvider);
+    }
+    priceEmbeddingUsage(usageStats, json, provider);
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.
     applyUsagePricing(usageStats, usageContext);
     return usageStats;
   });
+  const pricedStatsPromise = usageStatsPromise.then(() =>
+    waitForPriceWithin(
+      ledgerStatsPromise.catch(() => null),
+      EMBEDDING_RESPONSE_PRICE_WAIT_MS
+    )
+  );
 
-  const usagePromise = Promise.all([usageStatsPromise, pricedStatsPromise]).then(
-    ([usageStats, pricedStats]) =>
-      pricedStats
-        ? logMicrodollarUsageAndReportToBouncer(pricedStats, usageContext)
+  const usagePromise = Promise.all([usageStatsPromise, ledgerStatsPromise]).then(
+    ([usageStats, billedStats]) =>
+      billedStats
+        ? logMicrodollarUsageAndReportToBouncer(billedStats, usageContext)
         : processTokenData(usageStats, usageContext, servingProvider)
   );
   after(usagePromise);

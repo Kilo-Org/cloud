@@ -143,10 +143,16 @@ const preparedEndSchema = z.strictObject({
   status: z.literal('prepared'),
   receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
+const nothingPendingSchema = z.strictObject({ status: z.literal('nothing_pending') });
 
 function postEnd(
   body:
-    | { action: 'prepare'; revokeAllBrowsers: boolean; expectedUserId?: string }
+    | {
+        action: 'prepare';
+        revokeAllBrowsers: boolean;
+        expectedUserId?: string;
+        pendingEndOnly?: true;
+      }
     | { action: 'commit'; receipt: string }
 ) {
   return fetch(END_PATH, {
@@ -305,6 +311,41 @@ export async function signOutBrowser(
   const prepared = preparedEndSchema.safeParse(body);
   if (!prepared.success) throw new SignOutUnfinishedError(null);
   await finishBrowserEnd(prepared.data.receipt, callbackUrl);
+}
+
+/**
+ * Finishes the sign-out this browser's authority still owes after an unconfirmed end, then loads
+ * `callbackUrl`. The prepare is bound to that pending end, so a page left open while another tab
+ * finished it and signed in again answers `nothing_pending` and ends nothing. It never widens the
+ * end: the server continues a rotated sign-out everywhere as one, and a plain end stays plain.
+ *
+ * Resolves `ended` once the browser is on its way, `nothing_pending` when no end is owed, and
+ * `refused` when the server will not finish it from here. Throws `SignOutUnfinishedError` for an
+ * unconfirmed attempt; its `resume`, when present, repeats the same receipt.
+ */
+export async function finishPendingBrowserEnd(
+  callbackUrl: string
+): Promise<'ended' | 'nothing_pending' | 'refused'> {
+  const response = await postEnd({
+    action: 'prepare',
+    revokeAllBrowsers: false,
+    pendingEndOnly: true,
+  }).catch(() => null);
+  if (response === null) throw new SignOutUnfinishedError(null);
+  if (response.status === 503) throw new SignOutUnfinishedError(retryAfterSeconds(response));
+  const body: unknown = await response.json().catch(() => null);
+  if (response.status === 409 && nothingPendingSchema.safeParse(body).success) {
+    return 'nothing_pending';
+  }
+  if (!response.ok) return 'refused';
+  if (response.status === 200 && endedEndSchema.safeParse(body).success) {
+    finishConfirmedSignOut(callbackUrl);
+    return 'ended';
+  }
+  const prepared = preparedEndSchema.safeParse(body);
+  if (!prepared.success) throw new SignOutUnfinishedError(null);
+  await finishBrowserEnd(prepared.data.receipt, callbackUrl);
+  return 'ended';
 }
 
 /**

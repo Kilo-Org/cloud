@@ -937,6 +937,162 @@ test('in production a sign out everywhere ends the account by subject under one 
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
+describe('a finish-sign-out page binds its end to the sign-out this browser still owes', () => {
+  const recovery = { action: 'prepare', revokeAllBrowsers: false, pendingEndOnly: true } as const;
+
+  // The newer generation another tab's sign-in leaves: live, healthy, with an idle reservation.
+  function signInElsewhere() {
+    replaceBrowser();
+    authority = { ...authority, reservation_expires_at: null };
+  }
+
+  function oweEnd(scope: 'end' | 'end_all') {
+    authority = {
+      ...authority,
+      reservation_action: scope,
+      reservation_hash: 'expired-original',
+      reservation_expires_at: '2000-01-01T00:00:00Z',
+      reservation_rotated: scope === 'end_all',
+    };
+  }
+
+  test('an expired plain end finishes as this browser only', async () => {
+    oweEnd('end');
+    const prepared = await call(recovery);
+    expect(prepared.status).toBe(200);
+    const { receipt } = await prepared.json();
+    expect(storeBrowserContinuation).toHaveBeenCalledWith(
+      receipt,
+      authority,
+      expect.objectContaining({ facts: 'end' })
+    );
+    const ended = await call({ action: 'commit', receipt });
+    expect(ended.status).toBe(200);
+    expect(await ended.json()).toEqual({ status: 'ended' });
+    expect(ended.headers.getSetCookie()).toEqual([clearedOld]);
+    expect(endBrowserSession).toHaveBeenCalledWith(
+      expect.anything(),
+      '__Host-kilo-web-session=old-generation-opaque',
+      true,
+      'this'
+    );
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+    expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+    expect(authority.state).toBe('ended');
+  });
+
+  test.each(['current', 'recoverable'] as const)(
+    'in production an expired rotated end_all of a %s browser still waits for UTS to end the account',
+    async kind => {
+      mockEnvironment = 'production';
+      oweEnd('end_all');
+      if (kind === 'recoverable') {
+        jest.mocked(readBrowserAuthority).mockImplementation(async () => ({
+          kind: 'recoverable',
+          retirement: 'expired',
+          authority,
+        }));
+      }
+      const prepared = await call(recovery);
+      expect(prepared.status).toBe(200);
+      const { receipt } = await prepared.json();
+      expect(storeBrowserContinuation).toHaveBeenCalledWith(
+        receipt,
+        authority,
+        expect.objectContaining({ facts: 'end_all' })
+      );
+      jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+      const unconfirmed = await call({ action: 'commit', receipt });
+      expect(unconfirmed.status).toBe(503);
+      expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+      const ended = await call({ action: 'commit', receipt });
+      expect(ended.status).toBe(200);
+      expect(ended.headers.getSetCookie()).toEqual([clearedOld]);
+      expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
+        ['production', oldUser.id, 'old-generation'],
+        ['production', oldUser.id, 'old-generation'],
+      ]);
+      // The pepper already rotated when the original end_all was abandoned.
+      expect(revokeWebSessions).not.toHaveBeenCalled();
+      expect(endBrowserSession).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    ['end', 'development'],
+    ['end_all', 'production'],
+  ] as const)(
+    'a stale page never ends the newer session another tab signed in after its %s (%s)',
+    async (scope, environment) => {
+      mockEnvironment = environment;
+      oweEnd(scope);
+      // Another tab finished that sign-out and signed in again before this page asked.
+      signInElsewhere();
+      const stale = await call(recovery, 'binding=fixture; selected=new');
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toEqual({ status: 'nothing_pending' });
+      expect(stale.headers.getSetCookie()).toEqual([]);
+      expect(stale.headers.get('Clear-Site-Data')).toBeNull();
+      expect(storeBrowserContinuation).not.toHaveBeenCalled();
+      expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+      expect(getUserFromAuth).not.toHaveBeenCalled();
+      expect(revokeWebSessions).not.toHaveBeenCalled();
+      expect(endBrowserSession).not.toHaveBeenCalled();
+      expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+      expect(retireBrowserAuthority).not.toHaveBeenCalled();
+      expect(authority).toMatchObject({
+        state: 'live',
+        generation: 'new-generation',
+        user_id: newUser.id,
+        reservation_hash: null,
+      });
+
+      // The ordinary sign-out of the same browser is unchanged: it ends whatever session is
+      // current, which is why the finish page never sends it.
+      const ordinary = await call(
+        { action: 'prepare', revokeAllBrowsers: false },
+        'binding=fixture; selected=new'
+      );
+      expect(ordinary.status).toBe(200);
+      expect(await ordinary.json()).toEqual({ status: 'prepared', receipt: expect.any(String) });
+    }
+  );
+
+  test('a newer sign-in between the recovery prepare and its commit is never ended', async () => {
+    oweEnd('end');
+    const prepared = await call(recovery);
+    const { receipt } = await prepared.json();
+    signInElsewhere();
+    const refused = await call({ action: 'commit', receipt }, 'binding=fixture; selected=new');
+    expect(refused.status).toBe(409);
+    expect(refused.headers.getSetCookie()).toEqual([]);
+    expect(endBrowserSession).not.toHaveBeenCalled();
+    expect(retireBrowserAuthority).not.toHaveBeenCalled();
+    expect(authority).toMatchObject({ generation: 'new-generation', reservation_hash: null });
+  });
+
+  test.each([
+    ['an unbound browser holding a bare UTS session', { kind: 'unbound' }],
+    ['a stale browser holding a bare UTS session', { kind: 'stale' }],
+  ] as const)('%s owes no end and keeps its session', async (_label, selected) => {
+    jest.mocked(readBrowserAuthority).mockResolvedValueOnce(selected);
+    const response = await call(recovery, '__Host-kilo-web-session=bare-handle');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ status: 'nothing_pending' });
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+    expect(endBrowserSession).not.toHaveBeenCalled();
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+  });
+
+  test('a live session with no reservation owes no end', async () => {
+    const response = await call(recovery);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ status: 'nothing_pending' });
+    expect(storeBrowserContinuation).not.toHaveBeenCalled();
+  });
+});
+
 function observeDeletion(lastEnd = 'account-deleted') {
   authority = {
     ...authority,

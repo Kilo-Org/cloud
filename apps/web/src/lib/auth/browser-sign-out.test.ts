@@ -15,6 +15,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   BrowserSessionModeContext,
   SignOutUnfinishedError,
+  finishPendingBrowserEnd,
   isPeerSignOutNotice,
   signOutBrowser,
   useBrowserSignOut,
@@ -423,6 +424,66 @@ describe('UTS mode signs out only what the server confirmed', () => {
     expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: false }]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('finishPendingBrowserEnd finishes only the sign-out this browser still owes', () => {
+  const pendingPrepare = { action: 'prepare', revokeAllBrowsers: false, pendingEndOnly: true };
+
+  test('a pending end is prepared in pending-end-only mode, committed, then announced', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await expect(finishPendingBrowserEnd('/users/sign_in?callbackPath=%2Fprofile')).resolves.toBe(
+      'ended'
+    );
+    expect(signOutBodies()).toEqual([pendingPrepare, { action: 'commit', receipt }]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in?callbackPath=%2Fprofile');
+  });
+
+  test('a browser that owes no end commits nothing, tells no peer and leaves navigation to the page', async () => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ status: 'nothing_pending' }, { status: 409 }));
+    await expect(finishPendingBrowserEnd('/users/sign_in')).resolves.toBe('nothing_pending');
+    expect(signOutBodies()).toEqual([pendingPrepare]);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('an unavailable prepare is unfinished without a pinned receipt', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(503, { 'Retry-After': '7' }));
+    const error: unknown = await finishPendingBrowserEnd('/users/sign_in').catch(reason => reason);
+    expect(error).toEqual(new SignOutUnfinishedError(7));
+    expect(error).toMatchObject({ resume: undefined });
+    expect(signOutBodies()).toEqual([pendingPrepare]);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('a refused prepare is final and navigates nowhere', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({ status: 'fresh_action_required' }, { status: 409 })
+    );
+    await expect(finishPendingBrowserEnd('/users/sign_in')).resolves.toBe('refused');
+    expect(signOutBodies()).toEqual([pendingPrepare]);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('an unconfirmed commit resumes the same receipt', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValueOnce(answer(503, { 'Retry-After': '3' }));
+    const error: unknown = await finishPendingBrowserEnd('/users/sign_in').catch(reason => reason);
+    if (!(error instanceof SignOutUnfinishedError) || !error.resume)
+      throw new Error('Expected a pinned retry');
+    expect(error.retryAfterSeconds).toBe(3);
+    expect(assign).not.toHaveBeenCalled();
+    fetchSpy.mockResolvedValueOnce(confirmed());
+    await error.resume();
+    expect(signOutBodies()).toEqual([
+      pendingPrepare,
+      { action: 'commit', receipt },
+      { action: 'commit', receipt },
+    ]);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
   });
 });
 

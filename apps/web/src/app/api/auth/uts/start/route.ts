@@ -29,6 +29,7 @@ import {
   browserReservationIsLive,
   createBrowserBindingWithContinuation,
   isBrowserStartRecovery,
+  pendingBrowserEnd,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -39,6 +40,7 @@ import {
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 
 const START_PATH = '/api/auth/uts/start';
+const FINISH_SIGN_OUT_PATH = '/users/finish-sign-out';
 
 /** The one value of a query parameter; absent and repeated are both null. */
 function single(params: URLSearchParams, name: string): string | null {
@@ -304,6 +306,18 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       !isAppOriginSubmission(setup, request)
     ) {
       return continuePage(setup, params);
+    }
+    // A browser that still owes a sign-out cannot sign in: its callback refuses to claim over the
+    // pending end on every attempt. Wherever `/api/auth/uts/end` accepts this browser, it first
+    // finishes that sign-out from its own page; no transaction starts and nothing is stored.
+    const pendingEnd = authority === undefined ? null : pendingBrowserEnd(authority);
+    if (
+      pendingEnd !== null &&
+      (selected.kind === 'current' || (selected.kind === 'recoverable' && pendingEnd === 'end_all'))
+    ) {
+      const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '');
+      const query = returnTo === null ? '' : `?${new URLSearchParams({ callbackPath: returnTo })}`;
+      return succeed(`${setup.appOrigin}${FINISH_SIGN_OUT_PATH}${query}`, expiryCookies);
     }
     if (
       freshBinding ||

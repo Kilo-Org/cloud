@@ -37,6 +37,7 @@ import {
   hasScopedBrowserAuthority,
   markBrowserEndRotation,
   ownsBrowserReservation,
+  pendingBrowserEnd,
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
@@ -60,6 +61,12 @@ const requestSchema = z.discriminatedUnion('action', [
     revokeAllBrowsers: z.boolean(),
     /** The account the page rendered, when it knows it: a newer sign-in is refused, not ended. */
     expectedUserId: z.string().min(1).max(255).optional(),
+    /**
+     * Finish only the sign-out this browser's authority still owes (`pendingBrowserEnd`). A page
+     * left open after another tab finished it and signed in again must not end the newer session,
+     * so a browser that owes none answers `nothing_pending` and nothing is stored or ended.
+     */
+    pendingEndOnly: z.literal(true).optional(),
   }),
   z.strictObject({ action: z.literal('commit'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
 ]);
@@ -151,6 +158,13 @@ export async function POST(request: Request): Promise<Response> {
   // retired, and no cookie is touched: the newer sign-in stays intact for its own action.
   const sessionChanged = () =>
     browserSessionResponse({ status: 409, json: { error: 'session_changed' } });
+  const nothingPending = () =>
+    browserSessionResponse({
+      status: 409,
+      json: { status: 'nothing_pending' },
+      setCookies: expiryCookies,
+    });
+  const pendingEndOnly = body.data.action === 'prepare' && body.data.pendingEndOnly === true;
 
   const expired = body.data.action === 'commit' && !receiptIsLive(body.data.receipt);
   let originalBinding: string | undefined;
@@ -179,6 +193,7 @@ export async function POST(request: Request): Promise<Response> {
     if (expired) return refused();
     if (selected.kind === 'unavailable') return retry();
     if (selected.kind === 'unbound' || selected.kind === 'initial' || selected.kind === 'stale') {
+      if (pendingEndOnly) return nothingPending();
       if (body.data.action !== 'prepare' || tagged) return refused();
       const rollback = scoped && browserSessionSetup() === null;
       if (rollback && selected.kind !== 'initial') return refused();
@@ -337,6 +352,8 @@ export async function POST(request: Request): Promise<Response> {
     const rotatedAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
     const pendingAll = production && rotatedAll;
     if (body.data.action === 'prepare') {
+      // Checked on the same read the receipt is bound to: a newer generation never inherits it.
+      if (pendingEndOnly && pendingBrowserEnd(authority) === null) return nothingPending();
       const revokeAll = pendingAll || body.data.revokeAllBrowsers;
       if (
         (selected.kind !== 'current' &&

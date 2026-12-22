@@ -14,6 +14,9 @@ import {
 const image = new URL('./', import.meta.url);
 const runtime = new URL('../runtime/', import.meta.url);
 const proxyEntry = fileURLToPath(new URL('../../../../sandbox-egress/src/stack-proxy.ts', image));
+const proxyConstantsEntry = fileURLToPath(
+  new URL('../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs', image)
+);
 const claimEntry = fileURLToPath(new URL('../../../../sandbox-egress/src/proxy-claim.ts', image));
 const updaterEntry = fileURLToPath(
   new URL('../../../../sandbox-egress/src/proxy-updater.ts', image)
@@ -70,8 +73,14 @@ export const BUNDLE_FILES = [
   SYSTEMD_UNITS_MANIFEST,
   ...SYSTEMD_UNITS.map(({ unit }) => unit),
 ];
-export const RUNTIME_FILES = ['launch-document.mjs', 'sandbox-launch.mjs'];
+export const RUNTIME_FILES = [
+  'aws-stack-proxy-constants.mjs',
+  'launch-document.mjs',
+  'sandbox-launch.mjs',
+];
 const BUILT_FILES = ['stack-proxy.mjs', 'proxy-claim.mjs', 'proxy-updater.mjs'];
+const runtimeFileSource = name =>
+  name === 'aws-stack-proxy-constants.mjs' ? proxyConstantsEntry : new URL(name, runtime);
 async function hash(path, includeSha512 = false) {
   const sha256 = createHash('sha256');
   const sha512 = includeSha512 ? createHash('sha512') : undefined;
@@ -164,7 +173,7 @@ export async function buildBundle(output, runtimeStore, options = {}) {
         copyFile(new URL(name, image), join(temporary, name))
       ),
       writeFile(join(temporary, keyFile), releaseKeys),
-      ...RUNTIME_FILES.map(name => copyFile(new URL(name, runtime), join(temporary, name))),
+      ...RUNTIME_FILES.map(name => copyFile(runtimeFileSource(name), join(temporary, name))),
     ]);
     await mkdir(join(temporary, 'runtime'));
     await Promise.all(

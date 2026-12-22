@@ -19,6 +19,7 @@ import {
   MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS,
   MAX_SKILL_NAME_LENGTH,
+  readSkillFrontmatter,
   RESERVED_INSTRUCTION_NAMES,
   SKILL_NAME_PATTERN,
 } from '@kilocode/app-shared/agent-profile';
@@ -112,35 +113,20 @@ export function validateProfileDescription(value: string): ProfileDescriptionErr
 }
 
 /**
- * Parse frontmatter `name` and `description` out of a SKILL.md body.
- * Ported from the web editor's minimal parser
- * (`apps/web/src/components/cloud-agent/profile-editor/SkillsTab.tsx`): only a
- * leading `---` block, only these two fields, quotes stripped.
+ * Parse frontmatter `name` and `description` out of a SKILL.md body using the
+ * shared parser (matching `---` or `+++` delimiters, only these two fields,
+ * quotes stripped).
  */
 export type SkillFrontmatter = { name?: string; description?: string };
 
-function stripQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
 export function parseSkillFrontmatter(markdown: string): SkillFrontmatter {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n/.exec(markdown);
-  if (!match) {
+  const parsed = readSkillFrontmatter(markdown);
+  if (parsed.status !== 'ok') {
     return {};
   }
-  const frontmatter = match[1] ?? '';
-  const nameMatch = /^name\s*:\s*(.+)$/m.exec(frontmatter);
-  const descriptionMatch = /^description\s*:\s*(.+)$/m.exec(frontmatter);
   return {
-    name: nameMatch?.[1] === undefined ? undefined : stripQuotes(nameMatch[1]),
-    description: descriptionMatch?.[1] === undefined ? undefined : stripQuotes(descriptionMatch[1]),
+    name: parsed.name ?? undefined,
+    description: parsed.description ?? undefined,
   };
 }
 

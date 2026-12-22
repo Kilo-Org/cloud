@@ -9,6 +9,7 @@ import { describe, expect, test } from '@jest/globals';
 import { buildZip } from '@kilocode/cloud-agent-profile/import/testing';
 import {
   extractSkillZip,
+  parseSkillFrontmatter,
   type SkillZipFile,
 } from '@/components/cloud-agent/profile-editor/skill-archive';
 
@@ -113,5 +114,19 @@ describe('extractSkillZip', () => {
         zipFile('cjk-over.zip', buildZip({ 'SKILL.md': '# Big', 'notes.md': '漢'.repeat(100_001) }))
       )
     ).rejects.toThrow('File "notes.md" exceeds 100000 characters');
+  });
+});
+
+describe('parseSkillFrontmatter', () => {
+  test('reads both --- and +++ frontmatter and requires matching delimiters', () => {
+    expect(
+      parseSkillFrontmatter('+++\nname: deploy\ndescription: "Deploys services"\n+++\nBody')
+    ).toEqual({ name: 'deploy', description: 'Deploys services' });
+    expect(parseSkillFrontmatter('--- \nname: deploy\n--- \nBody')).toEqual({
+      name: 'deploy',
+      description: undefined,
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({});
+    expect(parseSkillFrontmatter('---\nname: deploy')).toEqual({});
   });
 });

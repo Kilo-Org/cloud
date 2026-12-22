@@ -129,14 +129,136 @@ export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
 export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
 export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
 
-/** Skill name limits shared by server contracts and client editors. */
+/** Skill limits shared by server contracts, import, and client editors. */
 export const MAX_SKILL_NAME_LENGTH = 100;
+export const MAX_SKILL_MARKDOWN_LENGTH = 100_000;
+export const MAX_SKILL_DESCRIPTION_LENGTH = 2000;
+export const MAX_SKILL_COMPANION_FILES = 40;
+export const MAX_SKILL_COMPANION_FILE_SIZE = 100_000;
+export const MAX_SKILL_COMPANION_FILES_TOTAL = 500_000;
+export const MAX_SKILL_COMPANION_PATH_LENGTH = 200;
 
 /** Profile command name shape shared by server validation and client editors. */
 export const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 /** Profile skill name shape shared by server validation and client editors. */
 export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+export type FrontmatterDelimiter = '---' | '+++';
+
+export type FrontmatterBlock =
+  | { status: 'none' }
+  | { status: 'unterminated'; delimiter: FrontmatterDelimiter }
+  | { status: 'ok'; delimiter: FrontmatterDelimiter; block: string; body: string };
+
+/** The delimiter a line carries, ignoring one trailing `\r` and trailing blanks. */
+function frontmatterDelimiterOf(line: string): FrontmatterDelimiter | null {
+  const end = line.endsWith('\r') ? line.length - 1 : line.length;
+  if (end < 3) return null;
+  const prefix = line.slice(0, 3);
+  if (prefix !== '---' && prefix !== '+++') return null;
+  for (let i = 3; i < end; i++) {
+    const char = line.charCodeAt(i);
+    if (char !== 0x20 && char !== 0x09) return null;
+  }
+  return prefix;
+}
+
+/**
+ * Locate the frontmatter block of a markdown document. The closing line must
+ * carry the same delimiter as the opening line.
+ */
+export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
+  const firstLineEnd = markdown.indexOf('\n');
+  if (firstLineEnd === -1) return { status: 'none' };
+
+  const delimiter = frontmatterDelimiterOf(markdown.slice(0, firstLineEnd));
+  if (delimiter === null) return { status: 'none' };
+
+  let lineStart = firstLineEnd + 1;
+  while (lineStart <= markdown.length) {
+    const lineEnd = markdown.indexOf('\n', lineStart);
+    const end = lineEnd === -1 ? markdown.length : lineEnd;
+    if (frontmatterDelimiterOf(markdown.slice(lineStart, end)) === delimiter) {
+      return {
+        status: 'ok',
+        delimiter,
+        block: markdown.slice(firstLineEnd + 1, lineStart - 1),
+        body: lineEnd === -1 ? '' : markdown.slice(lineEnd + 1),
+      };
+    }
+    if (lineEnd === -1) break;
+    lineStart = lineEnd + 1;
+  }
+
+  return { status: 'unterminated', delimiter };
+}
+
+function getSkillFrontmatterValue(frontmatter: string, key: string): string | null {
+  for (const rawLine of frontmatter.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!line.startsWith(key)) {
+      continue;
+    }
+
+    let index = key.length;
+    while (line[index] === ' ' || line[index] === '\t') {
+      index += 1;
+    }
+    if (line[index] !== ':') {
+      continue;
+    }
+
+    index += 1;
+    const valueStart = index;
+    while (line[index] === ' ' || line[index] === '\t') {
+      index += 1;
+    }
+    if (index >= line.length) {
+      if (valueStart < line.length) {
+        return '';
+      }
+      continue;
+    }
+
+    return line.slice(index);
+  }
+
+  return null;
+}
+
+function stripSkillFrontmatterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+export type SkillFrontmatterParseResult =
+  | { status: 'none' }
+  | { status: 'ok'; name: string | null; description: string | null };
+
+/**
+ * Extract the `name` and `description` skill frontmatter fields from SKILL.md.
+ * Supports matching `---` and `+++` delimiter pairs; absent, mismatched, or
+ * unterminated frontmatter yields `{ status: 'none' }`.
+ */
+export function readSkillFrontmatter(markdown: string): SkillFrontmatterParseResult {
+  const located = locateFrontmatterBlock(markdown);
+  if (located.status !== 'ok') return { status: 'none' };
+
+  const name = getSkillFrontmatterValue(located.block, 'name');
+  const description = getSkillFrontmatterValue(located.block, 'description');
+  return {
+    status: 'ok',
+    name: name === null ? null : stripSkillFrontmatterQuotes(name),
+    description: description === null ? null : stripSkillFrontmatterQuotes(description),
+  };
+}
 
 /** Command names the CLI reserves as built-ins. */
 export const BUILTIN_COMMAND_NAMES: Set<string> = new Set([

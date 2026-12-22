@@ -102,6 +102,18 @@ describe('parseSkillFrontmatter', () => {
     });
   });
 
+  it('reads +++ delimited frontmatter and requires matching delimiters', () => {
+    const markdown = ['+++', 'name: plus-skill', 'description: Plus block', '+++', 'Body'].join(
+      '\n'
+    );
+    expect(parseSkillFrontmatter(markdown)).toEqual({
+      name: 'plus-skill',
+      description: 'Plus block',
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({});
+    expect(parseSkillFrontmatter('---\nname: deploy')).toEqual({});
+  });
+
   it('returns nothing without a leading frontmatter block', () => {
     expect(parseSkillFrontmatter('# Just markdown')).toEqual({});
     expect(parseSkillFrontmatter('')).toEqual({});

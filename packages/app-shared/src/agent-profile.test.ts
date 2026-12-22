@@ -24,11 +24,19 @@ import {
   MAX_PROFILE_MCP_SERVERS,
   MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  locateFrontmatterBlock,
   mergePermissions,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
+  readSkillFrontmatter,
   readWholeToolAction,
   SKILL_NAME_PATTERN,
   type PermissionTool,
@@ -330,5 +338,51 @@ describe('profile validation contract', () => {
     expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
     expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
     expect(MAX_SKILL_NAME_LENGTH).toBe(100);
+    expect(MAX_SKILL_MARKDOWN_LENGTH).toBe(100_000);
+    expect(MAX_SKILL_DESCRIPTION_LENGTH).toBe(2000);
+    expect(MAX_SKILL_COMPANION_FILES).toBe(40);
+    expect(MAX_SKILL_COMPANION_FILE_SIZE).toBe(100_000);
+    expect(MAX_SKILL_COMPANION_FILES_TOTAL).toBe(500_000);
+    expect(MAX_SKILL_COMPANION_PATH_LENGTH).toBe(200);
+  });
+});
+
+describe('shared skill frontmatter', () => {
+  it('locates matching --- and +++ blocks and exposes the document body', () => {
+    expect(locateFrontmatterBlock('---\nname: deploy\n---\nBody')).toEqual({
+      status: 'ok',
+      delimiter: '---',
+      block: 'name: deploy',
+      body: 'Body',
+    });
+    expect(locateFrontmatterBlock('+++\nname: deploy\n+++\nBody')).toEqual({
+      status: 'ok',
+      delimiter: '+++',
+      block: 'name: deploy',
+      body: 'Body',
+    });
+    expect(locateFrontmatterBlock('---\nname: deploy\n+++\nBody')).toEqual({
+      status: 'unterminated',
+      delimiter: '---',
+    });
+  });
+
+  it('parses both delimiter styles with quotes and CRLF intact', () => {
+    expect(
+      readSkillFrontmatter(
+        '+++\r\nname: "deploy"\r\ndescription: \'Deploys services\'\r\n+++\r\nBody'
+      )
+    ).toEqual({ status: 'ok', name: 'deploy', description: 'Deploys services' });
+    expect(readSkillFrontmatter('--- \t\nname: deploy\n--- \t\nBody')).toEqual({
+      status: 'ok',
+      name: 'deploy',
+      description: null,
+    });
+  });
+
+  it('treats missing, mismatched, and unterminated frontmatter as absent', () => {
+    expect(readSkillFrontmatter('# No frontmatter')).toEqual({ status: 'none' });
+    expect(readSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({ status: 'none' });
+    expect(readSkillFrontmatter('---\nname: deploy')).toEqual({ status: 'none' });
   });
 });

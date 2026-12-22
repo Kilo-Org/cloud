@@ -12,6 +12,7 @@ const TICKET_KEY_PREFIX = 'ticket:';
 const INTERRUPT_KEY_PREFIX = 'interrupt:';
 const SHARD_MARKER_KEY = '_shard';
 const STORAGE_DELETE_BATCH_SIZE = 128;
+const STORAGE_LIST_PAGE_SIZE = 1_000;
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -74,23 +75,44 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
   async mintInterrupt(ticket: InterruptTicket): Promise<void> {
     const key = await interruptStorageKey(ticket.secret);
-    await this.ensureShardMarker();
-    await this.ctx.storage.put(key, ticket);
+    const isNamedShard = this.ctx.id?.name !== undefined;
+    if (isNamedShard) {
+      await this.ensureShardMarker();
+      await this.ctx.storage.put(key, ticket);
+    } else {
+      // Dual-write the legacy slot so rolled-back code can still redeem (and reaps both keys).
+      await this.ctx.storage.put<InterruptTicket>({
+        [key]: ticket,
+        [LEGACY_INTERRUPT_KEY]: ticket,
+      });
+    }
     await this.armAlarmFor(ticket.expiresAt);
   }
 
   async consumeInterrupt(secret: string): Promise<InterruptTicket | null> {
     const key = await interruptStorageKey(secret);
     const result = await this.ctx.storage.transaction(async txn => {
+      let isShard = this.shardMarkerWritten || this.ctx.id?.name !== undefined;
+      if (!isShard && (await txn.get(SHARD_MARKER_KEY)) !== undefined) {
+        isShard = true;
+        this.shardMarkerWritten = true;
+      }
       const keyed = await txn.get(key);
       if (keyed !== undefined) {
         await txn.delete(key);
+        const legacy = await txn.get(LEGACY_INTERRUPT_KEY);
+        if (legacy !== undefined) {
+          const legacyParsed = interruptTicketSchema.safeParse(legacy);
+          if (legacyParsed.success && timingSafeEqual(legacyParsed.data.secret, secret)) {
+            await txn.delete(LEGACY_INTERRUPT_KEY);
+          }
+        }
         const parsed = interruptTicketSchema.safeParse(keyed);
         const valid =
           parsed.success &&
           parsed.data.expiresAt > Date.now() &&
           timingSafeEqual(parsed.data.secret, secret);
-        return { value: valid && parsed.success ? parsed.data : null, deleted: true };
+        return { value: valid && parsed.success ? parsed.data : null, deleted: true, isShard };
       }
       const legacy = await txn.get(LEGACY_INTERRUPT_KEY);
       if (legacy !== undefined) {
@@ -100,11 +122,11 @@ export class ConnectionTicketDO extends DurableObject<Env> {
           parsed.success &&
           parsed.data.expiresAt > Date.now() &&
           timingSafeEqual(parsed.data.secret, secret);
-        return { value: valid && parsed.success ? parsed.data : null, deleted: true };
+        return { value: valid && parsed.success ? parsed.data : null, deleted: true, isShard };
       }
-      return { value: null, deleted: false };
+      return { value: null, deleted: false, isShard };
     });
-    if (result.deleted) {
+    if (result.deleted && !result.isShard) {
       await this.syncExpiryAlarm();
     }
     return result.value;
@@ -131,8 +153,14 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
     logPhase('entered');
     const key = await ticketStorageKey(input.secret);
-    await this.ensureShardMarker();
-    await this.ctx.storage.put<TicketState>(key, input);
+    const isNamedShard = this.ctx.id?.name !== undefined;
+    if (isNamedShard) {
+      await this.ensureShardMarker();
+      await this.ctx.storage.put<TicketState>(key, input);
+    } else {
+      // Dual-write the legacy slot so rolled-back code can still redeem (and reaps both keys).
+      await this.ctx.storage.put<TicketState>({ [key]: input, [LEGACY_TICKET_KEY]: input });
+    }
     logPhase('put_complete');
     await this.armAlarmFor(input.expiresAt);
     logPhase('alarm_complete');
@@ -154,15 +182,27 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
     const key = await ticketStorageKey(secret);
     const result = await this.ctx.storage.transaction(async txn => {
+      let isShard = this.shardMarkerWritten || this.ctx.id?.name !== undefined;
+      if (!isShard && (await txn.get(SHARD_MARKER_KEY)) !== undefined) {
+        isShard = true;
+        this.shardMarkerWritten = true;
+      }
       const keyed = await txn.get<TicketState>(key);
       if (keyed !== undefined) {
         await txn.delete(key);
+        const legacy = await txn.get<TicketState>(LEGACY_TICKET_KEY);
+        if (legacy !== undefined) {
+          const legacyParsed = ticketStateSchema.safeParse(legacy);
+          if (legacyParsed.success && timingSafeEqual(legacyParsed.data.secret, secret)) {
+            await txn.delete(LEGACY_TICKET_KEY);
+          }
+        }
         const parsed = ticketStateSchema.safeParse(keyed);
         const valid =
           parsed.success &&
           parsed.data.expiresAt > Date.now() &&
           timingSafeEqual(parsed.data.secret, secret);
-        return { value: valid && parsed.success ? parsed.data : null, deleted: true };
+        return { value: valid && parsed.success ? parsed.data : null, deleted: true, isShard };
       }
       const legacy = await txn.get<TicketState>(LEGACY_TICKET_KEY);
       if (legacy !== undefined) {
@@ -173,12 +213,12 @@ export class ConnectionTicketDO extends DurableObject<Env> {
           parsed.success &&
           parsed.data.expiresAt > Date.now() &&
           timingSafeEqual(parsed.data.secret, secret);
-        return { value: valid && parsed.success ? parsed.data : null, deleted: true };
+        return { value: valid && parsed.success ? parsed.data : null, deleted: true, isShard };
       }
-      return { value: null, deleted: false };
+      return { value: null, deleted: false, isShard };
     });
 
-    if (result.deleted) {
+    if (result.deleted && !result.isShard) {
       await this.syncExpiryAlarm();
     }
     const stored = result.value;
@@ -205,56 +245,68 @@ export class ConnectionTicketDO extends DurableObject<Env> {
    */
   private async syncExpiryAlarm(): Promise<void> {
     const now = Date.now();
-    const entries = await this.ctx.storage.list();
-    let isShard = this.ctx.id?.name !== undefined;
-    const expiredKeys: string[] = [];
+    let isShard = this.shardMarkerWritten || this.ctx.id?.name !== undefined;
     let earliestExpiry: number | null = null;
+    let startAfter: string | undefined;
 
-    for (const [key, value] of entries) {
-      if (key === SHARD_MARKER_KEY) {
-        isShard = true;
-        continue;
-      }
-      if (key === LEGACY_TICKET_KEY || key.startsWith(TICKET_KEY_PREFIX)) {
-        const parsed = ticketStateSchema.safeParse(value);
-        if (parsed.success && parsed.data.expiresAt > now) {
-          earliestExpiry =
-            earliestExpiry === null
-              ? parsed.data.expiresAt
-              : Math.min(earliestExpiry, parsed.data.expiresAt);
-        } else {
-          expiredKeys.push(key);
+    while (true) {
+      const page = await this.ctx.storage.list({
+        limit: STORAGE_LIST_PAGE_SIZE,
+        ...(startAfter !== undefined ? { startAfter } : {}),
+      });
+      const pageExpiredKeys: string[] = [];
+      let lastKey: string | undefined;
+
+      for (const [key, value] of page) {
+        lastKey = key;
+        if (key === SHARD_MARKER_KEY) {
+          isShard = true;
+          this.shardMarkerWritten = true;
+          continue;
         }
-      } else if (key === LEGACY_INTERRUPT_KEY || key.startsWith(INTERRUPT_KEY_PREFIX)) {
-        const parsed = interruptTicketSchema.safeParse(value);
-        if (parsed.success && parsed.data.expiresAt > now) {
-          earliestExpiry =
-            earliestExpiry === null
-              ? parsed.data.expiresAt
-              : Math.min(earliestExpiry, parsed.data.expiresAt);
+        if (key === LEGACY_TICKET_KEY || key.startsWith(TICKET_KEY_PREFIX)) {
+          const parsed = ticketStateSchema.safeParse(value);
+          if (parsed.success && parsed.data.expiresAt > now) {
+            earliestExpiry =
+              earliestExpiry === null
+                ? parsed.data.expiresAt
+                : Math.min(earliestExpiry, parsed.data.expiresAt);
+          } else {
+            pageExpiredKeys.push(key);
+          }
+        } else if (key === LEGACY_INTERRUPT_KEY || key.startsWith(INTERRUPT_KEY_PREFIX)) {
+          const parsed = interruptTicketSchema.safeParse(value);
+          if (parsed.success && parsed.data.expiresAt > now) {
+            earliestExpiry =
+              earliestExpiry === null
+                ? parsed.data.expiresAt
+                : Math.min(earliestExpiry, parsed.data.expiresAt);
+          } else {
+            pageExpiredKeys.push(key);
+          }
         } else {
-          expiredKeys.push(key);
+          pageExpiredKeys.push(key);
         }
-      } else {
-        expiredKeys.push(key);
       }
+
+      // Flush per page to bound memory; on unnamed objects `deleteAll` below still reaps the rest.
+      if (pageExpiredKeys.length > 0) {
+        await this.deleteKeysInBatches(pageExpiredKeys);
+      }
+      if (page.size < STORAGE_LIST_PAGE_SIZE) break;
+      startAfter = lastKey;
     }
 
     if (earliestExpiry === null) {
       // Clear the alarm first: `deleteAll` already resets it on the current compatibility date,
       // and deleting after it would leave an empty alarm row behind.
       await this.ctx.storage.deleteAlarm();
-      if (isShard) {
-        await this.deleteKeysInBatches(expiredKeys);
-      } else {
+      if (!isShard) {
         await this.ctx.storage.deleteAll();
       }
       return;
     }
 
-    if (expiredKeys.length > 0) {
-      await this.deleteKeysInBatches(expiredKeys);
-    }
     await this.ctx.storage.setAlarm(earliestExpiry);
   }
 }

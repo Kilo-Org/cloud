@@ -32,14 +32,30 @@ function makeStorage() {
   const store = new Map<string, unknown>();
   const operations: string[] = [];
   const deleteCalls: number[] = [];
+  const listCalls: unknown[] = [];
   let alarm: number | null = null;
 
   const storage = {
-    put: async (key: string, value: unknown) => {
-      store.set(key, value);
+    put: async (keyOrEntries: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof keyOrEntries === 'string') {
+        store.set(keyOrEntries, value);
+      } else {
+        for (const [entryKey, entryValue] of Object.entries(keyOrEntries)) {
+          store.set(entryKey, entryValue);
+        }
+      }
     },
     get: async <T>(key: string): Promise<T | undefined> => store.get(key) as T | undefined,
-    list: async () => new Map(store),
+    list: async (options?: { limit?: number; startAfter?: string; prefix?: string }) => {
+      listCalls.push(options);
+      const sorted = [...store.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const filtered = sorted.filter(
+        key =>
+          (options?.prefix === undefined || key.startsWith(options.prefix)) &&
+          (options?.startAfter === undefined || key > options.startAfter)
+      );
+      return new Map(filtered.slice(0, options?.limit ?? 1_000).map(key => [key, store.get(key)]));
+    },
     getAlarm: async () => alarm,
     delete: async (key: string | string[]) => {
       const keys = Array.isArray(key) ? key : [key];
@@ -74,17 +90,17 @@ function makeStorage() {
     },
   };
 
-  return { store, storage, getAlarm: () => alarm, operations, deleteCalls };
+  return { store, storage, getAlarm: () => alarm, operations, deleteCalls, listCalls };
 }
 
 function makeDO(name?: string) {
-  const { store, storage, getAlarm, operations, deleteCalls } = makeStorage();
+  const { store, storage, getAlarm, operations, deleteCalls, listCalls } = makeStorage();
   const waitUntil = vi.fn<(work: Promise<void>) => void>();
   const instance = new ConnectionTicketDO(
     { storage, waitUntil, id: name === undefined ? {} : { name } } as never,
     {} as never
   );
-  return { instance, store, storage, getAlarm, operations, waitUntil, deleteCalls };
+  return { instance, store, storage, getAlarm, operations, waitUntil, deleteCalls, listCalls };
 }
 
 const SECRET = 'ticket-secret';
@@ -478,6 +494,7 @@ describe('ConnectionTicketDO', () => {
       ...interrupt,
       expiresAt: Date.now() - 1,
     });
+    store.set('interrupt', { ...interrupt, expiresAt: Date.now() - 1 });
 
     await instance.alarm();
 
@@ -557,11 +574,12 @@ describe('ConnectionTicketDO', () => {
   });
 
   it('keeps a named shard allocated after its last ticket is consumed', async () => {
-    const { instance, store, getAlarm, operations } = makeDO('ticket-shard-0');
+    const { instance, store, getAlarm, operations, listCalls } = makeDO('ticket-shard-0');
+    const expiresAt = Date.now() + 60_000;
     await instance.mint({
       tenant: 'account',
       userId: 'usr_1',
-      expiresAt: Date.now() + 60_000,
+      expiresAt,
       secret: SECRET,
     });
     expect(store.get('_shard')).toBe(true);
@@ -570,6 +588,41 @@ describe('ConnectionTicketDO', () => {
       userId: 'usr_1',
       tenant: 'account',
     });
+
+    // Consume is O(1) on a shard: no list scan, and the armed alarm reaps later.
+    expect(listCalls).toEqual([]);
+    expect(operations).toEqual([]);
+    expect(getAlarm()).toBe(expiresAt);
+    expect(store.get('_shard')).toBe(true);
+    expect(store.size).toBe(1);
+
+    await instance.alarm();
+
+    expect(getAlarm()).toBeNull();
+    expect(operations).toEqual(['deleteAlarm']);
+    expect(store.get('_shard')).toBe(true);
+    expect(store.size).toBe(1);
+  });
+
+  it('keeps a reloaded shard (marker only, no id name) allocated without listing on consume', async () => {
+    const { instance, store, getAlarm, operations, listCalls } = makeDO();
+    store.set('_shard', true);
+    store.set(await ticketKey(SECRET), {
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
+
+    await expect(instance.consume(SECRET)).resolves.toEqual({
+      userId: 'usr_1',
+      tenant: 'account',
+    });
+
+    expect(listCalls).toEqual([]);
+    expect(operations).toEqual([]);
+
+    await instance.alarm();
 
     expect(getAlarm()).toBeNull();
     expect(operations).toEqual(['deleteAlarm']);
@@ -620,5 +673,144 @@ describe('ConnectionTicketDO', () => {
     expect(deleteCalls.length).toBeGreaterThan(1);
     expect(Math.max(...deleteCalls)).toBeLessThanOrEqual(128);
     expect(deleteCalls.reduce((sum, size) => sum + size, 0)).toBe(200);
+  });
+
+  it('sweeps expired keys past the 1000-entry list page and keeps the live ticket after them', async () => {
+    const { instance, store, getAlarm, deleteCalls, listCalls } = makeDO('ticket-shard-0');
+    const now = Date.now();
+    store.set('_shard', true);
+    for (let index = 0; index < 1_050; index++) {
+      store.set(`ticket:${index.toString(16).padStart(64, '0')}`, {
+        tenant: 'account',
+        userId: 'usr_1',
+        expiresAt: now - 1,
+        secret: `expired-${index}`,
+      });
+    }
+    const liveExpiresAt = now + 60_000;
+    const liveKey = `ticket:${'f'.repeat(64)}`;
+    store.set(liveKey, {
+      tenant: 'account',
+      userId: 'usr_live',
+      expiresAt: liveExpiresAt,
+      secret: 'live-secret',
+    });
+
+    await instance.alarm();
+
+    expect(listCalls.length).toBeGreaterThan(1);
+    expect(store.get(liveKey)).toEqual({
+      tenant: 'account',
+      userId: 'usr_live',
+      expiresAt: liveExpiresAt,
+      secret: 'live-secret',
+    });
+    expect(store.get('_shard')).toBe(true);
+    expect(store.size).toBe(2);
+    expect(getAlarm()).toBe(liveExpiresAt);
+    expect(Math.max(...deleteCalls)).toBeLessThanOrEqual(128);
+    expect(deleteCalls.reduce((sum, size) => sum + size, 0)).toBe(1_050);
+  });
+
+  it('dual-writes the legacy ticket slot on an unnamed object so rolled-back code redeems it once', async () => {
+    const { instance, store, storage } = makeDO();
+    const ticket = {
+      tenant: 'account' as const,
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    };
+    await instance.mint(ticket);
+
+    expect(store.get('ticket')).toEqual(ticket);
+    expect(store.get(await ticketKey(SECRET))).toEqual(ticket);
+
+    // Simulate rolled-back code: read and burn the legacy slot, then clear alarm and storage.
+    const redeemed = store.get('ticket');
+    store.delete('ticket');
+    await storage.deleteAlarm();
+    await storage.deleteAll();
+
+    expect(redeemed).toEqual(ticket);
+    expect(store.size).toBe(0);
+    await expect(instance.consume(SECRET)).resolves.toBeNull();
+  });
+
+  it('dual-writes the legacy interrupt slot on an unnamed object so rolled-back code redeems it once', async () => {
+    const { instance, store, storage } = makeDO();
+    const interrupt = makeInterrupt(Date.now() + 60_000);
+    await instance.mintInterrupt(interrupt);
+
+    expect(store.get('interrupt')).toEqual(interrupt);
+    expect(store.get(await interruptKey(interrupt.secret))).toEqual(interrupt);
+
+    const redeemed = store.get('interrupt');
+    store.delete('interrupt');
+    await storage.deleteAlarm();
+    await storage.deleteAll();
+
+    expect(redeemed).toEqual(interrupt);
+    expect(store.size).toBe(0);
+    await expect(instance.consumeInterrupt(interrupt.secret)).resolves.toBeNull();
+  });
+
+  it('deletes both the keyed and legacy ticket slots when consuming on an unnamed object', async () => {
+    const { instance, store } = makeDO();
+    const ticket = {
+      tenant: 'account' as const,
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    };
+    await instance.mint(ticket);
+    // A live keyed interrupt keeps the alarm armed, so no deleteAll can mask the mirror delete.
+    const interrupt = makeInterrupt(Date.now() + 60_000);
+    store.set(await interruptKey(interrupt.secret), interrupt);
+
+    await expect(instance.consume(SECRET)).resolves.toEqual({
+      userId: 'usr_1',
+      tenant: 'account',
+    });
+
+    expect(store.get(await ticketKey(SECRET))).toBeUndefined();
+    expect(store.get('ticket')).toBeUndefined();
+    expect(store.get(await interruptKey(interrupt.secret))).toEqual(interrupt);
+  });
+
+  it('deletes both the keyed and legacy interrupt slots when consuming on an unnamed object', async () => {
+    const { instance, store } = makeDO();
+    const interrupt = makeInterrupt(Date.now() + 60_000);
+    await instance.mintInterrupt(interrupt);
+    const ticket = {
+      tenant: 'account' as const,
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    };
+    store.set(await ticketKey(SECRET), ticket);
+
+    await expect(instance.consumeInterrupt(interrupt.secret)).resolves.toEqual(interrupt);
+
+    expect(store.get(await interruptKey(interrupt.secret))).toBeUndefined();
+    expect(store.get('interrupt')).toBeUndefined();
+    expect(store.get(await ticketKey(SECRET))).toEqual(ticket);
+  });
+
+  it('writes no legacy slots on a named shard', async () => {
+    const { instance, store } = makeDO('ticket-shard-0');
+    const interrupt = makeInterrupt(Date.now() + 60_000);
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
+    await instance.mintInterrupt(interrupt);
+
+    expect(store.get('_shard')).toBe(true);
+    expect(store.get('ticket')).toBeUndefined();
+    expect(store.get('interrupt')).toBeUndefined();
+    expect(store.get(await ticketKey(SECRET))).toBeDefined();
+    expect(store.get(await interruptKey(interrupt.secret))).toEqual(interrupt);
   });
 });

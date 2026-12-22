@@ -17,8 +17,11 @@ export const LEADERBOARD_MODEL_SQL = `case
 export const LEADERBOARD_PUBLIC_MODEL_SQL = `mu.provider != 'custom'
         and coalesce(mu.requested_model, mu.model, '') !~ '^${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_PREFIX}${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}/'`;
 
-// The served model for latest alias rows, used when the gateway cannot resolve the alias.
-export const LEADERBOARD_SERVED_MODEL_SQL = `case when mu.requested_model like '~%' then mu.model end`;
+// Direct BYOK can serve a public catalog alias from a private endpoint. Its
+// upstream model name isn't a public identifier, so keep the catalog fallback.
+export const LEADERBOARD_SERVED_MODEL_SQL = `case
+        when mu.requested_model like '~%' and mu.provider != 'direct-byok' then mu.model
+      end`;
 
 export function normalizeLeaderboardModel(model: string): string {
   const withoutTrailingSlashes = model.trim().replace(/\/+$/, '');
@@ -35,22 +38,33 @@ export function normalizeLeaderboardModel(model: string): string {
   return withoutProvider.slice(0, colonIndex);
 }
 
-/**
- * Latest aliases resolve to the target the gateway currently routes them to,
- * rather than the served model id, which providers report inconsistently. An
- * alias the gateway cannot resolve falls back to the served model.
- */
+// Providers can spell versions with dashes or add a deployment prefix. Keep
+// release dates intact: they distinguish checkpoints of the same model.
+function normalizeServedModel(model: string): string {
+  return normalizeLeaderboardModel(model)
+    .replace(/^(?:global\.)?(?:openai\.(?=gpt-)|xai\.(?=grok-))/, '')
+    .replace(/^deepseek-v(\d+)-(\d+)(?=-(?:flash|pro)\b)/, 'deepseek-v$1.$2')
+    .replace(/^zai-glm-(\d+)-(\d{1,2})\b/, 'glm-$1.$2')
+    .replace(/^(claude-(?:haiku|sonnet|opus|fable)-\d+)-(\d{1,2})\b/, '$1.$2');
+}
+
 export async function resolveLeaderboardModel(
   model: string,
   servedModel: string | undefined
 ): Promise<string> {
   const trimmed = model.trim();
-  const resolved = await resolveOpenRouterModelAlias(trimmed);
-  const fallback = servedModel?.trim();
-  const normalizedFallback = fallback ? normalizeLeaderboardModel(fallback) : '';
-  return normalizeLeaderboardModel(
-    isLatestAliasId(resolved) && resolved === trimmed && fallback && normalizedFallback
-      ? fallback
-      : resolved
-  );
+  if (!isLatestAliasId(trimmed)) return normalizeLeaderboardModel(trimmed);
+
+  // Resolving an alias today would move historical usage every time it changes.
+  const served = servedModel?.trim();
+  if (served && !isLatestAliasId(served)) {
+    const normalized = normalizeServedModel(served);
+    if (normalized) {
+      // The free variant belongs to the request; upstream can omit the tag.
+      return trimmed.endsWith(':free') && !normalized.endsWith(':free')
+        ? `${normalized}:free`
+        : normalized;
+    }
+  }
+  return normalizeLeaderboardModel(await resolveOpenRouterModelAlias(trimmed));
 }

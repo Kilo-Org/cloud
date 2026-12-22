@@ -40,6 +40,28 @@ describe('resolveLeaderboardModel', () => {
       .mockImplementation(async model => model);
   });
 
+  test.each([
+    ['~openai/gpt-sol-latest', 'global.openai.gpt-6.2-sol', 'gpt-6.2-sol'],
+    ['~x-ai/grok-latest', 'global.xai.grok-4.7', 'grok-4.7'],
+    ['~anthropic/claude-haiku-latest', 'claude-haiku-5-5', 'claude-haiku-5.5'],
+    ['~anthropic/claude-haiku-latest', 'claude-haiku-5-20260101', 'claude-haiku-5-20260101'],
+    ['~z-ai/glm-flash-latest', 'zai-glm-5-3-flash', 'glm-5.3-flash'],
+    ['~z-ai/glm-latest:free', 'zai/glm-5.3', 'glm-5.3:free'],
+    ['~z-ai/glm-latest:free', 'z-ai/glm-5.3:free', 'glm-5.3:free'],
+  ])('attributes %s served as %s to %s', async (alias, served, expected) => {
+    await expect(resolveLeaderboardModel(alias, served)).resolves.toBe(expected);
+  });
+
+  test.each([undefined, '  ', ':nitro', '~vendor/model-latest'])(
+    'uses the gateway target when the served ID is unusable: %s',
+    async served => {
+      jest.mocked(resolveOpenRouterModelAlias).mockResolvedValue('vendor/model-v2');
+      await expect(resolveLeaderboardModel('~vendor/model-latest', served)).resolves.toBe(
+        'model-v2'
+      );
+    }
+  );
+
   test('falls back to the normalized requested alias when the served model normalizes to empty', async () => {
     await expect(resolveLeaderboardModel('~deepseek/unresolved-latest', ':nitro')).resolves.toBe(
       'unresolved-latest'

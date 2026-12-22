@@ -244,35 +244,42 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     expect(response.status).toBe(502);
   });
 
-  test('resolves latest aliases to their current gateway target', async () => {
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockImplementation(async model =>
-        model === '~deepseek/deepseek-pro-latest' ? 'deepseek/deepseek-v4-pro-0813' : model
-      );
+  test('keeps inference providers on the release they served across an alias change', async () => {
+    const alias = '~deepseek/deepseek-flash-latest';
+    const current = 'deepseek/deepseek-v4.1-flash-1214';
+    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValue(current);
     await insertLeaderboardUsage([
       {
-        requested_model: '~deepseek/deepseek-pro-latest',
-        model: 'deepseek-v4-pro',
-        inference_provider: 'deepseek',
-        input_tokens: 5_000_000,
-        output_tokens: 1_000_000,
+        usage_date: utcDaysAgo(25),
+        provider: 'partner',
+        requested_model: alias,
+        model: 'deepseek-v4-1-flash-1017',
+        inference_provider: 'mistral',
       },
       {
-        requested_model: 'deepseek/deepseek-v4-pro-0813',
-        inference_provider: 'deepseek',
-        input_tokens: 5_000_000,
-        output_tokens: 1_000_000,
+        usage_date: utcDaysAgo(10),
+        provider: 'vercel',
+        requested_model: `${alias}:tee`,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        inference_provider: 'mistral',
       },
+      { provider: 'vercel', requested_model: alias, model: current, inference_provider: 'baseten' },
     ]);
 
     const response = await GET();
 
     expect(await response.json()).toEqual([
       expect.objectContaining({
-        model: 'deepseek-v4-pro-0813',
-        provider: 'DeepSeek',
+        model: 'deepseek-v4.1-flash-1017',
+        provider: 'Mistral',
+        sumTokens: 24_000_000,
+        percentageOfModel: 100,
+      }),
+      expect.objectContaining({
+        model: 'deepseek-v4.1-flash-1214',
+        provider: 'Baseten',
         sumTokens: 12_000_000,
+        percentageOfModel: 100,
       }),
     ]);
   });

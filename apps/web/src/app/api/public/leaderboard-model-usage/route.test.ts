@@ -284,7 +284,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('resolves latest aliases to their current gateway target, falling back to the served model', async () => {
+  test('merges latest aliases with the served release, falling back to the catalog for private routes', async () => {
     jest
       .mocked(resolveOpenRouterModelAlias)
       .mockImplementation(async model =>
@@ -293,14 +293,23 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     await insertLeaderboardUsage([
       {
         requested_model: '~deepseek/deepseek-pro-latest',
+        model: 'deepseek-v4-pro-0601',
+        input_tokens: 6_000_000,
+        output_tokens: 0,
+      },
+      {
+        requested_model: 'deepseek/deepseek-v4-pro-0601',
         model: 'deepseek-v4-pro',
         input_tokens: 6_000_000,
         output_tokens: 0,
       },
       {
-        requested_model: 'deepseek/deepseek-v4-pro-0813',
-        model: 'deepseek-v4-pro',
-        input_tokens: 6_000_000,
+        requested_model: '~deepseek/deepseek-pro-latest',
+        provider: 'direct-byok',
+        inference_provider: 'private-a1b2c3d4e5',
+        is_user_byok: true,
+        model: 'internal-checkpoint',
+        input_tokens: 3_000_000,
         output_tokens: 0,
       },
       {
@@ -320,7 +329,8 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     const response = await GET();
 
     expect(await response.json()).toEqual([
-      { usageDate: yesterday, model: 'deepseek-v4-pro-0813', mode: 'code', tokens: 12_000_000 },
+      { usageDate: yesterday, model: 'deepseek-v4-pro-0601', mode: 'code', tokens: 12_000_000 },
+      { usageDate: yesterday, model: 'deepseek-v4-pro-0813', mode: 'code', tokens: 3_000_000 },
       { usageDate: yesterday, model: 'served-model', mode: 'code', tokens: 2_000_000 },
       { usageDate: yesterday, model: 'blank-served-latest', mode: 'code', tokens: 1_000_000 },
     ]);

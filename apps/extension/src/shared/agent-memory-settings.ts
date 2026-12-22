@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { ACCOUNT_STORE_KEYS, accountScopeGeneration, scopedStoreKey } from './account-scope';
 
-export const MEMORY_SETTINGS_STORAGE_KEY = 'local:kiloMemorySettings';
+export const MEMORY_SETTINGS_STORAGE_KEY = ACCOUNT_STORE_KEYS.agentMemorySettings;
 
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 export type AgentMemorySettings = {
@@ -26,16 +27,20 @@ export const agentMemorySettingsSchema = z
 type MaybePromise<Value> = Promise<Value> | Value;
 
 export interface AgentMemorySettingsStorageArea {
-  getItem(key: typeof MEMORY_SETTINGS_STORAGE_KEY): MaybePromise<unknown>;
-  setItem(key: typeof MEMORY_SETTINGS_STORAGE_KEY, value: unknown): MaybePromise<void>;
+  getItem(key: `local:${string}`): MaybePromise<unknown>;
+  setItem(key: `local:${string}`, value: unknown): MaybePromise<void>;
 }
 
 export const loadMemorySettings = async (
   storageArea: AgentMemorySettingsStorageArea
 ): Promise<AgentMemorySettings> => {
-  const parsed = agentMemorySettingsSchema.safeParse(
-    await storageArea.getItem(MEMORY_SETTINGS_STORAGE_KEY)
-  );
+  const key = scopedStoreKey(MEMORY_SETTINGS_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const raw = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return DEFAULT_MEMORY_SETTINGS;
+  }
+  const parsed = agentMemorySettingsSchema.safeParse(raw);
   return parsed.success ? parsed.data : DEFAULT_MEMORY_SETTINGS;
 };
 
@@ -43,5 +48,11 @@ export const saveMemorySettings = async (
   storageArea: AgentMemorySettingsStorageArea,
   settings: AgentMemorySettings
 ): Promise<void> => {
-  await storageArea.setItem(MEMORY_SETTINGS_STORAGE_KEY, agentMemorySettingsSchema.parse(settings));
+  const key = scopedStoreKey(MEMORY_SETTINGS_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const parsed = agentMemorySettingsSchema.parse(settings);
+  if (accountScopeGeneration() !== generation) {
+    return;
+  }
+  await storageArea.setItem(key, parsed);
 };

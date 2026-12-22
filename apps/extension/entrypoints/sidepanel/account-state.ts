@@ -1,6 +1,7 @@
 import { storage } from '#imports';
 import type { QueryClient } from '@tanstack/react-query';
 import { clearAccountStorage } from '@/src/shared/account-storage';
+import { invalidateAgentWorkflowsCache } from '@/src/shared/agent-workflows-storage';
 import { removeAccountScopedAgentsQueries } from '@/src/shared/side-panel-query-options';
 import { clearPerConversationAtoms } from './agent-chat-atoms';
 import { clearStoredDrafts } from './agent-draft-storage';
@@ -20,6 +21,7 @@ export const clearAccountScopedState = async (
   try {
     await clearAccountStorage(storage, subject);
   } finally {
+    invalidateAgentWorkflowsCache();
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();
     await clearStoredDrafts();

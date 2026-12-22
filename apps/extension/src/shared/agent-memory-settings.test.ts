@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   DEFAULT_MEMORY_SETTINGS,
   MEMORY_SETTINGS_STORAGE_KEY,
@@ -45,5 +46,26 @@ describe('memory settings storage', () => {
 
     await saveMemorySettings(storage, { autoApproveMemorySaves: false });
     await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+  });
+
+  it('isolates the setting per account and fails closed after an in-flight switch', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    try {
+      await saveMemorySettings(storage, { autoApproveMemorySaves: true });
+      expect(storage.values.get(`${MEMORY_SETTINGS_STORAGE_KEY}:account-a`)).toStrictEqual({
+        autoApproveMemorySaves: true,
+      });
+      setAccountScope('account-b');
+      await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+
+      const { promise: read, resolve } = Promise.withResolvers<unknown>();
+      const pending = loadMemorySettings({ getItem: () => read, setItem: () => {} });
+      setAccountScope('account-a');
+      resolve({ autoApproveMemorySaves: true });
+      await expect(pending).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

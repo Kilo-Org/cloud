@@ -8,8 +8,17 @@ export const ACCOUNT_STORE_KEYS = {
   agentConversationItem: 'local:kiloAgentConversationItem',
   agentConversations: 'local:kiloAgentConversations',
   agentDrafts: 'local:kiloAgentDrafts',
+  agentMemories: 'local:kiloAgentMemories',
+  agentMemorySettings: 'local:kiloMemorySettings',
+  agentWorkflows: 'local:kiloAgentWorkflows',
+  agentWorkflowsIndex: 'local:kiloAgentWorkflowsIndex',
+  agentWorkflowsIndexRevision: 'local:kiloAgentWorkflowsIndexRevision',
+  pendingAgentMemoryDraft: 'local:kiloPendingAgentMemoryDraft',
+  pendingWorkflowSave: 'local:kiloPendingWorkflowSave',
   remoteMcpServers: 'local:kiloRemoteMcpServers',
   remoteMcpTools: 'local:kiloRemoteMcpTools',
+  webMcpSettings: 'local:kiloWebMcpSettings',
+  workflowSettings: 'local:kiloWorkflowSettings',
 } as const;
 export type AccountScopedStoreKey = (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACCOUNT_STORE_KEYS];
 export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze([
@@ -17,8 +26,17 @@ export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze([
   ACCOUNT_STORE_KEYS.agentConversations,
   ACCOUNT_STORE_KEYS.agentConversationItem,
   ACCOUNT_STORE_KEYS.agentDrafts,
+  ACCOUNT_STORE_KEYS.agentMemories,
+  ACCOUNT_STORE_KEYS.agentMemorySettings,
+  ACCOUNT_STORE_KEYS.agentWorkflows,
+  ACCOUNT_STORE_KEYS.agentWorkflowsIndex,
+  ACCOUNT_STORE_KEYS.agentWorkflowsIndexRevision,
+  ACCOUNT_STORE_KEYS.pendingAgentMemoryDraft,
+  ACCOUNT_STORE_KEYS.pendingWorkflowSave,
   ACCOUNT_STORE_KEYS.remoteMcpServers,
   ACCOUNT_STORE_KEYS.remoteMcpTools,
+  ACCOUNT_STORE_KEYS.webMcpSettings,
+  ACCOUNT_STORE_KEYS.workflowSettings,
 ] as const);
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
 

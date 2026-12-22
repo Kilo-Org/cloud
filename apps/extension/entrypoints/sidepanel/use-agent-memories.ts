@@ -1,9 +1,8 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ACCOUNT_STORE_KEYS, scopedStoreKey } from '@/src/shared/account-scope';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import {
-  AGENT_MEMORIES_STORAGE_KEY,
-  PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY,
   loadAgentMemories,
   loadPendingAgentMemoryDraft,
 } from '@/src/shared/agent-memories-storage';
@@ -91,12 +90,15 @@ export const useAgentMemories = (): UseAgentMemoriesResult => {
   useEffect(() => {
     void refreshWithFailureHandling({ isInitialLoad: true });
 
-    const unwatchMemories = storage.watch(AGENT_MEMORIES_STORAGE_KEY, () => {
+    const unwatchMemories = storage.watch(scopedStoreKey(ACCOUNT_STORE_KEYS.agentMemories), () => {
       void refreshWithFailureHandling({ isInitialLoad: false });
     });
-    const unwatchDraft = storage.watch(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, () => {
-      void refreshWithFailureHandling({ isInitialLoad: false });
-    });
+    const unwatchDraft = storage.watch(
+      scopedStoreKey(ACCOUNT_STORE_KEYS.pendingAgentMemoryDraft),
+      () => {
+        void refreshWithFailureHandling({ isInitialLoad: false });
+      }
+    );
 
     return () => {
       unwatchMemories();

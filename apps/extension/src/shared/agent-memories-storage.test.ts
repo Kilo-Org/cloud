@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setAccountScope } from './account-scope';
 import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH, agentMemoryInputSchema } from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
@@ -164,5 +165,60 @@ describe('agent memories storage', () => {
 
     await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
     expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('isolates memories and pending drafts per account', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    try {
+      const saved = await addAgentMemory(storage, baseInput);
+      const draft: PendingAgentMemoryDraft = {
+        createdAt: 1,
+        pageTitle: 'Draft',
+        pageUrl: 'https://example.com',
+        text: 'account a draft',
+      };
+      await savePendingAgentMemoryDraft(storage, draft);
+      expect(storage.values.get(`${AGENT_MEMORIES_STORAGE_KEY}:account-a`)).toStrictEqual([saved]);
+      expect(
+        storage.values.get(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-a`)
+      ).toStrictEqual(draft);
+      expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+
+      setAccountScope('account-b');
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
+      await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
+      await deleteAgentMemory(storage, saved.id);
+      expect(storage.values.get(`${AGENT_MEMORIES_STORAGE_KEY}:account-a`)).toStrictEqual([saved]);
+
+      setAccountScope('account-a');
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([saved]);
+      await expect(loadPendingAgentMemoryDraft(storage)).resolves.toStrictEqual(draft);
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('returns empty reads and drops writes superseded by an account switch', async () => {
+    const { promise: load, resolve: resolveLoad } = Promise.withResolvers<unknown>();
+    const sets = { calls: 0 };
+    const storage: AgentMemoriesStorageArea = {
+      getItem: () => load,
+      removeItem: () => {},
+      setItem: () => {
+        sets.calls += 1;
+      },
+    };
+
+    setAccountScope('account-a');
+    try {
+      const pendingAdd = addAgentMemory(storage, baseInput);
+      setAccountScope('account-b');
+      resolveLoad([]);
+      await pendingAdd;
+      expect(sets.calls).toBe(0);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

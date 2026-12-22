@@ -1,10 +1,8 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ACCOUNT_STORE_KEYS, scopedStoreKey } from '@/src/shared/account-scope';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
-import {
-  AGENT_WORKFLOWS_STORAGE_KEY,
-  loadAgentWorkflows,
-} from '@/src/shared/agent-workflows-storage';
+import { loadAgentWorkflows } from '@/src/shared/agent-workflows-storage';
 import { createLatestOnlyRefresh } from './latest-only-refresh';
 
 const INITIAL_LOAD_RETRY_MS = 1000;
@@ -81,7 +79,7 @@ export const useAgentWorkflows = (): UseAgentWorkflowsResult => {
   useEffect(() => {
     void refreshWithFailureHandling({ isInitialLoad: true });
 
-    const unwatch = storage.watch(AGENT_WORKFLOWS_STORAGE_KEY, () => {
+    const unwatch = storage.watch(scopedStoreKey(ACCOUNT_STORE_KEYS.agentWorkflows), () => {
       void refreshWithFailureHandling({ isInitialLoad: false });
     });
 

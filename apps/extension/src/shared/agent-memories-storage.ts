@@ -1,5 +1,11 @@
 import type { z } from 'zod';
 import {
+  ACCOUNT_STORE_KEYS,
+  accountScopeGeneration,
+  accountStoreKey,
+  scopedStoreKey,
+} from './account-scope';
+import {
   MAX_MEMORY_COUNT,
   agentMemoryInputSchema,
   agentMemorySchema,
@@ -8,14 +14,12 @@ import {
 } from './agent-memories';
 import type { AgentMemory, AgentMemoryInput, PendingAgentMemoryDraft } from './agent-memories';
 
-export const AGENT_MEMORIES_STORAGE_KEY = 'local:kiloAgentMemories';
-export const PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY = 'local:kiloPendingAgentMemoryDraft';
+export const AGENT_MEMORIES_STORAGE_KEY = ACCOUNT_STORE_KEYS.agentMemories;
+export const PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY = ACCOUNT_STORE_KEYS.pendingAgentMemoryDraft;
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
-type AgentMemoriesStorageKey =
-  | typeof AGENT_MEMORIES_STORAGE_KEY
-  | typeof PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY;
+type AgentMemoriesStorageKey = `local:${string}`;
 
 export interface AgentMemoriesStorageArea {
   getItem(key: AgentMemoriesStorageKey): MaybePromise<unknown>;
@@ -63,24 +67,52 @@ export const normalizeAgentMemories = (value: unknown): AgentMemory[] => {
   });
 };
 
+const loadMemoriesFromKey = async (
+  storageArea: AgentMemoriesStorageArea,
+  key: AgentMemoriesStorageKey,
+  generation: number
+): Promise<AgentMemory[]> => {
+  const raw = await storageArea.getItem(key);
+  return accountScopeGeneration() === generation ? normalizeAgentMemories(raw) : [];
+};
+
+const saveMemoriesToKey = async (
+  storageArea: AgentMemoriesStorageArea,
+  key: AgentMemoriesStorageKey,
+  generation: number,
+  memories: readonly AgentMemory[]
+): Promise<void> => {
+  if (accountScopeGeneration() !== generation) {
+    return;
+  }
+  await storageArea.setItem(key, normalizeAgentMemories(memories));
+};
+
 export const loadAgentMemories = async (
   storageArea: AgentMemoriesStorageArea
-): Promise<AgentMemory[]> =>
-  normalizeAgentMemories(await storageArea.getItem(AGENT_MEMORIES_STORAGE_KEY));
+): Promise<AgentMemory[]> => {
+  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  return loadMemoriesFromKey(storageArea, key, generation);
+};
 
 export const saveAgentMemories = async (
   storageArea: AgentMemoriesStorageArea,
   memories: readonly AgentMemory[]
 ): Promise<void> => {
-  await storageArea.setItem(AGENT_MEMORIES_STORAGE_KEY, normalizeAgentMemories(memories));
+  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  await saveMemoriesToKey(storageArea, key, generation, memories);
 };
 
 export const addAgentMemory = async (
   storageArea: AgentMemoriesStorageArea,
   input: AgentMemoryInput
 ): Promise<AgentMemory> => {
+  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const generation = accountScopeGeneration();
   const parsedInput = agentMemoryInputSchema.parse(input);
-  const memories = await loadAgentMemories(storageArea);
+  const memories = await loadMemoriesFromKey(storageArea, key, generation);
 
   if (memories.length >= MAX_MEMORY_COUNT) {
     throw new AgentMemoryStoreFullError();
@@ -98,7 +130,7 @@ export const addAgentMemory = async (
   };
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
-  await saveAgentMemories(storageArea, [...memories, memory]);
+  await saveMemoriesToKey(storageArea, key, generation, [...memories, memory]);
   return memory;
 };
 
@@ -106,9 +138,13 @@ export const deleteAgentMemory = async (
   storageArea: AgentMemoriesStorageArea,
   id: string
 ): Promise<void> => {
-  const memories = await loadAgentMemories(storageArea);
-  await saveAgentMemories(
+  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const memories = await loadMemoriesFromKey(storageArea, key, generation);
+  await saveMemoriesToKey(
     storageArea,
+    key,
+    generation,
     memories.filter(memory => memory.id !== id)
   );
 };
@@ -117,21 +153,46 @@ export const savePendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea,
   draft: PendingAgentMemoryDraft
 ): Promise<void> => {
+  const key = scopedStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  const generation = accountScopeGeneration();
   const parsed = toPendingDraft(pendingAgentMemoryDraftSchema.parse(draft));
-  await storageArea.setItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, parsed);
+  if (accountScopeGeneration() !== generation) {
+    return;
+  }
+  await storageArea.setItem(key, parsed);
+};
+
+/** Write a pending draft directly under one account's key, for background contexts. */
+export const savePendingAgentMemoryDraftForAccount = async (
+  storageArea: AgentMemoriesStorageArea,
+  subject: string,
+  draft: PendingAgentMemoryDraft
+): Promise<void> => {
+  const parsed = toPendingDraft(pendingAgentMemoryDraftSchema.parse(draft));
+  await storageArea.setItem(
+    accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, subject),
+    parsed
+  );
 };
 
 export const loadPendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea
 ): Promise<PendingAgentMemoryDraft | undefined> => {
-  const value = await storageArea.getItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  const key = scopedStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const value = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return undefined;
+  }
   if (value === null || value === undefined) {
     return undefined;
   }
 
   const parsed = pendingAgentMemoryDraftSchema.safeParse(value);
   if (!parsed.success) {
-    await storageArea.removeItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+    if (accountScopeGeneration() === generation) {
+      await storageArea.removeItem(key);
+    }
     return undefined;
   }
 
@@ -141,5 +202,10 @@ export const loadPendingAgentMemoryDraft = async (
 export const clearPendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea
 ): Promise<void> => {
-  await storageArea.removeItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  const key = scopedStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  if (accountScopeGeneration() !== generation) {
+    return;
+  }
+  await storageArea.removeItem(key);
 };

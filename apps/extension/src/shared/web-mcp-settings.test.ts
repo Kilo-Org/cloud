@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   DEFAULT_WEB_MCP_SETTINGS,
   WEB_MCP_SETTINGS_STORAGE_KEY,
@@ -65,5 +66,26 @@ describe('web MCP settings storage', () => {
       setItem: vi.fn().mockRejectedValue(new Error('write failed')),
     };
     await expect(loadWebMcpSettings(storage)).rejects.toThrow('read failed');
+  });
+
+  it('isolates the setting per account and fails closed after an in-flight switch', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    try {
+      await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: true });
+      expect(storage.values.get(`${WEB_MCP_SETTINGS_STORAGE_KEY}:account-a`)).toStrictEqual({
+        allowWebMcpInSafeMode: true,
+      });
+      setAccountScope('account-b');
+      await expect(loadWebMcpSettings(storage)).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
+
+      const { promise: read, resolve } = Promise.withResolvers<unknown>();
+      const pending = loadWebMcpSettings({ getItem: () => read, setItem: () => {} });
+      setAccountScope('account-a');
+      resolve({ allowWebMcpInSafeMode: true });
+      await expect(pending).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

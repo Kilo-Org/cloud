@@ -90,6 +90,18 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-1': { conversations: ['old'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      'kiloAgentMemories:user-1': [{ id: 'old' }],
+      'kiloAgentMemories:user-2': [{ id: 'kept' }],
+      'kiloAgentWorkflows:user-1': [{ id: 'old' }],
+      'kiloAgentWorkflows:user-2': [{ id: 'kept' }],
+      'kiloAgentWorkflowsIndex:user-1': { metadata: [], revision: 'old' },
+      'kiloAgentWorkflowsIndexRevision:user-1': 'old',
+      'kiloMemorySettings:user-1': { autoApproveMemorySaves: true },
+      'kiloPendingAgentMemoryDraft:user-1': { text: 'old' },
+      'kiloPendingWorkflowSave:user-1': { name: 'old' },
+      'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
+      'kiloWorkflowSettings:user-1': { allowWorkflowsInSafeMode: true },
+      'kiloWorkflowSettings:user-2': { allowWorkflowsInSafeMode: false },
       kiloAgentDrafts: { unscoped: 'legacy' },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloRemoteMcpServers:user-2': { servers: [] },
@@ -102,8 +114,11 @@ describe('account storage on sign-out', () => {
     expect(Object.fromEntries(local)).toStrictEqual({
       'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      'kiloAgentMemories:user-2': [{ id: 'kept' }],
+      'kiloAgentWorkflows:user-2': [{ id: 'kept' }],
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
+      'kiloWorkflowSettings:user-2': { allowWorkflowsInSafeMode: false },
     });
   });
 
@@ -168,8 +183,17 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
       kiloAgentConversations: { conversations: ['legacy'] },
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
+      kiloAgentMemories: [{ id: 'legacy' }],
+      kiloAgentWorkflows: [{ id: 'legacy' }],
+      kiloAgentWorkflowsIndex: { metadata: [], revision: 'legacy' },
+      kiloAgentWorkflowsIndexRevision: 'legacy',
+      kiloMemorySettings: { autoApproveMemorySaves: true },
+      kiloPendingAgentMemoryDraft: { text: 'legacy' },
+      kiloPendingWorkflowSave: { name: 'legacy' },
       kiloRemoteMcpServers: { servers: [] },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      kiloWebMcpSettings: { allowWebMcpInSafeMode: true },
+      kiloWorkflowSettings: { allowWorkflowsInSafeMode: true },
     });
 
     await migrateAccountStorage(storage, 'user-1');
@@ -179,8 +203,17 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-1::conv-1': { events: ['legacy'] },
       'kiloAgentConversations:user-1': { conversations: ['legacy'] },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
+      'kiloAgentMemories:user-1': [{ id: 'legacy' }],
+      'kiloAgentWorkflows:user-1': [{ id: 'legacy' }],
+      'kiloAgentWorkflowsIndex:user-1': { metadata: [], revision: 'legacy' },
+      'kiloAgentWorkflowsIndexRevision:user-1': 'legacy',
+      'kiloMemorySettings:user-1': { autoApproveMemorySaves: true },
+      'kiloPendingAgentMemoryDraft:user-1': { text: 'legacy' },
+      'kiloPendingWorkflowSave:user-1': { name: 'legacy' },
       'kiloRemoteMcpServers:user-1': { servers: [] },
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
+      'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
+      'kiloWorkflowSettings:user-1': { allowWorkflowsInSafeMode: true },
     });
 
     await migrateAccountStorage(storage, 'user-2');
@@ -189,8 +222,17 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-1::conv-1',
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',
+      'kiloAgentMemories:user-1',
+      'kiloAgentWorkflows:user-1',
+      'kiloAgentWorkflowsIndex:user-1',
+      'kiloAgentWorkflowsIndexRevision:user-1',
+      'kiloMemorySettings:user-1',
+      'kiloPendingAgentMemoryDraft:user-1',
+      'kiloPendingWorkflowSave:user-1',
       'kiloRemoteMcpServers:user-1',
       'kiloRemoteMcpTools:user-1',
+      'kiloWebMcpSettings:user-1',
+      'kiloWorkflowSettings:user-1',
     ]);
   });
 });

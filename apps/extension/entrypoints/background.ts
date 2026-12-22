@@ -1,7 +1,8 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
+import { readOwner, readPendingCleanup } from '@/src/shared/account-lifecycle';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
-import { savePendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import { savePendingAgentMemoryDraftForAccount } from '@/src/shared/agent-memories-storage';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import type { DownloadHold } from '@/src/shared/browser-download-hold';
 import type { DownloadHoldPermissionsApi } from '@/src/shared/browser-download-hold-listener';
@@ -445,6 +446,23 @@ export const handleTabDebuggerRequest = async ({
   }
 };
 
+const persistPendingMemoryDraft = async (
+  draft: NonNullable<ReturnType<typeof buildPendingMemoryDraft>>
+): Promise<void> => {
+  try {
+    const [owner, pendingCleanup] = await Promise.all([
+      readOwner(storage),
+      readPendingCleanup(storage),
+    ]);
+    if (pendingCleanup !== null || owner === null) {
+      return;
+    }
+    await savePendingAgentMemoryDraftForAccount(storage, owner.subject, draft);
+  } catch (error) {
+    console.warn('Failed to save pending agent memory draft:', error);
+  }
+};
+
 const handleAddToMemoryClick = (
   info: NativeContextMenusOnClickData,
   tab: NativeContextMenusTab | undefined,
@@ -491,9 +509,7 @@ const handleAddToMemoryClick = (
   }
 
   // eslint-disable-next-line promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- keep open/save non-blocking in the SW click path
-  void savePendingAgentMemoryDraft(storage, draft).catch((error: unknown) => {
-    console.warn('Failed to save pending agent memory draft:', error);
-  });
+  void persistPendingMemoryDraft(draft);
 };
 
 export default defineBackground(() => {

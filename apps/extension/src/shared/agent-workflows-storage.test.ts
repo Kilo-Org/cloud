@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/no-conditional-in-test -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures. */
 import { describe, expect, it, vi } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -975,6 +976,85 @@ describe('workflow metadata index and cache', () => {
     await expect(pending).resolves.toMatchObject([{ id: 'stale' }]);
     await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([{ id: 'fresh' }]);
     expect(getItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates cached and stored workflows, settings, and pending drafts per account', async () => {
+    const values = new Map<string, unknown>();
+    const { callbacks, storage } = createWatchableStorage(values);
+    const accountA: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'account-a-workflow',
+      name: 'Account A',
+      updatedAt: 1,
+    };
+    const settings = { ...DEFAULT_WORKFLOW_SETTINGS, autoApproveWorkflowRuns: true };
+    const draft: PendingAgentWorkflowDraft = {
+      createdAt: 1,
+      description: 'A draft',
+      name: 'A draft',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+    };
+
+    setAccountScope('account-a');
+    try {
+      await saveAgentWorkflows(storage, [accountA]);
+      await saveWorkflowSettings(storage, settings);
+      await savePendingWorkflowDraft(storage, draft);
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([accountA]);
+      await expect(loadWorkflowSettings(storage)).resolves.toStrictEqual(settings);
+
+      expect(values.get(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)).toStrictEqual([accountA]);
+      expect(values.get(`${WORKFLOW_SETTINGS_STORAGE_KEY}:account-a`)).toStrictEqual(settings);
+      expect(values.get(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-a`)).toStrictEqual(draft);
+      expect(values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+
+      setAccountScope('account-b');
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
+      await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);
+      await expect(loadAgentWorkflowById(storage, accountA.id)).resolves.toBeUndefined();
+      await expect(loadWorkflowSettings(storage)).resolves.toStrictEqual(DEFAULT_WORKFLOW_SETTINGS);
+      await expect(loadPendingWorkflowDraft(storage)).resolves.toBeUndefined();
+      expect(callbacks.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`)).toBe(true);
+      expect(callbacks.has(`${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-b`)).toBe(true);
+
+      await saveAgentWorkflows(storage, [{ ...accountA, id: 'account-b-workflow' }]);
+      expect(values.get(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`)).toMatchObject([
+        { id: 'account-b-workflow' },
+      ]);
+
+      setAccountScope('account-a');
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([accountA]);
+      await expect(loadWorkflowSettings(storage)).resolves.toStrictEqual(settings);
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache(storage);
+    }
+  });
+
+  it('returns empty reads and drops writes superseded by an account switch', async () => {
+    const sets = vi.fn();
+    const { promise: load, resolve: resolveLoad } = Promise.withResolvers<unknown>();
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: () => load,
+      removeItem: vi.fn(),
+      setItem: sets,
+    };
+
+    setAccountScope('account-a');
+    try {
+      const pendingAdd = addAgentWorkflow(storage, { ...baseInput, name: 'Stale write' });
+      setAccountScope('account-b');
+      resolveLoad([]);
+      await pendingAdd;
+      expect(sets).not.toHaveBeenCalled();
+      await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache(storage);
+    }
   });
 
   it('keeps workflow settings uncached', async () => {

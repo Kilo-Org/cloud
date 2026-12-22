@@ -1,7 +1,11 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
 import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
-import { maskScreenshotDataUrl } from './browser-screenshot-masking';
+import {
+  MASK_FAILED_ERROR,
+  maskScreenshotDataUrl,
+  parsePngDimensions,
+} from './browser-screenshot-masking';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import type { EvalTabResult } from './tab-debugger';
 
@@ -94,6 +98,7 @@ const boxesPayloadSchema = z.object({
       transformed: z.boolean(),
     })
   ),
+  viewport: z.object({ height: z.number(), width: z.number() }).optional(),
 });
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
@@ -300,11 +305,17 @@ interface FrameMask {
  * present and readable, and a readable frame that answered no geometry fails
  * the whole capture closed.
  */
-export const readIsolatedScreenshotMask = async (
+const readIsolatedScreenshotGeometry = async (
   probe: IsolatedAgentProbe,
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
-): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
+): Promise<
+  | {
+      readonly boxes: readonly ScreenshotBox[];
+      readonly viewport: { readonly height: number; readonly width: number } | undefined;
+    }
+  | { readonly error: string }
+> => {
   const mainFrame = frames.find(frame => frame.parentId === undefined);
   const isReadableOrigin = (origin: string): boolean =>
     readableOrigins.some(pattern => originPatternMatches(pattern, origin));
@@ -400,14 +411,75 @@ export const readIsolatedScreenshotMask = async (
 
   const masked = walk(String(MAIN_FRAME_ID), { left: 0, top: 0 });
 
-  return 'error' in masked ? masked : { boxes: masked.boxes };
+  return 'error' in masked
+    ? masked
+    : {
+        boxes: masked.boxes,
+        viewport: reports.get(String(MAIN_FRAME_ID))?.viewport,
+      };
+};
+
+/**
+ * The viewport regions an agent's screenshot must black out, keyed by CSS
+ * pixels. See `readIsolatedScreenshotGeometry` for the fail-closed rules.
+ */
+export const readIsolatedScreenshotMask = async (
+  probe: IsolatedAgentProbe,
+  frames: readonly IsolatedAgentFrame[],
+  readableOrigins: readonly string[]
+): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
+  const geometry = await readIsolatedScreenshotGeometry(probe, frames, readableOrigins);
+
+  return 'error' in geometry ? geometry : { boxes: geometry.boxes };
+};
+
+/**
+ * Derives the screenshot's device-pixel scale from its PNG dimensions and the
+ * main frame's CSS viewport. Returns undefined when either is missing or the
+ * axes disagree beyond one-pixel rounding, so callers fail closed.
+ */
+const deriveScreenshotScale = (
+  dataUrl: string,
+  viewport: { readonly height: number; readonly width: number } | undefined
+): number | undefined => {
+  if (
+    viewport === undefined ||
+    !Number.isFinite(viewport.width) ||
+    !Number.isFinite(viewport.height) ||
+    !(viewport.width > 0) ||
+    !(viewport.height > 0)
+  ) {
+    return undefined;
+  }
+
+  const dimensions = parsePngDimensions(dataUrl);
+
+  if (dimensions === null) {
+    return undefined;
+  }
+
+  const horizontal = dimensions.width / viewport.width;
+  const vertical = dimensions.height / viewport.height;
+
+  if (
+    !Number.isFinite(horizontal) ||
+    !Number.isFinite(vertical) ||
+    !(horizontal > 0) ||
+    !(vertical > 0) ||
+    Math.abs(horizontal * viewport.height - dimensions.height) > 1 ||
+    Math.abs(vertical * viewport.width - dimensions.width) > 1
+  ) {
+    return undefined;
+  }
+
+  return horizontal;
 };
 
 /**
  * An agent's screenshot on the scripting backend, with every region it may not
- * see blacked out. The capture is in CSS pixels (`tabs.captureTab` at scale 1),
- * so the viewport boxes map onto it one to one. Anything that cannot be masked
- * returns no image at all.
+ * see blacked out. The mask scale comes from the captured PNG's dimensions and
+ * the main frame's CSS viewport, so CSS-pixel captures stay 1:1 while HiDPI or
+ * zoomed captures align. Anything that cannot be masked returns no image at all.
  */
 export const maskIsolatedAgentScreenshot = async (input: {
   readonly capture: EvalTabResult;
@@ -422,20 +494,36 @@ export const maskIsolatedAgentScreenshot = async (input: {
   const captured = capturedScreenshotSchema.safeParse(input.capture.value);
 
   if (!captured.success || input.probe === undefined) {
-    return { error: 'The screenshot could not be masked for this caller.', ok: false };
+    return { error: MASK_FAILED_ERROR, ok: false };
   }
 
-  const mask = await readIsolatedScreenshotMask(input.probe, input.frames, input.readableOrigins);
+  const mask = await readIsolatedScreenshotGeometry(
+    input.probe,
+    input.frames,
+    input.readableOrigins
+  );
 
   if ('error' in mask) {
     return { error: mask.error, ok: false };
+  }
+
+  let scale = 1;
+
+  if (mask.boxes.length > 0) {
+    const derived = deriveScreenshotScale(captured.data.dataUrl, mask.viewport);
+
+    if (derived === undefined) {
+      return { error: MASK_FAILED_ERROR, ok: false };
+    }
+
+    scale = derived;
   }
 
   const masked = await maskScreenshotDataUrl({
     boxes: mask.boxes,
     dataUrl: captured.data.dataUrl,
     mediaType: 'image/png',
-    scale: 1,
+    scale,
   });
 
   return masked.ok

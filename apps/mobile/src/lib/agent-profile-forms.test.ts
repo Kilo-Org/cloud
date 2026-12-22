@@ -86,6 +86,16 @@ describe('parseSkillFrontmatter', () => {
     });
   });
 
+  it('supports +++ delimiters and closing at end of file', () => {
+    expect(
+      parseSkillFrontmatter(['+++', 'name: plus-skill', 'description: Plus', '+++'].join('\n'))
+    ).toEqual({ name: 'plus-skill', description: 'Plus' });
+    expect(parseSkillFrontmatter(['---', 'name: eof-skill', '---'].join('\n'))).toEqual({
+      name: 'eof-skill',
+      description: undefined,
+    });
+  });
+
   it('returns nothing without a leading frontmatter block', () => {
     expect(parseSkillFrontmatter('# Just markdown')).toEqual({});
     expect(parseSkillFrontmatter('')).toEqual({});

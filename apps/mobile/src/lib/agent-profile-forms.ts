@@ -11,7 +11,10 @@ import {
   MAX_INSTRUCTION_CONTENT_LENGTH,
   MAX_INSTRUCTION_COUNT,
   MAX_INSTRUCTION_NAME_LENGTH,
+  parseSkillFrontmatter as parseSharedSkillFrontmatter,
   RESERVED_INSTRUCTION_NAMES,
+  MAX_PROFILE_SKILLS as SHARED_MAX_PROFILE_SKILLS,
+  MAX_SKILL_NAME_LENGTH as SHARED_MAX_SKILL_NAME_LENGTH,
 } from '@kilocode/app-shared/agent-profile';
 
 import { foldForSearch } from '@/i18n/fold-for-search';
@@ -41,8 +44,8 @@ export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;
 /** Server pattern: `profile-skills-service.ts`'s `SKILL_NAME_PATTERN`. */
 const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
-/** Server bound: `contracts/skills.ts`'s `MAX_SKILL_NAME_LENGTH`. */
-export const SKILL_NAME_MAX_LENGTH = 100;
+/** Server bound shared with the profile skill contract. */
+export const SKILL_NAME_MAX_LENGTH = SHARED_MAX_SKILL_NAME_LENGTH;
 
 /**
  * Server rule: `environment-contracts.ts`'s reserved names and prefixes. A key
@@ -87,7 +90,7 @@ export const MAX_PROFILE_VARS = 50;
  * every row of a profile, enabled or not, so the screen compares the loaded
  * list's length against it before a create goes out.
  */
-export const MAX_PROFILE_SKILLS = 50;
+export const MAX_PROFILE_SKILLS = SHARED_MAX_PROFILE_SKILLS;
 
 export type ProfileNameError = 'empty' | 'too-long';
 
@@ -119,34 +122,16 @@ export function validateProfileDescription(value: string): ProfileDescriptionErr
 
 /**
  * Parse frontmatter `name` and `description` out of a SKILL.md body.
- * Ported from the web editor's minimal parser
- * (`apps/web/src/components/cloud-agent/profile-editor/SkillsTab.tsx`): only a
- * leading `---` block, only these two fields, quotes stripped.
+ * Delegates to the shared parser and adapts its nullable fields to this
+ * surface's optional fields.
  */
 export type SkillFrontmatter = { name?: string; description?: string };
 
-function stripQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
 export function parseSkillFrontmatter(markdown: string): SkillFrontmatter {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n/.exec(markdown);
-  if (!match) {
-    return {};
-  }
-  const frontmatter = match[1] ?? '';
-  const nameMatch = /^name\s*:\s*(.+)$/m.exec(frontmatter);
-  const descriptionMatch = /^description\s*:\s*(.+)$/m.exec(frontmatter);
+  const parsed = parseSharedSkillFrontmatter(markdown);
   return {
-    name: nameMatch?.[1] === undefined ? undefined : stripQuotes(nameMatch[1]),
-    description: descriptionMatch?.[1] === undefined ? undefined : stripQuotes(descriptionMatch[1]),
+    name: parsed.name ?? undefined,
+    description: parsed.description ?? undefined,
   };
 }
 

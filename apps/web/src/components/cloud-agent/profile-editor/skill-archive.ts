@@ -5,21 +5,18 @@
  */
 import {
   decodeSkillBundleArchive,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
   overLimitMessage,
   overTotalMessage,
+  parseSkillFrontmatter as parseSharedSkillFrontmatter,
+  skillCompanionFileIssues,
 } from '@kilocode/cloud-agent-profile/import';
 
-const SKILL_FILE_PATH_PATTERN = /^[a-zA-Z0-9._\-/]+$/;
-
-// Client-side copy of the profile skill limits in
-// packages/cloud-agent-profile/src/contracts/skills.ts. They are duplicated so
-// the client bundle stays on the browser-safe import entry point; the wording
-// comes from the shared helpers above so it cannot drift.
-const MAX_SKILL_MARKDOWN_LENGTH = 100_000;
-export const MAX_COMPANION_FILES = 40;
-const MAX_COMPANION_FILE_SIZE = 100_000;
-const MAX_COMPANION_FILES_TOTAL = 500_000;
-const MAX_PATH_LENGTH = 200;
+export const MAX_COMPANION_FILES = MAX_SKILL_COMPANION_FILES;
 const MAX_SKILL_ZIP_BYTES = 5 * 1024 * 1024;
 
 export type ExtractedSkill = {
@@ -40,26 +37,17 @@ export type SkillZipFile = {
 
 /**
  * Parse frontmatter `name` and `description` out of a SKILL.md body.
- * Matches the minimal extension parser (only these two fields).
+ * Delegates to the shared parser and adapts its nullable fields to the
+ * optional shape this surface exposes.
  */
 export function parseSkillFrontmatter(rawMarkdown: string): {
   name?: string;
   description?: string;
 } {
-  const match = rawMarkdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n/);
-  if (!match) return {};
-  const strip = (v: string) => {
-    const t = v.trim();
-    if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
-      return t.slice(1, -1);
-    }
-    return t;
-  };
-  const nameMatch = match[1].match(/^name\s*:\s*(.+)$/m);
-  const descMatch = match[1].match(/^description\s*:\s*(.+)$/m);
+  const parsed = parseSharedSkillFrontmatter(rawMarkdown);
   return {
-    name: nameMatch ? strip(nameMatch[1]) : undefined,
-    description: descMatch ? strip(descMatch[1]) : undefined,
+    name: parsed.name ?? undefined,
+    description: parsed.description ?? undefined,
   };
 }
 
@@ -102,12 +90,10 @@ export async function extractSkillZip(file: SkillZipFile): Promise<ExtractedSkil
 
   let skillMd: string | null = null;
   const files: Record<string, string> = {};
-  let totalBytes = 0;
-  let fileCount = 0;
 
   for (const entry of decoded.entries) {
     const rel = entry.path;
-    if (rel.length > MAX_PATH_LENGTH) {
+    if (rel.length > MAX_SKILL_COMPANION_PATH_LENGTH) {
       throw new Error(`Rejected file path "${rel}"`);
     }
     if (rel.toLowerCase() === 'skill.md') {
@@ -117,27 +103,39 @@ export async function extractSkillZip(file: SkillZipFile): Promise<ExtractedSkil
       skillMd = entry.content;
       continue;
     }
-    if (!SKILL_FILE_PATH_PATTERN.test(rel)) {
-      throw new Error(`File "${rel}" contains disallowed characters`);
-    }
-
-    if (entry.content.length > MAX_COMPANION_FILE_SIZE) {
-      throw new Error(overLimitMessage(`File "${rel}"`, MAX_COMPANION_FILE_SIZE));
-    }
-    fileCount += 1;
-    totalBytes += entry.content.length;
-    if (fileCount > MAX_COMPANION_FILES) {
-      throw new Error(`Skill may have at most ${MAX_COMPANION_FILES} companion files`);
-    }
-    if (totalBytes > MAX_COMPANION_FILES_TOTAL) {
-      throw new Error(overTotalMessage('Companion files', totalBytes, MAX_COMPANION_FILES_TOTAL));
-    }
     files[rel] = entry.content;
   }
+
+  skillCompanionFileIssues(
+    files,
+    {
+      maxFiles: MAX_SKILL_COMPANION_FILES,
+      maxFileSize: MAX_SKILL_COMPANION_FILE_SIZE,
+      maxTotalSize: MAX_SKILL_COMPANION_FILES_TOTAL,
+      pathLength: {
+        max: MAX_SKILL_COMPANION_PATH_LENGTH,
+        tooLong: path => `Rejected file path "${path}"`,
+      },
+      tooManyFiles: `Skill may have at most ${MAX_SKILL_COMPANION_FILES} companion files`,
+      pathInvalidCharacters: path => `File "${path}" contains disallowed characters`,
+      pathRejected: path => `Rejected file path "${path}"`,
+      manifestInFiles: 'SKILL.md must be supplied as rawMarkdown, not in files',
+      duplicatePath: path => `Skill file path duplicates another companion file: ${path}`,
+      fileTooLarge: path => overLimitMessage(`File "${path}"`, MAX_SKILL_COMPANION_FILE_SIZE),
+      totalTooLarge: total =>
+        overTotalMessage('Companion files', total, MAX_SKILL_COMPANION_FILES_TOTAL),
+    },
+    message => {
+      throw new Error(message);
+    }
+  );
 
   if (!skillMd) {
     throw new Error('Zip must contain SKILL.md at the root');
   }
+
+  const fileCount = Object.keys(files).length;
+  const totalBytes = Object.values(files).reduce((sum, content) => sum + content.length, 0);
 
   const frontmatter = parseSkillFrontmatter(skillMd);
   return {

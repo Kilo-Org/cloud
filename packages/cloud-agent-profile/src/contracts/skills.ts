@@ -1,17 +1,29 @@
 import * as z from 'zod';
-import { locateFrontmatterBlock } from '../frontmatter-block';
+import {
+  MAX_PROFILE_SKILLS,
+  MAX_SKILL_NAME_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  parseSkillFrontmatter,
+  skillCompanionFileIssues,
+} from '@kilocode/app-shared/agent-profile';
 import { overLimitMessage, overTotalMessage } from './limit-copy';
-import { skillCompanionFileIssues } from './skill-companion-files';
 
-export const MAX_PROFILE_SKILLS = 50;
-export const MAX_SKILL_NAME_LENGTH = 100;
-export const MAX_SKILL_MARKDOWN_LENGTH = 100_000;
-export const MAX_SKILL_DESCRIPTION_LENGTH = 2000;
-/** Companion-file limits for multi-file skills (SKILL.md itself is stored in raw_markdown). */
-export const MAX_SKILL_COMPANION_FILES = 40;
-export const MAX_SKILL_COMPANION_FILE_SIZE = 100_000;
-export const MAX_SKILL_COMPANION_FILES_TOTAL = 500_000;
-export const MAX_SKILL_COMPANION_PATH_LENGTH = 200;
+export {
+  MAX_PROFILE_SKILLS,
+  MAX_SKILL_NAME_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  parseSkillFrontmatter,
+};
 
 const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -81,68 +93,3 @@ export const skillUpdateInputSchema = z.object({
 
 export type SkillCustomInput = z.infer<typeof skillCustomInputSchema>;
 export type SkillUpdateInput = z.infer<typeof skillUpdateInputSchema>;
-
-function getFrontmatterValue(frontmatter: string, key: string): string | null {
-  for (const rawLine of frontmatter.split('\n')) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (!line.startsWith(key)) {
-      continue;
-    }
-
-    let index = key.length;
-    while (line[index] === ' ' || line[index] === '\t') {
-      index += 1;
-    }
-    if (line[index] !== ':') {
-      continue;
-    }
-
-    index += 1;
-    const valueStart = index;
-    while (line[index] === ' ' || line[index] === '\t') {
-      index += 1;
-    }
-    if (index >= line.length) {
-      if (valueStart < line.length) {
-        return '';
-      }
-      continue;
-    }
-
-    return line.slice(index);
-  }
-
-  return null;
-}
-
-/**
- * Extract YAML frontmatter `name` and `description` from SKILL.md.
- * Supports both --- and +++ delimiters.
- */
-export function parseSkillFrontmatter(rawMarkdown: string): {
-  name: string | null;
-  description: string | null;
-} {
-  const located = locateFrontmatterBlock(rawMarkdown);
-  if (located.status !== 'ok') {
-    return { name: null, description: null };
-  }
-
-  const block = located.block;
-  const name = getFrontmatterValue(block, 'name');
-  const description = getFrontmatterValue(block, 'description');
-  const stripQuotes = (v: string): string => {
-    const trimmed = v.trim();
-    if (
-      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'"))
-    ) {
-      return trimmed.slice(1, -1);
-    }
-    return trimmed;
-  };
-  return {
-    name: name === null ? null : stripQuotes(name),
-    description: description === null ? null : stripQuotes(description),
-  };
-}

@@ -9,6 +9,8 @@ import { describe, expect, test } from '@jest/globals';
 import { buildZip } from '@kilocode/cloud-agent-profile/import/testing';
 import {
   extractSkillZip,
+  MAX_COMPANION_FILES,
+  parseSkillFrontmatter,
   type SkillZipFile,
 } from '@/components/cloud-agent/profile-editor/skill-archive';
 
@@ -97,6 +99,60 @@ describe('extractSkillZip', () => {
     await expect(
       extractSkillZip(zipFile('deploy.zip', buildZip({ 'deploy/helper.txt': 'x' })))
     ).rejects.toThrow(/SKILL\.md/);
+  });
+
+  test('parses +++ frontmatter and a closing delimiter at end of file', () => {
+    expect(
+      parseSkillFrontmatter(['+++', 'name: "plus-skill"', "description: 'Plus'", '+++'].join('\n'))
+    ).toEqual({ name: 'plus-skill', description: 'Plus' });
+    expect(parseSkillFrontmatter(['---', 'name: eof-skill', '---'].join('\n'))).toEqual({
+      name: 'eof-skill',
+      description: undefined,
+    });
+  });
+
+  test('rejects companion paths the server schema rejects', async () => {
+    for (const path of ['notes..md', 'a/./b.md']) {
+      await expect(
+        extractSkillZip(
+          zipFile(
+            'bad-path.zip',
+            buildZip({
+              'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+              [`deploy/${path}`]: 'x',
+            })
+          )
+        )
+      ).rejects.toThrow();
+    }
+  });
+
+  test('rejects case-folded duplicate companion paths', async () => {
+    await expect(
+      extractSkillZip(
+        zipFile(
+          'dupe.zip',
+          buildZip({
+            'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+            'deploy/Notes.md': 'a',
+            'deploy/notes.md': 'b',
+          })
+        )
+      )
+    ).rejects.toThrow(/duplicates/);
+  });
+
+  test('enforces the shared companion-file count limit', async () => {
+    const entries = (count: number) => ({
+      'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+      ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`deploy/f${i}.txt`, 'x'])),
+    });
+    expect(MAX_COMPANION_FILES).toBe(40);
+    const accepted = await extractSkillZip(zipFile('many.zip', buildZip(entries(40))));
+    expect(accepted.fileCount).toBe(40);
+    await expect(extractSkillZip(zipFile('too-many.zip', buildZip(entries(41))))).rejects.toThrow(
+      /at most 40 companion files/
+    );
   });
 
   test('measures companion content in characters, and the message says so', async () => {

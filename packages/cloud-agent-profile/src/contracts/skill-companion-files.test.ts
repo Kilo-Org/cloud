@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { acceptedSkillCompanionFiles } from './skill-companion-files';
-import { skillFilesSchema } from './skills';
+import { MAX_SKILL_COMPANION_FILES, skillFilesSchema } from './skills';
 
 function firstIssue(files: Record<string, string>): string | undefined {
   const result = skillFilesSchema.safeParse(files);
@@ -24,6 +24,15 @@ describe('skillFilesSchema companion-file paths', () => {
 
   test.each(['notes.md', 'scripts/run.sh', 'a/b/c.md', 'x'])('accepts %j', path => {
     expect(skillFilesSchema.safeParse({ [path]: 'x' }).success).toBe(true);
+  });
+
+  test('rejects paths with a .. substring and enforces the shared companion count', () => {
+    expect(firstIssue({ 'notes..md': 'x' })).toBe('Skill file path rejected: notes..md');
+    expect(MAX_SKILL_COMPANION_FILES).toBe(40);
+    const files = Object.fromEntries(
+      Array.from({ length: MAX_SKILL_COMPANION_FILES + 1 }, (_, i) => [`f${i}.txt`, 'x'])
+    );
+    expect(firstIssue(files)).toBe('Skill may have at most 40 companion files');
   });
 
   test.each([

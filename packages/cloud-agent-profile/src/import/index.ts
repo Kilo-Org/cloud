@@ -71,6 +71,25 @@ export {
 } from './instructions';
 
 export {
+  acceptedSkillCompanionFiles,
+  locateFrontmatterBlock,
+  MAX_PROFILE_SKILLS,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_NAME_LENGTH,
+  parseSkillFrontmatter,
+  skillCompanionFileIssues,
+  skillCompanionFileSegments,
+  type FrontmatterBlock,
+  type FrontmatterDelimiter,
+  type SkillCompanionFileSpec,
+} from '@kilocode/app-shared/agent-profile';
+
+export {
   RUNTIME_BUILTIN_AGENT_SLUGS,
   RUNTIME_LIMITS,
   RuntimeAgentContractSchema,

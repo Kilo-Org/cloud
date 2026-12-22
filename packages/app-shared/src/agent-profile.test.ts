@@ -12,11 +12,21 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_PROFILE_SKILLS,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_NAME_LENGTH,
   mergePermissions,
   normalizeLegacyAgentMode,
+  parseSkillFrontmatter,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  skillCompanionFileIssues,
   type PermissionTool,
 } from './agent-profile';
 
@@ -283,5 +293,79 @@ describe('buildProfileConfigIndicatorState', () => {
         isProfilesLoading: true,
       })
     ).toBeNull();
+  });
+});
+
+describe('skill contract', () => {
+  it('keeps the public skill limits unchanged', () => {
+    expect({
+      MAX_PROFILE_SKILLS,
+      MAX_SKILL_NAME_LENGTH,
+      MAX_SKILL_MARKDOWN_LENGTH,
+      MAX_SKILL_DESCRIPTION_LENGTH,
+      MAX_SKILL_COMPANION_FILES,
+      MAX_SKILL_COMPANION_FILE_SIZE,
+      MAX_SKILL_COMPANION_FILES_TOTAL,
+      MAX_SKILL_COMPANION_PATH_LENGTH,
+    }).toEqual({
+      MAX_PROFILE_SKILLS: 50,
+      MAX_SKILL_NAME_LENGTH: 100,
+      MAX_SKILL_MARKDOWN_LENGTH: 100_000,
+      MAX_SKILL_DESCRIPTION_LENGTH: 2000,
+      MAX_SKILL_COMPANION_FILES: 40,
+      MAX_SKILL_COMPANION_FILE_SIZE: 100_000,
+      MAX_SKILL_COMPANION_FILES_TOTAL: 500_000,
+      MAX_SKILL_COMPANION_PATH_LENGTH: 200,
+    });
+  });
+
+  it('parses --- and +++ frontmatter, closing at end of file and stripping matching quotes', () => {
+    expect(
+      parseSkillFrontmatter(['+++', 'name: "plus-skill"', "description: 'Plus'", '+++'].join('\n'))
+    ).toEqual({ name: 'plus-skill', description: 'Plus' });
+    expect(parseSkillFrontmatter(['---', 'name: eof-skill', '---'].join('\n'))).toEqual({
+      name: 'eof-skill',
+      description: null,
+    });
+    expect(parseSkillFrontmatter('---\nname: x\n+++\nbody')).toEqual({
+      name: null,
+      description: null,
+    });
+  });
+
+  it('reports companion path, manifest, duplicate, and limit violations', () => {
+    const collect = (files: Record<string, string>) => {
+      const issues: string[] = [];
+      skillCompanionFileIssues(
+        files,
+        {
+          maxFiles: MAX_SKILL_COMPANION_FILES,
+          maxFileSize: MAX_SKILL_COMPANION_FILE_SIZE,
+          maxTotalSize: MAX_SKILL_COMPANION_FILES_TOTAL,
+          pathLength: { max: MAX_SKILL_COMPANION_PATH_LENGTH, tooLong: () => 'too-long' },
+          tooManyFiles: 'too-many',
+          pathInvalidCharacters: () => 'invalid-chars',
+          pathRejected: () => 'rejected',
+          manifestInFiles: 'manifest',
+          duplicatePath: () => 'duplicate',
+          fileTooLarge: () => 'too-large',
+          totalTooLarge: () => 'total-too-large',
+        },
+        message => issues.push(message)
+      );
+      return issues;
+    };
+
+    expect(collect({ 'notes..md': 'x' })).toEqual(['rejected']);
+    expect(collect({ 'a/./b.md': 'x' })).toEqual(['rejected']);
+    expect(collect({ 'SKILL.md': 'x' })).toEqual(['manifest']);
+    expect(collect({ 'A.md': 'x', 'a.md': 'y' })).toEqual(['duplicate']);
+    expect(
+      collect(
+        Object.fromEntries(
+          Array.from({ length: MAX_SKILL_COMPANION_FILES + 1 }, (_, i) => [`f${i}.txt`, 'x'])
+        )
+      )
+    ).toEqual(['too-many']);
   });
 });

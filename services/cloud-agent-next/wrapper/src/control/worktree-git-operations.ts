@@ -1,4 +1,5 @@
-import { access, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { access, open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   WorktreeBranchOperation,
@@ -255,14 +256,14 @@ function parsePendingRestack(value: unknown): PendingRestack | null {
 let pendingRestackWriteSequence = 0;
 
 async function writePendingRestackFile(filePath: string, pending: PendingRestack): Promise<void> {
-  const tempPath = `${filePath}.${process.pid}.${pendingRestackWriteSequence++}.tmp`;
-  await writeFile(tempPath, `${JSON.stringify(pending)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
+  const tempPath = `${filePath}.${process.pid}.${pendingRestackWriteSequence++}.${randomUUID()}.tmp`;
+  const handle = await open(tempPath, 'wx', 0o600);
   try {
+    await handle.writeFile(`${JSON.stringify(pending)}\n`, 'utf8');
+    await handle.close();
     await rename(tempPath, filePath);
   } catch (error) {
+    await handle.close().catch(() => undefined);
     await unlink(tempPath).catch(() => undefined);
     throw error;
   }
@@ -390,10 +391,14 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
       .map(value => value.trim())
       .filter(value => value.length > 0);
     if (values.length < 3) return null;
+    const [rebaseMerge, rebaseApply, pendingRestack] = values;
+    if (rebaseMerge === undefined || rebaseApply === undefined || pendingRestack === undefined) {
+      return null;
+    }
     return {
-      rebaseMerge: path.resolve(options.directory, values[0]!),
-      rebaseApply: path.resolve(options.directory, values[1]!),
-      pendingRestack: path.resolve(options.directory, values[2]!),
+      rebaseMerge: path.resolve(options.directory, rebaseMerge),
+      rebaseApply: path.resolve(options.directory, rebaseApply),
+      pendingRestack: path.resolve(options.directory, pendingRestack),
     };
   }
 
@@ -712,7 +717,10 @@ async function rollbackAfterPushFailure(
   }
 }
 
-function completedRestackResult(pending: PendingRestack): WorktreeBranchOperationResult {
+function completedRestackResult(
+  pending: PendingRestack,
+  remoteSha: string
+): WorktreeBranchOperationResult {
   return {
     status: 'changed',
     operation: 'restack',
@@ -720,7 +728,7 @@ function completedRestackResult(pending: PendingRestack): WorktreeBranchOperatio
     baseBranch: pending.baseBranch,
     baseSha: pending.baseSha,
     previousRemoteSha: pending.previousRemoteSha ?? pending.remoteSha,
-    remoteSha: pending.rebasedHead,
+    remoteSha,
     headSha: pending.rebasedHead,
   };
 }
@@ -741,24 +749,20 @@ async function reconcilePendingRestack(
   }
 ): Promise<PendingRestackReconciliation> {
   const pending = input.pending;
-  if (
-    pending === null ||
-    input.pendingPath === null ||
-    pending.branch !== input.branch ||
-    input.currentHead !== pending.rebasedHead
-  ) {
+  if (pending === null || input.pendingPath === null || pending.branch !== input.branch) {
     return { kind: 'none' };
   }
-  if (input.remoteSha === pending.rebasedHead) {
-    invalidateChangesRemoteRefreshCache(undefined, pending.branch);
-    await executor.text([
-      'update-ref',
-      `refs/remotes/origin/${pending.branch}`,
-      pending.rebasedHead,
-    ]);
-    await executor.writeLastKnownRemote(pending.branch, pending.rebasedHead);
+  if (input.currentHead !== pending.rebasedHead) {
     await executor.clearPendingRestack(input.pendingPath);
-    return { kind: 'finalized', result: completedRestackResult(pending) };
+    return { kind: 'none' };
+  }
+  const remoteSha = input.remoteSha;
+  if (remoteSha !== null && (await executor.isAncestor(pending.rebasedHead, remoteSha))) {
+    invalidateChangesRemoteRefreshCache(undefined, pending.branch);
+    await executor.text(['update-ref', `refs/remotes/origin/${pending.branch}`, remoteSha]);
+    await executor.writeLastKnownRemote(pending.branch, remoteSha);
+    await executor.clearPendingRestack(input.pendingPath);
+    return { kind: 'finalized', result: completedRestackResult(pending, remoteSha) };
   }
   await rollbackAfterPushFailure(executor, pending.originalHead, pending.rebasedHead);
   await executor.clearPendingRestack(input.pendingPath);
@@ -1275,6 +1279,13 @@ async function runWorktreeRestackBody(
     );
   }
 
+  if (pendingRestackPath === null) {
+    throw new WorktreeGitError(
+      'Unable to resolve the pending restack state path',
+      'git_failed',
+      false
+    );
+  }
   if (previousDurable === null) {
     // This worktree has seen all remote commits (`unseenCount` is 0), so the
     // current remote tip is a safe last-reconciled baseline.
@@ -1320,13 +1331,6 @@ async function runWorktreeRestackBody(
     };
   }
 
-  if (pendingRestackPath === null) {
-    throw new WorktreeGitError(
-      'Unable to resolve the pending restack state path',
-      'git_failed',
-      false
-    );
-  }
   const pending: PendingRestack = {
     version: PENDING_RESTACK_VERSION,
     branch,
@@ -1340,6 +1344,7 @@ async function runWorktreeRestackBody(
   try {
     await executor.writePendingRestack(pendingRestackPath, pending);
   } catch (error) {
+    await rollbackAfterPushFailure(executor, originalHead, rebasedHead);
     if (error instanceof WorktreeGitError) throw error;
     const detail = error instanceof Error ? error.message : String(error);
     throw new WorktreeGitError(
@@ -1405,10 +1410,11 @@ async function runWorktreeRestackBody(
         }
       );
     }
-    if (inspection.sha === rebasedHead) {
+    const pushedTip = inspection.sha;
+    if (pushedTip === rebasedHead || (await executor.isAncestor(rebasedHead, pushedTip))) {
       invalidateChangesRemoteRefreshCache(undefined, branch);
-      await executor.text(['update-ref', `refs/remotes/origin/${branch}`, rebasedHead]);
-      await executor.writeLastKnownRemote(branch, rebasedHead);
+      await executor.text(['update-ref', `refs/remotes/origin/${branch}`, pushedTip]);
+      await executor.writeLastKnownRemote(branch, pushedTip);
       await executor.clearPendingRestack(pendingRestackPath);
       return {
         status: 'changed',
@@ -1417,7 +1423,7 @@ async function runWorktreeRestackBody(
         baseBranch,
         baseSha: newBaseSha,
         previousRemoteSha: previousDurable ?? remoteSha,
-        remoteSha: rebasedHead,
+        remoteSha: pushedTip,
         headSha: rebasedHead,
       };
     }

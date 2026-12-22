@@ -204,6 +204,7 @@ function liveSessionRow(overrides: Record<string, unknown> = {}) {
     id: SESSION_ID,
     accountId: ACCOUNT_ID,
     authTime: '2026-01-01T00:00:00.000Z',
+    provenAuthTime: '2026-01-01T00:00:00.000Z',
     amr: ['passkey'] as LiveBrowserSession['amr'],
     email: 'operator@example.com',
     importedAt: null,

@@ -35,6 +35,7 @@ import {
   runScreenWorkerPool,
 } from '../src/scoreboard/screen-runtime';
 import {
+  SWEEP_ERRORS,
   requestDirectSweepCompletion,
   selectSweepCases,
   summarizeSweepResults,
@@ -217,10 +218,7 @@ export function recordScreenModelCost(
   request: ScreenRequest
 ): number {
   if (completion.costUsd !== null) return completion.costUsd;
-  if (
-    completion.output === null &&
-    completion.error !== 'OpenRouter transport or body read failed'
-  ) {
+  if (completion.output === null && completion.error !== SWEEP_ERRORS.openRouterTransportFailed) {
     return 0;
   }
   spend.costUnknown = true;
@@ -741,7 +739,7 @@ async function main() {
           reservation = null;
         },
       });
-      if (completion.error === 'Sweep budget exhausted before request') return;
+      if (completion.error === SWEEP_ERRORS.budgetExhaustedBeforeRequest) return;
       const grade =
         completion.output === null || completion.output === '' || spend.costUnknown
           ? null
@@ -762,7 +760,7 @@ async function main() {
         ttftMs: completion.ttftMs,
         error:
           grade && grade.score === null
-            ? 'grader_failed'
+            ? SWEEP_ERRORS.graderFailed
             : (grade?.graderError ?? completion.error),
         output: completion.output,
       });

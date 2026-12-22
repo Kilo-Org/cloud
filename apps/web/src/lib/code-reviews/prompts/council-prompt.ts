@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { GITHUB_REVIEW_SUMMARY_MARKER } from '@cloud-agent-shared/github-review-target';
 import type { CouncilAggregationStrategy, CouncilSpecialist } from '@kilocode/db/schema-types';
 import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
@@ -110,7 +111,7 @@ export function buildCouncilOrchestratorPrompt(params: {
     '  downgrade. Findings on different lines stay separate comments. EVERY specialist finding must',
     '  appear in the posted review — never discard one because another specialist flagged that line.',
     '- Keep the summary body EXACTLY as the base instructions require: the required leading',
-    '  marker (e.g. `<!-- kilo-review -->`) and the standard summary heading, unchanged.',
+    `  marker (e.g. \`${GITHUB_REVIEW_SUMMARY_MARKER}\`) and the standard summary heading, unchanged.`,
     '- Do NOT write a "Council Review" section, a per-specialist table, or any votes/decision',
     '  yourself — our system injects the authoritative "## Council Review" section (decision,',
     '  governance mode, and the per-specialist table) into the summary from the computed result.',

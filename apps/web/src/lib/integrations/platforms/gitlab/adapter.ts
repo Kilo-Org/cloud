@@ -1,4 +1,5 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { GITHUB_REVIEW_SUMMARY_MARKER } from '@cloud-agent-shared/github-review-target';
 import {
   GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE,
   buildGitLabProjectAccessTokenDisabledMessage,
@@ -1732,7 +1733,7 @@ export async function fetchGitLabMergeRequestPipelines(params: {
 }
 
 /** Canonical marker that identifies a Kilo review summary note. */
-const KILO_REVIEW_NOTE_MARKER = '<!-- kilo-review -->';
+const KILO_REVIEW_NOTE_MARKER = GITHUB_REVIEW_SUMMARY_MARKER;
 
 /**
  * Looks for the <!-- kilo-review --> marker in MR notes.

@@ -1,11 +1,10 @@
+import { GITHUB_REVIEW_SUMMARY_MARKER } from '@cloud-agent-shared/github-review-target';
 import { stripReviewSummaryFooter } from './usage-footer';
 import { stripGitLabPublicationMarker } from './gitlab-publication-marker';
 
 export const REVIEW_SUMMARY_HISTORY_START = '<!-- kilo-review-history -->';
 export const REVIEW_SUMMARY_HISTORY_END = '<!-- /kilo-review-history -->';
 export const REVIEW_SUMMARY_HISTORY_ENTRY = '<!-- kilo-review-history-entry -->';
-
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 const DEFAULT_HISTORY_MAX_CHARACTERS = 24_000;
 const MIN_TRUNCATED_ENTRY_BODY_CHARACTERS = 300;
 
@@ -372,7 +371,7 @@ function formatShortSha(sha: string): string {
 function stripLeadingKiloReviewMarker(body: string): string {
   return body
     .trimStart()
-    .replace(new RegExp(`^${escapeRegExp(KILO_REVIEW_MARKER)}[ \\t]*(?:\\r?\\n)?`), '')
+    .replace(new RegExp(`^${escapeRegExp(GITHUB_REVIEW_SUMMARY_MARKER)}[ \\t]*(?:\\r?\\n)?`), '')
     .trimStart();
 }
 

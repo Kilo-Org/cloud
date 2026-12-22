@@ -9,6 +9,7 @@
  * 2. Review completion (status update API) to dispatch next in queue
  */
 
+import { GITHUB_REVIEW_SUMMARY_MARKER } from '@cloud-agent-shared/github-review-target';
 import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
 
 import crypto from 'crypto';
@@ -992,7 +993,7 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
       ...dispatchPayload,
       sessionInput: {
         ...dispatchPayload.sessionInput,
-        prompt: `${dispatchPayload.sessionInput.prompt}\n\nFor the GitLab summary note, put this exact HTML comment on the line immediately after \`<!-- kilo-review -->\`. Replace any previous \`kilo-review-write\` comment. Include it even when the visible summary did not change.\n\n${gitLabPublicationMarker(attempt.id)}`,
+        prompt: `${dispatchPayload.sessionInput.prompt}\n\nFor the GitLab summary note, put this exact HTML comment on the line immediately after \`${GITHUB_REVIEW_SUMMARY_MARKER}\`. Replace any previous \`kilo-review-write\` comment. Include it even when the visible summary did not change.\n\n${gitLabPublicationMarker(attempt.id)}`,
       },
     };
   }

@@ -6,6 +6,7 @@ import {
   type ReviewDecision,
 } from '@kilocode/app-shared/cloud-agent';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { GITHUB_REVIEW_SUMMARY_MARKER } from '@cloud-agent-shared/github-review-target';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import crypto from 'crypto';
@@ -1046,7 +1047,7 @@ export async function findKiloReviewComment(
   });
 
   const markedComments = comments.filter(
-    c => c.body?.includes('<!-- kilo-review -->') && isAuthoredByApp(c, appId)
+    c => c.body?.includes(GITHUB_REVIEW_SUMMARY_MARKER) && isAuthoredByApp(c, appId)
   );
 
   if (markedComments.length > 0) {
@@ -1093,7 +1094,7 @@ function isKiloReviewCommentOnPullRequest(
   appId: string
 ): boolean {
   if (!isAuthoredByApp(comment, appId)) return false;
-  if (!comment.body?.includes('<!-- kilo-review -->')) return false;
+  if (!comment.body?.includes(GITHUB_REVIEW_SUMMARY_MARKER)) return false;
   if (typeof comment.issue_url !== 'string') return false;
   try {
     const parts = new URL(comment.issue_url).pathname.split('/').filter(Boolean);

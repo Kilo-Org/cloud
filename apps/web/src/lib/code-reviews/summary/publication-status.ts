@@ -1,4 +1,5 @@
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
+import { GITHUB_REVIEW_SUMMARY_MARKER } from '@cloud-agent-shared/github-review-target';
 import {
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
@@ -15,8 +16,6 @@ import {
   readGitLabPublicationMarker,
   stripGitLabPublicationMarker,
 } from './gitlab-publication-marker';
-
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 
 export type CodeReviewPublicationObservation =
   | { kind: 'not_applicable' }
@@ -60,7 +59,7 @@ export function classifyCodeReviewPublication(
 
   const { summaryBody, previousSummaryBody, previousSummaryObserved } = observation;
 
-  if (summaryBody === null || !summaryBody.includes(KILO_REVIEW_MARKER)) {
+  if (summaryBody === null || !summaryBody.includes(GITHUB_REVIEW_SUMMARY_MARKER)) {
     return CodeReviewPublicationStatus.Missing;
   }
 
@@ -114,9 +113,9 @@ const AUTHORED_SUMMARY_SECTIONS = new Set(
  * proves no publication.
  */
 function isGenuineCurrentReviewSummary(section: string): boolean {
-  if (!section.startsWith(KILO_REVIEW_MARKER)) return false;
+  if (!section.startsWith(GITHUB_REVIEW_SUMMARY_MARKER)) return false;
   const current = stripGitLabPublicationMarker(
-    section.slice(KILO_REVIEW_MARKER.length).trim()
+    section.slice(GITHUB_REVIEW_SUMMARY_MARKER.length).trim()
   ).trim();
   if (current.length === 0) return false;
   if (current.includes(REVIEW_SUMMARY_NOT_PUBLISHED_MARKER)) return false;
@@ -174,7 +173,7 @@ export function verifyGitLabReviewSummaryPublication(params: {
 
   if (latest !== undefined && isGenuineCurrentReviewSummary(section)) {
     const marker = readGitLabPublicationMarker(
-      section.slice(KILO_REVIEW_MARKER.length).trimStart()
+      section.slice(GITHUB_REVIEW_SUMMARY_MARKER.length).trimStart()
     );
     const attemptMarker =
       params.attemptId === null ? null : gitLabPublicationMarker(params.attemptId);

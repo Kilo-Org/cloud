@@ -6,6 +6,7 @@
  * context, and applies checked-in style and summary format overrides.
  */
 
+import { GITHUB_REVIEW_SUMMARY_MARKER } from '@cloud-agent-shared/github-review-target';
 import { z } from 'zod';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import {
@@ -250,7 +251,8 @@ export async function generateReviewPrompt(
       .replace(/{PR}/g, String(pr))
       .replace(/{COMMENT_ID}/g, commentId ? String(commentId) : '{COMMENT_ID}')
       .replace(/{NOTE_ID}/g, commentId ? String(commentId) : '{NOTE_ID}')
-      .replace(/{EXPECTED_HEAD_SHA}/g, expectedHeadSha ?? '{EXPECTED_HEAD_SHA}');
+      .replace(/{EXPECTED_HEAD_SHA}/g, expectedHeadSha ?? '{EXPECTED_HEAD_SHA}')
+      .replace(/{REVIEW_SUMMARY_MARKER}/g, GITHUB_REVIEW_SUMMARY_MARKER);
 
     // GitLab-specific SHA placeholders
     if (gitlabContext) {
@@ -440,11 +442,13 @@ export async function generateReviewPrompt(
 
   // 11. Summary format templates (use style override if available, otherwise default)
   const summaryOverride = template.summaryFormatOverrides?.[reviewStyle];
-  prompt += (summaryOverride?.issuesFound ?? template.summaryFormatIssuesFound) + '\n\n';
-  prompt += (summaryOverride?.noIssues ?? template.summaryFormatNoIssues) + '\n\n';
+  const issuesFoundFormat = summaryOverride?.issuesFound ?? template.summaryFormatIssuesFound;
+  const noIssuesFormat = summaryOverride?.noIssues ?? template.summaryFormatNoIssues;
+  prompt += replacePlaceholders(issuesFoundFormat) + '\n\n';
+  prompt += replacePlaceholders(noIssuesFormat) + '\n\n';
 
   // 12. Summary marker note and command (CREATE or UPDATE)
-  prompt += template.summaryMarkerNote + '\n\n';
+  prompt += replacePlaceholders(template.summaryMarkerNote) + '\n\n';
   if (existingReviewState?.summaryComment) {
     prompt +=
       replacePlaceholders(

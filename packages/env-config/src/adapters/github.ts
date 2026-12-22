@@ -117,12 +117,6 @@ export async function readGithubVariables(
   return variables;
 }
 
-/**
- * Applies a reconciliation plan to GitHub Actions variables.
- * Order: updates, then deletes, then creates — so replacing a stale variable with a new one at
- * GitHub's 500-repo / 100-env variable cap converges without hitting quota errors.
- * Never touches `/actions/secrets`.
- */
 function assertValidGithubVariable(name: string, value: string): void {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name.length > 100) {
     throw new Error(`Invalid GitHub Actions variable name '${name}'`);
@@ -161,6 +155,12 @@ export function validateGithubPlan(scope: GithubTargetScope, plan: ReconcilePlan
   }
 }
 
+/**
+ * Applies a reconciliation plan to GitHub Actions variables.
+ * Order: updates, then deletes, then creates — so replacing a stale variable with a new one at
+ * GitHub's 500-repo / 100-env variable cap converges without hitting quota errors.
+ * Never touches `/actions/secrets`.
+ */
 export async function applyGithubPlan(
   scope: GithubTargetScope,
   plan: ReconcilePlan,

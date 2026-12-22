@@ -5822,6 +5822,11 @@ describe('GitLab encrypted credential persistence', () => {
         },
       })
       .where(eq(platform_integrations.id, connected.integration.id));
+    const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
+      '@/lib/integrations/platforms/gitlab/forge-grant'
+    );
+    const forgeGrantCall = jest.mocked(forgeGrantModule.gitLabForgeBearer);
+    forgeGrantCall.mockClear();
 
     mockFetchGitLabCredential.mockClear();
     mockFetchGitLabCredential.mockImplementation(async () => ({
@@ -5842,24 +5847,25 @@ describe('GitLab encrypted credential persistence', () => {
       enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)
     ).resolves.toBe('enrolled');
 
-    expect(mockFetchGitLabCredential.mock.calls).toEqual([
-      [
-        { userId: user.id },
-        {
-          credential: 'project-exact',
-          integrationId: connected.integration.id,
-          projectId: '42',
-        },
-        'enrollment',
-      ],
+    const fetchCalls = mockFetchGitLabCredential.mock.calls;
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]?.slice(0, 3)).toEqual([
+      { userId: user.id },
+      {
+        credential: 'project-exact',
+        integrationId: connected.integration.id,
+        projectId: '42',
+      },
+      'enrollment',
     ]);
+    expect(forgeGrantCall).not.toHaveBeenCalled();
     expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
     expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
-    expect(mockValidateProjectAccessToken).toHaveBeenCalledWith(
+    expect(mockValidateProjectAccessToken).toHaveBeenCalledTimes(1);
+    expect(mockValidateProjectAccessToken.mock.calls[0]?.slice(0, 2)).toEqual([
       'glpat-enrollment-stored',
       'https://gitlab.com',
-      undefined
-    );
+    ]);
     const [enrolled] = await db
       .select()
       .from(platform_integrations)

@@ -287,8 +287,9 @@ describe('web assertion route-family binding', () => {
 
   it('refuses an assertion carrying both fallback and enrollment claims', async () => {
     const admission = await admitWeb(
-      PATH,
-      await webAssertion({ fallback: 'unenrolled', enrollment: true })
+      FALLBACK_PATH,
+      await webAssertion({ fallback: 'unenrolled', enrollment: true }),
+      true
     );
     expect(admission.kind).toBe('refused');
     if (admission.kind === 'refused') expect(admission.response.status).toBe(401);

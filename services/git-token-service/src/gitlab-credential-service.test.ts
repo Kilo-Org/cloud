@@ -608,6 +608,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         unenrolledFallback: false,
       })
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(fences).toHaveLength(1);
     expect(fences[0]?.unenrolledFallback).toBeUndefined();
   });
 

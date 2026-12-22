@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
+import { computeSignalFingerprint } from '@kilocode/app-shared/observability';
+
 import {
   boundEvidence,
+  boundMechanism,
   boundedRefusalSlug,
   detectNewRefusalReason,
   detectRepetitionLoop,
@@ -29,6 +32,10 @@ import { createClosedEpisode } from './episode-machine';
 import { buildWebhookPayload } from './runner';
 
 const T0 = 1_700_000_000_000;
+
+function segmentRoute(ch: string): string {
+  return `${ch.repeat(20)}-${ch.repeat(20)}-${ch.repeat(20)}`;
+}
 
 function row(overrides: Partial<SignalEventRow> = {}): SignalEventRow {
   return {
@@ -555,6 +562,106 @@ describe('tRPC and refusal-event flow resolution', () => {
 });
 
 describe('mechanism bound', () => {
+  it('leaves a mechanism at the exact 200-char boundary unchanged', () => {
+    const exact = 'm'.repeat(MAX_MECHANISM_CHARS);
+    expect(boundMechanism('api', exact, 'failure')).toBe(exact);
+  });
+
+  it('truncates an oversized mechanism to 200 chars with a deterministic fingerprint suffix', () => {
+    const mechanism = 'm'.repeat(MAX_MECHANISM_CHARS + 50);
+    const failure = 'oversized_failure';
+    const suffix = computeSignalFingerprint({ surface: 'api', mechanism, failure }).slice(-8);
+    const bounded = boundMechanism('api', mechanism, failure);
+    expect(bounded).toHaveLength(MAX_MECHANISM_CHARS);
+    expect(bounded.slice(-9)).toMatch(/^:[0-9a-f]{8}$/);
+    expect(bounded).toBe(`${mechanism.slice(0, 191)}:${suffix}`);
+    expect(boundMechanism('api', mechanism, failure)).toBe(bounded);
+  });
+
+  it('keeps oversized mechanisms sharing a 200-char prefix distinct', () => {
+    const prefix = 'p'.repeat(210);
+    const first = `${prefix}:first`;
+    const second = `${prefix}:second`;
+    const boundedFirst = boundMechanism('api', first, 'same_failure');
+    const boundedSecond = boundMechanism('api', second, 'same_failure');
+    expect(boundedFirst).not.toBe(boundedSecond);
+    expect(boundedFirst.slice(0, 191)).toBe(boundedSecond.slice(0, 191));
+    expect(
+      computeSignalFingerprint({ surface: 'api', mechanism: boundedFirst, failure: 'same_failure' })
+    ).not.toBe(
+      computeSignalFingerprint({
+        surface: 'api',
+        mechanism: boundedSecond,
+        failure: 'same_failure',
+      })
+    );
+  });
+
+  it('bounds and distinguishes findings for long multi-segment allowlisted routes', () => {
+    const segment = (ch: string) => `${ch.repeat(20)}-${ch.repeat(20)}-${ch.repeat(20)}`;
+    const sharedSegments = [segment('a'), segment('b'), segment('c')];
+    const routeFor = (last: string) => `/${[...sharedSegments, segment(last)].join('/')}`;
+    const firstRoute = routeFor('d');
+    const secondRoute = routeFor('e');
+    expect(normalizeRoute(firstRoute)).toBe(firstRoute);
+    expect(normalizeRoute(secondRoute)).toBe(secondRoute);
+
+    const detectFor = (route: string) =>
+      detectZeroSuccess(rowsForActors(['a', 'b', 'c'], { route, status: 500 }), {
+        workedPrior7d: new Set([servedKey('POST', normalizeRoute(route))]),
+        windowMinutes: 15,
+        surface: 'api',
+      })[0];
+    const first = detectFor(firstRoute);
+    const second = detectFor(secondRoute);
+    if (first === undefined || second === undefined) throw new Error('expected findings');
+
+    expect(`zero_success:${servedKey('POST', firstRoute)}`.length).toBeGreaterThan(
+      MAX_MECHANISM_CHARS
+    );
+    expect(first.mechanism).toHaveLength(MAX_MECHANISM_CHARS);
+    expect(second.mechanism).toHaveLength(MAX_MECHANISM_CHARS);
+    expect(first.mechanism.slice(0, 191)).toBe(second.mechanism.slice(0, 191));
+    expect(first.mechanism).not.toBe(second.mechanism);
+    expect(first.fingerprint).not.toBe(second.fingerprint);
+    for (const finding of [first, second]) {
+      const payload = buildWebhookPayload({
+        finding,
+        episode: createClosedEpisode(),
+        observedAtMs: T0,
+        dispatchMode: 'shadow',
+      });
+      expect(payload.mechanism).toBe(finding.mechanism);
+      expect(payload.fingerprint).toBe(finding.fingerprint);
+    }
+  });
+
+  it('bounds oversized new-refusal route mechanisms with newRefusalFingerprint', () => {
+    const longRoute = `/${['a', 'b', 'c', 'd'].map(segmentRoute).join('/')}`;
+    const findings = detectNewRefusalReason(
+      rowsForActors(['a', 'b', 'c'], {
+        route: longRoute,
+        status: 401,
+        code: 'token_revoked_v3',
+      }),
+      { priorRefusalKeys: new Set(), windowMinutes: 60 }
+    );
+    expect(findings).toHaveLength(1);
+    const finding = findings[0];
+    if (finding === undefined) throw new Error('expected a finding');
+    const key = `route:${normalizeRoute(longRoute)}|status:401|code:token_revoked_v3`;
+    expect(`new_refusal:${key}`.length).toBeGreaterThan(MAX_MECHANISM_CHARS);
+    expect(finding.mechanism).toHaveLength(MAX_MECHANISM_CHARS);
+    expect(finding.fingerprint).toBe(newRefusalFingerprint('api', key));
+    const payload = buildWebhookPayload({
+      finding,
+      episode: createClosedEpisode(),
+      observedAtMs: T0,
+      dispatchMode: 'shadow',
+    });
+    expect(payload.mechanism).toBe(finding.mechanism);
+  });
+
   it('keeps an oversized route mechanism <= 200 chars and builds a valid webhook payload', () => {
     const route = `/${'a'.repeat(600)}`;
     const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });

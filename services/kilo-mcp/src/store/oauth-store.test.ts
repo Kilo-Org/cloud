@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getOAuthApi, type OAuthProviderOptions } from '@cloudflare/workers-oauth-provider';
 import backfillPreviousRefreshTokenSql from '../../drizzle/0013_backfill_previous_refresh_token.sql';
+import refreshTokenRoleSql from '../../drizzle/0016_refresh_token_role.sql';
 import { hashRefreshToken, TOKEN_REQUEST_MAX_BYTES } from '../oauth/refresh-reuse';
 import { createFakeDoState, type FakeDoStateRecorder } from '../test-support/fake-do-state';
 
@@ -95,13 +96,32 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
 
       const rows = db
         .prepare(
-          'SELECT token_hash, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+          'SELECT token_hash, current, previous, role FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
         )
-        .all('u', 'rotating') as Array<{ token_hash: string; current: number; previous: number }>;
+        .all('u', 'rotating') as Array<{
+        token_hash: string;
+        current: number;
+        previous: number;
+        role: string | null;
+      }>;
       expect(rows).toHaveLength(8);
-      expect(rows[0]).toEqual({ token_hash: hashes[9], current: 1, previous: 0 });
-      expect(rows[1]).toEqual({ token_hash: hashes[8], current: 0, previous: 1 });
-      expect(rows.slice(2).every(row => row.current === 0 && row.previous === 0)).toBe(true);
+      expect(rows[0]).toEqual({
+        token_hash: hashes[9],
+        current: 1,
+        previous: 0,
+        role: 'current',
+      });
+      expect(rows[1]).toEqual({
+        token_hash: hashes[8],
+        current: 0,
+        previous: 1,
+        role: 'previous',
+      });
+      expect(
+        rows
+          .slice(2)
+          .every(row => row.current === 0 && row.previous === 0 && row.role === 'superseded')
+      ).toBe(true);
 
       expect(await store.getRefreshToken(hashes[9]!, NOW)).toEqual({
         userId: 'u',
@@ -224,6 +244,120 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         { grant_id: 'rotated', previous: 0 },
         { grant_id: 'single', previous: 0 },
       ]);
+    });
+
+    it('adds the nullable role column and backfills legacy rows on store startup', async () => {
+      const legacy = new DatabaseSync(':memory:');
+      try {
+        legacy.exec(`
+          CREATE TABLE oauth_refresh_token_history (
+            token_hash text PRIMARY KEY NOT NULL,
+            user_id text NOT NULL,
+            grant_id text NOT NULL,
+            current integer NOT NULL,
+            previous integer NOT NULL DEFAULT false,
+            expires_at text NOT NULL
+          );
+          CREATE INDEX idx_oauth_refresh_token_grant
+            ON oauth_refresh_token_history (user_id, grant_id);
+        `);
+        const insertLegacy = legacy.prepare(
+          'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        insertLegacy.run('legacy-current', 'u', 'g', 1, 0, LATER);
+        insertLegacy.run('legacy-both', 'u', 'g', 1, 1, LATER);
+        insertLegacy.run('legacy-previous', 'u', 'g', 0, 1, LATER);
+        insertLegacy.run('legacy-superseded', 'u', 'g', 0, 0, LATER);
+
+        legacy.exec(refreshTokenRoleSql);
+
+        const expandedRows = legacy
+          .prepare('SELECT token_hash, role FROM oauth_refresh_token_history ORDER BY token_hash')
+          .all() as Array<{ token_hash: string; role: string | null }>;
+        expect(expandedRows).toEqual([
+          { token_hash: 'legacy-both', role: null },
+          { token_hash: 'legacy-current', role: null },
+          { token_hash: 'legacy-previous', role: null },
+          { token_hash: 'legacy-superseded', role: null },
+        ]);
+      } finally {
+        legacy.close();
+      }
+
+      const upgraded = new DatabaseSync(':memory:');
+      try {
+        const initState = createFakeDoState(upgraded);
+        new KiloMcpOAuthStore(initState as never, {} as never);
+        await initState.whenReady();
+
+        const insert = upgraded.prepare(
+          'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        );
+        insert.run('legacy-current', 'u', 'g', 1, 0, null, LATER);
+        insert.run('legacy-both', 'u', 'g', 1, 1, null, LATER);
+        insert.run('legacy-previous', 'u', 'g', 0, 1, null, LATER);
+        insert.run('legacy-superseded', 'u', 'g', 0, 0, null, LATER);
+        insert.run('already-canonical', 'u', 'g', 1, 1, 'superseded', LATER);
+
+        const reopenedState = createFakeDoState(upgraded);
+        const reopened = new KiloMcpOAuthStore(reopenedState as never, {} as never);
+        await reopenedState.whenReady();
+
+        const rows = upgraded
+          .prepare('SELECT token_hash, role FROM oauth_refresh_token_history ORDER BY token_hash')
+          .all() as Array<{ token_hash: string; role: string | null }>;
+        expect(rows).toEqual([
+          { token_hash: 'already-canonical', role: 'superseded' },
+          { token_hash: 'legacy-both', role: 'current' },
+          { token_hash: 'legacy-current', role: 'current' },
+          { token_hash: 'legacy-previous', role: 'previous' },
+          { token_hash: 'legacy-superseded', role: 'superseded' },
+        ]);
+        expect(await reopened.getRefreshToken('legacy-both', NOW)).toEqual({
+          userId: 'u',
+          grantId: 'g',
+          current: true,
+          previous: false,
+        });
+        expect(await reopened.getRefreshToken('already-canonical', NOW)).toEqual({
+          userId: 'u',
+          grantId: 'g',
+          current: false,
+          previous: false,
+        });
+      } finally {
+        upgraded.close();
+      }
+    });
+
+    it('reads the canonical role and falls back to legacy flags only when it is null', async () => {
+      const insert = db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      const seeded: Array<[string, number, number, string | null]> = [
+        ['role-current-diverges', 0, 1, 'current'],
+        ['role-previous-diverges', 1, 0, 'previous'],
+        ['role-superseded-diverges', 1, 1, 'superseded'],
+        ['legacy-current-row', 1, 0, null],
+        ['legacy-both-row', 1, 1, null],
+        ['legacy-previous-row', 0, 1, null],
+        ['legacy-superseded-row', 0, 0, null],
+      ];
+      for (const [hash, current, previous, role] of seeded) {
+        insert.run(hash, 'u', 'roles', current, previous, role, LATER);
+      }
+
+      const read = async (hash: string) => {
+        const row = await store.getRefreshToken(hash, NOW);
+        return row ? { current: row.current, previous: row.previous } : null;
+      };
+      expect(await read('role-current-diverges')).toEqual({ current: true, previous: false });
+      expect(await read('role-previous-diverges')).toEqual({ current: false, previous: true });
+      expect(await read('role-superseded-diverges')).toEqual({ current: false, previous: false });
+      expect(await read('legacy-current-row')).toEqual({ current: true, previous: false });
+      expect(await read('legacy-both-row')).toEqual({ current: true, previous: false });
+      expect(await read('legacy-previous-row')).toEqual({ current: false, previous: true });
+      expect(await read('legacy-superseded-row')).toEqual({ current: false, previous: false });
     });
 
     it('rolls back supersession if recording the newly issued hash fails', async () => {
@@ -623,20 +757,35 @@ describe('production token routing (real provider + DO SQLite)', () => {
 
         const rows = h.db
           .prepare(
-            'SELECT token_hash, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+            'SELECT token_hash, current, previous, role FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
           )
           .all('user', grantId) as Array<{
           token_hash: string;
           current: number;
           previous: number;
+          role: string | null;
         }>;
         const hashes = await Promise.all(issued.map(token => hashRefreshToken(token)));
         // (i) A month of rotations cannot grow the single global DO without bound.
         expect(rows).toHaveLength(8);
         // (ii) Both tokens the provider still accepts survive with right flags.
-        expect(rows[0]).toEqual({ token_hash: hashes[20], current: 1, previous: 0 });
-        expect(rows[1]).toEqual({ token_hash: hashes[19], current: 0, previous: 1 });
-        expect(rows.slice(2).every(row => row.current === 0 && row.previous === 0)).toBe(true);
+        expect(rows[0]).toEqual({
+          token_hash: hashes[20],
+          current: 1,
+          previous: 0,
+          role: 'current',
+        });
+        expect(rows[1]).toEqual({
+          token_hash: hashes[19],
+          current: 0,
+          previous: 1,
+          role: 'previous',
+        });
+        expect(
+          rows
+            .slice(2)
+            .every(row => row.current === 0 && row.previous === 0 && row.role === 'superseded')
+        ).toBe(true);
 
         // (iii) A pruned hash is no longer matched by the guard, so the replay
         // reaches the provider and is refused there — and the grant stays alive

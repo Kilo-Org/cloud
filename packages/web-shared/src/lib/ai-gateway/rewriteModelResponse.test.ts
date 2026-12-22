@@ -35,6 +35,7 @@ import {
 import {
   FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS,
   KEEP_ALIVE_COMMENT,
+  MAX_CAPTURED_RESPONSE_BYTES,
   startFirstByteKeepAlive,
   type RewriteResponseParams,
 } from './rewriteModelResponse.shared';
@@ -3963,6 +3964,54 @@ describe('api_request_log_2 storage', () => {
 
     expect(storedBlob(await selectLoggedRow())).toMatchObject({ error: null });
   });
+
+  test.each(['all', 'errors_only'] as const)(
+    'delivers the terminal event after capture fills (%s)',
+    async mode => {
+      mockedOptIn.mockResolvedValueOnce(mode);
+      const model = 'upstream-model';
+      const terminal =
+        'data: {"choices":[{"delta":{"content":"only-for-client"}}]}\n\ndata: [DONE]\n\n';
+      // One valid event larger than the old per-event cutoff. Keep the output small.
+      const prefix = 'data: ' + ' '.repeat(MAX_CAPTURED_RESPONSE_BYTES - 6);
+      const result = await rewriteModelResponse({
+        response: sseResponse(prefix + '{"choices":[]}\n\n' + terminal),
+        model,
+        providerId: 'openrouter',
+        kind: 'chat_completions',
+        isFree: true,
+        userByok: false,
+        pricing: null,
+        logging: storageLogging({
+          request: { kind: 'chat_completions', body: { model, messages: [], stream: true } },
+        }),
+        responseTransforms: null,
+      });
+      const output = await readOutputStream(result);
+      expect(result.status).toBe(200);
+      expect(output).toContain('only-for-client');
+      expect(output.endsWith('data: [DONE]\n\n')).toBe(true);
+      await runScheduledLogInsert();
+      if (mode === 'errors_only') {
+        expect(fakeR2.objects.size).toBe(0);
+        expect(await selectLoggedRows()).toHaveLength(0);
+      } else {
+        const blob = storedBlob(await selectLoggedRow());
+        expect(blob.error).toBeNull();
+        expect(blob.response_truncated).toBe(true);
+        expect(blob.response === prefix).toBe(true);
+      }
+    },
+    20_000
+  );
+
+  test('does not mark a capture exactly at the byte limit as truncated', async () => {
+    const text = 'é'.repeat(MAX_CAPTURED_RESPONSE_BYTES / 2);
+    await logUpstreamResponse(new Response(text), 'all', null);
+    const blob = storedBlob(await selectLoggedRow());
+    expect(blob.response === text).toBe(true);
+    expect(blob.response_truncated).toBeUndefined();
+  }, 20_000);
 
   test('cancels upstream and keeps the cancellation error in the log', async () => {
     const encoder = new TextEncoder();

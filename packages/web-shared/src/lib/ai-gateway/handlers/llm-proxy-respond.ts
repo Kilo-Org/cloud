@@ -53,146 +53,6 @@ type RespondInput = {
   keepAliveUntilFirstByte: boolean;
 };
 
-/** Bytes each branch of a split response may buffer before the upstream read pauses. */
-const DEFAULT_SPLIT_HIGH_WATER_MARK_BYTES = 64 * 1024;
-
-/**
- * Splits an upstream response body into two independently readable responses without the
- * unbounded tee buffering of `response.clone()`. Reads pause while any active branch's buffered
- * bytes reach the high-water mark, cancelling one branch releases its bytes and unblocks the
- * other, and cancelling both cancels the upstream reader.
- */
-export function splitResponseBounded(
-  response: Response,
-  highWaterMarkBytes: number = DEFAULT_SPLIT_HIGH_WATER_MARK_BYTES
-): [Response, Response] {
-  const init: ResponseInit = {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  };
-  if (!response.body) {
-    return [new Response(null, init), new Response(null, init)];
-  }
-  const reader = response.body.getReader();
-  let stopped = false;
-  let upstreamCancelled = false;
-  let pumping = false;
-
-  type Branch = {
-    controller: ReadableStreamDefaultController<Uint8Array> | null;
-    cancelled: boolean;
-  };
-  const branches: Branch[] = [];
-
-  const activeBranches = () =>
-    branches.filter(branch => !branch.cancelled && branch.controller !== null);
-
-  const cancelUpstream = (reason?: unknown) => {
-    if (upstreamCancelled) return;
-    upstreamCancelled = true;
-    stopped = true;
-    void reader.cancel(reason).catch(() => undefined);
-  };
-
-  async function pump(): Promise<void> {
-    try {
-      while (!stopped) {
-        const active = activeBranches();
-        if (active.length === 0) {
-          cancelUpstream();
-          return;
-        }
-        if (active.some(branch => (branch.controller?.desiredSize ?? 0) <= 0)) {
-          return;
-        }
-        const { done, value } = await reader.read();
-        if (stopped) return;
-        if (done) {
-          stopped = true;
-          for (const branch of activeBranches()) {
-            try {
-              branch.controller?.close();
-            } catch {
-              // The branch may have been cancelled while the read was pending.
-            }
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // The reader may already be released.
-          }
-          return;
-        }
-        if (!value || value.byteLength === 0) continue;
-        for (const branch of activeBranches()) {
-          const controller = branch.controller;
-          if (!controller || (controller.desiredSize ?? 0) <= 0) continue;
-          try {
-            controller.enqueue(value);
-          } catch {
-            branch.cancelled = true;
-          }
-        }
-      }
-    } catch (error) {
-      stopped = true;
-      for (const branch of activeBranches()) {
-        try {
-          branch.controller?.error(error);
-        } catch {
-          // A branch that already errored or was cancelled needs no error.
-        }
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // The reader may already be released.
-      }
-    } finally {
-      pumping = false;
-      schedulePump();
-    }
-  }
-
-  function schedulePump(): void {
-    if (stopped || pumping) return;
-    const active = activeBranches();
-    if (active.length === 0) return;
-    if (!active.every(branch => (branch.controller?.desiredSize ?? 0) > 0)) return;
-    pumping = true;
-    void pump();
-  }
-
-  const makeBranch = (): ReadableStream<Uint8Array> => {
-    const branch: Branch = { controller: null, cancelled: false };
-    branches.push(branch);
-    return new ReadableStream<Uint8Array>(
-      {
-        start(controller) {
-          branch.controller = controller;
-        },
-        pull() {
-          schedulePump();
-        },
-        cancel(reason) {
-          branch.cancelled = true;
-          branch.controller = null;
-          if (stopped) return;
-          if (activeBranches().length === 0) {
-            cancelUpstream(reason);
-          } else {
-            schedulePump();
-          }
-        },
-      },
-      { highWaterMark: highWaterMarkBytes, size: chunk => chunk.byteLength }
-    );
-  };
-
-  return [new Response(makeBranch(), init), new Response(makeBranch(), init)];
-}
-
 /**
  * Turns a successful upstream attempt into the client response: emits metrics, applies the
  * upstream error policy, starts usage accounting, and rewrites the response for the client.
@@ -247,10 +107,9 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     return upstreamErrorResponse;
   }
 
-  // Accounting and the client consume separate branches coupled by bounded backpressure.
-  const [accountingResponse, clientResponse] = splitResponseBounded(response);
+  // Reading the body is side-effectful, so accounting reads a clone.
   const accounting = accountForMicrodollarUsage(
-    accountingResponse,
+    response.clone(),
     usageContext,
     input.upstreamSpan,
     provider
@@ -301,7 +160,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     provider: provider.type,
     requestedModel: model,
     request,
-    response: clientResponse,
+    response,
     userByokProviderIds,
     responseIds: {
       usageId: input.logging.usage_id,
@@ -310,7 +169,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
   });
   if (errorResponse) {
     await logUnrewrittenResponse({
-      response: clientResponse,
+      response,
       model,
       logging: input.logging,
       error: null,
@@ -318,35 +177,25 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     return declineAfterAnswer(errorResponse);
   }
 
-  try {
-    return declineAfterAnswer(
-      setResolvedModelHeader(
-        await rewriteModelResponse({
-          streamObserver: input.streamObserver,
-          response: clientResponse,
-          model,
-          providerId: provider.type,
-          kind: request.kind,
-          isFree: usageContext.is_free,
-          userByok: usageContext.user_byok,
-          pricing: usageContext.pricing,
-          logging: input.logging,
-          responseTransforms: provider.responseTransforms,
-          providerMetadataCapture: usageContext.providerMetadataCapture,
-          onUsageLimit: upstream.onUsageLimit,
-          keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
-        }),
+  return declineAfterAnswer(
+    setResolvedModelHeader(
+      await rewriteModelResponse({
+        streamObserver: input.streamObserver,
+        response,
         model,
-        input.requestedModel
-      )
-    );
-  } catch (error) {
-    // Release the client branch so accounting can drain the peer branch.
-    try {
-      void clientResponse.body?.cancel(error).catch(() => undefined);
-    } catch {
-      // The branch may already be locked or cancelled.
-    }
-    throw error;
-  }
+        providerId: provider.type,
+        kind: request.kind,
+        isFree: usageContext.is_free,
+        userByok: usageContext.user_byok,
+        pricing: usageContext.pricing,
+        logging: input.logging,
+        responseTransforms: provider.responseTransforms,
+        providerMetadataCapture: usageContext.providerMetadataCapture,
+        onUsageLimit: upstream.onUsageLimit,
+        keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
+      }),
+      model,
+      input.requestedModel
+    )
+  );
 }

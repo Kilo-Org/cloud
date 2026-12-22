@@ -8,11 +8,7 @@ import {
 } from './rewriteModelResponse.usageEndpoints';
 import type { ResponseUsageContext } from './rewriteModelResponse.shared';
 import type { MicrodollarUsageContext } from './processUsage.types';
-import {
-  parseJson,
-  UpstreamResponseTooLargeError,
-  type ReadResponseBody,
-} from './processUsage.shared';
+import { parseJson, type ReadResponseBody } from './processUsage.shared';
 
 const context = {
   requested_model: 'openai/text-embedding-3-small',
@@ -221,29 +217,6 @@ describe('response id', () => {
         billedInput(withHeader(jsonResponse(JSON.parse(text), { status: 422 })), readBody(text))
       );
       expect(upstreamIds).toEqual([]);
-    });
-  });
-
-  test('rewriteBilledResponse_UsageEndpoint maps an oversized body to a bounded 502', async () => {
-    const response = jsonResponse({});
-    const rewritten = await rewriteBilledResponse_UsageEndpoint({
-      response,
-      body: Promise.reject(
-        new UpstreamResponseTooLargeError(
-          'The upstream response exceeded the maximum allowed size of 33554432 bytes.'
-        )
-      ),
-      billed: Promise.resolve(null),
-      usageContext: context,
-      responseIds,
-      vercelRequestId: 'request-123',
-    });
-
-    expect(rewritten.status).toBe(502);
-    await expect(rewritten.json()).resolves.toEqual({
-      error: expect.stringContaining('request-123'),
-      error_type: 'upstream_response_too_large',
-      message: expect.stringContaining('request-123'),
     });
   });
 

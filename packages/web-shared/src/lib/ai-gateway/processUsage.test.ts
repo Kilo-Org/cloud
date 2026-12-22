@@ -12,6 +12,7 @@ import type {
   MicrodollarUsageContext,
 } from './processUsage.types';
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import {
   extractPromptInfo,
@@ -3852,6 +3853,60 @@ describe('logMicrodollarUsage', () => {
       }
     }
   );
+
+  test('bills terminal usage beyond 64 MiB even while the client branch is paused', async () => {
+    const user = await insertTestUser({ id: 'test-large-stream', microdollars_used: 0 });
+    const context = createBaseUsageContext(user);
+    const encoder = new TextEncoder();
+    const largeEvent = encoder.encode(`data: ${' '.repeat(16 * 1024 * 1024)}{"choices":[]}\n\n`);
+    const sample = 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS);
+    const terminal = {
+      id: 'gen-large-stream',
+      model: context.requested_model,
+      provider: 'Anthropic',
+      choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 2,
+        total_tokens: 12,
+        cost: 0.001,
+        is_byok: false,
+      },
+    };
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < 4; i++) controller.enqueue(largeEvent);
+          controller.enqueue(
+            encoder.encode(
+              `data: {"choices":[{"index":0,"delta":{"content":"${sample}extra"}}]}\n\n`
+            )
+          );
+          // A final empty line delimited by bare CR is a valid SSE event boundary.
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(terminal)}\r`));
+          controller.enqueue(encoder.encode('\r'));
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const accounting = countAndStoreUsage(response.clone(), context, undefined);
+    const result = await accounting.usagePromise;
+    const stats = await accounting.statsPromise;
+    expect(stats?.responseContent === sample).toBe(true);
+    await response.body?.cancel();
+    assert(result);
+    const record = await db.query.microdollar_usage.findFirst({
+      where: eq(microdollar_usage.id, result.usageId),
+    });
+    expect(record).toMatchObject({
+      cost: 1000,
+      input_tokens: 10,
+      output_tokens: 2,
+      has_error: false,
+    });
+    expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
+  }, 20_000);
 
   test('stores latency and generation_time measured from the response body', async () => {
     const user = await insertTestUser({

@@ -588,7 +588,7 @@ When `VERCEL_TARGET_ENV` is absent in local development or a script process, tra
 - `R2_ACCESS_KEY_ID` - R2 access key ID for CLI session storage. `[SECRET]`
 - `R2_SECRET_ACCESS_KEY` - R2 secret access key for CLI session storage. `[SECRET]`
 - `R2_CLI_SESSIONS_BUCKET_NAME` - R2 bucket name for CLI session blobs. [SERVER]
-- `R2_API_REQUEST_LOG_BUCKET_NAME` - R2 bucket for `api_request_log_2` request and response bodies, stored as `YYYY/MM/DD/<id>.json`. [SERVER]
+- `R2_API_REQUEST_LOG_BUCKET_NAME` - R2 bucket for `api_request_log_2` request and response bodies, stored as `YYYY/MM/DD/<id>.json`. Gateway logs capture up to 32 MiB of the upstream response. A top-level `response_truncated: true` marks an omitted suffix (also in `_capture.json` in ZIP exports). This is not a response error and does not limit delivery or usage accounting. [SERVER]
 - `R2_API_REQUEST_LOG_ACCESS_KEY_ID` - R2 access key ID used only for the API request log bucket; uses the `R2_ACCOUNT_ID` account. `[SECRET]`
 - `R2_API_REQUEST_LOG_SECRET_ACCESS_KEY` - R2 secret access key paired with `R2_API_REQUEST_LOG_ACCESS_KEY_ID`. `[SECRET]`
 - `R2_AI_PROVIDER_METADATA_BUCKET_NAME` - Optional R2 bucket for AI provider metadata with a 360-day lifecycle. `<microdollar_usage id>.json` contains the version-1 gateway routing decision and can include `kilo.routing_candidates` (Auto model ranking), `vercel: { metadata }`, `enkrypt` (the organization's input guardrail settings and scan steps, without prompt text), and `byok_failover_attempts` (ordered upstream attempts for BYOK and partner failover, including provider, status, error code, and duration). [SERVER]

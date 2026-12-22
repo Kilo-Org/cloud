@@ -4,7 +4,21 @@ const mockPaginate = jest.fn() as jest.MockedFunction<(...args: unknown[]) => Pr
 const mockListAlertsForRepo = jest.fn() as jest.MockedFunction<
   (...args: unknown[]) => Promise<unknown>
 >;
-const mockGenerateGitHubInstallationToken = jest.fn(async () => ({ token: 'token' }));
+const mockUpdateAlert = jest.fn() as jest.MockedFunction<(...args: unknown[]) => Promise<unknown>>;
+const mockRequest = jest.fn() as jest.MockedFunction<(...args: unknown[]) => Promise<unknown>>;
+const mockGenerateGitHubInstallationToken = jest.fn(async () => ({
+  token: 'token',
+  expires_at: null as string | null,
+}));
+const mockGenerateGitHubRepositoryInstallationToken = jest.fn<
+  (
+    installationId: string,
+    repositoryId: number
+  ) => Promise<{ token: string; expires_at: string | null }>
+>(async () => ({ token: 'repo-token', expires_at: null }));
+const mockAssertGitHubInstallationRuntimeAuthorized = jest.fn<
+  (installationId: string, appType: string) => Promise<void>
+>(async () => {});
 const mockWarnExceptInTest = jest.fn();
 const mockErrorExceptInTest = jest.fn();
 const mockSentryLog = jest.fn();
@@ -13,9 +27,11 @@ const mockSentryLogger = jest.fn(() => mockSentryLog);
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
     paginate: mockPaginate,
+    request: mockRequest,
     rest: {
       dependabot: {
         listAlertsForRepo: mockListAlertsForRepo,
+        updateAlert: mockUpdateAlert,
       },
     },
   })),
@@ -23,6 +39,11 @@ jest.mock('@octokit/rest', () => ({
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   generateGitHubInstallationToken: mockGenerateGitHubInstallationToken,
+  generateGitHubRepositoryInstallationToken: mockGenerateGitHubRepositoryInstallationToken,
+}));
+
+jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
+  assertGitHubInstallationRuntimeAuthorized: mockAssertGitHubInstallationRuntimeAuthorized,
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -212,6 +233,28 @@ describe('dependabot-api', () => {
     });
   });
 
+  it('keeps availability cache operations free of full-cache sweeps', async () => {
+    const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
+    mockListAlertsForRepo.mockResolvedValue({ data: [] });
+    const cachedRepository = [{ id: 1, fullName: 'o1-sweep/cached' }];
+
+    await checkDependabotAlertsAvailability('sweep-installation', 'standard', cachedRepository);
+
+    const iteratorSpy = jest.spyOn(Map.prototype, Symbol.iterator);
+    try {
+      await checkDependabotAlertsAvailability('sweep-installation', 'standard', cachedRepository);
+      expect(iteratorSpy).not.toHaveBeenCalled();
+
+      iteratorSpy.mockClear();
+      await checkDependabotAlertsAvailability('sweep-installation', 'standard', [
+        { id: 2, fullName: 'o1-sweep/probed' },
+      ]);
+      expect(iteratorSpy).not.toHaveBeenCalled();
+    } finally {
+      iteratorSpy.mockRestore();
+    }
+  });
+
   describe('unknown outcome cache', () => {
     const probedRepositoryName = (args: unknown[]): string | undefined => {
       const request = args[0];
@@ -319,6 +362,224 @@ describe('dependabot-api', () => {
       ]);
 
       expect(probedRepositoryCounts()).toEqual({ enabled: 1, unknown: 2 });
+    });
+  });
+
+  describe('dismissal token cache', () => {
+    beforeEach(async () => {
+      const { invalidateDependabotDismissTokenCache } = await import('./dependabot-api');
+      invalidateDependabotDismissTokenCache();
+      mockUpdateAlert.mockResolvedValue({});
+      mockRequest.mockResolvedValue({});
+    });
+
+    it('reuses one installation token across repeated dismissals', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+
+      await dismissDependabotAlert('reuse-installation', 'acme', 'widgets', 1, 'not_used');
+      await dismissDependabotAlert('reuse-installation', 'acme', 'widgets', 2, 'not_used');
+
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+      expect(mockUpdateAlert).toHaveBeenCalledTimes(2);
+      expect(mockUpdateAlert).toHaveBeenLastCalledWith({
+        owner: 'acme',
+        repo: 'widgets',
+        alert_number: 2,
+        state: 'dismissed',
+        dismissed_reason: 'not_used',
+        dismissed_comment: undefined,
+      });
+    });
+
+    it('deduplicates concurrent repository-scoped token minting', async () => {
+      const { dismissDependabotAlertByRepositoryId } = await import('./dependabot-api');
+      let resolveToken!: (value: { token: string; expires_at: string | null }) => void;
+      mockGenerateGitHubRepositoryInstallationToken.mockImplementationOnce(
+        () =>
+          new Promise<{ token: string; expires_at: string | null }>(resolve => {
+            resolveToken = resolve;
+          })
+      );
+
+      const first = dismissDependabotAlertByRepositoryId(
+        'concurrent-installation',
+        101,
+        1,
+        'not_used'
+      );
+      const second = dismissDependabotAlertByRepositoryId(
+        'concurrent-installation',
+        101,
+        2,
+        'not_used'
+      );
+      await Promise.resolve();
+      resolveToken({ token: 'repo-token', expires_at: null });
+      await Promise.all([first, second]);
+
+      expect(mockGenerateGitHubRepositoryInstallationToken).toHaveBeenCalledTimes(1);
+      expect(mockGenerateGitHubRepositoryInstallationToken).toHaveBeenCalledWith(
+        'concurrent-installation',
+        101
+      );
+      expect(mockGenerateGitHubInstallationToken).not.toHaveBeenCalled();
+      expect(mockRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps installation-scoped and repository-scoped tokens separate', async () => {
+      const { dismissDependabotAlert, dismissDependabotAlertByRepositoryId } =
+        await import('./dependabot-api');
+
+      await dismissDependabotAlert('separate-installation', 'acme', 'widgets', 1, 'not_used');
+      await dismissDependabotAlertByRepositoryId('separate-installation', 201, 1, 'not_used');
+      await dismissDependabotAlertByRepositoryId('separate-installation', 201, 2, 'not_used');
+      await dismissDependabotAlertByRepositoryId('separate-installation', 202, 1, 'not_used');
+      await dismissDependabotAlert('separate-installation', 'acme', 'widgets', 2, 'not_used');
+
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+      expect(mockGenerateGitHubRepositoryInstallationToken).toHaveBeenCalledTimes(2);
+      expect(mockGenerateGitHubRepositoryInstallationToken).toHaveBeenNthCalledWith(
+        1,
+        'separate-installation',
+        201
+      );
+      expect(mockGenerateGitHubRepositoryInstallationToken).toHaveBeenNthCalledWith(
+        2,
+        'separate-installation',
+        202
+      );
+    });
+
+    it('invalidates a cached token and retries once on 401', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+
+      await dismissDependabotAlert('unauthorized-installation', 'acme', 'widgets', 1, 'not_used');
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+
+      mockUpdateAlert.mockRejectedValueOnce({ status: 401, message: 'Bad credentials' });
+      await dismissDependabotAlert('unauthorized-installation', 'acme', 'widgets', 2, 'not_used');
+
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+      expect(mockUpdateAlert).toHaveBeenCalledTimes(3);
+    });
+
+    it('invalidates cached tokens explicitly', async () => {
+      const { dismissDependabotAlert, invalidateDependabotDismissTokenCache } =
+        await import('./dependabot-api');
+
+      await dismissDependabotAlert('manual-installation', 'acme', 'widgets', 1, 'not_used');
+      invalidateDependabotDismissTokenCache('manual-installation');
+      await dismissDependabotAlert('manual-installation', 'acme', 'widgets', 2, 'not_used');
+
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-checks runtime authorization before reusing a cached token', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+
+      await dismissDependabotAlert('revoked-installation', 'acme', 'widgets', 1, 'not_used');
+      mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+        new Error('installation disconnected')
+      );
+
+      await expect(
+        dismissDependabotAlert('revoked-installation', 'acme', 'widgets', 2, 'not_used')
+      ).rejects.toThrow('installation disconnected');
+
+      expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+        'revoked-installation',
+        'standard'
+      );
+      expect(mockUpdateAlert).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears repository-scoped cached tokens when invalidating an installation', async () => {
+      const { dismissDependabotAlertByRepositoryId, invalidateDependabotDismissTokenCache } =
+        await import('./dependabot-api');
+
+      await dismissDependabotAlertByRepositoryId('repo-installation', 301, 1, 'not_used');
+      invalidateDependabotDismissTokenCache('repo-installation');
+      await dismissDependabotAlertByRepositoryId('repo-installation', 301, 2, 'not_used');
+
+      expect(mockGenerateGitHubRepositoryInstallationToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not cache an in-flight token minted before invalidation', async () => {
+      const { dismissDependabotAlert, invalidateDependabotDismissTokenCache } =
+        await import('./dependabot-api');
+      let resolveToken!: (value: { token: string; expires_at: string | null }) => void;
+      mockGenerateGitHubInstallationToken.mockImplementationOnce(
+        () =>
+          new Promise<{ token: string; expires_at: string | null }>(resolve => {
+            resolveToken = resolve;
+          })
+      );
+
+      const first = dismissDependabotAlert(
+        'in-flight-invalidation-installation',
+        'acme',
+        'widgets',
+        1,
+        'not_used'
+      );
+      await Promise.resolve();
+      invalidateDependabotDismissTokenCache('in-flight-invalidation-installation');
+      resolveToken({ token: 'stale-token', expires_at: null });
+      await first;
+
+      await dismissDependabotAlert(
+        'in-flight-invalidation-installation',
+        'acme',
+        'widgets',
+        2,
+        'not_used'
+      );
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('coalesces concurrent 401 retries into one fresh token mint', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+
+      await dismissDependabotAlert('concurrent-401-installation', 'acme', 'widgets', 1, 'not_used');
+      mockUpdateAlert
+        .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' })
+        .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' });
+
+      await Promise.all([
+        dismissDependabotAlert('concurrent-401-installation', 'acme', 'widgets', 2, 'not_used'),
+        dismissDependabotAlert('concurrent-401-installation', 'acme', 'widgets', 3, 'not_used'),
+      ]);
+
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+      expect(mockUpdateAlert).toHaveBeenCalledTimes(5);
+    });
+
+    it('expires cached tokens after the cache TTL and token expiry buffer', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+      jest.useFakeTimers();
+      try {
+        await dismissDependabotAlert('ttl-installation', 'acme', 'widgets', 1, 'not_used');
+        await dismissDependabotAlert('ttl-installation', 'acme', 'widgets', 2, 'not_used');
+        expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+
+        await jest.advanceTimersByTimeAsync(5 * 60_000 + 1);
+        await dismissDependabotAlert('ttl-installation', 'acme', 'widgets', 3, 'not_used');
+        expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+
+        mockGenerateGitHubInstallationToken.mockResolvedValueOnce({
+          token: 'expiring-token',
+          expires_at: new Date(Date.now() + 90_000).toISOString(),
+        });
+        await dismissDependabotAlert('buffer-installation', 'acme', 'widgets', 1, 'not_used');
+        await dismissDependabotAlert('buffer-installation', 'acme', 'widgets', 2, 'not_used');
+        expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(3);
+
+        await jest.advanceTimersByTimeAsync(31_000);
+        await dismissDependabotAlert('buffer-installation', 'acme', 'widgets', 3, 'not_used');
+        expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(4);
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });

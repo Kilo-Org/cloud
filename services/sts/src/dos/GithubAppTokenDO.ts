@@ -63,6 +63,7 @@ import {
   githubAppTokenGrants,
   type GithubAppInstallationName,
   type GithubAppTokenGrant,
+  type Policy,
 } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 import {
@@ -149,6 +150,8 @@ const TOKEN_REVOKE_PREFIX = 'github-token-revoke:';
 const TOKEN_REVOKE_CHECK_MS = 60_000;
 /** KV pages one revoke sweep scans per alarm; a full pass past this resumes on the next alarm. */
 export const MAX_REVOKE_PAGES_PER_ALARM = 2;
+/** Outbound token revocations one revoke sweep attempts per alarm, within Workers' connection cap. */
+export const MAX_REVOKES_PER_ALARM = 5;
 /** KV key of the resumable `startAfter` cursor of an interrupted revoke sweep. */
 const TOKEN_REVOKE_CURSOR_KEY = 'github-token-revoke-cursor';
 const SealedRevocationSchema = z.strictObject({
@@ -1096,11 +1099,23 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     // `kv.list` alone stops at its default page (1000 entries): page with an explicit limit
     // and `startAfter` cursor until a short page ends the scan, so a token sealed past the
     // first page is still revalidated and revoked. One alarm scans at most
-    // `MAX_REVOKE_PAGES_PER_ALARM` pages; past that the cursor is persisted and the alarm
-    // returns promptly, so prune and reschedule still run, and the next alarm resumes.
+    // `MAX_REVOKE_PAGES_PER_ALARM` pages and attempts at most `MAX_REVOKES_PER_ALARM`
+    // revocations; past either budget the cursor is persisted before awaiting the batch and
+    // the alarm returns promptly, so prune and reschedule still run, and the next alarm resumes.
     let startAfter: string | undefined = this.ctx.storage.kv.get<string>(TOKEN_REVOKE_CURSOR_KEY);
+    const identityDigests = new Map<string, Promise<string>>();
+    const digestFor = (workload: string, policy: Policy): Promise<string> => {
+      let digest = identityDigests.get(workload);
+      if (digest === undefined) {
+        digest = policyIdentityDigest(policy);
+        identityDigests.set(workload, digest);
+      }
+      return digest;
+    };
     let pages = 0;
-    for (;;) {
+    let hitBudget = false;
+    const due: Array<{ key: string; entry: SealedRevocation }> = [];
+    scan: for (;;) {
       pages += 1;
       const stored = this.ctx.storage.kv.list<unknown>({
         prefix: TOKEN_REVOKE_PREFIX,
@@ -1130,7 +1145,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         const identityMatches =
           policy !== null &&
           entry.policyIdentityDigest !== undefined &&
-          entry.policyIdentityDigest === (await policyIdentityDigest(policy));
+          entry.policyIdentityDigest === (await digestFor(entry.workload, policy));
         const grants = policy === null ? [] : githubAppTokenGrants(policy);
         const covered =
           identityMatches &&
@@ -1140,35 +1155,51 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             true
           ) !== null;
         if (covered) continue;
-        let revoked = false;
-        try {
-          const opened = z
-            .strictObject({ token: z.string().min(1) })
-            .safeParse(await openJson(await this.#tokenSealKey(), entry.sealed));
-          if (opened.success) {
-            revoked = await this.#github.revokeInstallationToken(opened.data.token);
-          }
-        } catch (error) {
-          console.error('sts: github app token grant-withdrawn revocation failed', {
-            workload: entry.workload,
-            reason: errorName(error),
-          });
+        due.push({ key, entry });
+        if (due.length >= MAX_REVOKES_PER_ALARM) {
+          hitBudget = true;
+          break scan;
         }
-        console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
-          workload: entry.workload,
-          revoked,
-        });
-        // One attempt per alarm until expiry: a failed revoke keeps its material for the next.
-        if (revoked) this.ctx.storage.kv.delete(key);
       }
       if (scanned < 1000) break;
       if (pages >= MAX_REVOKE_PAGES_PER_ALARM) {
-        if (startAfter !== undefined) {
-          this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, startAfter);
-        }
-        return now + 1_000;
+        hitBudget = true;
+        break;
       }
     }
+    if (hitBudget && startAfter !== undefined) {
+      this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, startAfter);
+    }
+    if (due.length > 0) {
+      // Resolve the key once, but await it per entry: a rejection stays a failed batch rather
+      // than aborting cursor persistence, pruning, and rescheduling.
+      const sealKey = this.#tokenSealKey();
+      await Promise.all(
+        due.map(async ({ key, entry }) => {
+          let revoked = false;
+          try {
+            const opened = z
+              .strictObject({ token: z.string().min(1) })
+              .safeParse(await openJson(await sealKey, entry.sealed));
+            if (opened.success) {
+              revoked = await this.#github.revokeInstallationToken(opened.data.token);
+            }
+          } catch (error) {
+            console.error('sts: github app token grant-withdrawn revocation failed', {
+              workload: entry.workload,
+              reason: errorName(error),
+            });
+          }
+          console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
+            workload: entry.workload,
+            revoked,
+          });
+          // One attempt per alarm until expiry: a failed revoke keeps its material for the next.
+          if (revoked) this.ctx.storage.kv.delete(key);
+        })
+      );
+    }
+    if (hitBudget) return now + 1_000;
     this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
     return nextCheck;
   }

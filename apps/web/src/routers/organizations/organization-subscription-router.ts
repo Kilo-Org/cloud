@@ -425,7 +425,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, newSeatCount } = input;
 
-      const { used, total } = await getOrganizationSeatUsage(organizationId);
+      const { used } = await getOrganizationSeatUsage(organizationId);
 
       if (used > newSeatCount) {
         // If we're downgrading seats, we need to ensure the organization is not using more seats than they're allowed
@@ -446,7 +446,33 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       }
 
       const purchase = latestPurchase;
-      if (newSeatCount > total) {
+      const subscription = await retrieveSubscription(purchase.subscription_stripe_id);
+      const paidSeatItem = subscription.items.data.find(item =>
+        KNOWN_SEAT_PRICE_IDS.has(item.price.id)
+      );
+      if (!paidSeatItem) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: `No recognized paid seat item found in subscription ${purchase.subscription_stripe_id}`,
+        });
+      }
+      const paidSeatQuantity = paidSeatItem.quantity;
+      if (
+        typeof paidSeatQuantity !== 'number' ||
+        !Number.isInteger(paidSeatQuantity) ||
+        paidSeatQuantity < 0
+      ) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: `Invalid paid seat quantity in subscription ${purchase.subscription_stripe_id}`,
+        });
+      }
+      const freeSeatCount = subscription.items.data
+        .filter(item => isSeatLineItem(item) && !KNOWN_SEAT_PRICE_IDS.has(item.price.id))
+        .reduce((sum, item) => sum + (item.quantity ?? 0), 0);
+      const currentStripeSeatCount = paidSeatQuantity + freeSeatCount;
+
+      if (newSeatCount > currentStripeSeatCount) {
         // An increase invoices a prorated charge; a decrease or an unchanged count does not.
         await assertChargeAllowed({
           userId: ctx.user.id,
@@ -462,7 +488,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         result = await handleUpdateSeatCount(
           purchase.subscription_stripe_id,
           newSeatCount,
-          total,
+          currentStripeSeatCount,
           {},
           {
             userId: ctx.user.id,
@@ -488,7 +514,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         }
         throw error;
       }
-      if (result.success && newSeatCount < total) {
+      if (result.success && newSeatCount < currentStripeSeatCount) {
         await scheduleOrganizationPassCapacity({ organizationId, paidSeatCount: newSeatCount });
       }
       return result;

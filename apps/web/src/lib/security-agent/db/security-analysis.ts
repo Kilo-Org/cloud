@@ -7,7 +7,6 @@ import {
   security_findings,
   security_analysis_queue,
   security_analysis_owner_state,
-  type SecurityFinding,
 } from '@kilocode/db/schema';
 import {
   SecurityAuditLogAction,
@@ -23,6 +22,7 @@ import {
 } from '@kilocode/worker-utils/security-finding-audit';
 import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type {
   AutoAnalysisMinSeverity,
   SecuritySeverity,
@@ -50,7 +50,37 @@ function toOwner(owner: SecurityReviewOwner): Owner {
   throw new Error('Invalid owner: must have either organizationId or userId');
 }
 
-function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFinding {
+type TerminalAnalysisFinding = SecurityFindingAuditEventFinding & {
+  analysis_completed_at: string | null;
+};
+
+const terminalAuditFindingColumns = {
+  id: security_findings.id,
+  owned_by_user_id: security_findings.owned_by_user_id,
+  owned_by_organization_id: security_findings.owned_by_organization_id,
+  repo_full_name: security_findings.repo_full_name,
+  source: security_findings.source,
+  source_id: security_findings.source_id,
+  severity: security_findings.severity,
+  ghsa_id: security_findings.ghsa_id,
+  cve_id: security_findings.cve_id,
+  package_name: security_findings.package_name,
+  package_ecosystem: security_findings.package_ecosystem,
+  patched_version: security_findings.patched_version,
+  manifest_path: security_findings.manifest_path,
+  title: security_findings.title,
+  status: security_findings.status,
+  fixed_at: security_findings.fixed_at,
+  sla_due_at: security_findings.sla_due_at,
+  dependabot_html_url: security_findings.dependabot_html_url,
+  cwe_ids: security_findings.cwe_ids,
+  cvss_score: security_findings.cvss_score,
+  session_id: security_findings.session_id,
+  first_detected_at: security_findings.first_detected_at,
+  analysis_completed_at: security_findings.analysis_completed_at,
+} satisfies Record<keyof TerminalAnalysisFinding, AnyPgColumn>;
+
+function toAuditFinding(finding: TerminalAnalysisFinding): SecurityFindingAuditEventFinding {
   return finding;
 }
 
@@ -172,7 +202,7 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
 ): Promise<Array<{ id: string }>> {
   return db.transaction(async tx => {
     const [previousFinding] = await tx
-      .select()
+      .select({ analysis_status: security_findings.analysis_status })
       .from(security_findings)
       .where(analysisStatusUpdatePredicate(findingId))
       .limit(1);
@@ -183,7 +213,7 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
       .update(security_findings)
       .set(updateData)
       .where(analysisStatusUpdatePredicate(findingId))
-      .returning();
+      .returning(terminalAuditFindingColumns);
 
     if (!updatedFinding) return [];
 
@@ -201,8 +231,8 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
 async function insertAnalysisAuditEvent(
   db: Parameters<typeof insertSecurityFindingAuditEvent>[0],
   params: {
-    previousFinding: SecurityFinding;
-    updatedFinding: SecurityFinding;
+    previousFinding: { analysis_status: string | null };
+    updatedFinding: TerminalAnalysisFinding;
     status: 'completed' | 'failed';
     analysis?: SecurityFindingAnalysis;
   }

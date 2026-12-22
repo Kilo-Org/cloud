@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { inspect } from 'util';
+import { security_findings } from '@kilocode/db/schema';
+import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import type * as analysisDbModule from './security-analysis';
 
 const mockReturning: jest.Mock = jest.fn();
@@ -8,9 +10,36 @@ const mockSet: jest.Mock = jest.fn(() => ({ where: mockWhere }));
 const mockUpdate: jest.Mock = jest.fn(() => ({ set: mockSet }));
 const mockCaptureException: jest.Mock = jest.fn();
 
+const mockTxSelectLimit: jest.Mock = jest.fn();
+const mockTxSelectWhere: jest.Mock = jest.fn(() => ({ limit: mockTxSelectLimit }));
+const mockTxSelectFrom: jest.Mock = jest.fn(() => ({ where: mockTxSelectWhere }));
+const mockTxSelect: jest.Mock = jest.fn(() => ({ from: mockTxSelectFrom }));
+
+const mockTxUpdateReturning: jest.Mock = jest.fn();
+const mockTxUpdateWhere: jest.Mock = jest.fn(() => ({ returning: mockTxUpdateReturning }));
+const mockTxUpdateSet: jest.Mock = jest.fn(() => ({ where: mockTxUpdateWhere }));
+const mockTxUpdate: jest.Mock = jest.fn(() => ({ set: mockTxUpdateSet }));
+
+const mockAuditReturning: jest.Mock = jest.fn();
+const mockAuditOnConflictDoNothing: jest.Mock = jest.fn(() => ({ returning: mockAuditReturning }));
+const mockAuditValues: jest.Mock = jest.fn(() => ({
+  onConflictDoNothing: mockAuditOnConflictDoNothing,
+}));
+const mockAuditInsert: jest.Mock = jest.fn(() => ({ values: mockAuditValues }));
+
+const mockTx = {
+  select: mockTxSelect,
+  update: mockTxUpdate,
+  insert: mockAuditInsert,
+};
+const mockTransaction: jest.Mock = jest.fn(
+  async (callback: (tx: typeof mockTx) => Promise<unknown>) => callback(mockTx)
+);
+
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     update: mockUpdate,
+    transaction: mockTransaction,
   },
 }));
 
@@ -28,6 +57,9 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockReturning.mockImplementation(async () => []);
+  mockTxSelectLimit.mockImplementation(async () => []);
+  mockTxUpdateReturning.mockImplementation(async () => []);
+  mockAuditReturning.mockImplementation(async () => [{ id: 'audit-1' }]);
 });
 
 describe('cleanupStaleAnalyses', () => {
@@ -84,6 +116,153 @@ describe('updateAnalysisStatus telemetry', () => {
       },
     });
     expect(JSON.stringify(context)).not.toContain('sentinel');
+  });
+});
+
+describe('updateAnalysisStatus terminal projections and audit events', () => {
+  const findingId = '11111111-1111-4111-8111-111111111111';
+  const terminalFindingRow = {
+    id: findingId,
+    source: 'dependabot',
+    source_id: '42',
+    repo_full_name: 'acme/repo',
+    title: 'Prototype Pollution',
+    severity: 'high',
+    status: 'open',
+    package_name: 'lodash',
+    package_ecosystem: 'npm',
+    manifest_path: 'package.json',
+    patched_version: '4.17.21',
+    ghsa_id: null,
+    cve_id: null,
+    cwe_ids: null,
+    cvss_score: '7.5',
+    dependabot_html_url: 'https://github.com/acme/repo/security/dependabot/42',
+    first_detected_at: '2026-01-15T00:00:00.000Z',
+    fixed_at: null,
+    sla_due_at: null,
+    session_id: 'session-1',
+    owned_by_user_id: 'user-1',
+    owned_by_organization_id: null,
+    analysis_completed_at: '2026-01-15T01:00:00.000Z',
+  };
+
+  const expectedReturningKeys = [
+    'id',
+    'source',
+    'source_id',
+    'repo_full_name',
+    'title',
+    'severity',
+    'status',
+    'package_name',
+    'package_ecosystem',
+    'manifest_path',
+    'patched_version',
+    'ghsa_id',
+    'cve_id',
+    'cwe_ids',
+    'cvss_score',
+    'dependabot_html_url',
+    'first_detected_at',
+    'fixed_at',
+    'sla_due_at',
+    'session_id',
+    'owned_by_user_id',
+    'owned_by_organization_id',
+    'analysis_completed_at',
+  ];
+
+  it('selects only analysis_status and returns only audit fields on terminal updates', async () => {
+    mockTxSelectLimit.mockResolvedValueOnce([{ analysis_status: 'running' }]);
+    mockTxUpdateReturning.mockResolvedValueOnce([terminalFindingRow]);
+
+    await expect(updateAnalysisStatus(findingId, 'completed')).resolves.toBe(true);
+
+    const selectProjection = mockTxSelect.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(selectProjection).toBeDefined();
+    expect(Object.keys(selectProjection)).toEqual(['analysis_status']);
+    expect(selectProjection.analysis_status).toBe(security_findings.analysis_status);
+
+    const returningProjection = mockTxUpdateReturning.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(returningProjection).toBeDefined();
+    const returningKeys = Object.keys(returningProjection);
+    expect([...returningKeys].sort()).toEqual([...expectedReturningKeys].sort());
+    for (const key of expectedReturningKeys) {
+      expect(returningProjection[key]).toBe(
+        security_findings[key as keyof typeof security_findings]
+      );
+    }
+    expect(returningProjection).not.toHaveProperty('analysis');
+    expect(returningProjection).not.toHaveProperty('raw_data');
+    expect(returningProjection).not.toHaveProperty('description');
+  });
+
+  it('emits the audit event fields for completed and failed transitions', async () => {
+    mockTxSelectLimit.mockResolvedValue([{ analysis_status: 'running' }]);
+    mockTxUpdateReturning.mockResolvedValue([terminalFindingRow]);
+    mockAuditReturning.mockResolvedValue([{ id: 'audit-1' }]);
+
+    await expect(
+      updateAnalysisStatus(findingId, 'completed', {
+        analysis: {
+          correlationId: 'corr-1',
+          triage: { suggestedAction: 'dismiss' },
+        } as never,
+      })
+    ).resolves.toBe(true);
+
+    await expect(updateAnalysisStatus(findingId, 'failed')).resolves.toBe(true);
+
+    expect(mockAuditValues).toHaveBeenCalledTimes(2);
+    const [completedAudit, failedAudit] = mockAuditValues.mock.calls.map(
+      call => call[0] as Record<string, unknown>
+    );
+
+    for (const audit of [completedAudit, failedAudit]) {
+      expect(audit.owned_by_user_id).toBe('user-1');
+      expect(audit.owned_by_organization_id).toBeNull();
+      expect(audit.resource_id).toBe(findingId);
+      expect(audit.finding_id).toBe(findingId);
+      expect(audit.finding_snapshot).toMatchObject({
+        finding_id: findingId,
+        source: 'dependabot',
+        source_id: '42',
+        repo_full_name: 'acme/repo',
+        title: 'Prototype Pollution',
+        session_id: 'session-1',
+      });
+      expect(audit.before_state).toEqual({ analysis_status: 'running' });
+      expect(audit.occurred_at).toBe('2026-01-15T01:00:00.000Z');
+      expect(typeof audit.event_key).toBe('string');
+      expect(audit.event_key).toContain(findingId);
+    }
+
+    expect(completedAudit.action).toBe(SecurityAuditLogAction.FindingAnalysisCompleted);
+    expect(completedAudit.after_state).toEqual({
+      analysis_status: 'completed',
+      suggested_action: 'dismiss',
+    });
+    expect(completedAudit.metadata).toEqual({ correlation_id: 'corr-1' });
+
+    expect(failedAudit.action).toBe(SecurityAuditLogAction.FindingAnalysisFailed);
+    expect(failedAudit.after_state).toEqual({ analysis_status: 'failed' });
+    expect(failedAudit.metadata).toEqual({
+      failure_code: 'analysis_failed',
+      session_id: 'session-1',
+    });
+  });
+
+  it('returns false without writing an audit event when the finding is missing or superseded', async () => {
+    mockTxSelectLimit.mockResolvedValueOnce([]);
+    await expect(updateAnalysisStatus(findingId, 'completed')).resolves.toBe(false);
+    expect(mockTxUpdate).not.toHaveBeenCalled();
+    expect(mockAuditInsert).not.toHaveBeenCalled();
+
+    mockTxSelectLimit.mockResolvedValueOnce([{ analysis_status: 'running' }]);
+    mockTxUpdateReturning.mockResolvedValueOnce([]);
+    await expect(updateAnalysisStatus(findingId, 'failed')).resolves.toBe(false);
+    expect(mockAuditInsert).not.toHaveBeenCalled();
   });
 });
 

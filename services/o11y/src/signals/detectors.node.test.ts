@@ -11,8 +11,10 @@ import {
   detectZeroSuccess,
   evaluateNewRefusalReason,
   evaluateReleaseDelta,
+  evaluateReleaseDeltaRoutes,
   evaluateRepetitionLoop,
   evaluateZeroSuccess,
+  MAX_FINDINGS_PER_DETECTOR,
   MAX_MECHANISM_CHARS,
   newRefusalFingerprint,
   refusalIdentity,
@@ -534,6 +536,246 @@ describe('evaluateReleaseDelta', () => {
         current: { okCount: 81, failCount: 19, distinctActors: 50 },
       })
     ).toBeNull();
+  });
+});
+
+describe('evaluateReleaseDeltaRoutes', () => {
+  const context = { minutesSinceDeploy: 30, windowMinutes: 60, currentDeploymentId: 'deploy-2' };
+  const prior = { okCount: 980, failCount: 20, distinctActors: 100 };
+  const current = { okCount: 800, failCount: 200, distinctActors: 50 };
+
+  it('merges raw current and prior routes by normalized key, summing counts and maxing actors', () => {
+    const findings = evaluateReleaseDeltaRoutes(
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/12345/members',
+          okCount: 0,
+          failCount: 5,
+          distinctActors: 3,
+        },
+        {
+          method: 'POST',
+          route: '/api/orgs/67890/members',
+          okCount: 0,
+          failCount: 5,
+          distinctActors: 3,
+        },
+      ],
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/11111/members',
+          okCount: 490,
+          failCount: 10,
+          distinctActors: 100,
+        },
+        {
+          method: 'POST',
+          route: '/api/orgs/22222/members',
+          okCount: 490,
+          failCount: 10,
+          distinctActors: 100,
+        },
+      ],
+      context
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence).toMatchObject({
+      route: '/api/orgs/[id]/members',
+      okCount: 0,
+      failCount: 10,
+      distinctActors: 3,
+      windowMinutes: 60,
+      deploymentId: 'deploy-2',
+    });
+  });
+
+  it('fails to fire when merged failingActors is below the floor despite summing above it', () => {
+    const findings = evaluateReleaseDeltaRoutes(
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/12345/members',
+          okCount: 0,
+          failCount: 5,
+          distinctActors: 10,
+          failingActors: 2,
+        },
+        {
+          method: 'POST',
+          route: '/api/orgs/67890/members',
+          okCount: 0,
+          failCount: 5,
+          distinctActors: 10,
+          failingActors: 2,
+        },
+      ],
+      [{ method: 'POST', route: '/api/orgs/11111/members', ...prior }],
+      context
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it('fires only when current traffic sums across raw routes to a surging ratio', () => {
+    const findings = evaluateReleaseDeltaRoutes(
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/12345/members',
+          okCount: 99,
+          failCount: 1,
+          distinctActors: 3,
+        },
+        {
+          method: 'POST',
+          route: '/api/orgs/67890/members',
+          okCount: 1,
+          failCount: 9,
+          distinctActors: 3,
+        },
+      ],
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/11111/members',
+          okCount: 100,
+          failCount: 0,
+          distinctActors: 100,
+        },
+      ],
+      context
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence).toMatchObject({ okCount: 100, failCount: 10 });
+  });
+
+  it('merges prior raw routes before comparing ratios', () => {
+    const findings = evaluateReleaseDeltaRoutes(
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/12345/members',
+          okCount: 85,
+          failCount: 15,
+          distinctActors: 5,
+        },
+      ],
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/11111/members',
+          okCount: 100,
+          failCount: 0,
+          distinctActors: 100,
+        },
+        {
+          method: 'POST',
+          route: '/api/orgs/22222/members',
+          okCount: 90,
+          failCount: 10,
+          distinctActors: 100,
+        },
+      ],
+      context
+    );
+    expect(findings).toHaveLength(1);
+  });
+
+  it('joins prior routes by normalized key, isolates methods, and ignores prior-only routes', () => {
+    const findings = evaluateReleaseDeltaRoutes(
+      [
+        { method: 'POST', route: '/api/orgs/12345/members', ...current },
+        { method: 'GET', route: '/api/orgs/12345/members', ...current },
+      ],
+      [
+        { method: 'POST', route: '/api/orgs/67890/members', ...prior },
+        { method: 'DELETE', route: '/api/orgs/12345/members', ...prior },
+      ],
+      context
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.mechanism).toContain('POST');
+    expect(findings[0]?.mechanism).toContain('/api/orgs/[id]/members');
+  });
+
+  it('drops /.well-known/vercel probe routes before evaluation', () => {
+    const findings = evaluateReleaseDeltaRoutes(
+      [{ method: 'GET', route: '/.well-known/vercel/probe', ...current }],
+      [{ method: 'GET', route: '/.well-known/vercel/probe', ...prior }],
+      context
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it('propagates surface precedence, deployment id, and window minutes', () => {
+    const [fromContext] = evaluateReleaseDeltaRoutes(
+      [{ method: 'POST', route: '/api/sessions', surface: 'gateway', ...current }],
+      [{ method: 'POST', route: '/api/sessions', ...prior }],
+      { ...context, surface: 'web' }
+    );
+    expect(fromContext?.surface).toBe('web');
+    expect(fromContext?.evidence.windowMinutes).toBe(60);
+    expect(fromContext?.evidence.deploymentId).toBe('deploy-2');
+
+    const [fromAggregate] = evaluateReleaseDeltaRoutes(
+      [{ method: 'POST', route: '/api/sessions', surface: 'gateway', ...current }],
+      [{ method: 'POST', route: '/api/sessions', ...prior }],
+      { minutesSinceDeploy: 30, windowMinutes: 45 }
+    );
+    expect(fromAggregate?.surface).toBe('gateway');
+    expect(fromAggregate?.evidence.windowMinutes).toBe(45);
+    expect(fromAggregate?.evidence.deploymentId).toBeUndefined();
+
+    const [fallback] = evaluateReleaseDeltaRoutes(
+      [{ method: 'POST', route: '/api/sessions', ...current }],
+      [{ method: 'POST', route: '/api/sessions', ...prior }],
+      { minutesSinceDeploy: 30, windowMinutes: 60 }
+    );
+    expect(fallback?.surface).toBe('api');
+  });
+
+  it('does not fire outside the deploy window', () => {
+    expect(
+      evaluateReleaseDeltaRoutes(
+        [{ method: 'POST', route: '/api/sessions', ...current }],
+        [{ method: 'POST', route: '/api/sessions', ...prior }],
+        { ...context, minutesSinceDeploy: 61 }
+      )
+    ).toEqual([]);
+  });
+
+  it('sorts by descending failCount and caps findings', () => {
+    const total = MAX_FINDINGS_PER_DETECTOR + 2;
+    const routeAt = (index: number) =>
+      `/api/routes/route-${String.fromCharCode(97 + (index % 26))}${String.fromCharCode(
+        97 + Math.floor(index / 26)
+      )}`;
+    const findings = evaluateReleaseDeltaRoutes(
+      Array.from({ length: total }, (_, index) => ({
+        method: 'POST',
+        route: routeAt(index),
+        okCount: 0,
+        failCount: 100 + index,
+        distinctActors: 5,
+      })),
+      Array.from({ length: total }, (_, index) => ({
+        method: 'POST',
+        route: routeAt(index),
+        okCount: 100,
+        failCount: 0,
+        distinctActors: 100,
+      })),
+      context
+    );
+    expect(findings).toHaveLength(MAX_FINDINGS_PER_DETECTOR);
+    expect(findings[0]?.evidence.failCount).toBe(100 + total - 1);
+    expect(findings.at(-1)?.evidence.failCount).toBe(100 + total - MAX_FINDINGS_PER_DETECTOR);
+    for (let i = 1; i < findings.length; i += 1) {
+      expect(findings[i - 1]?.evidence.failCount).toBeGreaterThanOrEqual(
+        findings[i]?.evidence.failCount ?? 0
+      );
+    }
   });
 });
 

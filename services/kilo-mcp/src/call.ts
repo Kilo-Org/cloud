@@ -33,10 +33,10 @@ import {
 } from './types';
 import { traceHeaders, type TraceContext } from './trace';
 import { createToolSchemaCache } from './tool-schema-cache';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
 
-/** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+/** Shared JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
+const { INVALID_PARAMS, INTERNAL_ERROR, UNAUTHORIZED } = JSON_RPC_ERROR_CODES;
 
 const PreDispatchUnavailableSchema = z.object({
   error: z.object({
@@ -814,7 +814,7 @@ async function fetchCatalogCallAfterAuthority(options: {
   if (auth.credential === 'uts') {
     const refusal = utsAuthorityRefusal(row, input, auth);
     if (refusal !== null) {
-      throw new JsonRpcFailure(-32001, refusal);
+      throw new JsonRpcFailure(UNAUTHORIZED, refusal);
     }
   }
   const path = row.path;

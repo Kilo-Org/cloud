@@ -24,6 +24,7 @@ import {
 import type { TraceContext } from './trace';
 import { isCloudAgentAuthorityBound } from './auth';
 import { createToolSchemaCache } from './tool-schema-cache';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
 
 const childOperations = [
   {
@@ -646,7 +647,10 @@ export async function runChildSessionTool(options: {
   }
   if (name === 'generate_message_id') {
     if (!generateMessageIdArgs.safeParse(args).success) {
-      throw new JsonRpcFailure(-32602, 'Invalid generate_message_id arguments: pass an empty {}.');
+      throw new JsonRpcFailure(
+        JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+        'Invalid generate_message_id arguments: pass an empty {}.'
+      );
     }
     const messageId = buildMessageId(
       Date.now(),
@@ -659,7 +663,7 @@ export async function runChildSessionTool(options: {
     const parsed = repositoryListArgs(authority).safeParse(args);
     if (!parsed.success)
       throw new JsonRpcFailure(
-        -32602,
+        JSON_RPC_ERROR_CODES.INVALID_PARAMS,
         'Choose a repository provider available in this account scope.'
       );
     const prefix =
@@ -677,12 +681,15 @@ export async function runChildSessionTool(options: {
     const parsedArgs = searchModelsArgs.safeParse(args);
     if (!parsedArgs.success)
       throw new JsonRpcFailure(
-        -32602,
+        JSON_RPC_ERROR_CODES.INVALID_PARAMS,
         'Invalid search_models arguments: use an optional query and a limit from 1 to 20.'
       );
     const row = catalog['models.list'];
     if (!row || row.kind !== 'query' || row.admin || row.debug) {
-      throw new JsonRpcFailure(-32000, 'Model discovery is unavailable in the Kilo catalog.');
+      throw new JsonRpcFailure(
+        JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+        'Model discovery is unavailable in the Kilo catalog.'
+      );
     }
     const cacheKey = modelCatalogCacheKey(options);
     const now = Date.now();
@@ -703,7 +710,10 @@ export async function runChildSessionTool(options: {
       const data = await fetchCatalogCall({ ...options, row, input: undefined });
       const parsedModels = z.array(modelSchema).safeParse(data);
       if (!parsedModels.success)
-        throw new JsonRpcFailure(-32000, 'The Kilo API returned an invalid model catalog.');
+        throw new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+          'The Kilo API returned an invalid model catalog.'
+        );
       catalogModels = parsedModels.data;
       if (cacheKey !== null) {
         const expiresAt = Math.min(now + MODEL_CATALOG_CACHE_TTL_MS, authority.expiresAt * 1000);
@@ -756,12 +766,16 @@ export async function runChildSessionTool(options: {
     };
   }
   const operation = childOperationByName.get(name);
-  if (!operation) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');
+  if (!operation)
+    throw new JsonRpcFailure(JSON_RPC_ERROR_CODES.INVALID_PARAMS, 'Unknown child session tool.');
   const folderOperation = operation.procedure.startsWith('workspaceFolders.');
   const path = childOperationPath(authority, operation);
   const row = catalog[path];
   if (!row)
-    throw new JsonRpcFailure(-32000, 'Child session operation is unavailable in the Kilo catalog.');
+    throw new JsonRpcFailure(
+      JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+      'Child session operation is unavailable in the Kilo catalog.'
+    );
   const inputSchema = childOperationInputSchema(authority, operation);
   assertInputMatchesSchema({ ...row, inputSchema }, name, args);
   let result: { text: string; truncated: boolean };

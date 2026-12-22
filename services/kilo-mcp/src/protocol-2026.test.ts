@@ -12,6 +12,7 @@ import {
   UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
 } from './protocol-2026';
 import type { Catalog, ForwardedAuth } from './types';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
 
 const AUTH: ForwardedAuth = {
   authorization: 'Bearer kilo-token',
@@ -62,6 +63,14 @@ function modernRequest(
 }
 
 describe('MCP 2026-07-28 dual-era stateless protocol', () => {
+  it('re-exports protocol error codes from the shared frozen table', () => {
+    expect(Object.isFrozen(JSON_RPC_ERROR_CODES)).toBe(true);
+    expect(HEADER_MISMATCH_ERROR_CODE).toBe(JSON_RPC_ERROR_CODES.HEADER_MISMATCH_ERROR_CODE);
+    expect(UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE).toBe(
+      JSON_RPC_ERROR_CODES.UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE
+    );
+  });
+
   it('serves server/discover with resultType, supportedVersions, serverInfo, ttlMs, and private cacheScope', async () => {
     const handler = createMcpHandler({ catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai' });
     const res = await handler(modernRequest('server/discover'), AUTH);

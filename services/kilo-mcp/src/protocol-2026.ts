@@ -8,9 +8,12 @@
  * - Protocol-defined error codes (`-32020` HeaderMismatch, `-32022` UnsupportedProtocolVersion).
  */
 
+import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
+
 export const MODERN_PROTOCOL_VERSION = '2026-07-28';
-export const HEADER_MISMATCH_ERROR_CODE = -32020;
-export const UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE = -32022;
+export const HEADER_MISMATCH_ERROR_CODE = JSON_RPC_ERROR_CODES.HEADER_MISMATCH_ERROR_CODE;
+export const UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE =
+  JSON_RPC_ERROR_CODES.UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE;
 
 /** Default cache TTL (ms) for private, per-principal discovery & list responses (SEP-2549). */
 export const PRIVATE_DISCOVERY_TTL_MS = 300_000;

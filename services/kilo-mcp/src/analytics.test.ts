@@ -21,6 +21,7 @@ import type {
   SearchPerformedInput,
 } from './analytics';
 import { JsonRpcFailure } from './types';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
 
 const identity: AnalyticsIdentity = { kiloUserId: 'user-123', organizationId: 'org-123' };
 const personalIdentity: AnalyticsIdentity = { kiloUserId: 'user-456', organizationId: null };
@@ -452,6 +453,16 @@ describe('classifyToolError', () => {
 
   it('classifies a non-error value as unknown', () => {
     expect(classifyToolError('boom')).toBe('unknown');
+  });
+
+  it('uses the frozen shared code table for classification', () => {
+    expect(Object.isFrozen(JSON_RPC_ERROR_CODES)).toBe(true);
+    expect(
+      classifyToolError(new JsonRpcFailure(JSON_RPC_ERROR_CODES.INVALID_PARAMS, 'invalid'))
+    ).toBe('invalid_params');
+    expect(
+      classifyToolError(new JsonRpcFailure(JSON_RPC_ERROR_CODES.INTERNAL_ERROR, 'internal'))
+    ).toBe('internal_error');
   });
 });
 

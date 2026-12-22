@@ -19,6 +19,7 @@ import {
 import type { TraceContext } from './trace';
 import { isCloudAgentAuthorityBound } from './auth';
 import { createToolSchemaCache } from './tool-schema-cache';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
 
 const ENVIRONMENT_SETUP_MUTATION_RESULT_BYTES =
   MAX_RESULT_BYTES + 3 * SETUP_SCRIPT_LIMITS.MAX_LENGTH;
@@ -156,7 +157,7 @@ export async function runEnvironmentSetupTool(options: {
   const row = catalog[path];
   if (!row)
     throw new JsonRpcFailure(
-      -32000,
+      JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
       'Environment setup operation is unavailable in the Kilo catalog.'
     );
   assertInputMatchesSchema({ ...row, inputSchema }, name, args);

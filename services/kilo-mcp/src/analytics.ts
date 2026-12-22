@@ -17,6 +17,7 @@
  */
 import { tokenize } from './search';
 import { JsonRpcFailure } from './types';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-error-codes';
 
 const POSTHOG_CAPTURE_URL = 'https://us.i.posthog.com/i/v0/e/';
 const POSTHOG_TIMEOUT_MS = 5_000;
@@ -340,8 +341,7 @@ export function queryShape(query: string): QueryShape {
   return { queryTokenCount, queryCharBucket };
 }
 
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+const { INVALID_PARAMS, INTERNAL_ERROR } = JSON_RPC_ERROR_CODES;
 
 /**
  * Classify a tool failure into an allowlisted error class. Message content is

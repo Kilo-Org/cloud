@@ -1,7 +1,4 @@
-import {
-  AutoRouterSchema,
-  PlatformMeasurementsResponseSchema,
-} from '@kilocode/auto-routing-contracts';
+import { AutoRouterSchema } from '@kilocode/auto-routing-contracts';
 import { NextResponse, type NextRequest } from 'next/server';
 import {
   CustomRouterApiError,
@@ -18,7 +15,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         throw new CustomRouterApiError('invalid_request', 'router must be efficient or frontier');
       }
       const measurements = await platformMeasurements(router.data);
-      return NextResponse.json(PlatformMeasurementsResponseSchema.parse(measurements));
+      return NextResponse.json(measurements);
     },
     'read'
   );

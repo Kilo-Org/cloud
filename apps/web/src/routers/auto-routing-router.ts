@@ -360,8 +360,6 @@ export const autoRoutingRouter = createTRPCRouter({
     .output(PlatformMeasurementsResponseSchema)
     .query(async ({ ctx, input }) => {
       await resolveCustomRouterContext(ctx, input.organizationId, 'read');
-      return runCustomRouter(async () =>
-        PlatformMeasurementsResponseSchema.parse(await platformMeasurements(input.router))
-      );
+      return runCustomRouter(() => platformMeasurements(input.router));
     }),
 });

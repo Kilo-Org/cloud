@@ -47,7 +47,11 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { staffStepUpRefusal } from '@/tests/helpers/staff-refusal.helper';
-import { MAX_CUSTOM_ROUTER_BODY_BYTES, lockOwner } from '@/lib/auto-routing-custom-routers';
+import {
+  MAX_CUSTOM_ROUTER_BODY_BYTES,
+  invalidatePlatformMeasurementsCache,
+  lockOwner,
+} from '@/lib/auto-routing-custom-routers';
 import { GET as listRouters, POST as createRouter } from './route';
 import {
   DELETE as deleteRouter,
@@ -234,6 +238,7 @@ describe('/api/auto-routing/custom-routers', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    invalidatePlatformMeasurementsCache();
     user = await insertTestUser();
     signIn(user);
     mockedRequireActiveSubscription.mockResolvedValue({ isReadOnly: false, daysRemaining: 30 });
@@ -2294,6 +2299,7 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(created.status).toBe(201);
       expect(maxInFlight).toBe(2);
       maxInFlight = 0;
+      invalidatePlatformMeasurementsCache();
 
       const relinked = { ...gateway(BYOK), measuredAs: FLASH };
       const updated = await updateRouter(

@@ -3,6 +3,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 
 import {
+  AUTO_ROUTERS,
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
   CreateCustomRouterRequestSchema,
   CustomRouterClientEntryIdSchema,
@@ -28,6 +29,7 @@ import {
   type CustomRouterResponse,
   type CustomRouterBenchmarkContext,
   type OwnerType,
+  type PlatformMeasurementsResponse,
   type CustomRouterSummary,
   type CustomRouterVariantStatus,
   type RegisterClientEntryRequest,
@@ -761,20 +763,86 @@ async function validateNewGatewayModels(params: {
   );
 }
 
-export async function platformMeasurements(baseRouter: AutoRouter) {
-  try {
-    const result = await getPlatformMeasurements(baseRouter);
-    if (result.status !== 200 || !('models' in result.body)) {
-      throw new Error(`Platform measurements request failed: ${result.status}`);
-    }
-    return result.body;
-  } catch (error) {
-    captureException(error, { tags: { source: 'auto_routing_platform_measurements' } });
-    throw new CustomRouterApiError(
-      'internal_error',
-      'Could not load platform measurements. Try again.'
-    );
+export const PLATFORM_MEASUREMENTS_CACHE_TTL_MS = 60_000;
+export const PLATFORM_MEASUREMENTS_CACHE_MAX_ENTRIES = AUTO_ROUTERS.length;
+
+type PlatformMeasurementsCacheEntry = {
+  value: PlatformMeasurementsResponse;
+  expiresAt: number;
+};
+
+const platformMeasurementsCache = new Map<AutoRouter, PlatformMeasurementsCacheEntry>();
+type PlatformMeasurementsInFlight = {
+  token: symbol;
+  promise: Promise<PlatformMeasurementsResponse>;
+};
+
+const platformMeasurementsInFlight = new Map<AutoRouter, PlatformMeasurementsInFlight>();
+let platformMeasurementsCacheGeneration = 0;
+
+/**
+ * Drops cached platform measurements and fences in-flight lookups started before this call so
+ * they cannot publish the invalidated data back into the cache.
+ */
+export function invalidatePlatformMeasurementsCache(baseRouter?: AutoRouter): void {
+  platformMeasurementsCacheGeneration += 1;
+  if (baseRouter === undefined) {
+    platformMeasurementsCache.clear();
+    platformMeasurementsInFlight.clear();
+    return;
   }
+  platformMeasurementsCache.delete(baseRouter);
+  platformMeasurementsInFlight.delete(baseRouter);
+}
+
+export async function platformMeasurements(
+  baseRouter: AutoRouter
+): Promise<PlatformMeasurementsResponse> {
+  const cached = platformMeasurementsCache.get(baseRouter);
+  if (cached !== undefined) {
+    if (cached.expiresAt > Date.now()) return cached.value;
+    platformMeasurementsCache.delete(baseRouter);
+  }
+
+  const existing = platformMeasurementsInFlight.get(baseRouter);
+  if (existing !== undefined) return existing.promise;
+
+  const generation = platformMeasurementsCacheGeneration;
+  const token = Symbol();
+  const request = (async (): Promise<PlatformMeasurementsResponse> => {
+    try {
+      const result = await getPlatformMeasurements(baseRouter);
+      if (result.status !== 200 || !('models' in result.body)) {
+        throw new Error(`Platform measurements request failed: ${result.status}`);
+      }
+      if (generation === platformMeasurementsCacheGeneration) {
+        if (
+          !platformMeasurementsCache.has(baseRouter) &&
+          platformMeasurementsCache.size >= PLATFORM_MEASUREMENTS_CACHE_MAX_ENTRIES
+        ) {
+          const oldest = platformMeasurementsCache.keys().next().value;
+          if (oldest !== undefined) platformMeasurementsCache.delete(oldest);
+        }
+        platformMeasurementsCache.set(baseRouter, {
+          value: result.body,
+          expiresAt: Date.now() + PLATFORM_MEASUREMENTS_CACHE_TTL_MS,
+        });
+      }
+      return result.body;
+    } catch (error) {
+      captureException(error, { tags: { source: 'auto_routing_platform_measurements' } });
+      throw new CustomRouterApiError(
+        'internal_error',
+        'Could not load platform measurements. Try again.'
+      );
+    } finally {
+      if (platformMeasurementsInFlight.get(baseRouter)?.token === token) {
+        platformMeasurementsInFlight.delete(baseRouter);
+      }
+    }
+  })();
+  platformMeasurementsInFlight.set(baseRouter, { token, promise: request });
+  return request;
 }
 
 async function validateLinkedEntries(

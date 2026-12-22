@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { browserSessions, subjectOperations } from '../db/schema';
 import {
@@ -114,21 +114,7 @@ export function authorityVersionFenceSql(
   )`;
 }
 
-/**
- * Whether a prepared hold masks a blocked account while a credential removal is in flight. A
- * hold that began on an active account masks temporarily; one that began blocked stays terminal.
- */
-export function preparedHoldAccountMaskSql(
-  status: SQLWrapper,
-  accountId: SQLWrapper
-): SQL<boolean> {
-  return sql<boolean>`(${status} = 'blocked' AND EXISTS (
-    SELECT 1 FROM uts.authority_holds AS h
-    WHERE h.subject = ${accountId}
-      AND h.state = 'prepared'
-      AND h.saved_status = 'active'
-  ))`;
-}
+export { preparedHoldAccountMaskSql } from './predicates';
 
 /** The prepared-hold predicate for an already locked subject. */
 export function preparedHoldSql(subject: string | SQL): SQL<boolean> {

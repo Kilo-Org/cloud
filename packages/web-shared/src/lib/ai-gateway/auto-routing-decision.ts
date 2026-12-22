@@ -62,11 +62,25 @@ export type EfficientDecisionParams = {
   deniedModelIds?: ReadonlyArray<string>;
 };
 
+type ResponseDiagnostics = {
+  cfRay?: string;
+  contentType?: string;
+};
+
 type FetchEfficientDecisionOptions = {
   workerUrl?: string;
   timeoutMs?: number;
-  onError?: (message: string, data: { error: string }) => void;
+  onError?: (message: string, data: { error: string } & ResponseDiagnostics) => void;
 };
+
+function responseDiagnostics(response: Response): ResponseDiagnostics {
+  const cfRay = response.headers.get('cf-ray')?.trim();
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim();
+  return {
+    ...(cfRay ? { cfRay } : {}),
+    ...(contentType ? { contentType } : {}),
+  };
+}
 
 // The outbound decide body: MirrorPayload plus the pool definition only the trusted custom-router
 // caller supplies. The worker validates the envelope it receives.
@@ -173,6 +187,7 @@ async function postDecision(
   const onError = options.onError ?? warnExceptInTest;
   const startedAt = performance.now();
   let status: number | null = null;
+  let diagnostics: ResponseDiagnostics = {};
   let outcome: 'ok' | 'timeout' | 'error' | 'http_error' | 'invalid_response' = 'error';
   try {
     const response = await fetch(new URL('/decide', workerUrl).toString(), {
@@ -188,11 +203,15 @@ async function postDecision(
     status = response.status;
     if (!response.ok) {
       outcome = 'http_error';
+      diagnostics = responseDiagnostics(response);
       const rejection = CustomRouterErrorResponseSchema.safeParse(
         await response.json().catch(() => null)
       );
       if (!rejection.success || !isCallerRejection(rejection.data.error.code)) {
-        onError('Efficient auto decision request failed', { error: `status ${response.status}` });
+        onError('Efficient auto decision request failed', {
+          error: `status ${response.status}`,
+          ...diagnostics,
+        });
       }
       return rejection.success
         ? { kind: 'rejected', error: rejection.data.error }
@@ -222,6 +241,7 @@ async function postDecision(
           durationMs,
           outcome,
           status,
+          ...diagnostics,
           sampled,
           customRouter: payload.customRouter !== undefined,
         })
@@ -285,7 +305,10 @@ export async function fetchAutoRoutingPreview(
       signal,
     });
     if (!response.ok) {
-      console.warn('Auto routing preview worker unavailable', { status: response.status });
+      console.warn('Auto routing preview worker unavailable', {
+        status: response.status,
+        ...responseDiagnostics(response),
+      });
       return null;
     }
     const parsed = AutoRoutingPreviewResponseSchema.safeParse(await response.json());

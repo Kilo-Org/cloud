@@ -15,7 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { eq, and, count, gt, isNull, ne, sql } from 'drizzle-orm';
+import { eq, and, count, gt, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import type Stripe from 'stripe';
 import {
@@ -226,7 +226,8 @@ function getPlanTypeFromSubscription(subscription: Stripe.Subscription): Organiz
 async function handleSubscriptionEventInternal(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   const meta = SubscriptionMetadataSchema.parse(subscription.metadata);
   logExceptInTest(
@@ -390,10 +391,22 @@ async function handleSubscriptionEventInternal(
   const isSubscriptionActive = subscription.status === 'active';
 
   await db.transaction(async tx => {
-    // A delayed creation event can arrive after an update for the same
-    // subscription. Backdate its created_at so the update remains the latest
-    // row for seat derivation and getMostRecentSeatPurchase.
-    let createdAt: string | undefined;
+    // Serialize updates for the same subscription so the read below and the
+    // insert commit atomically with any concurrent event for that subscription.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`organization_seats_purchases:subscription:${subscription.id}`}, 0))`
+    );
+
+    // Order purchase rows by when Stripe produced the event rather than by
+    // local insertion time, so a delayed or retried event cannot override a
+    // newer event for the same subscription. A delayed creation event is
+    // always placed before any existing record for its subscription.
+    let createdAt: string | SQL;
+    if (eventCreated !== undefined) {
+      createdAt = new Date(eventCreated * 1000).toISOString();
+    } else {
+      createdAt = sql`clock_timestamp()`;
+    }
     if (isCreation) {
       const [existing] = await tx
         .select({ earliest: sql<string | null>`min(${organization_seats_purchases.created_at})` })
@@ -405,7 +418,9 @@ async function handleSubscriptionEventInternal(
           )
         );
       if (existing?.earliest) {
-        createdAt = new Date(new Date(existing.earliest).getTime() - 1).toISOString();
+        const eventTime = eventCreated !== undefined ? eventCreated * 1000 : Date.now();
+        const earliest = new Date(existing.earliest).getTime();
+        createdAt = new Date(Math.min(eventTime, earliest - 1)).toISOString();
       }
     }
 
@@ -416,7 +431,8 @@ async function handleSubscriptionEventInternal(
         organization_id: meta.organizationId,
         seat_count: isSubscriptionEnded ? 0 : seatCount,
         amount_usd: isSubscriptionEnded ? 0 : amountUsd,
-        ...(createdAt ? { created_at: createdAt } : {}),
+        created_at: createdAt,
+        updated_at: sql`clock_timestamp()`,
         expires_at: endDate.toISOString(),
         starts_at: startDate.toISOString(),
         // set undefined to autogen a key in the database if one is not supplied
@@ -476,10 +492,11 @@ async function handleSubscriptionEventInternal(
 export async function handleSubscriptionEvent(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   try {
-    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation);
+    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation, eventCreated);
   } catch (error) {
     errorExceptInTest('Error handling subscription event:', error);
     captureException(error, {

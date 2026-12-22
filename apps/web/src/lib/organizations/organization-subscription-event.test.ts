@@ -1041,7 +1041,7 @@ describe('Organization seat count tracking', () => {
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
 
-    // The most recently recorded purchase in the billing period wins.
+    // The latest purchase in the billing period wins.
     expect(updatedOrg.seat_count).toBe(15);
   });
 
@@ -1273,6 +1273,81 @@ describe('Organization seat count tracking', () => {
         await assertInviteSeatCapacity(tx, testOrganization.id, 'member');
       })
     ).rejects.toThrow(ORGANIZATION_INVITE_SEAT_LIMIT_REACHED);
+  });
+
+  test('ignores a stale delayed update event after a newer update in the same period', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const subscriptionId = 'sub_stale_update_event';
+
+    const upgradeSubscription = createMockSubscription({
+      id: subscriptionId,
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '10',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 10,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(
+      upgradeSubscription,
+      'test-stale-update-event-upgrade',
+      false,
+      baseTime + 10
+    );
+
+    const downgradeSubscription = createMockSubscription({
+      id: subscriptionId,
+      metadata: upgradeSubscription.metadata,
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 5,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(
+      downgradeSubscription,
+      'test-stale-update-event-downgrade',
+      false,
+      baseTime + 20
+    );
+
+    await handleSubscriptionEvent(
+      upgradeSubscription,
+      'test-stale-update-event-delayed',
+      false,
+      baseTime + 15
+    );
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(5);
+
+    const mostRecentPurchase = await getMostRecentSeatPurchase(testOrganization.id);
+    expect(mostRecentPurchase?.seat_count).toBe(5);
   });
 
   test('preserves latest seat count when a delayed creation event arrives after an update', async () => {

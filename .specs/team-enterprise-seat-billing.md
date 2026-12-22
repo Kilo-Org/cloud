@@ -257,9 +257,14 @@ consuming a seat.
    or exceeds the purchased seat count.
 9. For Enterprise-plan organizations, the system MUST NOT restrict
    invitations based on seat usage.
-10. The server MUST NOT enforce seat limits when processing
-    invitations or when members accept invitations; seat-limit
-    enforcement on invitations is a UI-layer-only control.
+10. The server MUST enforce seat limits when processing invitations
+    and role promotions, using the same rule the invitation UI shows
+    (`require_seats` enabled on Teams-plan organizations, never for
+    Enterprise-plan organizations, and billing-manager mutations take
+    no seat). Accepting an invitation MUST NOT re-check capacity
+    because pending invitations are already counted. Direct membership
+    additions outside invitations and role promotions (for example
+    SCIM sync or SSO sign-in) are not gated.
 11. When a billing period begins with a lower seat count than
     current usage (e.g., an end-of-period downgrade takes effect),
     the system MUST NOT remove existing members. The over-usage
@@ -272,16 +277,16 @@ consuming a seat.
 1. The system MUST update the organization's seat count when
    processing an active subscription event.
 2. The organization's effective seat count MUST equal the seat count
-   of the most recently recorded non-terminal purchase record that
-   shares the most recent billing-period start date for that
-   organization.
+   of the non-terminal purchase record with the latest Stripe
+   event/state timestamp that shares the most recent billing-period
+   start date for that organization.
 3. The system MUST apply seat upgrades and downgrades within the
    same transaction that records the purchase, including decreases
    within the same billing period.
-4. A delayed creation event MUST NOT override a newer purchase record
-   for the same subscription, and the organization's seat count MUST
-   immediately enforce the decreased count for invitations and role
-   promotions.
+4. A delayed or retried creation or update event MUST NOT override a
+   newer purchase record for the same subscription, and the
+   organization's seat count MUST immediately enforce the decreased
+   count for invitations and role promotions.
 5. The system MUST apply seat downgrades when a subscription event
    arrives with a more recent start date (new billing period).
 6. The system MUST handle out-of-order subscription events correctly

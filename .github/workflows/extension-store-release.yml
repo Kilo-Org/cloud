@@ -410,14 +410,17 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="extension-version-bump-$NEW"
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" > /dev/null 2>&1; then
-            echo "Bump branch $BRANCH already exists; reusing it."
+          MAIN_SHA=$(git rev-parse HEAD)
+          EXISTING_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq '.object.sha' 2>/dev/null || true)
+          if [ -n "$EXISTING_SHA" ] && [ "$EXISTING_SHA" != "$MAIN_SHA" ]; then
+            echo "Bump branch $BRANCH already has commit $EXISTING_SHA; reusing it."
             exit 0
           fi
-          MAIN_SHA=$(git rev-parse HEAD)
-          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
-            -f ref="refs/heads/$BRANCH" \
-            -f sha="$MAIN_SHA" > /dev/null
+          if [ -z "$EXISTING_SHA" ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/heads/$BRANCH" \
+              -f sha="$MAIN_SHA" > /dev/null
+          fi
           COMMITTED=0
           cleanup() {
             if [ "$COMMITTED" -eq 0 ]; then

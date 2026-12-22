@@ -202,6 +202,7 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       contentType?: string;
       claims?: JWTPayload;
       verifier?: IdentityVerifier;
+      expiresAt?: number;
     }
   ) {
     let verifier = options?.verifier;
@@ -215,7 +216,10 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
           app_id: '2222',
           app_name: 'fly-app',
         },
-        { audience: config.issuer }
+        {
+          audience: config.issuer,
+          ...(options?.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
+        }
       );
       if (body.get('subject_token') === '__VALID__') body.set('subject_token', subjectToken);
       verifier = new IdentityVerifier({
@@ -570,5 +574,122 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
 
     expect(verifierCalls).toBe(0);
     expect(await denialRows()).toEqual([]);
+  });
+
+  it('rejects missing, empty, repeated, multi-value, and malformed scope before verifying identity', async () => {
+    let verifierCalls = 0;
+    const verifier = {
+      verify: async () => {
+        verifierCalls += 1;
+        throw new Error('scope validation must run before identity verification');
+      },
+    } as unknown as IdentityVerifier;
+
+    const requiredOnceCases: string[][] = [
+      [],
+      [''],
+      ['gateway:models.read', 'gateway:models.read'],
+    ];
+    for (const scopeValues of requiredOnceCases) {
+      const body = new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: 'not-a-jwt',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+      });
+      for (const scope of scopeValues) body.append('scope', scope);
+
+      const response = await exchange(body, { verifier });
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      expect(await response.json()).toEqual({
+        error: 'invalid_scope',
+        error_description: 'scope is required once',
+      });
+    }
+
+    for (const scope of [
+      'gateway:models.read sts:secret-crud',
+      'not-a-scope',
+      'gateway:',
+      ':models.read',
+    ]) {
+      const response = await exchange(
+        new URLSearchParams({
+          grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: 'not-a-jwt',
+          subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+          scope,
+        }),
+        { verifier }
+      );
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      expect(await response.json()).toEqual({
+        error: 'invalid_scope',
+        error_description: 'scope must name one STS scope',
+      });
+    }
+
+    expect(verifierCalls).toBe(0);
+    expect(await denialRows()).toEqual([]);
+  });
+
+  it('maps attestation_expiring and unknown_scope mint denials and records their denials', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const expiring = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      }),
+      { expiresAt: now + 30 }
+    );
+    expect(expiring.status).toBe(400);
+    expect(expiring.headers.get('cache-control')).toBe('no-store');
+    expect(expiring.headers.get('pragma')).toBe('no-cache');
+    expect(await expiring.json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'grant denied: attestation_expiring',
+    });
+
+    const unknownScope = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.missing',
+      })
+    );
+    expect(unknownScope.status).toBe(400);
+    expect(unknownScope.headers.get('cache-control')).toBe('no-store');
+    expect(unknownScope.headers.get('pragma')).toBe('no-cache');
+    expect(await unknownScope.json()).toEqual({
+      error: 'invalid_scope',
+      error_description: 'scope denied: unknown_scope',
+    });
+
+    const rows = await denialRows();
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        kind: 'token',
+        channel: 'http',
+        reason: 'attestation_expiring',
+        actor: 'fly-app',
+        audience: 'gateway',
+        scope: 'gateway:models.read',
+      })
+    );
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        kind: 'token',
+        channel: 'http',
+        reason: 'unknown_scope',
+        actor: 'fly-app',
+      })
+    );
   });
 });

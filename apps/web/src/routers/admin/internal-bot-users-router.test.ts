@@ -53,6 +53,28 @@ const mockBlockUser = jest.fn<(params: unknown) => Promise<boolean>>(async () =>
   callOrder.push('blockUser');
   return true;
 });
+const mockApplyBlockedUserTransition = jest.fn<
+  (tx: unknown, params: unknown) => Promise<{ blocked: boolean; revokedDeviceSessionIds: string[] }>
+>(async () => {
+  callOrder.push('applyBlockedUserTransition');
+  return { blocked: true, revokedDeviceSessionIds: [] };
+});
+const mockInvalidateDeviceSession = jest.fn((sessionId: string) => {
+  callOrder.push(`invalidateDeviceSession:${sessionId}`);
+});
+const mockRequiresWebAuthorityHold = jest.fn(async (_subject: string) => false);
+const mockRunHeldWebAuthorityMutation = jest.fn(
+  async (mutation: {
+    plan: (tx: unknown) => Promise<unknown>;
+    apply: (tx: unknown) => Promise<{ value: unknown; effects: unknown }>;
+  }): Promise<unknown> => {
+    callOrder.push('runHeldWebAuthorityMutation');
+    const plan = await mutation.plan(mockTx);
+    if (!plan) return null;
+    const applied = await mutation.apply(mockTx);
+    return applied.value;
+  }
+);
 const mockScheduleRealtimeClose = jest.fn<(params: unknown) => Promise<void>>(async () => {
   callOrder.push('realtimeClose');
 });
@@ -62,9 +84,10 @@ const mockEnqueueUserAuthority = jest.fn<
   callOrder.push('enqueueUserAuthority');
 });
 const mockRevokeUserSessions = jest.fn<
-  (tx: unknown, ids: string[], options: unknown) => Promise<void>
+  (tx: unknown, ids: string[], options: unknown) => Promise<string[]>
 >(async () => {
   callOrder.push('revokeUserSessions');
+  return [];
 });
 const mockRevokeReadProxy = jest.fn<(tx: unknown, ids: string[], reason: string) => Promise<void>>(
   async () => {
@@ -130,6 +153,7 @@ const mockTx = {
 
 jest.doMock('@/lib/user/block', () => ({
   blockUser: mockBlockUser,
+  applyBlockedUserTransition: mockApplyBlockedUserTransition,
 }));
 
 jest.doMock('@/lib/user/session-revocation', () => ({
@@ -138,6 +162,15 @@ jest.doMock('@/lib/user/session-revocation', () => ({
 
 jest.doMock('@/lib/auth/device-session-realtime', () => ({
   scheduleDeviceSessionRealtimeClose: mockScheduleRealtimeClose,
+}));
+
+jest.doMock('@kilocode/web-shared/lib/auth/device-session-cache', () => ({
+  invalidateDeviceSession: mockInvalidateDeviceSession,
+}));
+
+jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => ({
+  requiresWebAuthorityHold: mockRequiresWebAuthorityHold,
+  runHeldWebAuthorityMutation: mockRunHeldWebAuthorityMutation,
 }));
 
 jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
@@ -646,6 +679,15 @@ describe('admin internal bot users: remove', () => {
       callOrder.push('blockUser');
       return true;
     });
+    mockApplyBlockedUserTransition.mockReset().mockImplementation(async () => {
+      callOrder.push('applyBlockedUserTransition');
+      return { blocked: true, revokedDeviceSessionIds: [] };
+    });
+    mockInvalidateDeviceSession.mockReset().mockImplementation((sessionId: string) => {
+      callOrder.push(`invalidateDeviceSession:${sessionId}`);
+    });
+    mockRequiresWebAuthorityHold.mockReset().mockResolvedValue(false);
+    mockRunHeldWebAuthorityMutation.mockClear();
     mockScheduleRealtimeClose.mockReset().mockImplementation(async () => {
       callOrder.push('realtimeClose');
     });
@@ -654,6 +696,7 @@ describe('admin internal bot users: remove', () => {
     });
     mockRevokeUserSessions.mockReset().mockImplementation(async () => {
       callOrder.push('revokeUserSessions');
+      return [];
     });
     mockRevokeReadProxy.mockReset().mockImplementation(async () => {
       callOrder.push('revokeReadProxy');
@@ -704,6 +747,7 @@ describe('admin internal bot users: remove', () => {
       reason: expect.stringMatching(/^retired-internal-bot at .*: Retired legacy KWF bot$/),
       blockedByKiloUserId: 'admin-user-1',
       dbOrTx: mockTx,
+      revokedDeviceSessionIds: [],
     });
     expect(mockTxUpdateTables).toEqual([cli_sessions_v2, shared_cloud_agent_sessions]);
     expect(mockTxShareUpdateSet).toHaveBeenCalledWith({ public_id: null });
@@ -869,5 +913,93 @@ describe('admin internal bot users: remove', () => {
       ).rejects.toMatchObject({ code: 'CONFLICT' });
     }
     expect(mockBlockUser).not.toHaveBeenCalled();
+  });
+
+  it('retires a hold-enrolled bot through a prepared hold and invalidates revoked sessions', async () => {
+    mockRequiresWebAuthorityHold.mockResolvedValue(true);
+    mockTxSelectLimit.mockResolvedValue([
+      {
+        id: 'bot-internal-example',
+        isBot: true,
+        isAdmin: false,
+        isSuperAdmin: false,
+        blockedAt: null,
+        blockedReason: null,
+      },
+    ]);
+    mockApplyBlockedUserTransition.mockResolvedValueOnce({
+      blocked: true,
+      revokedDeviceSessionIds: ['held-session'],
+    });
+
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-example', reason: 'Retired held bot' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).resolves.toEqual({
+      id: 'bot-internal-example',
+      blocked: true,
+      membershipsRemoved: 1,
+    });
+    expect(mockBlockUser).not.toHaveBeenCalled();
+    expect(mockRunHeldWebAuthorityMutation).toHaveBeenCalledTimes(1);
+    expect(mockApplyBlockedUserTransition).toHaveBeenCalledWith(
+      mockTx,
+      expect.objectContaining({
+        kiloUserId: 'bot-internal-example',
+        reason: expect.stringMatching(/^retired-internal-bot at /),
+        blockedByKiloUserId: 'admin-user-1',
+      })
+    );
+    expect(mockEnqueueUserAuthority).not.toHaveBeenCalled();
+    expect(mockInvalidateDeviceSession).toHaveBeenCalledWith('held-session');
+    expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
+      kiloUserId: 'bot-internal-example',
+    });
+  });
+
+  it('upgrades an already-blocked hold-enrolled bot through a prepared hold without a nested enqueue', async () => {
+    mockRequiresWebAuthorityHold.mockResolvedValue(true);
+    mockTxSelectLimit.mockResolvedValue([
+      {
+        id: 'bot-internal-example',
+        isBot: true,
+        isAdmin: false,
+        isSuperAdmin: false,
+        blockedAt: '2026-12-01T00:00:00.000Z',
+        blockedReason: 'manual block',
+      },
+    ]);
+    mockApplyBlockedUserTransition.mockResolvedValueOnce({
+      blocked: false,
+      revokedDeviceSessionIds: [],
+    });
+    mockRevokeUserSessions.mockImplementationOnce(async () => {
+      callOrder.push('revokeUserSessions');
+      return ['fallback-session'];
+    });
+
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-example' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).resolves.toEqual({
+      id: 'bot-internal-example',
+      blocked: false,
+      membershipsRemoved: 1,
+    });
+    expect(mockBlockUser).not.toHaveBeenCalled();
+    expect(mockRunHeldWebAuthorityMutation).toHaveBeenCalledTimes(1);
+    expect(mockEnqueueUserAuthority).not.toHaveBeenCalled();
+    expect(mockRevokeReadProxy).not.toHaveBeenCalled();
+    expect(mockTxUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        blocked_reason: expect.stringMatching(/^retired-internal-bot at /),
+        blocked_by_kilo_user_id: 'admin-user-1',
+      })
+    );
+    expect(mockInvalidateDeviceSession).toHaveBeenCalledWith('fallback-session');
   });
 });

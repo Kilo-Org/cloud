@@ -9,13 +9,12 @@ import {
   user_admin_notes,
 } from '@kilocode/db/schema';
 import type { db as defaultDb, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { assertNotReservedBlockReason, blockUser } from '@/lib/user/block';
+import { assertNotReservedBlockReason, withBlockUserTransaction } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 
@@ -192,7 +191,7 @@ export async function cancelAndRefundKiloPassForUser({
   // not get misreported as our own block.
   let didBlock = false;
   let blockOutcome: CancelAndRefundKiloPassBlockOutcome = 'already_blocked';
-  const settleCancellation = async (tx: DrizzleTransaction) => {
+  const settleCancellation = async (tx: DrizzleTransaction, block: () => Promise<boolean>) => {
     const endedAt = new Date().toISOString();
     await tx
       .update(kilo_pass_subscriptions)
@@ -221,12 +220,7 @@ export async function cancelAndRefundKiloPassForUser({
     if (target?.is_super_admin && !target.blocked_reason && !target.blocked_at) {
       blockOutcome = 'superadmin_not_blocked';
     } else {
-      didBlock = await blockUser({
-        kiloUserId: userId,
-        reason,
-        blockedByKiloUserId: adminKiloUserId,
-        dbOrTx: tx,
-      });
+      didBlock = await block();
       blockOutcome = didBlock ? 'blocked' : 'already_blocked';
     }
 
@@ -270,7 +264,11 @@ export async function cancelAndRefundKiloPassForUser({
 
     return balanceReset;
   };
-  const balanceResetAmountUsd = await withWebAuthorityWriter(settleCancellation, { database: db });
+  const balanceResetAmountUsd = await withBlockUserTransaction(
+    { kiloUserId: userId, reason, blockedByKiloUserId: adminKiloUserId },
+    settleCancellation,
+    { database: db }
+  );
 
   if (didBlock) {
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });

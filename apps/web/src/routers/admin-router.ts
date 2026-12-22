@@ -156,7 +156,7 @@ import {
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
-import { blockUser, isReservedDeletionBlockReason } from '@/lib/user/block';
+import { isReservedDeletionBlockReason, withBlockUserTransaction } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
   RecoveryMailboxOwnedElsewhereError,
@@ -1331,46 +1331,75 @@ export const adminRouter = createTRPCRouter({
         setAdminAuditFailureAction(isBlocking ? 'user.block' : 'user.unblock');
         addAdminAuditMetadata({ blocking: isBlocking });
         let didTransition = false;
+        let previousBlock:
+          | {
+              blocked_reason: string | null;
+              blocked_at: string | null;
+              blocked_by_kilo_user_id: string | null;
+            }
+          | undefined;
 
-        const previousBlock = await withWebAuthorityWriter(async tx => {
-          const [current] = await tx
-            .select({
-              blocked_reason: kilocode_users.blocked_reason,
-              blocked_at: kilocode_users.blocked_at,
-              blocked_by_kilo_user_id: kilocode_users.blocked_by_kilo_user_id,
-              is_super_admin: kilocode_users.is_super_admin,
-            })
-            .from(kilocode_users)
-            .where(eq(kilocode_users.id, input.userId))
-            .for('update')
-            .limit(1);
-
-          if (input.blocked_reason) {
-            if (isReservedDeletionBlockReason(input.blocked_reason)) {
-              throw new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'Block reason prefix is reserved for account deletion',
-              });
-            }
-            if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
-              throw new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'Block reason prefix is reserved for internal bot retirement',
-              });
-            }
-            if (current?.is_super_admin) {
-              throw new TRPCError({
-                code: 'FORBIDDEN',
-                message: 'Cannot block a superadmin account',
-              });
-            }
-            didTransition = await blockUser({
+        if (input.blocked_reason) {
+          if (isReservedDeletionBlockReason(input.blocked_reason)) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Block reason prefix is reserved for account deletion',
+            });
+          }
+          if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Block reason prefix is reserved for internal bot retirement',
+            });
+          }
+          previousBlock = await withBlockUserTransaction(
+            {
               kiloUserId: input.userId,
               reason: input.blocked_reason,
               blockedByKiloUserId: ctx.user.id,
-              dbOrTx: tx,
-            });
-          } else {
+            },
+            async (tx, block) => {
+              const [current] = await tx
+                .select({
+                  blocked_reason: kilocode_users.blocked_reason,
+                  blocked_at: kilocode_users.blocked_at,
+                  blocked_by_kilo_user_id: kilocode_users.blocked_by_kilo_user_id,
+                  is_super_admin: kilocode_users.is_super_admin,
+                })
+                .from(kilocode_users)
+                .where(eq(kilocode_users.id, input.userId))
+                .for('update')
+                .limit(1);
+              if (current?.is_super_admin) {
+                throw new TRPCError({
+                  code: 'FORBIDDEN',
+                  message: 'Cannot block a superadmin account',
+                });
+              }
+              didTransition = await block();
+              return current
+                ? {
+                    blocked_reason: current.blocked_reason,
+                    blocked_at: current.blocked_at,
+                    blocked_by_kilo_user_id: current.blocked_by_kilo_user_id,
+                  }
+                : undefined;
+            }
+          );
+        } else {
+          previousBlock = await withWebAuthorityWriter(async tx => {
+            const [current] = await tx
+              .select({
+                blocked_reason: kilocode_users.blocked_reason,
+                blocked_at: kilocode_users.blocked_at,
+                blocked_by_kilo_user_id: kilocode_users.blocked_by_kilo_user_id,
+                is_super_admin: kilocode_users.is_super_admin,
+              })
+              .from(kilocode_users)
+              .where(eq(kilocode_users.id, input.userId))
+              .for('update')
+              .limit(1);
+
             didTransition = Boolean(current?.blocked_reason);
             if (isGoneOrDeletingBlockedReason(current?.blocked_reason ?? null)) {
               throw new TRPCError({
@@ -1398,10 +1427,16 @@ export const adminRouter = createTRPCRouter({
                 body: { actor: `admin:${ctx.user.id}`, reason: 'access_unblock' },
               });
             }
-          }
 
-          return current;
-        });
+            return current
+              ? {
+                  blocked_reason: current.blocked_reason,
+                  blocked_at: current.blocked_at,
+                  blocked_by_kilo_user_id: current.blocked_by_kilo_user_id,
+                }
+              : undefined;
+          });
+        }
 
         if (didTransition && isBlocking) {
           await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });

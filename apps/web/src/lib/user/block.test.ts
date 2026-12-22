@@ -1,6 +1,6 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { describe, test, expect, beforeEach } from '@jest/globals';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   app_shell_handoff_tokens,
   kilocode_users,
@@ -12,7 +12,13 @@ import {
   session_step_up_proofs,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  invalidateDeviceSession,
+  isDeviceSessionActive,
+  resetDeviceSessionCacheForTest,
+} from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   createDeletionInProgressBlockedReason,
   createSoftDeletedBlockedReason,
@@ -24,8 +30,38 @@ import {
   closeBlockedAccounts,
   scheduleDeviceSessionRealtimeClose,
 } from '@/lib/auth/device-session-realtime';
-import { blockUser, blockUsersAndCloseSockets } from '@/lib/user/block';
+import {
+  blockUser,
+  blockUsers,
+  blockUsersAndCloseSockets,
+  withBlockUserTransaction,
+} from '@/lib/user/block';
 import { consumeAppShellHandoff, createAppShellHandoff } from '@/lib/app-shell/handoff-token';
+
+// The real hold reserves, re-plans, and commits against the database; only the
+// remote hold transport is stubbed to prepare every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
 
 const scheduleClose = jest.mocked(scheduleDeviceSessionRealtimeClose);
 
@@ -41,6 +77,40 @@ async function getUser(id: string) {
   });
 }
 
+async function getAuthorityVersion(id: string) {
+  const [row] = await db
+    .select({ source_version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(eq(uts_web_authority_versions.subject, id));
+  return row?.source_version;
+}
+
+async function withWebAuthorityEnabled<T>(work: () => Promise<T>): Promise<T> {
+  const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+  const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+  try {
+    return await work();
+  } finally {
+    if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+    if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+    else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
+    resetDeviceSessionCacheForTest();
+  }
+}
+
+async function seedActiveDeviceSession(userId: string) {
+  const [session] = await db
+    .insert(device_sessions)
+    .values({ kilo_user_id: userId, user_agent: 'BlockCacheTest/1.0' })
+    .returning({ id: device_sessions.id });
+  if (!session) throw new Error('Failed to insert device session');
+  await expect(isDeviceSessionActive(session.id, userId, async () => true)).resolves.toBe(true);
+  return session.id;
+}
+
 it('does not dispatch a bulk close when the write rolls back', async () => {
   const close = jest.mocked(closeBlockedAccounts);
   close.mockClear();
@@ -53,6 +123,131 @@ it('does not dispatch a bulk close when the write rolls back', async () => {
 describe('blockUser (integration)', () => {
   beforeEach(() => {
     scheduleClose.mockClear();
+  });
+
+  test('bulk blocking separates hold-enrolled accounts and invalidates every revoked device session', async () => {
+    resetDeviceSessionCacheForTest();
+    const held = await insertTestUser();
+    const plain = await insertTestUser();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: held.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    const heldSessionId = await seedActiveDeviceSession(held.id);
+    const plainSessionId = await seedActiveDeviceSession(plain.id);
+
+    await withWebAuthorityEnabled(async () => {
+      const blockedIds = await blockUsers({
+        where: inArray(kilocode_users.id, [held.id, plain.id]),
+        reason: 'mixed bulk block',
+      });
+      expect([...blockedIds].sort()).toEqual([held.id, plain.id].sort());
+      const heldLoad = jest.fn(async () => false);
+      const plainLoad = jest.fn(async () => false);
+      await expect(isDeviceSessionActive(heldSessionId, held.id, heldLoad)).resolves.toBe(false);
+      await expect(isDeviceSessionActive(plainSessionId, plain.id, plainLoad)).resolves.toBe(false);
+      expect(heldLoad).toHaveBeenCalled();
+      expect(plainLoad).toHaveBeenCalled();
+    });
+
+    expect((await getUser(held.id))?.blocked_reason).toBe('mixed bulk block');
+    expect((await getUser(plain.id))?.blocked_reason).toBe('mixed bulk block');
+    expect(await getAuthorityVersion(held.id)).toBe(41);
+  });
+
+  test('withBlockUserTransaction blocks a hold-enrolled account and invalidates its device session', async () => {
+    resetDeviceSessionCacheForTest();
+    const user = await insertTestUser();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: user.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    const sessionId = await seedActiveDeviceSession(user.id);
+
+    const didBlock = await withWebAuthorityEnabled(async () => {
+      const blocked = await withBlockUserTransaction(
+        { kiloUserId: user.id, reason: 'held transaction block' },
+        async (_tx, block) => block()
+      );
+      const load = jest.fn(async () => false);
+      await expect(isDeviceSessionActive(sessionId, user.id, load)).resolves.toBe(false);
+      expect(load).toHaveBeenCalled();
+      return blocked;
+    });
+
+    expect(didBlock).toBe(true);
+    expect((await getUser(user.id))?.blocked_reason).toBe('held transaction block');
+    expect(await getAuthorityVersion(user.id)).toBe(41);
+  });
+
+  test('withBlockUserTransaction invalidates non-hold revoked device sessions after commit', async () => {
+    resetDeviceSessionCacheForTest();
+    const user = await insertTestUser();
+    const sessionId = await seedActiveDeviceSession(user.id);
+
+    const didBlock = await withBlockUserTransaction(
+      { kiloUserId: user.id, reason: 'non-hold transaction block' },
+      async (_tx, block) => block()
+    );
+
+    expect(didBlock).toBe(true);
+    const load = jest.fn(async () => false);
+    await expect(isDeviceSessionActive(sessionId, user.id, load)).resolves.toBe(false);
+    expect(load).toHaveBeenCalled();
+    resetDeviceSessionCacheForTest();
+  });
+
+  test('blockUser exposes revoked device session ids to caller-owned transactions', async () => {
+    resetDeviceSessionCacheForTest();
+    const user = await insertTestUser();
+    const sessionId = await seedActiveDeviceSession(user.id);
+    const revokedDeviceSessionIds: string[] = [];
+
+    await db.transaction(async tx => {
+      const didBlock = await blockUser({
+        kiloUserId: user.id,
+        reason: 'collector transaction block',
+        dbOrTx: tx,
+        revokedDeviceSessionIds,
+      });
+      expect(didBlock).toBe(true);
+      expect(revokedDeviceSessionIds).toEqual([sessionId]);
+      const load = jest.fn(async () => false);
+      await expect(isDeviceSessionActive(sessionId, user.id, load)).resolves.toBe(true);
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    expect((await getUser(user.id))?.blocked_reason).toBe('collector transaction block');
+    for (const id of revokedDeviceSessionIds) invalidateDeviceSession(id);
+    const loadAfterCommit = jest.fn(async () => false);
+    await expect(isDeviceSessionActive(sessionId, user.id, loadAfterCommit)).resolves.toBe(false);
+    expect(loadAfterCommit).toHaveBeenCalled();
+    resetDeviceSessionCacheForTest();
+  });
+
+  test('withBlockUserTransaction leaves the device-session cache untouched on rollback', async () => {
+    resetDeviceSessionCacheForTest();
+    const user = await insertTestUser();
+    const sessionId = await seedActiveDeviceSession(user.id);
+
+    await expect(
+      withBlockUserTransaction(
+        { kiloUserId: user.id, reason: 'rolled back transaction block' },
+        async (_tx, block) => {
+          await expect(block()).resolves.toBe(true);
+          throw new Error('rollback block');
+        }
+      )
+    ).rejects.toThrow('rollback block');
+
+    expect((await getUser(user.id))?.blocked_reason).toBeNull();
+    const load = jest.fn(async () => false);
+    await expect(isDeviceSessionActive(sessionId, user.id, load)).resolves.toBe(true);
+    expect(load).not.toHaveBeenCalled();
   });
 
   test('blocks an unblocked user and rotates the api_token_pepper', async () => {

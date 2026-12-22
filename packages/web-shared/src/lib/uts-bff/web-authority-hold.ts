@@ -240,108 +240,113 @@ function matchesReceipt(
 
 export async function runHeldWebAuthorityMutation<Result>(
   mutation: SourceMutation<Result>,
-  suppliedTransport?: WebAuthorityHoldTransport
+  suppliedTransport?: WebAuthorityHoldTransport,
+  options?: { database?: typeof db }
 ): Promise<Result | null> {
   const lease = randomUUID();
-  const reservation = await withWebAuthorityWriter(async tx => {
-    const plan = await mutation.plan(tx);
-    if (!plan) return null;
-    if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
-    const transport = suppliedTransport ?? configuredTransport();
-    if (!transport) throw new WebAuthorityHoldUnavailable();
-    const [version] = await tx
-      .select({
-        hold_required: uts_web_authority_versions.hold_required,
-        deleted: uts_web_authority_versions.deleted,
-        source_version: uts_web_authority_versions.source_version,
-      })
-      .from(uts_web_authority_versions)
-      .where(subjectVersion(mutation.subject))
-      .for('update');
-    if (!version?.hold_required || version.deleted)
-      throw new Error('Web authority subject is not enrolled');
-    const [older] = await tx
-      .select({ id: uts_web_authority_outbox.operation_id })
-      .from(uts_web_authority_outbox)
-      .where(
-        and(
-          eq(uts_web_authority_outbox.stream, 'user'),
-          eq(uts_web_authority_outbox.subject, mutation.subject),
-          activeOutboxRow
-        )
-      )
-      .limit(1);
-    if (older) throw new WebAuthorityHoldUnavailable();
-    const [existing] = await tx
-      .select()
-      .from(uts_web_authority_intents)
-      .where(eq(uts_web_authority_intents.subject, mutation.subject))
-      .for('update');
-    const digest = mutationDigest(plan);
-    if (existing) {
-      const progress = HoldProgressSchema.safeParse(existing.request).data;
-      const previous = progress?.prepare ?? HoldPlanSchema.safeParse(existing.request).data;
-      const custody =
-        existing.phase === 'prepared' && existing.recovery_required && mutation.beforeApply;
-      if (
-        !custody ||
-        !previous ||
-        previous.subject !== mutation.subject ||
-        previous.intent_id !== existing.intent_id ||
-        previous.mutation_digest !== digest ||
-        previous.predecessor_version !== version.source_version ||
-        !existing.batch_digest
-      ) {
-        throw new WebAuthorityHoldUnavailable();
-      }
-      const reclaimed = await tx
-        .update(uts_web_authority_intents)
-        .set({ lease_id: lease, due_at: foregroundLease })
+  const database = options?.database ?? db;
+  const reservation = await withWebAuthorityWriter(
+    async tx => {
+      const plan = await mutation.plan(tx);
+      if (!plan) return null;
+      if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
+      const transport = suppliedTransport ?? configuredTransport();
+      if (!transport) throw new WebAuthorityHoldUnavailable();
+      const [version] = await tx
+        .select({
+          hold_required: uts_web_authority_versions.hold_required,
+          deleted: uts_web_authority_versions.deleted,
+          source_version: uts_web_authority_versions.source_version,
+        })
+        .from(uts_web_authority_versions)
+        .where(subjectVersion(mutation.subject))
+        .for('update');
+      if (!version?.hold_required || version.deleted)
+        throw new Error('Web authority subject is not enrolled');
+      const [older] = await tx
+        .select({ id: uts_web_authority_outbox.operation_id })
+        .from(uts_web_authority_outbox)
         .where(
           and(
-            eq(uts_web_authority_intents.intent_id, existing.intent_id),
-            lte(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`)
+            eq(uts_web_authority_outbox.stream, 'user'),
+            eq(uts_web_authority_outbox.subject, mutation.subject),
+            activeOutboxRow
           )
-        );
-      if (reclaimed.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-      return { request: previous, batchDigest: existing.batch_digest, transport };
-    }
-    const planned = HoldPlanSchema.safeParse({
-      intent_id: randomUUID(),
-      subject: mutation.subject,
-      predecessor_version: version.source_version,
-      mutation_digest: digest,
-      effects: plan.effects.map(({ kind, body }, index) => ({
-        kind,
-        body: {
-          ...body,
-          subject: mutation.subject,
-          operation_id: randomUUID(),
-          source_version: version.source_version + index + 1,
-        },
-      })),
-    }).data;
-    if (!planned) throw new WebAuthorityHoldUnavailable();
-    const reserved = await tx
-      .insert(uts_web_authority_intents)
-      .values({
+        )
+        .limit(1);
+      if (older) throw new WebAuthorityHoldUnavailable();
+      const [existing] = await tx
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, mutation.subject))
+        .for('update');
+      const digest = mutationDigest(plan);
+      if (existing) {
+        const progress = HoldProgressSchema.safeParse(existing.request).data;
+        const previous = progress?.prepare ?? HoldPlanSchema.safeParse(existing.request).data;
+        const custody =
+          existing.phase === 'prepared' && existing.recovery_required && mutation.beforeApply;
+        if (
+          !custody ||
+          !previous ||
+          previous.subject !== mutation.subject ||
+          previous.intent_id !== existing.intent_id ||
+          previous.mutation_digest !== digest ||
+          previous.predecessor_version !== version.source_version ||
+          !existing.batch_digest
+        ) {
+          throw new WebAuthorityHoldUnavailable();
+        }
+        const reclaimed = await tx
+          .update(uts_web_authority_intents)
+          .set({ lease_id: lease, due_at: foregroundLease })
+          .where(
+            and(
+              eq(uts_web_authority_intents.intent_id, existing.intent_id),
+              lte(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`)
+            )
+          );
+        if (reclaimed.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
+        return { request: previous, batchDigest: existing.batch_digest, transport };
+      }
+      const planned = HoldPlanSchema.safeParse({
+        intent_id: randomUUID(),
         subject: mutation.subject,
-        intent_id: planned.intent_id,
-        phase: 'reserved',
-        request: planned,
-        lease_id: lease,
-        due_at: foregroundLease,
-      })
-      .onConflictDoNothing();
-    if (reserved.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-    return { request: planned, batchDigest: null, transport };
-  });
+        predecessor_version: version.source_version,
+        mutation_digest: digest,
+        effects: plan.effects.map(({ kind, body }, index) => ({
+          kind,
+          body: {
+            ...body,
+            subject: mutation.subject,
+            operation_id: randomUUID(),
+            source_version: version.source_version + index + 1,
+          },
+        })),
+      }).data;
+      if (!planned) throw new WebAuthorityHoldUnavailable();
+      const reserved = await tx
+        .insert(uts_web_authority_intents)
+        .values({
+          subject: mutation.subject,
+          intent_id: planned.intent_id,
+          phase: 'reserved',
+          request: planned,
+          lease_id: lease,
+          due_at: foregroundLease,
+        })
+        .onConflictDoNothing();
+      if (reserved.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
+      return { request: planned, batchDigest: null, transport };
+    },
+    { database }
+  );
   if (!reservation) return null;
   const { request, batchDigest, transport } = reservation;
   const owns = intentOwner(request.intent_id, lease);
   if (suppliedTransport && !(await transport.ready())) {
     if (!batchDigest) {
-      await db
+      await database
         .delete(uts_web_authority_intents)
         .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
     }
@@ -362,7 +367,7 @@ export async function runHeldWebAuthorityMutation<Result>(
         prepared.error === 'version_conflict' ||
         prepared.error === 'intent_conflict'))
   ) {
-    await db
+    await database
       .delete(uts_web_authority_intents)
       .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
   }
@@ -376,7 +381,7 @@ export async function runHeldWebAuthorityMutation<Result>(
     throw new WebAuthorityHoldUnavailable();
   }
   if (!batchDigest) {
-    const acknowledged = await db
+    const acknowledged = await database
       .update(uts_web_authority_intents)
       .set({ phase: 'prepared', batch_digest: prepared.batch_digest })
       .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
@@ -386,7 +391,7 @@ export async function runHeldWebAuthorityMutation<Result>(
     // The provider write is irreversible and happens outside the source
     // transaction. Record custody first, so a failed or ambiguous call can
     // never be claimed as "nothing happened" and aborted by recovery.
-    const fenced = await db
+    const fenced = await database
       .update(uts_web_authority_intents)
       .set({ recovery_required: true })
       .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'prepared')));
@@ -401,7 +406,7 @@ export async function runHeldWebAuthorityMutation<Result>(
       throw new WebAuthorityHoldUnavailable();
     }
   }
-  const committed = await db.transaction(async tx => {
+  const committed = await database.transaction(async tx => {
     const actual = await mutation.plan(tx);
     if (!actual || mutationDigest(actual) !== request.mutation_digest)
       throw new WebAuthorityHoldUnavailable();

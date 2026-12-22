@@ -25,7 +25,11 @@ import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ADMISSION_HEADERS,
   BENCHMARK_ASSIGNMENT_HEADER,
-  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_HEADER,
+  BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
+  BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS,
+  BENCHMARK_CASE_INFERENCE_STS_PATH,
+  BENCHMARK_CASE_INFERENCE_URL_PATH,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
@@ -51,7 +55,7 @@ import type { Context, Hono } from 'hono';
 import * as z from 'zod';
 import { GOVERNED_ROUTE_TABLE, authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
-import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
+import { verifyCaseInferenceCapability } from './case-inference-capability';
 import {
   stsBrokerProof,
   readOptionalAutoRoutingBenchmarkSecret,
@@ -85,17 +89,17 @@ export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type Benchmark
 const ADMITTED_DRAIN_MAX_BYTES = 32 * 1024 * 1024;
 
 /** Request bodies are JSON; a larger body is not a benchmark case prompt. */
-export const CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const CASE_INFERENCE_BODY_MAX_BYTES = BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES;
 
 /** Most output (or thinking) tokens one case request may ask a provider to generate. */
-export const CASE_INFERENCE_MAX_OUTPUT_TOKENS = 128_000;
+export const CASE_INFERENCE_MAX_OUTPUT_TOKENS = BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS;
 
 /**
  * The gateway's single benchmark inference route. `api` travels in the request envelope so
  * one route serves all three native shapes.
  */
-export const CASE_INFERENCE_GATEWAY_PATH = `/api/gateway/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
-const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
+export const CASE_INFERENCE_GATEWAY_PATH = BENCHMARK_CASE_INFERENCE_URL_PATH;
+const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai${BENCHMARK_CASE_INFERENCE_STS_PATH}`;
 
 /**
  * A refusal that provably made no provider call, so another candidate may be tried. Every

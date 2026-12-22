@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
   SignableClaimsSchema,
+  SignableIdTokenBaseClaimsSchema,
   SignableIdTokenClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_ID_TOKEN_TYPE,
@@ -42,6 +43,7 @@ import {
   type SignerKeyEvent,
   type SignerState,
 } from '../keys/lifecycle';
+import { computeAtHash } from '../token/mint';
 import { dataCenter } from './data-center';
 import { KeyLock } from './key-lock';
 import { UTS_SIGNER_DO_CLASS, signerRpcIdentity, verifyDoRpcAuth } from './rpc-auth';
@@ -95,6 +97,13 @@ export type SignResult =
 export type SignManyResult =
   | { status: 'signed'; kid: string; tokens: string[] }
   | { status: 'refused'; reason: SignRefusal | 'invalid_batch' | 'invalid_continuation' }
+  | SigningUnavailable
+  | Misconfigured;
+
+/** One access-token batch and its OIDC ID token, signed with one key in one RPC. */
+export type SignManyWithIdTokenResult =
+  | { status: 'signed'; kid: string; tokens: string[]; idToken: string }
+  | { status: 'refused'; reason: SignRefusal | 'invalid_batch' }
   | SigningUnavailable
   | Misconfigured;
 
@@ -248,9 +257,9 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
  * One of the 16 UTS token signers (design 5.7). It generates its own keys and keeps them in its own
  * storage: token keys, and separate `ES384` keys that sign only ID and Logout Tokens of clients that
  * opted in to `ES384`. Workers RPC exposes every public method of the class, so the only public
- * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`,
- * `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is never sent over
- * RPC.
+ * members are `publicKeys`, `sign`, `signMany`, `signManyWithIdToken`, `signCommittedBatch`,
+ * `signIdToken`, `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is
+ * never sent over RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -381,6 +390,51 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   /**
+   * Signs the access-token claim sets of one mint and its OIDC ID token in one RPC. Access tokens
+   * always sign with the current token key; the ID token signs with the same key unless `options`
+   * asks for `ES384`, which signs it with the separate OIDC key, and explicit `ML-DSA-87` refuses
+   * while a draining `EdDSA` key is current. The ID token base claim set omits `at_hash`; the
+   * signer computes it from `tokens[0]` with the ID token key's algorithm and adds it before
+   * signing. Every claim set is admitted before anything is signed, and one invalid set refuses the
+   * entire batch.
+   */
+  async signManyWithIdToken(
+    claims: unknown,
+    idTokenClaims: unknown,
+    auth?: string,
+    options?: RelyingPartySignOptions
+  ): Promise<SignManyWithIdTokenResult> {
+    const denied = await this.#authorize('signManyWithIdToken', auth);
+    if (denied !== null) return denied;
+    const admitted = this.#admitBatch(claims);
+    if (!Array.isArray(admitted)) return admitted;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const idAdmission = this.#admitToken(idTokenClaims, nowSeconds, {
+      schema: SignableIdTokenBaseClaimsSchema,
+      maxLifetimeSeconds: UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    });
+    if (idAdmission.status === 'refused') return idAdmission;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const idRing = options?.alg === 'ES384' ? phase.oidc : phase;
+    const { kid: idKid, publicJwk: idPublicJwk } = idRing.state.current;
+    if (options?.alg !== undefined && idPublicJwk.alg !== options.alg) {
+      return { status: 'refused', reason: 'alg_mismatch' };
+    }
+    const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
+    const at_hash = await computeAtHash(tokens[0] ?? '', idPublicJwk.alg);
+    const idClaims = SignableIdTokenClaimsSchema.parse({ ...idAdmission.claims, at_hash });
+    const kid = phase.state.current.kid;
+    const idToken = await new SignJWT(idClaims)
+      .setProtectedHeader({ alg: idPublicJwk.alg, typ: UTS_ID_TOKEN_TYPE, kid: idKid })
+      .sign(idRing.signingKey);
+    return await this.#withPublishedKey(
+      idKid === kid ? kid : [kid, idKid],
+      () => ({ status: 'signed', kid, tokens, idToken }) as const
+    );
+  }
+
+  /**
    * Signs one OIDC Back-Channel Logout Token with the current key: compact JWS, header `alg`
    * (as `signIdToken`), `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this
    * environment's issuer, be issued now, and expire within 2 minutes. No access-token or ID-token
@@ -441,7 +495,9 @@ export class UtsSignerDO extends DurableObject<Env> {
     return await this.#continueIssuance(issuance.data, admitted, continuation);
   }
 
-  #admitBatch(claims: unknown): SignableClaims[] | Extract<SignManyResult, { status: 'refused' }> {
+  #admitBatch(
+    claims: unknown
+  ): SignableClaims[] | { status: 'refused'; reason: SignRefusal | 'invalid_batch' } {
     const batch = ClaimBatchSchema.safeParse(claims);
     if (!batch.success) return { status: 'refused', reason: 'invalid_batch' };
     const nowSeconds = Math.floor(Date.now() / 1000);
@@ -513,16 +569,20 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /** Linearize acceptance after crypto, without running crypto under the key lock. */
   #withPublishedKey<T>(
-    kid: string,
+    kid: string | readonly string[],
     finish: () => T
   ): T | SigningUnavailable | Promise<T | SigningUnavailable> {
+    const kids = typeof kid === 'string' ? [kid] : kid;
     const check = (): T | SigningUnavailable => {
       const phase = this.#settled();
       if (phase.status === 'refused') return { status: 'unavailable' };
-      const published = [phase.state, phase.oidc.state].some(
-        state =>
-          state.current.kid === kid ||
-          state.retired.some(key => key.kid === kid && key.publishedUntil > Date.now())
+      const now = Date.now();
+      const published = kids.every(target =>
+        [phase.state, phase.oidc.state].some(
+          state =>
+            state.current.kid === target ||
+            state.retired.some(key => key.kid === target && key.publishedUntil > now)
+        )
       );
       return published ? finish() : { status: 'unavailable' };
     };

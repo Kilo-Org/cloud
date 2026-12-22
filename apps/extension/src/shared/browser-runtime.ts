@@ -11,6 +11,7 @@ import {
   downloadsStoppedWithoutPermissionError,
   downloadTierOf,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOriginGranted,
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
@@ -170,6 +171,7 @@ export type BrowserToolRunOutcome =
 export interface BrowserEvalRunInput {
   readonly caller: BrowserCaller;
   readonly code: string;
+  readonly expectedOrigin: string;
   readonly tabId: number;
   readonly timeoutMs?: number;
 }
@@ -4301,7 +4303,12 @@ export const createBrowserRuntime = ({
       keptFiles,
       ...(step === undefined
         ? {}
-        : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+        : {
+            step: {
+              argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+              tool: step.toolName,
+            },
+          }),
       ...(stepToken === undefined ? {} : { stepToken }),
     });
   };
@@ -4355,7 +4362,12 @@ export const createBrowserRuntime = ({
         // The carrying call did not start the file: the CLI has to bind the token to the step that did.
         ...(step === undefined
           ? {}
-          : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+          : {
+              step: {
+                argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                tool: step.toolName,
+              },
+            }),
         ...(stepToken === undefined ? {} : { stepToken }),
       }
     );
@@ -4654,7 +4666,9 @@ export const createBrowserRuntime = ({
         const stepArgumentsRecord =
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
         const stepToolName = stepInput?.toolName ?? toolName;
-        const stepHash = hashBrowserToolArguments(stepArgumentsRecord);
+        const stepHash = hashStepTokenArguments(stepArgumentsRecord);
+        // The wire correlation hash stays CLI-compatible; tokens bind the SHA-256 digest above.
+        const wireStepHash = hashBrowserToolArguments(stepArgumentsRecord);
         const issueSensitiveToken = (
           sensitive: BrowserSensitiveStep,
           /** The tab the step ran on: a `browser_tabs new` step runs on the tab it opened. */
@@ -4706,7 +4720,12 @@ export const createBrowserRuntime = ({
               error: DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
               ...(step === undefined
                 ? {}
-                : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+                : {
+                    step: {
+                      argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                      tool: step.toolName,
+                    },
+                  }),
               stepToken: token,
             }
           );
@@ -4793,7 +4812,7 @@ export const createBrowserRuntime = ({
 
           return needsPermissionOutcome(preflight.failure.items, {
             // This call is the step: the same shape everywhere, so the CLI has one rule.
-            step: { argumentsHash: stepHash, tool: stepToolName },
+            step: { argumentsHash: wireStepHash, tool: stepToolName },
             ...(preflight.sensitive === undefined
               ? {}
               : { stepToken: issueSensitiveToken(preflight.sensitive) }),
@@ -5275,6 +5294,7 @@ export const createBrowserRuntime = ({
                 // The tab the step runs on, which for `browser_tabs new` is the tab it opened: the repeat lands there.
                 tabId: runTabId,
                 toolName: stepToolName,
+                wireArgumentHash: wireStepHash,
               }
             : undefined;
         /** The navigation this call sent, when it sent one: its expectation is re-dated at the settle's entry. */
@@ -5876,7 +5896,7 @@ export const createBrowserRuntime = ({
               ? {}
               : {
                   step: {
-                    argumentsHash: downloadStep.argumentHash,
+                    argumentsHash: downloadStep.wireArgumentHash ?? downloadStep.argumentHash,
                     tool: downloadStep.toolName,
                   },
                 }),
@@ -6153,9 +6173,16 @@ export const createBrowserRuntime = ({
   const evalInTab = async ({
     caller,
     code,
+    expectedOrigin,
     tabId,
     timeoutMs,
   }: BrowserEvalRunInput): Promise<EvalTabResult> => {
+    const normalizedExpectedOrigin = toBrowserOrigin(expectedOrigin);
+
+    if (normalizedExpectedOrigin === undefined) {
+      return { error: `Invalid expected origin for tab evaluation: ${expectedOrigin}.`, ok: false };
+    }
+
     if (responseInterceptPersistence !== undefined) {
       await interceptHydration.promise;
     }
@@ -6167,6 +6194,16 @@ export const createBrowserRuntime = ({
     }
 
     return runExclusive(tabId, async () => {
+      const tab = await tabProgressOf(tabId);
+      const tabOrigin = toBrowserOrigin(tab?.url);
+
+      if (tabOrigin === undefined || tabOrigin !== normalizedExpectedOrigin) {
+        return {
+          error: `Origin mismatch: expected ${normalizedExpectedOrigin}, got ${tabOrigin ?? 'unknown'}.`,
+          ok: false,
+        };
+      }
+
       if (caller.kind !== 'agent') {
         // Workflow page code owns the tab's downloads now: a leftover intercept would keep failing its responses.
         await disarmTabInterceptor(tabId);
@@ -6185,7 +6222,7 @@ export const createBrowserRuntime = ({
         return unreachable;
       }
 
-      return sessionFor(tabId).evaluateInTab(code, timeoutMs);
+      return sessionFor(tabId).evaluateInTab(code, timeoutMs, normalizedExpectedOrigin);
     });
   };
 

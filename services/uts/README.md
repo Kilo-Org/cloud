@@ -61,9 +61,9 @@ Each object:
 
 - generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
   (a trace would record bound SQL values);
-- exposes only `publicKeys`, `sign`, `signMany`, `signIdToken`, `signLogoutToken`,
-  `signCommittedBatch`, `removeKid` and the platform's `alarm`. Workers RPC serves every public
-  method of the class, so every other member is
+- exposes only `publicKeys`, `sign`, `signMany`, `signManyWithIdToken`, `signIdToken`,
+  `signLogoutToken`, `signCommittedBatch`, `removeKid` and the platform's `alarm`. Workers RPC
+  serves every public method of the class, so every other member is
   `#`-private, and no RPC method returns or accepts a signing key (`test/runtime/signer.test.ts`
   calls the other members through a stub and expects each call to fail);
 - refuses to create keys under any other name or in any other jurisdiction than its environment's,
@@ -94,8 +94,8 @@ Each object:
   second 30 days ahead). A retired key stays published for 1 hour and 10 minutes, until the last
   token it signed has been expired for 10 minutes. That is two alarms per 30-day cycle. A change
   whose alarm never ran (its retries ran out) is applied by the next `publicKeys`, `sign`,
-  `signMany`, `signCommittedBatch`, `signIdToken` or `signLogoutToken` call, and `publicKeys` also
-  sets a lost alarm again;
+  `signMany`, `signManyWithIdToken`, `signCommittedBatch`, `signIdToken` or `signLogoutToken`
+  call, and `publicKeys` also sets a lost alarm again;
 - removes a key at once with `removeKid(kid)`, a direct call, not an alarm. A removed current key
   is replaced by the published next key, which verifiers already hold, and a new next key is
   created to sign 30 days later; a removed next key is replaced by a new one published at least 7
@@ -418,14 +418,17 @@ statement records a `jti` only once the grant and the key match, so a caller wit
 key adds no row. A first-party refresh grant names its grant id (`kilo_rt_<grant id><32-byte
 secret>`), so the endpoint knows the grant and its signer before the statement. One call mints one
 access token per scope, up to 8, each with one audience; one `signMany` call to the signer the
-grant id picks signs all of them, and `issued_tokens` lists them. `UtsAccessTokenClaimsSchema` is
-the source of truth for the claims: the required claims `iss exp aud sub client_id iat jti scope
-env`, and the optional claims `org sso_org act req sid grant_exp grant_rev cloud_session
-decision_binding auth_time amr acr bot_user sandbox_grant root_session_id workflow_grant
-workflow_root workflow_source automation_runtime target dlg authorization_details bot_purpose
-bot_provider`. `acr` carries the sign-in's authentication level (`acrOfAmr`), and `bot_user` is
-`true` on bot tokens only. A dependency that does not answer gives 503 with
-`Retry-After`; a failure no retry fixes gives 500.
+grant id picks signs all of them, and `issued_tokens` lists them. An authorization-code exchange
+that chose an OIDC scope signs its access tokens and ID Token in one `signManyWithIdToken` call
+to the same signer, falling back to `signMany` plus `signIdToken` when the combined RPC answers
+`unavailable` (for example an older signer object during a rollout).
+`UtsAccessTokenClaimsSchema` is the source of truth for the claims: the required claims `iss exp
+aud sub client_id iat jti scope env`, and the optional claims `org sso_org act req sid grant_exp
+grant_rev cloud_session decision_binding auth_time amr acr bot_user sandbox_grant
+root_session_id workflow_grant workflow_root workflow_source automation_runtime target dlg
+authorization_details bot_purpose bot_provider`. `acr` carries the sign-in's authentication
+level (`acrOfAmr`), and `bot_user` is `true` on bot tokens only. A dependency that does not
+answer gives 503 with `Retry-After`; a failure no retry fixes gives 500.
 
 A refused grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type and
 the client kind (never the code, a token or a subject; a third-party client id is a caller-supplied
@@ -2978,7 +2981,9 @@ constraint.
 The mint still calls `signMany`. It can switch third-party exchanges and refreshes to retrying
 the same committed issuance only after the release that adds `signCommittedBatch` is live on
 all signers and is the rollback floor. A client that loses the HTTP response still needs to
-authorize again.
+authorize again. The OIDC combined signing call (`signManyWithIdToken`) likewise falls back to
+`signMany` plus `signIdToken` when the signer answers `unavailable`, so a mint Worker during a
+mixed-version rollout still completes exchanges against an older signer object.
 
 ### Hot-path index probes
 

@@ -38,6 +38,7 @@ import {
   glanceableScopeRefreshRequestSchema,
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
+  NOTIFICATION_PREFERENCE_COLUMNS,
   refreshGlanceableSessionsInputSchema,
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
@@ -733,19 +734,25 @@ export default NotificationsService;
  * (`agent_push_enabled` swallows it to `failed`; cloud-agent-session
  * surfaces it as `dispatch_failed`).
  */
+const USER_NOTIFICATION_PREFERENCE_SELECTION = {
+  agentPushEnabled: user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.agentUpdates],
+  agentAttentionEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.agentAttention],
+  sessionStatusEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.sessionStatus],
+  balanceAlertsEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.balanceAlerts],
+  spendAlertsEnabled: user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.spendAlerts],
+  securityFindingsEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.securityFindings],
+} as const;
+
 async function readPreferencesRow(
   db: ReturnType<typeof getWorkerDb>,
   userId: string
 ): Promise<UserNotificationPreferences | null> {
   const [row] = await db
-    .select({
-      agentPushEnabled: user_notification_preferences.agent_push_enabled,
-      agentAttentionEnabled: user_notification_preferences.agent_attention_enabled,
-      sessionStatusEnabled: user_notification_preferences.session_status_enabled,
-      balanceAlertsEnabled: user_notification_preferences.balance_alerts_enabled,
-      spendAlertsEnabled: user_notification_preferences.spend_alerts_enabled,
-      securityFindingsEnabled: user_notification_preferences.security_findings_enabled,
-    })
+    .select(USER_NOTIFICATION_PREFERENCE_SELECTION)
     .from(user_notification_preferences)
     .where(eq(user_notification_preferences.user_id, userId))
     .limit(1);
@@ -767,12 +774,7 @@ async function readPreferencesRows(
   const rows = await db
     .select({
       userId: user_notification_preferences.user_id,
-      agentPushEnabled: user_notification_preferences.agent_push_enabled,
-      agentAttentionEnabled: user_notification_preferences.agent_attention_enabled,
-      sessionStatusEnabled: user_notification_preferences.session_status_enabled,
-      balanceAlertsEnabled: user_notification_preferences.balance_alerts_enabled,
-      spendAlertsEnabled: user_notification_preferences.spend_alerts_enabled,
-      securityFindingsEnabled: user_notification_preferences.security_findings_enabled,
+      ...USER_NOTIFICATION_PREFERENCE_SELECTION,
     })
     .from(user_notification_preferences)
     .where(inArray(user_notification_preferences.user_id, userIds));

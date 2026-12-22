@@ -81,7 +81,7 @@ export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */
-export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = 600;
+export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS;
 /** Design 5.3: a browser session's idle lifetime. */
 export const UTS_BROWSER_SESSION_IDLE_SECONDS = 14 * 24 * 60 * 60;
 /** Design 5.3: a browser session's absolute lifetime, and its cookie's. */

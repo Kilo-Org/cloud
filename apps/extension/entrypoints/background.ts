@@ -329,6 +329,7 @@ export const handleTabDebuggerRequest = async ({
         result: await runtime.evalInTab({
           caller: request.caller,
           code: request.code,
+          expectedOrigin: request.expectedOrigin,
           tabId: request.tabId,
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
         }),

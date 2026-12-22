@@ -45,6 +45,7 @@ import {
 } from '@/lib/bot/cloud-agent-authorization';
 import { discordBotConsentUrl } from '@/lib/discord-bot/discord-bot-consent';
 import { z } from 'zod';
+import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 
 // Version string for API requests
 const DISCORD_BOT_VERSION = '5.0.0';
@@ -121,7 +122,7 @@ Your prompt to the agent should usually include:
 - If you can't proceed (missing repo, missing details, permissions), say what's missing and what you need next.`;
 
 const SPAWN_CLOUD_AGENT_GITHUB_REPO_PATTERN = /^[-a-zA-Z0-9_.]+\/[-a-zA-Z0-9_.]+$/;
-const SPAWN_CLOUD_AGENT_MODES = ['architect', 'code', 'ask', 'debug', 'orchestrator'] as const;
+const SPAWN_CLOUD_AGENT_MODES = DIRECT_CLOUD_AGENT_MODES;
 const SPAWN_CLOUD_AGENT_ARGS_SCHEMA = z.object({
   githubRepo: z.string().regex(SPAWN_CLOUD_AGENT_GITHUB_REPO_PATTERN),
   prompt: z.string(),

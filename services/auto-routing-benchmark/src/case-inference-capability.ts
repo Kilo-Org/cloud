@@ -2,7 +2,10 @@ import * as z from 'zod';
 import {
   BENCHMARK_CASE_CAPABILITY_SCOPE,
   BENCHMARK_CASE_CLOCK_SKEW_MS,
+  BENCHMARK_CASE_HEADER,
   BENCHMARK_CASE_MAX_ENCODED_LENGTH,
+  BENCHMARK_CASE_RESULT_HEADER,
+  BENCHMARK_CASE_RESULT_SCOPE,
   BENCHMARK_CASE_TTL_MS,
   BenchmarkCaseInvocationSchema,
   benchmarkCaseCapabilityParts,
@@ -11,7 +14,7 @@ import {
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 
-export const BENCHMARK_CASE_HEADER = 'x-kilo-benchmark-case';
+export { BENCHMARK_CASE_HEADER, BENCHMARK_CASE_RESULT_HEADER, BENCHMARK_CASE_RESULT_SCOPE };
 export const BENCHMARK_CASE_CAPABILITY_TTL_MS = BENCHMARK_CASE_TTL_MS;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -81,9 +84,6 @@ export async function verifyCaseInferenceCapability(
   }
   return null;
 }
-
-export const BENCHMARK_CASE_RESULT_HEADER = 'x-kilo-benchmark-case-result';
-export const BENCHMARK_CASE_RESULT_SCOPE = 'auto-routing-benchmark:case-result';
 
 export const BenchmarkCaseResultClaimSchema = z.object({
   runId: z.string().min(1).max(256),

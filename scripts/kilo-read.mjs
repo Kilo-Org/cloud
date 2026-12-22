@@ -31,6 +31,7 @@ import { POSTHOG_COMMANDS } from './kilo-read/posthog.mjs';
 import { R2_COMMANDS } from './kilo-read/r2.mjs';
 import { PYLON_COMMANDS } from './kilo-read/pylon.mjs';
 import { SENTRY_COMMANDS } from './kilo-read/sentry.mjs';
+import internalReadProxyCliContract from '../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
@@ -390,11 +391,17 @@ function parseSqlArgs(args, defaultOrigin) {
     maxRows:
       values['max-rows'] === undefined
         ? undefined
-        : integerOption(values['max-rows'], 'max-rows', { min: 1, max: 1000 }),
+        : integerOption(values['max-rows'], 'max-rows', {
+            min: internalReadProxyCliContract.bounds.db.minMaxRows,
+            max: internalReadProxyCliContract.bounds.db.maxMaxRows,
+          }),
     timeoutMs:
       values['timeout-ms'] === undefined
         ? undefined
-        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+        : integerOption(values['timeout-ms'], 'timeout-ms', {
+            min: internalReadProxyCliContract.bounds.db.minTimeoutMs,
+            max: internalReadProxyCliContract.bounds.db.maxTimeoutMs,
+          }),
     file: values.file,
     positional: positionals,
   };
@@ -412,7 +419,10 @@ function parseExplainArgs(args, defaultOrigin) {
     timeoutMs:
       values['timeout-ms'] === undefined
         ? undefined
-        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+        : integerOption(values['timeout-ms'], 'timeout-ms', {
+            min: internalReadProxyCliContract.bounds.db.minTimeoutMs,
+            max: internalReadProxyCliContract.bounds.db.maxTimeoutMs,
+          }),
     file: values.file,
     positional: positionals,
   };
@@ -437,7 +447,7 @@ export function parseCliArgs(argv) {
 // Local CLI memory bound on trimmed stdin/`--file` query text, matching the Worker's 64 KiB
 // request-body cap (`INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES`). Queries near this bound can
 // still exceed 64 KiB after JSON wrapping/escaping and be refused with 413 by the Worker.
-const MAX_INPUT_BYTES = 64 * 1024;
+const MAX_INPUT_BYTES = internalReadProxyCliContract.bounds.db.maxRequestBodyBytes;
 
 /**
  * Streaming whitespace-trimming byte limiter: discards leading/trailing whitespace without
@@ -713,7 +723,10 @@ function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
 // The Worker defaults to a 15s DB timeout (23s hard DB budget) plus admission/feed/eligibility
 // overhead.
 function dbClientTimeoutMs(opts) {
-  return (Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 15_000) + 30_000;
+  const timeoutMs = Number.isFinite(opts.timeoutMs)
+    ? opts.timeoutMs
+    : internalReadProxyCliContract.bounds.db.defaultTimeoutMs;
+  return timeoutMs + 30_000;
 }
 
 function dbPayload(kind, sql, opts) {
@@ -736,7 +749,10 @@ const DB_COMMANDS = {
     parseArgs: parseSqlArgs,
     async run(opts, client, stdout, { writeTabularResult: writeResult }) {
       const sql = await readQueryText(opts, 'kilo-read sql "SELECT 1"');
-      const body = await client.post('/v1/db/query', dbPayload('sql', sql, opts));
+      const body = await client.post(
+        internalReadProxyCliContract.paths.dbQuery,
+        dbPayload('sql', sql, opts)
+      );
       writeResult(body, opts, stdout);
     },
   },
@@ -747,7 +763,10 @@ const DB_COMMANDS = {
     parseArgs: parseExplainArgs,
     async run(opts, client, stdout) {
       const sql = await readQueryText(opts, 'kilo-read explain "SELECT 1"');
-      const body = await client.post('/v1/db/explain', dbPayload('explain', sql, opts));
+      const body = await client.post(
+        internalReadProxyCliContract.paths.dbExplain,
+        dbPayload('explain', sql, opts)
+      );
       stdout.write(`${stringifyForDisplay(body.plan, stdout)}\n`);
     },
   },

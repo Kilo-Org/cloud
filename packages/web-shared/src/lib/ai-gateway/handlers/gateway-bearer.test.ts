@@ -720,6 +720,12 @@ describe('gateway system-one route bearer policy', () => {
       kind: 'refused',
       auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
     });
+
+    const catalog = await resolveGatewayBearer(headers, 'catalog');
+    expect(catalog).toMatchObject({
+      kind: 'refused',
+      auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
+    });
   });
 
   test('runs bot-sa membership+status read in parallel with findUserById and refuses non-member or suspended service accounts', async () => {

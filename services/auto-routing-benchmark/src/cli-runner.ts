@@ -2,15 +2,16 @@ import { stripVTControlCharacters } from 'node:util';
 import * as z from 'zod';
 import {
   BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_HEADER,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_PROBE_BODY_MAX_BYTES,
   isBenchmarkCaseStopReason,
   resolveVariantIdentity,
   type BenchmarkCaseStopReason,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
-import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import type { PaidExecutionKey } from './scheduler';
 import { THROTTLE_DIAGNOSTIC, ToolEvidenceSchema, parseKiloRunEvents } from './kilo-events';
 import type { DeciderCase } from './datasets/decider-cases';
@@ -976,7 +977,7 @@ export const PROBE_GATEWAY_ENDPOINTS = BENCHMARK_INFERENCE_APIS;
 export type ProbeGatewayEndpoint = BenchmarkInferenceApi;
 
 const PROBE_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
-export const PROBE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const PROBE_BODY_MAX_BYTES = BENCHMARK_PROBE_BODY_MAX_BYTES;
 // One path segment in the organization catalog route, never a traversal or an encoding.
 const SAFE_ORGANIZATION_ID = /^[A-Za-z0-9._-]+$/;
 

@@ -290,4 +290,56 @@ describe('axiom-deploy-annotation script', () => {
       assert.match(result.stdout, /token or org id is invalid/, JSON.stringify(orgId));
     }
   });
+
+  test('accepts lowercase hex SHAs at the minimum and maximum lengths', () => {
+    const cases = [
+      { sha: '0123456', shortSha: '0123456' },
+      { sha: '0123456789abcdef'.repeat(4), shortSha: '01234567' },
+    ];
+    for (const { sha, shortSha } of cases) {
+      const { result, args, count, sleeps } = runAnnotate({ ...BASE_ENV, INPUT_SHA: sha });
+      assert.equal(result.status, 0, `${sha.length}: ${result.stdout}${result.stderr}`);
+      assert.equal(count, '1', `${sha.length}-char SHA must post one annotation`);
+      assert.deepEqual(sleeps, []);
+      assert.doesNotMatch(result.stdout, /::warning::/, `${sha.length}-char SHA must not warn`);
+      assert.match(
+        result.stdout,
+        new RegExp(`Created Axiom annotation for kilo-app deployment ${shortSha}`)
+      );
+      const payload = JSON.parse(args.split('\n').find(line => line.startsWith('{')));
+      assert.equal(payload.title, `kilo-app · ${shortSha}`);
+      assert.equal(payload.description, `service=kilo-app sha=${sha} version=1.2.3`);
+    }
+  });
+
+  test('rejects empty, malformed, wrong-case, and out-of-range SHAs without posting', () => {
+    const unsetEnv = { ...BASE_ENV };
+    delete unsetEnv.INPUT_SHA;
+    const invalidShas = [
+      ['', ''],
+      ['unset', undefined],
+      ['6-char', 'abcdef'],
+      ['65-char', 'a'.repeat(65)],
+      ['uppercase', 'ABCDEF1'],
+      ['mixed case', 'abcdefA'],
+      ['non-hex', 'abcdefg'],
+      ['leading space', ' abcdef1'],
+      ['trailing space', 'abcdef1 '],
+      ['internal space', 'abc def1'],
+      ['trailing newline', 'abcdef1\n'],
+      ['embedded newline', 'abc\ndef1'],
+      ['tab', 'abcdef1\t'],
+    ];
+    for (const [label, sha] of invalidShas) {
+      const env = sha === undefined ? unsetEnv : { ...BASE_ENV, INPUT_SHA: sha };
+      const { result, count } = runAnnotate(env);
+      assert.equal(result.status, 0, `${label}: ${result.stdout}${result.stderr}`);
+      assert.equal(count, '', `${label} SHA must not call Axiom`);
+      assert.match(
+        result.stdout,
+        /::warning::Skipping deployment annotation because the SHA is invalid/,
+        `${label}: ${result.stdout}`
+      );
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RuntimeAuthorizationSchema,
   type RuntimeAuthorization,
@@ -115,6 +115,10 @@ const token = {
 
 beforeEach(() => request.mockReset());
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('sandbox grant selection', () => {
   it('serves only the gateway', () => {
     expect(sandboxGrantScope(env, 'kilo-gateway')).toBe('kilo-gateway:inference');
@@ -208,6 +212,7 @@ describe('admitSandboxGrant', () => {
       },
       undefined,
       'DELETE',
+      { signal: expect.any(AbortSignal) },
     ]);
   });
 
@@ -357,6 +362,7 @@ describe('a lost issue answer', () => {
       },
       undefined,
       'DELETE',
+      { signal: expect.any(AbortSignal) },
     ]);
   });
 
@@ -457,6 +463,60 @@ describe('retireSandboxGrants', () => {
     }
     request.mockResolvedValueOnce({ status: 'ok', body: null });
     expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBeNull();
+  });
+
+  it('bounds total retirement work and preserves unattempted and unconfirmed ends', async () => {
+    vi.useFakeTimers();
+    const storage = memory();
+    const bindings = [0, 1, 2].map(index => ({
+      sessionKey: `session-1:${index}`,
+      sub: 'user-1',
+      org: null,
+      authorizationId: authorization().id,
+      allocationId: `alloc-${index}`,
+      attemptId: 'attempt-1',
+      grantId: GRANT,
+      expiresAt: EXPIRES * 1000,
+    }));
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 3,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    let calls = 0;
+    request.mockImplementation((...args) => {
+      calls++;
+      const options = args[6] as { signal?: AbortSignal } | undefined;
+      if (calls === 1) {
+        return new Promise(resolve =>
+          setTimeout(() => resolve({ status: 'ok', body: null }), 3_000)
+        );
+      }
+      const signal = options?.signal;
+      if (signal === undefined) return Promise.resolve({ status: 'unavailable' });
+      return new Promise(resolve => {
+        if (signal.aborted) {
+          resolve({ status: 'unavailable' });
+          return;
+        }
+        signal.addEventListener('abort', () => resolve({ status: 'unavailable' }), { once: true });
+      });
+    });
+    const retiring = retireSandboxGrants({ env, storage, all: false, now: NOW });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await retiring).toBe(NOW + 60_000);
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [bindings[1], bindings[2]],
+      retryAt: NOW + 60_000,
+    });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('does nothing without a grant', async () => {

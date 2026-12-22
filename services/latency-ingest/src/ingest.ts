@@ -1,4 +1,11 @@
-import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import {
+  APP_PLATFORM_HEADER,
+  APP_VERSION_HEADER,
+  APP_VERSION_MAX_LENGTH,
+  isAppVersion,
+  isKnownPlatform,
+  isVersionBelow,
+} from '@kilocode/app-shared/app-version';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -17,9 +24,7 @@ export const MAX_BATCH_SAMPLES = 50;
  * as `1.0.13`, so the cap only bounds the shape of the caller-supplied value
  * and cannot reject a real build.
  */
-export const MAX_VERSION_LENGTH = 32;
-
-const VERSION_PATTERN = /^\d+(\.\d+)*$/;
+export const MAX_VERSION_LENGTH = APP_VERSION_MAX_LENGTH;
 
 /** Recorded when the platform header is absent or not a known platform. */
 const UNKNOWN_PLATFORM = 'unknown';
@@ -241,20 +246,19 @@ async function routeLatencyIngest(
     return { response: errorResponse(authFailure), dimensions: null };
   }
 
-  const version = request.headers.get('x-kilo-app-version');
+  const version = request.headers.get(APP_VERSION_HEADER);
   if (
     !version ||
     version.length > MAX_VERSION_LENGTH ||
-    !VERSION_PATTERN.test(version) ||
+    !isAppVersion(version) ||
     isVersionBelow(version, deps.minAppVersion)
   ) {
     return { response: errorResponse(403), dimensions: null };
   }
 
-  const platformHeader = request.headers.get('x-kilo-app-platform');
+  const platformHeader = request.headers.get(APP_PLATFORM_HEADER);
   const dimensions: ClientDimensions = {
-    platform:
-      platformHeader === 'ios' || platformHeader === 'android' ? platformHeader : UNKNOWN_PLATFORM,
+    platform: isKnownPlatform(platformHeader) ? platformHeader : UNKNOWN_PLATFORM,
     version,
   };
 

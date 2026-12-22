@@ -113,40 +113,62 @@ const ClientAudienceSchema = z
   );
 
 /**
+ * The base claims of a UTS ID token, before the signer adds `at_hash`: `iss sub aud iat exp
+ * auth_time amr acr nonce email email_verified`. `aud` is the client's URL `client_id`, never a
+ * UTS service name, so no access-token verifier accepts an ID token and no ID-token claim set
+ * passes `SignableClaimsSchema`. `email` and `email_verified` come only with the `email` scope,
+ * and always together. `amr` holds only IANA-registered RFC 8176 values and is absent when no
+ * registered value applies.
+ */
+const idTokenBaseShape = {
+  iss: z.url(),
+  sub: z.string().min(1).max(255),
+  aud: ClientAudienceSchema,
+  iat: IdTokenNumericDateSchema,
+  exp: IdTokenNumericDateSchema,
+  auth_time: IdTokenNumericDateSchema,
+  // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
+  // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
+  amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  acr: UtsAcrSchema.optional(),
+  // Matches the `authorization_codes_nonce_check` the nonce was stored under.
+  nonce: z
+    .string()
+    .min(1)
+    .max(512)
+    .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
+    .optional(),
+  /** OIDC Back-Channel Logout 1.0 §3: session identifier matching Logout Token `sid`. */
+  sid: z.string().min(1).max(255).optional(),
+  email: z.string().min(1).optional(),
+  email_verified: z.boolean().optional(),
+};
+
+export const SignableIdTokenBaseClaimsSchema = z
+  .strictObject(idTokenBaseShape)
+  .refine(
+    claims =>
+      claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    'id_token lifetime must be 1..600s'
+  )
+  .refine(
+    claims => (claims.email === undefined) === (claims.email_verified === undefined),
+    'email and email_verified come together'
+  );
+export type SignableIdTokenBaseClaims = z.infer<typeof SignableIdTokenBaseClaimsSchema>;
+
+/**
  * The claims of a UTS ID token, exactly (OIDC Core 2 and 3.1.3.6): `iss sub aud iat exp auth_time
  * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
- * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
- * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
- * `SignableClaimsSchema`. `at_hash` is the base64url left half of the signing algorithm's hash: 32
- * octets of SHAKE256 (64-byte output) for `ML-DSA-87` or of SHA-512 for `EdDSA` (OpenID Connect
- * Token Hash Algorithms, table 1), 24 octets of SHA-384 for `ES384` (OIDC Core 3.1.3.6).
- * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
- * only IANA-registered RFC 8176 values and is absent when no registered value applies.
+ * minted before UTS emitted it still verifies. `at_hash` is the base64url left half of the signing
+ * algorithm's hash: 32 octets of SHAKE256 (64-byte output) for `ML-DSA-87` or of SHA-512 for
+ * `EdDSA` (OpenID Connect Token Hash Algorithms, table 1), 24 octets of SHA-384 for `ES384` (OIDC
+ * Core 3.1.3.6).
  */
 export const SignableIdTokenClaimsSchema = z
   .strictObject({
-    iss: z.url(),
-    sub: z.string().min(1).max(255),
-    aud: ClientAudienceSchema,
-    iat: IdTokenNumericDateSchema,
-    exp: IdTokenNumericDateSchema,
-    auth_time: IdTokenNumericDateSchema,
-    // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
-    // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
-    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
-    acr: UtsAcrSchema.optional(),
-    // Matches the `authorization_codes_nonce_check` the nonce was stored under.
-    nonce: z
-      .string()
-      .min(1)
-      .max(512)
-      .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
-      .optional(),
+    ...idTokenBaseShape,
     at_hash: z.string().regex(/^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9_-]{32})$/),
-    /** OIDC Back-Channel Logout 1.0 §3: session identifier matching Logout Token `sid`. */
-    sid: z.string().min(1).max(255).optional(),
-    email: z.string().min(1).optional(),
-    email_verified: z.boolean().optional(),
   })
   .refine(
     claims =>

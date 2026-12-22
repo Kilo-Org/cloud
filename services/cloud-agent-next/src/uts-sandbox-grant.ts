@@ -285,6 +285,7 @@ export async function retireSandboxGrants(input: {
   storage: Storage;
   all: boolean;
   now?: number;
+  budgetMs?: number;
 }): Promise<number | null> {
   const now = input.now ?? Date.now();
   let state = await readState(input.storage);
@@ -293,25 +294,39 @@ export async function retireSandboxGrants(input: {
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, state);
   }
   if (state.retiring.length === 0) return null;
+  const budget = new AbortController();
+  const budgetMs = input.budgetMs ?? 5_000;
+  const timer = budgetMs > 0 ? setTimeout(() => budget.abort(), budgetMs) : undefined;
+  if (budgetMs <= 0) budget.abort();
   const left: Binding[] = [];
-  for (const binding of state.retiring) {
-    // The end names the reserved key and binding, so it also retires a key whose issue answer was
-    // lost or never written: UTS refuses any later issue for it.
-    const answer = await requestUtsLocalCredential(
-      input.env,
-      UTS_SANDBOX_GRANT_PATH,
-      UTS_SANDBOX_GRANT_ISSUE_SCOPE,
-      {
-        session_id: binding.sessionKey,
-        authorization_id: binding.authorizationId,
-        allocation_id: binding.allocationId,
-      } satisfies SandboxGrantEndRequest,
-      input.ctx,
-      'DELETE'
-    );
-    // Only 204 confirms the key is retired. Every refusal, the caller's or the issuer's, keeps the
-    // end queued for a retry.
-    if (answer.status !== 'ok') left.push(binding);
+  try {
+    for (let index = 0; index < state.retiring.length; index++) {
+      if (budget.signal.aborted) {
+        left.push(...state.retiring.slice(index));
+        break;
+      }
+      const binding = state.retiring[index];
+      // The end names the reserved key and binding, so it also retires a key whose issue answer was
+      // lost or never written: UTS refuses any later issue for it.
+      const answer = await requestUtsLocalCredential(
+        input.env,
+        UTS_SANDBOX_GRANT_PATH,
+        UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+        {
+          session_id: binding.sessionKey,
+          authorization_id: binding.authorizationId,
+          allocation_id: binding.allocationId,
+        } satisfies SandboxGrantEndRequest,
+        input.ctx,
+        'DELETE',
+        { signal: budget.signal }
+      );
+      // Only 204 confirms the key is retired. Every refusal, the caller's or the issuer's, keeps the
+      // end queued for a retry.
+      if (answer.status !== 'ok') left.push(binding);
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
   const retryAt = left.length === 0 ? null : now + RETRY_MS;
   await input.storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, retiring: left, retryAt });

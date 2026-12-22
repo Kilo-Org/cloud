@@ -26,6 +26,7 @@ const DEFAULT_MAX_QUEUED = 500;
 /** Leaves headroom under the route's five-minute `maxDuration`. */
 const DEFAULT_BUDGET_MS = 4 * 60 * 1000;
 const PENDING_BATCH_SIZE = 100;
+const DEFAULT_DELETE_CONCURRENCY = 10;
 
 export type AnthropicUserProfileCleanupCounts =
   | { skipped: true }
@@ -239,10 +240,12 @@ export async function runAnthropicUserProfileCleanup({
   now = new Date(),
   maxQueued = DEFAULT_MAX_QUEUED,
   budgetMs = DEFAULT_BUDGET_MS,
+  deleteConcurrency = DEFAULT_DELETE_CONCURRENCY,
 }: {
   now?: Date;
   maxQueued?: number;
   budgetMs?: number;
+  deleteConcurrency?: number;
 } = {}): Promise<AnthropicUserProfileCleanupCounts> {
   if (!isClaudeOperatorConfigured()) return { skipped: true };
 
@@ -319,6 +322,9 @@ export async function runAnthropicUserProfileCleanup({
 
   // Each pending delete is attempted at most once per run.
   const runStartedAt = new Date(startedAt).toISOString();
+  const concurrency = Number.isNaN(deleteConcurrency)
+    ? DEFAULT_DELETE_CONCURRENCY
+    : Math.max(1, Math.floor(deleteConcurrency));
   while (Date.now() < deadline) {
     const pending = await db
       .select({
@@ -338,26 +344,47 @@ export async function runAnthropicUserProfileCleanup({
       .orderBy(asc(anthropic_user_profile_deletions.queued_at))
       .limit(PENDING_BATCH_SIZE);
     if (pending.length === 0) break;
-    for (const job of pending) {
-      if (Date.now() >= deadline) break;
-      let deleted = false;
-      try {
-        await deleteAnthropicUserProfile(job.userProfileId);
-        deleted = true;
-        counts.deleted++;
-      } catch (error) {
-        counts.failed++;
-        reportFailure('failed to delete profile', job.userProfileId, error);
-      }
+    const succeededIds: string[] = [];
+    const failedIds: string[] = [];
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, pending.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (Date.now() < deadline) {
+          const job = pending[nextIndex++];
+          if (!job) break;
+          try {
+            await deleteAnthropicUserProfile(job.userProfileId);
+            succeededIds.push(job.id);
+            counts.deleted++;
+          } catch (error) {
+            failedIds.push(job.id);
+            counts.failed++;
+            reportFailure('failed to delete profile', job.userProfileId, error);
+          }
+        }
+      })
+    );
+    const attemptedAt = new Date().toISOString();
+    if (succeededIds.length > 0) {
       await db
         .update(anthropic_user_profile_deletions)
         .set({
           attempt_count: sql`${anthropic_user_profile_deletions.attempt_count} + 1`,
           // App time, like `runStartedAt`, so clock skew cannot retry it within this run.
-          last_attempt_at: new Date().toISOString(),
-          ...(deleted ? { deleted_at: sql`now()` } : {}),
+          last_attempt_at: attemptedAt,
+          deleted_at: sql`now()`,
         })
-        .where(eq(anthropic_user_profile_deletions.id, job.id));
+        .where(inArray(anthropic_user_profile_deletions.id, succeededIds));
+    }
+    if (failedIds.length > 0) {
+      await db
+        .update(anthropic_user_profile_deletions)
+        .set({
+          attempt_count: sql`${anthropic_user_profile_deletions.attempt_count} + 1`,
+          last_attempt_at: attemptedAt,
+        })
+        .where(inArray(anthropic_user_profile_deletions.id, failedIds));
     }
     if (pending.length < PENDING_BATCH_SIZE) break;
   }

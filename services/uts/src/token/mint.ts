@@ -22,16 +22,22 @@ import {
   signerRpcIdentity,
 } from '../dos/rpc-auth';
 import { getSignerStub } from '../dos/stubs';
-import type { RelyingPartySignOptions, SignManyResult, SignResult } from '../dos/UtsSignerDO';
+import type {
+  RelyingPartySignOptions,
+  SignManyResult,
+  SignManyWithIdTokenResult,
+  SignResult,
+} from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
 import { rfc8176AmrOf } from '../keys/amr';
 import { type IdTokenSigningAlg, isIdTokenSigningAlg } from '../keys/ed25519';
 import { shake256 } from '../keys/shake256';
 import {
+  type SignableIdTokenBaseClaims,
   type SignableIdTokenClaims,
   type SignableLogoutTokenClaims,
-  SignableIdTokenClaimsSchema,
+  SignableIdTokenBaseClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
@@ -169,6 +175,18 @@ export function signerAccess(
   };
 }
 
+export type SignWithIdTokenOutcome =
+  | { status: 'signed'; tokens: string[]; idToken: string }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason?: string };
+
+export type SignWithIdTokenAccess = (
+  grantId: string,
+  claims: readonly UtsAccessTokenClaims[],
+  idClaims: SignableIdTokenBaseClaims,
+  options?: RelyingPartySignOptions
+) => Promise<SignWithIdTokenOutcome>;
+
 /** Reads the signing algorithm from a compact JWS header, falling back to `EdDSA` if unparsable. */
 export function signingAlgOfJwt(jwt: string): IdTokenSigningAlg {
   try {
@@ -211,10 +229,24 @@ export async function idTokenClaims(
   nowSeconds: number,
   alg: IdTokenSigningAlg
 ): Promise<SignableIdTokenClaims> {
-  const atHash = await computeAtHash(accessToken, alg);
+  const base = idTokenBaseClaims(config, clientId, minted, nowSeconds);
+  return { ...base, at_hash: await computeAtHash(accessToken, alg) };
+}
+
+/**
+ * The ID Token base claims of an authorization code exchange that chose an OIDC scope (per OpenID
+ * Connect Core), before the signer binds `at_hash` to the access token. `amr` carries the sign-in's
+ * RFC 8176 values, never the UTS method names access tokens carry.
+ */
+export function idTokenBaseClaims(
+  config: UtsConfig,
+  clientId: string,
+  minted: Minted,
+  nowSeconds: number
+): SignableIdTokenBaseClaims {
   const oidc = minted.oidc;
   const amr = rfc8176AmrOf(minted.amr);
-  return SignableIdTokenClaimsSchema.parse({
+  return SignableIdTokenBaseClaimsSchema.parse({
     iss: config.endpoints.issuer,
     sub: minted.subjectId,
     aud: clientId,
@@ -225,11 +257,71 @@ export async function idTokenClaims(
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
     ...(oidc?.sid == null ? {} : { sid: oidc.sid }),
-    at_hash: atHash,
     ...(oidc?.email == null
       ? {}
       : { email: oidc.email.address, email_verified: oidc.email.verified }),
   });
+}
+
+/** Signs one access-token batch and its OIDC ID token in one signer RPC. */
+export function signerWithIdTokenAccess(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): SignWithIdTokenAccess {
+  return async (grantId, claims, idClaims, options) => {
+    const signer = signerForGrant(grantId);
+    let result: SignManyWithIdTokenResult;
+    try {
+      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_SIGNER_DO_CLASS,
+          method: 'signManyWithIdToken',
+          object: signerRpcIdentity(config, signer),
+        })
+      );
+      if (auth === 'unavailable') return { status: 'unavailable' };
+      result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(
+          getSignerStub(env, config, signer, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).signManyWithIdToken(claims, idClaims, auth, options)
+        )
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.mint.sign_with_id_token_failed',
+          signer,
+          error: String(error),
+        })
+      );
+      return { status: 'unavailable' };
+    }
+    if (result.status === 'signed') {
+      if (options?.alg !== undefined && signingAlgOfJwt(result.idToken) !== options.alg) {
+        console.error(
+          JSON.stringify({ event: 'uts.mint.sign_with_id_token_alg_mismatch', signer })
+        );
+        return { status: 'unavailable' };
+      }
+      return { status: 'signed', tokens: result.tokens, idToken: result.idToken };
+    }
+    if (result.status === 'unavailable') return result;
+    if (result.status === 'refused' && result.reason === 'alg_mismatch') {
+      console.error(JSON.stringify({ event: 'uts.mint.sign_with_id_token_alg_mismatch', signer }));
+      return { status: 'unavailable' };
+    }
+    console.error(
+      JSON.stringify({
+        event: 'uts.mint.sign_with_id_token_refused',
+        signer,
+        reason: result.reason,
+      })
+    );
+    return { status: 'misconfigured', reason: result.reason };
+  };
 }
 
 /**

@@ -1708,3 +1708,17 @@ describe('stored skill companion paths', () => {
     ).toThrow();
   });
 });
+
+describe('stored MCP timeout tolerance', () => {
+  it('keeps parsing metadata whose server carries a legacy fractional timeout', () => {
+    const server = { type: 'remote' as const, url: 'https://example.test/mcp', timeout: 1.5 };
+    const parsed = parseSessionMetadata({
+      metadataSchemaVersion: 2 as const,
+      identity: { sessionId: 'workspace_stored_mcp', userId: 'user_stored_mcp' },
+      auth: {},
+      lifecycle: { version: 1, timestamp: 1 },
+      profile: { mcpServers: { remote: server } },
+    });
+    expect(parsed.profile?.mcpServers?.remote).toEqual(server);
+  });
+});

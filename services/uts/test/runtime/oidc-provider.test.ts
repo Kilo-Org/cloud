@@ -181,9 +181,15 @@ async function oidcSignIn(
     amr?: readonly string[];
     tokenConfig?: UtsConfig;
     signedResponseAlg?: 'ES384';
+    omitCombinedSigning?: boolean;
   } = {}
 ) {
-  const { amr = ['passkey'], tokenConfig = config, signedResponseAlg } = options;
+  const {
+    amr = ['passkey'],
+    tokenConfig = config,
+    signedResponseAlg,
+    omitCombinedSigning = false,
+  } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
   let storedNonce: string | null = null;
@@ -227,6 +233,7 @@ async function oidcSignIn(
     oauthDeps(grants.access, {
       config: tokenConfig,
       signIdToken: idTokenSignerAccess(env, config),
+      ...(omitCombinedSigning ? { signWithIdToken: undefined } : {}),
     })
   );
   expect(tokenResponse.status).toBe(200);
@@ -402,6 +409,7 @@ describe('OIDC authorization code flow', () => {
 
     const idToken = body.id_token ?? '';
     expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'ML-DSA-87', typ: 'JWT' });
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
     const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
       audience: CLIENT_ID,
@@ -447,51 +455,67 @@ describe('OIDC authorization code flow', () => {
     expect(edHash).toBe(Buffer.from(sha512.subarray(0, 32)).toString('base64url'));
   });
 
-  it('signs the ID Token with ES384 and a SHA-384 at_hash for a client that opted in, and logs it', async () => {
-    const logs = vi.spyOn(console, 'log');
-    try {
-      const { body } = await oidcSignIn({ signedResponseAlg: 'ES384' });
-      const idToken = body.id_token ?? '';
-      const header = decodeProtectedHeader(idToken);
-      expect(header).toMatchObject({ alg: 'ES384', typ: 'JWT' });
-      expect(header.kid).toMatch(/^uts-oidc-\d{2}-/);
-      const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
-        issuer: ISSUER,
-        audience: CLIENT_ID,
-        typ: 'JWT',
-        algorithms: ['ES384'],
-      });
-      // OIDC Core 3.1.3.6: the leftmost 192 bits of the SHA-384 hash.
-      const digest = new Uint8Array(
-        await crypto.subtle.digest('SHA-384', new TextEncoder().encode(body.access_token))
-      );
-      expect(payload.at_hash).toBe(Buffer.from(digest.subarray(0, 24)).toString('base64url'));
-      expect(payload.nonce).toBe('n1');
-      // Only the ID Token changes: every access token keeps the token key.
-      for (const token of body.issued_tokens) {
-        const tokenHeader = decodeProtectedHeader(token.access_token);
-        expect(tokenHeader.alg).toBe('ML-DSA-87');
-        expect(tokenHeader.kid).toMatch(/^uts-token-/);
-      }
-      const legacyLines = () =>
-        logs.mock.calls.filter(([line]) => String(line).includes('uts.oidc.legacy_alg_used'));
-      expect(legacyLines()).toEqual([
-        [
-          JSON.stringify({
-            event: 'uts.oidc.legacy_alg_used',
-            tokenKind: 'id_token',
-            alg: 'ES384',
-            clientId: CLIENT_ID,
-          }),
-        ],
-      ]);
-      logs.mockClear();
-      await oidcSignIn();
-      expect(legacyLines()).toEqual([]);
-    } finally {
-      logs.mockRestore();
-    }
+  it('keeps the OIDC flow working when the combined signer is absent', async () => {
+    const { body } = await oidcSignIn({ omitCombinedSigning: true });
+    const idToken = body.id_token ?? '';
+    const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+      issuer: ISSUER,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ML-DSA-87', 'EdDSA'],
+    });
+    expect(payload.at_hash).toBe(await computeAtHash(body.access_token, 'ML-DSA-87'));
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
   });
+
+  it.each([false, true])(
+    'signs the ID Token with ES384 and a SHA-384 at_hash for a client that opted in, and logs it (omitCombinedSigning=%s)',
+    async omitCombinedSigning => {
+      const logs = vi.spyOn(console, 'log');
+      try {
+        const { body } = await oidcSignIn({ signedResponseAlg: 'ES384', omitCombinedSigning });
+        const idToken = body.id_token ?? '';
+        const header = decodeProtectedHeader(idToken);
+        expect(header).toMatchObject({ alg: 'ES384', typ: 'JWT' });
+        expect(header.kid).toMatch(/^uts-oidc-\d{2}-/);
+        const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+          issuer: ISSUER,
+          audience: CLIENT_ID,
+          typ: 'JWT',
+          algorithms: ['ES384'],
+        });
+        // OIDC Core 3.1.3.6: the leftmost 192 bits of the SHA-384 hash.
+        const digest = new Uint8Array(
+          await crypto.subtle.digest('SHA-384', new TextEncoder().encode(body.access_token))
+        );
+        expect(payload.at_hash).toBe(Buffer.from(digest.subarray(0, 24)).toString('base64url'));
+        expect(payload.nonce).toBe('n1');
+        // Only the ID Token changes: every access token keeps the token key.
+        for (const token of body.issued_tokens) {
+          const tokenHeader = decodeProtectedHeader(token.access_token);
+          expect(tokenHeader.alg).toBe('ML-DSA-87');
+          expect(tokenHeader.kid).toMatch(/^uts-token-/);
+        }
+        const legacyLines = () =>
+          logs.mock.calls.filter(([line]) => String(line).includes('uts.oidc.legacy_alg_used'));
+        expect(legacyLines()).toEqual([
+          [
+            JSON.stringify({
+              event: 'uts.oidc.legacy_alg_used',
+              tokenKind: 'id_token',
+              alg: 'ES384',
+              clientId: CLIENT_ID,
+            }),
+          ],
+        ]);
+        logs.mockClear();
+        await oidcSignIn({ omitCombinedSigning });
+        expect(legacyLines()).toEqual([]);
+      } finally {
+        logs.mockRestore();
+      }
+    }
+  );
 
   it('ignores the standard OIDC scopes UTS does not serve beside openid, and only there', async () => {
     const authorizeScope = async (scope: string) => {

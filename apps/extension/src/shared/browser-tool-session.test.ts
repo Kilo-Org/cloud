@@ -11,6 +11,7 @@ import {
   MAX_BROWSER_TOOL_REFS,
   createBrowserToolSession,
   getFirefoxUnsupportedToolError,
+  resolveScriptingTabNavigation,
 } from './browser-tool-session';
 import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
@@ -1062,6 +1063,82 @@ describe('browser tool session', () => {
     expect(messages).toHaveLength(MAX_BROWSER_TOOL_CONSOLE_MESSAGES);
     expect(messages.at(-1)?.text).toBe(`line ${extraCount - 1}`);
     expect(messages.some(message => message.text === 'line 0')).toBe(false);
+  });
+
+  it('scopes console messages by top-level navigation origin and keeps them across subframe navigation', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    const log = (text: string) => {
+      debuggerApi.emitEvent(7, 'Runtime.consoleAPICalled', {
+        args: [{ type: 'string', value: text }],
+        type: 'log',
+      });
+    };
+
+    log('before subframe navigation');
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { parentId: 'frame-1', url: 'https://example.com/frame' },
+    });
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'before subframe navigation',
+    ]);
+
+    log('before same-origin navigation');
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://example.com',
+        url: 'https://example.com/next',
+      },
+    });
+    expect(session.consoleMessages()).toStrictEqual([]);
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'before subframe navigation',
+      'before same-origin navigation',
+    ]);
+
+    log('after same-origin navigation');
+    expect(session.consoleMessages().map(message => message.text)).toStrictEqual([
+      'after same-origin navigation',
+    ]);
+    await expect(session.callTool('browser_console_messages', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '[log] after same-origin navigation',
+    });
+    await expect(
+      session.callTool('browser_console_messages', { all: true })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '[log] before subframe navigation',
+        '[log] before same-origin navigation',
+        '[log] after same-origin navigation',
+      ].join('\n'),
+    });
+
+    log('before cross-origin navigation');
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://other.example',
+        url: 'https://other.example/',
+      },
+    });
+    expect(session.consoleMessages({ all: true })).toStrictEqual([]);
+
+    log('after cross-origin navigation');
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'after cross-origin navigation',
+    ]);
+
+    log('before document update');
+    debuggerApi.emitEvent(7, 'DOM.documentUpdated', {});
+    expect(session.consoleMessages()).toStrictEqual([]);
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'after cross-origin navigation',
+      'before document update',
+    ]);
   });
 
   it('keys network requests by requestId and merges request, response and finish events', async () => {
@@ -2797,6 +2874,41 @@ describe('browser tool session scripting backend', () => {
     await expect(session.callTool('browser_click', { target: 'e1' })).resolves.toStrictEqual({
       error: STALE_REF_ERROR,
       ok: false,
+    });
+  });
+
+  it('takes a scripting loading update from its pending destination and drops an unknown origin', () => {
+    expect(
+      resolveScriptingTabNavigation('https://example.com', {
+        pendingUrl: 'https://other.example/page',
+        url: 'https://example.com/',
+      })
+    ).toStrictEqual({
+      clearConsole: true,
+      nextOrigin: 'https://other.example',
+    });
+
+    expect(
+      resolveScriptingTabNavigation('https://example.com', {
+        pendingUrl: 'https://example.com/next',
+      })
+    ).toStrictEqual({
+      clearConsole: false,
+      nextOrigin: 'https://example.com',
+    });
+
+    const unknown = resolveScriptingTabNavigation('https://example.com', {
+      pendingUrl: 'about:blank',
+      url: 'https://example.com/',
+    });
+
+    expect(unknown).toStrictEqual({ clearConsole: true, nextOrigin: undefined });
+    // Returning to the earlier origin after an unknown document still clears prior messages.
+    expect(
+      resolveScriptingTabNavigation(unknown.nextOrigin, { url: 'https://example.com/' })
+    ).toStrictEqual({
+      clearConsole: true,
+      nextOrigin: 'https://example.com',
     });
   });
 

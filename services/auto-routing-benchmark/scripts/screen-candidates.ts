@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import {
+  AutoRouterSchema,
   BenchmarkCatalogVariantsSchema,
   estimateRequestCostUsd,
   getReasoningVariantKeys,
@@ -64,7 +65,7 @@ export type ScreenMeasurement = BenchmarkPair & { results: Result[] };
 
 export const ScreenResumeSchema = z.object({
   startedAt: z.iso.datetime({ offset: true }),
-  suite: z.enum(['efficient', 'frontier']),
+  suite: AutoRouterSchema,
   tableVersion: z.string().min(1),
   productionTokenProfile: ProductionTokenProfileSchema.nullable(),
   casesPerRoute: z.number().int().positive(),
@@ -451,7 +452,7 @@ async function main() {
     );
   }
   const out = values.out;
-  const suite = z.enum(['efficient', 'frontier']).parse(values.suite);
+  const suite = AutoRouterSchema.parse(values.suite);
   const casesPerRoute = z.coerce.number().int().positive().parse(values['cases-per-route']);
   const maxUsd = z.coerce.number().nonnegative().parse(values['max-usd']);
   const concurrency = z.coerce.number().int().positive().parse(values.concurrency);

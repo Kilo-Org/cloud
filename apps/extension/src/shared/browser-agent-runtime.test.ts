@@ -26,6 +26,7 @@ import {
   DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
   SENSITIVE_REASON,
@@ -9673,13 +9674,14 @@ describe('the download hold on a real call', () => {
     const downloads = createFakeDownloads();
     const { hold: real } = holdOver(downloads);
     const step = {
-      argumentHash: hashBrowserToolArguments({ target: '#pay' }),
+      argumentHash: hashStepTokenArguments({ target: '#pay' }),
       description: "click on '#pay'",
       noun: 'click',
       origin: MAIN_ORIGIN,
       session: 'session-1',
       tabId: TAB_ID,
       toolName: 'browser_click',
+      wireArgumentHash: hashBrowserToolArguments({ target: '#pay' }),
     } satisfies NonNullable<DownloadHoldReport['step']>;
     let readInFlight = false;
     const hold: DownloadHold = {

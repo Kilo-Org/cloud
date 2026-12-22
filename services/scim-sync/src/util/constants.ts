@@ -3,6 +3,13 @@
  */
 
 /**
+ * The deployed Worker name, which is also its STS workload identity. The wrangler manifest's
+ * top-level `name` and `props.caller`, the STS broker proof, and
+ * services/sts/policy/cloudflare-scim-sync.yaml must all agree with this value.
+ */
+export const SCIM_SYNC_WORKLOAD = 'cloudflare-scim-sync';
+
+/**
  * The WorkOS Events API is scoped to the environment its API key belongs to,
  * and WorkOS prescribes a single serial consumer of the stream, so the
  * namespace holds exactly one instance under this name.

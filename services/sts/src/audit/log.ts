@@ -819,9 +819,11 @@ export class AuditLog {
         return { pruned: false, more: false };
       }
       // Bound eligible parents to a small primary-key range before joining child rows, so even
-      // the widest (95-key) deliveries aggregate at most 200 parents instead of a 5,000-row
-      // batch. Always include the oldest eligible parent (`rn = 1`) so a single parent above
-      // `maxChildKeys` still makes forward progress.
+      // the widest deliveries aggregate at most 200 parents instead of a 5,000-row batch.
+      // Current policy lists cap at 256 secrets and the bundle contract at 1,024 secrets, each
+      // projecting at most its own key plus one shared-target key (up to 2,048 keys). Always
+      // include the oldest eligible parent (`rn = 1`) so a single parent above `maxChildKeys`
+      // still makes forward progress.
       const eligibleTo = Math.min(watermark, oldest.seq + 200 - 1);
       const selected = this.storage.sql
         .exec<{ seq: number }>(

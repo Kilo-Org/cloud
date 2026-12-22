@@ -1,6 +1,7 @@
 import type { TRPCClient } from '@trpc/client';
 import type { inferRouterInputs } from '@trpc/server';
 import type { RootRouter } from '@/routers/root-router';
+import { cloudAgentAttachmentObjectKeys } from '@kilocode/worker-utils/cloud-agent-attachments';
 
 /** The ids one create request sends; a retry of the same request reuses both. */
 export type LocalSessionAttempt = { kiloSessionId: string; operationKey: string };
@@ -34,9 +35,7 @@ export async function releaseLocalSessionUploads(
   if (request.kind === 'worktree-chat') return;
   const attachments = request.input.attachments;
   if (!attachments?.files.length) return;
-  const objectKeys = attachments.files.map(
-    file => `${userId}/cloud-agent/${attachments.path}/${file}`
-  );
+  const objectKeys = cloudAgentAttachmentObjectKeys(userId, attachments.path, attachments.files);
   if (request.kind === 'new-organization-session') {
     await client.organizations.cloudAgentNext.releasePendingUploads.mutate({
       organizationId: request.input.organizationId,

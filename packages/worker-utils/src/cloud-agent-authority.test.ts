@@ -54,7 +54,13 @@ import {
   verifyKiloTokenForResource,
 } from './kilo-token-policy';
 import { verifyKiloToken } from './kilo-token';
-import { AttachmentsSchema, CLOUD_AGENT_ATTACHMENT_MAX_COUNT } from './cloud-agent-attachments';
+import {
+  AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  cloudAgentAttachmentKeyPrefix,
+  cloudAgentAttachmentObjectKey,
+  cloudAgentAttachmentObjectKeys,
+} from './cloud-agent-attachments';
 
 const now = 1_900_000_000;
 const secret = 'fixture-only-cloud-agent-authority-secret';
@@ -1495,5 +1501,29 @@ describe('cloud agent attachment policy', () => {
         files: [...files, '123e4567-e89b-12d3-a456-426614174009.pdf'],
       }).success
     ).toBe(false);
+  });
+
+  it('builds the canonical R2 attachment key layout for every service', () => {
+    const files = [filename('pdf'), filename('txt')];
+    expect(cloudAgentAttachmentKeyPrefix('user-1', messageUuid)).toBe(
+      `user-1/cloud-agent/${messageUuid}`
+    );
+    expect(cloudAgentAttachmentKeyPrefix('user-1', messageUuid, 'app-builder')).toBe(
+      `user-1/app-builder/${messageUuid}`
+    );
+    expect(cloudAgentAttachmentObjectKey('user-1', messageUuid, files[0])).toBe(
+      `user-1/cloud-agent/${messageUuid}/${files[0]}`
+    );
+    expect(cloudAgentAttachmentObjectKey('user-1', messageUuid, files[0], 'app-builder')).toBe(
+      `user-1/app-builder/${messageUuid}/${files[0]}`
+    );
+    expect(cloudAgentAttachmentObjectKeys('user-1', messageUuid, files)).toEqual([
+      `user-1/cloud-agent/${messageUuid}/${files[0]}`,
+      `user-1/cloud-agent/${messageUuid}/${files[1]}`,
+    ]);
+    expect(cloudAgentAttachmentObjectKeys('user-1', messageUuid, files, 'app-builder')).toEqual([
+      `user-1/app-builder/${messageUuid}/${files[0]}`,
+      `user-1/app-builder/${messageUuid}/${files[1]}`,
+    ]);
   });
 });

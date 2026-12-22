@@ -54,3 +54,39 @@ export const AttachmentsSchema = z.object({
   path: z.uuid(),
   files: z.array(attachmentFilenameSchema).min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
 });
+
+export const CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE = 'cloud-agent' as const;
+
+export type CloudAgentAttachmentService =
+  | typeof CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE
+  | 'app-builder';
+
+/**
+ * R2 object-key layout shared by every attachment producer and consumer:
+ * `${userId}/${service}/${messageUuid}/${filename}`.
+ */
+export function cloudAgentAttachmentKeyPrefix(
+  userId: string,
+  messageUuid: string,
+  service: CloudAgentAttachmentService = CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE
+): string {
+  return `${userId}/${service}/${messageUuid}`;
+}
+
+export function cloudAgentAttachmentObjectKey(
+  userId: string,
+  messageUuid: string,
+  filename: string,
+  service: CloudAgentAttachmentService = CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE
+): string {
+  return `${cloudAgentAttachmentKeyPrefix(userId, messageUuid, service)}/${filename}`;
+}
+
+export function cloudAgentAttachmentObjectKeys(
+  userId: string,
+  messageUuid: string,
+  files: readonly string[],
+  service: CloudAgentAttachmentService = CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE
+): string[] {
+  return files.map(file => cloudAgentAttachmentObjectKey(userId, messageUuid, file, service));
+}

@@ -13,6 +13,7 @@ import {
 } from '@/lib/cloud-agent/constants';
 import { cloudAgentRelaxedAttachmentFilenameSchema } from '@/routers/cloud-agent-next-schemas';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { cloudAgentAttachmentObjectKey } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { admitPendingUpload } from '@/lib/r2/cloud-agent-pending-uploads';
 
 export type GenerateCloudAgentAttachmentUploadUrlParams = {
@@ -62,8 +63,6 @@ export async function generateCloudAgentAttachmentUploadUrl({
         return normalized;
       })()
     : CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType as CloudAgentAttachmentAllowedType];
-  const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
-
   // Admit into the pending-upload ledger before signing. Compatibility: old
   // clients presigned with no ledger; remove this admit call only when every
   // uploader has moved onto send-time finalization. Clients send back the
@@ -72,8 +71,8 @@ export async function generateCloudAgentAttachmentUploadUrl({
     kiloUserId: userId,
     messageUuid,
     attachmentId,
-    objectKey: `${keyPrefix}/${attachmentId}.${suffix}`,
-    freshObjectKey: `${keyPrefix}/${randomUUID()}.${suffix}`,
+    objectKey: cloudAgentAttachmentObjectKey(userId, messageUuid, `${attachmentId}.${suffix}`),
+    freshObjectKey: cloudAgentAttachmentObjectKey(userId, messageUuid, `${randomUUID()}.${suffix}`),
     byteSize: contentLength,
   });
 
@@ -130,7 +129,7 @@ export async function generateCloudAgentAttachmentDownloadUrl({
   // The schema throws on violation; the caller is responsible for passing a
   // parsed value, but we re-validate here as a defense in depth.
   const parsed = cloudAgentRelaxedAttachmentFilenameSchema.parse(filename);
-  const key = `${userId}/cloud-agent/${messageUuid}/${parsed}`;
+  const key = cloudAgentAttachmentObjectKey(userId, messageUuid, parsed);
 
   const extension = parsed.includes('.') ? parsed.slice(parsed.lastIndexOf('.') + 1) : undefined;
   const command = new GetObjectCommand({

@@ -16,6 +16,7 @@ import {
   pendingUploadMessageQuotaRefusal,
 } from '@/lib/r2/pending-upload-quota-refusal';
 import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
+import { cloudAgentAttachmentObjectKeys } from '@kilocode/worker-utils/cloud-agent-attachments';
 
 const CLOUD_AGENT_PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -510,7 +511,7 @@ export function attachmentObjectKeys(
   kiloUserId: string,
   attachments: DispatchAttachments
 ): string[] {
-  return attachments.files.map(file => `${kiloUserId}/cloud-agent/${attachments.path}/${file}`);
+  return cloudAgentAttachmentObjectKeys(kiloUserId, attachments.path, attachments.files);
 }
 
 /**

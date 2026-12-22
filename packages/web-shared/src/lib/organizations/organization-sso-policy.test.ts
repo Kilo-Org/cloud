@@ -176,6 +176,30 @@ describe('organization SSO policy', () => {
         organization.id
       )
     ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+        organization.id.toUpperCase()
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps an interactive UTS session bound to the credential organization', async () => {
+    const required = await createOrganization({ name: 'Bound Session SSO Organization' }, [
+      'bound-session.example',
+    ]);
+    const other = await createOrganization({ name: 'Bound Session Other Organization' });
+
+    await expect(
+      assertOrganizationSso(
+        {
+          userBearerFamily: 'uts',
+          signedOrganizationId: other.id,
+          utsInteractiveSso: { amr: ['sso'] },
+        },
+        required.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   test('does not reuse browser session metadata for a UTS context without interactive metadata', async () => {
@@ -250,6 +274,42 @@ describe('organization SSO policy', () => {
         failingClient
       )
     ).resolves.toBeUndefined();
+  });
+
+  test('refuses a live organization whose policy is misconfigured', async () => {
+    const parent = await createOrganization({
+      name: 'Live Misconfigured Parent',
+      deleted_at: new Date().toISOString(),
+    });
+    const child = await createOrganization({
+      name: 'Live Misconfigured Child',
+      parent_organization_id: parent.id,
+    });
+
+    await expect(assertLiveOrganizationSso({}, child.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('answers the live policy when sign-in provenance accompanies non-human markers', async () => {
+    const organization = await createOrganization({ name: 'Marker Proof Organization' }, [
+      'marker-proof.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso({ user: { is_bot: true }, browserSso: {} }, organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationSso(
+        {
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: undefined },
+          botId: 'bot-1',
+          delegatedWorkload: true,
+        },
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   test('treats a missing or soft-deleted organization as having no live policy for scoped reads', async () => {

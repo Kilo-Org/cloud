@@ -4,6 +4,12 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { requireSupportWriteUseStepUp } from '@kilocode/web-shared/lib/admin/support-step-up';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
+  BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
+} from '@kilocode/app-shared/integrations-errors';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
@@ -16,10 +22,7 @@ import type {
   StaffAdmission,
   StaffAuthorization,
 } from '@kilocode/web-shared/lib/admin/admin-guard';
-import {
-  isBrowserSessionCredential,
-  type StepUpRequirementPayload,
-} from '@kilocode/web-shared/lib/admin/privileged-access';
+import type { StepUpRequirementPayload } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -422,8 +425,8 @@ async function organizationRoleDeniedError(
     code: 'UNAUTHORIZED',
     message:
       rows.length > 0
-        ? 'You do not have the required organizational role to access this feature'
-        : 'You do not have access to this organization',
+        ? BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE
+        : BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
   });
 }
 
@@ -560,7 +563,7 @@ async function resolveAccess(
     // a support grant cannot elevate over an existing membership.
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
     });
   }
 
@@ -726,7 +729,7 @@ export async function ensureOrganizationAccess(
   if (roles && roles.length > 0 && !roles.includes(role)) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
     });
   }
   return role;
@@ -747,7 +750,7 @@ export async function resolveOrganizationAccessWithRoles(
   if (!roles.includes(role)) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
     });
   }
   return access;
@@ -825,7 +828,7 @@ function supportRoleForCurrentSurface(
   if (!entry) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
     });
   }
   return supportStandInRole(entry);
@@ -918,7 +921,7 @@ export async function ensureOrganizationsAccess(
     if (!role || !allowedRoles.includes(role)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
-        message: 'You do not have access to this organization',
+        message: BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
       });
     }
   }
@@ -1021,7 +1024,8 @@ export { assertOrganizationSso };
  */
 export async function assertOrganizationsSso(
   ctx: InteractiveOrganizationSsoContext,
-  organizationIds: readonly string[]
+  organizationIds: readonly string[],
+  fromDb?: DrizzleConnection
 ): Promise<void> {
   if (organizationIds.length === 0) return;
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
@@ -1037,7 +1041,7 @@ export async function assertOrganizationsSso(
   const gatedIds = [...new Set(gated.map(entry => entry.organizationId))];
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(gatedIds);
+    policies = await resolveEffectiveOrganizationSsoPolicies(gatedIds, fromDb);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',

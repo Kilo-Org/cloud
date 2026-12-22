@@ -12,6 +12,7 @@ jest.mock('@kilocode/app-shared/organizations/sso-policy', () => {
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   assertOrganizationSso,
+  assertOrganizationsSso,
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
@@ -48,6 +49,11 @@ import {
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
+  BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
+  BITBUCKET_ROLE_REFUSAL_MESSAGES,
+} from '@kilocode/app-shared/integrations-errors';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -65,6 +71,10 @@ import {
 } from '@kilocode/db/schema';
 
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  organizationSsoAdmissionForOrganization,
+  resolveEffectiveOrganizationSsoPolicies,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { and, eq, inArray } from 'drizzle-orm';
 
 const mockedSsoPolicy = jest.requireMock<jest.Mocked<typeof SsoPolicy>>(
@@ -1221,7 +1231,7 @@ describe('binary support organization access', () => {
       ensureOrganizationAccess(readCtx(admin), organization.id, ['owner'])
     ).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
     });
     await expect(
       ensureOrganizationAccess(readCtx(admin), organization.id, ['billing_manager'])
@@ -2170,7 +2180,7 @@ describe('organizationMemberProcedure replica membership read', () => {
       }).ping({ organizationId: organization.id })
     ).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
-      message: 'You do not have access to this organization',
+      message: BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
     });
   });
 
@@ -2238,6 +2248,219 @@ describe('organization credential binding', () => {
       domain: `sso-${crypto.randomUUID()}.example.test`,
     });
   }
+
+  test('assertOrganizationsSso evaluates every organization in a batch for an interactive sign-in', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const required = await ownedOrganization(user.id);
+    await requireSso(required.id);
+    const open = await ownedOrganization(user.id);
+
+    for (const organizationIds of [
+      [open.id, required.id],
+      [required.id, open.id],
+      [open.id.toUpperCase(), required.id.toUpperCase()],
+    ]) {
+      await expect(assertOrganizationsSso({ user }, organizationIds)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+    await expect(assertOrganizationSso({}, required.id.toUpperCase())).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(assertOrganizationSso({}, open.id.toUpperCase())).resolves.toBeUndefined();
+
+    await expect(
+      assertOrganizationsSso({ user, browserSso: { ssoOrganizationId: required.id } }, [
+        open.id,
+        required.id,
+      ])
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationsSso({ user, browserSso: { ssoOrganizationId: open.id } }, [
+        open.id,
+        required.id,
+      ])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationsSso({ user, browserSso: { ssoOrganizationId: required.id } }, [
+        required.id.toUpperCase(),
+      ])
+    ).resolves.toBeUndefined();
+
+    for (const extra of [
+      { user: { is_bot: true } },
+      { botId: 'bot-1' },
+      { cloudAgentAuthority: { kind: 'agent' } },
+      { delegatedWorkload: true },
+      { internalApiUse: true },
+      { credential: 'delegated_workload' },
+      { credential: 'service_assertion' },
+    ]) {
+      await expect(
+        assertOrganizationsSso({ user, ...extra }, [open.id, required.id])
+      ).resolves.toBeUndefined();
+    }
+
+    for (const extra of [
+      { user: { is_bot: false } },
+      { delegatedWorkload: false },
+      { internalApiUse: false },
+      { credential: 'human_bearer' },
+    ]) {
+      await expect(assertOrganizationsSso({ user, ...extra }, [required.id])).rejects.toMatchObject(
+        {
+          code: 'FORBIDDEN',
+        }
+      );
+    }
+  });
+
+  test('assertOrganizationsSso keeps a signed or interactive UTS credential scoped to its organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const required = await ownedOrganization(user.id);
+    await requireSso(required.id);
+    const open = await ownedOrganization(user.id);
+
+    for (const organizationIds of [
+      [open.id, required.id],
+      [required.id, open.id],
+    ]) {
+      await expect(
+        assertOrganizationsSso(
+          { userBearerFamily: 'uts', signedOrganizationId: open.id.toUpperCase() },
+          organizationIds
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    await expect(
+      assertOrganizationsSso(
+        { userBearerFamily: 'uts', signedOrganizationId: required.id.toUpperCase() },
+        [required.id]
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationsSso({ userBearerFamily: 'uts', signedOrganizationId: required.id }, [
+        required.id.toUpperCase(),
+      ])
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: required.id },
+        required.id.toUpperCase()
+      )
+    ).resolves.toBeUndefined();
+    expect(
+      organizationSsoAdmissionForOrganization(
+        { userBearerFamily: 'uts', signedOrganizationId: required.id },
+        required.id.toUpperCase()
+      )
+    ).toEqual({ kind: 'grant' });
+    await expect(
+      assertOrganizationsSso({ userBearerFamily: 'uts', utsInteractiveSso: { amr: ['sso'] } }, [
+        open.id,
+        required.id,
+      ])
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationSso(
+        {
+          userBearerFamily: 'uts',
+          signedOrganizationId: open.id,
+          utsInteractiveSso: { amr: ['sso'] },
+        },
+        required.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationsSso(
+        {
+          userBearerFamily: 'uts',
+          signedOrganizationId: open.id,
+          utsInteractiveSso: { amr: ['sso'] },
+        },
+        [open.id, required.id]
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationsSso(
+        {
+          userBearerFamily: 'uts',
+          browserSso: { ssoOrganizationId: required.id },
+        },
+        [required.id]
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('assertOrganizationsSso refuses with SERVICE_UNAVAILABLE when a batch policy read fails', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const required = await ownedOrganization(user.id);
+    await requireSso(required.id);
+    const failingClient = {
+      select: () => {
+        throw new Error('policy read failed');
+      },
+    } as unknown as typeof db;
+
+    await expect(
+      assertOrganizationsSso({ user }, [required.id], failingClient)
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  test('resolveEffectiveOrganizationSsoPolicies answers every requested spelling of a batch id', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const required = await ownedOrganization(user.id);
+    await requireSso(required.id);
+    const open = await ownedOrganization(user.id);
+
+    const policies = await resolveEffectiveOrganizationSsoPolicies([
+      open.id.toUpperCase(),
+      required.id,
+      open.id,
+      required.id.toUpperCase(),
+    ]);
+    expect(policies.get(open.id.toUpperCase())).toEqual({
+      status: 'not_required',
+      organizationId: open.id,
+    });
+    expect(policies.get(required.id)).toMatchObject({
+      status: 'required',
+      organizationId: required.id,
+    });
+    expect(policies.get(open.id)).toMatchObject({ status: 'not_required' });
+    expect(policies.get(required.id.toUpperCase())).toMatchObject({ status: 'required' });
+  });
+
+  test('assertOrganizationSso admits browser provenance bound through the WorkOS organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_browser_binding' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      assertOrganizationSso(
+        { user, browserSso: { workosOrganizationId: 'org_browser_binding' } },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationSso(
+        { user, browserSso: { workosOrganizationId: 'org_other_binding' } },
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationsSso(
+        { user, browserSso: { workosOrganizationId: 'org_browser_binding' } },
+        [organization.id.toUpperCase()]
+      )
+    ).resolves.toBeUndefined();
+  });
 
   test('organizationRestAccessContext carries browser provenance without a web session id', async () => {
     const user = await insertTestUser({ is_admin: false });
@@ -2827,8 +3050,14 @@ describe('organization no-role refusal', () => {
       ensureMemberOrganizationAccess({ id: stranger.id }, organization.id)
     ).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
-      message: 'You do not have access to this organization',
+      message: BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
     });
+    expect(BITBUCKET_ROLE_REFUSAL_MESSAGES).toEqual(
+      expect.arrayContaining([
+        BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
+        BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
+      ])
+    );
   });
 
   test('a non-member of a soft-deleted organization reads as missing', async () => {
@@ -2854,7 +3083,7 @@ describe('organization no-role refusal', () => {
       ensureMemberOrganizationAccess({ id: member.id }, organization.id, ['owner'])
     ).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
     });
     await expect(
       ensureMemberOrganizationAccess({ id: member.id }, organization.id, ['member'])
@@ -2868,7 +3097,7 @@ describe('organization no-role refusal', () => {
     await expect(ensureOrganizationAccess(ctxFor(stranger), organization.id)).rejects.toMatchObject(
       {
         code: 'UNAUTHORIZED',
-        message: 'You do not have access to this organization',
+        message: BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
       }
     );
   });
@@ -2881,7 +3110,7 @@ describe('organization no-role refusal', () => {
       ensureOrganizationAccessAndFetchOrg(ctxFor(stranger), organization.id)
     ).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
-      message: 'You do not have access to this organization',
+      message: BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
     });
   });
 

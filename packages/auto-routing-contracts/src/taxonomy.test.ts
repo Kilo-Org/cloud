@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { classifierTaxonomy } from './classifier/taxonomy';
 import {
+  CLASSIFIER_SUBTYPES_BY_TASK_TYPE,
+  CONTEXT_COMPLEXITY_IDS,
+  EXECUTION_MODE_IDS,
+  REASONING_COMPLEXITY_IDS,
+  RISK_LEVEL_IDS,
+} from './classifier/taxonomy-ids';
+import {
   CLASSIFIER_SUBTASK_TYPES,
   CLASSIFIER_TASK_TYPES,
   CONTEXT_COMPLEXITY_VALUES,
@@ -40,6 +47,14 @@ describe('classifier taxonomy', () => {
         taskType.subtypes.map(subtype => `${taskType.id}/${subtype.id}`)
       )
     );
+    expect(CLASSIFIER_SUBTYPES_BY_TASK_TYPE).toEqual(
+      Object.fromEntries(
+        classifierTaxonomy.taskTypes.map(taskType => [
+          taskType.id,
+          taskType.subtypes.map(subtype => subtype.id),
+        ])
+      )
+    );
     expect(ClassifierTaskTypeSchema.options).toEqual(
       classifierTaxonomy.taskTypes.map(taskType => taskType.id)
     );
@@ -64,6 +79,10 @@ describe('classifier taxonomy', () => {
     expect(REASONING_COMPLEXITY_VALUES).toEqual(reasoningValues);
     expect(RISK_LEVEL_VALUES).toEqual(riskValues);
     expect(EXECUTION_MODE_VALUES).toEqual(executionValues);
+    expect(CONTEXT_COMPLEXITY_IDS).toEqual(contextValues);
+    expect(REASONING_COMPLEXITY_IDS).toEqual(reasoningValues);
+    expect(RISK_LEVEL_IDS).toEqual(riskValues);
+    expect(EXECUTION_MODE_IDS).toEqual(executionValues);
     expect(ContextComplexitySchema.options).toEqual(contextValues);
     expect(ReasoningComplexitySchema.options).toEqual(reasoningValues);
     expect(RiskLevelSchema.options).toEqual(riskValues);

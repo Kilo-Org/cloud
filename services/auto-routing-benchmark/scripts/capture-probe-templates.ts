@@ -14,6 +14,7 @@ import {
   replaceStrings,
 } from '../src/probe/capture-shape';
 import { probeFamily, type ProbeFamily } from '../src/probe/family';
+import { readProbeCliVersion } from './probe-cli-version';
 import {
   PROBE_MODEL_PLACEHOLDER,
   PROBE_TODAY_PLACEHOLDER,
@@ -43,7 +44,7 @@ const EFFORT_ORDER = ['high', 'medium', 'low', 'max', 'xhigh', 'minimal', 'none'
 
 const ArgsSchema = z.object({
   pool: z.string().min(1),
-  cliVersion: z.string().min(1).default('7.8.27'),
+  cliVersion: z.string().min(1).default(readProbeCliVersion()),
   catalogUrl: z.string().min(1).default('https://app.kilo.ai/api/openrouter/models'),
   image: z.string().min(1).default('probe-capture'),
   out: z.string().min(1).default('src/datasets'),
@@ -324,7 +325,7 @@ function main() {
   const { values } = parseArgs({
     options: {
       pool: { type: 'string' },
-      'cli-version': { type: 'string', default: '7.8.27' },
+      'cli-version': { type: 'string' },
       'catalog-url': { type: 'string', default: 'https://app.kilo.ai/api/openrouter/models' },
       image: { type: 'string', default: 'probe-capture' },
       out: { type: 'string', default: 'src/datasets' },

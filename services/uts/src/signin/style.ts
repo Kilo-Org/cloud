@@ -137,7 +137,6 @@ input[aria-invalid='true']:not([type='checkbox'], [type='hidden']) { border-colo
 input::selection { background: var(--primary); color: var(--primary-foreground); }
 code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono); }
 #user-code, #email-code { letter-spacing: 0.1em; }
-#device-user-code { font-size: 1.125rem; font-weight: 600; letter-spacing: 0.08em; }
 /* The device code's eight boxes: four, a dash, four, on one row from a desktop card down to a
    320px phone. Each box keeps a touch-sized height and centers one monospace character; the
    fallback field (#user-code) is hidden as soon as the page script upgrades it. */
@@ -148,6 +147,10 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
   gap: clamp(0.125rem, 0.8vw, 0.375rem);
   inline-size: 100%;
   min-inline-size: 0;
+}
+.code-slots-6 {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto repeat(3, minmax(0, 1fr));
+  gap: clamp(0.25rem, 1.2vw, 0.5rem);
 }
 .code-slots .code-slot {
   inline-size: 100%;
@@ -183,11 +186,6 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
 @container (max-width: 15em) {
   .code-slots { grid-template-columns: repeat(auto-fit, minmax(min(100%, 1.2em), 1fr)); }
   .code-slots .code-dash { display: none; }
-}
-
-.code-slots-6 {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto repeat(3, minmax(0, 1fr));
-  gap: clamp(0.25rem, 1.2vw, 0.5rem);
 }
 
 .select-wrap { position: relative; display: grid; }

@@ -1491,8 +1491,10 @@ const SCRIPT = `'use strict';
       if (slot === null) return;
       slots.push(slot);
     }
+    const existing = field.value;
     field.hidden = true;
     field.removeAttribute('required');
+    field.removeAttribute('pattern');
     field.setAttribute('aria-hidden', 'true');
     boxes.hidden = false;
     const label = document.getElementById('email-code-label');
@@ -1545,7 +1547,8 @@ const SCRIPT = `'use strict';
         fillFrom(index, text);
       });
     }
-    sync();
+    if (existing.trim() !== '') fillFrom(0, existing);
+    else sync();
   };
   if (PAGE === 'email-code') setupEmailCode();
   const deviceCodeInput =

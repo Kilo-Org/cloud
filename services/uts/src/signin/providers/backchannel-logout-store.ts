@@ -1,5 +1,5 @@
 import { UTS_FIRST_PARTY_CLIENTS, type UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../../audit/write';
 import {
   endBrowserSessionsOf,
@@ -19,6 +19,7 @@ import {
   sandboxGrants,
   sessionIngestRuntimeParents,
   signInMethods,
+  signInPendingSignups,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
@@ -61,15 +62,44 @@ async function resolveOpenAiAccounts(tx: UtsDb, sub: string): Promise<string[]> 
 }
 
 /**
+ * Consumes the live parked OpenAI sign-ups this token logs out, so their card can no longer start
+ * a session: the rows of the `sid` (and of `sub`, when the token names both), or every row of the
+ * `sub` of a user logout. The app role cannot delete a live row (`guard_provider_sign_in_retention`).
+ */
+async function consumeParkedSignUps(tx: UtsDb, token: VerifiedLogoutToken): Promise<void> {
+  await tx
+    .update(signInPendingSignups)
+    // Not `now()`: a row parked after this transaction began would then hold a `consumed_at` before
+    // its `created_at`, which the table refuses.
+    .set({ consumedAt: sql`clock_timestamp()` })
+    .where(
+      and(
+        eq(signInPendingSignups.provider, 'openai'),
+        isNull(signInPendingSignups.consumedAt),
+        gt(signInPendingSignups.expiresAt, now),
+        token.sub === undefined ? undefined : eq(signInPendingSignups.subject, token.sub),
+        token.sid === undefined
+          ? undefined
+          : and(
+              eq(signInPendingSignups.providerIssuer, token.issuer),
+              eq(signInPendingSignups.clientId, token.clientId),
+              eq(signInPendingSignups.providerSid, token.sid)
+            )
+      )
+    );
+}
+
+/**
  * Applies one verified OpenAI Back-Channel Logout Token atomically in one transaction:
  *
  * 1. Serializes duplicate deliveries for `(issuer, clientId, jti)` with a transaction advisory lock.
  * 2. If `(issuer, clientId, jti)` was already processed, returns `replayed` with its recorded
  *    revocation feed entries without touching any newer sessions.
- * 3. Otherwise executes either session logout (`sid` present, never widening an unknown `sid` to
+ * 3. Otherwise consumes the parked sign-ups of the logged-out session or user.
+ * 4. Executes either session logout (`sid` present, never widening an unknown `sid` to
  *    user logout; verifies account ownership when `sub` is also present) or user logout (`sub`
  *    present without `sid`, ending every browser and device session and renewable credential).
- * 4. Writes the write-once receipt row (`backchannel_logout_tokens`) with its feed entries so
+ * 5. Writes the write-once receipt row (`backchannel_logout_tokens`) with its feed entries so
  *    retries re-publish missed feed entries and replays are ignored until `exp + 5s`.
  */
 export async function applyBackchannelLogout(
@@ -96,6 +126,11 @@ export async function applyBackchannelLogout(
       feedEntries: await verifiedFeedEntries(tx, FeedEntriesSchema.parse(existing.feedEntries)),
     };
   }
+
+  // Before the account and session reads: `completeSignUp` locks its parked row first, then the
+  // account. Taking the locks in that order avoids a deadlock, and a completion that wins the row
+  // has committed its session by the time the reads below run.
+  await consumeParkedSignUps(tx, token);
 
   const subAccounts = token.sub === undefined ? null : await resolveOpenAiAccounts(tx, token.sub);
   const affectedAccounts = new Set<string>();

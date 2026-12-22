@@ -1,7 +1,8 @@
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, type JWK, type JWTPayload, SignJWT } from 'jose';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { IdentityStoreError } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import type { FeedEntry } from '../../src/revocation/entries';
@@ -71,6 +72,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   clearBackchannelJwksCache();
 });
 
@@ -324,7 +326,36 @@ describe('verifyLogoutToken', () => {
     expect(r2.ok).toBe(true);
   });
 
-  it('refreshes JWKS once on key rotation (unknown kid or rotated key material)', async () => {
+  it('rejects a bad signature under a cached kid without refreshing or arming the cooldown', async () => {
+    let fetchCount = 0;
+    let keys = [primaryJwk];
+    const loader = (url: string, force: boolean) =>
+      readConfiguredJwks(url, force, async () => {
+        fetchCount++;
+        return Response.json({ keys });
+      });
+    const verify = (token: string) =>
+      verifyLogoutToken(token, config, { jwks: loader, nowSeconds: () => NOW });
+    expect((await verify(await signLogoutToken())).ok).toBe(true);
+
+    const forged = await signLogoutToken({}, { key: strangerPrivateKey });
+    for (let i = 0; i < 3; i++) {
+      expect(await verify(forged)).toEqual({
+        ok: false,
+        kind: 'invalid',
+        reason: 'signature_invalid',
+      });
+    }
+    expect(fetchCount).toBe(1);
+
+    // A genuine rotation right after the forgeries still refreshes at once.
+    keys = [primaryJwk, rotatedJwk];
+    const rotated = await signLogoutToken({}, { kid: 'openai-k2', key: rotatedPrivateKey });
+    expect((await verify(rotated)).ok).toBe(true);
+    expect(fetchCount).toBe(2);
+  });
+
+  it('refreshes JWKS once on key rotation (unknown kid)', async () => {
     const calls: boolean[] = [];
     const token = await signLogoutToken({}, { kid: 'openai-k2', key: rotatedPrivateKey });
     const result = await verifyLogoutToken(token, config, {
@@ -661,6 +692,64 @@ describe('handleOpenAiBackchannelLogout', () => {
       deps
     );
     expect(otherIp.status).toBe(400);
+  });
+});
+
+describe('refusal limit of forged tokens', () => {
+  const post = (token: string, ip: string) =>
+    postForm(new URLSearchParams({ logout_token: token }).toString(), { ip });
+
+  function outcomesOf(info: { mock: { calls: unknown[][] } }): string[] {
+    const Line = z.object({ outcome: z.string() });
+    return info.mock.calls.map(([line]) => Line.parse(JSON.parse(String(line))).outcome);
+  }
+
+  it('charges an unknown kid inside the refresh cooldown and logs it apart from an outage', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    let fetchCount = 0;
+    const { deps } = makeDeps({
+      jwks: (url, force) =>
+        readConfiguredJwks(url, force, async () => {
+          fetchCount++;
+          return Response.json({ keys: [primaryJwk] });
+        }),
+    });
+    const forged = await signLogoutToken({}, { kid: 'forged-kid', key: strangerPrivateKey });
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) {
+      const response = await handleOpenAiBackchannelLogout(post(forged, '203.0.113.7'), deps);
+      statuses.push(response.status);
+      if (response.status !== 400) expect(response.headers.get('Retry-After')).toBeTruthy();
+    }
+    // The first fetch and the one forced refresh each prove the kid unknown; the cooldown then
+    // answers 503 until the 30 refusals are spent.
+    expect(statuses).toEqual([400, 400, ...Array.from({ length: 28 }, () => 503), 429]);
+    expect(fetchCount).toBe(2);
+    const outcomes = outcomesOf(info);
+    expect(outcomes.filter(outcome => outcome === 'jwks_refresh_cooldown')).toHaveLength(28);
+    expect(outcomes).not.toContain('jwks_unavailable');
+
+    // Another sender keeps its own budget, and a valid token still gets through.
+    const genuine = await signLogoutToken();
+    expect(
+      (await handleOpenAiBackchannelLogout(post(genuine, '203.0.113.8'), deps)).status
+    ).toBe(200);
+  });
+
+  it('never charges a real JWKS outage', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const { deps } = makeDeps({
+      jwks: async () => {
+        throw new Error('network down');
+      },
+    });
+    const token = await signLogoutToken();
+    for (let i = 0; i < 31; i++) {
+      const response = await handleOpenAiBackchannelLogout(post(token, '203.0.113.9'), deps);
+      expect(response.status).toBe(503);
+    }
+    expect(deps.refusals.size).toBe(0);
+    expect(new Set(outcomesOf(info))).toEqual(new Set(['jwks_unavailable']));
   });
 });
 

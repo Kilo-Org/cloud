@@ -66,7 +66,7 @@ export type VerifiedLogoutToken = {
 export type LogoutTokenVerification =
   | { ok: true; token: VerifiedLogoutToken }
   | { ok: false; kind: 'invalid'; reason: string }
-  | { ok: false; kind: 'unavailable'; reason: string };
+  | { ok: false; kind: 'unavailable'; reason: 'jwks_unavailable' | 'jwks_refresh_cooldown' };
 
 export type BackchannelLogoutResult =
   | { outcome: 'replayed'; feedEntries: FeedEntry[] }
@@ -101,7 +101,10 @@ export type BackchannelLogoutDeps = {
   config: OpenAiBackchannelLogoutConfig;
   /** Null until the identity store is bound: valid tokens answer `503` so OpenAI retries. */
   store: BackchannelLogoutStore | null;
-  /** Per-isolate refusal windows (`REFUSALS_PER_MINUTE` `400`s/min per anonymized writer). */
+  /**
+   * Per-isolate refusal windows (`REFUSALS_PER_MINUTE` per anonymized writer): every `400`, and the
+   * `503` of an unknown `kid` inside the refresh cooldown, which an anonymous caller can force.
+   */
   refusals: Map<string, Window>;
   jwks?: BackchannelLogoutJwksLoader;
   nowSeconds?: () => number;
@@ -286,7 +289,8 @@ function normalizeJwksResult(
  * Verifies one OpenAI OIDC Back-Channel Logout Token against the fixed issuer, client ID, and
  * configured JWKS. Distinguishes JWKS fetch failures and cooldown-suppressed refreshes
  * (`unavailable` -> 503) from invalid tokens or unknown signing keys in a freshly fetched key set
- * (`invalid` -> 400).
+ * (`invalid` -> 400). Only a `kid` missing from the cached key set forces a refresh: a signature
+ * that fails under a known `kid` is a forgery, never a rotation.
  */
 export async function verifyLogoutToken(
   rawToken: string,
@@ -320,11 +324,11 @@ export async function verifyLogoutToken(
     keys: readonly JWK[]
   ): Promise<
     | { status: 'verified'; payload: Record<string, unknown> }
-    | { status: 'retryable_key_miss'; reason: string }
+    | { status: 'unknown_kid'; reason: 'unknown_kid' }
     | { status: 'invalid'; reason: string }
   > => {
     const selected = selectValidRsaSigningKey(keys, kid);
-    if (selected === 'missing') return { status: 'retryable_key_miss', reason: 'unknown_kid' };
+    if (selected === 'missing') return { status: 'unknown_kid', reason: 'unknown_kid' };
     if (selected === 'invalid') return { status: 'invalid', reason: 'invalid_signing_key' };
     let publicKey: CryptoKey | Uint8Array;
     try {
@@ -348,7 +352,7 @@ export async function verifyLogoutToken(
       return { status: 'verified', payload };
     } catch (error) {
       if (error instanceof errors.JWSSignatureVerificationFailed) {
-        return { status: 'retryable_key_miss', reason: 'signature_invalid' };
+        return { status: 'invalid', reason: 'signature_invalid' };
       }
       return { status: 'invalid', reason: 'jwt_verify_failed' };
     }
@@ -361,7 +365,7 @@ export async function verifyLogoutToken(
     return { ok: false, kind: 'unavailable', reason: 'jwks_unavailable' };
   }
   let attempt = await verifyWithKeys(loaded.keys);
-  if (attempt.status === 'retryable_key_miss' && !loaded.refreshed) {
+  if (attempt.status === 'unknown_kid' && !loaded.refreshed) {
     try {
       loaded = normalizeJwksResult(await loadJwks(config.jwksUrl, true), true);
     } catch {
@@ -485,16 +489,18 @@ export async function handleOpenAiBackchannelLogout(
   if (retryAfter !== null) {
     return jsonResponse({ error: 'rate_limited' }, 429, { 'Retry-After': String(retryAfter) });
   }
-  const response = await receiveLogoutToken(request, deps);
-  if (response.status === 400) {
+  const chargeRefusal = () => {
     windowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
-  }
+  };
+  const response = await receiveLogoutToken(request, deps, chargeRefusal);
+  if (response.status === 400) chargeRefusal();
   return response;
 }
 
 async function receiveLogoutToken(
   request: Request,
-  deps: BackchannelLogoutDeps
+  deps: BackchannelLogoutDeps,
+  chargeRefusal: () => void
 ): Promise<Response> {
   const body = await readMediaBody(request, 'form', MAX_BODY_BYTES);
   if (body.status !== 'ok') {
@@ -514,7 +520,9 @@ async function receiveLogoutToken(
   });
   if (!verification.ok) {
     if (verification.kind === 'unavailable') {
-      log({ outcome: 'jwks_unavailable', reason: verification.reason });
+      // The reason is the outcome, so a forged `kid` never reads as a JWKS outage.
+      log({ outcome: verification.reason });
+      if (verification.reason === 'jwks_refresh_cooldown') chargeRefusal();
       return unavailable();
     }
     log({ outcome: 'rejected', reason: verification.reason });

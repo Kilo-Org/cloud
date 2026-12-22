@@ -571,12 +571,16 @@ async function syncMailboxRows(
         );
       if (outcome !== 'refused' && !settled) {
         // If neither an old nor destination email method was removed, still verify a usable
-        // method. A required-domain move settles here too when the changed branch did not.
+        // method. A required-domain move settles here too when the changed branch did not,
+        // and a directory move always sweeps its prior access even when the address already
+        // matches the account.
+        const scimMove = actor === 'system:scim-mailbox-move';
         const unusable =
           removed.rowCount === 0 &&
           required.kind !== 'required' &&
+          !scimMove &&
           !(await remainingMethods(tx, subject, email, required, unmirrored)).usable;
-        if (unusable || removed.rowCount !== 0 || required.kind === 'required') {
+        if (unusable || removed.rowCount !== 0 || required.kind === 'required' || scimMove) {
           const settlement = await settleEmailRemoval(tx, input, required, unmirrored, feedMode);
           feedEntries = settlement.feedEntries;
           if (settlement.recoveryRequired) outcome = 'refused';

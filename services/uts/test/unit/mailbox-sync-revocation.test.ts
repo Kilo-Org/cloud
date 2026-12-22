@@ -1213,6 +1213,39 @@ describe('mailbox sync SCIM revocation and email code consumption', () => {
     expect(updates[0]?.params).toContain(OLD_EMAIL);
   });
 
+  it('sweeps SCIM access on a same-address unconfirmed move without a removed email method', async () => {
+    const { tx } = syncFakeTx({
+      account: { email: OLD_EMAIL, version: '1' },
+      removedEmailMethods: 0,
+      passkey: true,
+    });
+
+    const result = await syncPrimaryEmail(
+      tx,
+      syncInput({
+        actor: 'system:scim-mailbox-move',
+        primaryEmail: OLD_EMAIL,
+        move: 'unconfirmed',
+      })
+    );
+
+    expect(result).toMatchObject({
+      outcome: 'already_applied',
+      mailboxMove: 'unconfirmed',
+      mailboxAction: 'confirm_with_existing_method',
+    });
+    expect(mocks.revokePats).toHaveBeenCalledWith(tx, SUBJECT, 'scim_mailbox_move', 'production');
+    expect(mocks.flagBotKeys).toHaveBeenCalledWith(tx, SUBJECT, 'production', 'scim_mailbox_move');
+    expect(mocks.revokeCiTrustPolicies).toHaveBeenCalledWith(tx, SUBJECT);
+    expect(mocks.revokeThirdPartyConsents).toHaveBeenCalledWith(
+      tx,
+      SUBJECT,
+      undefined,
+      'credential',
+      null
+    );
+  });
+
   it('consumes pending email codes on an absent-account unconfirmed reservation', async () => {
     const { tx, statements } = syncFakeTx({ tombstones: [] });
 

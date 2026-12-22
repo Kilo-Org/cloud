@@ -22,6 +22,15 @@ function result(exitCode: number): ExecResult {
   return { stdout: '', stderr: '', exitCode };
 }
 
+type SetupOutputEvent = Extract<
+  ControlPlaneSetupEvent,
+  { type: typeof CONTROL_PLANE_SETUP_EVENTS.output }
+>;
+
+function isSetupOutputEvent(event: ControlPlaneSetupEvent): event is SetupOutputEvent {
+  return event.type === CONTROL_PLANE_SETUP_EVENTS.output;
+}
+
 function preparation(headCommitTimeoutSubtype?: 'commit_read_timeout') {
   return createRepositoryPreparation({
     runGit: async () => ({ ...result(124), terminationReason: 'timeout' }),
@@ -174,7 +183,7 @@ describe('createRepositoryPreparation setup command output logging', () => {
       'control-plane build command 1 produced output',
       'control-plane build command 2 produced output',
     ]);
-    const outputEvents = events.filter(event => event.type === 'session.setup.output');
+    const outputEvents = events.filter(isSetupOutputEvent);
     expect(outputEvents.map(event => event.properties.command)).toEqual([1, 2]);
     for (const event of outputEvents) {
       expect(event.properties.output.startsWith('one\ntwo\nthree\n')).toBe(true);
@@ -210,11 +219,9 @@ describe('createRepositoryPreparation setup command output logging', () => {
       },
       async (_command, _directory, _env, onOutput) => {
         onOutput?.('stdout', 'first\n');
-        eventsRightAfterOutput = events.filter(
-          event => event.type === 'session.setup.output'
-        ).length;
+        eventsRightAfterOutput = events.filter(isSetupOutputEvent).length;
         await new Promise(resolve => setTimeout(resolve, 20));
-        eventsAfterInterval = events.filter(event => event.type === 'session.setup.output').length;
+        eventsAfterInterval = events.filter(isSetupOutputEvent).length;
         onOutput?.('stdout', 'second\n');
         return result(0);
       }
@@ -223,11 +230,10 @@ describe('createRepositoryPreparation setup command output logging', () => {
     expect(SETUP_OUTPUT_FLUSH_INTERVAL_MS).toBeGreaterThan(0);
     expect(eventsRightAfterOutput).toBe(0);
     expect(eventsAfterInterval).toBe(1);
-    expect(
-      events
-        .filter(event => event.type === 'session.setup.output')
-        .map(event => event.properties.output)
-    ).toEqual(['first\n', 'second\n']);
+    expect(events.filter(isSetupOutputEvent).map(event => event.properties.output)).toEqual([
+      'first\n',
+      'second\n',
+    ]);
     expect(events.at(-1)?.type).toBe('session.setup.finished');
   });
 
@@ -257,16 +263,13 @@ describe('createRepositoryPreparation setup command output logging', () => {
       async (_command, _directory, _env, onOutput) => {
         onOutput?.('stdout', `${'a'.repeat(20_000)}\n`);
         onOutput?.('stderr', 'ending error\n');
-        eventsDuringBurst = events.filter(event => event.type === 'session.setup.output').length;
+        eventsDuringBurst = events.filter(isSetupOutputEvent).length;
         return result(0);
       }
     );
 
     expect(eventsDuringBurst).toBe(0);
-    const outputEvents = events.filter(event => event.type === 'session.setup.output') as Extract<
-      ControlPlaneSetupEvent,
-      { type: typeof CONTROL_PLANE_SETUP_EVENTS.output }
-    >[];
+    const outputEvents = events.filter(isSetupOutputEvent);
     expect(outputEvents).toHaveLength(1);
     const output = outputEvents[0]!.properties.output;
     expect(output.length).toBeLessThanOrEqual(SETUP_OUTPUT_EVENT_LIMIT);
@@ -309,10 +312,7 @@ describe('createRepositoryPreparation setup command output logging', () => {
       }
     );
 
-    const outputEvents = events.filter(event => event.type === 'session.setup.output') as Extract<
-      ControlPlaneSetupEvent,
-      { type: typeof CONTROL_PLANE_SETUP_EVENTS.output }
-    >[];
+    const outputEvents = events.filter(isSetupOutputEvent);
     const outputs = outputEvents.map(event => event.properties.output);
     expect(outputs.length).toBeGreaterThan(1);
     expect(outputs.length).toBeLessThanOrEqual(SETUP_OUTPUT_COMMAND_MAX_EVENTS);
@@ -366,10 +366,7 @@ describe('createRepositoryPreparation setup command output logging', () => {
       }
     );
 
-    const outputEvents = events.filter(event => event.type === 'session.setup.output') as Extract<
-      ControlPlaneSetupEvent,
-      { type: typeof CONTROL_PLANE_SETUP_EVENTS.output }
-    >[];
+    const outputEvents = events.filter(isSetupOutputEvent);
     expect(outputEvents.length).toBeLessThanOrEqual(SETUP_OUTPUT_COMMAND_MAX_EVENTS);
     expect(outputEvents.at(-1)?.properties.output).toContain('[setup output truncated]\n');
     expect(outputEvents.at(-1)?.properties.output.endsWith('\n')).toBe(true);
@@ -387,8 +384,8 @@ describe('createRepositoryPreparation setup command output logging', () => {
       setupOutputFlushIntervalMs: 5,
     });
 
-    await expect(
-      errored.runSetupCommands(
+    const error = await errored
+      .runSetupCommands(
         {
           commands: ['fails'],
           kind: 'build',
@@ -404,7 +401,10 @@ describe('createRepositoryPreparation setup command output logging', () => {
           throw new Error('boom');
         }
       )
-    ).rejects.toThrow('boom');
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) throw new Error('Expected setup command failure');
+    expect(error.message).toBe('boom');
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(errorEvents.map(event => event.type)).toEqual(['session.setup.started']);
 
@@ -420,8 +420,8 @@ describe('createRepositoryPreparation setup command output logging', () => {
       setupOutputFlushIntervalMs: 5,
     });
 
-    await expect(
-      aborted.runSetupCommands(
+    const abortError = await aborted
+      .runSetupCommands(
         {
           commands: ['aborts'],
           kind: 'build',
@@ -439,7 +439,8 @@ describe('createRepositoryPreparation setup command output logging', () => {
           return result(0);
         }
       )
-    ).rejects.toThrow();
+      .catch((caught: unknown) => caught);
+    expect(abortError).toBeInstanceOf(Error);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(abortEvents.map(event => event.type)).toEqual(['session.setup.started']);
   });

@@ -590,8 +590,6 @@ export function createRepositoryPreparation(
         if (pendingOutput === '') return;
         const outputText = boundedSetupOutputEvent(pendingOutput, outputStreamCapped);
         pendingOutput = '';
-        emittedOutputChars += outputText.length;
-        emittedOutputEvents += 1;
         emitOutput(outputText);
       };
 

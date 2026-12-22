@@ -400,7 +400,9 @@ jobs:
 
       # cloud main requires signed commits on every PR head, so the bump is a
       # commit GitHub creates and signs. createCommitOnBranch requires an
-      # existing ref, so recreate the bump branch at HEAD before committing.
+      # existing ref, so seed the branch at HEAD when missing (reusing an
+      # existing bump branch on retries) and delete the newly seeded ref if
+      # the commit mutation fails.
       - name: Commit the bump through the API
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -408,13 +410,21 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="extension-version-bump-$NEW"
-          MAIN_SHA=$(git rev-parse HEAD)
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" > /dev/null 2>&1; then
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" > /dev/null
+            echo "Bump branch $BRANCH already exists; reusing it."
+            exit 0
           fi
+          MAIN_SHA=$(git rev-parse HEAD)
           gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
             -f ref="refs/heads/$BRANCH" \
             -f sha="$MAIN_SHA" > /dev/null
+          COMMITTED=0
+          cleanup() {
+            if [ "$COMMITTED" -eq 0 ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" > /dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
           query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
           input=$(jq -n \
             --arg repository "$GITHUB_REPOSITORY" \
@@ -434,6 +444,7 @@ jobs:
           jq -n --arg query "$query" --argjson input "$input" '{query: $query, variables: {input: $input}}' \
             | gh api graphql --input - > "$RUNNER_TEMP/bump-commit.json"
           jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/bump-commit.json" > /dev/null
+          COMMITTED=1
 
   # The pull-request create. It runs no repository code: a pinned checkout of the
   # workflow commit (for the STS action and for gh's repository context), the STS

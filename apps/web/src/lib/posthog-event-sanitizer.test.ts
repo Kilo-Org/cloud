@@ -230,6 +230,54 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attr__href).toBe('https://app.kilo.ai/cloud/sessions');
   });
 
+  it('redacts repository filter canaries from pageview, element, and person payloads', () => {
+    const repoCanary = 'canary-private-repo-marker-2b7e9a';
+    const url = `https://app.kilo.ai/organizations/acme/security/audit-report?repoFullName=${repoCanary}&tab=findings`;
+    const sanitizedUrl =
+      'https://app.kilo.ai/organizations/acme/security/audit-report?tab=findings';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$pageview',
+      properties: {
+        $current_url: url,
+        $pathname: '/organizations/acme/security/audit-report',
+        $referrer: url,
+        $session_entry_url: url,
+        $el_text: `Open report: ${url}`,
+        $elements: [
+          {
+            tag_name: 'a',
+            $el_text: `Open report: ${url}`,
+            attr__href: url,
+            attributes: { attr__href: url },
+          },
+        ],
+        $initial_person_info: { r: url, u: encodeURIComponent(url) },
+      },
+      $set: {
+        $initial_person_info: JSON.stringify({ r: url, u: url }),
+        $initial_current_url: url,
+      },
+      $set_once: {
+        $initial_current_url: url,
+        $initial_person_info: encodeURIComponent(JSON.stringify({ r: url, u: url })),
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(repoCanary);
+    expect(event.properties.$current_url).toBe(sanitizedUrl);
+    expect(event.properties.$referrer).toBe(sanitizedUrl);
+    expect(event.properties.$session_entry_url).toBe(sanitizedUrl);
+    expect(event.properties.$el_text).toBe(`Open report: ${sanitizedUrl}`);
+    expect(event.properties.$elements[0].attr__href).toBe(sanitizedUrl);
+    expect(event.properties.$elements[0].attributes.attr__href).toBe(sanitizedUrl);
+    expect(event.properties.$initial_person_info).toEqual({
+      r: sanitizedUrl,
+      u: encodeURIComponent(sanitizedUrl),
+    });
+  });
+
   it('redacts audit log actor email and search filters from pageview payloads', () => {
     const actorEmail = 'canary.actor@example.invalid';
     const fuzzySearch = 'canary-search-marker-4b2f';

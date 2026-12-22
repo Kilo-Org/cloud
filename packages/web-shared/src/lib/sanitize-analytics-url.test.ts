@@ -226,6 +226,43 @@ describe('sanitizeAnalyticsUrl', () => {
     );
   });
 
+  it('redacts repository filter canaries while preserving non-sensitive filters', () => {
+    const repoCanary = 'canary-private-repo-marker-8c1d4f';
+    const path = '/organizations/acme/security/audit-report';
+    const searchParams = new URLSearchParams({
+      action: 'view',
+      startDate: '2026-01-01',
+      endDate: '2026-01-02',
+      severity: 'high',
+      tab: 'findings',
+      repoFullName: repoCanary,
+    }).toString();
+
+    const sanitized = sanitizeAnalyticsUrl('https://app.kilo.ai', path, searchParams);
+    expect(sanitized).not.toContain(repoCanary);
+    expect(sanitized).toBe(
+      `https://app.kilo.ai${path}?action=view&startDate=2026-01-01&endDate=2026-01-02&severity=high&tab=findings`
+    );
+
+    const mixedCase = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      path,
+      `REPOFULLNAME=${repoCanary}&tab=findings`
+    );
+    expect(mixedCase).not.toContain(repoCanary);
+    expect(mixedCase).toBe(
+      'https://app.kilo.ai/organizations/acme/security/audit-report?tab=findings'
+    );
+
+    const fullUrl = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai${path}?repoFullName=${repoCanary}&tab=findings`
+    );
+    expect(fullUrl).not.toContain(repoCanary);
+    expect(fullUrl).toBe(
+      'https://app.kilo.ai/organizations/acme/security/audit-report?tab=findings'
+    );
+  });
+
   it('sanitizes full analytics URL property values', () => {
     expect(
       sanitizeAnalyticsUrlValue(

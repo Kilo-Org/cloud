@@ -4,6 +4,7 @@ import {
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
+import { requireWorkerEnvironment } from '@kilocode/secrets-client';
 import {
   containerUsageMeterBrokerProof,
   readContainerUsageMeterSecret,
@@ -24,8 +25,9 @@ export async function notifyOrganizationBalanceAlert(
     // Production and the local stack send a `web:compute-balance-alert.send` STS token; any other
     // development deployment sends the internal secret. The target URL reaches the credential so
     // an STS token is minted only for a web production origin.
+    const workerEnv = requireWorkerEnvironment(env.WORKER_ENV);
     const credential = await webInternalCredential(
-      webInternalSender(env, env.WORKER_ENV === 'production'),
+      webInternalSender(env, workerEnv === 'production'),
       STS_WEB_COMPUTE_BALANCE_ALERT,
       {
         header: 'X-Internal-Secret',

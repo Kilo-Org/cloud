@@ -1279,6 +1279,7 @@ describe('handleQueue', () => {
         Object.assign(env, {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           WORKER_ENV: environment,
+          KILOCLAW_PLATFORM_AUTH: 'sts',
         });
         globalThis.fetch = vi.fn();
         const msg = createMockMessage({
@@ -1295,6 +1296,7 @@ describe('handleQueue', () => {
         );
         expect(msg.ack).toHaveBeenCalledOnce();
         expect(msg.retry).not.toHaveBeenCalled();
+        expect(sts.mintTokens).not.toHaveBeenCalled();
         expect(sts.getBundle).not.toHaveBeenCalled();
         expect(sts.legacyGet).not.toHaveBeenCalled();
         expect(kiloclawFetch).not.toHaveBeenCalled();

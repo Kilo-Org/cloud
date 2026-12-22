@@ -4,6 +4,7 @@ import type {
   ServiceTokenRequest,
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
+import { requireWorkerEnvironment } from '@kilocode/sts-contracts';
 import { readStsToken, senderAuth, type StsTokenUnavailableReason } from './sts-sender.js';
 
 /** The resolved credential as the header a request carries. */
@@ -56,7 +57,8 @@ export async function kiloclawPlatformCredential(
   ctx: ServiceTokensExecutionContext | undefined,
   options: KiloclawPlatformCredentialOptions
 ): Promise<PlatformCredential> {
-  const mode = env.WORKER_ENV === 'production' ? 'sts' : senderAuth(env.KILOCLAW_PLATFORM_AUTH);
+  const workerEnv = requireWorkerEnvironment(env.WORKER_ENV);
+  const mode = workerEnv === 'production' ? 'sts' : senderAuth(env.KILOCLAW_PLATFORM_AUTH);
   if (mode === null) throw new PlatformCredentialError('auth_misconfigured', false);
   if (mode === 'legacy') {
     const secret = await options.readLegacySecret();

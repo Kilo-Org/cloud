@@ -10,7 +10,10 @@ import {
   brokerProofFromEnv,
   createStsSourceReadMarker,
   createWorkerSecrets,
+  parseWorkerEnvironment,
+  requireWorkerEnvironment,
   secretsSource,
+  WORKER_ENV_ERROR_MESSAGE,
   workerBrokerProofFromEnv,
   workerSecretsFor,
 } from '../src/worker';
@@ -189,6 +192,24 @@ describe('createWorkerSecrets', () => {
     expect(() => workerSecretsFor(binding, { brokerProof: { ...proof, caller: 'uts' } })).toThrow(
       /mismatched broker proof options/
     );
+  });
+});
+
+describe('parseWorkerEnvironment', () => {
+  it('classifies only exact production and development values', () => {
+    expect(parseWorkerEnvironment('production')).toBe('production');
+    expect(parseWorkerEnvironment('development')).toBe('development');
+    for (const value of [undefined, '', 'staging', 'sts', 'Production', 'development ']) {
+      expect(parseWorkerEnvironment(value)).toBeUndefined();
+    }
+  });
+
+  it('requireWorkerEnvironment refuses unsupported values with the fixed message', () => {
+    expect(requireWorkerEnvironment('production')).toBe('production');
+    expect(requireWorkerEnvironment('development')).toBe('development');
+    for (const value of [undefined, '', 'staging', 'sts', 'Production']) {
+      expect(() => requireWorkerEnvironment(value)).toThrow(WORKER_ENV_ERROR_MESSAGE);
+    }
   });
 });
 

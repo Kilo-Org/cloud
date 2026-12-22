@@ -1,10 +1,13 @@
 import {
   brokerProofFromEnv,
   BundleResultSchema,
+  parseWorkerEnvironment,
+  requireWorkerEnvironment,
   StsTransportError,
   mintBrokerProof,
   parseRpcResult,
   validateBrokerProofOptions,
+  WORKER_ENV_ERROR_MESSAGE,
   type BrokerProofEnv,
   type BrokerProofOptions,
   type BundleRequest,
@@ -14,7 +17,12 @@ import { createSecrets } from './client';
 import { SecretUnavailableError, type SecretUnavailableReason } from './errors';
 import type { Secrets, SecretsExecutionContext } from './types';
 
-export { brokerProofFromEnv };
+export {
+  brokerProofFromEnv,
+  parseWorkerEnvironment,
+  requireWorkerEnvironment,
+  WORKER_ENV_ERROR_MESSAGE,
+};
 export type { BrokerProofEnv, BrokerProofOptions };
 
 /**
@@ -120,8 +128,9 @@ function validSecretsSource(value: string | undefined): SecretsSource | undefine
  */
 export function secretsSource(env: SecretsSourceEnv): SecretsSource | undefined {
   if (env.WORKER_ENV !== undefined) {
-    if (env.WORKER_ENV === 'production') return 'sts';
-    if (env.WORKER_ENV !== 'development') return undefined;
+    const workerEnv = parseWorkerEnvironment(env.WORKER_ENV);
+    if (workerEnv === undefined) return undefined;
+    if (workerEnv === 'production') return 'sts';
     return env.SECRETS_SOURCE === undefined
       ? 'secrets-store'
       : validSecretsSource(env.SECRETS_SOURCE);

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readContainerUsageMeterSecret, secretsSource } from './secrets';
+import {
+  containerUsageMeterBrokerProof,
+  readContainerUsageMeterSecret,
+  secretsSource,
+} from './secrets';
 
 function storeSecret(value: string) {
   const get = vi.fn(async () => value);
@@ -16,6 +20,37 @@ describe('secretsSource', () => {
     'has no source for WORKER_ENV %s',
     workerEnv => {
       expect(secretsSource({ WORKER_ENV: workerEnv })).toBeUndefined();
+    }
+  );
+});
+
+describe('containerUsageMeterBrokerProof', () => {
+  const key = 'synthetic-sts-worker-test-broker-key';
+
+  it('selects the broker environment from WORKER_ENV', () => {
+    expect(
+      containerUsageMeterBrokerProof({
+        STS_BROKER_CALLER_HMAC_KEY: key,
+        WORKER_ENV: 'production',
+      })
+    ).toEqual({ key, caller: 'container-usage-meter', environment: 'production' });
+    expect(
+      containerUsageMeterBrokerProof({
+        STS_BROKER_CALLER_HMAC_KEY: key,
+        WORKER_ENV: 'development',
+      })
+    ).toEqual({ key, caller: 'container-usage-meter', environment: 'development' });
+  });
+
+  it.each([undefined, '', 'staging', 'sts', 'secrets-store', 'Production'])(
+    'refuses WORKER_ENV %s without building a proof',
+    workerEnv => {
+      expect(() =>
+        containerUsageMeterBrokerProof({
+          STS_BROKER_CALLER_HMAC_KEY: key,
+          WORKER_ENV: workerEnv,
+        })
+      ).toThrow('WORKER_ENV must be either "production" or "development"');
     }
   );
 });

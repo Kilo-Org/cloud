@@ -214,7 +214,7 @@ async function personalTicket() {
     VALUES ($1, 'preview', 'cloud-agent-preview', $2, '/fixture', now() + interval '1 minute', 'kilo-web', $3)`,
     [hash, user, browser.id]
   );
-  return { user, hash };
+  return { user, hash, browserId: browser.id };
 }
 
 it('fences a personal ticket behind the subject hold lock', async () => {
@@ -321,6 +321,59 @@ async function waitForBlocked(observer: pg.Client, pid: number) {
   }
 }
 
+async function waitForRedemptionBlocked(
+  redemption: Promise<unknown>,
+  observer: pg.Client,
+  racerPid: number,
+  blockerPid: number
+) {
+  type Settled = { ok: true; value: unknown } | { ok: false; error: unknown };
+  const state: { settled?: Settled } = {};
+  void redemption.then(
+    value => {
+      state.settled = { ok: true, value };
+    },
+    error => {
+      state.settled = { ok: false, error };
+    }
+  );
+  const deadline = performance.now() + 2000;
+  for (;;) {
+    const settled = state.settled;
+    if (settled !== undefined) {
+      if (!settled.ok) throw settled.error;
+      throw new Error(
+        `redemption completed without waiting for the revocation lock: ${JSON.stringify(settled.value)}`
+      );
+    }
+    const {
+      rows: [row],
+    } = await observer.query<{ waiting: boolean }>(
+      'SELECT $1::int = ANY(pg_blocking_pids($2)) AS waiting',
+      [blockerPid, racerPid]
+    );
+    if (row.waiting) return;
+    if (performance.now() > deadline)
+      throw new Error('redemption did not wait on the revocation row lock');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+async function expectTicketNotRedeemed(hash: Buffer, accountId: string) {
+  const { rows: ticketsAfter } = await owner.query(
+    `SELECT status::text AS status, consumed_at IS NOT NULL AS consumed
+     FROM uts.tickets WHERE ticket_hash = $1`,
+    [hash]
+  );
+  expect(ticketsAfter).toEqual([{ status: 'issued', consumed: false }]);
+  const { rows: redeemedAudit } = await owner.query(
+    `SELECT 1 FROM uts.audit_events
+     WHERE account_id = $1 AND event_type = 'ai.kilo.uts.ticket.redeemed'`,
+    [accountId]
+  );
+  expect(redeemedAudit).toEqual([]);
+}
+
 async function insertTicketGrant(
   accountId: string,
   options: { scopes?: string[]; orgId?: string | null } = {}
@@ -347,6 +400,128 @@ async function insertTicketGrant(
   );
   return { grantId: grant.id, tokenHash, jkt };
 }
+
+async function grantTicket() {
+  const user = await insertAccount(owner);
+  const grant = await insertTicketGrant(user);
+  const hash = randomHash();
+  await owner.query(
+    `INSERT INTO uts.tickets
+       (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, grant_id)
+     VALUES ($1, 'preview', 'cloud-agent-preview', $2, '/fixture', now() + interval '1 minute',
+       'kilo-cli', $3)`,
+    [hash, user, grant.grantId]
+  );
+  return { user, hash, grantId: grant.grantId };
+}
+
+it('blocks grant ticket redemption behind a concurrent grant revocation and then refuses', async () => {
+  const { user, hash, grantId } = await grantTicket();
+  const racer = racers[0];
+  const tickets = identityStoreTickets(new IdentityStore(racer), authorityFixture.ports);
+  const racerPid = await backendPid(racer);
+  const blockerPid = await backendPid(owner);
+  let redemption: Promise<unknown> | undefined;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
+      grantId,
+    ]);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [grantId]
+    );
+    redemption = tickets.redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
+    await waitForRedemptionBlocked(redemption, owner, racerPid, blockerPid);
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK').catch(() => undefined);
+    if (redemption !== undefined) await redemption.catch(() => undefined);
+    throw error;
+  }
+  if (redemption === undefined) throw new Error('the redemption did not start');
+  await expect(redemption).resolves.toEqual({ outcome: 'unknown' });
+  await expectTicketNotRedeemed(hash, user);
+});
+
+it('blocks browser-session ticket redemption behind a concurrent session revocation and then refuses', async () => {
+  const { user, hash, browserId } = await personalTicket();
+  const racer = racers[0];
+  const tickets = identityStoreTickets(new IdentityStore(racer), authorityFixture.ports);
+  const racerPid = await backendPid(racer);
+  const blockerPid = await backendPid(owner);
+  let redemption: Promise<unknown> | undefined;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [browserId]);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [browserId]
+    );
+    redemption = tickets.redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
+    await waitForRedemptionBlocked(redemption, owner, racerPid, blockerPid);
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK').catch(() => undefined);
+    if (redemption !== undefined) await redemption.catch(() => undefined);
+    throw error;
+  }
+  if (redemption === undefined) throw new Error('the redemption did not start');
+  await expect(redemption).resolves.toEqual({ outcome: 'unknown' });
+  await expectTicketNotRedeemed(hash, user);
+});
+
+it('fails retryable 55P03 when a concurrent grant revocation stalls ticket redemption', async () => {
+  const { user, hash, grantId } = await grantTicket();
+  const tickets = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports);
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
+      grantId,
+    ]);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [grantId]
+    );
+    await expect(
+      tickets.redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture')
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '55P03',
+    });
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  await expectTicketNotRedeemed(hash, user);
+});
+
+it('fails retryable 55P03 when a concurrent session revocation stalls ticket redemption', async () => {
+  const { user, hash, browserId } = await personalTicket();
+  const tickets = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports);
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [browserId]);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [browserId]
+    );
+    await expect(
+      tickets.redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture')
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '55P03',
+    });
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  await expectTicketNotRedeemed(hash, user);
+});
 
 function ticketIssueInput(
   grant: { grantId: string; tokenHash: Buffer; jkt: Uint8Array },

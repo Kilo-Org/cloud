@@ -38,49 +38,58 @@ function tableColumns<T extends PgTable>(table: T) {
   };
 }
 
-// The live-source subqueries are static apart from the ticket binding, which the LEFT JOIN's ON
-// clause supplies. Building and compiling each once keeps the hot redemption path from
-// re-allocating the same SQL tree and predicates on every call.
+// The live-source lookups project and filter the same columns for every redemption, while the
+// ticket's primary-key predicate and its FOR SHARE lock stay inside each CTE. Putting the id
+// predicate inside the locking CTE makes PostgreSQL lock at most the one backing row and, under
+// READ COMMITTED, wait for a concurrent revocation and re-evaluate liveness on the new row version.
 const refreshGr = tableColumns(refreshGrants);
 const devices = tableColumns(deviceSessions);
 const accts = tableColumns(accounts);
 const browsers = tableColumns(browserSessions);
 const revokes = tableColumns(revocations);
 
-const refreshGrantLiveSql = sql`
-  SELECT
-    ${sql.raw(refreshGr.col('id'))} AS id,
-    ${sql.raw(refreshGr.col('selectedSsoConnection'))} AS connection,
-    ${sql.raw(refreshGr.col('selectedSsoOrganization'))} AS organization,
-    ${sql.raw(refreshGr.col('selectedSsoActivation'))} AS activation,
-    floor(extract(epoch FROM least(${sql.raw(refreshGr.col('expiresAt'))}, ${sql.raw(refreshGr.col('idleExpiresAt'))})))::double precision AS expires_at
-  FROM ${sql.raw(refreshGr.table)}
-  INNER JOIN ${sql.raw(devices.table)} ON ${sql.raw(devices.col('id'))} = ${sql.raw(refreshGr.col('deviceSessionId'))}
-  INNER JOIN ${sql.raw(accts.table)} ON ${sql.raw(accts.col('id'))} = ${sql.raw(refreshGr.col('accountId'))}
-  WHERE ${liveRefreshGrant}
-`;
+function refreshGrantLiveSql(grantId: string) {
+  return sql`
+    SELECT
+      ${sql.raw(refreshGr.col('id'))} AS id,
+      ${sql.raw(refreshGr.col('selectedSsoConnection'))} AS connection,
+      ${sql.raw(refreshGr.col('selectedSsoOrganization'))} AS organization,
+      ${sql.raw(refreshGr.col('selectedSsoActivation'))} AS activation,
+      floor(extract(epoch FROM least(${sql.raw(refreshGr.col('expiresAt'))}, ${sql.raw(refreshGr.col('idleExpiresAt'))})))::double precision AS expires_at
+    FROM ${sql.raw(refreshGr.table)}
+    INNER JOIN ${sql.raw(devices.table)} ON ${sql.raw(devices.col('id'))} = ${sql.raw(refreshGr.col('deviceSessionId'))}
+    INNER JOIN ${sql.raw(accts.table)} ON ${sql.raw(accts.col('id'))} = ${sql.raw(refreshGr.col('accountId'))}
+    WHERE ${liveRefreshGrant}
+      AND ${sql.raw(refreshGr.col('id'))} = ${grantId}
+    FOR SHARE OF "refresh_grants"
+  `;
+}
 
-const browserSessionLiveSql = sql.raw(`
-  SELECT
-    ${browsers.col('id')} AS id,
-    ${browsers.col('ssoConnectionId')} AS sso_connection_id,
-    ${browsers.col('ssoOrganizationId')} AS sso_organization_id,
-    floor(extract(epoch FROM least(${browsers.col('expiresAt')}, ${browsers.col('idleExpiresAt')})))::double precision AS expires_at
-  FROM ${browsers.table}
-  INNER JOIN ${accts.table} ON ${accts.col('id')} = ${browsers.col('accountId')}
-  WHERE ${browsers.col('status')} = 'active'
-    AND ${browsers.col('idleExpiresAt')} > now()
-    AND ${browsers.col('expiresAt')} > now()
-    AND ${browsers.col('handleHash')} IS NOT NULL
-    AND ${accts.col('status')} = 'active'
-    AND (${accts.col('revokedBefore')} IS NULL OR ${accts.col('revokedBefore')} < ${browsers.col('handleIssuedAt')})
-    AND NOT EXISTS (
-      SELECT 1 FROM ${revokes.table}
-      WHERE ${revokes.col('kind')} = 'subject'
-        AND ${revokes.col('subjectId')} = ${browsers.col('accountId')}
-        AND ${revokes.col('revokedBefore')} >= ${browsers.col('handleIssuedAt')}
-    )
-`);
+function browserSessionLiveSql(webSessionId: string | null) {
+  return sql`
+    SELECT
+      ${sql.raw(browsers.col('id'))} AS id,
+      ${sql.raw(browsers.col('ssoConnectionId'))} AS sso_connection_id,
+      ${sql.raw(browsers.col('ssoOrganizationId'))} AS sso_organization_id,
+      floor(extract(epoch FROM least(${sql.raw(browsers.col('expiresAt'))}, ${sql.raw(browsers.col('idleExpiresAt'))})))::double precision AS expires_at
+    FROM ${sql.raw(browsers.table)}
+    INNER JOIN ${sql.raw(accts.table)} ON ${sql.raw(accts.col('id'))} = ${sql.raw(browsers.col('accountId'))}
+    WHERE ${sql.raw(browsers.col('status'))} = 'active'
+      AND ${sql.raw(browsers.col('idleExpiresAt'))} > now()
+      AND ${sql.raw(browsers.col('expiresAt'))} > now()
+      AND ${sql.raw(browsers.col('handleHash'))} IS NOT NULL
+      AND ${sql.raw(accts.col('status'))} = 'active'
+      AND (${sql.raw(accts.col('revokedBefore'))} IS NULL OR ${sql.raw(accts.col('revokedBefore'))} < ${sql.raw(browsers.col('handleIssuedAt'))})
+      AND NOT EXISTS (
+        SELECT 1 FROM ${sql.raw(revokes.table)}
+        WHERE ${sql.raw(revokes.col('kind'))} = 'subject'
+          AND ${sql.raw(revokes.col('subjectId'))} = ${sql.raw(browsers.col('accountId'))}
+          AND ${sql.raw(revokes.col('revokedBefore'))} >= ${sql.raw(browsers.col('handleIssuedAt'))}
+      )
+      AND ${sql.raw(browsers.col('id'))} = ${webSessionId}::uuid
+    FOR SHARE OF "browser_sessions"
+  `;
+}
 
 async function liveSourceExpiry(
   tx: UtsDb,
@@ -103,6 +112,9 @@ async function liveSourceExpiry(
       activation: string | null;
       expires_at: number | null;
     }>(sql`
+      WITH live AS (
+        ${refreshGrantLiveSql(ticket.grantId)}
+      )
       SELECT
         (${fence}) AS fenced,
         live.connection AS connection,
@@ -110,7 +122,7 @@ async function liveSourceExpiry(
         live.activation AS activation,
         live.expires_at AS expires_at
       FROM (SELECT 1) AS anchor
-      LEFT JOIN (${refreshGrantLiveSql}) AS live ON true AND live.id = ${ticket.grantId}
+      LEFT JOIN live ON true
     `);
     const live = rows[0];
     if (live?.fenced === true) orgAuthorityUnavailable();
@@ -129,14 +141,16 @@ async function liveSourceExpiry(
     sso_organization_id: string | null;
     expires_at: number | null;
   }>(sql`
+    WITH live AS (
+      ${browserSessionLiveSql(ticket.webSessionId)}
+    )
     SELECT
       (${fence}) AS fenced,
       live.sso_connection_id AS sso_connection_id,
       live.sso_organization_id AS sso_organization_id,
       live.expires_at AS expires_at
     FROM (SELECT 1) AS anchor
-    LEFT JOIN (${browserSessionLiveSql}) AS live
-      ON true AND live.id = ${ticket.webSessionId}::uuid
+    LEFT JOIN live ON true
   `);
   const live = rows[0];
   if (live?.fenced === true) orgAuthorityUnavailable();

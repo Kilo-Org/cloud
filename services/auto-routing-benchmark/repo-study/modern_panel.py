@@ -132,7 +132,7 @@ def resource_contract(task, out=None, *, context=None):
             raise ValueError(f"Unrecognised source resource requirement: {value}")
         return float(match[1]) * 1024 ** ("kmgt".find(match[2]) + 1 if match[2] else 0)
     source = {key: task.get(key) for key in ["harbor_cpus", "harbor_memory", "harbor_storage", "harbor_verifier_timeout_sec"]}
-    limits = {"harbor_cpus": 2, "harbor_memory": 6 * 1024 ** 3, "harbor_verifier_timeout_sec": context.config()["evaluator_timeout_seconds"]}
+    limits = {"harbor_cpus": study.CONTAINER_ISOLATION["cpus"], "harbor_memory": study.CONTAINER_ISOLATION["memory_bytes"], "harbor_verifier_timeout_sec": context.config()["evaluator_timeout_seconds"]}
     reasons, errors = [], []
     free = shutil.disk_usage(out).free if out is not None else None
     for key, value in source.items():
@@ -398,7 +398,8 @@ def isolation_valid(record, image_id):
         interfaces = json.loads(record.get("interfaces", "[]"))
     except (ValueError, TypeError):
         return False
-    return record.get("image", record.get("image_id")) == image_id and record.get("network") == "none" and record.get("mounts") == [] and record.get("cap_drop") == ["ALL"] and not record.get("cap_add") and "no-new-privileges" in record.get("security_opt", []) and "-j DROP" in record.get("output_filter", "") and bool(interfaces) and all(item.get("ifname") == "lo" for item in interfaces) and record.get("user") == "root" and record.get("memory") == 6 * 1024 ** 3 and record.get("nano_cpus") == 2000000000 and record.get("pids_limit") == 256
+    contract = study.CONTAINER_ISOLATION
+    return record.get("image", record.get("image_id")) == image_id and record.get("network") == contract["network_mode"] and record.get("mounts") == contract["mounts"] and record.get("cap_drop") == contract["cap_drop"] and not record.get("cap_add") and all(opt in record.get("security_opt", []) for opt in contract["security_opt"]) and "-j DROP" in record.get("output_filter", "") and bool(interfaces) and all(item.get("ifname") == "lo" for item in interfaces) and record.get("user") == contract["user"] and record.get("memory") == contract["memory_bytes"] and record.get("nano_cpus") == contract["nano_cpus"] and record.get("pids_limit") == contract["pids_limit"]
 
 
 @contextmanager
@@ -1010,7 +1011,8 @@ def container_audit(out, task, image, container, directory, *, context=None):
     container.reload()
     attrs = container.attrs
     host = attrs["HostConfig"]
-    if attrs.get("Image") != image.id or attrs.get("Mounts") or host.get("NetworkMode") != "none" or host.get("CapDrop") != ["ALL"] or host.get("CapAdd") not in (None, []) or "no-new-privileges" not in (host.get("SecurityOpt") or []) or host.get("Privileged") is not False:
+    contract = study.CONTAINER_ISOLATION
+    if attrs.get("Image") != image.id or attrs.get("Mounts") or host.get("NetworkMode") != contract["network_mode"] or host.get("CapDrop") != contract["cap_drop"] or host.get("CapAdd") not in (None, contract["cap_add"]) or not all(opt in (host.get("SecurityOpt") or []) for opt in contract["security_opt"]) or host.get("Privileged") is not False:
         raise RuntimeError("Actual container isolation differs from contract")
     credential_names = [value.split("=", 1)[0] for value in attrs["Config"].get("Env", []) if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
     if credential_names:
@@ -1051,7 +1053,7 @@ def audit_images(out, ids, *, context=None):
     client = docker.from_env(timeout=3600)
     for task in context.selected_tasks(out, ids):
         image = pinned_image(client, out, task)
-        container = client.containers.create(image=image.id, user="root", command="sleep 1800", network_mode="none", cap_drop=["ALL"], security_opt=["no-new-privileges"], pids_limit=256, mem_limit="6g", nano_cpus=2000000000)
+        container = client.containers.create(image=image.id, command="sleep 1800", **study.container_create_kwargs())
         try:
             container.start()
             network = study.blackhole_network(container)

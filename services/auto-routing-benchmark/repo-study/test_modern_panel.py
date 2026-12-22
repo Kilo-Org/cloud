@@ -64,6 +64,8 @@ def chunks(data, size=4096):
 
 
 class FakeContainer:
+    contract = study.CONTAINER_ISOLATION
+
     def __init__(self, export_tar, testbed_tar, *, privileged=False, cap_drop=None, cap_add=None):
         self.export_tar = export_tar
         self.testbed_tar = testbed_tar
@@ -74,16 +76,16 @@ class FakeContainer:
             "Image": "sha256:" + "b" * 64,
             "Mounts": [],
             "HostConfig": {
-                "NetworkMode": "none",
-                "CapDrop": ["ALL"] if cap_drop is None else cap_drop,
-                "CapAdd": [] if cap_add is None else cap_add,
-                "SecurityOpt": ["no-new-privileges"],
+                "NetworkMode": self.contract["network_mode"],
+                "CapDrop": list(self.contract["cap_drop"]) if cap_drop is None else cap_drop,
+                "CapAdd": list(self.contract["cap_add"]) if cap_add is None else cap_add,
+                "SecurityOpt": list(self.contract["security_opt"]),
                 "Privileged": privileged,
-                "Memory": 6 * 1024**3,
-                "NanoCpus": 2000000000,
-                "PidsLimit": 256,
+                "Memory": self.contract["memory_bytes"],
+                "NanoCpus": self.contract["nano_cpus"],
+                "PidsLimit": self.contract["pids_limit"],
             },
-            "Config": {"User": "root", "Env": []},
+            "Config": {"User": self.contract["user"], "Env": []},
         }
 
     def reload(self):
@@ -373,9 +375,28 @@ class HostSideContainerAudit(unittest.TestCase):
             self.assertIn("500 Server Error", report["scan_errors"][0]["error"])
 
     def test_isolation_valid_requires_empty_cap_add(self):
-        record = {"image": self.image.id, "network": "none", "mounts": [], "cap_drop": ["ALL"], "security_opt": ["no-new-privileges"], "output_filter": "iptables -A OUTPUT -j DROP", "interfaces": json.dumps([{"ifname": "lo"}]), "user": "root", "memory": 6 * 1024 ** 3, "nano_cpus": 2000000000, "pids_limit": 256}
+        contract = study.CONTAINER_ISOLATION
+        record = {"image": self.image.id, "network": contract["network_mode"], "mounts": list(contract["mounts"]), "cap_drop": list(contract["cap_drop"]), "security_opt": list(contract["security_opt"]), "output_filter": "iptables -A OUTPUT -j DROP", "interfaces": json.dumps([{"ifname": "lo"}]), "user": contract["user"], "memory": contract["memory_bytes"], "nano_cpus": contract["nano_cpus"], "pids_limit": contract["pids_limit"]}
         self.assertTrue(modern_panel.isolation_valid(record, self.image.id))
-        self.assertFalse(modern_panel.isolation_valid({**record, "cap_add": ["SYS_ADMIN"]}, self.image.id))
+        for field, value in [("cap_add", ["SYS_ADMIN"]), ("memory", contract["memory_bytes"] // 2), ("nano_cpus", contract["nano_cpus"] * 2), ("pids_limit", contract["pids_limit"] + 1), ("user", "nobody")]:
+            with self.subTest(field=field):
+                self.assertFalse(modern_panel.isolation_valid({**record, field: value}, self.image.id))
+
+    def test_canonical_isolation_contract_matches_cli_creation_and_resource_limits(self):
+        contract = study.CONTAINER_ISOLATION
+        self.assertEqual(contract["memory_bytes"], 6 * 1024 ** 3)
+        self.assertEqual(contract["memory"], "6g")
+        self.assertEqual(contract["cpus"], 2)
+        self.assertEqual(contract["nano_cpus"], contract["cpus"] * 10 ** 9)
+        self.assertEqual(study.ISOLATION, ["--rm", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=6g", "--cpus=2"])
+        self.assertEqual(study.container_create_kwargs(), {"user": contract["user"], "network_mode": contract["network_mode"], "cap_drop": list(contract["cap_drop"]), "cap_add": list(contract["cap_add"]), "security_opt": list(contract["security_opt"]), "pids_limit": contract["pids_limit"], "mem_limit": contract["memory"], "nano_cpus": contract["nano_cpus"]})
+        context = SimpleNamespace(config=lambda: {"evaluator_timeout_seconds": 60})
+        within = modern_panel.resource_contract({"harbor_cpus": contract["cpus"], "harbor_memory": contract["memory_bytes"]}, context=context)
+        self.assertTrue(within["compatible"])
+        self.assertEqual(within["execution_limits"], {"harbor_cpus": contract["cpus"], "harbor_memory": contract["memory_bytes"], "harbor_verifier_timeout_sec": 60})
+        above = modern_panel.resource_contract({"harbor_cpus": contract["cpus"] + 1, "harbor_memory": contract["memory_bytes"] + 1}, context=context)
+        self.assertFalse(above["compatible"])
+        self.assertEqual(above["incompatible_fields"], ["harbor_cpus", "harbor_memory"])
 
     def test_isolation_contract_rejects_privileged_or_deviating_containers_before_audit(self):
         testbed_tar, base_commit = make_repo(self.root, {"base.txt": "base\n"})

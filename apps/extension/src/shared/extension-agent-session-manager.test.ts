@@ -12,7 +12,7 @@ import type {
 let capturedConfig: CreateSessionManagerConfig | null = null;
 const mockCreateSessionManager = vi.fn((config: CreateSessionManagerConfig): SessionManager => {
   capturedConfig = config;
-  return { atoms: {} as never } as unknown as SessionManager;
+  return { atoms: {} as never, destroy: vi.fn() } as unknown as SessionManager;
 });
 
 // eslint-disable-next-line typescript-eslint/consistent-type-imports -- vi.mock type parameter requires dynamic import() type
@@ -38,6 +38,18 @@ const CLOUD_AGENT_ID = 'agent_12345678-1234-1234-1234-123456789abc';
 
 function mockQuery(result: unknown) {
   return vi.fn(async () => result);
+}
+
+function expectQueryCallWithSignal(
+  query: ReturnType<typeof mockQuery>,
+  expectedInput: Record<string, unknown>
+): void {
+  const lastCall = query.mock.calls.at(-1) as unknown as [
+    Record<string, unknown>,
+    { signal?: AbortSignal },
+  ];
+  expect(lastCall[0]).toStrictEqual(expectedInput);
+  expect(lastCall[1].signal).toBeInstanceOf(AbortSignal);
 }
 function mockMutate(result?: unknown) {
   return vi.fn(async () => result);
@@ -343,6 +355,33 @@ describe('fetchSessionWithNotFoundRetry', () => {
     expect(queryMock).toHaveBeenCalledTimes(1);
     expect(sleep).not.toHaveBeenCalled();
   });
+
+  it('aborts the NOT_FOUND retry and pending sleep when the signal aborts', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const reason = new Error('cancelled');
+      const queryMock = vi.fn(async () => {
+        throw notFoundError();
+      });
+      const resultPromise = fetchSessionWithNotFoundRetry(SESSION_ID, {
+        query: queryMock as unknown as QueryFn,
+        signal: controller.signal,
+      });
+      const rejectionExpectation = (async () => {
+        await expect(resultPromise).rejects.toBe(reason);
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queryMock).toHaveBeenCalledTimes(1);
+
+      controller.abort(reason);
+      await rejectionExpectation;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(queryMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('createExtensionAgentSessionManager', () => {
@@ -367,12 +406,42 @@ describe('createExtensionAgentSessionManager', () => {
     expect(capturedConfig!.fetchSnapshotPage).toBeTypeOf('function');
   });
 
+  it('wraps destroy without stripping prototype methods or accessors', () => {
+    class FakeSessionManager {
+      destroyed = false;
+      get ready(): boolean {
+        return !this.destroyed;
+      }
+      destroy(): void {
+        this.destroyed = true;
+      }
+      isDestroyed(): boolean {
+        return this.destroyed;
+      }
+    }
+    const fake = new FakeSessionManager();
+    mockCreateSessionManager.mockReturnValueOnce(fake as unknown as SessionManager);
+    const manager = createExtensionAgentSessionManager(makeDefaultOptions());
+    const exposed = manager as unknown as FakeSessionManager;
+
+    expect(exposed).toBe(fake);
+    expect(exposed.ready).toBe(true);
+    expect(exposed.isDestroyed()).toBe(false);
+
+    manager.destroy();
+
+    expect(exposed.ready).toBe(false);
+    expect(exposed.isDestroyed()).toBe(true);
+  });
+
   describe('resolveSession', () => {
     it('fails fast on NOT_FOUND instead of retrying every open', async () => {
       const trpc = makeTrpcMock();
-      const query = vi.spyOn(trpc.cliSessionsV2.get, 'query').mockImplementation(async () => {
-        throw notFoundError();
-      });
+      const query = vi
+        .spyOn(trpc.cliSessionsV2.getWithRuntimeState, 'query')
+        .mockImplementation(async () => {
+          throw notFoundError();
+        });
       createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
 
       await expect(capturedConfig!.resolveSession(SESSION_ID)).rejects.toThrow('Session not found');
@@ -381,8 +450,8 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('returns cloud-agent when cloud_agent_session_id is present', async () => {
       const trpc = makeTrpcMock();
-      // Make get return a session with cloud_agent_session_id
-      trpc.cliSessionsV2.get.query = mockQuery({
+      // Make getWithRuntimeState return a session with cloud_agent_session_id
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
         cloud_agent_session_id: CLOUD_AGENT_ID,
         session_id: SESSION_ID,
       });
@@ -398,7 +467,7 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('returns remote when session is in active sessions with capabilities', async () => {
       const trpc = makeTrpcMock();
-      trpc.cliSessionsV2.get.query = mockQuery({
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
         cloud_agent_session_id: null,
         session_id: SESSION_ID,
       });
@@ -417,7 +486,7 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('returns remote without capabilities when session is in active sessions but has no capabilities', async () => {
       const trpc = makeTrpcMock();
-      trpc.cliSessionsV2.get.query = mockQuery({
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
         cloud_agent_session_id: null,
         session_id: SESSION_ID,
       });
@@ -432,7 +501,7 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('returns read-only when session is not in active sessions', async () => {
       const trpc = makeTrpcMock();
-      trpc.cliSessionsV2.get.query = mockQuery({
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
         cloud_agent_session_id: null,
         session_id: SESSION_ID,
       });
@@ -445,7 +514,7 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('does not treat empty cloud_agent_session_id as cloud-agent', async () => {
       const trpc = makeTrpcMock();
-      trpc.cliSessionsV2.get.query = mockQuery({
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
         cloud_agent_session_id: '',
         session_id: SESSION_ID,
       });
@@ -456,10 +525,10 @@ describe('createExtensionAgentSessionManager', () => {
       expect(result).toStrictEqual({ kiloSessionId: SESSION_ID, type: 'read-only' });
     });
 
-    it('propagates a failed cliSessionsV2.get query', async () => {
+    it('propagates a failed cliSessionsV2.getWithRuntimeState query', async () => {
       const trpc = makeTrpcMock();
       const error = new Error('DB down');
-      vi.spyOn(trpc.cliSessionsV2.get, 'query').mockImplementation(async () => {
+      vi.spyOn(trpc.cliSessionsV2.getWithRuntimeState, 'query').mockImplementation(async () => {
         throw error;
       });
       const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
@@ -469,7 +538,7 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('passes organizationId to activeSessions.list when org is set', async () => {
       const trpc = makeTrpcMock();
-      trpc.cliSessionsV2.get.query = mockQuery({
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
         cloud_agent_session_id: null,
         session_id: SESSION_ID,
       });
@@ -482,14 +551,15 @@ describe('createExtensionAgentSessionManager', () => {
       };
       createExtensionAgentSessionManager(opts);
       await capturedConfig!.resolveSession(SESSION_ID);
-      expect(listQuery).toHaveBeenCalledWith({
+      expect(listQuery).toHaveBeenCalledTimes(1);
+      expectQueryCallWithSignal(listQuery, {
         organizationId: '550e8400-e29b-41d4-a716-446655440000',
       });
     });
 
     it('passes organizationId: null to activeSessions.list when personal (null)', async () => {
       const trpc = makeTrpcMock();
-      trpc.cliSessionsV2.get.query = mockQuery({
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
         cloud_agent_session_id: null,
         session_id: SESSION_ID,
       });
@@ -498,7 +568,8 @@ describe('createExtensionAgentSessionManager', () => {
       const opts = { ...makeDefaultOptions(), organizationId: null, trpcClient: trpc as never };
       createExtensionAgentSessionManager(opts);
       await capturedConfig!.resolveSession(SESSION_ID);
-      expect(listQuery).toHaveBeenCalledWith({ organizationId: null });
+      expect(listQuery).toHaveBeenCalledTimes(1);
+      expectQueryCallWithSignal(listQuery, { organizationId: null });
     });
   });
 
@@ -895,7 +966,7 @@ describe('createExtensionAgentSessionManager', () => {
       const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
       createExtensionAgentSessionManager(opts);
       await capturedConfig!.fetchSnapshotPage!(SESSION_ID, { cursor: 'my-cursor' });
-      expect(pageQuery).toHaveBeenCalledWith({ cursor: 'my-cursor', session_id: SESSION_ID });
+      expectQueryCallWithSignal(pageQuery, { cursor: 'my-cursor', session_id: SESSION_ID });
       // Cursor pages must not be retried or checked against active sessions.
       expect(pageQuery).toHaveBeenCalledTimes(1);
       expect(trpc.activeSessions.list.query).not.toHaveBeenCalled();
@@ -997,11 +1068,8 @@ describe('createExtensionAgentSessionManager', () => {
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, { signal });
         // Flush the initial page and liveness reads so the grace probe is sleeping.
         await vi.advanceTimersByTimeAsync(0);
-        expect(pageQuery).toHaveBeenCalledWith({ session_id: SESSION_ID }, { signal });
-        expect(listQuery).toHaveBeenCalledWith(
-          { includeCloudAgentSessions: true, organizationId: null },
-          { signal }
-        );
+        expectQueryCallWithSignal(pageQuery, { session_id: SESSION_ID });
+        expectQueryCallWithSignal(listQuery, { organizationId: null });
 
         const rejectionExpectation = (async () => {
           await expect(resultPromise).rejects.toBe(reason);
@@ -1039,7 +1107,7 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        await vi.advanceTimersByTimeAsync(2000);
+        await vi.advanceTimersByTimeAsync(3000);
 
         await expect(resultPromise).resolves.toStrictEqual({
           info: { id: SESSION_ID },
@@ -1098,8 +1166,8 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        // The initial read resolves immediately; two retry sleeps then elapse.
-        await vi.advanceTimersByTimeAsync(2000);
+        // The initial read resolves immediately; two bounded-backoff retry sleeps then elapse.
+        await vi.advanceTimersByTimeAsync(3000);
 
         const result = await resultPromise;
         expect(result).toMatchObject({
@@ -1156,8 +1224,8 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        // Liveness probe sleep plus the ten retry sleeps.
-        await vi.advanceTimersByTimeAsync(15_000);
+        // Liveness probe sleep plus the ten bounded-backoff retry sleeps.
+        await vi.advanceTimersByTimeAsync(70_000);
 
         const result = await resultPromise;
         expect(result).toMatchObject({
@@ -1244,8 +1312,8 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        // Liveness grace sleep + the first retry sleep + the second retry sleep.
-        await vi.advanceTimersByTimeAsync(3000);
+        // Liveness grace sleep + the first two bounded-backoff retry sleeps.
+        await vi.advanceTimersByTimeAsync(5000);
 
         const result = await resultPromise;
         expect(result).toMatchObject({
@@ -1301,8 +1369,8 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        // Liveness probe sleep + the two retry sleeps.
-        await vi.advanceTimersByTimeAsync(3000);
+        // Liveness probe sleep + the two bounded-backoff retry sleeps.
+        await vi.advanceTimersByTimeAsync(5000);
 
         const result = await resultPromise;
         expect(result).toMatchObject({
@@ -1377,7 +1445,7 @@ describe('createExtensionAgentSessionManager', () => {
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
         // Liveness probe sleep, five retry sleeps, and five grace-window sleeps.
-        await vi.advanceTimersByTimeAsync(15_000);
+        await vi.advanceTimersByTimeAsync(50_000);
 
         const result = await resultPromise;
         expect(result).toMatchObject({ kind: 'success', messages: [] });
@@ -1394,7 +1462,7 @@ describe('createExtensionAgentSessionManager', () => {
       }
     });
 
-    it('passes organizationId and includeCloudAgentSessions in the retry active lookup when org is set', async () => {
+    it('passes organizationId without includeCloudAgentSessions in the retry active lookup when org is set', async () => {
       vi.useFakeTimers();
       try {
         const trpc = makeTrpcMock();
@@ -1413,13 +1481,607 @@ describe('createExtensionAgentSessionManager', () => {
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
         await vi.advanceTimersByTimeAsync(10_000);
         await resultPromise;
-        expect(listQuery).toHaveBeenCalledWith({
-          includeCloudAgentSessions: true,
+        expect(listQuery.mock.calls.length).toBeGreaterThan(0);
+        expectQueryCallWithSignal(listQuery, {
           organizationId: '550e8400-e29b-41d4-a716-446655440000',
         });
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+
+  describe('session-open deduplication and cancellation', () => {
+    it('reads cli_sessions_v2 once across resolveSession and fetchSession', async () => {
+      const trpc = makeTrpcMock();
+      const session = {
+        associatedPr: null,
+        cloud_agent_session_id: null,
+        created_on_platform: 'cli',
+        git_branch: null,
+        git_url: null,
+        organization_id: null,
+        runtimeState: null,
+        session_id: SESSION_ID,
+        title: 'cached session',
+        total_cost_microdollars: null,
+      };
+      const query = mockQuery(session);
+      trpc.cliSessionsV2.getWithRuntimeState.query = query;
+      trpc.activeSessions.list.query = mockQuery({ sessions: [] });
+      createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+        kiloSessionId: SESSION_ID,
+        type: 'read-only',
+      });
+      const data = await capturedConfig!.fetchSession(SESSION_ID);
+
+      expect(data.title).toBe('cached session');
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(trpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    });
+
+    it('does not cache a failed session lookup', async () => {
+      const trpc = makeTrpcMock();
+      const query = vi.fn().mockRejectedValueOnce(notFoundError()).mockResolvedValue({
+        associatedPr: null,
+        cloud_agent_session_id: null,
+        created_on_platform: 'cli',
+        git_branch: null,
+        git_url: null,
+        organization_id: null,
+        runtimeState: null,
+        session_id: SESSION_ID,
+        title: 'recovered',
+        total_cost_microdollars: null,
+      });
+      trpc.cliSessionsV2.getWithRuntimeState.query = query;
+      trpc.activeSessions.list.query = mockQuery({ sessions: [] });
+      createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).rejects.toThrow('Session not found');
+      const data = await capturedConfig!.fetchSession(SESSION_ID);
+      expect(data.title).toBe('recovered');
+      expect(query).toHaveBeenCalledTimes(2);
+    });
+
+    it('shares the initial activeSessions lookup with the snapshot liveness gate', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+          cloud_agent_session_id: null,
+          session_id: SESSION_ID,
+        });
+        const listQuery = mockQuery({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValue({
+            history: {
+              messages: [{ info: { role: 'user', sessionID: SESSION_ID, time: {} }, parts: [] }],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+          kiloSessionId: SESSION_ID,
+          type: 'remote',
+        });
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(1000);
+        const result = await resultPromise;
+
+        expect(result).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(listQuery).toHaveBeenCalledTimes(1);
+        expectQueryCallWithSignal(listQuery, { organizationId: null });
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('bypasses the activeSessions cache on liveness probes so status transitions are observed', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+          cloud_agent_session_id: null,
+          session_id: SESSION_ID,
+        });
+        const listQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'idle' }] })
+          .mockResolvedValue({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValue({
+            history: {
+              messages: [{ info: { role: 'user', sessionID: SESSION_ID, time: {} }, parts: [] }],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        await capturedConfig!.resolveSession(SESSION_ID);
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(2000);
+        const result = await resultPromise;
+
+        expect(result).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(listQuery).toHaveBeenCalledTimes(2);
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('uses bounded exponential backoff and stops at the snapshot retry cap', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = mockQuery({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = mockQuery({ history: null, kiloSessionId: SESSION_ID });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(999);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+
+        await vi.advanceTimersByTimeAsync(3999);
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(pageQuery).toHaveBeenCalledTimes(4);
+
+        await vi.advanceTimersByTimeAsync(7999);
+        expect(pageQuery).toHaveBeenCalledTimes(4);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(pageQuery).toHaveBeenCalledTimes(5);
+
+        await vi.advanceTimersByTimeAsync(200_000);
+        await resultPromise;
+        // Initial read plus the capped 20 retries.
+        expect(pageQuery).toHaveBeenCalledTimes(21);
+        // Initial gate plus liveness rechecks every five retries.
+        expect(listQuery).toHaveBeenCalledTimes(5);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('aborts pending snapshot polling when the manager is destroyed', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = mockQuery({ sessions: [{ id: SESSION_ID, status: 'idle' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = mockQuery({ history: null, kiloSessionId: SESSION_ID });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const manager = createExtensionAgentSessionManager({
+          ...makeDefaultOptions(),
+          trpcClient: trpc as never,
+        });
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        const rejectionExpectation = (async () => {
+          await expect(resultPromise).rejects.toThrow('Session manager destroyed');
+        })();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+
+        manager.destroy();
+        await rejectionExpectation;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('aborts the superseded initial snapshot open', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = mockQuery({ sessions: [{ id: SESSION_ID, status: 'idle' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValue({
+            history: {
+              messages: [{ info: { role: 'user', sessionID: SESSION_ID, time: {} }, parts: [] }],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        const firstPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        const firstExpectation = (async () => {
+          await expect(firstPromise).rejects.toThrow('Snapshot open superseded');
+        })();
+        await vi.advanceTimersByTimeAsync(0);
+        const second = await capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+
+        await firstExpectation;
+        expect(second).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps a shared activeSessions lookup alive when one consumer aborts', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+          cloud_agent_session_id: null,
+          session_id: SESSION_ID,
+        });
+        const activeQuery = Promise.withResolvers<{
+          sessions: { id: KiloSessionId; status: string }[];
+        }>();
+        const querySignals: (AbortSignal | undefined)[] = [];
+        const listQuery = vi.fn((_input: unknown, requestOptions?: { signal?: AbortSignal }) => {
+          querySignals.push(requestOptions?.signal);
+          return activeQuery.promise;
+        });
+        trpc.activeSessions.list.query = listQuery as never;
+        const pageQuery = mockQuery({ history: null, kiloSessionId: SESSION_ID });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        const resolvePromise = capturedConfig!.resolveSession(SESSION_ID);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+
+        const snapshotController = new AbortController();
+        const cancelReason = new Error('snapshot cancelled');
+        const snapshotPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {
+          signal: snapshotController.signal,
+        });
+        const snapshotExpectation = (async () => {
+          await expect(snapshotPromise).rejects.toBe(cancelReason);
+        })();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+
+        snapshotController.abort(cancelReason);
+        await snapshotExpectation;
+        expect(querySignals[0]?.aborted).toBe(false);
+
+        activeQuery.resolve({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        await expect(resolvePromise).resolves.toStrictEqual({
+          kiloSessionId: SESSION_ID,
+          type: 'remote',
+        });
+        expect(listQuery).toHaveBeenCalledTimes(1);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('aborts and evicts the activeSessions lookup when the sole consumer cancels', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const firstActiveQuery = Promise.withResolvers<{
+          sessions: { id: KiloSessionId; status: string }[];
+        }>();
+        const listQuery = vi
+          .fn()
+          .mockReturnValueOnce(firstActiveQuery.promise)
+          .mockResolvedValue({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery as never;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValue({
+            history: {
+              messages: [{ info: { role: 'user', sessionID: SESSION_ID, time: {} }, parts: [] }],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        const firstController = new AbortController();
+        const cancelReason = new Error('cancelled');
+        const firstPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {
+          signal: firstController.signal,
+        });
+        const firstExpectation = (async () => {
+          await expect(firstPromise).rejects.toBe(cancelReason);
+        })();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+
+        firstController.abort(cancelReason);
+        await firstExpectation;
+        const firstCall = listQuery.mock.calls[0] as unknown as [unknown, { signal?: AbortSignal }];
+        expect(firstCall[1].signal?.aborted).toBe(true);
+
+        // A cancelled backend read that still resolves must not populate the
+        // Cache or be reused by the next open.
+        firstActiveQuery.resolve({ sessions: [{ id: SESSION_ID, status: 'idle' }] });
+        await vi.advanceTimersByTimeAsync(0);
+
+        const secondPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(listQuery).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(1000);
+        const second = await secondPromise;
+        expect(second).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shares an in-flight activeSessions refresh with snapshot opens instead of the stale cache', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+          cloud_agent_session_id: null,
+          session_id: SESSION_ID,
+        });
+        const refresh = Promise.withResolvers<{
+          sessions: { id: KiloSessionId; status: string }[];
+        }>();
+        const listQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ sessions: [] })
+          .mockReturnValueOnce(refresh.promise);
+        trpc.activeSessions.list.query = listQuery as never;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValue({
+            history: {
+              messages: [{ info: { role: 'user', sessionID: SESSION_ID, time: {} }, parts: [] }],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+          kiloSessionId: SESSION_ID,
+          type: 'read-only',
+        });
+        expect(listQuery).toHaveBeenCalledTimes(1);
+
+        const refreshPromise = capturedConfig!.resolveSession(SESSION_ID);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(listQuery).toHaveBeenCalledTimes(2);
+
+        const snapshotPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        expect(listQuery).toHaveBeenCalledTimes(2);
+
+        refresh.resolve({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        await expect(refreshPromise).resolves.toStrictEqual({
+          kiloSessionId: SESSION_ID,
+          type: 'remote',
+        });
+
+        await vi.advanceTimersByTimeAsync(1000);
+        const snapshot = await snapshotPromise;
+        expect(snapshot).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(listQuery).toHaveBeenCalledTimes(2);
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('refreshes activeSessions for a new resolveSession open', async () => {
+      const trpc = makeTrpcMock();
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+        cloud_agent_session_id: null,
+        session_id: SESSION_ID,
+      });
+      const listQuery = vi
+        .fn()
+        .mockResolvedValueOnce({ sessions: [] })
+        .mockResolvedValue({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+      trpc.activeSessions.list.query = listQuery as never;
+      createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+        kiloSessionId: SESSION_ID,
+        type: 'read-only',
+      });
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+        kiloSessionId: SESSION_ID,
+        type: 'remote',
+      });
+      expect(listQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not hand off a resolved session when the activeSessions lookup fails', async () => {
+      const trpc = makeTrpcMock();
+      const session = {
+        associatedPr: null,
+        cloud_agent_session_id: null,
+        created_on_platform: 'cli',
+        git_branch: null,
+        git_url: null,
+        organization_id: null,
+        runtimeState: null,
+        session_id: SESSION_ID,
+        title: 'fetched fresh',
+        total_cost_microdollars: null,
+      };
+      const query = mockQuery(session);
+      trpc.cliSessionsV2.getWithRuntimeState.query = query;
+      vi.spyOn(trpc.activeSessions.list, 'query').mockRejectedValue(new Error('active failed'));
+      createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).rejects.toThrow('active failed');
+      const data = await capturedConfig!.fetchSession(SESSION_ID);
+      expect(data.title).toBe('fetched fresh');
+      expect(query).toHaveBeenCalledTimes(2);
+    });
+
+    it('starts the resolveSession handoff TTL when resolution completes', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const session = {
+          associatedPr: null,
+          cloud_agent_session_id: null,
+          created_on_platform: 'cli',
+          git_branch: null,
+          git_url: null,
+          organization_id: null,
+          runtimeState: null,
+          session_id: SESSION_ID,
+          title: 'slow resolve',
+          total_cost_microdollars: null,
+        };
+        const query = mockQuery(session);
+        trpc.cliSessionsV2.getWithRuntimeState.query = query;
+        const activeQuery = Promise.withResolvers<{
+          sessions: { id: KiloSessionId; status: string }[];
+        }>();
+        trpc.activeSessions.list.query = vi.fn(() => activeQuery.promise) as never;
+        createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+        const resolvePromise = capturedConfig!.resolveSession(SESSION_ID);
+        await vi.advanceTimersByTimeAsync(6000);
+        activeQuery.resolve({ sessions: [] });
+        await expect(resolvePromise).resolves.toStrictEqual({
+          kiloSessionId: SESSION_ID,
+          type: 'read-only',
+        });
+
+        const data = await capturedConfig!.fetchSession(SESSION_ID);
+        expect(data.title).toBe('slow resolve');
+        expect(query).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('invalidates a prior handoff when a later resolveSession fails', async () => {
+      const trpc = makeTrpcMock();
+      const makeSession = (title: string) => ({
+        associatedPr: null,
+        cloud_agent_session_id: null,
+        created_on_platform: 'cli',
+        git_branch: null,
+        git_url: null,
+        organization_id: null,
+        runtimeState: null,
+        session_id: SESSION_ID,
+        title,
+        total_cost_microdollars: null,
+      });
+      const query = vi
+        .fn()
+        .mockResolvedValueOnce(makeSession('first'))
+        .mockRejectedValueOnce(notFoundError())
+        .mockResolvedValue(makeSession('second'));
+      trpc.cliSessionsV2.getWithRuntimeState.query = query;
+      trpc.activeSessions.list.query = mockQuery({ sessions: [] });
+      createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+        kiloSessionId: SESSION_ID,
+        type: 'read-only',
+      });
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).rejects.toThrow('Session not found');
+
+      const data = await capturedConfig!.fetchSession(SESSION_ID);
+      expect(data.title).toBe('second');
+      expect(query).toHaveBeenCalledTimes(3);
+    });
+
+    it('consumes the resolveSession handoff and refetches explicit fetchSession calls', async () => {
+      const trpc = makeTrpcMock();
+      const makeSession = (title: string) => ({
+        associatedPr: null,
+        cloud_agent_session_id: null,
+        created_on_platform: 'cli',
+        git_branch: null,
+        git_url: null,
+        organization_id: null,
+        runtimeState: null,
+        session_id: SESSION_ID,
+        title,
+        total_cost_microdollars: null,
+      });
+      const query = vi
+        .fn()
+        .mockResolvedValueOnce(makeSession('first'))
+        .mockResolvedValue(makeSession('second'));
+      trpc.cliSessionsV2.getWithRuntimeState.query = query;
+      trpc.activeSessions.list.query = mockQuery({ sessions: [] });
+      createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
+
+      await capturedConfig!.resolveSession(SESSION_ID);
+      const first = await capturedConfig!.fetchSession(SESSION_ID);
+      const second = await capturedConfig!.fetchSession(SESSION_ID);
+
+      expect(first.title).toBe('first');
+      expect(second.title).toBe('second');
+      expect(query).toHaveBeenCalledTimes(2);
     });
   });
 

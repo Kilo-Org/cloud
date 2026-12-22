@@ -38,7 +38,16 @@ const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
  * `ACTIVE_HISTORY_RECHECK_INTERVAL`); this bound only limits how long a
  * genuinely long-running turn can hold the initial history read open.
  */
-const ACTIVE_HISTORY_MAX_RETRIES = 120;
+const ACTIVE_HISTORY_MAX_RETRIES = 20;
+/** Initial snapshot polling delay; subsequent polls use bounded exponential backoff. */
+const ACTIVE_HISTORY_RETRY_INITIAL_DELAY_MS = 1000;
+/** Upper bound for the snapshot polling backoff. */
+const ACTIVE_HISTORY_RETRY_MAX_DELAY_MS = 8000;
+/** Short-lived per-manager caches for session-open reads. */
+const SESSION_RESULT_CACHE_TTL_MS = 5000;
+const SESSION_RESULT_CACHE_MAX_ENTRIES = 32;
+const ACTIVE_SESSIONS_CACHE_TTL_MS = 5000;
+const ACTIVE_SESSIONS_CACHE_MAX_ENTRIES = 8;
 /** Re-verify the session is still running every N retry reads. */
 const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
 /**
@@ -59,6 +68,106 @@ const ACTIVE_HISTORY_LIVENESS_GRACE_READS = 3;
 
 const skipBatchOptions = { context: { skipBatch: true } } as const;
 
+function activeHistoryRetryDelayMs(attempt: number): number {
+  return Math.min(
+    ACTIVE_HISTORY_RETRY_MAX_DELAY_MS,
+    ACTIVE_HISTORY_RETRY_INITIAL_DELAY_MS * 2 ** attempt
+  );
+}
+
+interface TimedCacheEntry<TValue> {
+  expiresAt: number;
+  value: TValue;
+}
+
+function createBoundedTtlCache<TValue>(ttlMs: number, maxEntries: number) {
+  const entries = new Map<string, TimedCacheEntry<TValue>>();
+  return {
+    clear(): void {
+      entries.clear();
+    },
+    delete(key: string): void {
+      entries.delete(key);
+    },
+    get(key: string): TValue | undefined {
+      const entry = entries.get(key);
+      if (entry === undefined) {
+        return undefined;
+      }
+      if (Date.now() >= entry.expiresAt) {
+        entries.delete(key);
+        return undefined;
+      }
+      return entry.value;
+    },
+    set(key: string, value: TValue): void {
+      if (entries.has(key)) {
+        entries.delete(key);
+      }
+      while (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) {
+          break;
+        }
+        entries.delete(oldest);
+      }
+      entries.set(key, { expiresAt: Date.now() + ttlMs, value });
+    },
+  };
+}
+
+function linkAbortSignals(sources: (AbortSignal | undefined)[]) {
+  const controller = new AbortController();
+  const cleanups: (() => void)[] = [];
+  for (const source of sources) {
+    if (source !== undefined) {
+      if (source.aborted) {
+        controller.abort(source.reason);
+        break;
+      }
+      const onAbort = (): void => {
+        controller.abort(source.reason);
+      };
+      source.addEventListener('abort', onAbort, { once: true });
+      cleanups.push(() => {
+        source.removeEventListener('abort', onAbort);
+      });
+    }
+  }
+  return {
+    cleanup: () => {
+      for (const cleanup of cleanups) {
+        cleanup();
+      }
+    },
+    signal: controller.signal,
+  };
+}
+
+async function waitForPromiseWithSignal<TValue>(
+  promise: Promise<TValue>,
+  signal: AbortSignal | undefined
+): Promise<TValue> {
+  if (signal === undefined) {
+    return promise;
+  }
+  signal.throwIfAborted();
+  let rejectOnAbort: ((reason: unknown) => void) | undefined = undefined;
+  // eslint-disable-next-line promise/avoid-new -- race the shared lookup against the caller's abort signal
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectOnAbort = reject;
+  });
+  const onAbort = (): void => {
+    rejectOnAbort?.(signal.reason);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 type TrpcClient = ReturnType<typeof createTRPCClient<MobileRouter>>;
 
 /** Shape of the paged `getSessionMessagesPage` query result. */
@@ -67,6 +176,12 @@ type SessionMessagesPageResult = Awaited<
 >;
 /** Shape of the `activeSessions.list` query result used for liveness rechecks. */
 type ActiveSessionsResult = Awaited<ReturnType<TrpcClient['activeSessions']['list']['query']>>;
+
+interface ActiveSessionsInFlightEntry {
+  controller: AbortController;
+  promise: Promise<ActiveSessionsResult>;
+  waiters: number;
+}
 
 const stringSchema = z.string();
 
@@ -114,17 +229,29 @@ type SessionWithRuntimeState =
 export async function fetchSessionWithNotFoundRetry(
   kiloSessionId: KiloSessionId,
   options: {
-    query: (id: KiloSessionId) => Promise<SessionWithRuntimeState>;
-    sleep?: (ms: number) => Promise<void>;
+    query: (
+      id: KiloSessionId,
+      requestOptions?: { signal?: AbortSignal }
+    ) => Promise<SessionWithRuntimeState>;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+    signal?: AbortSignal | undefined;
   }
 ): Promise<SessionWithRuntimeState> {
   const sleep = options.sleep ?? defaultFetchSessionSleep;
+  const { signal } = options;
+  const requestOptions = signal === undefined ? undefined : { signal };
   let attempt = 0;
   for (;;) {
+    signal?.throwIfAborted();
     try {
       // eslint-disable-next-line no-await-in-loop -- intentional sequential retry loop
-      return await options.query(kiloSessionId);
+      const result = await options.query(kiloSessionId, requestOptions);
+      signal?.throwIfAborted();
+      return result;
     } catch (error) {
+      if (signal?.aborted === true) {
+        throw error;
+      }
       if (
         readFetchSessionErrorCode(error) !== 'NOT_FOUND' ||
         attempt >= SPAWNED_NOT_FOUND_MAX_ATTEMPTS
@@ -133,7 +260,9 @@ export async function fetchSessionWithNotFoundRetry(
       }
       attempt += 1;
       // eslint-disable-next-line no-await-in-loop -- intentional sequential retry delay
-      await sleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
+      await (signal === undefined
+        ? sleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS)
+        : sleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal));
     }
   }
 }
@@ -217,8 +346,8 @@ async function readActiveHistoryWithRetry(
   let result = initialResult;
   for (let attempt = 0; attempt < ACTIVE_HISTORY_MAX_RETRIES; attempt += 1) {
     signal?.throwIfAborted();
-    // eslint-disable-next-line no-await-in-loop -- retry persistence after a fixed delay
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    // eslint-disable-next-line no-await-in-loop -- retry persistence with bounded backoff
+    await defaultFetchSessionSleep(activeHistoryRetryDelayMs(attempt), signal);
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- retries must observe ordered history
     result = await queryPage();
@@ -253,7 +382,7 @@ async function readPageInEndGraceWindow(
   for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    await defaultFetchSessionSleep(activeHistoryRetryDelayMs(grace), signal);
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
     result = await queryPage();
@@ -298,7 +427,7 @@ async function readActiveHistoryWithLivenessGrace(
   for (let attempt = 0; attempt < ACTIVE_HISTORY_LIVENESS_GRACE_READS; attempt += 1) {
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    await defaultFetchSessionSleep(activeHistoryRetryDelayMs(attempt), signal);
     signal?.throwIfAborted();
     /*
      * A rejected grace liveness read leaves the session's working state
@@ -390,6 +519,7 @@ async function fetchExtensionSessionSnapshotPage(
     cursor?: string;
     organizationId: string | null;
     signal?: AbortSignal | undefined;
+    loadInitialActiveSessions: (signal: AbortSignal | undefined) => Promise<ActiveSessionsResult>;
   }
 ): Promise<SessionSnapshotPageOutcome | null> {
   const { signal } = options;
@@ -405,7 +535,6 @@ async function fetchExtensionSessionSnapshotPage(
   };
   const fetchActiveSessions = (): Promise<ActiveSessionsResult> => {
     const input = {
-      includeCloudAgentSessions: true,
       organizationId: options.organizationId,
     };
     return signal === undefined
@@ -450,7 +579,7 @@ async function fetchExtensionSessionSnapshotPage(
      */
     let active: ActiveSessionsResult | null = null;
     try {
-      active = await fetchActiveSessions();
+      active = await options.loadInitialActiveSessions(signal);
     } catch (error) {
       if (signal?.aborted === true) {
         throw error;
@@ -562,7 +691,135 @@ export function createExtensionAgentSessionManager({
   apiBaseUrl,
   userWebConnection,
 }: Readonly<CreateExtensionAgentSessionManagerOptions>): SessionManager {
-  return createSessionManager({
+  const managerAbortController = new AbortController();
+  const sessionResultCache = createBoundedTtlCache<SessionWithRuntimeState>(
+    SESSION_RESULT_CACHE_TTL_MS,
+    SESSION_RESULT_CACHE_MAX_ENTRIES
+  );
+  const activeSessionsCache = createBoundedTtlCache<ActiveSessionsResult>(
+    ACTIVE_SESSIONS_CACHE_TTL_MS,
+    ACTIVE_SESSIONS_CACHE_MAX_ENTRIES
+  );
+  const activeSessionsInFlight = new Map<string, ActiveSessionsInFlightEntry>();
+  const activeSessionsCacheKey = organizationId ?? 'personal';
+  let currentInitialSnapshotAbort: AbortController | null = null;
+
+  const clearManagerState = (): void => {
+    sessionResultCache.clear();
+    activeSessionsCache.clear();
+    activeSessionsInFlight.clear();
+  };
+
+  const startActiveSessionsRequest = (): ActiveSessionsInFlightEntry => {
+    const controller = new AbortController();
+    const managerSignal = managerAbortController.signal;
+    const onManagerAbort = (): void => {
+      controller.abort(managerSignal.reason);
+    };
+    if (managerSignal.aborted) {
+      controller.abort(managerSignal.reason);
+    } else {
+      managerSignal.addEventListener('abort', onManagerAbort, { once: true });
+    }
+    const input = { organizationId };
+    let entry: ActiveSessionsInFlightEntry | undefined = undefined;
+    const isCurrentRequest = (): boolean =>
+      entry !== undefined && activeSessionsInFlight.get(activeSessionsCacheKey) === entry;
+    const promise = (async (): Promise<ActiveSessionsResult> => {
+      try {
+        const result = await trpcClient.activeSessions.list.query(input, {
+          signal: controller.signal,
+        });
+        controller.signal.throwIfAborted();
+        if (isCurrentRequest()) {
+          activeSessionsCache.set(activeSessionsCacheKey, result);
+        }
+        return result;
+      } catch (error) {
+        if (isCurrentRequest()) {
+          activeSessionsCache.delete(activeSessionsCacheKey);
+        }
+        throw error;
+      } finally {
+        managerSignal.removeEventListener('abort', onManagerAbort);
+        if (isCurrentRequest()) {
+          activeSessionsInFlight.delete(activeSessionsCacheKey);
+        }
+      }
+    })();
+    entry = { controller, promise, waiters: 0 };
+    activeSessionsInFlight.set(activeSessionsCacheKey, entry);
+    return entry;
+  };
+
+  const joinActiveSessionsRequest = (
+    entry: ActiveSessionsInFlightEntry,
+    signal: AbortSignal | undefined
+  ): Promise<ActiveSessionsResult> => {
+    entry.waiters += 1;
+    let released = false;
+    let onAbort: (() => void) | undefined = undefined;
+    const release = (aborted: boolean): void => {
+      if (released) {
+        return;
+      }
+      released = true;
+      if (signal !== undefined && onAbort !== undefined) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      entry.waiters -= 1;
+      if (aborted && entry.waiters === 0) {
+        if (activeSessionsInFlight.get(activeSessionsCacheKey) === entry) {
+          activeSessionsInFlight.delete(activeSessionsCacheKey);
+        }
+        activeSessionsCache.delete(activeSessionsCacheKey);
+        entry.controller.abort(signal?.reason);
+      }
+    };
+    if (signal !== undefined) {
+      onAbort = (): void => {
+        release(true);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    return waitForPromiseWithSignal(entry.promise, signal).finally(() => {
+      release(false);
+    });
+  };
+
+  const loadActiveSessionsCached = (
+    signal: AbortSignal | undefined,
+    options: { fresh?: boolean } = {}
+  ): Promise<ActiveSessionsResult> => {
+    signal?.throwIfAborted();
+    // An in-flight lookup takes precedence over a stale completed value so a
+    // Snapshot arriving during a refresh shares the refresh instead of reading
+    // The old list.
+    const pending = activeSessionsInFlight.get(activeSessionsCacheKey);
+    if (pending !== undefined) {
+      return joinActiveSessionsRequest(pending, signal);
+    }
+    if (options.fresh !== true) {
+      const cached = activeSessionsCache.get(activeSessionsCacheKey);
+      if (cached !== undefined) {
+        return Promise.resolve(cached);
+      }
+    }
+    return joinActiveSessionsRequest(startActiveSessionsRequest(), signal);
+  };
+
+  const querySessionWithRuntimeState = (
+    kiloSessionId: KiloSessionId,
+    signal?: AbortSignal
+  ): Promise<SessionWithRuntimeState> =>
+    signal === undefined
+      ? trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: kiloSessionId })
+      : trpcClient.cliSessionsV2.getWithRuntimeState.query(
+          { session_id: kiloSessionId },
+          { signal }
+        );
+
+  const manager = createSessionManager({
     api: {
       answer: async payload => {
         const input = {
@@ -658,9 +915,26 @@ export function createExtensionAgentSessionManager({
           }),
 
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
-      const sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId, {
-        query: id => trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: id }),
-      });
+      const managerSignal = managerAbortController.signal;
+      managerSignal.throwIfAborted();
+      // Consume the resolveSession -> fetchSession handoff once. Later
+      // Explicit fetches must read fresh state instead of a stale cache.
+      let sessionResult = sessionResultCache.get(kiloSessionId);
+      if (sessionResult !== undefined) {
+        sessionResultCache.delete(kiloSessionId);
+      }
+      if (sessionResult === undefined) {
+        try {
+          sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId, {
+            query: (id, requestOptions) =>
+              querySessionWithRuntimeState(id, requestOptions?.signal ?? managerSignal),
+            signal: managerSignal,
+          });
+        } catch (error) {
+          sessionResultCache.delete(kiloSessionId);
+          throw error;
+        }
+      }
       const rs = sessionResult.runtimeState;
       return {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC output type differs from SDK type
@@ -694,11 +968,34 @@ export function createExtensionAgentSessionManager({
       };
     },
 
-    fetchSnapshotPage: (kiloSessionId, options) =>
-      fetchExtensionSessionSnapshotPage(trpcClient, kiloSessionId, {
+    fetchSnapshotPage: (kiloSessionId, options) => {
+      if (options.signal?.aborted === true) {
+        // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the caller's exact abort reason
+        return Promise.reject(options.signal.reason);
+      }
+      let initialSnapshotAbort: AbortController | null = null;
+      if (options.cursor === undefined) {
+        currentInitialSnapshotAbort?.abort(new Error('Snapshot open superseded'));
+        initialSnapshotAbort = new AbortController();
+        currentInitialSnapshotAbort = initialSnapshotAbort;
+      }
+      const linkedSignal = linkAbortSignals([
+        options.signal,
+        managerAbortController.signal,
+        initialSnapshotAbort?.signal,
+      ]);
+      return fetchExtensionSessionSnapshotPage(trpcClient, kiloSessionId, {
         ...options,
+        loadInitialActiveSessions: loadActiveSessionsCached,
         organizationId,
-      }),
+        signal: linkedSignal.signal,
+      }).finally(() => {
+        linkedSignal.cleanup();
+        if (initialSnapshotAbort !== null && currentInitialSnapshotAbort === initialSnapshotAbort) {
+          currentInitialSnapshotAbort = null;
+        }
+      });
+    },
 
     getTicket: async (
       sessionId: CloudAgentSessionId
@@ -774,32 +1071,44 @@ export function createExtensionAgentSessionManager({
     },
 
     resolveSession: async (kiloSessionId: KiloSessionId): Promise<ResolvedSession> => {
-      // CliSessionsV2.get first. A failed query propagates — it must NOT
+      // GetWithRuntimeState first. A failed query propagates — it must NOT
       // Be silently classified as read-only.
-      const session = await trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
-      if (session.cloud_agent_session_id !== null && session.cloud_agent_session_id !== '') {
-        return {
-          // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
-          cloudAgentSessionId: session.cloud_agent_session_id as CloudAgentSessionId,
-          kiloSessionId,
-          type: 'cloud-agent',
-        };
+      const managerSignal = managerAbortController.signal;
+      managerSignal.throwIfAborted();
+      try {
+        const session = await querySessionWithRuntimeState(kiloSessionId, managerSignal);
+        managerSignal.throwIfAborted();
+        if (session.cloud_agent_session_id !== null && session.cloud_agent_session_id !== '') {
+          // Publish the resolveSession -> fetchSession handoff only after the
+          // Whole resolution succeeds so a failed open cannot leak a session to
+          // The next fetchSession and its TTL starts when resolveSession returns.
+          sessionResultCache.set(kiloSessionId, session);
+          return {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+            cloudAgentSessionId: session.cloud_agent_session_id as CloudAgentSessionId,
+            kiloSessionId,
+            type: 'cloud-agent',
+          };
+        }
+        // Same-org activeSessions.list. A new session open must not reuse an
+        // Earlier open's cached list; the fresh result still hands off to the
+        // Initial snapshot liveness gate through the short-lived cache.
+        const active = await loadActiveSessionsCached(managerSignal, { fresh: true });
+        managerSignal.throwIfAborted();
+        const activeSession = active.sessions.find(item => item.id === kiloSessionId);
+        const resolved: ResolvedSession = activeSession
+          ? {
+              kiloSessionId,
+              type: 'remote',
+              ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
+            }
+          : { kiloSessionId, type: 'read-only' };
+        sessionResultCache.set(kiloSessionId, session);
+        return resolved;
+      } catch (error) {
+        sessionResultCache.delete(kiloSessionId);
+        throw error;
       }
-
-      // Same-org activeSessions.list
-      const listInput = organizationId === null ? { organizationId: null } : { organizationId };
-      const active = await trpcClient.activeSessions.list.query(
-        listInput as { organizationId: string | null }
-      );
-      const activeSession = active.sessions.find(item => item.id === kiloSessionId);
-      if (!activeSession) {
-        return { kiloSessionId, type: 'read-only' };
-      }
-      return {
-        kiloSessionId,
-        type: 'remote',
-        ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
-      };
     },
 
     spawnedSessionOpen: { graceMs: 20_000, maxAttempts: 13, retryDelayMs: 1500 },
@@ -807,4 +1116,14 @@ export function createExtensionAgentSessionManager({
     userWebConnection,
     websocketBaseUrl: getCloudAgentWsUrl(),
   });
+
+  const destroyManager = manager.destroy.bind(manager);
+  manager.destroy = () => {
+    managerAbortController.abort(new Error('Session manager destroyed'));
+    currentInitialSnapshotAbort?.abort(new Error('Session manager destroyed'));
+    currentInitialSnapshotAbort = null;
+    clearManagerState();
+    destroyManager();
+  };
+  return manager;
 }

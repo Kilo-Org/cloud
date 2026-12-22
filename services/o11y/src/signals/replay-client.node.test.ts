@@ -828,7 +828,7 @@ describe('parseKiloReadResult', () => {
 describe('cache file permissions', () => {
   const modeOf = async (path: string) => (await stat(path)).mode & 0o777;
 
-  it('creates the cache dir at 0700 and entries at 0600, and hardens pre-existing ones', async () => {
+  it('holds the cache dir at 0700 and new entries at 0600, and touches nothing else inside', async () => {
     const root = await mkdtemp(join(tmpdir(), 'o11y-replay-modes-'));
     tempDirs.push(root);
     const cacheDir = join(root, 'cache');
@@ -838,18 +838,29 @@ describe('cache file permissions', () => {
     const existing = join(cacheDir, `${key}.json`);
     await writeFile(existing, JSON.stringify(okResult([['/api/a', 1]])), { mode: 0o644 });
     await chmod(existing, 0o644);
+    // The operator's own subdirectory and executable file sharing the directory.
+    const subdir = join(cacheDir, 'out');
+    await mkdir(subdir);
+    await chmod(subdir, 0o755);
+    const script = join(cacheDir, 'tool.sh');
+    await writeFile(script, '#!/bin/sh\n', { mode: 0o755 });
+    await chmod(script, 0o755);
     expect(await modeOf(cacheDir)).toBe(0o755);
-    expect(await modeOf(existing)).toBe(0o644);
 
     const cache = createDiskResponseCache(cacheDir);
-    // The pre-existing entry stays readable (cache format unchanged) and is hardened.
+    // The pre-existing entry stays readable (cache format unchanged); the 0700
+    // directory protects it, so its own mode is left alone.
     expect(await cache.get(key)).toEqual(okResult([['/api/a', 1]]));
     expect(await modeOf(cacheDir)).toBe(0o700);
-    expect(await modeOf(existing)).toBe(0o600);
+    expect(await modeOf(existing)).toBe(0o644);
+    expect(await modeOf(subdir)).toBe(0o755);
+    expect(await modeOf(script)).toBe(0o755);
 
     const freshKey = replayCacheKey('other', 1, 2);
     await cache.set(freshKey, okResult([]));
     expect(await modeOf(join(cacheDir, `${freshKey}.json`))).toBe(0o600);
+    expect(await modeOf(subdir)).toBe(0o755);
+    expect(await modeOf(script)).toBe(0o755);
   });
 });
 
@@ -1015,5 +1026,17 @@ describe('real ancestor path resolution', () => {
     expect(throughLink).toBe(join(realRepo, 'sub', 'new-cache'));
     expect(isWithinDir(throughLink, realRepo)).toBe(true);
     expect(isWithinDir(resolveRealAncestorPath(join(root, 'elsewhere')), realRepo)).toBe(false);
+  });
+
+  it('refuses a dangling symlink into the repo instead of judging its parent', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'o11y-replay-paths-'));
+    tempDirs.push(root);
+    const repo = join(root, 'repo');
+    await mkdir(repo, { recursive: true });
+    // The target does not exist yet: following the link would create it inside the repo.
+    const dangling = join(root, 'out.jsonl');
+    await symlink(join(repo, 'not-created.jsonl'), dangling);
+    expect(() => resolveRealAncestorPath(dangling)).toThrow(/dangling symlink/);
+    expect(() => resolveRealAncestorPath(join(dangling, 'sub'))).toThrow(/dangling symlink/);
   });
 });

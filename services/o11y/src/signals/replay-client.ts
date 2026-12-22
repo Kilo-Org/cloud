@@ -38,8 +38,8 @@
  * truncated and a cached complete one stays complete.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
-import { chmod, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { lstatSync, realpathSync } from 'node:fs';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { z } from 'zod';
@@ -90,19 +90,41 @@ const PROXY_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
  * `path` absolute, with its nearest existing ancestor resolved through
  * symlinks: a symlinked prefix cannot disguise where the path really
  * points (the script compares cache/output paths against the repo root
- * this way, so a symlink into the repo is still inside it).
+ * this way, so a symlink into the repo is still inside it). The ancestor
+ * is found with `lstat`, so a dangling symlink is detected as a link
+ * rather than mistaken for a missing file and judged by its parent, and
+ * resolution goes through the native realpath, which also canonicalizes
+ * casing on case-insensitive filesystems. A dangling symlink anywhere on
+ * the path throws: following it would create its target somewhere the
+ * guard never judged.
  */
 export function resolveRealAncestorPath(path: string): string {
   const absolute = resolve(path);
   let existing = absolute;
-  while (!existsSync(existing)) {
+  for (;;) {
+    let stat: ReturnType<typeof lstatSync> | null;
+    try {
+      stat = lstatSync(existing);
+    } catch {
+      stat = null;
+    }
+    if (stat !== null) {
+      let realExisting: string;
+      try {
+        realExisting = realpathSync.native(existing);
+      } catch (error) {
+        if (stat.isSymbolicLink()) {
+          throw new Error(`path contains a dangling symlink: ${path}`);
+        }
+        throw error;
+      }
+      const rest = relative(existing, absolute);
+      return rest === '' ? realExisting : join(realExisting, rest);
+    }
     const parent = dirname(existing);
-    if (parent === existing) break;
+    if (parent === existing) return absolute;
     existing = parent;
   }
-  const realExisting = realpathSync(existing);
-  const rest = relative(existing, absolute);
-  return rest === '' ? realExisting : join(realExisting, rest);
 }
 
 /** True when `path` is `dir` or under it. Both must be absolute and real-resolved. */
@@ -453,22 +475,20 @@ export function replayCacheKey(sentApl: string, startMs: number, endMs: number):
 /**
  * On-disk response cache under `dir` (the script requires a path outside
  * the repo: cached rows are production-derived aggregates). The directory
- * is created and held at `0o700` and entries at `0o600`, including ones
- * that already exist with wider modes. A corrupt or unreadable entry is a
- * miss, never a crash; writes are atomic renames. File names and contents
- * are the cache format: mode changes never alter them.
+ * is created and held at `0o700`, which protects everything inside it, and
+ * new entries are written at `0o600`. Nothing else in the directory is
+ * touched: its other files and subdirectories are the operator's. A
+ * corrupt or unreadable entry is a miss, never a crash; writes are atomic
+ * renames. File names and contents are the cache format: mode changes
+ * never alter them.
  */
 export function createDiskResponseCache(dir: string): ReplayResponseCache {
   let hardened: Promise<void> | null = null;
   const hardenDir = (): Promise<void> => {
     hardened ??= (async () => {
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      // mkdir does not chmod an existing directory or the entries inside it.
+      // mkdir does not chmod an existing directory.
       await chmod(dir, 0o700);
-      const entries = await readdir(dir).catch(() => [] as string[]);
-      await Promise.all(
-        entries.map(entry => chmod(join(dir, entry), 0o600).catch(() => undefined))
-      );
     })();
     return hardened;
   };

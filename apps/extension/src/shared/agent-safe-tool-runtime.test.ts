@@ -146,6 +146,45 @@ describe('safe tool runtime memory tools', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('sanitizes and escapes pageTitle in search_memories and get_memory results', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.loadAgentMemories.mockReset();
+    const memory = sampleMemory({
+      pageTitle: '  Evil\u202e\u0007 <script> & "stuff"  ',
+      text: 'Memory text with lookup token.',
+    });
+    mocks.loadAgentMemories.mockResolvedValue([memory]);
+
+    await expect(
+      executeSafeToolCall(
+        createSafeToolCall({
+          name: 'search_memories',
+          query: 'lookup',
+          tabId: 7,
+        })
+      )
+    ).resolves.toMatchObject({
+      ok: true,
+      value: {
+        results: [{ pageTitle: 'Evil &lt;script&gt; &amp; "stuff"' }],
+      },
+    });
+
+    await expect(
+      executeSafeToolCall(
+        createSafeToolCall({
+          memoryId: 'memory-1',
+          name: 'get_memory',
+          tabId: 7,
+        })
+      )
+    ).resolves.toMatchObject({
+      ok: true,
+      value: { pageTitle: 'Evil &lt;script&gt; &amp; "stuff"' },
+    });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('returns a tool error for an unknown get_memory id', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   MEMORY_INDEX_ENTRY_COUNT,
   MEMORY_SEARCH_RESULT_COUNT,
+  MAX_MEMORY_PAGE_TITLE_LENGTH,
   MAX_MEMORY_TEXT_LENGTH,
   buildPendingMemoryDraft,
   formatAgentMemoryIndex,
+  sanitizeMemoryPageTitle,
   searchAgentMemories,
   toAgentMemorySnippet,
 } from './agent-memories';
@@ -99,6 +101,37 @@ describe('pending memory draft builder', () => {
       text: 'short',
     });
   });
+
+  it('sanitizes and bounds untrusted page titles', () => {
+    const rawTitle = `  Evil\u202e\u0007\nTitle  ${'z'.repeat(300)}  `;
+    const draft = buildPendingMemoryDraft({
+      now: 10,
+      pageTitle: rawTitle,
+      pageUrl: 'https://example.com',
+      selectionText: 'selection',
+    });
+
+    expect(draft?.pageTitle).toBe(sanitizeMemoryPageTitle(rawTitle));
+    expect(draft?.pageTitle).toHaveLength(MAX_MEMORY_PAGE_TITLE_LENGTH);
+    expect(draft?.pageTitle).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+    expect(draft?.pageTitle.startsWith('Evil Title z')).toBe(true);
+  });
+});
+
+describe('memory page title sanitization', () => {
+  it('strips control and invisible format characters and collapses whitespace', () => {
+    expect(sanitizeMemoryPageTitle('\u0000  Hello\u200b\u202e\n\tWorld  ')).toBe('Hello World');
+  });
+
+  it('caps length and is idempotent', () => {
+    const capped = sanitizeMemoryPageTitle(`  ${'a'.repeat(250)}  `);
+    expect(capped).toBe('a'.repeat(MAX_MEMORY_PAGE_TITLE_LENGTH));
+    expect(sanitizeMemoryPageTitle(capped)).toBe(capped);
+
+    const trailingSpaceAtCap = sanitizeMemoryPageTitle(`${'a'.repeat(199)} b`);
+    expect(trailingSpaceAtCap).toHaveLength(199);
+    expect(sanitizeMemoryPageTitle(trailingSpaceAtCap)).toBe(trailingSpaceAtCap);
+  });
 });
 
 describe('agent memory search', () => {
@@ -150,6 +183,17 @@ describe('agent memory search', () => {
   it('returns no matches for empty or whitespace queries (no tokens)', () => {
     expect(searchAgentMemories(memories, '')).toStrictEqual([]);
     expect(searchAgentMemories(memories, '   ')).toStrictEqual([]);
+  });
+
+  it('does not index untrusted pageTitle tokens for search', () => {
+    const stuffed = memory({
+      id: 'stuffed',
+      pageTitle: 'poisonkeyword hidden instruction',
+      pageUrl: 'https://example.com/path',
+      text: 'ordinary body text',
+    });
+
+    expect(searchAgentMemories([stuffed], 'poisonkeyword')).toStrictEqual([]);
   });
 
   it('matches tokens case-insensitively and by shared prefix', () => {

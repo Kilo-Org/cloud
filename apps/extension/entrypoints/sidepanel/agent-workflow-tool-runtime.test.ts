@@ -24,6 +24,7 @@ import {
   resolveWorkflowStartUrl,
 } from './agent-workflow-tool-runtime';
 import { MAX_WORKFLOW_DESCRIPTION_LENGTH } from '@/src/shared/agent-workflows';
+import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-workflow-runner', () => ({
@@ -1266,6 +1267,27 @@ describe('save_memory', () => {
       ctx
     );
     expect(result.ok).toBe(false);
+  });
+
+  it('sanitizes the tab title and URL in the approval draft', async () => {
+    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-1', status: 'approved' });
+    const rawTitle = `  Evil\u202e\u0007\nTitle ${'x'.repeat(250)}`;
+    const ctx = createBaseCtx({
+      requestApproval,
+      selectedTabTitle: rawTitle,
+      selectedTabUrl: 'https://example.com/page?secret=1#hash',
+    });
+
+    await executeWorkflowToolCall(createToolCall('save_memory', { text: 'text' }), ctx);
+
+    expect(requestApproval).toHaveBeenCalledWith(
+      'memory',
+      expect.objectContaining({
+        pageTitle: sanitizeMemoryPageTitle(rawTitle),
+        pageUrl: 'https://example.com/page',
+      })
+    );
+    expect(sanitizeMemoryPageTitle(rawTitle)).toHaveLength(200);
   });
 
   it('passes note to the draft', async () => {

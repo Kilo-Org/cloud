@@ -10,10 +10,39 @@ import {
   sanitizeAnalyticsUrl,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 import { sanitizePostHogEvent } from '@/lib/posthog-event-sanitizer';
-import { shouldDisableSessionRecording } from '@/lib/posthog-session-recording';
+import {
+  shouldDisablePostHog,
+  shouldDisableSessionRecording,
+} from '@/lib/posthog-session-recording';
 
 export function PostHogProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const initialPathnameRef = useRef(pathname);
+  const hasNavigatedRef = useRef(false);
+  const initializedRef = useRef(false);
+  const windowPathname =
+    typeof window !== 'undefined' && window.location ? window.location.pathname : undefined;
+  if (pathname !== initialPathnameRef.current) {
+    hasNavigatedRef.current = true;
+  }
+  const isRestricted =
+    shouldDisablePostHog(pathname ?? '') ||
+    (!hasNavigatedRef.current &&
+      windowPathname !== undefined &&
+      shouldDisablePostHog(windowPathname));
+  const restrictedRef = useRef(isRestricted);
+  restrictedRef.current = isRestricted;
+
   useEffect(() => {
+    if (isRestricted) {
+      if (initializedRef.current) {
+        posthog.stopSessionRecording();
+        posthog.set_config({ disable_session_recording: true });
+      }
+      return;
+    }
+    if (initializedRef.current) return;
+
     const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
     const isProduction = process.env.NODE_ENV === 'production';
 
@@ -22,6 +51,8 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    initializedRef.current = true;
+
     // Use a fake token for non-production environments as recommended by PostHog
     const token = isProduction ? key : 'fake-token';
 
@@ -29,11 +60,11 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
       session_recording: { maskAllInputs: true, maskTextSelector: '*' },
       api_host: 'https://e.kilo.ai',
       ui_host: 'https://us.posthog.com',
-      disable_web_experiments: false,
+      disable_web_experiments: true,
       capture_pageview: false, // We capture pageviews manually
       capture_pageleave: true, // Enable pageleave capture
       disable_session_recording: shouldDisableSessionRecording(window.location.pathname),
-      before_send: event => sanitizePostHogEvent(event),
+      before_send: event => (restrictedRef.current ? null : sanitizePostHogEvent(event)),
       loaded: function (ph) {
         if (!isProduction) {
           // Opt out of capturing in non-production environments
@@ -49,7 +80,11 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
     } else if (localStorage.getItem('ph_debug')) {
       posthog.debug(false);
     }
-  }, []);
+  }, [isRestricted]);
+
+  if (isRestricted) {
+    return <>{children}</>;
+  }
 
   return (
     <PHProvider client={posthog}>

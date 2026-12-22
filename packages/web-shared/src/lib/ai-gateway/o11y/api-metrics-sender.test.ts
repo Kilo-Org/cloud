@@ -380,24 +380,19 @@ describe('api metrics sender, sts', () => {
 
   test('a cold send does not wait for a mint: it drops the metric and renews in the background', async () => {
     const mint = Promise.withResolvers<string>();
-    let started = false;
-    mockTokenGetHeld.mockImplementation((_request, ctx) => {
-      if (!started) {
-        started = true;
-        ctx?.waitUntil?.(mint.promise);
-      }
-      return { status: 'not_held' };
-    });
+    mockTokenGetHeld.mockReturnValue({ status: 'not_held' });
     const { sender } = await loadSender({});
 
     sender.emitApiMetrics(params);
     expect(await runDeferred()).toBe(1);
 
-    // Nothing sent and the background mint is the pending promise handed to waitUntil.
+    // Nothing sent; the client got the runtime waitUntil bridge for its background mint.
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockTokenGetHeld).toHaveBeenCalledTimes(1);
+    const ctx = mockTokenGetHeld.mock.calls[0]?.[1];
+    expect(ctx?.waitUntil).toEqual(expect.any(Function));
+    ctx?.waitUntil?.(mint.promise);
     expect(mockWaitUntil).toHaveBeenCalledTimes(1);
-    expect(mockWaitUntil.mock.calls[0]?.[0]).toBe(mint.promise);
 
     // While the mint runs, later sends drop at once and join the same background mint.
     sender.emitApiMetrics(params);

@@ -801,7 +801,7 @@ export async function clearOpenAiChatGptUsageLimit(
  * access and refresh tokens are dropped because OpenAI has already rejected
  * them, and the status fields tell the UI to show the reconnect message.
  *
- * `is_enabled` is left alone. It is the owner's "Use for requests" choice, and a
+ * `is_enabled` is left alone. It is the owner's "Enabled" choice, and a
  * connection the owner turned off does not count as configured for the
  * Kilo-credits fallback setting. Disabling the row here would let every later
  * request spend Kilo credits although the owner never chose that. The `error`

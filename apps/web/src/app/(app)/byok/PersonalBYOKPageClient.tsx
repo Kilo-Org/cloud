@@ -15,7 +15,7 @@ export function PersonalBYOKPageClient() {
 
   return (
     <PageLayout title="Bring Your Own Key">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
         <header className="space-y-2">
           <h1 className="type-title">Bring Your Own Key</h1>
           <p className="type-body text-muted-foreground max-w-prose">

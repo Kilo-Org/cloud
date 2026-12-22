@@ -1385,6 +1385,12 @@ export const adminRouter = createTRPCRouter({
                 message: 'Cannot unblock a retired internal bot user',
               });
             }
+            if (current?.blocked_reason === 'service-account-deleted') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot unblock a deleted service account',
+              });
+            }
             await tx
               .update(kilocode_users)
               .set({

@@ -414,10 +414,10 @@ export async function deleteOrganizationServiceAccount(input: {
     await tx
       .update(kilocode_users)
       .set({
-        blocked_at: nowIso,
+        blocked_at: sql`COALESCE(${kilocode_users.blocked_at}, ${nowIso})`,
         blocked_reason: SERVICE_ACCOUNT_DELETED_REASON,
       })
-      .where(and(eq(kilocode_users.id, existing.kilo_user_id), isNull(kilocode_users.blocked_at)));
+      .where(eq(kilocode_users.id, existing.kilo_user_id));
 
     await tx
       .delete(organization_memberships)

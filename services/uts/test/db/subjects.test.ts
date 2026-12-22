@@ -3727,7 +3727,7 @@ describe('managed service account lifecycle without a uts.accounts row', () => {
     ).toEqual([{ status: 'revoked' }]);
   });
 
-  it('revokes SA credentials and publishes subject/blocked_account feed entries on access_block without an accounts row', async () => {
+  it('revokes SA credentials with subject cutoff, supports unblock without lingering blocked_account, and fences stale access_block versions', async () => {
     const orgId = randomUUID();
     const serviceAccountId = `bot-sa-${randomUUID()}`;
     const creds = await seedServiceAccountCredentials(orgId, serviceAccountId);
@@ -3741,9 +3741,9 @@ describe('managed service account lifecycle without a uts.accounts row', () => {
         expect.objectContaining({ kind: 'grant', id: creds.policyId }),
         expect.objectContaining({ kind: 'third_party_family', id: creds.familyId }),
         expect.objectContaining({ kind: 'subject', id: serviceAccountId }),
-        expect.objectContaining({ kind: 'blocked_account', id: serviceAccountId }),
       ])
     );
+    expect(blocked.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(false);
     expect(
       (
         await owner.query('SELECT status::text FROM uts.org_bot_keys WHERE id = $1', [
@@ -3761,5 +3761,23 @@ describe('managed service account lifecycle without a uts.accounts row', () => {
     expect((await operation('unblock', serviceAccountId, 'access_unblock', 11)).outcome).toBe(
       'applied'
     );
+
+    const postUnblock = await seedServiceAccountCredentials(orgId, serviceAccountId);
+    const staleBlock = await operation('revoke', serviceAccountId, 'access_block', 10);
+    expect(staleBlock).toEqual({ outcome: 'already_applied', feedEntries: [] });
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.org_bot_keys WHERE id = $1', [
+          postUnblock.botKeyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'active' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.oidc_trust_policies WHERE id = $1', [
+          postUnblock.policyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'active' }]);
   });
 });

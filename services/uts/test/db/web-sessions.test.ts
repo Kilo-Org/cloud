@@ -2055,6 +2055,7 @@ describe('dead original WorkOS connection on destructive BFF operations', () => 
       workosConnectionId: connection,
       workosOrganizationId: workosOrg,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.member(accountId, orgId, 'member');
     await owner.query(
       `UPDATE uts.browser_sessions
@@ -2063,6 +2064,7 @@ describe('dead original WorkOS connection on destructive BFF operations', () => 
        WHERE id = $1`,
       [ssoSessionId, connection, workosOrg, selectedSsoActivation]
     );
+    expect((await sessions.listDevices(handleInput(ssoHandle))).outcome).toBe('listed');
 
     const siblingSessionId = await insertBrowserSession(owner, accountId);
     const siblingHandle = token();

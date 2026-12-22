@@ -466,6 +466,7 @@ async function handleRequest(
     return new Response('Bad Request', { status: 400, headers: { 'Cache-Control': 'no-store' } });
   }
   let response: Response | undefined;
+  let boundedPostBytes: Uint8Array | null = null;
   if (request.method === 'POST') {
     const contentLength = request.headers.get('content-length');
     if (
@@ -475,18 +476,17 @@ async function handleRequest(
     ) {
       response = browserSessionResponse({ status: 413, json: { error: 'PAYLOAD_TOO_LARGE' } });
     } else if (request.body !== null) {
-      const read = await readBoundedStream(request.body, MAX_POST_BODY_BYTES).catch(() => null);
+      const clonedBody = request.clone().body;
+      const read =
+        clonedBody === null
+          ? { ok: true as const, bytes: new Uint8Array(0) }
+          : await readBoundedStream(clonedBody, MAX_POST_BODY_BYTES).catch(() => null);
       if (read === null) {
         response = browserSessionResponse({ status: 400, json: { error: 'Invalid request body' } });
       } else if (!read.ok) {
         response = browserSessionResponse({ status: 413, json: { error: 'PAYLOAD_TOO_LARGE' } });
       } else {
-        request = new NextRequest(request.url, {
-          method: request.method,
-          headers: request.headers,
-          signal: request.signal,
-          body: read.bytes,
-        });
+        boundedPostBytes = read.bytes;
       }
     }
   }
@@ -543,7 +543,7 @@ async function handleRequest(
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  if (!response && (await isMalformedJsonPost(request))) {
+  if (!response && (await isMalformedJsonPost(request, boundedPostBytes))) {
     response = NextResponse.json(
       { error: 'Invalid JSON' },
       { status: 400, headers: { 'Cache-Control': 'no-store' } }
@@ -572,11 +572,16 @@ async function handleRequest(
  * so a malformed or empty body would surface as a 500. A body that is not valid JSON is the
  * client's error.
  */
-async function isMalformedJsonPost(request: NextRequest): Promise<boolean> {
+async function isMalformedJsonPost(
+  request: NextRequest,
+  boundedBytes: Uint8Array | null = null
+): Promise<boolean> {
   if (request.method !== 'POST') return false;
   if (!request.headers.get('content-type')?.includes('application/json')) return false;
   try {
-    JSON.parse(await request.clone().text());
+    const text =
+      boundedBytes !== null ? new TextDecoder().decode(boundedBytes) : await request.clone().text();
+    JSON.parse(text);
     return false;
   } catch {
     return true;

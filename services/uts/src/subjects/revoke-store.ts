@@ -712,6 +712,20 @@ async function applyUnheld(
       isServiceAccountUserId(subject) &&
       (operation === 'revoke' || operation === 'unblock')
     ) {
+      const [latest] = await tx
+        .select({ version: sql<string | null>`max(${tombstones.sourceVersion})::text` })
+        .from(tombstones)
+        .where(
+          and(eq(tombstones.subject, subject), inArray(tombstones.operation, ['revoke', 'unblock']))
+        );
+      const stale =
+        latest?.version != null &&
+        (operation === 'unblock' || reason === 'access_block') &&
+        BigInt(version) <= BigInt(latest.version);
+      if (stale) {
+        await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, []);
+        return { outcome: 'already_applied', feedEntries: [] };
+      }
       await tx.execute(tombstone);
       if (operation === 'revoke') {
         const revokeReason =
@@ -725,8 +739,11 @@ async function applyUnheld(
             ? await revokeServiceAccountCredentials(tx, subject, input.environment, revokeReason)
             : null;
         if (creds !== null) await writeServiceAccountRevocations(tx, creds);
+        // Publish a subject cutoff (plus credential-level revocations above) rather than a
+        // 70-minute blocked_account row, because guard_revocation_progress forbids publishing
+        // unblocked_account without an active uts.accounts row; subject cutoff immediately revokes
+        // all existing tokens while allowing post-unblock tokens with newer iat to verify cleanly.
         await writeSubjectRevocationCutoff(tx, subject, 70);
-        if (reason === 'access_block') await blockInFeed(tx, subject, 70);
         await audit(tx, input, 'subject.tombstoned', 3001, 99, {
           operation: dbOperation,
           ...(creds === null

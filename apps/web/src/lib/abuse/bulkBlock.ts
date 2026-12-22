@@ -11,7 +11,7 @@ import {
   isRetiredInternalBotBlockedReason,
   retiredInternalBotBlockedReasonSql,
 } from '@kilocode/db/user-soft-delete';
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsersAndCloseSockets } from '@/lib/user/block';
@@ -157,7 +157,10 @@ export async function unblockBulkBlockedUsers(
   blockedByKiloUserId: string | null
 ) {
   const trimmedReason = blocked_reason.trim();
-  if (isRetiredInternalBotBlockedReason(trimmedReason)) {
+  if (
+    isRetiredInternalBotBlockedReason(trimmedReason) ||
+    trimmedReason === 'service-account-deleted'
+  ) {
     return { updatedCount: 0, unblockedUserIds: [] };
   }
   const blockedByCondition = blockedByKiloUserId
@@ -177,6 +180,7 @@ export async function unblockBulkBlockedUsers(
           eq(kilocode_users.blocked_reason, trimmedReason),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
           sql`NOT COALESCE(${retiredInternalBotBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
+          ne(kilocode_users.blocked_reason, 'service-account-deleted'),
           eq(kilocode_users.is_admin, false),
           eq(kilocode_users.is_super_admin, false),
           webAccountCopyEnabled()

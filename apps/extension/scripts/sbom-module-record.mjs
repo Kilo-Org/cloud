@@ -91,8 +91,10 @@ export function decodeModuleRecord(file, parsed) {
 export function serializeModuleRecord(record) {
   const { modules, assets } = validateModuleRecord(record, 'module record');
   const sortedAssets = [...assets];
+  // eslint-disable-next-line unicorn/no-array-sort -- The untyped .mjs record fails type-aware lint for toSorted.
   sortedAssets.sort((left, right) => compareText(left.file, right.file));
   const sortedModules = [...modules];
+  // eslint-disable-next-line unicorn/no-array-sort -- The untyped .mjs record fails type-aware lint for toSorted.
   sortedModules.sort((left, right) => compareText(left.id, right.id));
   return `${JSON.stringify({ assets: sortedAssets, modules: sortedModules }, null, 2)}\n`;
 }

@@ -453,6 +453,237 @@ describe('sanitizePostHogEvent', () => {
     expect(element.$elements_chain).toBe('a:attr__href="https://app.kilo.ai/profile?foo=bar"');
   });
 
+  it('sanitizes embedded URLs with unmatched parentheses', () => {
+    const canarySecret = 'canary-secret-marker-3f6b1d';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open https://app.kilo.ai/profile(old?token=${canarySecret} and /profile)old?state=${canarySecret}`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe('Open https://app.kilo.ai/profile(old and /profile)old');
+  });
+
+  it('sanitizes embedded relative URLs with delimiters', () => {
+    const canarySecret = 'canary-secret-marker-5a2e8f';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open ?filter={team}&token=${canarySecret}&tab=usage and #section|a&confirm_code=${canarySecret}&request_id=req_1 and ?tab=usage,?token=${canarySecret}`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.$el_text).toBe(
+      'Open ?filter=%7Bteam%7D&tab=usage and #section%7Ca=&request_id=req_1 and ?tab=usage,'
+    );
+  });
+
+  it('sanitizes embedded URLs when delimiters appear inside their query or fragment', () => {
+    const canaryValue = 'canary-value-4c7e9a';
+    const canaryNested = 'canary.nested.marker@example.test';
+    const values = [
+      `https://app.kilo.ai/profile?a=1,2&token=${canaryValue}#section`,
+      `?filter={team}|a&token=${canaryValue}#section`,
+      `https://app.kilo.ai/profile?a=1,2&token=${canaryValue}&redirect=https://other.com`,
+      `https://app.kilo.ai/profile?a=1,2&token=${canaryValue}&redirect=https://other.com?email=${encodeURIComponent(
+        canaryNested
+      )}`,
+    ];
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: values.join(' '),
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(canaryValue);
+    expect(serialized).not.toContain('canary.nested.marker');
+    expect(event.properties.$el_text).toBe(
+      [
+        'https://app.kilo.ai/profile?a=1%2C2#section',
+        '?filter=%7Bteam%7D%7Ca#section',
+        'https://app.kilo.ai/profile?a=1%2C2&redirect=https%3A%2F%2Fother.com',
+        'https://app.kilo.ai/profile?a=1%2C2&redirect=https%3A%2F%2Fother.com%2F',
+      ].join(' ')
+    );
+  });
+
+  it('reduces nested query parameters in direct URL attributes', () => {
+    const canaryValue = 'canary-value-7d2f5b';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `https://app.kilo.ai/profile?token=${canaryValue}&next=profile?state=${canaryValue}`,
+        $elements: [
+          {
+            tag_name: 'a',
+            href: `https://app.kilo.ai/profile?token=${canaryValue}&next=profile?state=${canaryValue}`,
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.attr__href).toBe('https://app.kilo.ai/profile?next=profile');
+    expect(event.properties.$elements[0].href).toBe('https://app.kilo.ai/profile?next=profile');
+  });
+
+  it('sanitizes direct URL attributes containing whitespace', () => {
+    const canarySecret = 'canary-secret-marker-6d4c2a';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `https://app.kilo.ai/profile?q=hello world&token=${canarySecret}`,
+        'attr__data-query': `?q=hello world&token=${canarySecret}`,
+        $elements: [
+          {
+            tag_name: 'a',
+            attributes: {
+              attr__src: `https://app.kilo.ai/avatar?name=hello world&token=${canarySecret}`,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(event.properties.attr__href).toBe('https://app.kilo.ai/profile?q=hello+world');
+    expect(event.properties['attr__data-query']).toBe('?q=hello+world');
+    expect(event.properties.$elements[0].attributes.attr__src).toBe(
+      'https://app.kilo.ai/avatar?name=hello+world'
+    );
+  });
+
+  it('sanitizes path-relative URL attributes', () => {
+    const canarySecret = 'canary-secret-marker-8b3f7e';
+    const canaryEmail = 'canary.pii.marker@example.test';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `api/avatar?email=${encodeURIComponent(canaryEmail)}`,
+        attr__style: `background:url(img.png?token=${canarySecret})`,
+        $elements: [
+          {
+            tag_name: 'a',
+            href: `profile?token=${canarySecret}`,
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canarySecret);
+    expect(JSON.stringify(event)).not.toContain('canary.pii.marker');
+    expect(event.properties.attr__href).toBe('api/avatar');
+    expect(event.properties.attr__style).toBe('background:url(img.png)');
+    expect(event.properties.$elements[0].href).toBe('profile');
+  });
+
+  it('sanitizes embedded URLs with unmatched parentheses at the end of text', () => {
+    const canaryValue = 'canary-value-1e4d7b';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open https://app.kilo.ai/profile(old?state=${canaryValue}`,
+        $elements_chain: `a:attr__href="/profile)old?state=${canaryValue}"`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.$el_text).toBe('Open https://app.kilo.ai/profile(old');
+    expect(event.properties.$elements_chain).toBe('a:attr__href="/profile)old"');
+  });
+
+  it('sanitizes embedded relative URLs with brace, pipe, backslash, and caret characters', () => {
+    const canaryValue = 'canary-value-7b2c5e';
+    const query = String.raw`?filter={team}\x^&state=${canaryValue}&tab=usage`;
+    const fragment = `#section|a&code=${canaryValue}&request_id=req_1`;
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open ${query} and ${fragment}`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.$el_text).toBe(
+      'Open ?filter=%7Bteam%7D%5Cx%5E&tab=usage and #section%7Ca=&request_id=req_1'
+    );
+  });
+
+  it('sanitizes direct URL attributes when a trailing value contains spaces', () => {
+    const canaryValue = 'canary-value-2f8a6c';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `https://app.kilo.ai/callback?state=${canaryValue} suffix`,
+        'attr__data-query': `?state=${canaryValue} suffix`,
+        $elements: [
+          {
+            tag_name: 'a',
+            href: `api/avatar?state=${canaryValue} suffix`,
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.attr__href).toBe('https://app.kilo.ai/callback');
+    expect(event.properties['attr__data-query']).toBe('');
+    expect(event.properties.$elements[0].href).toBe('api/avatar');
+  });
+
+  it('sanitizes neighboring relative URLs in styles and punctuation-delimited text', () => {
+    const canaryValue = 'canary-value-9d3b4f';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__style: `background:url(img.png?v=1),url(other.png?state=${canaryValue});background:url(third.png?state=${canaryValue})`,
+        $el_text: `See ?tab=usage,profile?state=${canaryValue} and ?tab=usage,url(other.png?state=${canaryValue})`,
+        $elements: [
+          {
+            tag_name: 'a',
+            attributes: {
+              attr__style: `background:url(img.png?state=${canaryValue});color:red`,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.attr__style).toBe(
+      'background:url(img.png?v=1),url(other.png);background:url(third.png)'
+    );
+    expect(event.properties.$el_text).toBe('See ?tab=usage,profile and ?tab=usage,url(other.png)');
+    expect(event.properties.$elements[0].attributes.attr__style).toBe(
+      'background:url(img.png);color:red'
+    );
+  });
+
   it('sanitizes direct URL attributes containing braces or pipes before sensitive params', () => {
     const canarySecret = 'canary-secret-marker-9c3e1f';
     const canaryEmail = 'canary.pii.marker@example.test';

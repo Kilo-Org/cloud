@@ -34,14 +34,13 @@ const BARE_ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['href', 'src', 'action']);
 
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
-// Embedded absolute, custom-scheme, and root-relative URLs in text fields.
-// Balanced parentheses stay part of the URL while unmatched closers (such as
-// `url(...)` boundaries) end it so neighboring embedded URLs remain matchable.
-const EMBEDDED_URL_PATTERN =
-  /[a-z][a-z0-9+.-]*:\/\/(?:[^\s"'<>`{}|\\^()]|\([^\s"'<>`{}|\\^()]*\))+|(^|[^a-z0-9])(\/(?:[^\s"'<>`{}|\\^()]|\([^\s"'<>`{}|\\^()]*\))+)/gi;
-// Query-only and fragment-only URLs embedded in text fields.
-const RELATIVE_URL_PATTERN = /(^|[\s"'`<>()\[\]{},;:|\\=])([?#][^\s"'<>`{}|\\^]+)/g;
-const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?']);
+const URL_STOP_CHAR = /[\s"'<>`]/;
+const RELATIVE_URL_BOUNDARY = /[\s"'`<>()[\]{},;:|\\=^]/;
+const RELATIVE_PATH_CHAR = /[^\s"'`<>()[\]{},;|\\/?#:]/;
+const EMBEDDED_URL_DELIMITERS = new Set([',', ';', '|', '\\', '^', ':']);
+const PATH_RELATIVE_URL_PATTERN =
+  /^(?:[^\s"'<>`()[\]{},;|\\/?#:]+(?:\/[^\s"'<>`()[\]{},;|\\/?#:]*)*)?(?:[?#]|$)/;
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', '|', '\\', '^']);
 const TRAILING_CLOSERS = new Map([
   [')', '('],
   [']', '['],
@@ -176,51 +175,202 @@ function sanitizeRelativeUrl(value: string): string {
     return sanitizeAnalyticsUrl('', '', '', fragment);
   }
 
-  return value;
+  const fragmentStart = value.indexOf('#');
+  const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
+  const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
+  const queryStart = beforeFragment.indexOf('?');
+  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const searchParams = queryStart === -1 ? '' : beforeFragment.slice(queryStart + 1);
+  const sanitizedPath = sanitizeAnalyticsText(path);
+  const isSensitive = isSensitivePath(path);
+  if (
+    sanitizedPath === path &&
+    !isSensitive &&
+    !hasSensitiveQuery(searchParams, 0) &&
+    !hasSensitiveFragment(fragment)
+  ) {
+    return value;
+  }
+  return sanitizeAnalyticsUrl('', sanitizedPath, searchParams, fragment);
 }
 
-function sanitizeEmbeddedUrls(value: string): string {
-  const withEmbeddedUrls = value.replace(
-    EMBEDDED_URL_PATTERN,
-    (match, prefix: string | undefined, rootRelative: string | undefined) => {
-      const raw = rootRelative ?? match;
-      const [url, suffix] = splitTrailingPunctuation(raw);
-      const sanitized = sanitizeEmbeddedUrl(url);
-      return rootRelative !== undefined
-        ? `${prefix ?? ''}${sanitized}${suffix}`
-        : `${sanitized}${suffix}`;
-    }
-  );
+type EmbeddedUrlKind = 'absolute' | 'root' | 'relative';
 
-  return withEmbeddedUrls.replace(
-    RELATIVE_URL_PATTERN,
-    (match, prefix: string | undefined, relative: string) => {
-      const [url, suffix] = splitTrailingPunctuation(relative);
-      return `${prefix ?? ''}${sanitizeRelativeUrl(url)}${suffix}`;
+function isLetter(char: string | undefined): boolean {
+  return char !== undefined && /[a-z]/i.test(char);
+}
+
+function isSchemeChar(char: string | undefined): boolean {
+  return char !== undefined && /[a-z0-9+.-]/i.test(char);
+}
+
+function hasSchemePrefix(value: string, start: number): boolean {
+  if (!isLetter(value[start])) return false;
+  let index = start + 1;
+  while (isSchemeChar(value[index])) index++;
+  return value[index] === ':' && value[index + 1] === '/' && value[index + 2] === '/';
+}
+
+function isRootRelativeStart(value: string, index: number): boolean {
+  if (value[index] !== '/') return false;
+  if (index === 0) return true;
+  return !/[a-z0-9]/i.test(value[index - 1]);
+}
+
+function isRelativeUrlStart(value: string, start: number): boolean {
+  if (value[start] === '?' || value[start] === '#') return true;
+  let index = start;
+  while (RELATIVE_PATH_CHAR.test(value[index] ?? '')) index++;
+  if (index === start) return false;
+  while (value[index] === '/') {
+    index++;
+    while (RELATIVE_PATH_CHAR.test(value[index] ?? '')) index++;
+  }
+  return value[index] === '?' || value[index] === '#';
+}
+
+function findEmbeddedUrlStart(
+  value: string,
+  from: number
+): { start: number; kind: EmbeddedUrlKind } | null {
+  for (let index = from; index < value.length; index++) {
+    if (hasSchemePrefix(value, index)) return { start: index, kind: 'absolute' };
+    if (isRootRelativeStart(value, index)) return { start: index, kind: 'root' };
+    const boundary = index === 0 || RELATIVE_URL_BOUNDARY.test(value[index - 1]);
+    if (boundary && isRelativeUrlStart(value, index)) {
+      return { start: index, kind: 'relative' };
     }
-  );
+  }
+  return null;
+}
+
+function remainderContainsUrl(value: string, from: number): boolean {
+  for (let index = from; index < value.length; index++) {
+    const char = value[index];
+    if (URL_STOP_CHAR.test(char)) return false;
+    if (char === '?' || char === '#') return true;
+    if (char === '/' && value[index + 1] === '/') return true;
+  }
+  return false;
+}
+
+const AUTHORITY_STOP_CHAR = /[/?#\s"'<>`]/;
+
+function skipAuthority(value: string, index: number): number {
+  while (index < value.length && !AUTHORITY_STOP_CHAR.test(value[index])) index++;
+  return index;
+}
+
+function findEmbeddedUrlEnd(value: string, start: number): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let inQueryOrFragment = false;
+  let index = start;
+
+  while (index < value.length) {
+    const char = value[index];
+    if (URL_STOP_CHAR.test(char)) break;
+    if (char === '(') {
+      parenDepth++;
+    } else if (char === ')') {
+      if (parenDepth === 0) break;
+      parenDepth--;
+    } else if (char === '[') {
+      bracketDepth++;
+    } else if (char === ']') {
+      if (bracketDepth === 0) break;
+      bracketDepth--;
+    } else if (char === '{') {
+      braceDepth++;
+    } else if (char === '}') {
+      if (braceDepth === 0) break;
+      braceDepth--;
+    } else if (char === '?' || char === '#') {
+      inQueryOrFragment = true;
+    } else if (EMBEDDED_URL_DELIMITERS.has(char)) {
+      const isSchemeSeparator =
+        char === ':' && value[index + 1] === '/' && value[index + 2] === '/';
+      if (!isSchemeSeparator && !inQueryOrFragment && remainderContainsUrl(value, index + 1)) {
+        break;
+      }
+    }
+    index++;
+  }
+
+  return index;
+}
+
+function findNestedUrlScanStart(value: string, kind: EmbeddedUrlKind): number {
+  if (kind === 'absolute') {
+    const schemeSeparator = value.indexOf('://');
+    if (schemeSeparator !== -1) return skipAuthority(value, schemeSeparator + 3);
+  } else if (kind === 'root' && value.startsWith('//')) {
+    return skipAuthority(value, 2);
+  }
+  return 1;
+}
+
+function sanitizeEmbeddedUrls(value: string, from = 0): string {
+  let result = value.slice(0, from);
+  let cursor = from;
+
+  while (cursor < value.length) {
+    const candidate = findEmbeddedUrlStart(value, cursor);
+    if (!candidate) break;
+    const end = findEmbeddedUrlEnd(value, candidate.start);
+    const [rawUrl, suffix] = splitTrailingPunctuation(value.slice(candidate.start, end));
+    const nestedStart = findNestedUrlScanStart(rawUrl, candidate.kind);
+    const url = nestedStart < rawUrl.length ? sanitizeEmbeddedUrls(rawUrl, nestedStart) : rawUrl;
+    const sanitized =
+      candidate.kind === 'relative' ? sanitizeRelativeUrl(url) : sanitizeEmbeddedUrl(url);
+    result += `${value.slice(cursor, candidate.start)}${sanitized}${suffix}`;
+    cursor = end;
+  }
+
+  return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
+}
+
+function sanitizeTextString(value: string): string {
+  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(value));
 }
 
 function sanitizeTextValue(value: unknown): unknown {
-  if (typeof value !== 'string') return value;
-  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(value));
+  return typeof value === 'string' ? sanitizeTextString(value) : value;
+}
+
+function isDirectUrlAttributeValue(value: string): boolean {
+  if (value.startsWith('/')) return true;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+    return !value.includes('://') && !/[()[\]{}|\\]/.test(value);
+  }
+  return PATH_RELATIVE_URL_PATTERN.test(value);
+}
+
+function sanitizeDirectUrlValue(value: string): string {
+  const descriptorSuffix = /(?:\s+\d+(?:\.\d+)?[wx])+$/.exec(value);
+  if (descriptorSuffix) {
+    const url = value.slice(0, descriptorSuffix.index);
+    const sanitized = sanitizeDirectUrlValue(url);
+    return `${sanitized}${descriptorSuffix[0]}`;
+  }
+  if (value.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(value)) {
+    const kind: EmbeddedUrlKind = value.startsWith('/') ? 'root' : 'absolute';
+    const nestedStart = findNestedUrlScanStart(value, kind);
+    const withNested =
+      nestedStart < value.length ? sanitizeEmbeddedUrls(value, nestedStart) : value;
+    return sanitizeEmbeddedUrl(withNested);
+  }
+  const nestedStart = findNestedUrlScanStart(value, 'relative');
+  const withNested = nestedStart < value.length ? sanitizeEmbeddedUrls(value, nestedStart) : value;
+  return sanitizeRelativeUrl(withNested);
 }
 
 function sanitizeAttributeValue(value: unknown): unknown {
   if (typeof value !== 'string') return value;
-  if (/\s/.test(value)) return sanitizeTextValue(value);
-
-  if (value.startsWith('?') || value.startsWith('#')) {
-    return sanitizeTextValue(sanitizeRelativeUrl(value));
-  }
-
-  const isDirectUrl =
-    value.startsWith('/') ||
-    /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ||
-    (/^[a-z][a-z0-9+.-]*:/i.test(value) && !value.includes('://') && !/[()[\]{}|\\]/.test(value));
-  const direct =
-    isDirectUrl && hasSensitiveUrlData(value) ? sanitizeAnalyticsUrlValue(value) : value;
-  return typeof direct === 'string' ? sanitizeTextValue(direct) : direct;
+  if (!isDirectUrlAttributeValue(value)) return sanitizeTextString(value);
+  return sanitizeTextString(sanitizeDirectUrlValue(value));
 }
 
 function sanitizeAttributes(attributes: Properties): Properties {

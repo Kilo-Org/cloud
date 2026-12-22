@@ -5,14 +5,16 @@ import { withCronRunLock } from '@/lib/cron-run-lock';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 import { runUsageBackfill } from '@/lib/microdollar-usage-backfill';
 
-export const maxDuration = 90;
+// Allow concurrent index DDL to finish or hit the database's 120s statement timeout.
+// Data copying still runs for at most its separate 50s start budget.
+export const maxDuration = 180;
 
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
   const telemetry = createBackfillTelemetry();
   try {
-    const run = await withCronRunLock('microdollar-usage-backfill', 100_000, () =>
+    const run = await withCronRunLock('microdollar-usage-backfill', 190_000, () =>
       runUsageBackfill(db, telemetry)
     );
     const summary = run.locked ? { status: 'locked' } : run.value;

@@ -85,12 +85,24 @@ export async function prepareUsageOrganizationIndex(
       SELECT pg_try_advisory_xact_lock(hashtextextended('usage_v2_organization_indexes', 0)) AS locked
     `);
     if (!lease.locked) return { status: 'busy' } as const;
-    await lock.execute(sql`SET LOCAL idle_in_transaction_session_timeout = '100s'`);
+    // Outlive the primary's 120s statement budget and the cron's 180s deadline. A
+    // session lock or session SET would leak across transaction-pooled connections.
+    await lock.execute(sql`SET LOCAL idle_in_transaction_session_timeout = '200s'`);
     const leaves = await inspectIndexes(db);
     if (leaves.some(leaf => leaf.building)) return { status: 'busy' } as const;
     const missing = leaves.filter(leaf => !leaf.usable);
     const next = missing[0];
     if (!next) return null;
+    // Health probes and catalog discovery can take seconds. Honor a pause that
+    // committed during that work without locking the checkpoint through the build.
+    const {
+      rows: [checkpoint],
+    } = await lock.execute<{ paused: boolean; complete: boolean }>(sql`
+      SELECT paused, cursor_at = end_at AS complete FROM microdollar_usage_v2_backfill WHERE singleton
+    `);
+    if (!checkpoint) return { status: 'unconfigured' } as const;
+    if (checkpoint.paused) return { status: 'paused' } as const;
+    if (checkpoint.complete) return { status: 'complete' } as const;
     const partition = next.partition_name;
     telemetry?.log('index_start', {
       partition,

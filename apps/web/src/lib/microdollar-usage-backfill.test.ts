@@ -512,6 +512,39 @@ describe('backfillUsageBatch', () => {
     }
   }, 30_000);
 
+  test('honors a pause during the health probe and latches a cancelled index build', async () => {
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_09 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-09-01 00:00:00+00') TO ('2098-10-01 00:00:00+00')`);
+    const telemetry = createBackfillTelemetry();
+    const execute = jest.spyOn(db, 'execute');
+    const events = jest.spyOn(telemetry, 'log').mockImplementation(event => {
+      if (event === 'index_start') {
+        execute.mockRejectedValueOnce(Object.assign(new Error('Cancelled'), { code: '57014' }));
+      }
+    });
+    try {
+      jest
+        .mocked(collectReplicationHealth)
+        .mockImplementationOnce(async () => {
+          await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = true`);
+          return healthyReplicas();
+        })
+        .mockResolvedValue(healthyReplicas());
+      expect(await runUsageBackfill(db, telemetry)).toEqual({ status: 'paused' });
+      expect(events).not.toHaveBeenCalledWith('index_start', expect.anything());
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'unsafe',
+        stop: 'index_timeout',
+        code: '57014',
+      });
+      expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+    } finally {
+      execute.mockRestore();
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_09`);
+    }
+  });
+
   test('a competing index job yields; a conflicting index definition is not dropped', async () => {
     await db.transaction(async tx => {
       await tx.execute(

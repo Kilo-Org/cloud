@@ -8,6 +8,7 @@ import {
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
@@ -219,8 +220,19 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
       // Index existing leaves before copying. New leaves are indexed before attachment.
       if (nextProbe === 0) {
         context.phase = 'indexing';
-        const indexing = await prepareUsageOrganizationIndex(db, telemetry);
-        if (indexing) return indexing;
+        try {
+          const indexing = await prepareUsageOrganizationIndex(db, telemetry);
+          if (indexing) return indexing;
+        } catch (error) {
+          // A cancelled build can leave an invalid index. Don't repeatedly rebuild it
+          // against the same blocker. Resume after checking old snapshots and locks.
+          const code = getPostgresErrorCode(error);
+          if (code !== '57014' && code !== '55P03') throw error;
+          await db.execute(
+            sql`UPDATE microdollar_usage_v2_backfill SET paused = true WHERE NOT paused`
+          );
+          return { status: 'unsafe', stop: 'index_timeout', code, ...progress };
+        }
       }
       nextProbe = Date.now() + 20_000;
       if (Date.now() >= deadline) break;

@@ -349,11 +349,13 @@ function skipAuthority(value: string, index: number): number {
 
 function findContinuationTokenEnd(value: string, start: number): number {
   let end = start;
-  while (
-    end < value.length &&
-    !URL_STOP_CHAR.test(value[end]) &&
-    !TRAILING_CLOSERS.has(value[end])
-  ) {
+  while (end < value.length) {
+    const char = value[end];
+    if (URL_CONTROL_WHITESPACE_CHAR.test(char)) {
+      end++;
+      continue;
+    }
+    if (URL_STOP_CHAR.test(char) || TRAILING_CLOSERS.has(char)) break;
     end++;
   }
   return end;
@@ -369,24 +371,27 @@ function isQueryContinuationToken(token: string): boolean {
   return !head.includes('?') && !head.includes('#');
 }
 
-function findWhitespaceQueryContinuationEnd(value: string, spaceIndex: number): number {
+function findWhitespaceQueryContinuation(
+  value: string,
+  spaceIndex: number
+): { start: number; end: number } | null {
   let tokenStart = spaceIndex;
   while (tokenStart < value.length && URL_WHITESPACE_CHAR.test(value[tokenStart])) tokenStart++;
-  if (tokenStart >= value.length) return -1;
+  if (tokenStart >= value.length) return null;
 
   let cursor = tokenStart;
   while (cursor < value.length) {
     const tokenEnd = findContinuationTokenEnd(value, cursor);
-    if (tokenEnd === cursor) return -1;
+    if (tokenEnd === cursor) return null;
     const token = value.slice(cursor, tokenEnd);
-    if (isQueryContinuationToken(token)) return tokenEnd;
+    if (isQueryContinuationToken(token)) return { start: cursor, end: tokenEnd };
     if (
       token.startsWith('?') ||
       token.startsWith('#') ||
       token.startsWith('/') ||
       /^[a-z][a-z0-9+.-]*:/i.test(token)
     ) {
-      return -1;
+      return null;
     }
     if (tokenEnd < value.length && TRAILING_CLOSERS.has(value[tokenEnd])) {
       let next = tokenEnd;
@@ -408,14 +413,14 @@ function findWhitespaceQueryContinuationEnd(value: string, spaceIndex: number): 
           continue;
         }
       }
-      return -1;
+      return null;
     }
-    if (tokenEnd >= value.length || !URL_WHITESPACE_CHAR.test(value[tokenEnd])) return -1;
+    if (tokenEnd >= value.length || !URL_WHITESPACE_CHAR.test(value[tokenEnd])) return null;
     cursor = tokenEnd;
     while (cursor < value.length && URL_WHITESPACE_CHAR.test(value[cursor])) cursor++;
-    if (cursor >= value.length) return -1;
+    if (cursor >= value.length) return null;
   }
-  return -1;
+  return null;
 }
 
 function findCloserContinuation(
@@ -429,10 +434,21 @@ function findCloserContinuation(
   ) {
     index++;
   }
-  if (index >= value.length || URL_STOP_CHAR.test(value[index])) return null;
 
-  while (index < value.length && !URL_STOP_CHAR.test(value[index])) {
+  while (index < value.length) {
     const char = value[index];
+    if (URL_CONTROL_WHITESPACE_CHAR.test(char)) {
+      index++;
+      continue;
+    }
+    if (char === ' ') {
+      const continuation = findWhitespaceQueryContinuation(value, index);
+      if (!continuation) return null;
+      const ampIndex = value.indexOf('&', continuation.start);
+      if (ampIndex === -1 || ampIndex >= continuation.end) return null;
+      return { prefixEnd: ampIndex, tokenEnd: continuation.end };
+    }
+    if (URL_STOP_CHAR.test(char)) return null;
     if (char === '&') {
       const tokenEnd = findContinuationTokenEnd(value, index);
       return tokenEnd > index ? { prefixEnd: index, tokenEnd } : null;
@@ -472,9 +488,9 @@ function findEmbeddedUrlEnd(value: string, context: EmbeddedUrlScanContext, star
     }
     if (URL_STOP_CHAR.test(char)) {
       if (inQueryOrFragment && URL_WHITESPACE_CHAR.test(char)) {
-        const continuationEnd = findWhitespaceQueryContinuationEnd(value, index);
-        if (continuationEnd > index) {
-          index = continuationEnd;
+        const continuation = findWhitespaceQueryContinuation(value, index);
+        if (continuation) {
+          index = continuation.end;
           continue;
         }
       }
@@ -521,6 +537,9 @@ function findNestedUrlScanStart(value: string, kind: EmbeddedUrlKind): number {
     if (schemeSeparator !== -1) return skipAuthority(value, schemeSeparator + 3);
   } else if (kind === 'root' && value.startsWith('//')) {
     return skipAuthority(value, 2);
+  } else if (kind === 'relative') {
+    const marker = value.search(/[?#]/);
+    return marker === -1 ? value.length : marker + 1;
   }
   return 1;
 }
@@ -530,9 +549,10 @@ function hasQueryOrFragment(value: string): boolean {
 }
 
 function sanitizeQueryContinuation(continuation: string): string {
-  const fragmentStart = continuation.indexOf('#');
-  const querySegment = fragmentStart === -1 ? continuation : continuation.slice(0, fragmentStart);
-  const rawFragment = fragmentStart === -1 ? '' : continuation.slice(fragmentStart + 1);
+  const normalized = stripUrlControlWhitespace(continuation);
+  const fragmentStart = normalized.indexOf('#');
+  const querySegment = fragmentStart === -1 ? normalized : normalized.slice(0, fragmentStart);
+  const rawFragment = fragmentStart === -1 ? '' : normalized.slice(fragmentStart + 1);
   const searchParams = querySegment.startsWith('&') ? querySegment.slice(1) : querySegment;
   if (!hasSensitiveQuery(searchParams, 0) && !hasSensitiveFragment(rawFragment)) {
     return continuation;
@@ -554,18 +574,24 @@ function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
     if (!candidate) break;
     const rawEnd = findEmbeddedUrlEnd(value, context, candidate.start);
     const end = Math.max(rawEnd, candidate.start + 1);
-    const [rawUrl, suffix] = splitTrailingPunctuation(value.slice(candidate.start, rawEnd));
+    const rawSegment = value.slice(candidate.start, rawEnd);
+    const [rawUrl, suffix] = splitTrailingPunctuation(rawSegment);
     const nestedStart = findNestedUrlScanStart(rawUrl, candidate.kind);
-    const url =
-      depth < MAX_EMBEDDED_URL_DEPTH && nestedStart < rawUrl.length
-        ? sanitizeEmbeddedUrls(rawUrl, nestedStart, depth + 1)
-        : rawUrl;
+    let url = rawUrl;
+    if (nestedStart < rawUrl.length) {
+      if (depth < MAX_EMBEDDED_URL_DEPTH) {
+        url = sanitizeEmbeddedUrls(rawUrl, nestedStart, depth + 1);
+      } else {
+        const marker = rawUrl.search(/[?#]/);
+        if (marker !== -1) url = rawUrl.slice(0, marker);
+      }
+    }
     const sanitized =
       candidate.kind === 'relative' ? sanitizeRelativeUrl(url) : sanitizeEmbeddedUrl(url);
     let nextCursor = end;
     let closerContinuation = '';
     if (
-      hasQueryOrFragment(rawUrl) &&
+      hasQueryOrFragment(rawSegment) &&
       nextCursor < value.length &&
       TRAILING_CLOSERS.has(value[nextCursor])
     ) {

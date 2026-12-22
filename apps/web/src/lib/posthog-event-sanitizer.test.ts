@@ -1125,6 +1125,58 @@ process.stdout.write(JSON.stringify(event));`;
     expect('attributes' in mixed.properties.$elements[0]).toBe(false);
   });
 
+  it('removes continuation parameters after a trailing query marker and closer', () => {
+    const canaryValue = 'canary-value-6d8f1c';
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open https://app.kilo.ai/profile?)&token=${canaryValue}`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.$el_text).toBe('Open https://app.kilo.ai/profile?)');
+  });
+
+  it('removes nested parameters after long delimiter-prefixed relative URLs', () => {
+    const canaryValue = 'canary-value-2f7e4a';
+    const prefix = '='.repeat(8);
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `${prefix}?next=profile?token=${canaryValue}`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryValue);
+    expect(event.properties.$el_text).toBe(`${prefix}?next=profile`);
+  });
+
+  it('removes continuation parameters separated from closers by whitespace or controls', () => {
+    const canaryValue = 'canary-value-9e3b5d';
+    const spaced = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open https://app.kilo.ai/profile?x=1) &token=${canaryValue}`,
+      },
+    });
+    const controlled = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open https://app.kilo.ai/profile?x=1)&confirm_\ncode=${canaryValue}`,
+      },
+    });
+
+    expect(JSON.stringify(spaced)).not.toContain(canaryValue);
+    expect(JSON.stringify(controlled)).not.toContain(canaryValue);
+    expect(spaced.properties.$el_text).toBe('Open https://app.kilo.ai/profile?x=1) ');
+    expect(controlled.properties.$el_text).toBe('Open https://app.kilo.ai/profile?x=1)');
+  });
+
   it('returns unchanged events without mutating them', () => {
     const event = {
       uuid: 'test-event',

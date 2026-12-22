@@ -765,6 +765,7 @@ export const thirdPartyConsents = uts.table(
     // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL) over account_id,
     // client_id, org_id, scopes, selected_sso_activation, service_account_id and resources.
     index('third_party_consents_client_idx').using('btree', table.clientId),
+    index('third_party_consents_service_account_id_idx').using('btree', table.serviceAccountId),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -947,6 +948,10 @@ export const thirdPartyGrantFamilies = uts.table(
       .where(sql`(status = 'active'::uts.grant_status)`),
     index('third_party_grant_families_client_id_idx').using('btree', table.clientId),
     index('third_party_grant_families_consent_idx').using('btree', table.consentId),
+    index('third_party_grant_families_service_account_id_idx').using(
+      'btree',
+      table.serviceAccountId
+    ),
     index('third_party_grant_families_expires_idx').using('btree', table.expiresAt),
     index('third_party_grant_families_revoked_idx')
       .using('btree', table.id)
@@ -1200,6 +1205,7 @@ export const orgBotKeys = uts.table(
     index('org_bot_keys_creator_org_idx')
       .using('btree', table.createdBy, table.orgId)
       .where(sql`(status = ANY (ARRAY['active'::uts.bot_key_status, 'kept'::uts.bot_key_status]))`),
+    index('org_bot_keys_bot_user_id_idx').using('btree', table.botUserId),
     index('org_bot_keys_org_created_idx').using('btree', table.orgId, table.createdAt),
     index('org_bot_keys_org_expires_live_idx')
       .using('btree', table.orgId, table.expiresAt)
@@ -1514,6 +1520,7 @@ export const authorizationCodes = uts.table(
     index('authorization_codes_consent_idx')
       .using('btree', table.consentId)
       .where(sql`(consent_id IS NOT NULL)`),
+    index('authorization_codes_service_account_id_idx').using('btree', table.serviceAccountId),
     index('authorization_codes_expires_idx').using('btree', table.expiresAt),
     index('authorization_codes_account_expires_idx').using(
       'btree',

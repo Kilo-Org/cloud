@@ -2428,6 +2428,117 @@ describe('membership removal authority', () => {
     expect(tombstones.rowCount).toBe(0);
   });
 
+  async function delegatedAuthorizationCode(serviceAccount: string, orgId: string) {
+    const authorizer = await insertAccount(owner);
+    const clientId = `https://client.example.com/${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
+         fetched_at, cache_expires_at)
+       VALUES ($1, 'Service account client', '{https://client.example.com/cb}', '{}', now(),
+         now() + interval '1 day')`,
+      [clientId]
+    );
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, scopes, gate_pass_id, org_id, service_account_id)
+       VALUES ($1, $2, '{uts:probe.read}', $3, $4, $5)
+       RETURNING id`,
+      [
+        authorizer,
+        clientId,
+        await insertGatePass(owner, authorizer, 'third_party_approve'),
+        orgId,
+        serviceAccount,
+      ]
+    );
+    const codeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+         (code_hash, client_id, client_kind, account_id, redirect_uri, scopes, code_challenge,
+           auth_time, amr, expires_at, consent_id, org_id, service_account_id)
+       VALUES ($1, $2, 'third_party', $3, 'https://client.example.com/cb', '{uts:probe.read}',
+         $4, now(), '{oauth}', now() + interval '60 seconds', $5, $6, $7)`,
+      [
+        codeHash,
+        clientId,
+        authorizer,
+        randomBytes(32).toString('base64url'),
+        consent.rows[0].id,
+        orgId,
+        serviceAccount,
+      ]
+    );
+    return codeHash;
+  }
+
+  async function delegatedCodeExists(codeHash: Buffer) {
+    return (
+      (await owner.query('SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1', [codeHash]))
+        .rowCount === 1
+    );
+  }
+
+  it('removes a delegated authorization code with the membership-removal receipt and audit', async () => {
+    const serviceAccount = `bot-sa-${randomUUID()}`;
+    const orgId = randomUUID();
+    const codeHash = await delegatedAuthorizationCode(serviceAccount, orgId);
+
+    expect(await membership(serviceAccount, orgId, 'removed')).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await delegatedCodeExists(codeHash)).toBe(false);
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.subject_operations
+           WHERE target = $1 AND operation = 'membership_sync'`,
+          [serviceAccount]
+        )
+      ).rowCount
+    ).toBe(1);
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.audit_events
+           WHERE account_id = $1 AND event_type = 'ai.kilo.uts.org_member.removed'
+             AND event #>> '{data,attributes,org}' = $2`,
+          [serviceAccount, orgId]
+        )
+      ).rowCount
+    ).toBe(1);
+  });
+
+  it('removes a delegated authorization code with its subject revocation row', async () => {
+    const serviceAccount = `bot-sa-${randomUUID()}`;
+    const orgId = randomUUID();
+    const codeHash = await delegatedAuthorizationCode(serviceAccount, orgId);
+
+    expect((await operation('revoke', serviceAccount, 'access_block', 1)).outcome).toBe('applied');
+    expect(await delegatedCodeExists(codeHash)).toBe(false);
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1`,
+          [serviceAccount]
+        )
+      ).rowCount
+    ).toBe(1);
+  });
+
+  it('refuses a delegated authorization code delete without removal or revocation evidence', async () => {
+    const serviceAccount = `bot-sa-${randomUUID()}`;
+    const orgId = randomUUID();
+    const codeHash = await delegatedAuthorizationCode(serviceAccount, orgId);
+    const probe = await db.connect('uts_app_a');
+
+    expect(
+      await sqlStateOf(() =>
+        probe.query('DELETE FROM uts.authorization_codes WHERE code_hash = $1', [codeHash])
+      )
+    ).toBe('23514');
+    expect(await delegatedCodeExists(codeHash)).toBe(true);
+  });
+
   it('refuses a workload other than Web', async () => {
     const member = await insertAccount(owner);
     await expect(

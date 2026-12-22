@@ -35,11 +35,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import {
-  type FeedMode,
-  recordThirdPartyFamilyRevocations,
-  revokeThirdPartyFamilies,
-} from '../grants/end';
+import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
@@ -294,18 +290,23 @@ export async function revokeServiceAccountOAuth(
   subject: string,
   reason: Reason,
   opts: { orgId?: string; feedMode?: FeedMode; thirdPartyFeedIds?: string[] } = {}
-): Promise<{ families: number; consents: number; authorizationCodes: number }> {
-  if (!isServiceAccountUserId(subject)) return { families: 0, consents: 0, authorizationCodes: 0 };
+): Promise<{
+  families: number;
+  revokedFamilies: Array<{ id: string; clientId: string }>;
+  consents: number;
+  authorizationCodes: number;
+}> {
+  if (!isServiceAccountUserId(subject))
+    return { families: 0, revokedFamilies: [], consents: 0, authorizationCodes: 0 };
   const { orgId, feedMode = 'credential', thirdPartyFeedIds } = opts;
-  const feedIds = thirdPartyFeedIds ?? [];
   const f = thirdPartyGrantFamilies;
   const familyMatch = eq(f.serviceAccountId, subject);
   const ended = await revokeThirdPartyFamilies(
     tx,
-    orgId === undefined ? familyMatch : and(familyMatch, eq(f.orgId, orgId))!,
+    orgId === undefined ? familyMatch : (and(familyMatch, eq(f.orgId, orgId)) ?? familyMatch),
     reason,
     feedMode,
-    feedIds
+    thirdPartyFeedIds
   );
   const c = thirdPartyConsents;
   const matches = and(
@@ -314,9 +315,9 @@ export async function revokeServiceAccountOAuth(
     orgId === undefined ? undefined : eq(c.orgId, orgId)
   );
   const doomed = await tx.select({ id: c.id }).from(c).where(matches);
-  let linkedFamilies = 0;
+  let linked: Awaited<ReturnType<typeof revokeThirdPartyFamilies>> = [];
   if (doomed.length !== 0) {
-    const linked = await revokeThirdPartyFamilies(
+    linked = await revokeThirdPartyFamilies(
       tx,
       inArray(
         f.consentId,
@@ -324,9 +325,8 @@ export async function revokeServiceAccountOAuth(
       ),
       reason,
       feedMode,
-      feedIds
+      thirdPartyFeedIds
     );
-    linkedFamilies = linked.length;
   }
   const consents = await tx
     .update(c)
@@ -344,10 +344,18 @@ export async function revokeServiceAccountOAuth(
       )
     )
     .returning({ codeHash: codes.codeHash });
-  if (thirdPartyFeedIds === undefined && feedIds.length !== 0)
-    await recordThirdPartyFamilyRevocations(tx, feedIds);
+  const revokedIds = [...ended, ...linked].map(row => row.id);
+  const revokedFamilies =
+    revokedIds.length === 0
+      ? []
+      : await tx
+          .select({ id: f.id, clientId: f.clientId })
+          .from(f)
+          .where(inArray(f.id, revokedIds))
+          .orderBy(f.id);
   return {
-    families: ended.length + linkedFamilies,
+    families: revokedIds.length,
+    revokedFamilies,
     consents: consents.length,
     authorizationCodes: deleted.length,
   };

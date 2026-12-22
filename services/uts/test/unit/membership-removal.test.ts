@@ -220,7 +220,9 @@ function selectBuilder() {
       return builder;
     },
     getSQL() {
-      return sql.raw('(select 1)');
+      return sql`(select id from "uts"."${sql.identifier(name)}"${
+        where === undefined ? sql`` : sql` where ${where as never}`
+      })`;
     },
     then(onFulfilled?: (rows: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       const compiled = compileWhere(where);
@@ -408,8 +410,13 @@ function setupServiceAccountRemoved() {
   reset();
   hoisted.accountPresent = false;
   hoisted.selectResponses.set('third_party_grant_families', (query: Query) => {
-    if (query.whereSql?.includes('consent_id')) return [];
+    if (query.whereSql?.includes('consent_id')) return [{ id: 'sa-linked-fam-1' }];
     if (query.whereSql?.includes('service_account_id')) return [{ id: 'sa-fam-1' }];
+    if (/"id"\s+in\s*\(/i.test(query.whereSql ?? ''))
+      return [
+        { id: 'sa-fam-1', clientId: 'client-sa-1' },
+        { id: 'sa-linked-fam-1', clientId: 'client-sa-linked-1' },
+      ];
     return [];
   });
   hoisted.selectResponses.set('third_party_consents', (query: Query) =>
@@ -417,7 +424,7 @@ function setupServiceAccountRemoved() {
   );
   hoisted.updateQueues.set('third_party_grant_families', [
     [{ id: 'sa-fam-1', accountId: 'human-1', amr: ['pwd'] }],
-    [],
+    [{ id: 'sa-linked-fam-1', accountId: 'human-1', amr: ['pwd'] }],
   ]);
   hoisted.updateQueues.set('third_party_consents', [[], [{ id: 'sa-consent-1' }]]);
   hoisted.deleteQueues.set('authorization_codes', [[{ codeHash: 'sa-code-1' }]]);
@@ -665,12 +672,42 @@ describe('syncMembershipRemoval', () => {
     ).toBe(false);
 
     const familyUpdate = hoisted.queries.find(
-      query => query.kind === 'update' && query.table === 'third_party_grant_families'
+      query =>
+        query.kind === 'update' &&
+        query.table === 'third_party_grant_families' &&
+        query.whereSql?.includes('service_account_id')
     );
+    expect(familyUpdate?.whereSql).toMatch(/service_account_id/i);
+    expect(familyUpdate?.whereSql).toMatch(/org_id/i);
+    expect(familyUpdate?.whereSql).toMatch(/status/i);
+    expect(familyUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'active']));
     expect(familyUpdate?.setValues).toMatchObject({
       status: 'revoked',
       revokeReason: 'member_removed',
     });
+
+    const linkedFamilyUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'third_party_grant_families' &&
+        query.whereSql?.includes('consent_id')
+    );
+    expect(linkedFamilyUpdate?.whereSql).toMatch(/consent_id/i);
+    expect(linkedFamilyUpdate?.whereSql).toMatch(/status/i);
+    expect(linkedFamilyUpdate?.params).toContain('sa-consent-1');
+    expect(linkedFamilyUpdate?.params).toContain('active');
+    expect(linkedFamilyUpdate?.setValues).toMatchObject({
+      status: 'revoked',
+      revokeReason: 'member_removed',
+    });
+
+    const familyClients = hoisted.queries.find(
+      query =>
+        query.kind === 'select' &&
+        query.table === 'third_party_grant_families' &&
+        /"id"\s+in\s*\(/i.test(query.whereSql ?? '')
+    );
+    expect(familyClients?.params).toEqual(expect.arrayContaining(['sa-fam-1', 'sa-linked-fam-1']));
 
     const consentUpdate = hoisted.queries.find(
       query =>
@@ -696,6 +733,8 @@ describe('syncMembershipRemoval', () => {
     );
     expect(policyUpdate?.whereSql).toMatch(/bot_user_id/i);
     expect(policyUpdate?.whereSql).toMatch(/org_id/i);
+    expect(policyUpdate?.whereSql).toMatch(/status/i);
+    expect(policyUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'active']));
     expect(policyUpdate?.setValues).toMatchObject({
       status: 'revoked',
       revokedBy: SERVICE_ACCOUNT,
@@ -708,6 +747,8 @@ describe('syncMembershipRemoval', () => {
         query.whereSql?.includes('bot_user_id')
     );
     expect(botKeyUpdate?.whereSql).toMatch(/org_id/i);
+    expect(botKeyUpdate?.whereSql).toMatch(/status/i);
+    expect(botKeyUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'revoked']));
     expect(botKeyUpdate?.setValues).toMatchObject({
       status: 'revoked',
       revokedBy: SERVICE_ACCOUNT,
@@ -723,10 +764,37 @@ describe('syncMembershipRemoval', () => {
     const orgEvent = events.find(event => event.type === 'ai.kilo.uts.org_member.removed');
     expect(orgEvent?.accountId).toBe(SERVICE_ACCOUNT);
     expect(orgEvent?.attributes).toMatchObject({
+      revokedGrants: 2,
+      revokedConsents: 1,
       revokedServiceAccountOidcPolicies: 1,
       revokedServiceAccountBotKeys: 1,
       deletedServiceAccountAuthorizationCodes: 1,
     });
+    const familyEvents = events.filter(
+      event =>
+        event.type === 'ai.kilo.uts.grant.revoked' &&
+        ['sa-fam-1', 'sa-linked-fam-1'].includes(String(event.attributes.grantId))
+    );
+    expect(familyEvents).toHaveLength(2);
+    expect(familyEvents.map(event => event.accountId)).toEqual([SERVICE_ACCOUNT, SERVICE_ACCOUNT]);
+    expect(familyEvents.map(event => event.attributes)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          grantId: 'sa-fam-1',
+          clientId: 'client-sa-1',
+          clientKind: 'third_party',
+          org: ORG,
+          reason: 'member_removed',
+        }),
+        expect.objectContaining({
+          grantId: 'sa-linked-fam-1',
+          clientId: 'client-sa-linked-1',
+          clientKind: 'third_party',
+          org: ORG,
+          reason: 'member_removed',
+        }),
+      ])
+    );
 
     const grantFeeds = hoisted.queries.filter(
       query =>
@@ -751,6 +819,7 @@ describe('syncMembershipRemoval', () => {
         /'third_party_family'/i.test(query.text)
     );
     expect(JSON.stringify(familyFeeds)).toContain('sa-fam-1');
+    expect(JSON.stringify(familyFeeds)).toContain('sa-linked-fam-1');
   });
 
   it('does not query service-account tables for a human removal', async () => {

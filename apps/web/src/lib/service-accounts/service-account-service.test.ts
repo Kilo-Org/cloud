@@ -1,10 +1,15 @@
-import { kilocode_users } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  uts_web_authority_outbox,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   createOrganizationServiceAccount,
+  deleteOrganizationServiceAccount,
   isServiceAccountUserId,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
@@ -28,6 +33,60 @@ it('creates a service account with both email fields populated before backfill',
   expect(user).toMatchObject({
     normalized_email: serviceAccountEmail(account.id),
     email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  });
+});
+
+describe('service-account removal', () => {
+  it('removes the membership and enqueues its removal event when a service account is deleted', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Service account removal', owner.id, 0);
+    const account = await createOrganizationServiceAccount({
+      organizationId: org.id,
+      name: 'Remove me',
+      createdByUserId: owner.id,
+    });
+    const previous = process.env;
+    process.env = {
+      ...previous,
+      UTS_BROWSER_SESSIONS: 'on',
+      VERCEL_ENV: 'development',
+      VERCEL_TARGET_ENV: 'development',
+    };
+    delete process.env.VERCEL;
+    delete process.env.UTS_WEB_AUTHORITY_HOLD;
+    try {
+      await expect(
+        deleteOrganizationServiceAccount({ organizationId: org.id, serviceAccountId: account.id })
+      ).resolves.toEqual({ kiloUserId: account.kilo_user_id });
+
+      const memberships = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, org.id),
+            eq(organization_memberships.kilo_user_id, account.kilo_user_id)
+          )
+        );
+      expect(memberships).toEqual([]);
+      const events = await db
+        .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, account.kilo_user_id));
+      expect(events).toEqual([
+        {
+          kind: 'membership-removed',
+          body: {
+            actor: 'system:organization-membership',
+            org_id: org.id,
+            change: 'removed',
+            notify: [owner.id],
+          },
+        },
+      ]);
+    } finally {
+      process.env = previous;
+    }
   });
 });
 

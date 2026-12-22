@@ -346,6 +346,17 @@ export async function syncMembershipRemoval(
         feedMode: 'conservative',
         thirdPartyFeedIds,
       });
+      const serviceAccountFamilyAudits: Parameters<typeof writeAuditEvents>[1][number][] = [];
+      for (const row of serviceAccountOAuth.revokedFamilies)
+        serviceAccountFamilyAudits.push(
+          systemAuditInput('ai.kilo.uts.grant.revoked', {
+            grantId: row.id,
+            clientId: await auditClientId(row.clientId),
+            clientKind: 'third_party',
+          })
+        );
+      if (serviceAccountFamilyAudits.length !== 0)
+        await writeAuditEvents(tx, serviceAccountFamilyAudits);
       counts.revokedGrants += serviceAccountOAuth.families;
       counts.revokedConsents += serviceAccountOAuth.consents;
       counts.deletedServiceAccountAuthorizationCodes += serviceAccountOAuth.authorizationCodes;

@@ -9,6 +9,7 @@ import {
   flagBotKeys,
   revokeEverything,
   revokePats,
+  revokeServiceAccountOAuth,
 } from '../../src/subjects/revoke-store';
 
 type Compiled = { text: string; params: unknown[] };
@@ -414,7 +415,8 @@ function revokeEverythingTx() {
       /select\s+"uts"\."third_party_grant_families"\."id"::text\s+as\s+id/i.test(text) &&
       /=\s*any/i.test(text)
     ) {
-      return { rows: [{ id: 'family-1' }], rowCount: 1 };
+      const ids = Array.isArray(compiled.params[0]) ? (compiled.params[0] as string[]) : [];
+      return { rows: ids.map(id => ({ id })), rowCount: ids.length };
     }
     if (/has_column_privilege/i.test(text)) {
       return { rows: [{ allowed: true }], rowCount: 1 };
@@ -457,23 +459,53 @@ function revokeEverythingTx() {
         });
         let value: unknown = hasReturning ? [] : { rowCount: 1 };
         if (name === 'personal_access_tokens' && hasReturning)
-          value = [{ id: 'pat-1', hash: new Uint8Array(32) }];
-        else if (name === 'third_party_grant_families' && hasReturning)
-          value = [{ id: 'family-1', accountId: 'account-1', amr: ['pwd'] }];
-        else if (name === 'third_party_consents' && hasReturning) value = [{ id: 'consent-1' }];
-        else if (name === 'oidc_trust_policies' && hasReturning)
-          value = [{ id: 'policy-1', orgId: 'org-1' }];
-        else if (name === 'org_bot_keys' && hasReturning)
-          value = [
-            {
-              id: 'key-1',
-              org: 'org-1',
-              orgId: 'org-1',
-              tokenHash: new Uint8Array(32),
-              stopsAt: '2026-12-26T00:00:00Z',
-            },
-          ];
-        else if (name === 'browser_sessions' && hasReturning) value = [{ id: 'browser-1' }];
+          value = compiled.params.includes(SERVICE_ACCOUNT)
+            ? []
+            : [{ id: 'pat-1', hash: new Uint8Array(32) }];
+        else if (name === 'third_party_grant_families' && hasReturning) {
+          if (/"consent_id"/i.test(compiled.text) && compiled.params.includes('sa-consent-1'))
+            value = [{ id: 'sa-linked-family-1', accountId: 'human-1', amr: ['pwd'] }];
+          else if (
+            /"service_account_id"/i.test(compiled.text) &&
+            compiled.params.includes(SERVICE_ACCOUNT)
+          )
+            value = [{ id: 'sa-family-1', accountId: 'human-1', amr: ['pwd'] }];
+          else if (/"account_id"/i.test(compiled.text) && compiled.params.includes('account-1'))
+            value = [{ id: 'family-1', accountId: 'account-1', amr: ['pwd'] }];
+        } else if (name === 'third_party_consents' && hasReturning) {
+          if (
+            /"service_account_id"/i.test(compiled.text) &&
+            compiled.params.includes(SERVICE_ACCOUNT)
+          )
+            value = [{ id: 'sa-consent-1' }];
+        } else if (name === 'third_party_consents' && !hasReturning) {
+          if (/"account_id"/i.test(compiled.text) && compiled.params.includes(SERVICE_ACCOUNT))
+            value = { rowCount: 0 };
+        } else if (name === 'oidc_trust_policies' && hasReturning) {
+          if (/"bot_user_id"/i.test(compiled.text) && compiled.params.includes(SERVICE_ACCOUNT))
+            value = [{ id: 'policy-1', orgId: 'org-1' }];
+        } else if (name === 'org_bot_keys' && hasReturning) {
+          if (/"bot_user_id"\s*=/i.test(compiled.text) && compiled.params.includes(SERVICE_ACCOUNT))
+            value = [
+              {
+                id: 'sa-key-1',
+                org: 'org-1',
+                orgId: 'org-1',
+                tokenHash: new Uint8Array(32),
+                stopsAt: '2026-12-26T00:00:00Z',
+              },
+            ];
+          else if (/created_by/i.test(compiled.text) && !compiled.params.includes(SERVICE_ACCOUNT))
+            value = [
+              {
+                id: 'key-1',
+                org: 'org-1',
+                orgId: 'org-1',
+                tokenHash: new Uint8Array(32),
+                stopsAt: '2026-12-26T00:00:00Z',
+              },
+            ];
+        } else if (name === 'browser_sessions' && hasReturning) value = [{ id: 'browser-1' }];
         return Promise.resolve(value).then(onFulfilled, onRejected);
       },
     };
@@ -482,12 +514,14 @@ function revokeEverythingTx() {
 
   const select = () => {
     let from = '';
+    let where: unknown;
     const builder = {
       from(table: unknown) {
         from = String(getTableName(table as never));
         return builder;
       },
-      where() {
+      where(condition: unknown) {
+        where = condition;
         return builder;
       },
       orderBy() {
@@ -500,14 +534,49 @@ function revokeEverythingTx() {
         return builder;
       },
       getSQL() {
-        return sql`(SELECT 1 FROM ${sql.identifier('uts')}.${sql.identifier(from)})`;
+        const compiled = compileCondition(where);
+        return sql`(SELECT 1 FROM ${sql.identifier('uts')}.${sql.identifier(from)}${
+          compiled.text ? sql` WHERE ${where as never}` : sql``
+        })`;
       },
       then<Result = unknown>(
         onFulfilled?: (value: Row[]) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        queries.push({ kind: 'select', table: from, text: '', params: [] });
-        const rows: Row[] = from === 'third_party_grant_families' ? [{ id: 'family-1' }] : [];
+        const compiled = compileCondition(where);
+        queries.push({
+          kind: 'select',
+          table: from,
+          text: `select from "uts"."${from}"${compiled.text ? ` where ${compiled.text}` : ''}`,
+          params: compiled.params,
+        });
+        let rows: Row[] = [];
+        if (from === 'third_party_grant_families') {
+          if (/"consent_id"/i.test(compiled.text) && compiled.params.includes('sa-consent-1'))
+            rows = [{ id: 'sa-linked-family-1' }];
+          else if (
+            /"service_account_id"/i.test(compiled.text) &&
+            compiled.params.includes(SERVICE_ACCOUNT)
+          )
+            rows = [{ id: 'sa-family-1' }];
+          else if (/"account_id"/i.test(compiled.text) && compiled.params.includes('account-1'))
+            rows = [{ id: 'family-1' }];
+          else if (
+            /"id"\s+in\s*\(/i.test(compiled.text) &&
+            compiled.params.includes('sa-family-1') &&
+            compiled.params.includes('sa-linked-family-1')
+          )
+            rows = [
+              { id: 'sa-family-1', clientId: 'client-sa' },
+              { id: 'sa-linked-family-1', clientId: 'client-sa-linked' },
+            ];
+        } else if (from === 'third_party_consents') {
+          if (
+            /"service_account_id"/i.test(compiled.text) &&
+            compiled.params.includes(SERVICE_ACCOUNT)
+          )
+            rows = [{ id: 'sa-consent-1' }];
+        }
         return Promise.resolve(rows).then(onFulfilled, onRejected);
       },
     };
@@ -538,7 +607,26 @@ function revokeEverythingTx() {
           text: `delete from "uts"."${name}"${compiled.text ? ` where ${compiled.text}` : ''}`,
           params: compiled.params,
         });
-        const value = hasReturning ? [{ codeHash: 'code-1' }] : { rowCount: 1 };
+        let value: unknown = { rowCount: 1 };
+        if (!hasReturning && name === 'authorization_codes') {
+          value = {
+            rowCount:
+              /"account_id"/i.test(compiled.text) && compiled.params.includes(SERVICE_ACCOUNT)
+                ? 0
+                : 1,
+          };
+        } else if (hasReturning && name === 'authorization_codes') {
+          if (
+            /"service_account_id"/i.test(compiled.text) &&
+            compiled.params.includes(SERVICE_ACCOUNT)
+          )
+            value = [{ codeHash: 'sa-code-1' }];
+          else if (/"account_id"/i.test(compiled.text) && compiled.params.includes(SERVICE_ACCOUNT))
+            value = [];
+          else value = [{ codeHash: 'code-1' }];
+        } else if (hasReturning) {
+          value = [{ codeHash: 'code-1' }];
+        }
         return Promise.resolve(value).then(onFulfilled, onRejected);
       },
     };
@@ -736,6 +824,32 @@ describe('revokeEverything', () => {
 });
 
 describe('service-account credential revocation', () => {
+  it('publishes every revoked family in conservative mode without a feed collector', async () => {
+    const { tx, queries } = revokeEverythingTx();
+
+    const result = await revokeServiceAccountOAuth(tx, SERVICE_ACCOUNT, 'member_removed', {
+      feedMode: 'conservative',
+    });
+
+    expect(result.families).toBe(2);
+    expect(result.revokedFamilies).toEqual([
+      { id: 'sa-family-1', clientId: 'client-sa' },
+      { id: 'sa-linked-family-1', clientId: 'client-sa-linked' },
+    ]);
+    expect(
+      queries.some(query => /idle_expires_at|third_party_refresh_tokens/i.test(query.text))
+    ).toBe(false);
+    const familyFeeds = queries.filter(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'third_party_family'/i.test(query.text)
+    );
+    expect(familyFeeds).toHaveLength(2);
+    expect(JSON.stringify(familyFeeds.map(query => query.params))).toContain('sa-family-1');
+    expect(JSON.stringify(familyFeeds.map(query => query.params))).toContain('sa-linked-family-1');
+  });
+
   it('revokes delegated OAuth state, OIDC policies, auth codes, and bot keys in revokeEverything', async () => {
     const { tx, queries } = revokeEverythingTx();
 
@@ -748,8 +862,15 @@ describe('service-account credential revocation', () => {
       'credential'
     );
 
-    expect(result).toMatchObject({ oidcPolicies: 1, botKeys: 1 });
-    expect(result.authorizationCodes).toBeGreaterThanOrEqual(1);
+    expect(result).toMatchObject({
+      oidcPolicies: 1,
+      botKeys: 1,
+      authorizationCodes: 1,
+      thirdPartyFamilies: 2,
+      consents: 1,
+      pats: 0,
+      flaggedBotKeys: 0,
+    });
 
     const policyUpdate = queries.find(
       query =>
@@ -757,6 +878,9 @@ describe('service-account credential revocation', () => {
         query.table === 'oidc_trust_policies' &&
         /bot_user_id/i.test(query.text)
     );
+    expect(policyUpdate?.text).toMatch(/bot_user_id/i);
+    expect(policyUpdate?.text).toMatch(/status/i);
+    expect(policyUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, 'active']));
     expect(policyUpdate?.setValues).toMatchObject({
       status: 'revoked',
       revokedBy: SERVICE_ACCOUNT,
@@ -765,18 +889,31 @@ describe('service-account credential revocation', () => {
       query =>
         query.kind === 'update' && query.table === 'org_bot_keys' && /bot_user_id/i.test(query.text)
     );
+    expect(botKeyUpdate?.text).toMatch(/bot_user_id/i);
+    expect(botKeyUpdate?.text).toMatch(/status/i);
+    expect(botKeyUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, 'revoked']));
     expect(botKeyUpdate?.setValues).toMatchObject({
       status: 'revoked',
       revokedBy: SERVICE_ACCOUNT,
     });
-    expect(
-      queries.some(
-        query =>
-          query.kind === 'delete' &&
-          query.table === 'authorization_codes' &&
-          /service_account_id/i.test(query.text)
-      )
-    ).toBe(true);
+    const serviceAccountCodeDelete = queries.find(
+      query =>
+        query.kind === 'delete' &&
+        query.table === 'authorization_codes' &&
+        /service_account_id/i.test(query.text)
+    );
+    expect(serviceAccountCodeDelete?.text).toMatch(/service_account_id/i);
+    expect(serviceAccountCodeDelete?.text).toMatch(/status/i);
+    expect(serviceAccountCodeDelete?.params).toEqual(
+      expect.arrayContaining([SERVICE_ACCOUNT, 'issued'])
+    );
+    const humanCodeDelete = queries.find(
+      query =>
+        query.kind === 'delete' &&
+        query.table === 'authorization_codes' &&
+        /"account_id"/i.test(query.text)
+    );
+    expect(humanCodeDelete?.params).toContain(SERVICE_ACCOUNT);
     expect(
       queries.some(
         query =>
@@ -809,7 +946,7 @@ describe('service-account credential revocation', () => {
     expect(
       jsonParams(botKeyAudit ?? { text: '', params: [] }).some(envelope => {
         const attributes = (envelope.data as Row | undefined)?.attributes as Row | undefined;
-        return attributes?.botKeyId === 'key-1';
+        return attributes?.botKeyId === 'sa-key-1';
       })
     ).toBe(true);
 
@@ -820,8 +957,11 @@ describe('service-account credential revocation', () => {
         /'bot_key'/i.test(query.text)
     );
     expect(feedBatch?.text).toContain("'grant'");
+    expect(feedBatch?.text).toContain("'third_party_family'");
     expect(JSON.stringify(feedBatch?.params)).toContain('policy-1');
-    expect(JSON.stringify(feedBatch?.params)).toContain('key-1');
+    expect(JSON.stringify(feedBatch?.params)).toContain('sa-key-1');
+    expect(JSON.stringify(feedBatch?.params)).toContain('sa-family-1');
+    expect(JSON.stringify(feedBatch?.params)).toContain('sa-linked-family-1');
   });
 
   it('revokes managed service-account subject credentials without an accounts row', async () => {
@@ -908,7 +1048,7 @@ describe('service-account credential revocation', () => {
         /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
         /'bot_key'/i.test(query.text)
     );
-    expect(JSON.stringify(feedInsert?.params)).toContain('key-1');
+    expect(JSON.stringify(feedInsert?.params)).toContain('sa-key-1');
   });
 });
 

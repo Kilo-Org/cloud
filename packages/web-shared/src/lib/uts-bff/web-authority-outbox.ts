@@ -6,6 +6,7 @@ import {
   ensurableInternalBotAccount,
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_ACCOUNT_IDS,
+  SERVICE_ACCOUNT_USER_ID_PREFIX,
   UTS_MEMBERSHIP_NOTIFY_MAX,
 } from '@kilocode/uts-contracts';
 import {
@@ -58,6 +59,7 @@ const directLifecycleRevokeBotSubject = sql`(
   u.is_bot AND starts_with(u.id, 'bot-internal-')
     AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
 ) OR ${provisionedInternalBotSubject}`;
+const managedSaSubject = sql`u.is_bot AND starts_with(u.id, ${SERVICE_ACCOUNT_USER_ID_PREFIX})`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -718,6 +720,7 @@ async function enqueue(
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates,
         bool_and(kind = 'revoke') AS lifecycle_revoke_allowed,
+        bool_and(kind = 'membership-removed') AS membership_removal_only,
         -- A batch that unblocks reserves one further version for the mirror snapshot the copy
         -- mark below queues: the snapshot carries versions.source_version, so the explicit
         -- unblock subject operation always lands strictly before the blocked-to-active
@@ -741,7 +744,8 @@ async function enqueue(
               SELECT 1 FROM ${uts_web_authority_outbox} o
               WHERE o.stream = 'user' AND o.subject = batch.subject
             )
-          )) AS direct_lifecycle_op
+          )
+          OR ((${managedSaSubject}) AND batch.membership_removal_only)) AS direct_lifecycle_op
       FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
@@ -755,7 +759,8 @@ async function enqueue(
               SELECT 1 FROM ${uts_web_authority_outbox} o
               WHERE o.stream = 'user' AND o.subject = batch.subject
             )
-          ))
+          )
+          OR ((${managedSaSubject}) AND batch.membership_removal_only))
     ), seed_lookup AS (
       -- Index seed once by subject so conflict updates are lookups instead of rescanning the
       -- materialized seed CTE for every conflicting row.

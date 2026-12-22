@@ -2388,6 +2388,81 @@ it('binds change-file bytes and the ETag to the captured revision', async () => 
   expect(await stale.json()).toMatchObject({ error: { code: 'revision_mismatch' } });
 });
 
+it('honors If-None-Match on change-file reads without changing failure behavior', async () => {
+  const { control } = installWorkspace();
+  const { token } = await personalAccessToken();
+
+  const cached = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': 'W/"7"' }
+  );
+  expect(cached.status).toBe(304);
+  expect(cached.headers.get('etag')).toBe('"7"');
+  expect(cached.headers.get('cache-control')).toBe('no-store');
+  expect(await cached.text()).toBe('');
+
+  const fresh = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '"6"' }
+  );
+  expect(fresh.status).toBe(200);
+  expect(await fresh.text()).toBe('fixture file contents');
+
+  const malformed = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '"7' }
+  );
+  expect(malformed.status).toBe(200);
+  expect(await malformed.text()).toBe('fixture file contents');
+
+  control.getSavedWorktreeFile.mockResolvedValueOnce({
+    status: 'stale',
+    currentRevision: 8,
+  });
+  const stale = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(stale.status).toBe(409);
+  await expect(stale.json()).resolves.toMatchObject({ error: { code: 'revision_mismatch' } });
+
+  control.getSavedWorktreeFile.mockResolvedValueOnce({ status: 'not_captured' });
+  mocks.listWorkspaceChats.mockResolvedValue([]);
+  const uncaptured = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(uncaptured.status).toBe(409);
+  await expect(uncaptured.json()).resolves.toMatchObject({
+    error: { code: 'changes_not_captured' },
+  });
+
+  const { token: readOnly } = await personalAccessToken({ scope: SANDBOX_V1_SCOPES.read });
+  const forbidden = await http(
+    readOnly,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(forbidden.status).toBe(403);
+});
+
 it('reads change files from the capture after compute stops', async () => {
   const { handle } = installWorkspace();
   handle.status = 'stopped';

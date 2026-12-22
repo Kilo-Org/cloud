@@ -475,7 +475,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         handle.control,
         handle.row.worktreeId,
         workspace,
-        query
+        query,
+        c.req.header('if-none-match')
       );
     },
 

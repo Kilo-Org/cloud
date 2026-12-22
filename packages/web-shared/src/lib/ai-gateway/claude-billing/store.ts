@@ -664,6 +664,121 @@ export async function withClaudeBillingPayerLock<T>(
   });
 }
 
+async function findCompletableClaudeBillingPayer(
+  owner: ClaudeBillingOwner,
+  userProfileId: string,
+  connectionVersion: string,
+  onDb: DrizzleConnection
+): Promise<ClaudeBillingConnectionRow | null> {
+  const [payer] = await onDb
+    .select()
+    .from(claude_billing_connections)
+    .where(
+      and(
+        eq(claude_billing_connections.user_profile_id, userProfileId),
+        eq(claude_billing_connections.updated_at, connectionVersion),
+        ne(claude_billing_connections.status, ClaudeBillingConnectionStatus.Removed)
+      )
+    )
+    .limit(1);
+  if (!payer) return null;
+
+  const granted = await getGrantedClaudeBillingConnection(owner, onDb);
+  if (!granted || granted.connection.id !== payer.id) return null;
+
+  const otherGrant = await selectNextActiveGrant(onDb, payer.id, owner);
+  return otherGrant ? null : payer;
+}
+
+/**
+ * Whether a pending OAuth approval may still complete for this scope: the payer
+ * is not removed, its version is unchanged, the scope still holds the payer's
+ * active grant (or legacy ungranted ownership), and no other live grant shares
+ * it.
+ */
+export async function canCompleteClaudeBillingConnection(
+  owner: ClaudeBillingOwner,
+  userProfileId: string,
+  connectionVersion: string,
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  return (
+    (await findCompletableClaudeBillingPayer(owner, userProfileId, connectionVersion, fromDb)) !==
+    null
+  );
+}
+
+export type CompleteClaudeBillingConnectionInput = {
+  owner: ClaudeBillingOwner;
+  userProfileId: string;
+  connectionVersion: string;
+  connectionId: string;
+  createdBy: string;
+};
+
+/**
+ * Completes a pending OAuth approval under the payer lock, re-checking that the
+ * scope still solely holds the payer before updating it in place.
+ */
+export async function completeClaudeBillingConnection(
+  input: CompleteClaudeBillingConnectionInput,
+  onDb: DrizzleConnection = db
+): Promise<ClaudeBillingConnectionRow> {
+  const payer = await onDb.transaction(async tx => {
+    const [pendingPayer] = await tx
+      .select({ id: claude_billing_connections.id })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, input.userProfileId))
+      .limit(1);
+    if (!pendingPayer) throw new Error('Claude connection disappeared during approval');
+    await lockClaudeBillingPayer(tx, pendingPayer.id);
+
+    const eligible = await findCompletableClaudeBillingPayer(
+      input.owner,
+      input.userProfileId,
+      input.connectionVersion,
+      tx
+    );
+    if (!eligible || eligible.id !== pendingPayer.id) {
+      throw new Error('Claude connection is no longer completable');
+    }
+
+    const [saved] = await tx
+      .update(claude_billing_connections)
+      .set({
+        connection_id: input.connectionId,
+        status: ClaudeBillingConnectionStatus.Connected,
+        connected_at: new Date().toISOString(),
+        last_refusal_code: null,
+        last_refusal_at: null,
+        // The person who linked it last; an organization link is gated on them.
+        created_by: input.createdBy,
+      })
+      .where(
+        and(
+          eq(claude_billing_connections.id, eligible.id),
+          eq(claude_billing_connections.user_profile_id, input.userProfileId),
+          eq(claude_billing_connections.updated_at, input.connectionVersion),
+          ne(claude_billing_connections.status, ClaudeBillingConnectionStatus.Removed)
+        )
+      )
+      .returning();
+    if (!saved) throw new Error('Claude connection disappeared during approval');
+
+    await activateClaudeBillingGrant(input.owner, saved.id, input.createdBy, tx);
+    // A personal link replaces the person's stored Anthropic API key: they no
+    // longer share one, and Kilo never uses a dormant key it did not need. An
+    // organization key stays, because it still serves that organization's
+    // requests.
+    if (input.owner.kind === 'personal') {
+      await deletePersonalAnthropicByokKey(tx, input.owner.kiloUserId);
+    }
+    return saved;
+  });
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(input.owner));
+  return payer;
+}
+
 /**
  * The payer `removeClaudeBillingGrant` would retire for this scope, or null when
  * the scope has no link or another live grant keeps its payer. Removal asks this

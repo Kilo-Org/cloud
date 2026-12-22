@@ -21,9 +21,17 @@ export const GITHUB_REVIEW_MCP_BINARY = 'github-review-publish-mcp';
 export const GITHUB_REVIEW_MCP_TIMEOUT_MS = 80_000;
 export const GITHUB_REVIEW_TOOL_NAME = 'publish_review_summary';
 export const GITHUB_REVIEW_TOOL_PERMISSION_KEY = 'code_review_publish_review_summary';
-export const GITHUB_REVIEW_SUMMARY_MARKER = '<!-- kilo-review -->';
-export const GITHUB_REVIEW_SUMMARY_MISSING_MARKER = '<!-- kilo-review-summary-missing -->';
-export const GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER = '<!-- kilo-review-publication-failure -->';
+export {
+  COUNCIL_VERDICT_BLOCK_DELIMITERS,
+  REVIEW_SUMMARY_FOOTER_MARKERS,
+  REVIEW_SUMMARY_HISTORY_BLOCK_DELIMITERS,
+  REVIEW_SUMMARY_HISTORY_ENTRY,
+  REVIEW_SUMMARY_MARKER as GITHUB_REVIEW_SUMMARY_MARKER,
+  REVIEW_SUMMARY_MISSING_MARKER as GITHUB_REVIEW_SUMMARY_MISSING_MARKER,
+  REVIEW_SUMMARY_PUBLICATION_FAILURE_MARKER as GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
+  createCouncilVerdictBlockPattern,
+  createReviewHistoryBlockPattern,
+} from '@kilocode/app-shared/code-review';
 
 export type GitHubReviewAppType = 'standard' | 'lite';
 

@@ -3,8 +3,11 @@
  * Appends model + token count info to the review summary posted on GitHub/GitLab.
  */
 
-const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
-const REVIEW_GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
+import {
+  REVIEW_GUIDANCE_FOOTER_MARKER,
+  USAGE_FOOTER_MARKER,
+} from '@kilocode/app-shared/code-review';
+
 const WHITESPACE_REGEX = /\s/;
 
 type UsageFooterData = {
@@ -90,7 +93,7 @@ export function appendReviewSummaryFooter(
 }
 
 export function stripReviewSummaryFooter(existingBody: string): string {
-  const markers = [USAGE_FOOTER_MARKER, REVIEW_GUIDANCE_FOOTER_MARKER];
+  const markers = [USAGE_FOOTER_MARKER, REVIEW_GUIDANCE_FOOTER_MARKER] as const;
   const markerIdx = Math.max(...markers.map(marker => existingBody.lastIndexOf(marker)));
 
   if (markerIdx === -1) {

@@ -3,12 +3,18 @@ import { z } from 'zod';
 import { createInterface } from 'node:readline';
 import type { CodeReviewPublicationErrorCode } from '../../src/shared/control-plane-protocol.js';
 import {
+  COUNCIL_VERDICT_BLOCK_DELIMITERS,
   GITHUB_REVIEW_API_BASE_ENV,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
   GITHUB_REVIEW_SUMMARY_MARKER,
   GITHUB_REVIEW_SUMMARY_MISSING_MARKER,
   GITHUB_REVIEW_TARGET_ENV,
   GITHUB_REVIEW_TOOL_NAME,
+  REVIEW_SUMMARY_FOOTER_MARKERS,
+  REVIEW_SUMMARY_HISTORY_BLOCK_DELIMITERS,
+  REVIEW_SUMMARY_HISTORY_ENTRY,
+  createCouncilVerdictBlockPattern,
+  createReviewHistoryBlockPattern,
   parseGitHubReviewTarget,
   type GitHubReviewTarget,
 } from '../../src/shared/github-review-target.js';
@@ -23,20 +29,10 @@ const PUBLICATION_TOTAL_TIMEOUT_MS = 75_000;
 const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 const PROTOCOL_VERSION_FALLBACK = '2024-11-05';
 
-const HISTORY_BLOCK_PATTERN = /<!-- kilo-review-history -->[\s\S]*?<!-- \/kilo-review-history -->/g;
-const COUNCIL_BLOCK_PATTERN =
-  /<!-- kilo-council-verdict:start -->[\s\S]*?<!-- kilo-council-verdict:end -->/g;
-const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
-const GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
-const FOOTER_MARKERS = [USAGE_FOOTER_MARKER, GUIDANCE_FOOTER_MARKER];
+const FOOTER_MARKERS = REVIEW_SUMMARY_FOOTER_MARKERS;
 const FOOTER_TAIL_MAX_LENGTH = 2_000;
 const MAX_SANITIZE_PASSES = 16;
 
-const HISTORY_BLOCK_DELIMITERS = ['<!-- kilo-review-history -->', '<!-- /kilo-review-history -->'];
-const COUNCIL_BLOCK_DELIMITERS = [
-  '<!-- kilo-council-verdict:start -->',
-  '<!-- kilo-council-verdict:end -->',
-];
 // Markers that may sit inside a block delimiter or footer, hiding it until the
 // marker is removed. They are stripped before block matching so a reassembled
 // reserved block is still removed as a whole.
@@ -44,16 +40,15 @@ const INNER_MARKERS = [
   GITHUB_REVIEW_SUMMARY_MARKER,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
   GITHUB_REVIEW_SUMMARY_MISSING_MARKER,
-  '<!-- kilo-review-history-entry -->',
-  USAGE_FOOTER_MARKER,
-  GUIDANCE_FOOTER_MARKER,
+  REVIEW_SUMMARY_HISTORY_ENTRY,
+  ...REVIEW_SUMMARY_FOOTER_MARKERS,
 ];
 // Every marker the publisher reserves. Model-authored bodies must not contain
 // any of them, paired or dangling, so trusted blocks cannot be forged.
 const RESERVED_MARKERS = [
   ...INNER_MARKERS,
-  ...HISTORY_BLOCK_DELIMITERS,
-  ...COUNCIL_BLOCK_DELIMITERS,
+  ...REVIEW_SUMMARY_HISTORY_BLOCK_DELIMITERS,
+  ...COUNCIL_VERDICT_BLOCK_DELIMITERS,
 ];
 
 function stripMarkers(value: string, markers: readonly string[]): string {
@@ -114,11 +109,11 @@ function extractFooter(body: string): { text: string; start: number } | null {
 }
 
 function firstHistoryBlock(body: string): string | null {
-  return body.match(HISTORY_BLOCK_PATTERN)?.[0] ?? null;
+  return body.match(createReviewHistoryBlockPattern())?.[0] ?? null;
 }
 
 function firstCouncilBlock(body: string): string | null {
-  return body.match(COUNCIL_BLOCK_PATTERN)?.[0] ?? null;
+  return body.match(createCouncilVerdictBlockPattern())?.[0] ?? null;
 }
 
 /**
@@ -138,8 +133,8 @@ export function extractSummaryRemainder(body: string): string {
     value = stripFooter(value);
     value = stripMarkers(value, INNER_MARKERS);
     value = stripFooter(value);
-    value = value.replace(HISTORY_BLOCK_PATTERN, '');
-    value = value.replace(COUNCIL_BLOCK_PATTERN, '');
+    value = value.replace(createReviewHistoryBlockPattern(), '');
+    value = value.replace(createCouncilVerdictBlockPattern(), '');
     value = stripMarkers(value, RESERVED_MARKERS);
     if (value === before) break;
   }

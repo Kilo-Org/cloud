@@ -761,3 +761,17 @@ export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR = 30;
  * back a second later (`DenialDO`), so one slow append cannot run the alarm past its budget.
  */
 export const DENIAL_FLUSH_PER_ALARM = 500;
+
+/**
+ * STS stops waiting for one denial-object record RPC (including minting its capability) after
+ * this long, matching the other short STS Durable Object hops. A hung stub settles as a failed
+ * flush, so the isolate buffer restores its counts and backs off instead of hanging waitUntil.
+ */
+export const DENIAL_OBJECT_DEADLINE_MS = 5_000;
+
+/**
+ * How long the isolate buffer keeps one denial-object dispatch lease before a later denial
+ * abandons it. Slightly above the RPC deadline so a normally failing hop settles first; a
+ * cancelled waitUntil whose finally never ran leaves the lease to expire and be recovered.
+ */
+export const DENIAL_DISPATCH_TIMEOUT_MS = DENIAL_OBJECT_DEADLINE_MS + 1_000;

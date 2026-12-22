@@ -15,10 +15,12 @@ import {
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { DENIAL_DISPATCH_TIMEOUT_MS, DENIAL_OBJECT_DEADLINE_MS } from '../constants';
 import { errorName } from '../dos/common';
 import { mintDoCapability } from '../dos/capability-auth';
 import { getDenialStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
+import { callWithDeadline } from '../rpc';
 
 /**
  * Why STS refused a token request: a per-token reason, or a whole call whose identity verified but
@@ -404,6 +406,9 @@ type DenialSend = (counts: DenialCount[]) => Promise<void>;
 /** A count in flight with the pending row it came from, so a failed send restores that row. */
 type InFlight = { count: DenialCount; pendingKey?: string };
 
+/** One in-flight denial-object hop; a later add past `expiresAt` abandons it. */
+type ActiveDispatch = { items: InFlight[]; expiresAt: number };
+
 /**
  * Merges identical denials in one isolate per minute before the denial object hop. The first
  * occurrence of a denial in a minute is sent at once; repeats are only counted, and the counts of
@@ -433,11 +438,12 @@ export class DenialBuffer {
   private retry = new Map<string, DenialCount>();
   private failures = 0;
   private holdUntil = 0;
-  private dispatching = false;
+  private activeDispatch: ActiveDispatch | undefined;
 
   constructor(
     private readonly now: () => number,
-    private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {}
+    private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {},
+    private readonly dispatchTimeoutMs: number = DENIAL_DISPATCH_TIMEOUT_MS
   ) {}
 
   /**
@@ -447,6 +453,9 @@ export class DenialBuffer {
    */
   add(send: DenialSend, ...denials: Denial[]): Promise<void> | null {
     const now = this.now();
+    // A cancelled waitUntil may never run finally: expire its lease before minute rollover so
+    // the restored counts keep their original minute, and anchor backoff at the lease's expiry.
+    this.abandonExpiredDispatch(now);
     const minute = utcMinute(now);
     if (this.pendingMinute !== undefined && this.pendingMinute !== minute) {
       for (const entry of this.pending.values()) {
@@ -570,7 +579,7 @@ export class DenialBuffer {
       }
       entry.unsent += 1;
     }
-    if (now < this.holdUntil || this.dispatching) return null;
+    if (now < this.holdUntil || this.activeDispatch !== undefined) return null;
     if (this.retry.size === 0 && this.unsentKeys.size === 0) return null;
 
     // Ended counts, the new entries, and any a failed send gave back go out with this hop.
@@ -666,23 +675,50 @@ export class DenialBuffer {
     return count;
   }
 
+  /**
+   * Abandons an in-flight dispatch whose lease expired, restoring its counts and starting a
+   * backoff from the lease's expiry. A late settlement of the abandoned send checks lease
+   * identity in `dispatch`, so it cannot clear a newer lease or touch counts or backoff.
+   */
+  private abandonExpiredDispatch(now: number): void {
+    const stale = this.activeDispatch;
+    if (stale === undefined || now < stale.expiresAt) return;
+    this.activeDispatch = undefined;
+    this.failures += 1;
+    this.holdUntil =
+      stale.expiresAt + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 1));
+    const error = new Error('sts: denial dispatch deadline exceeded');
+    error.name = 'TimeoutError';
+    this.onFailure(
+      error,
+      stale.items.map(item => item.count)
+    );
+    for (const item of stale.items) this.restore(item);
+  }
+
   private async dispatch(send: DenialSend, items: InFlight[]): Promise<void> {
     const batch = items.map(item => item.count);
-    this.dispatching = true;
+    const lease: ActiveDispatch = {
+      items,
+      expiresAt: this.now() + this.dispatchTimeoutMs,
+    };
+    this.activeDispatch = lease;
     try {
       await send(batch);
+      if (this.activeDispatch !== lease) return;
       if (this.now() >= this.holdUntil) {
         this.failures = 0;
         this.holdUntil = 0;
       }
     } catch (error) {
+      if (this.activeDispatch !== lease) return;
       this.failures += 1;
       this.holdUntil =
         this.now() + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 1));
       this.onFailure(error, batch);
       for (const item of items) this.restore(item);
     } finally {
-      this.dispatching = false;
+      if (this.activeDispatch === lease) this.activeDispatch = undefined;
     }
   }
 
@@ -759,11 +795,21 @@ export function recordDenial(
   }
   const hop = buffer.add(
     async counts => {
-      const result = await getDenialStub(env, config).record(
-        counts,
-        await mintDoCapability(env, 'DenialDO', 'record', config.environment)
+      const outcome = await callWithDeadline(
+        async () =>
+          await getDenialStub(env, config).record(
+            counts,
+            await mintDoCapability(env, 'DenialDO', 'record', config.environment)
+          ),
+        DENIAL_OBJECT_DEADLINE_MS
       );
-      if (!result.ok) throw new Error(`sts do capability refused: ${result.reason}`);
+      if (outcome.status === 'failed') throw outcome.error;
+      if (outcome.status === 'deadline') {
+        const error = new Error('sts: denial object deadline exceeded');
+        error.name = 'TimeoutError';
+        throw error;
+      }
+      if (!outcome.value.ok) throw new Error(`sts do capability refused: ${outcome.value.reason}`);
     },
     ...recordable
   );

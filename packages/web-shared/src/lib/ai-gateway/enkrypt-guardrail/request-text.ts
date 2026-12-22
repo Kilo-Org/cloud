@@ -4,6 +4,7 @@ import {
   ReasoningDetailType,
   type ReasoningDetailUnion,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type {
   GatewayGenerateContentRequest,
   GatewayMessagesRequest,
@@ -74,11 +75,12 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 
 /**
  * Clients can send part, item, and tool types newer than the SDK types. Rather than dropping them,
- * scan the fields that carry model-visible text across the APIs, under a header naming the type.
+ * scan the full JSON of the unknown shape under a header naming the type, so no field that may
+ * carry model-visible text is left out.
  */
 function unrecognized(role: string | null, value: never): Piece[] {
   const type = jsonType(value);
-  return [piece(role ? `${role} ${type}` : type, jsonTexts(value))];
+  return [piece(role ? `${role} ${type}` : type, [jsonText(value)])];
 }
 
 function jsonType(value: JsonValue): string {
@@ -90,16 +92,12 @@ function jsonType(value: JsonValue): string {
     : 'content';
 }
 
-function jsonTexts(value: JsonValue | undefined): Text[] {
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.flatMap(jsonTexts);
-  if (typeof value !== 'object' || value === null) return [];
-  return [
-    ...jsonTexts(value.name),
-    ...jsonTexts(value.description),
-    ...jsonTexts(value.text),
-    ...jsonTexts(value.content),
-  ];
+function unknownList(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function stringList(value: unknown): string[] {
+  return unknownList(value).flatMap(each => (typeof each === 'string' ? [each] : []));
 }
 
 function toolCall(role: string, name: Text, input: Text): Piece {
@@ -130,28 +128,45 @@ type ChatContentPart =
   | OpenAI.Chat.ChatCompletionContentPartRefusal;
 
 function chatPartPieces(role: string, part: ChatContentPart): Piece[] {
+  const type: string | undefined = part.type;
+  if (type === 'image') return [omitted(`${role} image`)];
+  if (type === 'audio') return [omitted(`${role} audio`)];
   switch (part.type) {
     case 'text':
-      return [piece(role, [part.text])];
+      return [piece(role, [typeof part.text === 'string' ? part.text : jsonText(part.text)])];
     case 'refusal':
-      return [piece(`${role} refusal`, [part.refusal])];
+      return [
+        piece(`${role} refusal`, [
+          typeof part.refusal === 'string' ? part.refusal : jsonText(part.refusal),
+        ]),
+      ];
     case 'image_url':
       return [omitted(`${role} image`)];
     case 'input_audio':
       return [omitted(`${role} audio`)];
-    case 'file':
-      return [namedFile(`${role} file`, part.file.filename)];
+    case 'file': {
+      const file: unknown = part.file;
+      const filename =
+        isRecord(file) && typeof file.filename === 'string' ? file.filename : undefined;
+      return [namedFile(`${role} file`, filename)];
+    }
     default:
       return unrecognized(role, part);
   }
 }
 
-function chatContentPieces(
-  role: string,
-  content: string | ChatContentPart[] | null | undefined
-): Piece[] {
+function chatContentPieces(role: string, content: unknown): Piece[] {
   if (typeof content === 'string') return [piece(role, [content])];
-  return content ? content.flatMap(part => chatPartPieces(role, part)) : [];
+  if (content == null) return [];
+  if (!Array.isArray(content)) {
+    const text = jsonText(content);
+    return text === undefined ? [] : [piece(role, [text])];
+  }
+  return content.flatMap(part => {
+    if (typeof part === 'string') return [piece(`${role} content`, [part])];
+    if (!isRecord(part)) return [];
+    return chatPartPieces(role, part as unknown as ChatContentPart);
+  });
 }
 
 /** Summaries restate the raw reasoning, and encrypted reasoning cannot be read. */
@@ -163,7 +178,7 @@ function reasoningDetailTexts(detail: ReasoningDetailUnion): Text[] {
     case ReasoningDetailType.Encrypted:
       return [];
     default:
-      return jsonTexts(detail satisfies never);
+      return [jsonText(detail satisfies never)];
   }
 }
 
@@ -266,7 +281,10 @@ function chatCompletionsParts(body: OpenRouterChatCompletionRequest): ScanPieces
       ...chatResponseFormatPieces(body.response_format),
     ],
     system: body.messages.slice(0, instructions).flatMap(chatMessageItems),
-    conversation: body.messages.slice(instructions).flatMap(chatMessageItems),
+    conversation: [
+      ...body.messages.slice(instructions).flatMap(chatMessageItems),
+      ...(body.prediction ? [chatContentPieces('prediction', body.prediction.content)] : []),
+    ],
   };
 }
 
@@ -601,25 +619,42 @@ type ResponsesMessagePart =
   | OpenAI.Responses.ResponseOutputRefusal;
 
 function responsesPartPieces(header: string, part: ResponsesMessagePart): Piece[] {
+  const type: string | undefined = part.type;
+  if (type === 'image') return [omitted(`${header} image`)];
+  if (type === 'input_audio' || type === 'audio') return [omitted(`${header} audio`)];
   switch (part.type) {
     case 'input_text':
     case 'output_text':
-      return [piece(header, [part.text])];
+      return [piece(header, [typeof part.text === 'string' ? part.text : jsonText(part.text)])];
     case 'refusal':
-      return [piece(`${header} refusal`, [part.refusal])];
+      return [
+        piece(`${header} refusal`, [
+          typeof part.refusal === 'string' ? part.refusal : jsonText(part.refusal),
+        ]),
+      ];
     case 'input_image':
       return [omitted(`${header} image`)];
     case 'input_file':
-      return [namedFile(`${header} file`, part.filename)];
+      return [
+        namedFile(`${header} file`, typeof part.filename === 'string' ? part.filename : undefined),
+      ];
     default:
       return unrecognized(header, part);
   }
 }
 
-function responsesContentPieces(header: string, content: string | ResponsesMessagePart[]): Piece[] {
-  return typeof content === 'string'
-    ? [piece(header, [content])]
-    : content.flatMap(part => responsesPartPieces(header, part));
+function responsesContentPieces(header: string, content: unknown): Piece[] {
+  if (typeof content === 'string') return [piece(header, [content])];
+  if (content == null) return [];
+  if (!Array.isArray(content)) {
+    const text = jsonText(content);
+    return text === undefined ? [] : [piece(header, [text])];
+  }
+  return content.flatMap(part => {
+    if (typeof part === 'string') return [piece(`${header} content`, [part])];
+    if (!isRecord(part)) return [];
+    return responsesPartPieces(header, part as unknown as ResponsesMessagePart);
+  });
 }
 
 type ComputerAction = NonNullable<OpenAI.Responses.ResponseComputerToolCall['action']>;
@@ -664,16 +699,38 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
           (item.results ?? []).map(result => result.text)
         ),
       ];
-    case 'web_search_call':
-      return item.action.type === 'search'
-        ? [
-            toolCall(
-              'assistant',
-              'web_search',
-              [item.action.query, ...(item.action.queries ?? [])].join('\n')
-            ),
-          ]
-        : [];
+    case 'web_search_call': {
+      const action: unknown = item.action;
+      if (!isRecord(action)) return [toolCall('assistant', 'web_search', jsonText(action))];
+      if (action.type === 'search') {
+        const query = typeof action.query === 'string' ? action.query : undefined;
+        return [
+          toolCall('assistant', 'web_search', [query, ...stringList(action.queries)].join('\n')),
+        ];
+      }
+      if (action.type === 'open_page') {
+        return [
+          toolCall(
+            'assistant',
+            'web_search',
+            typeof action.url === 'string' ? action.url : jsonText(action)
+          ),
+        ];
+      }
+      if (action.type === 'find_in_page') {
+        return [
+          toolCall(
+            'assistant',
+            'web_search',
+            [
+              typeof action.url === 'string' ? action.url : undefined,
+              typeof action.pattern === 'string' ? action.pattern : undefined,
+            ].join('\n')
+          ),
+        ];
+      }
+      return [toolCall('assistant', 'web_search', jsonText(action))];
+    }
     case 'computer_call':
       return [
         piece('assistant computer call', [
@@ -692,8 +749,22 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
           output.type === 'image' ? [omitted('code interpreter result image')] : []
         ),
       ];
-    case 'local_shell_call':
-      return [toolCall('assistant', 'local_shell', item.action.command.join(' '))];
+    case 'local_shell_call': {
+      const action: unknown = item.action;
+      if (!isRecord(action)) {
+        return [piece('assistant tool call: local_shell', [jsonText(action)])];
+      }
+      const command = Array.isArray(action.command)
+        ? stringList(action.command).join(' ')
+        : jsonText(action.command);
+      return [
+        piece('assistant tool call: local_shell', [
+          command,
+          jsonText(action.env),
+          typeof action.working_directory === 'string' ? action.working_directory : undefined,
+        ]),
+      ];
+    }
     case 'shell_call':
       return [toolCall('assistant', 'shell', item.action.commands.join('\n'))];
     case 'apply_patch_call':
@@ -754,10 +825,31 @@ function isInstructionItem(item: OpenAI.Responses.ResponseInputItem): boolean {
     : false;
 }
 
+function responsesPromptVariableItems(name: string, value: unknown): Item[] {
+  const header = `prompt variable: ${name}`;
+  const partPieces = (part: unknown): Piece[] => {
+    if (typeof part === 'string') return [piece(header, [part])];
+    if (part === null || typeof part !== 'object') return [];
+    if (!isRecord(part)) return [piece(header, [jsonText(part)])];
+    const pieces = responsesPartPieces(header, part as unknown as ResponsesMessagePart);
+    const carriesText = pieces.some(
+      ({ texts }) => texts === null || texts.some(text => text?.trim())
+    );
+    return carriesText ? pieces : [piece(header, [jsonText(part)])];
+  };
+  if (typeof value === 'string') return [[piece(header, [value])]];
+  if (Array.isArray(value)) return [unknownList(value).flatMap(partPieces)];
+  if (value !== null && typeof value === 'object') return [partPieces(value)];
+  return [];
+}
+
 function responsesParts(body: GatewayResponsesRequest): ScanPieces {
   const { input } = body;
   const items = typeof input === 'string' ? [] : (input ?? []);
   const instructions = leadingInstructionCount(items, isInstructionItem);
+  const prompt: unknown = 'prompt' in body ? body.prompt : undefined;
+  const variables: Record<string, unknown> =
+    isRecord(prompt) && isRecord(prompt.variables) ? prompt.variables : {};
   return {
     tools: [
       ...(body.tools ?? []).flatMap(responsesToolDefinitionItems),
@@ -765,6 +857,9 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
     ],
     system: [
       [piece('instructions', [body.instructions])],
+      ...Object.entries(variables).flatMap(([name, value]) =>
+        responsesPromptVariableItems(name, value)
+      ),
       ...items.slice(0, instructions).map(responsesItemPieces),
     ],
     conversation:
@@ -809,9 +904,9 @@ function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
   ) {
     return [piece('code execution result', [jsonText(codeExecutionResult.output)])];
   }
-  // A part newer than these types is scanned by the text-carrying fields of each of its values.
+  // A part newer than these types is scanned as the JSON of each of its values.
   return Object.entries(part).flatMap(([key, value]) =>
-    key === 'thoughtSignature' ? [] : [piece(`${role} ${key}`, jsonTexts(value as JsonValue))]
+    key === 'thoughtSignature' ? [] : [piece(`${role} ${key}`, [jsonText(value)])]
   );
 }
 
@@ -887,17 +982,37 @@ type Item = Piece[];
 /** Pieces grouped by the tool definition or item they came from. */
 type ScanPieces = { tools: ToolPieces[]; system: Item[]; conversation: Item[] };
 
+function pluginItems(plugins: unknown): Item[] {
+  const list: unknown[] =
+    plugins === undefined || plugins === null
+      ? []
+      : Array.isArray(plugins)
+        ? unknownList(plugins)
+        : [plugins];
+  return list.flatMap(plugin => {
+    if (!isRecord(plugin)) return [];
+    const id = typeof plugin.id === 'string' ? plugin.id : '';
+    return [[piece(id ? `plugin: ${id}` : 'plugin', [jsonText(plugin)])]];
+  });
+}
+
 function scanPieces(request: GatewayRequest): ScanPieces {
-  switch (request.kind) {
-    case 'chat_completions':
-      return chatCompletionsParts(request.body);
-    case 'messages':
-      return messagesParts(request.body);
-    case 'responses':
-      return responsesParts(request.body);
-    case 'generate_content':
-      return generateContentParts(request.body);
-  }
+  const parts = (() => {
+    switch (request.kind) {
+      case 'chat_completions':
+        return chatCompletionsParts(request.body);
+      case 'messages':
+        return messagesParts(request.body);
+      case 'responses':
+        return responsesParts(request.body);
+      case 'generate_content':
+        return generateContentParts(request.body);
+    }
+  })();
+  return {
+    ...parts,
+    conversation: [...parts.conversation, ...pluginItems(request.body.plugins)],
+  };
 }
 
 export const SEGMENT_SEPARATOR = '\n\n';

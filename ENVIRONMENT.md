@@ -1092,8 +1092,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `OPENAI_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Production OpenAI OAuth client identifier. |
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
 | `OPENROUTER_ORG_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `org_2uwFc1szZKyZweUX7pX97kXQf2O` | Production non-secret Vercel config for OPENROUTER_ORG_ID. |
-| `ORGANIZATION_TENANT_BYTES` | `worker:session-sync`, `worker:session-sync-local` | — | `2199023255552` | Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_BYTES`. |
-| `ORGANIZATION_TENANT_SESSIONS` | `worker:session-sync`, `worker:session-sync-local` | — | `200000` | Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_SESSIONS`. |
 | `PAGES_ACCOUNT_LINKS` | `worker:pages` | — | `[{"label":"Profile","href":"https://app.kilo.ai/profile"}]` | Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`. |
 | `PAGES_CATALOG_INDEX` | `worker:pages` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_CATALOG_INDEX`. |
 | `PAGES_COMMENT_INBOX` | `worker:pages` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_COMMENT_INBOX`. |
@@ -1241,8 +1239,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID` | `worker:git-token-service` | — | `github-user-token-prod-v1` | Cloudflare Worker Wrangler non-secret variable `USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID`. |
 | `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3M…` | Production non-secret Vercel config for USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY. |
 | `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY` | `worker:git-token-service` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3M…` | Cloudflare Worker Wrangler non-secret variable `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY`. |
-| `USER_TENANT_BYTES` | `worker:session-sync`, `worker:session-sync-local` | — | `107374182400` | Cloudflare Worker Wrangler non-secret variable `USER_TENANT_BYTES`. |
-| `USER_TENANT_SESSIONS` | `worker:session-sync`, `worker:session-sync-local` | — | `10000` | Cloudflare Worker Wrangler non-secret variable `USER_TENANT_SESSIONS`. |
 | `UTS_ACCOUNT_IMPORT_DRAIN` | `vercel:kilocode-app` | — | `all` | Production UTS account import drain mode. |
 | `UTS_ACCOUNT_IMPORT_PROVIDERS` | `vercel:kilocode-app` | — | `apple,claude,openai,anaconda,linkedin` | Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |

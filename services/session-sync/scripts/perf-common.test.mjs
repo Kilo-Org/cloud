@@ -234,10 +234,6 @@ function targetFixture() {
     logpush: true,
     vars: {
       ENVIRONMENT: 'staging',
-      USER_TENANT_SESSIONS: '10000',
-      USER_TENANT_BYTES: '107374182400',
-      ORGANIZATION_TENANT_SESSIONS: '200000',
-      ORGANIZATION_TENANT_BYTES: '2199023255552',
     },
     ratelimits: limiterConfig(runID),
     hyperdrive: [{ binding: 'HYPERDRIVE', id: 'bb58259a7dd9454487b333b6b10dfafe' }],

@@ -7,12 +7,15 @@ import { deliverWorkspaceSessionCallback, parentSessionCallbackPrompt } from './
 import { createCallbackQueueConsumer } from './queue-consumer.js';
 import type { CallbackJob } from './types.js';
 
-const { getMetadata, assertAccess, queuePrompt, describeWorkspace } = vi.hoisted(() => ({
-  getMetadata: vi.fn(),
-  assertAccess: vi.fn(),
-  queuePrompt: vi.fn(),
-  describeWorkspace: vi.fn(),
-}));
+const { getMetadata, assertAccess, queuePrompt, describeWorkspace, findKiloUserPepper } =
+  vi.hoisted(() => ({
+    getMetadata: vi.fn(),
+    assertAccess: vi.fn(),
+    queuePrompt: vi.fn(),
+    describeWorkspace: vi.fn(),
+    findKiloUserPepper: vi.fn(),
+  }));
+vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper }));
 vi.mock('../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: () => ({ describe: describeWorkspace }),
 }));
@@ -20,7 +23,7 @@ vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: getMetadata }))
 vi.mock('../session-access.js', () => ({ requireCurrentSessionAccess: assertAccess }));
 vi.mock('../session/queue-message.js', () => ({ preflightAndQueuePromptMessage: queuePrompt }));
 
-const env = {} as Env;
+const env = { HYPERDRIVE: { connectionString: 'postgres://callback-test' } } as unknown as Env;
 const userId = 'oauth/owner';
 const childId = 'workspace_child';
 const parentId = 'workspace_parent';
@@ -70,6 +73,7 @@ beforeEach(() => {
   );
   assertAccess.mockReset().mockResolvedValue(undefined);
   queuePrompt.mockReset().mockResolvedValue({ delivery: 'queued' });
+  findKiloUserPepper.mockReset().mockResolvedValue({ pepper: null, blocked: false });
 });
 
 describe('child session callback envelope', () => {
@@ -191,8 +195,15 @@ describe('workspace session callback delivery', () => {
 
   it('queues the child result into the addressed chat in the same workspace', async () => {
     expect(await deliverWorkspaceSessionCallback(env, job, 1)).toEqual({ type: 'success' });
-    const [input] = queuePrompt.mock.calls[0];
+    const [input, context] = queuePrompt.mock.calls[0];
     expect(input.cloudAgentSessionId).toBe(targetId);
+    expect(context).toMatchObject({
+      userId,
+      prefetchedMetadata: expect.objectContaining({
+        identity: expect.objectContaining({ userId }),
+      }),
+    });
+    expect(context.requireRuntimeAuthorization).toBe(true);
     expect(JSON.parse(input.turn.prompt.split('\n')[2])).toMatchObject({
       cloudAgentSessionId: childId,
       callbackSessionId: targetId,
@@ -201,6 +212,25 @@ describe('workspace session callback delivery', () => {
     expect(assertAccess).toHaveBeenCalledWith(
       expect.objectContaining({ cloudAgentSessionId: targetId })
     );
+  });
+
+  it('permanently refuses a blocked account without queueing', async () => {
+    findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: true });
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://callback-test', userId);
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('permanently refuses a missing account without queueing', async () => {
+    findKiloUserPepper.mockResolvedValue(undefined);
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('retries when the account lookup is temporarily unavailable', async () => {
+    findKiloUserPepper.mockRejectedValue(new Error('synthetic database outage'));
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'retry' });
+    expect(queuePrompt).not.toHaveBeenCalled();
   });
 
   it('overlaps the target metadata read with workspace resolution and reuses it', async () => {

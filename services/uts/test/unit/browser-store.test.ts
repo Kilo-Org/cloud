@@ -603,7 +603,7 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
       if (isSnapshot(query)) {
         return [
           {
-            ...snapshot(false),
+            ...snapshot(true),
             fresh_passkey: true,
             handle_amr: ['oauth', 'passkey'],
             handle_step_up_purpose: null,
@@ -612,6 +612,7 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
       }
       const control = controlRows(query);
       if (control !== undefined) return control;
+      if (isTouchClaim(query)) return [[SESSION_ID, false]];
       if (isShareLock(query)) return [[SESSION_ID, REFRESHED_DEADLINE, false]];
       if (isAudit(query)) return [];
       return undefined;
@@ -620,6 +621,7 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
     await expect(
       mintBrowserToken(db, { ...input, scope: 'uts:browser-session.read', stepUp: true }, null)
     ).resolves.toEqual({ outcome: 'step_up_required' });
+    expect(queries.some(isTouchClaim)).toBe(true);
     expect(queries.some(isAudit)).toBe(false);
     expect(queries.some(isTouchUpdate)).toBe(false);
   });

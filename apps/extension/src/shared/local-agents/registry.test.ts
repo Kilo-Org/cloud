@@ -725,6 +725,54 @@ describe('canonical tab-group session storage', () => {
     ]);
   });
 
+  it('clears an ended session group id when its tab group is dissolved', async () => {
+    const { registry } = createRegistry();
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    await persistence.write([
+      {
+        ended: false,
+        groupId: 7,
+        sessionHandle: opened.sessionHandle,
+        tabs: [1],
+        title: 'Work',
+      },
+    ]);
+    await registry.closeSession(CONTROLLER_ID, opened.sessionHandle);
+    expect(await persistence.read()).toStrictEqual([
+      {
+        ended: true,
+        endedAt: 1000,
+        groupId: 7,
+        sessionHandle: opened.sessionHandle,
+        tabs: [1],
+        title: 'Work',
+      },
+    ]);
+
+    await persistence.write([
+      {
+        ended: true,
+        endedAt: 1000,
+        sessionHandle: opened.sessionHandle,
+        tabs: [],
+        title: 'Work',
+      },
+    ]);
+
+    await expect(persistence.read()).resolves.toStrictEqual([
+      {
+        ended: true,
+        endedAt: 1000,
+        sessionHandle: opened.sessionHandle,
+        tabs: [],
+        title: 'Work',
+      },
+    ]);
+  });
+
   it('rolls back a discarded open without leaving an ended session', async () => {
     const { registry, storage } = createRegistry();
 

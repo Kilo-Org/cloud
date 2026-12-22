@@ -97,6 +97,7 @@ import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
 import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
 import type {
   BrowserScriptingApi,
+  BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
   EvalTabResult,
@@ -278,6 +279,10 @@ export interface BrowserRuntime {
   readonly closeSession: (input: BrowserSessionRef) => Promise<void>;
   /** Records a tab the browser opened from one of a session's tabs, so the session may use it. */
   readonly noteTabCreated: (tabId: number, openerTabId: number | undefined) => Promise<void>;
+  /** Revokes the session's access to tabs whose group was dissolved. */
+  readonly noteTabGroupRemoved: (groupId: number) => Promise<void>;
+  /** Revokes the session's access to a tab that left its group for another id (`-1` when ungrouped). */
+  readonly noteTabGroupUpdated: (tabId: number, groupId: number) => Promise<void>;
   /** Drops the caller's ref registries for good; the tab sessions and leases stay alive for others. */
   readonly disposeCaller: (caller: BrowserCaller) => number;
   /** Tab closed or left the extension's reach: drop the session, its lease and its override. */
@@ -3859,6 +3864,90 @@ export const createBrowserRuntime = ({
 
   void hydrateResponseInterceptState();
 
+  /**
+   * Revokes one live agent session's access to one tab: aborts its in-flight call there, releases its lease,
+   * drops its agent-only download and approval state, and detaches the debugger when no other caller needs it.
+   */
+  const revokeAgentTab = async (sessionHandle: string, tabId: number): Promise<void> => {
+    const active = activeCallSessions.get(tabId);
+
+    if (active?.session === sessionHandle) {
+      active.hook();
+    }
+
+    const holder = leases.holder(tabId);
+
+    if (holder?.caller.kind === 'agent' && holder.caller.sessionHandle === sessionHandle) {
+      leases.release(tabId, holder.caller);
+    }
+
+    const watch = tabDownloadWatches.get(tabId);
+
+    if (watch?.session === sessionHandle) {
+      watch.stop();
+      tabDownloadWatches.delete(tabId);
+    }
+
+    const registration = tabDownloadRegistrations.get(tabId);
+
+    if (registration?.session === sessionHandle) {
+      endLinger(tabId);
+      forgetDownloadTab(tabId);
+      downloadHold?.tab({ detach: tabId });
+    }
+
+    if (openWatches.get(tabId)?.session === sessionHandle) {
+      openWatches.delete(tabId);
+    }
+
+    const step = tabDownloadSteps.get(tabId);
+
+    if (step?.session === sessionHandle) {
+      tabDownloadSteps.delete(tabId);
+    }
+
+    for (const [key, entry] of stepTabs) {
+      if (key.startsWith(`${sessionHandle}|`) && entry.tabId === tabId) {
+        stepTabs.delete(key);
+      }
+    }
+
+    for (const [key, entry] of approvedStepBindings) {
+      if (key.startsWith(`${sessionHandle}|`) && entry.binding.tabId === tabId) {
+        approvedStepBindings.delete(key);
+      }
+    }
+
+    if (approvedNeeds.get(sessionHandle)?.tabId === tabId) {
+      approvedNeeds.delete(sessionHandle);
+      lastApprovedAt.delete(sessionHandle);
+    }
+
+    const interceptorOwner =
+      tabInterceptors.get(tabId)?.ownerSession() ?? dormantInterceptors.get(tabId)?.ownerSession;
+
+    if (interceptorOwner === sessionHandle) {
+      await disarmTabInterceptor(tabId);
+    }
+
+    sessionOwnedTabs.delete(tabId);
+
+    const remainingHolder = leases.holder(tabId);
+    const remainingActive = activeCallSessions.get(tabId);
+    const heldByOther =
+      remainingHolder !== undefined &&
+      !(
+        remainingHolder.caller.kind === 'agent' &&
+        remainingHolder.caller.sessionHandle === sessionHandle
+      );
+    const activeByOther =
+      remainingActive !== undefined && remainingActive.session !== sessionHandle;
+
+    if (!heldByOther && !activeByOther) {
+      await disposeBrowserToolSession(sessions, tabId);
+    }
+  };
+
   const disposeTab = async (tabId: number): Promise<void> => {
     if (!interceptStateHydrated) {
       disarmedTabsBeforeHydration.add(tabId);
@@ -6261,6 +6350,42 @@ export const createBrowserRuntime = ({
     return leases.releaseCaller(caller);
   };
 
+  const noteTabGroupUpdated = async (tabId: number, groupId: number): Promise<void> => {
+    const revoked = new Set(
+      groups
+        .listSessions()
+        .filter(
+          session =>
+            session.groupId !== undefined &&
+            session.groupId !== groupId &&
+            session.tabs.includes(tabId)
+        )
+        .map(session => session.sessionHandle)
+    );
+
+    groups.noteTabGroupUpdated(tabId, groupId);
+
+    await Promise.all([...revoked].map(session => revokeAgentTab(session, tabId)));
+  };
+
+  const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
+    const revoked = new Set<{ readonly session: string; readonly tabId: number }>();
+
+    for (const session of groups.listSessions()) {
+      if (session.groupId !== groupId) {
+        continue;
+      }
+
+      for (const tabId of session.tabs) {
+        revoked.add({ session: session.sessionHandle, tabId });
+      }
+    }
+
+    groups.noteTabGroupRemoved(groupId);
+
+    await Promise.all([...revoked].map(({ session, tabId }) => revokeAgentTab(session, tabId)));
+  };
+
   const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
     if (openerTabId === undefined) {
       return;
@@ -6365,21 +6490,6 @@ export const createBrowserRuntime = ({
     return tab === undefined ? undefined : { title: tab.title ?? '', url: tab.url ?? '' };
   };
 
-  /** False when the tab is known to exist, or when this browser cannot say. */
-  const tabGone = async (tabId: number): Promise<boolean> => {
-    const get = tabsApi.get?.bind(tabsApi);
-
-    if (get === undefined) {
-      return false;
-    }
-
-    try {
-      return (await get(tabId)) === undefined;
-    } catch {
-      return true;
-    }
-  };
-
   let restoring: Promise<void> | undefined = undefined;
 
   /**
@@ -6397,11 +6507,43 @@ export const createBrowserRuntime = ({
         }
 
         const stored = new Set(groups.listSessions().flatMap(session => session.tabs));
+        const get = tabsApi.get?.bind(tabsApi);
+
+        if (get === undefined) {
+          return;
+        }
 
         await Promise.all(
           [...stored].map(async tabId => {
-            if (await tabGone(tabId)) {
+            let tab: BrowserTabInfo | undefined = undefined;
+
+            try {
+              tab = await get(tabId);
+            } catch {
+              tab = undefined;
+            }
+
+            if (tab === undefined) {
               await disposeTab(tabId);
+              return;
+            }
+
+            if (tab.groupId === undefined) {
+              return;
+            }
+
+            const observedGroupId = tab.groupId;
+            const leftGroup = groups
+              .listSessions()
+              .some(
+                session =>
+                  session.groupId !== undefined &&
+                  session.groupId !== observedGroupId &&
+                  session.tabs.includes(tabId)
+              );
+
+            if (leftGroup) {
+              await noteTabGroupUpdated(tabId, observedGroupId);
             }
           })
         );
@@ -6440,6 +6582,8 @@ export const createBrowserRuntime = ({
     evalInTab,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
+    noteTabGroupRemoved,
+    noteTabGroupUpdated,
     openSession: input => {
       // A handle that opens again is live again: a record may be opened for it, and a stop is reportable once more.
       closedSessions.delete(input.sessionHandle);

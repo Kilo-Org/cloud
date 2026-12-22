@@ -8928,6 +8928,107 @@ describe('agent browser calls', () => {
     ]);
   });
 
+  it('revokes a live session tab, canceling its in-flight call and detaching the debugger', async () => {
+    const { controller } = createGroups();
+    const { cdp, leases, runtime } = await createHarness({ tabGroups: controller });
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    cdp.setHandlers({
+      'Accessibility.getFullAXTree': async () => {
+        reached.resolve();
+        await release.promise;
+
+        return { nodes: MAIN_TREE.nodes };
+      },
+    });
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    await reached.promise;
+    expect(leases.holder(TAB_ID)?.caller.kind).toBe('agent');
+
+    await runtime.noteTabGroupUpdated(TAB_ID, -1);
+    expect(controller.listSessions()[0]?.tabs).toStrictEqual([]);
+    expect(leases.holder(TAB_ID)).toBeUndefined();
+
+    release.resolve();
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+  });
+
+  it('keeps the debugger attached to a revoked session tab while a panel holds it', async () => {
+    const { controller } = createGroups();
+    const { cdp, leases, runtime } = await createHarness({ tabGroups: controller });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+    await leases.acquire(TAB_ID, panel(), { takeOver: true });
+    expect(leases.holder(TAB_ID)?.caller.kind).toBe('panel');
+
+    await runtime.noteTabGroupUpdated(TAB_ID, 99);
+
+    expect(controller.listSessions()[0]?.tabs).toStrictEqual([]);
+    expect(cdp.detachedTabs()).not.toContain(TAB_ID);
+  });
+
+  it('restores a session without the tab that left its group while no worker ran', async () => {
+    const stored: PersistedTabGroupSession[] = [
+      {
+        ended: false,
+        groupId: 42,
+        sessionHandle: 'session-1',
+        tabs: [TAB_ID, 99],
+        title: 'Work',
+      },
+    ];
+    const tabs = new Map<number, BrowserTabInfo>([
+      [TAB_ID, { groupId: -1, id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` }],
+      [99, { groupId: 42, id: 99, title: 'Other', url: `${MAIN_ORIGIN}/other` }],
+    ]);
+    const { runtime } = await createHarness({
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: async () => stored, write: async () => {} },
+      }),
+      tabsApi: {
+        get: async tabId => {
+          const tab = tabs.get(tabId);
+
+          if (tab === undefined) {
+            throw new Error(`No tab with id: ${tabId}.`);
+          }
+
+          return tab;
+        },
+        query: async () => [...tabs.values()],
+      },
+    });
+
+    await runtime.restoreSessions();
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [99], title: 'Work' },
+    ]);
+  });
+
   it('drops console entries whose source is a withheld frame origin', async () => {
     const { cdp, runtime } = await createHarness();
 

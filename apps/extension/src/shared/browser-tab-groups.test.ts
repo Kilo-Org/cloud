@@ -576,6 +576,112 @@ const createSessionStore = () => {
   return { persistence, stored: () => stored };
 };
 
+describe('tab group revocation', () => {
+  it('revokes a tab whose groupId changes while keeping matching updates and ungrouped sessions', async () => {
+    const update = createUpdateMock();
+    const controller = createBrowserTabGroupController({
+      api: { group: createGroupMock(9), update },
+    });
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    await controller.closeSession({ sessionHandle: 's1' });
+
+    // An ended session's tab survives an update that still reports its group, and leaves when the group changes.
+    controller.noteTabGroupUpdated(7, 9);
+    expect(controller.listSessions()[0]?.tabs).toStrictEqual([7]);
+    controller.noteTabGroupUpdated(7, -1);
+    expect(controller.listSessions()[0]?.tabs).toStrictEqual([]);
+
+    // Without a recorded group id a session cannot tell a tab left it, so nothing is revoked.
+    const ungrouped = createBrowserTabGroupController({ api: {} });
+    await ungrouped.openSession({ controllerId: 'c1', sessionHandle: 's2', title: 'Plain' });
+    await ungrouped.shareActiveTab({ sessionHandle: 's2', tabId: 8 });
+    ungrouped.noteTabGroupUpdated(8, 4);
+    expect(ungrouped.tabsForSession('s2')).toStrictEqual([8]);
+  });
+
+  it('clears every tab and stale group id when a session group is removed, then starts a fresh group', async () => {
+    const group = createGroupMock(9);
+    const update = createUpdateMock();
+    const controller = createBrowserTabGroupController({ api: { group, update } });
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    controller.noteTabGroupRemoved(9);
+
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, sessionHandle: 's1', tabs: [], title: 'Report' },
+    ]);
+
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 8 });
+    expect(group).toHaveBeenLastCalledWith({ tabIds: [8] });
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, groupId: 9, sessionHandle: 's1', tabs: [8], title: 'Report' },
+    ]);
+  });
+
+  it('applies group updates and removals that arrive before restored sessions are read', async () => {
+    const read = Promise.withResolvers<PersistedTabGroupSession[] | undefined>();
+    const writes: PersistedTabGroupSession[][] = [];
+    const controller = createBrowserTabGroupController({
+      api: {},
+      persistence: {
+        read: () => read.promise,
+        write: async sessions => {
+          writes.push([...sessions]);
+        },
+      },
+    });
+
+    controller.noteTabGroupUpdated(8, -1);
+    controller.noteTabGroupRemoved(12);
+    read.resolve([
+      { ended: false, groupId: 9, sessionHandle: 's1', tabs: [7, 8], title: 'Report' },
+      { ended: false, groupId: 12, sessionHandle: 's2', tabs: [9], title: 'Other' },
+    ]);
+    await expect(controller.restore()).resolves.toBe(true);
+
+    const expected: PersistedTabGroupSession[] = [
+      { ended: false, groupId: 9, sessionHandle: 's1', tabs: [7], title: 'Report' },
+      { ended: false, sessionHandle: 's2', tabs: [], title: 'Other' },
+    ];
+
+    expect(controller.listSessions()).toStrictEqual(expected);
+    await vi.waitFor(() => {
+      expect(writes.at(-1)).toStrictEqual(expected);
+    });
+  });
+
+  it('replaces a stale recorded group id when sharing a tab', async () => {
+    const update = createUpdateMock();
+    const group = vi.fn(
+      async (options: { readonly groupId?: number; readonly tabIds: number[] }) => {
+        if (options.groupId === 1) {
+          throw new Error('No group with id 1');
+        }
+
+        return options.tabIds.includes(7) ? 1 : 5;
+      }
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const controller = createBrowserTabGroupController({ api: { group, update } });
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 7 });
+    expect(controller.listSessions()[0]?.groupId).toBe(1);
+
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 8 });
+    expect(group).toHaveBeenCalledWith({ groupId: 1, tabIds: [8] });
+    expect(group).toHaveBeenLastCalledWith({ tabIds: [8] });
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, groupId: 5, sessionHandle: 's1', tabs: [7, 8], title: 'Report' },
+    ]);
+    expect(update).toHaveBeenLastCalledWith(5, { color: 'grey', title: 'Kilo · Report' });
+    warn.mockRestore();
+  });
+});
+
 describe('browser tab groups across a service-worker restart', () => {
   it('gives a new worker the sessions, groups and tabs the old one stored', async () => {
     const store = createSessionStore();

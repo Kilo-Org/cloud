@@ -11,11 +11,16 @@ import type { LocalAgentStorageArea } from './storage';
 
 export const LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY = 'session:kiloLocalAgentPairingNotice';
 
-export type LocalAgentPairingNotice = LocalAgentRedeemFailure;
+export type LocalAgentPairingNotice = LocalAgentRedeemFailure | 'permission_required';
+
+const localAgentPairingNoticeSchema = z.union([
+  localAgentRedeemFailureSchema,
+  z.literal('permission_required'),
+]);
 
 export const pairingNoticeSchema = z
   .object({
-    notice: localAgentRedeemFailureSchema.nullable().default(null),
+    notice: localAgentPairingNoticeSchema.nullable().default(null),
   })
   .strip();
 

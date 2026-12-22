@@ -233,7 +233,7 @@ export const launchExtensionContext = async (
   const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-extension-e2e-'));
   // The normal state is the optional permissions granted: the switch asks for them, and an agent page load without the guard is refused.
   const loadedExtensionPath = await copyExtensionWithGrantedPermissions(
-    options.grantPermissions ?? ['downloads']
+    options.grantPermissions ?? ['downloads', 'webNavigation']
   );
   await access(join(loadedExtensionPath, 'manifest.json'));
   const isHeaded = process.env['EXTENSION_E2E_HEADED'] === '1';

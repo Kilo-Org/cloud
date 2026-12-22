@@ -69,10 +69,18 @@ const MAX_FRESH_PAIRING_TABS = 256;
 /* A URL parser turns backslashes into separators, so match the path without its leading slash. */
 const PAIRING_PATH_MARKER = PAIRING_PATH.slice(1);
 type PendingControllerRegistration = { stale: boolean; promise: Promise<void> };
+type PairingTab = { id: number; windowId: number | undefined };
+type FreshPairingTab = { observed: boolean; windowId: number | undefined };
+type NavigationTargetDetails = {
+  tabId?: number;
+  sourceTabId?: number;
+  sourceFrameId?: number;
+};
 
 const isPairingCandidateUrl = (url: string): boolean =>
   url.includes(PAIRING_PATH_MARKER) && url.includes('#');
 
+/* A fresh pairing tab starts blank, at the pairing link, or by the browser without a URL yet. */
 const isAdmissibleFreshTabUrl = (url: string | undefined): boolean =>
   url === undefined || url === '' || url === ABOUT_BLANK_URL || isPairingCandidateUrl(url);
 
@@ -114,6 +122,22 @@ export type LocalAgentWindowsApi = {
   get(windowId: number): Promise<{ type?: string } | undefined>;
 };
 
+export type LocalAgentWebNavigationApi = {
+  onCreatedNavigationTarget?: {
+    addListener(listener: (details: NavigationTargetDetails) => void): void;
+    removeListener?(listener: (details: NavigationTargetDetails) => void): void;
+  };
+};
+
+export type LocalAgentPermissionsApi = {
+  onAdded?: {
+    addListener(listener: (added: { permissions?: string[] }) => void): void;
+  };
+  onRemoved?: {
+    addListener(listener: (removed: { permissions?: string[] }) => void): void;
+  };
+};
+
 export type LocalAgentRuntimeApi = NativeMessagingRuntime & {
   id?: string;
   getManifest?: () => { version?: string };
@@ -142,14 +166,18 @@ export type LocalAgentsHostApis = {
   createSocket?: LoopbackSocketConnect;
   fetch?: LocalAgentFetch;
   now?: () => number;
+  permissions?: LocalAgentPermissionsApi;
   /** Shared with the browser runtime so both halves mutate one serialized canonical store. */
   registry?: LocalAgentControllerRegistry;
+  /** Resolved per call: the optional `webNavigation` permission may be granted after startup. */
+  resolveWebNavigation?: () => LocalAgentWebNavigationApi | undefined;
   runtime?: LocalAgentRuntimeApi;
   storage: LocalAgentStorageArea;
   tabs?: LocalAgentTabsApi;
   timers?: LocalAgentTimers;
   userAgent: string;
   watch?: LocalAgentStorageWatch;
+  webNavigation?: LocalAgentWebNavigationApi;
   windows?: LocalAgentWindowsApi;
 };
 
@@ -163,10 +191,12 @@ export type LocalAgentGlobalScope = {
   alarms?: LocalAgentAlarmsApi;
   commands?: LocalAgentCommandsApi;
   debugger?: unknown;
+  permissions?: LocalAgentPermissionsApi;
   runtime?: LocalAgentRuntimeApi;
   scripting?: unknown;
   tabGroups?: unknown;
   tabs?: LocalAgentTabsApi;
+  webNavigation?: LocalAgentWebNavigationApi;
   webRequest?: unknown;
   windows?: LocalAgentWindowsApi;
 };
@@ -221,8 +251,12 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
   };
   const alarms = resolveExtensionApi(scope, 'alarms');
   const commands = resolveExtensionApi(scope, 'commands');
+  const permissions = resolveExtensionApi(scope, 'permissions');
+  const resolveWebNavigation = (): LocalAgentWebNavigationApi | undefined =>
+    resolveExtensionApi(scope, 'webNavigation');
   const runtime = resolveExtensionApi(scope, 'runtime');
   const tabs = resolveExtensionApi(scope, 'tabs');
+  const webNavigation = resolveWebNavigation();
   const windows = resolveExtensionApi(scope, 'windows');
   const storage: LocalAgentStorageArea = {
     getItem: key => extensionStorage.getItem(key),
@@ -245,9 +279,12 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
     userAgent: scope.navigator?.userAgent ?? '',
     ...(alarms === undefined ? {} : { alarms }),
     ...(commands === undefined ? {} : { commands }),
+    ...(permissions === undefined ? {} : { permissions }),
     ...(runtime === undefined ? {} : { runtime }),
     ...(tabs === undefined ? {} : { tabs }),
+    ...(webNavigation === undefined ? {} : { webNavigation }),
     ...(windows === undefined ? {} : { windows }),
+    resolveWebNavigation,
     watch: storageWatch,
   };
 };
@@ -286,8 +323,20 @@ const statusOf = (
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
 ): LocalAgentsHost => {
-  const { alarms, availability, commands, runtime, storage, tabs, userAgent, watch, windows } =
-    options;
+  const {
+    alarms,
+    availability,
+    commands,
+    permissions,
+    runtime,
+    storage,
+    tabs,
+    userAgent,
+    watch,
+    webNavigation,
+    windows,
+  } = options;
+  const resolveWebNavigation = options.resolveWebNavigation ?? (() => webNavigation);
   const now = options.now ?? (() => Date.now());
   const createId = options.createId ?? (() => crypto.randomUUID());
   const timers = options.timers ?? localAgentTimers;
@@ -315,17 +364,20 @@ export const startLocalAgentsHost = (
   const cleanup: (() => void)[] = [];
   const publish = createSerialAsyncChain();
   /* Pairing navigations can arrive before the first settings read answers. */
-  const pendingPairings: {
-    endpoint: LocalAgentPairingEndpoint;
-    tabId: number;
-    windowId: number | undefined;
-  }[] = [];
+  const pendingPairings: { endpoint: LocalAgentPairingEndpoint; tab: PairingTab }[] = [];
   /* One fragment pairs once, and only once its handshake succeeded. */
   const consumedPairings: LocalAgentPairingConsumption = createPairingConsumption({ now });
   /* Fragments being processed now: the second navigation must not duplicate it. */
   const inFlightPairings = new Set<string>();
-  /* Tabs created clean by the CLI; only these may pair or show a broken-link notice. */
-  const freshPairingTabs = new Map<number, { windowId: number | undefined }>();
+  /* Fresh tabs with no opener; only these may pair or show a broken-link notice. */
+  const freshPairingTabs = new Map<number, FreshPairingTab>();
+  /* Tabs a page opened in a new view; noopener removes openerTabId but the browser still reports this. */
+  const pageOpenedTabs = new Set<number>();
+  let tracksPageOpenedTabs = false;
+  let pageOpenedTrackingInstalled = false;
+  let pageOpenedNavigationTarget:
+    | NonNullable<LocalAgentWebNavigationApi['onCreatedNavigationTarget']>
+    | undefined = undefined;
   /* Fragment key per connection attempt, so only the connection that proved it can consume it. */
   const pairingKeysByConnection = new WeakMap<LocalAgentConnection, string>();
   const ready = Promise.withResolvers<void>();
@@ -860,24 +912,31 @@ export const startLocalAgentsHost = (
 
   const acceptPairing = async (
     endpoint: LocalAgentPairingEndpoint,
-    tabId: number,
-    fragmentKey: string,
-    windowId: number | undefined
+    tab: PairingTab,
+    fragmentKey: string
   ): Promise<void> => {
     try {
-      // Only a normal window can host a CLI pairing tab; popup windows and failed lookups are refused.
+      if (!tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
+        return;
+      }
+
+      // Only a normal window can host a pairing tab; popup windows and failed lookups are refused.
       if (
         windows !== undefined &&
-        windowId !== undefined &&
-        !(await isNormalPairingWindow(windows, windowId))
+        tab.windowId !== undefined &&
+        !(await isNormalPairingWindow(windows, tab.windowId))
       ) {
+        return;
+      }
+
+      if (!tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
         return;
       }
 
       // The fragment is single-use: close the tab before redeeming.
       // The token then never lingers in the address bar.
       try {
-        await tabs?.remove(tabId);
+        await tabs?.remove(tab.id);
       } catch {
         // Already gone (the user closed it) — nothing to do.
       }
@@ -922,14 +981,13 @@ export const startLocalAgentsHost = (
 
   const startPairing = (
     endpoint: LocalAgentPairingEndpoint,
-    tabId: number,
-    key: string,
-    windowId: number | undefined
+    tab: PairingTab,
+    key: string
   ): void => {
     inFlightPairings.add(key);
     void (async (): Promise<void> => {
       try {
-        await acceptPairing(endpoint, tabId, key, windowId);
+        await acceptPairing(endpoint, tab, key);
       } catch {
         inFlightPairings.delete(key);
       }
@@ -937,29 +995,33 @@ export const startLocalAgentsHost = (
   };
 
   /** A pairing link this extension cannot read: its tab closes and the notice says the link is invalid. */
-  const rejectBrokenPairing = (tabId: number, url: string, windowId: number | undefined): void => {
+  const rejectBrokenPairing = (tab: PairingTab, url: string): void => {
     void (async (): Promise<void> => {
       // The switch value is unknown until the first settings read answers.
       await ready.promise;
 
-      if (!enabled || stopped) {
+      if (!enabled || stopped || !tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
         return;
       }
 
       if (
         windows !== undefined &&
-        windowId !== undefined &&
-        !(await isNormalPairingWindow(windows, windowId))
+        tab.windowId !== undefined &&
+        !(await isNormalPairingWindow(windows, tab.windowId))
       ) {
+        return;
+      }
+
+      if (!tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
         return;
       }
 
       try {
         // The tab may have moved on while the settings read was pending; only the broken page is closed.
-        const current = await tabs?.get(tabId);
+        const current = await tabs?.get(tab.id);
 
         if (current?.url === url) {
-          await tabs?.remove(tabId);
+          await tabs?.remove(tab.id);
         }
       } catch {
         // Already gone (the user closed it) — nothing to do.
@@ -973,12 +1035,28 @@ export const startLocalAgentsHost = (
     })();
   };
 
+  const notePairingLinkPermission = (): void => {
+    void (async (): Promise<void> => {
+      await ready.promise;
+
+      if (!enabled || stopped || tracksPageOpenedTabs) {
+        return;
+      }
+
+      try {
+        await savePairingNotice(storage, 'permission_required');
+      } catch {
+        // The next pairing attempt writes its own notice.
+      }
+    })();
+  };
+
   const flushPendingPairings = (): void => {
-    for (const { endpoint, tabId, windowId } of pendingPairings.splice(0)) {
+    for (const { endpoint, tab } of pendingPairings.splice(0)) {
       const key = pairingKey(endpoint);
 
       if (enabled && !stopped && !consumedPairings.has(key) && !inFlightPairings.has(key)) {
-        startPairing(endpoint, tabId, key, windowId);
+        startPairing(endpoint, tab, key);
       }
     }
   };
@@ -1023,10 +1101,88 @@ export const startLocalAgentsHost = (
     }
   });
 
+  const rememberPageOpenedTab = (tabId: number): void => {
+    freshPairingTabs.delete(tabId);
+    pageOpenedTabs.delete(tabId);
+
+    if (pageOpenedTabs.size >= MAX_FRESH_PAIRING_TABS) {
+      const oldest = pageOpenedTabs.values().next();
+
+      if (oldest.done !== true) {
+        pageOpenedTabs.delete(oldest.value);
+      }
+    }
+
+    pageOpenedTabs.add(tabId);
+  };
+
+  const onCreatedNavigationTarget = (details: NavigationTargetDetails): void => {
+    if (stopped || details.tabId === undefined) {
+      return;
+    }
+
+    rememberPageOpenedTab(details.tabId);
+  };
+
+  const installPageOpenedTracking = (): void => {
+    if (stopped || pageOpenedTrackingInstalled) {
+      return;
+    }
+
+    const navigationTarget = resolveWebNavigation()?.onCreatedNavigationTarget;
+
+    if (navigationTarget === undefined) {
+      tracksPageOpenedTabs = false;
+      return;
+    }
+
+    try {
+      navigationTarget.addListener(onCreatedNavigationTarget);
+      pageOpenedNavigationTarget = navigationTarget;
+      pageOpenedTrackingInstalled = true;
+      tracksPageOpenedTabs = true;
+    } catch {
+      // Optional permission not granted yet; the grant listener below retries.
+      tracksPageOpenedTabs = false;
+    }
+  };
+
+  const uninstallPageOpenedTracking = (): void => {
+    const navigationTarget = pageOpenedNavigationTarget;
+    pageOpenedNavigationTarget = undefined;
+    pageOpenedTrackingInstalled = false;
+    tracksPageOpenedTabs = false;
+    freshPairingTabs.clear();
+    pendingPairings.splice(0);
+
+    try {
+      navigationTarget?.removeListener?.(onCreatedNavigationTarget);
+    } catch {
+      // The API is already unavailable once the permission is gone.
+    }
+  };
+
+  installPageOpenedTracking();
+
+  try {
+    permissions?.onAdded?.addListener(added => {
+      if (added.permissions?.includes('webNavigation') === true) {
+        installPageOpenedTracking();
+      }
+    });
+    permissions?.onRemoved?.addListener(removed => {
+      if (removed.permissions?.includes('webNavigation') === true) {
+        uninstallPageOpenedTracking();
+      }
+    });
+  } catch {
+    // Without a permission listener, tracking stays at whatever the startup attempt established.
+  }
+
   tabs?.onCreated?.addListener(tab => {
     const { id } = tab;
 
-    if (stopped || id === undefined || tab.openerTabId !== undefined) {
+    if (stopped || id === undefined || tab.openerTabId !== undefined || pageOpenedTabs.has(id)) {
       return;
     }
 
@@ -1039,16 +1195,17 @@ export const startLocalAgentsHost = (
     if (freshPairingTabs.size >= MAX_FRESH_PAIRING_TABS) {
       const oldest = freshPairingTabs.keys().next();
 
-      if (!oldest.done) {
+      if (oldest.done !== true) {
         freshPairingTabs.delete(oldest.value);
       }
     }
 
-    freshPairingTabs.set(id, { windowId: tab.windowId });
+    freshPairingTabs.set(id, { observed: tracksPageOpenedTabs, windowId: tab.windowId });
   });
 
   tabs?.onRemoved?.addListener(tabId => {
     freshPairingTabs.delete(tabId);
+    pageOpenedTabs.delete(tabId);
   });
 
   tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -1063,11 +1220,11 @@ export const startLocalAgentsHost = (
       return;
     }
 
-    if (!freshPairingTabs.has(tabId)) {
+    const freshTab = freshPairingTabs.get(tabId);
+
+    if (freshTab === undefined || pageOpenedTabs.has(tabId)) {
       return;
     }
-
-    const freshWindowId = freshPairingTabs.get(tabId)?.windowId;
 
     // The first real URL spends the tab's fresh status, whether or not it can pair.
     if (url === ABOUT_BLANK_URL) {
@@ -1090,11 +1247,22 @@ export const startLocalAgentsHost = (
     }
 
     const endpoint = parsePairingUrl(url);
-    const windowId = tab.windowId ?? freshWindowId;
+
+    // Without navigation-target observation active for the whole tab lifetime, a fresh tab
+    // Cannot be attributed to the CLI; tell the user to allow pairing links instead.
+    if (!freshTab.observed || !tracksPageOpenedTabs) {
+      if (endpoint !== null || isBrokenPairingUrl(url)) {
+        notePairingLinkPermission();
+      }
+
+      return;
+    }
+
+    const pairingTab: PairingTab = { id: tabId, windowId: tab.windowId ?? freshTab.windowId };
 
     if (endpoint === null) {
       if (isBrokenPairingUrl(url)) {
-        rejectBrokenPairing(tabId, url, windowId);
+        rejectBrokenPairing(pairingTab, url);
       }
 
       return;
@@ -1109,13 +1277,13 @@ export const startLocalAgentsHost = (
     // Before the first settings read the switch value is unknown, so buffer the pairing.
     if (!settingsLoaded) {
       if (!pendingPairings.some(item => pairingKey(item.endpoint) === key)) {
-        pendingPairings.push({ endpoint, tabId, windowId });
+        pendingPairings.push({ endpoint, tab: pairingTab });
       }
 
       return;
     }
 
-    startPairing(endpoint, tabId, key, windowId);
+    startPairing(endpoint, pairingTab, key);
   });
 
   commands?.onCommand.addListener(command => {
@@ -1161,7 +1329,9 @@ export const startLocalAgentsHost = (
     ready: ready.promise,
     stop: () => {
       stopped = true;
+      uninstallPageOpenedTracking();
       freshPairingTabs.clear();
+      pageOpenedTabs.clear();
       registry.invalidate();
 
       for (const remove of cleanup) {

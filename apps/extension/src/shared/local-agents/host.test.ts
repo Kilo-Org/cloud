@@ -20,7 +20,7 @@ import type {
 import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from './host';
-import type { LocalAgentTabsApi } from './host';
+import type { LocalAgentTabsApi, LocalAgentWebNavigationApi } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
 
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -121,7 +121,7 @@ const rpcWith = (sent: string[], key: 'id' | 'method', value: string | number) =
 
 const nonce = (fill: number) => base64UrlEncode(new Uint8Array(16).fill(fill));
 
-const createHarness = (options: { admitTabUpdates?: boolean } = {}) => {
+const createHarness = (options: { admitTabUpdates?: boolean; webNavigation?: boolean } = {}) => {
   const storage = createMemoryStorage();
   const sockets: FakeSocket[] = [];
   const listeners: {
@@ -132,6 +132,13 @@ const createHarness = (options: { admitTabUpdates?: boolean } = {}) => {
       sender: unknown,
       sendResponse: (response: { ok: boolean }) => void
     ) => boolean | undefined;
+    navigationTargetCreated?: (details: {
+      tabId?: number;
+      sourceTabId?: number;
+      sourceFrameId?: number;
+    }) => void;
+    permissionsAdded?: (added: { permissions?: string[] }) => void;
+    permissionsRemoved?: (removed: { permissions?: string[] }) => void;
     tabCreated?: (tab: {
       id?: number;
       openerTabId?: number;
@@ -201,6 +208,42 @@ const createHarness = (options: { admitTabUpdates?: boolean } = {}) => {
     get: vi.fn((_windowId: number): Promise<{ type?: string } | undefined> =>
       Promise.resolve({ type: 'normal' })
     ),
+  };
+  const webNavigation = {
+    onCreatedNavigationTarget: {
+      addListener: (
+        listener: (details: {
+          tabId?: number;
+          sourceTabId?: number;
+          sourceFrameId?: number;
+        }) => void
+      ) => {
+        listeners.navigationTargetCreated = listener;
+      },
+      removeListener: (
+        listener: (details: {
+          tabId?: number;
+          sourceTabId?: number;
+          sourceFrameId?: number;
+        }) => void
+      ) => {
+        if (listeners.navigationTargetCreated === listener) {
+          delete listeners.navigationTargetCreated;
+        }
+      },
+    },
+  };
+  const permissions = {
+    onAdded: {
+      addListener: (listener: (added: { permissions?: string[] }) => void) => {
+        listeners.permissionsAdded = listener;
+      },
+    },
+    onRemoved: {
+      addListener: (listener: (removed: { permissions?: string[] }) => void) => {
+        listeners.permissionsRemoved = listener;
+      },
+    },
   };
   /* What each tab shows now: the last committed navigation, unless a test moves the tab on. */
   const tabUrls = new Map<number, string>();
@@ -293,6 +336,7 @@ const createHarness = (options: { admitTabUpdates?: boolean } = {}) => {
       });
     },
     now: () => clock.now,
+    permissions,
     storage,
     timers: {
       clearTimeout: (_handle: number) => {
@@ -302,6 +346,7 @@ const createHarness = (options: { admitTabUpdates?: boolean } = {}) => {
     },
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0 Safari/537.36',
     watch: storage.watch,
+    ...(options.webNavigation === false ? {} : { webNavigation }),
     windows,
   };
 
@@ -313,11 +358,13 @@ const createHarness = (options: { admitTabUpdates?: boolean } = {}) => {
     hostOptions,
     listeners,
     pairingResults,
+    permissions,
     removeTab,
     runtime,
     sockets,
     storage,
     tabs,
+    webNavigation,
     windows,
   };
 };
@@ -2229,16 +2276,33 @@ describe('extension global resolution', () => {
       remove: vi.fn(),
     };
     const chromeRuntime = { getManifest: () => ({ version: '1.0.7' }) };
+    const chromePermissions = { onAdded: { addListener: vi.fn() } };
+    const chromeWebNavigation: LocalAgentWebNavigationApi = {
+      onCreatedNavigationTarget: { addListener: vi.fn() },
+    };
+    const chromeScope: {
+      debugger: Record<string, never>;
+      permissions: typeof chromePermissions;
+      runtime: typeof chromeRuntime;
+      tabs: LocalAgentTabsApi;
+      webNavigation?: LocalAgentWebNavigationApi;
+    } = { debugger: {}, permissions: chromePermissions, runtime: chromeRuntime, tabs: chromeTabs };
 
     vi.stubGlobal('browser', { tabs: browserTabs });
-    vi.stubGlobal('chrome', { debugger: {}, runtime: chromeRuntime, tabs: chromeTabs });
+    vi.stubGlobal('chrome', chromeScope);
 
     try {
       const apis = readLocalAgentsHostApis();
 
       expect(apis.tabs).toBe(browserTabs);
       expect(apis.runtime).toBe(chromeRuntime);
+      expect(apis.permissions).toBe(chromePermissions);
       expect(apis.availability.hasDebugger).toBe(true);
+      expect(apis.webNavigation).toBeUndefined();
+      expect(apis.resolveWebNavigation?.()).toBeUndefined();
+
+      chromeScope.webNavigation = chromeWebNavigation;
+      expect(apis.resolveWebNavigation?.()).toBe(chromeWebNavigation);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2414,6 +2478,79 @@ describe('fresh-tab pairing admission', () => {
     host.stop();
   });
 
+  it('ignores page-opened tabs created at a pairing link without an opener', async () => {
+    const harness = createHarness({ admitTabUpdates: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const host = startHost(harness);
+    await host.ready;
+
+    harness.listeners.navigationTargetCreated?.({
+      sourceFrameId: 0,
+      sourceTabId: 9,
+      tabId: 135,
+    });
+    harness.listeners.tabCreated?.({ id: 135, pendingUrl: PAIRING_URL, url: '', windowId: 13 });
+    harness.listeners.tabUpdated?.(135, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 13 });
+
+    harness.listeners.tabCreated?.({ id: 136, url: PAIRING_URL, windowId: 13 });
+    harness.listeners.navigationTargetCreated?.({
+      sourceFrameId: 0,
+      sourceTabId: 9,
+      tabId: 136,
+    });
+    harness.listeners.tabUpdated?.(136, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 13 });
+
+    harness.listeners.tabCreated?.({ id: 137, pendingUrl: BROKEN_URL, url: '', windowId: 14 });
+    harness.listeners.navigationTargetCreated?.({
+      sourceFrameId: 0,
+      sourceTabId: 9,
+      tabId: 137,
+    });
+    harness.listeners.tabUpdated?.(137, { url: BROKEN_URL }, { url: BROKEN_URL, windowId: 14 });
+    await flushTasks();
+
+    expect(harness.removeTab).not.toHaveBeenCalled();
+    expect(harness.sockets).toHaveLength(0);
+    expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();
+    await expect(loadPairingNotice(harness.storage)).resolves.toBeNull();
+    host.stop();
+  });
+
+  it('ignores a page-opened blank tab that navigates to a pairing link', async () => {
+    const harness = createHarness({ admitTabUpdates: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const host = startHost(harness);
+    await host.ready;
+
+    harness.listeners.tabCreated?.({ id: 139, url: 'about:blank', windowId: 13 });
+    harness.listeners.navigationTargetCreated?.({
+      sourceFrameId: 0,
+      sourceTabId: 8,
+      tabId: 139,
+    });
+    harness.listeners.tabUpdated?.(
+      139,
+      { url: 'about:blank' },
+      { url: 'about:blank', windowId: 13 }
+    );
+    harness.listeners.tabUpdated?.(139, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 13 });
+
+    harness.listeners.tabCreated?.({ id: 140, url: PAIRING_URL, windowId: 14 });
+    harness.listeners.navigationTargetCreated?.({
+      sourceFrameId: 0,
+      sourceTabId: 8,
+      tabId: 140,
+    });
+    harness.listeners.tabUpdated?.(140, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 14 });
+    await flushTasks();
+
+    expect(harness.removeTab).not.toHaveBeenCalled();
+    expect(harness.sockets).toHaveLength(0);
+    expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();
+    await expect(loadPairingNotice(harness.storage)).resolves.toBeNull();
+    host.stop();
+  });
+
   it('admits pairing only for freshly created normal-window tabs in Chrome and Firefox', async () => {
     const chrome = createHarness({ admitTabUpdates: false });
     chrome.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
@@ -2428,12 +2565,7 @@ describe('fresh-tab pairing admission', () => {
     const firefoxHost = startHost(firefox);
     await firefoxHost.ready;
 
-    firefox.listeners.tabCreated?.({ id: 127, url: 'about:blank', windowId: 4 });
-    firefox.listeners.tabUpdated?.(
-      127,
-      { url: 'about:blank' },
-      { url: 'about:blank', windowId: 4 }
-    );
+    firefox.listeners.tabCreated?.({ id: 127, url: PAIRING_URL, windowId: 4 });
     firefox.listeners.tabUpdated?.(127, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 4 });
 
     await vi.waitFor(() => {
@@ -2444,6 +2576,152 @@ describe('fresh-tab pairing admission', () => {
     expect(firefox.removeTab).toHaveBeenCalledWith(127);
     chromeHost.stop();
     firefoxHost.stop();
+  });
+
+  it('admits a browser-created blank tab that navigates to the pairing link', async () => {
+    const harness = createHarness({ admitTabUpdates: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const host = startHost(harness);
+    await host.ready;
+
+    harness.listeners.tabCreated?.({ id: 141, url: 'about:blank', windowId: 16 });
+    harness.listeners.tabUpdated?.(
+      141,
+      { url: 'about:blank' },
+      { url: 'about:blank', windowId: 16 }
+    );
+    harness.listeners.tabUpdated?.(141, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 16 });
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(1);
+    });
+    expect(harness.removeTab).toHaveBeenCalledWith(141);
+    host.stop();
+  });
+
+  it('does not admit pairing while navigation targets cannot be observed and offers the permission', async () => {
+    const direct = createHarness({ admitTabUpdates: false, webNavigation: false });
+    direct.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const directHost = startHost(direct);
+    await directHost.ready;
+
+    direct.listeners.tabCreated?.({ id: 142, pendingUrl: PAIRING_URL, url: '', windowId: 17 });
+    direct.listeners.tabUpdated?.(142, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 17 });
+    direct.listeners.tabCreated?.({ id: 144, url: PAIRING_URL, windowId: 19 });
+    direct.listeners.tabUpdated?.(144, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 19 });
+
+    const blank = createHarness({ admitTabUpdates: false, webNavigation: false });
+    blank.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const blankHost = startHost(blank);
+    await blankHost.ready;
+
+    blank.listeners.tabCreated?.({ id: 143, url: 'about:blank', windowId: 18 });
+    blank.listeners.tabUpdated?.(143, { url: 'about:blank' }, { url: 'about:blank', windowId: 18 });
+    blank.listeners.tabUpdated?.(143, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 18 });
+
+    await vi.waitFor(async () => {
+      await expect(loadPairingNotice(direct.storage)).resolves.toBe('permission_required');
+      await expect(loadPairingNotice(blank.storage)).resolves.toBe('permission_required');
+    });
+    expect(blank.removeTab).not.toHaveBeenCalled();
+    expect(direct.removeTab).not.toHaveBeenCalled();
+    expect(direct.sockets).toHaveLength(0);
+    expect(blank.sockets).toHaveLength(0);
+    expect(direct.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();
+    expect(blank.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();
+    directHost.stop();
+    blankHost.stop();
+  });
+
+  it('observes page-opened tabs once navigation observation is granted after startup', async () => {
+    const harness = createHarness({ admitTabUpdates: false, webNavigation: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    let available = false;
+    const host = startLocalAgentsHost({
+      ...harness.hostOptions,
+      alarms: harness.alarms,
+      commands: harness.commands,
+      resolveWebNavigation: () => (available ? harness.webNavigation : undefined),
+      runtime: harness.runtime,
+      tabs: harness.tabs,
+    });
+    await host.ready;
+
+    harness.listeners.tabCreated?.({ id: 145, pendingUrl: PAIRING_URL, url: '', windowId: 19 });
+    harness.listeners.tabUpdated?.(145, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 19 });
+    await flushTasks();
+    expect(harness.removeTab).not.toHaveBeenCalled();
+    expect(harness.sockets).toHaveLength(0);
+
+    available = true;
+    harness.listeners.permissionsAdded?.({ permissions: ['webNavigation'] });
+
+    harness.listeners.navigationTargetCreated?.({
+      sourceFrameId: 0,
+      sourceTabId: 9,
+      tabId: 146,
+    });
+    harness.listeners.tabCreated?.({ id: 146, pendingUrl: PAIRING_URL, url: '', windowId: 20 });
+    harness.listeners.tabUpdated?.(146, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 20 });
+
+    harness.listeners.tabCreated?.({ id: 147, pendingUrl: PAIRING_URL, url: '', windowId: 21 });
+    harness.listeners.tabUpdated?.(147, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 21 });
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(1);
+    });
+    expect(harness.removeTab).not.toHaveBeenCalledWith(146);
+    expect(harness.removeTab).toHaveBeenCalledWith(147);
+    host.stop();
+  });
+
+  it('stops tracking fresh tabs when navigation observation is revoked and restores it on grant', async () => {
+    const harness = createHarness({ admitTabUpdates: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    let available = true;
+    const host = startLocalAgentsHost({
+      ...harness.hostOptions,
+      alarms: harness.alarms,
+      commands: harness.commands,
+      resolveWebNavigation: () => (available ? harness.webNavigation : undefined),
+      runtime: harness.runtime,
+      tabs: harness.tabs,
+    });
+    await host.ready;
+
+    available = false;
+    harness.listeners.permissionsRemoved?.({ permissions: ['webNavigation'] });
+    expect(harness.listeners.navigationTargetCreated).toBeUndefined();
+
+    harness.listeners.tabCreated?.({ id: 160, pendingUrl: PAIRING_URL, url: '', windowId: 30 });
+    harness.listeners.tabUpdated?.(160, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 30 });
+    await vi.waitFor(async () => {
+      await expect(loadPairingNotice(harness.storage)).resolves.toBe('permission_required');
+    });
+    expect(harness.removeTab).not.toHaveBeenCalled();
+    expect(harness.sockets).toHaveLength(0);
+
+    available = true;
+    harness.listeners.permissionsAdded?.({ permissions: ['webNavigation'] });
+    expect(harness.listeners.navigationTargetCreated).toBeDefined();
+
+    harness.listeners.navigationTargetCreated?.({
+      sourceFrameId: 0,
+      sourceTabId: 9,
+      tabId: 161,
+    });
+    harness.listeners.tabCreated?.({ id: 161, pendingUrl: PAIRING_URL, url: '', windowId: 31 });
+    harness.listeners.tabUpdated?.(161, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 31 });
+
+    harness.listeners.tabCreated?.({ id: 162, pendingUrl: PAIRING_URL, url: '', windowId: 32 });
+    harness.listeners.tabUpdated?.(162, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 32 });
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(1);
+    });
+    expect(harness.removeTab).not.toHaveBeenCalledWith(161);
+    expect(harness.removeTab).toHaveBeenCalledWith(162);
+    host.stop();
   });
 
   it('refuses pairing in popup windows and when the window lookup fails', async () => {
@@ -2497,10 +2775,30 @@ describe('fresh-tab pairing admission', () => {
 
     for (const harness of [popup, failed]) {
       expect(harness.removeTab).not.toHaveBeenCalled();
-      await expect(loadPairingNotice(harness.storage)).resolves.toBeNull();
     }
+    await expect(loadPairingNotice(popup.storage)).resolves.toBeNull();
+    await expect(loadPairingNotice(failed.storage)).resolves.toBeNull();
     popupHost.stop();
     failedHost.stop();
+  });
+
+  it('shows the invalid notice for a broken link in a fresh normal window', async () => {
+    const harness = createHarness({ admitTabUpdates: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const host = startHost(harness);
+    await host.ready;
+
+    harness.listeners.tabCreated?.({ id: 138, url: 'about:blank', windowId: 15 });
+    harness.listeners.tabUpdated?.(138, { url: BROKEN_URL }, { url: BROKEN_URL, windowId: 15 });
+
+    await vi.waitFor(async () => {
+      await expect(loadPairingNotice(harness.storage)).resolves.toBe('invalid');
+    });
+    expect(harness.windows.get).toHaveBeenCalledWith(15);
+    expect(harness.removeTab).toHaveBeenCalledWith(138);
+    expect(harness.sockets).toHaveLength(0);
+    expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();
+    host.stop();
   });
 
   it('forgets fresh tabs when they are removed or the host stops', async () => {

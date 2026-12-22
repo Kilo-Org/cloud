@@ -428,7 +428,11 @@ describe('paid seat coverage webhook dispatch', () => {
         expect(handlePaidSeatCoverageDisputeEvent).toHaveBeenCalledWith({
           charge: expect.objectContaining({ id: 'ch_seat_webhook' }),
           eventCreated,
+          ...(type === 'charge.dispute.created' ? { invoice: null } : {}),
         });
+        expect(getStripeChargeInvoice).toHaveBeenCalledTimes(
+          type === 'charge.dispute.created' ? 1 : 0
+        );
       } finally {
         retrieveCharge.mockRestore();
       }

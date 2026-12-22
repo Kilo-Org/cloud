@@ -962,6 +962,7 @@ export async function handlePaidSeatCoverageDisputeEvent(params: {
   charge: Pick<Stripe.Charge, 'id' | 'customer' | 'payment_intent'> | null;
   eventCreated: number;
   stripe?: Stripe;
+  invoice?: Stripe.Invoice | null;
 }): Promise<void> {
   const { charge } = params;
   if (!charge) return;
@@ -969,7 +970,8 @@ export async function handlePaidSeatCoverageDisputeEvent(params: {
   let invoice: Stripe.Invoice | null;
   try {
     stripe = params.stripe ?? (await getStripeClient());
-    invoice = await getStripeChargeInvoice(stripe, charge);
+    invoice =
+      params.invoice !== undefined ? params.invoice : await getStripeChargeInvoice(stripe, charge);
   } catch (error) {
     logPaidSeatCoverageFailure({ operation: 'dispute', objectId: charge.id, error });
     throw error;

@@ -5326,7 +5326,11 @@ describe('getStripeInvoicesPage', () => {
         const result = await stripe.getStripeInvoicesPage('cus_page_test');
 
         expect(listSpy).toHaveBeenCalledWith(
-          expect.objectContaining({ customer: 'cus_page_test', limit: 25 })
+          expect.objectContaining({
+            customer: 'cus_page_test',
+            limit: 25,
+            expand: ['data.lines.data'],
+          })
         );
         expect(result.hasMore).toBe(true);
         expect(result.entries).toHaveLength(2);
@@ -5409,6 +5413,36 @@ describe('getStripeInvoicesPage', () => {
         expect(result.hasMore).toBe(false);
         expect(result.entries).toEqual([]);
         expect(result.nextCursor).toBeNull();
+
+        listSpy.mockRestore();
+      });
+    } finally {
+      jest.resetModules();
+    }
+  });
+});
+
+describe('getStripeInvoices', () => {
+  test('getStripeInvoices expands only invoice lines', async () => {
+    try {
+      jest.resetModules();
+      await jest.isolateModulesAsync(async () => {
+        const stripe = await import('@/lib/stripe');
+        const client = await (
+          await import('@kilocode/web-shared/lib/stripe-client')
+        ).getStripeClient();
+
+        const listSpy = jest.spyOn(client.invoices, 'list').mockResolvedValue({
+          data: [],
+        } as unknown as Awaited<ReturnType<typeof client.invoices.list>>);
+
+        await stripe.getStripeInvoices('cus_list_test');
+
+        expect(listSpy).toHaveBeenCalledWith({
+          customer: 'cus_list_test',
+          limit: 100,
+          expand: ['data.lines.data'],
+        });
 
         listSpy.mockRestore();
       });

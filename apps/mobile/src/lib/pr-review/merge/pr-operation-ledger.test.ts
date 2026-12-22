@@ -29,6 +29,13 @@ function trpcError(code: string, message: string): Error {
 }
 
 describe('isPrOperationPersistenceFailed', () => {
+  it('pins the canonical PR operation-ledger wire markers', () => {
+    expect(PR_OPERATION_AMBIGUOUS_MESSAGE).toBe("Couldn't confirm — check the PR before retrying.");
+    expect(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE).toBe(
+      'We could not record this action. Please try again later.'
+    );
+  });
+
   it('detects the persistence-failure marker distinctly from the other markers', () => {
     expect(isPrOperationPersistenceFailed(PERSISTENCE_FAILED)).toBe(true);
     expect(isPrOperationPersistenceFailed(AMBIGUOUS)).toBe(false);

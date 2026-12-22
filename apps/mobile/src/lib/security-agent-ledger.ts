@@ -14,6 +14,7 @@
 
 import { i18n } from '@/i18n';
 import {
+  SECURITY_AMBIGUOUS_MESSAGE,
   SECURITY_ANALYSIS_REJECTED_MESSAGE,
   SECURITY_CONFIG_CONFLICT_CODE,
   SECURITY_REMEDIATION_REJECTED_MESSAGE,
@@ -24,6 +25,11 @@ import {
   securitySyncPreconditionForCode,
 } from '@kilocode/app-shared/security-agent';
 import {
+  OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_LEDGER_SETTLE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
+import {
   isOperationInProgress,
   OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
 } from '@/lib/operation-markers';
@@ -32,20 +38,21 @@ import { isTrialExpiredRefusal, knownServerErrorCopyKey } from '@/lib/server-err
 import { trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
+// Shared wire markers: the generic ledger sentences come from
+// `@kilocode/session-ingest-contracts`, and the security-specific ambiguous
+// sentence from `@kilocode/app-shared/security-agent`. Re-exported under their
+// existing names for backward compatibility.
 /** A settled `failed` row replayed under the same key: no recovery, fresh key. */
-export const SECURITY_OPERATION_REPLAY_FAILED_MESSAGE =
-  'This action did not complete. Please try again.';
+export const SECURITY_OPERATION_REPLAY_FAILED_MESSAGE = OPERATION_REPLAY_FAILED_MESSAGE;
 // Ambiguous transport outcome: the Worker may have accepted the command, so the
 // server reconciles a same-key retry instead of re-submitting blind.
-export const SECURITY_AMBIGUOUS_MESSAGE =
-  "Couldn't confirm — check the security review before retrying.";
+export { SECURITY_AMBIGUOUS_MESSAGE };
 // Confirmed outcome whose settle failed: a same-key retry re-records it.
-export const SECURITY_LEDGER_SETTLE_FAILED_MESSAGE =
-  'The action completed, but we could not record the result. Please try again.';
+export const SECURITY_LEDGER_SETTLE_FAILED_MESSAGE = OPERATION_LEDGER_SETTLE_FAILED_MESSAGE;
 // The ambiguous outcome could not be recorded as reconcile-pending, so the
 // same-key retry guarantee does not hold; the next submit needs a fresh key.
 export const SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
+  OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE;
 // The manual-sync Worker URL or internal secret is unset server-side, so no
 // resubmit can succeed until the deployment is reconfigured. The sentence is
 // shared with the server (stable-error-messages); re-exported so existing

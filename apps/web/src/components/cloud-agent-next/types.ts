@@ -9,6 +9,10 @@
  */
 
 import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
+import {
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_IN_PROGRESS_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 
 import type { AssociatedPr } from './utils/github-pr-link';
@@ -253,7 +257,8 @@ export function isCloudSessionCreationInProgressError(error: unknown): boolean {
   return (
     error.data.code === 'CONFLICT' &&
     'message' in error &&
-    (error.message === 'creation_in_progress' || error.message === 'operation_in_progress')
+    (error.message === CREATION_IN_PROGRESS_MESSAGE ||
+      error.message === OPERATION_IN_PROGRESS_MESSAGE)
   );
 }
 
@@ -265,7 +270,8 @@ export function isAmbiguousCloudSessionCreationError(error: unknown): boolean {
   if (error.data.code === 'CONFLICT') {
     return (
       'message' in error &&
-      (error.message === 'creation_in_progress' || error.message === 'operation_in_progress')
+      (error.message === CREATION_IN_PROGRESS_MESSAGE ||
+        error.message === OPERATION_IN_PROGRESS_MESSAGE)
     );
   }
 

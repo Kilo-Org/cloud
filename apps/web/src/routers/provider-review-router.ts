@@ -31,7 +31,18 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
 import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
-import { prIntentFingerprint, type PrLedgerIntent } from '@kilocode/app-shared/pr-review';
+import {
+  prIntentFingerprint,
+  prOperationAmbiguousMessage,
+  type PrLedgerIntent,
+} from '@kilocode/app-shared/pr-review';
+import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_LEDGER_SETTLE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
 import {
   providerPrRefKey,
   providerPrTerm,
@@ -416,18 +427,6 @@ async function providerCall<T>(work: () => Promise<T>): Promise<T> {
 const PROVIDER_LEDGER_DOMAIN = 'pr' as const;
 const PROVIDER_LEDGER_LEASE_SECONDS = 120;
 
-const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
-const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
-const PROVIDER_REPLAY_FAILED_MESSAGE = 'This action did not complete. Please try again.';
-// The provider effect committed but the settle failed: the row is still
-// non-terminal, so a success receipt would falsely claim a retry-safe replay.
-const PROVIDER_LEDGER_SETTLE_FAILED_MESSAGE =
-  'The action completed, but we could not record the result. Please try again.';
-// The reconcile-pending write failed, so the ambiguous marker's promise (a
-// same-key retry reconciles instead of re-executing) does not hold.
-const PROVIDER_LEDGER_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
-
 /**
  * The provider ledger resource identity: the s1 canonical ref key (platform
  * + normalized instance origin + repository path + number — so a GitLab
@@ -481,7 +480,7 @@ function bitbucketFingerprintInput(
 function ambiguousProviderError(platform: ProviderPrPlatform): TRPCError {
   return new TRPCError({
     code: 'CONFLICT',
-    message: `Couldn't confirm — check the ${providerPrTerm(platform)} before retrying.`,
+    message: prOperationAmbiguousMessage(providerPrTerm(platform)),
   });
 }
 
@@ -576,7 +575,7 @@ async function settleCompletedProviderRow(
     );
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
-      message: PROVIDER_LEDGER_SETTLE_FAILED_MESSAGE,
+      message: OPERATION_LEDGER_SETTLE_FAILED_MESSAGE,
       cause: error,
     });
   }
@@ -635,7 +634,7 @@ async function failProviderRowAmbiguous(
     );
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
-      message: PROVIDER_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+      message: OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE,
       cause: error,
     });
   }
@@ -730,7 +729,7 @@ function replaySettledProviderRow<T>(row: OperationLedgerRow): ReplayedResult<T>
   // non-retryable typed rejection so the client starts a fresh intent.
   throw new TRPCError({
     code: 'BAD_REQUEST',
-    message: PROVIDER_REPLAY_FAILED_MESSAGE,
+    message: OPERATION_REPLAY_FAILED_MESSAGE,
   });
 }
 

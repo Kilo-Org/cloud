@@ -30,7 +30,6 @@ import { PageLayout } from '@/components/PageLayout';
 import { ProfileOrganizationsSection } from '@/components/profile/ProfileOrganizationsSection';
 import { ProfileKiloPassSection } from '@/components/profile/ProfileKiloPassSection';
 import { CreateKilocodeOrgButton } from '@/components/dev/CreateKilocodeOrgButton';
-import { isFeatureFlagEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { UserProfileCard } from '@/components/profile/UserProfileCard';
 import { getContributorChampionProfileBadgeForUser } from '@/lib/contributor-champions/service';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
@@ -65,14 +64,12 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   });
   const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
 
-  const isDevelopment = process.env.NODE_ENV === 'development';
   const [
     sessionRef,
     sandboxAccess,
     legacyKiloToken,
     paymentsSummary,
     oauthDisplayNames,
-    isKiloPassUiEnabled,
     orgs,
     contributorChampionBadge,
   ] = await Promise.all([
@@ -83,7 +80,6 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     summarizeUserPayments(user.id),
     getOAuthDisplayNames(user.id),
-    isDevelopment ? Promise.resolve(true) : isFeatureFlagEnabled('kilo-pass-ui', user.id),
     getUserOrganizationsWithSeats(user.id),
     getContributorChampionProfileBadgeForUser({ userId: user.id }),
   ]);
@@ -124,7 +120,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         </Card>
       </div>
 
-      {isKiloPassUiEnabled && <ProfileKiloPassSection />}
+      <ProfileKiloPassSection />
 
       <ProfileOrganizationsSection orgs={orgs} />
 

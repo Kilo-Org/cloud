@@ -1,5 +1,5 @@
 {
-  "id": "87c6f380-60ad-42db-bb87-b928980a92ae",
+  "id": "8a698cfa-dce7-4883-aedd-790a15fe8745",
   "prevId": "eb19ac71-8cd2-4a61-83c2-a370f230de4e",
   "version": "7",
   "dialect": "postgresql",
@@ -378,7 +378,7 @@
         },
         "factory_profile_publication_confirmed_status": {
           "name": "factory_profile_publication_confirmed_status",
-          "value": "\"factory\".\"configuration_profile_publications\".\"status\" <> 'confirmed' or \"factory\".\"configuration_profile_publications\".\"confirmed_revision_id\" = \"factory\".\"configuration_profile_publications\".\"revision_id\""
+          "value": "\"factory\".\"configuration_profile_publications\".\"status\" <> 'confirmed' or \"factory\".\"configuration_profile_publications\".\"confirmed_revision_id\" is not distinct from \"factory\".\"configuration_profile_publications\".\"revision_id\""
         }
       },
       "isRLSEnabled": false

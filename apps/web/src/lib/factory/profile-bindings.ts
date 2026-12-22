@@ -84,16 +84,58 @@ function toBindingResponse(input: {
   };
 }
 
-async function removeBindingState(tx: FactoryTransaction, configurationId: string): Promise<void> {
+class StaleBindingConflictError extends Error {}
+
+async function replaceObservedStaleBindingState(
+  tx: FactoryTransaction,
+  input: { configurationId: string; ownerId: string; profileId: string }
+): Promise<void> {
+  const [locked] = await tx
+    .select({ configurationId: configurationProfileBindings.configurationId })
+    .from(configurationProfileBindings)
+    .where(
+      and(
+        eq(configurationProfileBindings.configurationId, input.configurationId),
+        eq(configurationProfileBindings.ownerId, input.ownerId),
+        eq(configurationProfileBindings.profileId, input.profileId),
+        eq(configurationProfileBindings.status, 'connected')
+      )
+    )
+    .limit(1)
+    .for('update');
+  if (!locked) throw new StaleBindingConflictError();
+
   await tx
     .delete(configurationProfilePublications)
-    .where(eq(configurationProfilePublications.configurationId, configurationId));
+    .where(eq(configurationProfilePublications.configurationId, input.configurationId));
   await tx
     .delete(configurationProfileManagedItems)
-    .where(eq(configurationProfileManagedItems.configurationId, configurationId));
+    .where(eq(configurationProfileManagedItems.configurationId, input.configurationId));
   await tx
     .delete(configurationProfileBindings)
-    .where(eq(configurationProfileBindings.configurationId, configurationId));
+    .where(
+      and(
+        eq(configurationProfileBindings.configurationId, input.configurationId),
+        eq(configurationProfileBindings.ownerId, input.ownerId),
+        eq(configurationProfileBindings.profileId, input.profileId),
+        eq(configurationProfileBindings.status, 'connected')
+      )
+    );
+}
+
+async function deletePendingBinding(
+  db: FactoryDatabase,
+  input: { configurationId: string; profileId: string }
+): Promise<void> {
+  await db
+    .delete(configurationProfileBindings)
+    .where(
+      and(
+        eq(configurationProfileBindings.configurationId, input.configurationId),
+        eq(configurationProfileBindings.profileId, input.profileId),
+        eq(configurationProfileBindings.status, 'pending_create')
+      )
+    );
 }
 
 function bindingInsertError(error: unknown): FactoryProfileBindingError | null {
@@ -171,11 +213,68 @@ async function finalizePendingCreate(input: {
   }
 }
 
-async function ensureStaleBindingReplaced(
-  tx: FactoryTransaction,
-  configurationId: string
-): Promise<void> {
-  await removeBindingState(tx, configurationId);
+async function recoverPendingCreate(input: {
+  db: FactoryDatabase;
+  store: FactoryProfileStore;
+  ownerId: string;
+  configuration: ConfigurationForBinding;
+  idempotencyKey: string;
+  request: unknown;
+  profileId: string;
+  profileName: string;
+}): Promise<BindFactoryConfigurationProfileResult> {
+  const lookup = await input.store.lookupPersonalProfile(input.profileId);
+  if (lookup.status === 'found') {
+    return await finalizePendingCreate({
+      db: input.db,
+      ownerId: input.ownerId,
+      configuration: input.configuration,
+      idempotencyKey: input.idempotencyKey,
+      request: input.request,
+      profileId: input.profileId,
+      profileName: lookup.profile.name,
+    });
+  }
+  if (lookup.status === 'organization') {
+    return { status: 'error', error: 'unavailable' };
+  }
+
+  const created = await input.store.createPersonalProfile({
+    id: input.profileId,
+    name: input.profileName,
+  });
+  if (created.status === 'created') {
+    return await finalizePendingCreate({
+      db: input.db,
+      ownerId: input.ownerId,
+      configuration: input.configuration,
+      idempotencyKey: input.idempotencyKey,
+      request: input.request,
+      profileId: created.profile.id,
+      profileName: created.profile.name,
+    });
+  }
+
+  const relookup = await input.store.lookupPersonalProfile(input.profileId);
+  if (relookup.status === 'found') {
+    return await finalizePendingCreate({
+      db: input.db,
+      ownerId: input.ownerId,
+      configuration: input.configuration,
+      idempotencyKey: input.idempotencyKey,
+      request: input.request,
+      profileId: input.profileId,
+      profileName: relookup.profile.name,
+    });
+  }
+  await deletePendingBinding(input.db, {
+    configurationId: input.configuration.id,
+    profileId: input.profileId,
+  });
+  return {
+    status: 'error',
+    error: created.status === 'name_conflict' ? 'profile_name_conflict' : 'profile_limit_reached',
+  };
 }
 
 export async function bindFactoryConfigurationProfile(input: {
@@ -234,64 +333,22 @@ export async function bindFactoryConfigurationProfile(input: {
     )
     .limit(1);
 
-  let replaceStaleBinding = false;
+  let staleProfileId: string | null = null;
   if (existingBinding) {
     if (existingBinding.status === 'pending_create') {
       if (
         'create' in input.choice &&
         input.choice.create.name === existingBinding.pendingProfileName
       ) {
-        const lookup = await input.store.lookupPersonalProfile(existingBinding.profileId);
-        if (lookup.status === 'found') {
-          return await finalizePendingCreate({
-            db: input.db,
-            ownerId: input.ownerId,
-            configuration,
-            idempotencyKey: input.idempotencyKey,
-            request,
-            profileId: existingBinding.profileId,
-            profileName: lookup.profile.name,
-          });
-        }
-        if (lookup.status === 'organization') {
-          return { status: 'error', error: 'unavailable' };
-        }
-        const created = await input.store.createPersonalProfile({
-          id: existingBinding.profileId,
-          name: input.choice.create.name,
-        });
-        if (created.status === 'name_conflict') {
-          await input.db
-            .delete(configurationProfileBindings)
-            .where(
-              and(
-                eq(configurationProfileBindings.configurationId, input.configurationId),
-                eq(configurationProfileBindings.profileId, existingBinding.profileId),
-                eq(configurationProfileBindings.status, 'pending_create')
-              )
-            );
-          return { status: 'error', error: 'profile_name_conflict' };
-        }
-        if (created.status === 'limit_reached') {
-          await input.db
-            .delete(configurationProfileBindings)
-            .where(
-              and(
-                eq(configurationProfileBindings.configurationId, input.configurationId),
-                eq(configurationProfileBindings.profileId, existingBinding.profileId),
-                eq(configurationProfileBindings.status, 'pending_create')
-              )
-            );
-          return { status: 'error', error: 'profile_limit_reached' };
-        }
-        return await finalizePendingCreate({
+        return await recoverPendingCreate({
           db: input.db,
+          store: input.store,
           ownerId: input.ownerId,
           configuration,
           idempotencyKey: input.idempotencyKey,
           request,
-          profileId: created.profile.id,
-          profileName: created.profile.name,
+          profileId: existingBinding.profileId,
+          profileName: input.choice.create.name,
         });
       }
       return { status: 'error', error: 'configuration_already_bound' };
@@ -301,7 +358,7 @@ export async function bindFactoryConfigurationProfile(input: {
     if (boundLookup.status !== 'missing') {
       return { status: 'error', error: 'configuration_already_bound' };
     }
-    replaceStaleBinding = true;
+    staleProfileId = existingBinding.profileId;
   }
 
   if ('connect' in input.choice) {
@@ -326,8 +383,12 @@ export async function bindFactoryConfigurationProfile(input: {
         ...idempotency,
         responseSchema: factoryProfileBindingResponseSchema,
         write: async tx => {
-          if (replaceStaleBinding) {
-            await ensureStaleBindingReplaced(tx, input.configurationId);
+          if (staleProfileId) {
+            await replaceObservedStaleBindingState(tx, {
+              configurationId: input.configurationId,
+              ownerId: input.ownerId,
+              profileId: staleProfileId,
+            });
           }
           const [binding] = await tx
             .insert(configurationProfileBindings)
@@ -368,6 +429,9 @@ export async function bindFactoryConfigurationProfile(input: {
         ? { status: 'error', error: 'idempotency_conflict' }
         : result;
     } catch (error) {
+      if (error instanceof StaleBindingConflictError) {
+        return { status: 'error', error: 'configuration_already_bound' };
+      }
       const bindingError = bindingInsertError(error);
       if (bindingError) return { status: 'error', error: bindingError };
       throw error;
@@ -381,8 +445,12 @@ export async function bindFactoryConfigurationProfile(input: {
   const profileId = randomUUID();
   try {
     await input.db.transaction(async tx => {
-      if (replaceStaleBinding) {
-        await ensureStaleBindingReplaced(tx, input.configurationId);
+      if (staleProfileId) {
+        await replaceObservedStaleBindingState(tx, {
+          configurationId: input.configurationId,
+          ownerId: input.ownerId,
+          profileId: staleProfileId,
+        });
       }
       await tx.insert(configurationProfileBindings).values({
         configurationId: input.configurationId,
@@ -393,47 +461,56 @@ export async function bindFactoryConfigurationProfile(input: {
       });
     });
   } catch (error) {
+    if (error instanceof StaleBindingConflictError) {
+      return { status: 'error', error: 'configuration_already_bound' };
+    }
     const bindingError = bindingInsertError(error);
+    if (bindingError === 'configuration_already_bound') {
+      const replay = await checkFactoryIdempotentWrite(idempotency);
+      if (replay.status === 'replayed') return replay;
+      if (replay.status === 'conflict') {
+        return { status: 'error', error: 'idempotency_conflict' };
+      }
+      const [existing] = await input.db
+        .select()
+        .from(configurationProfileBindings)
+        .where(
+          and(
+            eq(configurationProfileBindings.configurationId, input.configurationId),
+            eq(configurationProfileBindings.ownerId, input.ownerId)
+          )
+        )
+        .limit(1);
+      if (
+        existing &&
+        existing.status === 'pending_create' &&
+        existing.pendingProfileName === createChoice.name
+      ) {
+        return await recoverPendingCreate({
+          db: input.db,
+          store: input.store,
+          ownerId: input.ownerId,
+          configuration,
+          idempotencyKey: input.idempotencyKey,
+          request,
+          profileId: existing.profileId,
+          profileName: createChoice.name,
+        });
+      }
+      return { status: 'error', error: 'configuration_already_bound' };
+    }
     if (bindingError) return { status: 'error', error: bindingError };
     throw error;
   }
 
-  const created = await input.store.createPersonalProfile({
-    id: profileId,
-    name: createChoice.name,
-  });
-  if (created.status === 'name_conflict') {
-    await input.db
-      .delete(configurationProfileBindings)
-      .where(
-        and(
-          eq(configurationProfileBindings.configurationId, input.configurationId),
-          eq(configurationProfileBindings.profileId, profileId),
-          eq(configurationProfileBindings.status, 'pending_create')
-        )
-      );
-    return { status: 'error', error: 'profile_name_conflict' };
-  }
-  if (created.status === 'limit_reached') {
-    await input.db
-      .delete(configurationProfileBindings)
-      .where(
-        and(
-          eq(configurationProfileBindings.configurationId, input.configurationId),
-          eq(configurationProfileBindings.profileId, profileId),
-          eq(configurationProfileBindings.status, 'pending_create')
-        )
-      );
-    return { status: 'error', error: 'profile_limit_reached' };
-  }
-
-  return await finalizePendingCreate({
+  return await recoverPendingCreate({
     db: input.db,
+    store: input.store,
     ownerId: input.ownerId,
     configuration,
     idempotencyKey: input.idempotencyKey,
     request,
-    profileId: created.profile.id,
-    profileName: created.profile.name,
+    profileId,
+    profileName: createChoice.name,
   });
 }

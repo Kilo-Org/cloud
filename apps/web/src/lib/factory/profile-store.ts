@@ -16,7 +16,11 @@ import {
   type ProfileSkillResponse,
   type SecretEncryption,
 } from '@kilocode/cloud-agent-profile';
-import { getUniqueViolationConstraint, isProfileNameUniqueConstraint } from '@/lib/db-errors';
+import {
+  getUniqueViolationConstraint,
+  isProfileNameUniqueConstraint,
+  isUniqueViolation,
+} from '@/lib/db-errors';
 
 export type FactoryPersonalProfile = {
   id: string;
@@ -80,6 +84,25 @@ export function createCloudProfileStore(input: {
 }): FactoryProfileStore {
   const owner: ProfileOwner = { type: 'user', id: input.ownerId };
 
+  async function lookupPersonalProfile(profileId: string): Promise<FactoryProfileLookup> {
+    const [profile] = await input.db
+      .select({
+        id: agent_environment_profiles.id,
+        name: agent_environment_profiles.name,
+        ownedByUserId: agent_environment_profiles.owned_by_user_id,
+        ownedByOrganizationId: agent_environment_profiles.owned_by_organization_id,
+      })
+      .from(agent_environment_profiles)
+      .where(eq(agent_environment_profiles.id, profileId))
+      .limit(1);
+    if (!profile) return { status: 'missing' };
+    if (profile.ownedByUserId === input.ownerId && profile.ownedByOrganizationId === null) {
+      return { status: 'found', profile: { id: profile.id, name: profile.name } };
+    }
+    if (profile.ownedByOrganizationId !== null) return { status: 'organization' };
+    return { status: 'missing' };
+  }
+
   return {
     async findPersonalProfileByName(name) {
       const [profile] = await input.db
@@ -95,24 +118,7 @@ export function createCloudProfileStore(input: {
       return profile ?? null;
     },
 
-    async lookupPersonalProfile(profileId) {
-      const [profile] = await input.db
-        .select({
-          id: agent_environment_profiles.id,
-          name: agent_environment_profiles.name,
-          ownedByUserId: agent_environment_profiles.owned_by_user_id,
-          ownedByOrganizationId: agent_environment_profiles.owned_by_organization_id,
-        })
-        .from(agent_environment_profiles)
-        .where(eq(agent_environment_profiles.id, profileId))
-        .limit(1);
-      if (!profile) return { status: 'missing' };
-      if (profile.ownedByUserId === input.ownerId && profile.ownedByOrganizationId === null) {
-        return { status: 'found', profile: { id: profile.id, name: profile.name } };
-      }
-      if (profile.ownedByOrganizationId !== null) return { status: 'organization' };
-      return { status: 'missing' };
-    },
+    lookupPersonalProfile,
 
     async createPersonalProfile({ id, name }) {
       try {
@@ -128,6 +134,12 @@ export function createCloudProfileStore(input: {
         if (isPreconditionFailed(error)) return { status: 'limit_reached' };
         if (isProfileNameUniqueConstraint(getUniqueViolationConstraint(error))) {
           return { status: 'name_conflict' };
+        }
+        if (isUniqueViolation(error)) {
+          const existing = await lookupPersonalProfile(id);
+          if (existing.status === 'found' && existing.profile.name === name) {
+            return { status: 'created', profile: existing.profile };
+          }
         }
         throw error;
       }

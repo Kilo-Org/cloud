@@ -38,7 +38,7 @@ CREATE TABLE "factory"."configuration_profile_publications" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "factory_profile_publication_owner" CHECK (length("factory"."configuration_profile_publications"."owner_id") > 0),
 	CONSTRAINT "factory_profile_publication_confirmed_pair" CHECK (("factory"."configuration_profile_publications"."confirmed_revision_id" is null) = ("factory"."configuration_profile_publications"."confirmed_at" is null)),
-	CONSTRAINT "factory_profile_publication_confirmed_status" CHECK ("factory"."configuration_profile_publications"."status" <> 'confirmed' or "factory"."configuration_profile_publications"."confirmed_revision_id" = "factory"."configuration_profile_publications"."revision_id")
+	CONSTRAINT "factory_profile_publication_confirmed_status" CHECK ("factory"."configuration_profile_publications"."status" <> 'confirmed' or "factory"."configuration_profile_publications"."confirmed_revision_id" is not distinct from "factory"."configuration_profile_publications"."revision_id")
 );
 --> statement-breakpoint
 ALTER TABLE "factory"."configuration_profile_bindings" ADD CONSTRAINT "configuration_profile_bindings_configuration_id_configurations_id_fk" FOREIGN KEY ("configuration_id") REFERENCES "factory"."configurations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint

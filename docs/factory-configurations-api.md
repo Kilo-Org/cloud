@@ -186,7 +186,8 @@ Required header: `Idempotency-Key`. Body is exactly one of:
 - `200`: stored binding response on an identical idempotent replay.
 - `400 invalid_request` / `invalid_idempotency_key`, `403 cross_origin_request`,
   `415 unsupported_media_type`, `413 payload_too_large`, admission/auth failures.
-- `404 not_found`: missing, invalid or foreign configuration/profile ID.
+- `404 not_found`: missing or foreign configuration/profile ID (a malformed path configuration ID also
+  returns `not_found`; a malformed body `profileId` returns `400 invalid_request`).
 - `409 configuration_already_bound`: this configuration already has a binding (or an unfinished
   create with a different name). A binding whose own profile no longer exists may be replaced by
   this route.
@@ -226,7 +227,8 @@ versions, revisions, task pins or the bound profile's default flag, and never la
   identity/read-back before applying the rest.
 - `400 invalid_request` / `invalid_idempotency_key`, `403 cross_origin_request`,
   `415 unsupported_media_type`, `413 payload_too_large`, admission/auth failures.
-- `404 not_found`: missing, invalid or foreign configuration/revision ID.
+- `404 not_found`: missing or foreign configuration/revision ID (a malformed path configuration ID
+  also returns `not_found`; a malformed body `revisionId` returns `400 invalid_request`).
 - `409 profile_not_bound`: no connected profile binding exists for this configuration.
 - `409 profile_deleted`: the bound profile no longer exists or is no longer owned by the caller.
 - `409 reconciliation_required`: an earlier `pending`/`partial` publication targets a different
@@ -274,12 +276,18 @@ curl -sS -X POST "$KILO_API_BASE/api/factory/configurations/$CONFIGURATION_ID/pu
   content (or delete the modified item, then re-add it with the expected name and content), then
   retry publish. Do not overwrite unrelated profile content.
 - `outside_edit` with `missing`: re-add the managed instruction `factory-prompt` or skill with the
-  selected name and last confirmed (or selected) content, or restore the deleted profile, then
-  retry publish. A deleted bound profile cannot be published; create or connect a replacement with
-  `POST .../profile` (allowed when the bound profile is missing).
-- `configuration_already_bound` / `profile_already_bound`: inspect the existing binding in the
-  journal/profile editor; only a configuration whose bound profile no longer exists can be bound
-  again through this API.
+  selected name and last confirmed (or selected) content, then retry publish. A deleted bound
+  profile cannot be published; create or connect a replacement with `POST .../profile` (allowed when
+  the bound profile is missing).
+- `configuration_already_bound`: this configuration already has a live binding, and the API does not
+  expose a binding read or unbind route. If the original bind response was lost, replay the original
+  bind request with its idempotency key to recover the profile ID/name; if the bound profile was
+  deleted, `POST .../profile` with a new create/connect request replaces the stale binding. To use a
+  different existing profile while the current bound profile still exists, use that profile from its
+  existing configuration or create/connect a separate dedicated profile for a new configuration.
+- `profile_already_bound`: the target profile is bound to another configuration; create or connect a
+  different dedicated personal profile for this configuration, or publish through the configuration
+  that owns the target profile. The API does not expose a binding lookup or unbind route.
 - `reconciliation_required`: publish the reported incomplete `revisionId` first; on success the
   previous attempt is fully reconciled and another revision can be published.
 - `partial`: fix the reported item/profile issue (for example a deleted profile or item that failed
@@ -412,7 +420,7 @@ from the shared auth layer and preserve their own status and JSON body shape (fo
 | 400 | `invalid_request`, `invalid_idempotency_key`, `invalid_cursor` (or preserved shared auth failure body) |
 | 400, 401, 403, 503 | Shared auth failure response body (preserved JSON such as `{ "success": false, "error": "..." }`; private no-store; may include retry metadata) |
 | 403 | `cross_origin_request` (browser-session write origin proof missing or mismatched) |
-| 404 | `not_found` (missing, foreign, or invalid IDs) or empty disabled/denied admission refusal |
+| 404 | `not_found` (missing or foreign IDs, or invalid path configuration ID; malformed body IDs return `400 invalid_request`) or empty disabled/denied admission refusal |
 | 409 | `stale_version`, `idempotency_conflict`, `configuration_already_bound`, `profile_already_bound`, `profile_not_personal`, `profile_name_conflict`, `profile_limit_reached`, `profile_not_bound`, `profile_deleted`, `reconciliation_required`, `name_collision`, `outside_edit` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` (browser-session write requires JSON) |

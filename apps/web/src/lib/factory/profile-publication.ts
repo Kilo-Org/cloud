@@ -1,4 +1,4 @@
-import { and, asc, eq, notInArray, or } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { MAX_PROFILE_INSTRUCTIONS, MAX_PROFILE_SKILLS } from '@kilocode/cloud-agent-profile';
 import { readFactoryConfigurationRevision } from './configurations';
@@ -407,6 +407,68 @@ function toResponse(input: {
   };
 }
 
+const MAX_PUBLICATION_PLANNING_ATTEMPTS = 3;
+
+type ObservedPublication = typeof configurationProfilePublications.$inferSelect;
+
+function publicationMatchesObserved(observed: ObservedPublication) {
+  return and(
+    eq(configurationProfilePublications.configurationId, observed.configurationId),
+    eq(configurationProfilePublications.ownerId, observed.ownerId),
+    eq(configurationProfilePublications.status, observed.status),
+    eq(configurationProfilePublications.revisionId, observed.revisionId),
+    observed.confirmedRevisionId === null
+      ? isNull(configurationProfilePublications.confirmedRevisionId)
+      : eq(configurationProfilePublications.confirmedRevisionId, observed.confirmedRevisionId),
+    observed.confirmedAt === null
+      ? isNull(configurationProfilePublications.confirmedAt)
+      : eq(configurationProfilePublications.confirmedAt, observed.confirmedAt),
+    eq(configurationProfilePublications.lastAttemptAt, observed.lastAttemptAt),
+    eq(configurationProfilePublications.updatedAt, observed.updatedAt)
+  );
+}
+
+async function claimPublicationAttempt(input: {
+  db: FactoryDatabase;
+  ownerId: string;
+  configurationId: string;
+  revisionId: string;
+  observed: ObservedPublication | undefined;
+  attemptStartedAt: Date;
+}): Promise<boolean> {
+  if (!input.observed) {
+    const inserted = await input.db
+      .insert(configurationProfilePublications)
+      .values({
+        configurationId: input.configurationId,
+        ownerId: input.ownerId,
+        revisionId: input.revisionId,
+        status: 'pending',
+        confirmedRevisionId: null,
+        confirmedAt: null,
+        lastAttemptAt: input.attemptStartedAt,
+        updatedAt: input.attemptStartedAt,
+      })
+      .onConflictDoNothing({
+        target: configurationProfilePublications.configurationId,
+      })
+      .returning({ configurationId: configurationProfilePublications.configurationId });
+    return inserted.length === 1;
+  }
+
+  const updated = await input.db
+    .update(configurationProfilePublications)
+    .set({
+      revisionId: input.revisionId,
+      status: 'pending',
+      lastAttemptAt: input.attemptStartedAt,
+      updatedAt: input.attemptStartedAt,
+    })
+    .where(publicationMatchesObserved(input.observed))
+    .returning({ configurationId: configurationProfilePublications.configurationId });
+  return updated.length === 1;
+}
+
 export async function publishFactoryConfigurationProfile(input: {
   db: FactoryDatabase;
   store: FactoryBlobStore;
@@ -444,133 +506,136 @@ export async function publishFactoryConfigurationProfile(input: {
   if (!targetRevision) return { status: 'error', error: { code: 'not_found' } };
   const targetProjection = projectFactoryConfigurationRevisionForProfile(targetRevision);
 
-  const [binding] = await input.db
-    .select()
-    .from(configurationProfileBindings)
-    .where(
-      and(
-        eq(configurationProfileBindings.configurationId, input.configurationId),
-        eq(configurationProfileBindings.ownerId, input.ownerId)
-      )
-    )
-    .limit(1);
-  if (!binding || binding.status !== 'connected') {
-    return { status: 'error', error: { code: 'profile_not_bound' } };
-  }
+  let prepared: {
+    binding: typeof configurationProfileBindings.$inferSelect;
+    plan: PublicationPlan;
+    managedItems: ManagedIdentityRow[];
+  } | null = null;
 
-  const [publication] = await input.db
-    .select()
-    .from(configurationProfilePublications)
-    .where(
-      and(
-        eq(configurationProfilePublications.configurationId, input.configurationId),
-        eq(configurationProfilePublications.ownerId, input.ownerId)
-      )
-    )
-    .limit(1);
-  const incompleteAttempt =
-    publication !== undefined &&
-    (publication.status === 'pending' || publication.status === 'partial');
-  if (incompleteAttempt && publication.revisionId !== input.revisionId) {
-    return {
-      status: 'error',
-      error: { code: 'reconciliation_required', revisionId: publication.revisionId },
-    };
-  }
-  const reconcileMode = incompleteAttempt;
-
-  const previousConfirmedRevisionId = publication?.confirmedRevisionId ?? null;
-  const previousProjection = previousConfirmedRevisionId
-    ? await (async () => {
-        const previousRevision = await readFactoryConfigurationRevision(
-          input.db,
-          input.store,
-          input.ownerId,
-          input.configurationId,
-          previousConfirmedRevisionId
-        );
-        if (!previousRevision) throw new Error('Factory configuration revision is unavailable');
-        return projectFactoryConfigurationRevisionForProfile(previousRevision);
-      })()
-    : null;
-
-  const profileLookup = await input.profileStore.lookupPersonalProfile(binding.profileId);
-  if (profileLookup.status !== 'found') {
-    return { status: 'error', error: { code: 'profile_deleted' } };
-  }
-
-  const [remoteInstructions, remoteSkills, managedRows] = await Promise.all([
-    input.profileStore.listInstructions(binding.profileId),
-    input.profileStore.listSkills(binding.profileId),
-    input.db
-      .select({
-        kind: configurationProfileManagedItems.kind,
-        name: configurationProfileManagedItems.name,
-        cloudId: configurationProfileManagedItems.cloudId,
-      })
-      .from(configurationProfileManagedItems)
-      .where(eq(configurationProfileManagedItems.configurationId, input.configurationId))
-      .orderBy(
-        asc(configurationProfileManagedItems.kind),
-        asc(configurationProfileManagedItems.name)
-      ),
-  ]);
-  const managedItems: ManagedIdentityRow[] = managedRows;
-
-  const planned = planProfilePublication({
-    target: targetProjection,
-    previous: previousProjection,
-    remoteInstructions,
-    remoteSkills,
-    managedItems,
-    reconcileMode,
-  });
-  if ('conflicts' in planned) {
-    const errorCode = planned.conflicts.some(conflict => conflict.reason === 'existing_unmanaged')
-      ? 'name_collision'
-      : 'outside_edit';
-    return {
-      status: 'error',
-      error: { code: errorCode, conflicts: planned.conflicts },
-    };
-  }
-  if (
-    !planFitsProfileCaps(planned.plan, {
-      instructions: remoteInstructions.length,
-      skills: remoteSkills.length,
-    })
+  for (
+    let planningAttempt = 0;
+    planningAttempt < MAX_PUBLICATION_PLANNING_ATTEMPTS;
+    planningAttempt += 1
   ) {
-    return { status: 'error', error: { code: 'profile_limit_reached' } };
+    const [binding] = await input.db
+      .select()
+      .from(configurationProfileBindings)
+      .where(
+        and(
+          eq(configurationProfileBindings.configurationId, input.configurationId),
+          eq(configurationProfileBindings.ownerId, input.ownerId)
+        )
+      )
+      .limit(1);
+    if (!binding || binding.status !== 'connected') {
+      return { status: 'error', error: { code: 'profile_not_bound' } };
+    }
+
+    const [publication] = await input.db
+      .select()
+      .from(configurationProfilePublications)
+      .where(
+        and(
+          eq(configurationProfilePublications.configurationId, input.configurationId),
+          eq(configurationProfilePublications.ownerId, input.ownerId)
+        )
+      )
+      .limit(1);
+    const incompleteAttempt =
+      publication !== undefined &&
+      (publication.status === 'pending' || publication.status === 'partial');
+    if (incompleteAttempt && publication.revisionId !== input.revisionId) {
+      return {
+        status: 'error',
+        error: { code: 'reconciliation_required', revisionId: publication.revisionId },
+      };
+    }
+    const reconcileMode = incompleteAttempt;
+
+    const previousConfirmedRevisionId = publication?.confirmedRevisionId ?? null;
+    const previousProjection = previousConfirmedRevisionId
+      ? await (async () => {
+          const previousRevision = await readFactoryConfigurationRevision(
+            input.db,
+            input.store,
+            input.ownerId,
+            input.configurationId,
+            previousConfirmedRevisionId
+          );
+          if (!previousRevision) throw new Error('Factory configuration revision is unavailable');
+          return projectFactoryConfigurationRevisionForProfile(previousRevision);
+        })()
+      : null;
+
+    const profileLookup = await input.profileStore.lookupPersonalProfile(binding.profileId);
+    if (profileLookup.status !== 'found') {
+      return { status: 'error', error: { code: 'profile_deleted' } };
+    }
+
+    const [remoteInstructions, remoteSkills, managedRows] = await Promise.all([
+      input.profileStore.listInstructions(binding.profileId),
+      input.profileStore.listSkills(binding.profileId),
+      input.db
+        .select({
+          kind: configurationProfileManagedItems.kind,
+          name: configurationProfileManagedItems.name,
+          cloudId: configurationProfileManagedItems.cloudId,
+        })
+        .from(configurationProfileManagedItems)
+        .where(eq(configurationProfileManagedItems.configurationId, input.configurationId))
+        .orderBy(
+          asc(configurationProfileManagedItems.kind),
+          asc(configurationProfileManagedItems.name)
+        ),
+    ]);
+    const managedItems: ManagedIdentityRow[] = managedRows;
+
+    const planned = planProfilePublication({
+      target: targetProjection,
+      previous: previousProjection,
+      remoteInstructions,
+      remoteSkills,
+      managedItems,
+      reconcileMode,
+    });
+    if ('conflicts' in planned) {
+      const errorCode = planned.conflicts.some(conflict => conflict.reason === 'existing_unmanaged')
+        ? 'name_collision'
+        : 'outside_edit';
+      return {
+        status: 'error',
+        error: { code: errorCode, conflicts: planned.conflicts },
+      };
+    }
+    if (
+      !planFitsProfileCaps(planned.plan, {
+        instructions: remoteInstructions.length,
+        skills: remoteSkills.length,
+      })
+    ) {
+      return { status: 'error', error: { code: 'profile_limit_reached' } };
+    }
+
+    const claimed = await claimPublicationAttempt({
+      db: input.db,
+      ownerId: input.ownerId,
+      configurationId: input.configurationId,
+      revisionId: input.revisionId,
+      observed: publication,
+      attemptStartedAt: new Date(),
+    });
+    if (!claimed) {
+      const replay = await checkFactoryIdempotentWrite(idempotency);
+      if (replay.status === 'replayed') return replay;
+      if (replay.status === 'conflict') {
+        return { status: 'error', error: { code: 'idempotency_conflict' } };
+      }
+      continue;
+    }
+    prepared = { binding, plan: planned.plan, managedItems };
   }
 
-  const attemptStartedAt = new Date();
-  const [attempt] = await input.db
-    .insert(configurationProfilePublications)
-    .values({
-      configurationId: input.configurationId,
-      ownerId: input.ownerId,
-      revisionId: input.revisionId,
-      status: 'pending',
-      confirmedRevisionId: publication?.confirmedRevisionId ?? null,
-      confirmedAt: publication?.confirmedAt ?? null,
-      lastAttemptAt: attemptStartedAt,
-      updatedAt: attemptStartedAt,
-    })
-    .onConflictDoUpdate({
-      target: configurationProfilePublications.configurationId,
-      set: {
-        revisionId: input.revisionId,
-        status: 'pending',
-        lastAttemptAt: attemptStartedAt,
-        updatedAt: attemptStartedAt,
-      },
-      setWhere: or(
-        eq(configurationProfilePublications.revisionId, input.revisionId),
-        notInArray(configurationProfilePublications.status, ['pending', 'partial'])
-      ),
-    })
-    .returning({ configurationId: configurationProfilePublications.configurationId });
-  if (!attempt) {
+  if (!prepared) {
     const [current] = await input.db
       .select({ revisionId: configurationProfilePublications.revisionId })
       .from(configurationProfilePublications)
@@ -584,6 +649,7 @@ export async function publishFactoryConfigurationProfile(input: {
       },
     };
   }
+  const { binding, plan, managedItems } = prepared;
 
   const managedInstruction =
     managedItems.find(
@@ -594,7 +660,7 @@ export async function publishFactoryConfigurationProfile(input: {
     managedItems.filter(item => item.kind === 'skill').map(item => [item.name, item.cloudId])
   );
 
-  if (planned.plan.instruction.type === 'create') {
+  if (plan.instruction.type === 'create') {
     try {
       const created = await input.profileStore.createInstruction(binding.profileId, {
         name: FACTORY_PROFILE_INSTRUCTION_NAME,
@@ -604,22 +670,20 @@ export async function publishFactoryConfigurationProfile(input: {
     } catch {
       finalInstructionId = null;
     }
-  } else if (planned.plan.instruction.type === 'update') {
+  } else if (plan.instruction.type === 'update') {
     try {
-      await input.profileStore.updateInstruction(
-        binding.profileId,
-        planned.plan.instruction.cloudId,
-        { content: targetProjection.instruction.content }
-      );
+      await input.profileStore.updateInstruction(binding.profileId, plan.instruction.cloudId, {
+        content: targetProjection.instruction.content,
+      });
     } catch {
       // Read-back verifies the write and reports a partial result.
     }
-    finalInstructionId = planned.plan.instruction.cloudId;
+    finalInstructionId = plan.instruction.cloudId;
   } else {
-    finalInstructionId = planned.plan.instruction.cloudId;
+    finalInstructionId = plan.instruction.cloudId;
   }
 
-  for (const removal of planned.plan.removals) {
+  for (const removal of plan.removals) {
     if (removal.action === 'remove_identity') {
       finalManagedSkills.delete(removal.name);
       continue;
@@ -632,7 +696,7 @@ export async function publishFactoryConfigurationProfile(input: {
     }
   }
 
-  for (const targetSkill of planned.plan.targets) {
+  for (const targetSkill of plan.targets) {
     if (targetSkill.action.type === 'create') {
       try {
         const created = await input.profileStore.createSkill(binding.profileId, {
@@ -686,11 +750,25 @@ export async function publishFactoryConfigurationProfile(input: {
     if (finalInstructionId) {
       const remote = instructionsById.get(finalInstructionId);
       if (!remote) {
-        issues.push({
-          kind: 'instruction',
-          name: FACTORY_PROFILE_INSTRUCTION_NAME,
-          reason: 'missing_after_sync',
-        });
+        if (plan.instruction.type === 'create') {
+          const byName = instructionsByName.get(FACTORY_PROFILE_INSTRUCTION_NAME);
+          if (byName && byName.enabled && byName.content === targetProjection.instruction.content) {
+            finalInstructionId = byName.id;
+          } else {
+            finalInstructionId = null;
+            issues.push({
+              kind: 'instruction',
+              name: FACTORY_PROFILE_INSTRUCTION_NAME,
+              reason: byName ? 'readback_mismatch' : 'missing_after_sync',
+            });
+          }
+        } else {
+          issues.push({
+            kind: 'instruction',
+            name: FACTORY_PROFILE_INSTRUCTION_NAME,
+            reason: 'missing_after_sync',
+          });
+        }
       } else if (
         remote.name !== FACTORY_PROFILE_INSTRUCTION_NAME ||
         !remote.enabled ||
@@ -752,7 +830,7 @@ export async function publishFactoryConfigurationProfile(input: {
       }
     }
 
-    for (const removal of planned.plan.removals) {
+    for (const removal of plan.removals) {
       const remote = skillsById.get(removal.cloudId);
       if (remote) {
         issues.push({ kind: 'skill', name: removal.name, reason: 'not_removed' });

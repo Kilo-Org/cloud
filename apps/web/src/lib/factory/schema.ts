@@ -266,7 +266,7 @@ export const configurationProfilePublications = factory.table(
     ),
     check(
       'factory_profile_publication_confirmed_status',
-      sql`${table.status} <> 'confirmed' or ${table.confirmedRevisionId} = ${table.revisionId}`
+      sql`${table.status} <> 'confirmed' or ${table.confirmedRevisionId} is not distinct from ${table.revisionId}`
     ),
   ]
 );

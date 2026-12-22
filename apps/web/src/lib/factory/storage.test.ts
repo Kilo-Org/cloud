@@ -49,6 +49,7 @@ import {
   readFactoryJournalPage,
 } from './journal';
 import { applyFactoryMigrations, migrateFactoryDatabase } from './migrate';
+import { bindFactoryConfigurationProfile } from './profile-bindings';
 import { publishFactoryConfigurationProfile } from './profile-publication';
 import { FACTORY_PROFILE_INSTRUCTION_NAME } from './profile-projection';
 import { createCloudProfileStore, type FactoryProfileStore } from './profile-store';
@@ -250,6 +251,12 @@ describe('Factory storage with real PostgreSQL', () => {
       { conname: 'factory_profile_publication_confirmed_pair' },
       { conname: 'factory_profile_publication_confirmed_status' },
     ]);
+    const confirmedStatusConstraint = await client!.query<{ definition: string }>(
+      "select pg_get_constraintdef(oid) as definition from pg_constraint where connamespace = 'factory'::regnamespace and conname = 'factory_profile_publication_confirmed_status'"
+    );
+    expect(confirmedStatusConstraint.rows[0]?.definition).toMatch(
+      /NOT \(confirmed_revision_id IS DISTINCT FROM revision_id\)/i
+    );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
     ).rejects.toThrow('dedicated factory database');
@@ -2631,6 +2638,471 @@ describe('Factory storage with real PostgreSQL', () => {
       );
       expect(revokedPublish.status).toBe(404);
       expect(await revokedPublish.text()).toBe('');
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('re-plans publication claims after a concurrent confirmation instead of applying a stale snapshot', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const params = (configurationId: string) => ({
+        params: Promise.resolve({ configurationId }),
+      });
+      type Summary = { id: string; version: number; currentRevisionId: string };
+      const postConfig = async () => {
+        const response = await routes.collection.POST(
+          factoryApiRequest(ownerToken, baseUrl, {
+            method: 'POST',
+            idempotencyKey: 'stale-publication-config',
+          })
+        );
+        expect(response.status).toBe(201);
+        return (await response.json()) as Summary;
+      };
+      const config = await postConfig();
+      const editConfig = async (key: string, body: unknown) => {
+        const response = await routes.item.PATCH(
+          factoryApiRequest(ownerToken, `${baseUrl}/${config.id}`, {
+            method: 'PATCH',
+            idempotencyKey: key,
+            body,
+          }),
+          params(config.id)
+        );
+        expect(response.status).toBe(200);
+        return (await response.json()) as Summary;
+      };
+      const bindResponse = await routes.profile.POST(
+        factoryApiRequest(ownerToken, `${baseUrl}/${config.id}/profile`, {
+          method: 'POST',
+          idempotencyKey: 'stale-publication-bind',
+          body: { create: { name: `Stale Publication ${randomUUID()}` } },
+        }),
+        params(config.id)
+      );
+      expect(bindResponse.status).toBe(201);
+      const binding = (await bindResponse.json()) as { profile: { id: string } };
+
+      const confirmedRevision = await editConfig('stale-edit-confirmed', {
+        expectedVersion: 1,
+        prompt: 'Confirmed prompt',
+        skills: [{ name: 'skill-a', text: 'Skill A v1' }],
+      });
+      const confirmedPublish = await routes.publish.POST(
+        factoryApiRequest(ownerToken, `${baseUrl}/${config.id}/publish`, {
+          method: 'POST',
+          idempotencyKey: 'stale-publish-confirmed',
+          body: { revisionId: confirmedRevision.currentRevisionId },
+        }),
+        params(config.id)
+      );
+      expect(confirmedPublish.status).toBe(200);
+      expect(((await confirmedPublish.json()) as { status: string }).status).toBe('confirmed');
+
+      const concurrentRevision = await editConfig('stale-edit-concurrent', {
+        expectedVersion: 2,
+        prompt: 'Confirmed prompt',
+        skills: [
+          { name: 'skill-a', text: 'Skill A v1' },
+          { name: 'skill-b', text: 'Skill B added concurrently' },
+        ],
+      });
+      const delayedRevision = await editConfig('stale-edit-delayed', {
+        expectedVersion: 3,
+        prompt: 'Delayed prompt',
+        skills: [{ name: 'skill-a', text: 'Skill A v1' }],
+      });
+
+      const realProfileStore = createCloudProfileStore({
+        db: cloudDb,
+        ownerId: owner.id,
+        encryption: '',
+      });
+      let releaseDelayed!: () => void;
+      const delayedReleased = new Promise<void>(resolve => {
+        releaseDelayed = resolve;
+      });
+      let captureDelayedSnapshot!: () => void;
+      const delayedSnapshotCaptured = new Promise<void>(resolve => {
+        captureDelayedSnapshot = resolve;
+      });
+      let delayedBlocked = false;
+      const delayedProfileStore: FactoryProfileStore = {
+        ...realProfileStore,
+        async listSkills(profileId) {
+          const result = await realProfileStore.listSkills(profileId);
+          if (!delayedBlocked) {
+            delayedBlocked = true;
+            captureDelayedSnapshot();
+            await delayedReleased;
+          }
+          return result;
+        },
+      };
+
+      const delayedPublish = publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: delayedProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'stale-publish-delayed',
+        revisionId: delayedRevision.currentRevisionId,
+      });
+      await delayedSnapshotCaptured;
+      const concurrentPublish = await publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: realProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'stale-publish-concurrent',
+        revisionId: concurrentRevision.currentRevisionId,
+      });
+      expect(concurrentPublish.status).toBe('applied');
+      releaseDelayed();
+      const delayedResult = await delayedPublish;
+      expect(delayedResult.status).toBe('applied');
+      if (delayedResult.status !== 'applied') throw new Error('Expected applied result');
+      expect(delayedResult.response).toMatchObject({
+        status: 'confirmed',
+        revisionId: delayedRevision.currentRevisionId,
+        confirmedRevisionId: delayedRevision.currentRevisionId,
+      });
+
+      const createdSkills = await cloudDb
+        .select({ name: agent_environment_profile_skills.name })
+        .from(agent_environment_profile_skills)
+        .where(eq(agent_environment_profile_skills.profile_id, binding.profile.id))
+        .orderBy(asc(agent_environment_profile_skills.name));
+      expect(createdSkills).toEqual([{ name: 'skill-a' }]);
+      const managedItems = await db
+        .select({
+          kind: configurationProfileManagedItems.kind,
+          name: configurationProfileManagedItems.name,
+        })
+        .from(configurationProfileManagedItems)
+        .where(eq(configurationProfileManagedItems.configurationId, config.id));
+      expect(managedItems.map(row => [row.kind, row.name]).sort()).toEqual([
+        ['instruction', FACTORY_PROFILE_INSTRUCTION_NAME],
+        ['skill', 'skill-a'],
+      ]);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('drops an unverified created instruction identity on partial publish so retry can recreate it', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const configResponse = await routes.collection.POST(
+        factoryApiRequest(ownerToken, baseUrl, {
+          method: 'POST',
+          idempotencyKey: 'unverified-config',
+        })
+      );
+      const config = (await configResponse.json()) as {
+        id: string;
+        currentRevisionId: string;
+      };
+      const bindResponse = await routes.profile.POST(
+        factoryApiRequest(ownerToken, `${baseUrl}/${config.id}/profile`, {
+          method: 'POST',
+          idempotencyKey: 'unverified-bind',
+          body: { create: { name: `Unverified Instruction ${randomUUID()}` } },
+        }),
+        { params: Promise.resolve({ configurationId: config.id }) }
+      );
+      expect(bindResponse.status).toBe(201);
+      const binding = (await bindResponse.json()) as { profile: { id: string } };
+      const realProfileStore = createCloudProfileStore({
+        db: cloudDb,
+        ownerId: owner.id,
+        encryption: '',
+      });
+      let returnedBogusId = false;
+      const unverifiedProfileStore: FactoryProfileStore = {
+        ...realProfileStore,
+        async createInstruction(profileId, instruction) {
+          if (!returnedBogusId) {
+            returnedBogusId = true;
+            return { id: randomUUID() };
+          }
+          return realProfileStore.createInstruction(profileId, instruction);
+        },
+      };
+      const firstAttempt = await publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: unverifiedProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'unverified-publish',
+        revisionId: config.currentRevisionId,
+      });
+      expect(firstAttempt.status).toBe('partial');
+      if (firstAttempt.status !== 'partial') throw new Error('Expected partial result');
+      expect(firstAttempt.response.issues).toContainEqual({
+        kind: 'instruction',
+        name: FACTORY_PROFILE_INSTRUCTION_NAME,
+        reason: 'missing_after_sync',
+      });
+      expect(firstAttempt.response.items.find(item => item.kind === 'instruction')).toBeUndefined();
+      expect(
+        await db
+          .select()
+          .from(configurationProfileManagedItems)
+          .where(eq(configurationProfileManagedItems.configurationId, config.id))
+      ).toEqual([]);
+
+      const retry = await publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: realProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'unverified-publish',
+        revisionId: config.currentRevisionId,
+      });
+      expect(retry.status).toBe('applied');
+      if (retry.status !== 'applied') throw new Error('Expected applied retry');
+      expect(retry.response).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: config.currentRevisionId,
+        issues: [],
+      });
+      expect(retry.response.items.find(item => item.kind === 'instruction')?.id).toBeDefined();
+      const instructions = await cloudDb
+        .select({ name: agent_environment_profile_instructions.name })
+        .from(agent_environment_profile_instructions)
+        .where(eq(agent_environment_profile_instructions.profile_id, binding.profile.id));
+      expect(instructions).toEqual([{ name: FACTORY_PROFILE_INSTRUCTION_NAME }]);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('replays concurrent duplicate profile creates and rejects stale binding replacement races', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const createConfig = async (key: string) => {
+        const response = await routes.collection.POST(
+          factoryApiRequest(ownerToken, baseUrl, { method: 'POST', idempotencyKey: key })
+        );
+        expect(response.status).toBe(201);
+        return (await response.json()) as { id: string; currentRevisionId: string };
+      };
+      const realProfileStore = createCloudProfileStore({
+        db: cloudDb,
+        ownerId: owner.id,
+        encryption: '',
+      });
+
+      const duplicateConfig = await createConfig('duplicate-create-config');
+      const duplicateName = `Duplicate Create ${randomUUID()}`;
+      let duplicateArrivals = 0;
+      let releaseDuplicate!: () => void;
+      const duplicateGate = new Promise<void>(resolve => {
+        releaseDuplicate = resolve;
+      });
+      const duplicateStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async findPersonalProfileByName(name) {
+          const result = await realProfileStore.findPersonalProfileByName(name);
+          duplicateArrivals += 1;
+          if (duplicateArrivals === 2) releaseDuplicate();
+          await duplicateGate;
+          return result;
+        },
+      });
+      const duplicateResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: duplicateStore(),
+          ownerId: owner.id,
+          configurationId: duplicateConfig.id,
+          idempotencyKey: 'duplicate-create-key',
+          choice: { create: { name: duplicateName } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: duplicateStore(),
+          ownerId: owner.id,
+          configurationId: duplicateConfig.id,
+          idempotencyKey: 'duplicate-create-key',
+          choice: { create: { name: duplicateName } },
+        }),
+      ]);
+      expect(duplicateResults.map(result => result.status).sort()).toEqual(['applied', 'replayed']);
+      const duplicateResponses = duplicateResults.map(result => {
+        if (result.status === 'error') throw new Error(`Unexpected ${result.error}`);
+        return result.response;
+      });
+      expect(duplicateResponses[0]).toEqual(duplicateResponses[1]);
+      const duplicateProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, duplicateName)
+          )
+        );
+      expect(duplicateProfiles).toHaveLength(1);
+      expect(duplicateProfiles[0]?.id).toBe(duplicateResponses[0]?.profile.id);
+      expect(
+        await db
+          .select()
+          .from(configurationProfileBindings)
+          .where(eq(configurationProfileBindings.configurationId, duplicateConfig.id))
+      ).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(factoryJournal)
+          .where(
+            and(
+              eq(factoryJournal.configurationId, duplicateConfig.id),
+              eq(factoryJournal.action, 'create_configuration_profile')
+            )
+          )
+      ).toHaveLength(1);
+
+      const staleConfig = await createConfig('stale-replace-config');
+      const oldProfileId = randomUUID();
+      const oldInstructionId = randomUUID();
+      await db.insert(configurationProfileBindings).values({
+        configurationId: staleConfig.id,
+        ownerId: owner.id,
+        profileId: oldProfileId,
+        status: 'connected',
+        pendingProfileName: null,
+      });
+      await db.insert(configurationProfileManagedItems).values({
+        configurationId: staleConfig.id,
+        kind: 'instruction',
+        name: FACTORY_PROFILE_INSTRUCTION_NAME,
+        cloudId: oldInstructionId,
+      });
+      await db.insert(configurationProfilePublications).values({
+        configurationId: staleConfig.id,
+        ownerId: owner.id,
+        revisionId: staleConfig.currentRevisionId,
+        status: 'confirmed',
+        confirmedRevisionId: staleConfig.currentRevisionId,
+        confirmedAt: new Date(),
+      });
+      const staleNameA = `Stale Replacement A ${randomUUID()}`;
+      const staleNameB = `Stale Replacement B ${randomUUID()}`;
+      let staleArrivals = 0;
+      let releaseStale!: () => void;
+      const staleGate = new Promise<void>(resolve => {
+        releaseStale = resolve;
+      });
+      const staleStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async lookupPersonalProfile(profileId) {
+          const result = await realProfileStore.lookupPersonalProfile(profileId);
+          if (profileId === oldProfileId) {
+            staleArrivals += 1;
+            if (staleArrivals === 2) releaseStale();
+            await staleGate;
+          }
+          return result;
+        },
+      });
+      const staleResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleStore(),
+          ownerId: owner.id,
+          configurationId: staleConfig.id,
+          idempotencyKey: 'stale-replace-a',
+          choice: { create: { name: staleNameA } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleStore(),
+          ownerId: owner.id,
+          configurationId: staleConfig.id,
+          idempotencyKey: 'stale-replace-b',
+          choice: { create: { name: staleNameB } },
+        }),
+      ]);
+      const staleApplied = staleResults.filter(
+        result => result.status === 'applied' || result.status === 'replayed'
+      );
+      const staleErrors = staleResults.filter(result => result.status === 'error');
+      expect(staleApplied).toHaveLength(1);
+      expect(staleErrors).toEqual([{ status: 'error', error: 'configuration_already_bound' }]);
+      const winner = staleApplied[0];
+      if (!winner || winner.status === 'error') throw new Error('Expected winner');
+      const [staleBinding] = await db
+        .select()
+        .from(configurationProfileBindings)
+        .where(eq(configurationProfileBindings.configurationId, staleConfig.id));
+      expect(staleBinding).toMatchObject({
+        profileId: winner.response.profile.id,
+        status: 'connected',
+        pendingProfileName: null,
+      });
+      expect(
+        await db
+          .select()
+          .from(configurationProfilePublications)
+          .where(eq(configurationProfilePublications.configurationId, staleConfig.id))
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(configurationProfileManagedItems)
+          .where(eq(configurationProfileManagedItems.configurationId, staleConfig.id))
+      ).toEqual([]);
+      const winnerName = winner.response.profile.name;
+      const winnerProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, winnerName)
+          )
+        );
+      expect(winnerProfiles).toHaveLength(1);
     } finally {
       env.restore();
     }

@@ -1,3 +1,4 @@
+import { briefingFactsHaveActivity } from '@kilocode/app-shared/agent-briefing';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   agent_briefing_preferences,
@@ -11,11 +12,6 @@ import {
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
 import { and, eq, gt, isNotNull, isNull, lte, ne, or } from 'drizzle-orm';
-import { z } from 'zod';
-
-const activeReportFactsSchema = z.object({
-  scorecard: z.object({ sessions: z.number().int().positive() }),
-});
 
 export async function agentBriefingDispatchGate(
   db: WorkerDb,
@@ -79,9 +75,7 @@ export async function agentBriefingDispatchGate(
     if (Date.parse(window.data.expiresAt) <= now()) return { kind: 'suppressed_expired' };
     if (
       !reports.some(
-        report =>
-          Date.parse(report.morningEndAt) > now() &&
-          activeReportFactsSchema.safeParse(report.facts).success
+        report => Date.parse(report.morningEndAt) > now() && briefingFactsHaveActivity(report.facts)
       )
     ) {
       return { kind: 'suppressed_access' };

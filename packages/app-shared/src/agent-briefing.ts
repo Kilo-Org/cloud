@@ -174,6 +174,19 @@ export const DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS = 2_000_000;
 export function briefingHasActivity(scorecard: BriefingScorecard): boolean {
   return scorecard.sessions > 0;
 }
+/**
+ * Persisted snapshot facts may carry only the scorecard sessions count. The activity
+ * decision derives its session contract from `briefingScorecardSchema` so the dispatch
+ * gate and the briefing report contract cannot drift apart.
+ */
+export const briefingActiveFactsSchema = z.object({
+  scorecard: z.object({
+    sessions: briefingScorecardSchema.shape.sessions.int().positive(),
+  }),
+});
+export function briefingFactsHaveActivity(facts: unknown): boolean {
+  return briefingActiveFactsSchema.safeParse(facts).success;
+}
 export function isBriefingVisible(report: BriefingReport, now = Date.now()): boolean {
   return (
     report.publishedAt !== null &&

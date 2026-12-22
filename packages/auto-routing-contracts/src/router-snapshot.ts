@@ -60,28 +60,32 @@ function sortPairs(pairs: Iterable<RouterSnapshotPair>): RouterSnapshotPair[] {
   });
 }
 
-function variantLabel(candidate: {
-  variant?: string | null;
-  reasoningEffort?: string | null;
-}): string {
-  if (candidate.variant != null) {
-    if (candidate.variant.length === 0) fail('Invalid router variant');
-    return `variant=${candidate.variant}`;
+function variantLabel(
+  variant: string | null | undefined,
+  reasoningEffort: string | null | undefined
+): string {
+  if (variant != null) {
+    if (variant.length === 0) fail('Invalid router variant');
+    return `variant=${variant}`;
   }
-  const effort = candidate.reasoningEffort ?? null;
+  const effort = reasoningEffort ?? null;
   if (effort !== null && effort.length === 0) fail('Invalid legacy reasoning effort');
   return `effort=${effort ?? ''}`;
 }
 
-function candidatePair(candidate: {
-  model: string;
-  variant?: string | null;
-  reasoningEffort?: string | null;
-}): RouterSnapshotPair {
-  if (candidate.model.includes(':') || !candidate.model.includes('/')) {
+function candidatePair(
+  model: string,
+  variant: string | null | undefined,
+  reasoningEffort: string | null | undefined
+): RouterSnapshotPair {
+  if (model.includes(':') || !model.includes('/')) {
     fail('Routing table candidate is not an exact concrete model');
   }
-  return [candidate.model, variantLabel(candidate)];
+  return [model, variantLabel(variant, reasoningEffort)];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 // Every value the Worker could otherwise fetch from the benchmark origin or Postgres must be in
@@ -91,9 +95,7 @@ function resolveVersion(version: 'baseline' | 'candidate', kv: Record<string, st
   const capabilitiesRaw = kv[MODEL_CAPABILITIES_KV_KEY];
   if (capabilitiesRaw === undefined) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} missing`);
   const capabilities = parseJson(capabilitiesRaw, `${version}: ${MODEL_CAPABILITIES_KV_KEY}`);
-  if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
-    fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} must be an object`);
-  }
+  if (!isRecord(capabilities)) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} must be an object`);
   const capabilityRows = new Map<string, ModelCapabilitiesCacheRow>();
   for (const [id, row] of Object.entries(capabilities)) {
     if (id.length === 0) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} has an empty model id`);
@@ -116,7 +118,9 @@ function resolveVersion(version: 'baseline' | 'candidate', kv: Record<string, st
     for (const route of Object.values(table.data.routes)) {
       for (const candidate of route) {
         models.add(candidate.model);
-        routerPairs.push(candidatePair(candidate));
+        routerPairs.push(
+          candidatePair(candidate.model, candidate.variant, candidate.reasoningEffort)
+        );
       }
     }
     if (routerPairs.length === 0) fail('Frozen routing table has no concrete candidates');

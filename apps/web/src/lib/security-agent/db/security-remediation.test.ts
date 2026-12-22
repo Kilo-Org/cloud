@@ -637,7 +637,11 @@ describe('serialized remediation PR URL validation', () => {
     ]);
 
     expect(summaries.get('finding-javascript')?.prUrl).toBeNull();
+    expect(summaries.get('finding-javascript')?.prNumber).toBeNull();
+    expect(summaries.get('finding-javascript')?.prDraft).toBeNull();
     expect(summaries.get('finding-non-github')?.prUrl).toBeNull();
+    expect(summaries.get('finding-non-github')?.prNumber).toBeNull();
+    expect(summaries.get('finding-non-github')?.prDraft).toBeNull();
     expect(summaries.get('finding-blocked')?.prUrl).toBeNull();
   });
 
@@ -668,5 +672,7 @@ describe('serialized remediation PR URL validation', () => {
     const attempts = await getRemediationAttemptHistory('finding-1');
 
     expect(attempts.map(attempt => attempt.prUrl)).toEqual([null, null, null]);
+    expect(attempts.map(attempt => attempt.prNumber)).toEqual([null, null, null]);
+    expect(attempts.map(attempt => attempt.prDraft)).toEqual([null, null, null]);
   });
 });

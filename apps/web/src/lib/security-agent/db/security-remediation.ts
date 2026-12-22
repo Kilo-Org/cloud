@@ -146,6 +146,7 @@ function serializeAttempt(
   attempt: RemediationAttemptSummaryRow | null | undefined
 ): RemediationAttemptSummary | null {
   if (!attempt) return null;
+  const prUrl = toSafeRemediationPrUrl(attempt.status, attempt.pr_url);
   return {
     id: attempt.id,
     status: attempt.status,
@@ -154,9 +155,9 @@ function serializeAttempt(
     requestedByUserId: attempt.requested_by_user_id,
     remediationModelSlug: attempt.remediation_model_slug,
     branchName: attempt.branch_name,
-    prUrl: toSafeRemediationPrUrl(attempt.status, attempt.pr_url),
-    prNumber: attempt.pr_number,
-    prDraft: attempt.pr_draft,
+    prUrl,
+    prNumber: prUrl ? attempt.pr_number : null,
+    prDraft: prUrl ? attempt.pr_draft : null,
     prHeadBranch: attempt.pr_head_branch,
     prBaseBranch: attempt.pr_base_branch,
     failureCode: attempt.failure_code,
@@ -194,13 +195,14 @@ export async function getLatestRemediationSummaries(
 
   const summaries = new Map<string, SecurityRemediationSummary>();
   for (const row of rows) {
+    const prUrl = toSafeRemediationPrUrl(row.remediation.status, row.remediation.pr_url);
     summaries.set(row.findingId, {
       id: row.remediation.id,
       status: row.remediation.status,
       latestAttemptId: row.remediation.latest_attempt_id,
-      prUrl: toSafeRemediationPrUrl(row.remediation.status, row.remediation.pr_url),
-      prNumber: row.remediation.pr_number,
-      prDraft: row.remediation.pr_draft,
+      prUrl,
+      prNumber: prUrl ? row.remediation.pr_number : null,
+      prDraft: prUrl ? row.remediation.pr_draft : null,
       prHeadBranch: row.remediation.pr_head_branch,
       prBaseBranch: row.remediation.pr_base_branch,
       failureCode: row.remediation.failure_code,

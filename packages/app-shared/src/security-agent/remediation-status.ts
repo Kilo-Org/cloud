@@ -87,7 +87,9 @@ export function parseSecurityRemediationPrUrl(
     parsed.hostname !== 'github.com' ||
     parsed.port !== '' ||
     parsed.username !== '' ||
-    parsed.password !== ''
+    parsed.password !== '' ||
+    parsed.search !== '' ||
+    parsed.hash !== ''
   ) {
     return null;
   }
@@ -96,19 +98,22 @@ export function parseSecurityRemediationPrUrl(
   const repo = match?.[2];
   const number = match?.[3];
   if (!owner || !repo || !number) return null;
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
   const prNumber = Number(number);
   if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
   return { repoFullName: `${owner}/${repo}`, number: prNumber };
 }
 
 /**
- * Returns the URL only when the remediation status is pr_opened and the URL is
- * a safe GitHub pull request URL; otherwise returns null.
+ * Returns the canonical URL only when the remediation status is pr_opened and
+ * the URL is a safe GitHub pull request URL; otherwise returns null.
  */
 export function toSafeRemediationPrUrl(
   status: string | null | undefined,
   url: string | null | undefined
 ): string | null {
   if (!isPrOpenedRemediationStatus(status)) return null;
-  return parseSecurityRemediationPrUrl(url) ? (url ?? null) : null;
+  const parsed = parseSecurityRemediationPrUrl(url);
+  if (!parsed) return null;
+  return `https://github.com/${parsed.repoFullName}/pull/${parsed.number}`;
 }

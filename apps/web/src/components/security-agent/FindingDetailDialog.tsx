@@ -1838,7 +1838,7 @@ type RemediationPresentationSummary = {
   blockedReason: string | null;
 };
 
-function getRemediationPresentation({
+export function getRemediationPresentation({
   status,
   finding,
   latestAttempt,
@@ -1860,8 +1860,8 @@ function getRemediationPresentation({
   const cancellationRequested = Boolean(latestAttempt?.cancellationRequestedAt);
   const requester = latestAttempt?.origin === 'manual' ? 'User request' : 'Security Agent';
   const prUrl = toSafeRemediationPrUrl(status, latestAttempt?.prUrl ?? summary.prUrl);
-  const prNumber = latestAttempt?.prNumber ?? summary.prNumber;
-  const prDraft = latestAttempt?.prDraft ?? summary.prDraft;
+  const prNumber = prUrl ? (latestAttempt?.prNumber ?? summary.prNumber) : null;
+  const prDraft = prUrl ? (latestAttempt?.prDraft ?? summary.prDraft) : null;
   const failureCode = latestAttempt?.failureCode ?? summary.failureCode;
   const blockedReason = latestAttempt?.blockedReason ?? summary.blockedReason;
 
@@ -2386,7 +2386,9 @@ function getRemediationPresentation({
           title: 'Verified pull request outcome',
           detail: prNumber
             ? `Pull request #${prNumber} belongs to the recorded remediation attempt.`
-            : 'A pull request URL is recorded for this remediation attempt.',
+            : prUrl
+              ? 'A pull request URL is recorded for this remediation attempt.'
+              : 'No verified pull request URL is recorded for this remediation attempt.',
           state: 'done',
         },
       ],
@@ -2804,6 +2806,8 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
   const validation = attempt.validationEvidence?.map(formatValidationEvidence) ?? [];
   const safePrUrl = toSafeRemediationPrUrl(attempt.status, attempt.prUrl);
+  const safePrNumber = safePrUrl ? attempt.prNumber : null;
+  const safePrDraft = safePrUrl ? attempt.prDraft : null;
 
   return (
     <section className="border-border bg-surface-inset rounded-lg border p-4">
@@ -2883,8 +2887,8 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
       {safePrUrl && (
         <Button variant="link" size="sm" className="h-control-default mt-2 px-0" asChild>
           <a href={safePrUrl} target="_blank" rel="noopener noreferrer">
-            Open {attempt.prDraft ? 'draft ' : ''}pull request
-            {attempt.prNumber ? ` #${attempt.prNumber}` : ''}
+            Open {safePrDraft ? 'draft ' : ''}pull request
+            {safePrNumber ? ` #${safePrNumber}` : ''}
             <ExternalLink className="size-3" aria-hidden="true" />
           </a>
         </Button>
@@ -3074,6 +3078,10 @@ export function FindingDetailDialog({
   const effectiveRemediationPrUrl = toSafeRemediationPrUrl(
     effectiveRemediationStatus,
     remediationSummary?.prUrl ?? latestHistoryAttempt?.prUrl ?? null
+  );
+  const safeRemediationSummaryPrUrl = toSafeRemediationPrUrl(
+    effectiveRemediationStatus,
+    remediationSummary?.prUrl ?? null
   );
   const effectiveRemediationOutcomeSummary = isEffectiveRemediationActive
     ? null
@@ -3369,12 +3377,11 @@ export function FindingDetailDialog({
               finding={finding}
               status={effectiveRemediationStatus}
               summary={{
-                prUrl: toSafeRemediationPrUrl(
-                  effectiveRemediationStatus,
-                  remediationSummary?.prUrl ?? null
-                ),
-                prNumber: remediationSummary?.prNumber ?? null,
-                prDraft: remediationSummary?.prDraft ?? null,
+                prUrl: safeRemediationSummaryPrUrl,
+                prNumber: safeRemediationSummaryPrUrl
+                  ? (remediationSummary?.prNumber ?? null)
+                  : null,
+                prDraft: safeRemediationSummaryPrUrl ? (remediationSummary?.prDraft ?? null) : null,
                 failureCode: remediationSummary?.failureCode ?? null,
                 blockedReason: remediationSummary?.blockedReason ?? null,
               }}

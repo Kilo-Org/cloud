@@ -1031,14 +1031,24 @@ describe('parseSecurityRemediationPrUrl', () => {
     'https://github.com/kilo/repo/pull/-1',
     'https://github.com/kilo/repo/pull/abc',
     'https://github.com/kilo/repo/issues/123',
-  ])('rejects unsafe or non-PR URL %s', url => {
+    'https://github.com/kilo/repo/pull/123?x=1',
+    'https://github.com/kilo/repo/pull/123#frag',
+    'https://github.com/a%2Fb/c/pull/1',
+    'https://github.com/kilo/%72epo/pull/1',
+  ])('rejects non-canonical or invalid URL %s', url => {
     expect(parseSecurityRemediationPrUrl(url)).toBeNull();
   });
 });
 
 describe('toSafeRemediationPrUrl', () => {
-  it('returns the URL only for pr_opened with a safe GitHub PR URL', () => {
+  it('returns the canonical URL only for pr_opened with a valid GitHub PR URL', () => {
     expect(toSafeRemediationPrUrl('pr_opened', 'https://github.com/kilo/repo/pull/123')).toBe(
+      'https://github.com/kilo/repo/pull/123'
+    );
+    expect(toSafeRemediationPrUrl('pr_opened', 'https://github.com/kilo/repo/pull/123/')).toBe(
+      'https://github.com/kilo/repo/pull/123'
+    );
+    expect(toSafeRemediationPrUrl('pr_opened', 'https://GitHub.com/kilo/repo/pull/123')).toBe(
       'https://github.com/kilo/repo/pull/123'
     );
   });
@@ -1054,7 +1064,10 @@ describe('toSafeRemediationPrUrl', () => {
     'javascript:alert(1)',
     'https://evil.example/kilo/repo/pull/123',
     'http://github.com/kilo/repo/pull/123',
-  ])('rejects unsafe URL %s even for pr_opened', url => {
+    'https://github.com/kilo/repo/pull/123?x=1',
+    'https://github.com/kilo/repo/pull/123#frag',
+    'https://github.com/a%2Fb/c/pull/1',
+  ])('rejects invalid URL %s even for pr_opened', url => {
     expect(toSafeRemediationPrUrl('pr_opened', url)).toBeNull();
   });
 });

@@ -303,4 +303,72 @@ describe('CodingPlansListView', () => {
     expect(joined).not.toContain('$12.5 per month');
     unmount();
   });
+
+  it('omits the ended section when only live subscriptions are present', async () => {
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: false,
+      data: [subscription()],
+    });
+    const { renderer, unmount } = await renderView({ state });
+
+    expect(renderer.root.findAllByType('Section').map(node => node.props.label)).toEqual([
+      i18n.t('codingPlans.sectionLive'),
+    ]);
+    expect(texts(renderer)).not.toContain(i18n.t('codingPlans.sectionEnded'));
+    unmount();
+  });
+
+  it('omits the live section when only ended subscriptions are present', async () => {
+    const ended = subscription({
+      id: 'sub-ended',
+      status: 'canceled',
+      canceledAt: '2026-01-02T12:00:00.000Z',
+    });
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: false,
+      data: [ended],
+    });
+    const { renderer, unmount } = await renderView({ state });
+
+    expect(renderer.root.findAllByType('Section').map(node => node.props.label)).toEqual([
+      i18n.t('codingPlans.sectionEnded'),
+    ]);
+    expect(texts(renderer)).not.toContain(i18n.t('codingPlans.sectionLive'));
+    unmount();
+  });
+
+  it('keeps the stale empty state notice but hides Retry on a permanent error', async () => {
+    const state = deriveCodingPlansListState({ isPending: false, isError: true, data: [] });
+    const { renderer, unmount } = await renderView({
+      state,
+      errorVariant: 'permission',
+      isPermanentError: true,
+    });
+
+    const empty = renderer.root.findByType('EmptyState');
+    expect(empty.props.title).toBe(i18n.t('codingPlans.emptyTitle'));
+    expect(texts(renderer)).toContain(i18n.t('codingPlans.staleRefresh'));
+    expect(renderer.root.findAllByType('Button')).toHaveLength(0);
+    unmount();
+  });
+
+  it('keeps retained rows on a stale refresh but hides Retry on a permanent error', async () => {
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: true,
+      data: [subscription()],
+    });
+    const { renderer, unmount } = await renderView({
+      state,
+      errorVariant: 'not-found',
+      isPermanentError: true,
+    });
+
+    expect(renderer.root.findAllByType('RowFrame')).toHaveLength(1);
+    expect(texts(renderer)).toContain(i18n.t('codingPlans.staleRefresh'));
+    expect(renderer.root.findAllByType('Button')).toHaveLength(0);
+    unmount();
+  });
 });

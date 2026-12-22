@@ -62,7 +62,7 @@
     // live state. Empty omits `after`, which returns the oldest retained
     // events. It can only be an event ID: `after` and `range_start` are
     // mutually exclusive in the Events API.
-    "WORKOS_EVENT_CURSOR": "",
+    "WORKOS_EVENT_CURSOR": "event_01M9B0P5QYVMMWBBT865DV1TW7",
   },
   // STS serves the runtime secret bundle and mints the scoped service tokens over the
   // account-internal binding. `props.caller` is what STS authorizes on and must equal this

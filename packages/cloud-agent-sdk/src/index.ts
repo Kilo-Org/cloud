@@ -269,3 +269,13 @@ export { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
 export { createConversationSourceReader } from './conversation-source';
 export type { ConversationSource } from './conversation-source';
 export type { CloudSessionMessagesWirePage } from './schemas';
+
+export {
+  buildStreamTicketRequestBody,
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  parseStreamTicketResponse,
+  readStreamTicketRefusalMessage,
+  streamTicketRequestSchema,
+  StreamTicketResponseSchema,
+} from './stream-ticket';
+export type { StreamTicketParseResult } from './stream-ticket';

@@ -1,6 +1,6 @@
 import type { CodeReviewMemoryProposal, PlatformIntegration } from '@kilocode/db/schema';
-import type { ReviewMemoryProposalStatus } from '@kilocode/db/schema-types';
 import {
+  isReviewMemoryProposalEditable,
   REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY,
   type ReviewMemoryChangeRequestErrorReason,
 } from '@kilocode/app-shared/code-review';
@@ -19,7 +19,6 @@ import {
 } from '@/lib/integrations/platforms/github/adapter';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import {
-  EDITABLE_PROPOSAL_STATUSES,
   getProposal,
   markProposalChangeRequestFailed,
   markProposalChangeRequestOpened,
@@ -35,7 +34,6 @@ const REVIEW_MEMORY_CHANGE_REQUEST_MARKER = '<!-- kilo-review-memory-change-requ
 const OPENING_CHANGE_REQUEST_STALE_MS = 30 * 60 * 1000;
 const GITHUB_REQUEST_TIMEOUT_MS = 10_000;
 const REVIEW_MEMORY_GATEWAY_TIMEOUT_MS = 120_000;
-const APPROVABLE_STATUSES = new Set<ReviewMemoryProposalStatus>(EDITABLE_PROPOSAL_STATUSES);
 
 export class ReviewMemoryChangeRequestError extends Error {
   constructor(
@@ -79,7 +77,7 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
     }
     proposal = recovered;
   }
-  if (!APPROVABLE_STATUSES.has(proposal.status)) {
+  if (!isReviewMemoryProposalEditable(proposal.status)) {
     console.error('[review-memory] approveAndOpenChangeRequest from an inapplicable status', {
       proposalId: proposal.id,
       status: proposal.status,

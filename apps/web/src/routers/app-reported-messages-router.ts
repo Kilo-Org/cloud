@@ -15,7 +15,7 @@ const CreateReportInputSchema = z.object({
 });
 
 export const appReportedMessagesRouter = createTRPCRouter({
-  createReport: baseProcedure.input(CreateReportInputSchema).mutation(async ({ input }) => {
+  createReport: baseProcedure.input(CreateReportInputSchema).mutation(async ({ input, ctx }) => {
     const signature = generateMessageSignature(input.message);
     if (typeof signature !== 'object' || signature === null || Array.isArray(signature)) {
       throw new Error('Expected signature to be a JSON object');
@@ -25,6 +25,7 @@ export const appReportedMessagesRouter = createTRPCRouter({
       .insert(app_reported_messages)
       .values({
         ...input,
+        kilo_user_id: ctx.user.id,
         signature,
       })
       .returning({ report_id: app_reported_messages.report_id });

@@ -49,6 +49,7 @@ import {
   organizations,
   user_feedback,
   cloud_agent_feedback,
+  app_reported_messages,
   code_indexing_manifest,
   code_indexing_search,
   cloud_agent_webhook_triggers,
@@ -537,6 +538,7 @@ describe('User', () => {
     await db.delete(microdollar_usage);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
+    await db.delete(app_reported_messages);
     await db.delete(user_admin_notes);
     await db.delete(magic_link_tokens);
     await db.delete(bot_request_cloud_agent_sessions);
@@ -4240,6 +4242,32 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('deletes app_reported_messages for the erased user and preserves other users', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      await db.insert(app_reported_messages).values([
+        {
+          kilo_user_id: user.id,
+          report_type: 'unparsed',
+          signature: { algorithm: 'synthetic' },
+          message: { content: 'synthetic reported message canary do-not-leak' },
+        },
+        {
+          kilo_user_id: otherUser.id,
+          report_type: 'unstyled',
+          signature: { algorithm: 'synthetic-other' },
+          message: { content: 'other user synthetic reported message' },
+        },
+      ]);
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      const reports = await db.select().from(app_reported_messages);
+      expect(reports).toHaveLength(1);
+      expect(reports[0].kilo_user_id).toBe(otherUser.id);
+      expect(reports[0].message).toEqual({ content: 'other user synthetic reported message' });
+    });
 
     it('erases closed-turn attribution only for the deleted account', async () => {
       const user = await insertTestUser();

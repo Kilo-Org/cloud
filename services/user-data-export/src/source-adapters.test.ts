@@ -183,6 +183,7 @@ describe('warehouse scoping guard', () => {
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
     'userFeedbackUserQuery',
+    'appReportedMessageUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -393,6 +394,7 @@ describe('warehouse availability probe', () => {
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -463,6 +465,7 @@ describe('source adapters', () => {
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -906,6 +909,80 @@ describe('source adapters', () => {
     ).rejects.toThrow('no organization scope');
   });
 
+  it('exports reported messages for the user subject and pages by report_id', async () => {
+    const row = {
+      report_id: 'report-1',
+      report_type: 'unparsed',
+      message: { content: 'Synthetic reported message canary' },
+      mode: 'code',
+      model: 'synthetic/model',
+      cli_session_id: 'session-1',
+      signature: { hash: 'synthetic-signature-canary' },
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'app_reported_messages').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM app_reported_messages'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY report_id');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'report_type',
+        value: 'unparsed',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'message',
+        value: '{"content":"Synthetic reported message canary"}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'mode',
+        value: 'code',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'model',
+        value: 'synthetic/model',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'cli_session_id',
+        value: 'session-1',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'signature',
+        value: '{"hash":"synthetic-signature-canary"}',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('refuses an organization read of app_reported_messages rather than returning nothing', async () => {
+    const { adapters } = harness();
+
+    await expect(
+      requireAdapter(adapters, 'app_reported_messages').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
   it('scopes cloud agent feedback to the organization and pages on its id', async () => {
     const { adapters, warehouseCalls } = harness([
       {
@@ -1296,6 +1373,12 @@ describe('source adapters', () => {
     const { adapters } = harness();
 
     expect(requireAdapter(adapters, 'user_feedback').pageSize).toBe(250);
+  });
+
+  it('bounds the reported messages page for arbitrary-length rows', () => {
+    const { adapters } = harness();
+
+    expect(requireAdapter(adapters, 'app_reported_messages').pageSize).toBe(250);
   });
 
   it('reads a non-string search value as absent rather than failing the export', async () => {

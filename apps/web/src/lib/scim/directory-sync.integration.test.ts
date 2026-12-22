@@ -75,6 +75,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
 // settlement result, which is otherwise reached only by a concurrent write or a
 // lagging account copy.
 jest.mock('@/lib/user', () => {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
   const actual = jest.requireActual<typeof import('@/lib/user')>('@/lib/user');
   return { ...actual, createOrUpdateUser: jest.fn() };
 });
@@ -209,6 +210,7 @@ beforeEach(() => {
       listConnections: listWorkOsConnections,
     },
   });
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
   const actualUserModule = jest.requireActual<typeof import('@/lib/user')>('@/lib/user');
   jest.mocked(createOrUpdateUser).mockReset();
   jest.mocked(createOrUpdateUser).mockImplementation(actualUserModule.createOrUpdateUser);

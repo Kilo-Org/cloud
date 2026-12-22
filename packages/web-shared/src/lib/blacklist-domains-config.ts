@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { asc } from 'drizzle-orm';
 import { blacklisted_domains, blacklisted_domains_settings } from '@kilocode/db/schema';
+import { canonicalizeDomainToAscii } from '@kilocode/uts-contracts';
 import { createEmailDomainBlacklistCache } from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -46,13 +47,9 @@ export const BlacklistDomainsInputSchema = z.object({
  */
 export function normalizeSignupTlds(values: readonly string[]): string[] {
   const normalized = values
-    .map(value =>
-      value
-        .trim()
-        .toLowerCase()
-        .replace(/^\.+|\.+$/g, '')
-    )
-    .filter(Boolean);
+    .map(value => value.trim().replace(/^[.。．｡]+|[.。．｡]+$/g, ''))
+    .filter(Boolean)
+    .map(value => canonicalizeDomainToAscii(value) ?? value.toLowerCase());
   return [...new Set(normalized)];
 }
 

@@ -11,9 +11,12 @@ describe('OrganizationSSODomainSchema', () => {
     expect(OrganizationSSODomainSchema.parse('  ACME.COM  ')).toBe('acme.com');
   });
 
-  it('accepts a unicode domain and lowercases it', () => {
-    expect(OrganizationSSODomainSchema.parse('münchen.de')).toBe('münchen.de');
-    expect(OrganizationSSODomainSchema.parse('MÜNCHEN.DE')).toBe('münchen.de');
+  it('canonicalizes unicode domains to lowercase ASCII punycode', () => {
+    expect(OrganizationSSODomainSchema.parse('münchen.de')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('MÜNCHEN.DE')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('mu\u0308nchen.de')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('xn--mnchen-3ya.de')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('münchen。de')).toBe('xn--mnchen-3ya.de');
   });
 
   it('accepts a punycode TLD domain', () => {
@@ -39,6 +42,10 @@ describe('OrganizationSSODomainSchema', () => {
     expect(result.success).toBe(false);
     expect(result.error?.issues).toHaveLength(1);
     expect(result.error?.issues[0].message).toBe(INVALID_DOMAIN_MESSAGE);
+  });
+
+  it('rejects hosts that the URL parser would rewrite as IPv4', () => {
+    expect(OrganizationSSODomainSchema.safeParse('１２７.１').success).toBe(false);
   });
 
   it('rejects blank input', () => {

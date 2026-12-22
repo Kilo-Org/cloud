@@ -361,6 +361,10 @@ describe('normalizeSignupTlds', () => {
     expect(normalizeSignupTlds(['.', ' . '])).toEqual([]);
     expect(normalizeSignupTlds(['asia.'])).toEqual(['asia']);
   });
+
+  test('canonicalizes IDN TLDs to punycode and strips unicode dots', () => {
+    expect(normalizeSignupTlds(['рф', '.рф.', 'xn--p1ai', '。shop'])).toEqual(['xn--p1ai', 'shop']);
+  });
 });
 
 describe('BlacklistDomainsInputSchema', () => {

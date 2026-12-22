@@ -154,6 +154,16 @@ describe('account access rules', () => {
     expect(isEmailBlacklistedByDomain('user@asia', ['asia'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@notasia.com', ['asia'])).toBe(false);
   });
+
+  it('canonicalizes IDN hosts and list entries to punycode', () => {
+    expect(isEmailBlacklistedByDomain('user@münchen.de', ['münchen.de'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@xn--mnchen-3ya.de', ['münchen.de'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@MÜNCHEN.DE', ['xn--mnchen-3ya.de'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@mu\u0308nchen.de', ['xn--mnchen-3ya.de'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@example.рф', ['xn--p1ai'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@spam。shop', ['spam.shop'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@example.com/path', ['example.com'])).toBe(false);
+  });
 });
 
 const dialect = new PgDialect();
@@ -227,6 +237,13 @@ function blacklistDb(blockedDomains: readonly string[], options: { fail?: () => 
 }
 
 describe('emailDomainSuffixes', () => {
+  it('canonicalizes IDN hosts to punycode', () => {
+    expect(emailDomainSuffixes('user@MÜNCHEN.DE')).toEqual(['xn--mnchen-3ya.de', 'de']);
+    expect(emailDomainSuffixes('user@mu\u0308nchen.de')).toEqual(['xn--mnchen-3ya.de', 'de']);
+    expect(emailDomainSuffixes('user@spam。shop')).toEqual(['spam.shop', 'shop']);
+    expect(emailDomainSuffixes('user@example.рф')).toEqual(['example.xn--p1ai', 'xn--p1ai']);
+  });
+
   it('lists the host and its label-boundary suffixes, longest first and lowercased', () => {
     expect(emailDomainSuffixes('user@a.b.com')).toEqual(['a.b.com', 'b.com', 'com']);
     expect(emailDomainSuffixes('User@Mail.EXAMPLE.com')).toEqual([

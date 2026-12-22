@@ -14,6 +14,7 @@ import {
   type OrganizationUserLimitType,
 } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
+import { canonicalizeDomainToAscii } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   ORGANIZATION_TRIAL_DURATION_DAYS,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
@@ -428,7 +429,8 @@ const MAX_DOMAIN_LENGTH = 253;
 export function emailDomainSuffixes(email: string): string[] {
   const normalizedEmail = email.toLowerCase();
   const at = normalizedEmail.lastIndexOf('@');
-  const host = normalizedEmail.slice(at + 1);
+  const rawHost = normalizedEmail.slice(at + 1);
+  const host = canonicalizeDomainToAscii(rawHost) ?? rawHost;
   const minStart = Math.max(0, host.length - MAX_DOMAIN_LENGTH);
   const suffixes: string[] = [];
   if (at !== -1 && minStart === 0 && host.length > 0) suffixes.push(host);
@@ -497,6 +499,8 @@ export function isEmailBlacklistedByDomain(
   blacklistedDomains: readonly string[] | undefined
 ): boolean {
   if (!blacklistedDomains?.length) return false;
-  const index = new Set(blacklistedDomains.map(domain => domain.toLowerCase()));
+  const index = new Set(
+    blacklistedDomains.map(domain => canonicalizeDomainToAscii(domain) ?? domain.toLowerCase())
+  );
   return emailDomainSuffixes(email).some(suffix => index.has(suffix));
 }

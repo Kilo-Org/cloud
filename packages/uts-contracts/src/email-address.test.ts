@@ -10,6 +10,14 @@ describe('normalizeEmail', () => {
     ['ab+2@googlemail.com', 'ab@gmail.com'],
     ['.@gmail.com', '.@gmail.com'],
     ['a.b@example.com', 'a.b@example.com'],
+    ['a.b+1@gmail。com', 'ab@gmail.com'],
+    ['user@münchen.de', 'user@xn--mnchen-3ya.de'],
+    ['user@MÜNCHEN.DE', 'user@xn--mnchen-3ya.de'],
+    ['user@mu\u0308nchen.de', 'user@xn--mnchen-3ya.de'],
+    ['user@xn--mnchen-3ya.de', 'user@xn--mnchen-3ya.de'],
+    ['user@example.рф', 'user@example.xn--p1ai'],
+    ['user@example.com/path', 'user@example.com/path'],
+    ['user@１２７.１', 'user@１２７.１'],
     ['not-an-email', 'not-an-email'],
   ])('%j -> %j', (email, expected) => {
     expect(normalizeEmail(email)).toBe(expected);

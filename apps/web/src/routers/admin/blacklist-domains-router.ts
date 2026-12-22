@@ -1,6 +1,7 @@
 import { emptyUnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { canonicalizeDomainToAscii } from '@kilocode/uts-contracts';
 import {
   BlacklistDomainsInputSchema,
   DEFAULT_BLACKLIST_DOMAINS_SETTINGS,
@@ -105,7 +106,12 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
     .input(AdminBlacklistDomainsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const normalizedDomains = [
-        ...new Set(input.domains.map(d => d.toLowerCase().trim()).filter(Boolean)),
+        ...new Set(
+          input.domains
+            .map(d => d.trim())
+            .filter(Boolean)
+            .map(d => canonicalizeDomainToAscii(d) ?? d.toLowerCase())
+        ),
       ];
 
       let saved;
@@ -267,6 +273,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
 // blacklist entry matches a domain when the domain equals it or is a
 // subdomain of it.
 export function isDomainOnBlacklist(domain: string, normalizedBlacklist: string[]): boolean {
-  const lower = domain.toLowerCase();
-  return normalizedBlacklist.some(entry => lower === entry || lower.endsWith('.' + entry));
+  const lower = canonicalizeDomainToAscii(domain) ?? domain.toLowerCase();
+  return normalizedBlacklist.some(entry => {
+    const normalizedEntry = canonicalizeDomainToAscii(entry) ?? entry.toLowerCase();
+    return lower === normalizedEntry || lower.endsWith('.' + normalizedEntry);
+  });
 }

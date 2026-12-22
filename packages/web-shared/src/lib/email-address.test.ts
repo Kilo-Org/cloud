@@ -13,6 +13,15 @@ describe('getLowerDomainFromEmail', () => {
     ['A@Example.COM', 'example.com'],
     ['a@b@c.com', 'c.com'],
     ['user@gmail.com', 'gmail.com'],
+    ['user@münchen.de', 'xn--mnchen-3ya.de'],
+    ['user@xn--mnchen-3ya.de', 'xn--mnchen-3ya.de'],
+    ['user@MÜNCHEN.DE', 'xn--mnchen-3ya.de'],
+    ['user@mu\u0308nchen.de', 'xn--mnchen-3ya.de'],
+    ['user@example.рф', 'example.xn--p1ai'],
+    ['user@spam。shop', 'spam.shop'],
+    ['user@example。com', 'example.com'],
+    ['user@example.com/path', 'example.com/path'],
+    ['a@ Example.com', ' example.com'],
   ])('%j -> %j', (email, expected) => {
     expect(getLowerDomainFromEmail(email)).toBe(expected);
   });
@@ -24,6 +33,10 @@ describe('normalizeEmail', () => {
     ['+local@example.com', '+local@example.com'],
     ['a.b+1@gmail.com', 'ab@gmail.com'],
     ['ab+2@googlemail.com', 'ab@gmail.com'],
+    ['a.b+1@gmail。com', 'ab@gmail.com'],
+    ['user@münchen.de', 'user@xn--mnchen-3ya.de'],
+    ['user@xn--mnchen-3ya.de', 'user@xn--mnchen-3ya.de'],
+    ['user@mu\u0308nchen.de', 'user@xn--mnchen-3ya.de'],
     ['.@gmail.com', '.@gmail.com'],
     ['not-an-email', 'not-an-email'],
   ])('%j -> %j', (email, expected) => {

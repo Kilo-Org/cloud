@@ -79,13 +79,13 @@ export function authorizationUrl(
 }
 
 /**
- * WorkOS's authorization URL for one flow. `loginHint`, the address the person already typed,
- * lets WorkOS and the organization's identity provider pre-fill it.
+ * WorkOS's authorization URL for one flow, with its PKCE challenge. `loginHint`, the address the
+ * person already typed, lets WorkOS and the organization's identity provider pre-fill it.
  */
 export function workosAuthorizationUrl(
   sso: Extract<SsoConfig, { status: 'on' }>,
   redirectUri: string,
-  state: string,
+  flow: Pick<FlowValues, 'state' | 'challenge'>,
   connection: string,
   loginHint?: string
 ): URL {
@@ -93,7 +93,9 @@ export function workosAuthorizationUrl(
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', sso.clientId);
   url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('state', state);
+  url.searchParams.set('state', flow.state);
+  url.searchParams.set('code_challenge', flow.challenge);
+  url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('connection', connection);
   if (loginHint !== undefined) url.searchParams.set('login_hint', loginHint);
   return url;
@@ -680,15 +682,16 @@ const WorkosProfileSchema = z.looseObject({
 });
 
 /**
- * WorkOS SSO: the code buys the profile in one call, authenticated by the API key
- * (https://workos.com/docs/reference/sso/profile/get-profile-and-token). The profile's connection
- * is checked against the flow's by the identity store.
+ * WorkOS SSO: the code and the flow's PKCE verifier buy the profile in one call, authenticated by
+ * the API key (https://workos.com/docs/reference/sso/profile/get-profile-and-token). The profile's
+ * connection is checked against the flow's by the identity store.
  */
 export async function workosIdentity(
   endpoint: string,
   clientId: string,
   apiKey: string,
-  code: string
+  code: string,
+  verifier: string
 ): Promise<IdentityResult> {
   try {
     const body = new URLSearchParams({
@@ -696,6 +699,7 @@ export async function workosIdentity(
       client_secret: apiKey,
       grant_type: 'authorization_code',
       code,
+      code_verifier: verifier,
     });
     const { profile } = parse(
       WorkosProfileSchema,

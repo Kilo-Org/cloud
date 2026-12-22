@@ -1080,7 +1080,13 @@ export async function beginConnectionFlow(
   }
   if (start.workosConnectionId === null) return { kind: 'unavailable' };
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
-  const url = workosAuthorizationUrl(sso, redirectUri, start.flow.state, start.workosConnectionId);
+  const { challenge } = await flowSecrets(start.flow.binder);
+  const url = workosAuthorizationUrl(
+    sso,
+    redirectUri,
+    { state: start.flow.state, challenge },
+    start.workosConnectionId
+  );
   const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
   // A form post's answer navigates on through a page: a submit redirect would put WorkOS's own
   // redirect to the identity provider under the page's `form-action`.

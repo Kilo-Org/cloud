@@ -18,6 +18,7 @@ import {
   normalizeEmail,
   providerIdentity,
   verifyIdToken,
+  workosAuthorizationUrl,
   workosIdentity,
 } from '../../src/signin/providers/exchange';
 import { PROVIDER_SPECS, type OidcSpec, type ProviderSpec } from '../../src/signin/providers/specs';
@@ -1123,6 +1124,27 @@ describe('GitHub and Discord identity', () => {
 });
 
 describe('WorkOS profile', () => {
+  it('sends the PKCE S256 challenge and the named connection to WorkOS', () => {
+    const { sso } = readSignInConfig(
+      signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_1', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+      config
+    );
+    if (sso.status !== 'on') throw new Error('expected SSO on');
+    const redirect = 'http://localhost:8800/signin/sso/callback';
+    const url = workosAuthorizationUrl(sso, redirect, FLOW, 'conn_1', 'person@corp.example');
+    expect(url.origin + url.pathname).toBe('https://api.workos.com/sso/authorize');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      response_type: 'code',
+      client_id: 'client_1',
+      redirect_uri: redirect,
+      state: 'state-value',
+      code_challenge: 'challenge-value',
+      code_challenge_method: 'S256',
+      connection: 'conn_1',
+      login_hint: 'person@corp.example',
+    });
+  });
+
   it('buys the profile with the API key and never counts its address as proof', async () => {
     const calls = standIn({
       'https://workos.test/sso/token': () =>
@@ -1137,7 +1159,7 @@ describe('WorkOS profile', () => {
         }),
     });
     expect(
-      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c', 'v')
     ).toEqual({
       status: 'ok',
       identity: {
@@ -1153,6 +1175,7 @@ describe('WorkOS profile', () => {
       client_secret: 'sk_test',
       grant_type: 'authorization_code',
       code: 'c',
+      code_verifier: 'v',
     });
   });
 
@@ -1176,7 +1199,7 @@ describe('WorkOS profile', () => {
         }),
     });
     expect(
-      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c', 'v')
     ).toEqual({
       status: 'ok',
       identity: {
@@ -1214,7 +1237,7 @@ describe('WorkOS profile', () => {
         }),
     });
     expect(
-      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c', 'v')
     ).toEqual({
       status: 'ok',
       identity: {

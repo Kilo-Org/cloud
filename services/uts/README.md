@@ -1385,7 +1385,7 @@ so a callback's code never reaches the invocation logs, and the callback page se
 | GitLab | OpenID Connect | S256 | required | `client_secret_post` | `openid email` | `email_verified` |
 | Discord | OAuth 2; `/users/@me` | S256 | no ID token | `client_secret_post` | `identify email` | `verified` |
 | LinkedIn | OpenID Connect | none offered | if present | `client_secret_post` | `openid profile email` | `email_verified` |
-| WorkOS SSO | WorkOS SSO API, `connection` set | none (confidential client) | no ID token | API key | none | the verified domain; links by email only in a domain that requires SSO (see below) |
+| WorkOS SSO | WorkOS SSO API, `connection` set | S256 | no ID token | API key | none | the verified domain; links by email only in a domain that requires SSO (see below) |
 
 ### Accounts and linking (design 5.2)
 

@@ -83,6 +83,31 @@ describe('scoped security analysis result read', () => {
     expect(readText).not.toHaveBeenCalled();
   });
 
+  it('accepts a stored cloud agent session id up to the shared reader contract', async () => {
+    const token = await signToken(
+      signer,
+      serviceClaims({
+        issuer,
+        workload: 'security-auto-analysis',
+        audience: 'session-ingest',
+        scope,
+      })
+    );
+    const cloudAgentSessionId = `workspace_${'a'.repeat(190)}`;
+    expect(cloudAgentSessionId).toHaveLength(200);
+    const result = await securityAnalysisResultApi.request(
+      '/internal/security-analysis/result',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...fixture, cloudAgentSessionId }),
+      },
+      { STS_ENVIRONMENT: 'production', HYPERDRIVE: { connectionString: 'fixture' } }
+    );
+    expect(result.status).toBe(200);
+    await expect(result.json()).resolves.toEqual({ text: 'Bounded analysis result' });
+  });
+
   it('requires the current private claim and returns only the result text', async () => {
     expect((await readResult('security-auto-analysis', crypto.randomUUID())).status).toBe(404);
     expect(readText).not.toHaveBeenCalled();

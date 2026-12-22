@@ -6,7 +6,10 @@ import {
   security_findings,
 } from '@kilocode/db/schema';
 import { timingSafeEqual } from '@kilocode/encryption';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  sessionIdSchema,
+  storedCloudAgentSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
@@ -39,7 +42,7 @@ const receiver = createInternalServiceReceiver({
 const requestSchema = z.strictObject({
   findingId: z.uuid(),
   claim: z.uuidv4(),
-  cloudAgentSessionId: z.string().min(1).max(128),
+  cloudAgentSessionId: storedCloudAgentSessionIdSchema,
   kiloSessionId: sessionIdSchema,
 });
 

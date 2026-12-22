@@ -4983,9 +4983,7 @@ describe('kiloPassRouter', () => {
       });
 
       await expect(
-        (
-          await createCallerForUser(user.id)
-        ).kiloPass.scheduleChange({
+        (await createCallerForUser(user.id)).kiloPass.scheduleChange({
           targetTier: KiloPassTier.Tier19,
           targetCadence: KiloPassCadence.Yearly,
         })

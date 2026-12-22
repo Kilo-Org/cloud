@@ -60,8 +60,12 @@ jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => {
 
 type AnyMock = ReturnType<typeof jest.fn>;
 
-const { acceptStripeDisputeCase, observeStripeDisputeCreated, stripeDisputeDashboardUrl } =
-  jest.requireActual<typeof StripeDisputesModule>('@/lib/stripe/disputes');
+const {
+  acceptStripeDisputeCase,
+  cancelOrganizationSeatsForAcceptedDispute,
+  observeStripeDisputeCreated,
+  stripeDisputeDashboardUrl,
+} = jest.requireActual<typeof StripeDisputesModule>('@/lib/stripe/disputes');
 const stripeClientMock = jest.requireMock('@kilocode/web-shared/lib/stripe-client') as {
   client: {
     disputes: { close: AnyMock; retrieve: AnyMock };
@@ -759,6 +763,80 @@ describe('acceptStripeDisputeCase', () => {
           action.target_key === 'organization_seats_subscription:sub_disputed_org_seats'
       )
     ).toHaveLength(1);
+  });
+
+  it('preserves a replacement subscription seat count when canceling the disputed subscription', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Dispute Replacement Seat Org',
+      owner.id,
+      0,
+      undefined,
+      true
+    );
+    await db
+      .update(organizations)
+      .set({ seat_count: 20 })
+      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_seats_purchases).values([
+      {
+        organization_id: organization.id,
+        subscription_stripe_id: 'sub_disputed_old',
+        seat_count: 20,
+        amount_usd: 1440,
+        starts_at: '2026-07-01T00:00:00.000Z',
+        expires_at: '2026-08-01T00:00:00.000Z',
+        subscription_status: 'active',
+      },
+      {
+        organization_id: organization.id,
+        subscription_stripe_id: 'sub_replacement_active',
+        seat_count: 7,
+        amount_usd: 504,
+        starts_at: '2026-06-01T00:00:00.000Z',
+        expires_at: '2026-07-01T00:00:00.000Z',
+        subscription_status: 'active',
+      },
+    ]);
+    const [caseRow] = await db
+      .insert(stripe_dispute_cases)
+      .values({
+        stripe_dispute_id: 'dp_accept_replacement_seats',
+        stripe_event_id: 'evt_accept_replacement_seats',
+        stripe_customer_id: organization.stripe_customer_id,
+        owner_classification: StripeDisputeOwnerClassification.Organization,
+        organization_id: organization.id,
+        status: StripeDisputeCaseStatus.NeedsAction,
+        status_reason: 'Canonical organization owner matched; admin action required',
+      })
+      .returning();
+
+    const outcome = await cancelOrganizationSeatsForAcceptedDispute({
+      caseRow,
+      subscriptionStripeId: 'sub_disputed_old',
+      billingCycle: 'monthly',
+    });
+
+    expect(outcome).toEqual(
+      expect.objectContaining({
+        status: StripeDisputeActionStatus.Completed,
+        resultCode: 'ended',
+      })
+    );
+    const [updatedOrganization] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(updatedOrganization.seat_count).toBe(7);
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, organization.id));
+    const replacementPurchase = purchases.find(
+      purchase => purchase.subscription_stripe_id === 'sub_replacement_active'
+    );
+    expect(replacementPurchase?.subscription_status).toBe('active');
   });
 });
 

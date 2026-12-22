@@ -32,6 +32,7 @@ import type Stripe from 'stripe';
 
 import { terminateCodingPlanImmediately } from '@/lib/coding-plans';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { syncOrganizationSeatCount } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { cancelAndRefundKiloPassForUser } from '@/lib/kilo-pass/cancel-and-refund';
 import { createKiloClawAdminAuditLog } from '@/lib/kiloclaw/admin-audit-log';
 import { workerInstanceId } from '@/lib/kiloclaw/instance-registry';
@@ -948,7 +949,7 @@ async function enforcePersonalDisputeCase(params: {
   return failures;
 }
 
-async function cancelOrganizationSeatsForAcceptedDispute(params: {
+export async function cancelOrganizationSeatsForAcceptedDispute(params: {
   caseRow: StripeDisputeCase;
   subscriptionStripeId: string;
   billingCycle: 'monthly' | 'yearly';
@@ -979,10 +980,7 @@ async function cancelOrganizationSeatsForAcceptedDispute(params: {
       .onConflictDoNothing({ target: [organization_seats_purchases.idempotency_key] })
       .returning({ id: organization_seats_purchases.id });
 
-    await tx
-      .update(organizations)
-      .set({ seat_count: 0 })
-      .where(eq(organizations.id, organizationId));
+    await syncOrganizationSeatCount(tx, organizationId);
 
     return purchase;
   });

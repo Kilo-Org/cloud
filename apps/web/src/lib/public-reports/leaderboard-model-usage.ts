@@ -30,7 +30,7 @@ async function aggregateModelUsage(rows: LeaderboardModelUsageRow[]): Promise<Mo
     const { usage_date: usageDate, mode, sum_tokens: tokens } = row;
 
     if (!model) {
-      throw new Error('Leaderboard model usage row has no model');
+      continue;
     }
 
     const key = `${usageDate}\0${model}\0${mode ?? ''}`;
@@ -65,7 +65,11 @@ export const leaderboardModelUsageReport: PublicReport<ModelUsage[]> = {
       if (modelUsageRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }
-      return await aggregateModelUsage(modelUsageRows);
+      const usage = await aggregateModelUsage(modelUsageRows);
+      if (usage.length === 0) {
+        throw new Error('Leaderboard model usage has no reportable models');
+      }
+      return usage;
     },
     schema: modelUsageSchema,
     source: 'public-leaderboard-model-usage-api',

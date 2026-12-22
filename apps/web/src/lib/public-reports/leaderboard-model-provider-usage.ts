@@ -64,7 +64,7 @@ async function aggregateUsage(
     const provider = normalizePublicInferenceProvider(row.provider?.trim() || 'unknown');
 
     if (!model) {
-      throw new Error('Leaderboard model provider usage row has no model');
+      continue;
     }
 
     if (provider.key === 'other') {

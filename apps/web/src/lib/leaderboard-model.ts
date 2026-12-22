@@ -6,7 +6,8 @@ import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway
 // OpenRouter router ids (openrouter/auto, ...) are attributed to the model that
 // served the request; everything else to the model the client requested.
 export const LEADERBOARD_MODEL_SQL = `case
-        when mu.requested_model like 'openrouter/%' then coalesce(mu.model, mu.requested_model)
+        when mu.provider = 'openrouter' and mu.requested_model like 'openrouter/%'
+          then coalesce(nullif(btrim(mu.model), ''), mu.requested_model)
         else coalesce(mu.requested_model, mu.model)
       end`;
 
@@ -46,7 +47,10 @@ export async function resolveLeaderboardModel(
   const trimmed = model.trim();
   const resolved = await resolveOpenRouterModelAlias(trimmed);
   const fallback = servedModel?.trim();
+  const normalizedFallback = fallback ? normalizeLeaderboardModel(fallback) : '';
   return normalizeLeaderboardModel(
-    isLatestAliasId(resolved) && resolved === trimmed && fallback ? fallback : resolved
+    isLatestAliasId(resolved) && resolved === trimmed && fallback && normalizedFallback
+      ? fallback
+      : resolved
   );
 }

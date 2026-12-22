@@ -23,8 +23,8 @@ import {
 
 const owner = { kind: 'personal', kiloUserId: 'owner' } as const;
 const otherOwner = { kind: 'personal', kiloUserId: 'other' } as const;
-const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
-const OTHER_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000003';
+const ORGANIZATION_ID = '00000000-0000-4000-8000-00000000000a';
+const OTHER_ORGANIZATION_ID = '00000000-0000-4000-8000-00000000000b';
 
 const row: ClaudeBillingConnectionRow = {
   id: 'connection',
@@ -157,6 +157,11 @@ describe('Claude payer state', () => {
     expect(readClaudeBillingPayerStateCache('owner-0', 1_003)).toBeNull();
     expect(readClaudeBillingPayerStateCache('owner-1', 1_003)).toBeUndefined();
     expect(readClaudeBillingPayerStateCache('overflow', 1_003)).toBeNull();
+    // Rewriting an existing owner also refreshes its LRU position.
+    writeClaudeBillingPayerStateCache('owner-2', null, generation, 1_004);
+    writeClaudeBillingPayerStateCache('overflow-2', null, generation, 1_005);
+    expect(readClaudeBillingPayerStateCache('owner-2', 1_006)).toBeNull();
+    expect(readClaudeBillingPayerStateCache('owner-3', 1_006)).toBeUndefined();
   });
 
   it('invalidates a cached owner', async () => {
@@ -194,6 +199,9 @@ describe('Claude payer state', () => {
       })
     );
     const first = getClaudeBillingPayerState(owner);
+    // Let the deferred load start so the invalidation runs while it is in flight.
+    await Promise.resolve();
+    expect(granted).toHaveBeenCalledTimes(1);
     invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
     granted.mockResolvedValueOnce(
       grantedTo(
@@ -201,8 +209,60 @@ describe('Claude payer state', () => {
         { status: 'removed' }
       )
     );
+    // A read after invalidation must not join the stale in-flight promise.
+    const second = getClaudeBillingPayerState(owner);
+    await expect(second).resolves.toMatchObject({ status: 'removed' });
+    expect(granted).toHaveBeenCalledTimes(2);
     resolveFirst(grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' }));
     await expect(first).resolves.toMatchObject({ status: 'connected' });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({ status: 'removed' });
+    expect(granted).toHaveBeenCalledTimes(2);
+  });
+
+  it('replaces an in-flight load after invalidateAll and keeps the replacement single-flight', async () => {
+    let resolveFirst!: (value: ClaudeBillingGrantedConnection | null) => void;
+    granted.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveFirst = resolve;
+      })
+    );
+    const first = getClaudeBillingPayerState(owner);
+    // Let the deferred load start so invalidation runs while it is in flight.
+    await Promise.resolve();
+    expect(granted).toHaveBeenCalledTimes(1);
+    invalidateAllClaudeBillingPayerState();
+
+    let resolveSecond!: (value: ClaudeBillingGrantedConnection | null) => void;
+    granted.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveSecond = resolve;
+      })
+    );
+    const second = getClaudeBillingPayerState(owner);
+    await Promise.resolve();
+    expect(granted).toHaveBeenCalledTimes(2);
+    const third = getClaudeBillingPayerState(owner);
+    await Promise.resolve();
+    expect(granted).toHaveBeenCalledTimes(2);
+
+    // The stale load settling must not delete the replacement's in-flight entry.
+    resolveFirst(grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' }));
+    await expect(first).resolves.toMatchObject({ status: 'connected' });
+    const fourth = getClaudeBillingPayerState(owner);
+    await Promise.resolve();
+    expect(granted).toHaveBeenCalledTimes(2);
+
+    resolveSecond(
+      grantedTo(
+        { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+        { status: 'removed' }
+      )
+    );
+    await expect(Promise.all([second, third, fourth])).resolves.toEqual([
+      expect.objectContaining({ status: 'removed' }),
+      expect.objectContaining({ status: 'removed' }),
+      expect.objectContaining({ status: 'removed' }),
+    ]);
     await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({ status: 'removed' });
     expect(granted).toHaveBeenCalledTimes(2);
   });

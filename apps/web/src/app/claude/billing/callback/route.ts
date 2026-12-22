@@ -19,10 +19,7 @@ import {
   claudeBillingByokEligibilityOwnerKey,
   invalidateClaudeBillingByokEligibility,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
-import {
-  claudeBillingPayerStateOwnerKey,
-  invalidateClaudeBillingPayerState,
-} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
+import { invalidateAllClaudeBillingPayerState } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
 import { consumeClaudeBillingPending } from '@/lib/claude-billing/pending';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
@@ -194,7 +191,9 @@ export async function GET(request: NextRequest) {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
-  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+  // The connection row is shared by every live grantee of its profile, so all
+  // cached payer states must be dropped, not only the acting owner's.
+  invalidateAllClaudeBillingPayerState();
 
   return outcomeRedirect(returnPath, owner, 'connected');
 }

@@ -733,3 +733,162 @@ it('times out a stalled revalidation as stream_unavailable without leaking timer
   await expectNoUnhandledRejection(() => pending.reject(new Error('late revalidation failure')));
   expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  {
+    name: 'revocation',
+    revalidate: async () => false,
+    error: 'unauthorized',
+    reason: 'credential_revoked',
+  },
+  {
+    name: 'revalidation failure',
+    revalidate: async () => {
+      throw authenticationUnavailable();
+    },
+    error: 'stream_unavailable',
+    reason: 'revalidation_unavailable',
+  },
+])(
+  'stops a stalled read at credential expiry without emitting heartbeats ($name)',
+  async ({ revalidate, error, reason }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+    const pending = stalledRead();
+    const readWorkspaceProcessOutput = vi.fn(() => pending.promise);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const response = streamExec(
+        { readWorkspaceProcessOutput },
+        credentials(Date.now() / 1000 + 15, vi.fn(revalidate)),
+        pid
+      );
+      reader = response.body?.getReader();
+      if (reader === undefined) throw new Error('expected a stream body');
+      expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+
+      // Advance to the 15s heartbeat boundary, which is also the credential expiry deadline.
+      await vi.advanceTimersByTimeAsync(14_950);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
+      expect(logControlDiagnostic).toHaveBeenCalledWith(
+        'cloud_agent_sandbox_v1_stream_terminated',
+        { route: 'exec', reason },
+        'warn'
+      );
+      expect(await readFramesUntilDone(reader)).toEqual([{ type: 'exit', exitCode: null, error }]);
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+      reader = undefined;
+    } finally {
+      vi.useRealTimers();
+      if (reader !== undefined) await reader.cancel().catch(() => undefined);
+    }
+    await expectNoUnhandledRejection(() => pending.reject(new Error('late backend read failure')));
+    expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('suppresses heartbeats after expiry while revalidation is stalled', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
+  const pending = Promise.withResolvers<boolean>();
+  const readWorkspaceProcessOutput = vi.fn(async () => ({
+    ok: true as const,
+    chunks: [],
+    process: process('running'),
+  }));
+  const revalidate = vi.fn(() => pending.promise);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 14, revalidate),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    // The 15s heartbeat tick fires after the 14s credential expiry while revalidation is
+    // still pending; it must not emit a heartbeat.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
+    expect(logControlDiagnostic).toHaveBeenCalledWith(
+      'cloud_agent_sandbox_v1_stream_terminated',
+      { route: 'exec', reason: 'revalidation_unavailable' },
+      'warn'
+    );
+    expect(await readFramesUntilDone(reader)).toEqual([
+      { type: 'exit', exitCode: null, error: 'stream_unavailable' },
+    ]);
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    reader = undefined;
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+  await expectNoUnhandledRejection(() => pending.reject(new Error('late revalidation failure')));
+  expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
+});
+
+it('rechecks credential expiry before a terminal drain iteration starts another read', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
+  const pending = stalledRead();
+  const readWorkspaceProcessOutput = vi
+    .fn()
+    .mockImplementationOnce(() => pending.promise)
+    .mockResolvedValue({ ok: true as const, chunks: [], process: process('exited') });
+  const expiresAtMs = Date.now() + 9_020;
+  const revalidate = vi.fn(async () => Date.now() < expiresAtMs);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(expiresAtMs / 1000, revalidate),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(8_950);
+
+    pending.resolve({
+      ok: true,
+      chunks: [{ seq: 0, stream: 'stdout', data: btoa('first') }],
+      process: process('exited'),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const output = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(output.value))).toEqual({
+      type: 'output',
+      seq: 0,
+      stream: 'stdout',
+      data: btoa('first'),
+      encoding: 'base64',
+    });
+
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    expect(revalidate).toHaveBeenCalled();
+    expect(await readFramesUntilDone(reader)).toEqual([
+      { type: 'exit', exitCode: null, error: 'unauthorized' },
+    ]);
+    reader = undefined;
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+});

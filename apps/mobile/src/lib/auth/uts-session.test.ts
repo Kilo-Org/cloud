@@ -785,6 +785,70 @@ describe('mobile UTS grant ownership', () => {
     }
   });
 
+  it('re-arms deferred staging when the unlock write locks again', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue
+      .mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      })
+      .mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      });
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    try {
+      await retireMobileGrant();
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(1);
+      expect(deps.store.has(grantKey)).toBe(false);
+
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(deps.writeStoredValue).toHaveBeenCalledTimes(2);
+      });
+      expect(deps.store.has(grantKey)).toBe(false);
+
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+          kind: 'revoking',
+          refreshToken,
+        });
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(3);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('retries a transient staging failure after unlock instead of dropping the obligation', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue
+      .mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      })
+      .mockRejectedValueOnce(new Error('transient write failure'));
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    try {
+      await retireMobileGrant();
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+          kind: 'revoking',
+          refreshToken,
+        });
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(3);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
   it('removes a malformed stored record when staging fails and revocation succeeds', async () => {
     const epoch = currentAuthEpoch();
     deps.store.set(grantKey, '{not-json');

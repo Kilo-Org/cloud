@@ -637,30 +637,55 @@ async function retireHeldGrant(held: Active): Promise<void> {
   } finally {
     dropActiveMobileGrant();
   }
-  const restageRevokingRecord = async (): Promise<void> => {
+  const RESTAGE_BACKOFF_MS = [250, 500, 1000] as const;
+
+  function armRestageOnUnlock(): void {
+    // A locked keychain refuses every write, so keep the obligation and stage it once protected
+    // data is available again.
+    const release = subscribeToProtectedDataAvailable(() => {
+      release();
+      void restageRevokingRecord();
+    });
+  }
+
+  async function restageRevokingRecord(attempt = 0): Promise<void> {
+    if (!isProtectedDataAvailable()) {
+      armRestageOnUnlock();
+      return;
+    }
     try {
       await stageRevokingRecord();
     } catch {
-      // A transient write failure leaves the duty for the next launch; the keychain stays the
-      // source of truth for whether a durable obligation already exists.
+      // A write can fail because the device locked mid-write or because the store refused
+      // transiently. Retry immediately once, then back off while unlocked; if the store keeps
+      // refusing, re-arm the unlock listener so the only copy of the refresh token is never
+      // dropped.
+      if (!isProtectedDataAvailable()) {
+        armRestageOnUnlock();
+        return;
+      }
+      if (attempt === 0) {
+        await restageRevokingRecord(1);
+        return;
+      }
+      const delayMs = RESTAGE_BACKOFF_MS[attempt - 1];
+      if (delayMs === undefined) {
+        armRestageOnUnlock();
+        return;
+      }
+      await new Promise(resolve => {
+        setTimeout(resolve, delayMs);
+      });
+      await restageRevokingRecord(attempt + 1);
     }
-  };
+  }
   try {
     await clearRevokedRecord(refreshToken, key);
   } catch {
-    // Staging failed and revocation was not attempted either: keep the revocation obligation for
-    // the next launch by trying once more now that the failed request has settled.
+    // Staging failed and revocation was not attempted either: keep the revocation obligation by
+    // trying again now that the failed request has settled.
     if (!staged) {
-      if (isProtectedDataAvailable()) {
-        await restageRevokingRecord();
-      } else {
-        // A locked keychain refuses every write, so retrying now would lose the only copy of the
-        // refresh token; keep the obligation and stage it once protected data is available again.
-        const release = subscribeToProtectedDataAvailable(() => {
-          release();
-          void restageRevokingRecord();
-        });
-      }
+      await restageRevokingRecord();
     }
   }
 }

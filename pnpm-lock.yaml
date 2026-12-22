@@ -1292,8 +1292,8 @@ importers:
         specifier: 2.9.0
         version: 2.9.0
       '@vercel/firewall':
-        specifier: 1.2.1
-        version: 1.2.1
+        specifier: 2.0.0
+        version: 2.0.0
       '@vercel/functions':
         specifier: 3.4.6
         version: 3.4.6(@aws-sdk/credential-provider-web-identity@3.972.20)
@@ -2403,8 +2403,8 @@ importers:
         specifier: 1.38.0
         version: 1.38.0
       '@vercel/firewall':
-        specifier: 1.2.1
-        version: 1.2.1
+        specifier: 2.0.0
+        version: 2.0.0
       '@vercel/functions':
         specifier: 3.4.6
         version: 3.4.6(@aws-sdk/credential-provider-web-identity@3.972.20)
@@ -13283,9 +13283,9 @@ packages:
   '@vercel/fastify@0.1.77':
     resolution: {integrity: sha512-Yd5kzpPbBYdVQ5JcGcr10B6BQSb20urfz8fHEvJv4x+lWUBBkoSogW/GiBcFF1rhqPFAIpVHMWYCc3Q7IR/oPA==}
 
-  '@vercel/firewall@1.2.1':
-    resolution: {integrity: sha512-WlxjEPpf+GWYMontNNZqZjvLL40ziGwy9swwI9da/L1fB/syAO1S2fMtlBXkp4EGVF6nlXSKmwvkUd6YPWJbbg==}
-    engines: {node: '>= 20'}
+  '@vercel/firewall@2.0.0':
+    resolution: {integrity: sha512-iikaw68Iyc75viJSBh39dcwVSG1R8DkeeoFSCP6PnY6qoyDi2m2xNEQAVmqLW04GBjr8SxYvda3kBeOSLrRTNg==}
+    engines: {node: '>= 22'}
 
   '@vercel/fun@1.3.0':
     resolution: {integrity: sha512-8erw9uPe0dFg45THkNxmjtvMX143SkZebmjgSVbcM3XCkXu3RIiBaJMcMNG8aaS+rnTuw8+d4De9HVT0M/r3wg==}
@@ -32401,7 +32401,7 @@ snapshots:
       - rollup
       - supports-color
 
-  '@vercel/firewall@1.2.1': {}
+  '@vercel/firewall@2.0.0': {}
 
   '@vercel/fun@1.3.0':
     dependencies:

@@ -126,6 +126,65 @@ describe('route normalization', () => {
     expect(normalizeRoute('/.well-known/vercel/flags')).toBe('/.well-known/vercel/flags');
   });
 
+  it('decodes allowlisted percent-encoded segments to their canonical route', () => {
+    expect(normalizeRoute('/github/%6cink')).toBe('/github/link');
+    expect(normalizeRoute('/api/%761/chat')).toBe('/api/v1/chat');
+    expect(normalizeRoute('/%2ewell-known/vercel/flags')).toBe('/.well-known/vercel/flags');
+    expect(normalizeRoute('/.well-known/%76ercel/flags')).toBe('/.well-known/vercel/flags');
+    expect(normalizeRoute('/api/%74rpc/auth.signIn')).toBe('/api/trpc/auth.signIn');
+    expect(expandTrpcBatch('/api/%74rpc/auth.signIn,auth.devicePoll?batch=1')).toEqual([
+      '/api/trpc/auth.signIn',
+      '/api/trpc/auth.devicePoll',
+    ]);
+    // Percent-encoded tRPC procedure names stay redacted verbatim.
+    expect(normalizeRoute('/api/trpc/auth%2EsignIn')).toBe('/api/trpc/[procedure]');
+    expect(normalizeRoute('/api/%74rpc/%61uth.signIn')).toBe('/api/trpc/[procedure]');
+    // Non-allowlisted encoded segments, including double encoding, stay redacted.
+    expect(normalizeRoute('/cb/a%2Fb/done')).toBe('/cb/[param]/done');
+    expect(normalizeRoute('/api/%252e%252e/users')).toBe('/api/[param]/users');
+    expect(normalizeRoute('/api/%5Bid%5D/users')).toBe('/api/[param]/users');
+    expect(normalizeRoute('/api/%E0%A4%A/users')).toBe('/api/[param]/users');
+    // Encoded variants are idempotent and share served keys.
+    for (const route of [
+      '/%2ewell-known/vercel/flags',
+      '/github/%6cink',
+      '/api/%74rpc/auth.signIn',
+    ]) {
+      const normalized = normalizeRoute(route);
+      expect(normalizeRoute(normalized)).toBe(normalized);
+    }
+    expect(servedKey('GET', normalizeRoute('/github/%6cink'))).toBe(
+      servedKey('GET', normalizeRoute('/github/link'))
+    );
+  });
+
+  it('filters percent-encoded well-known vercel probes as noise', () => {
+    expect(classifyNoise(row({ route: '/%2ewell-known/vercel/flags', status: 500 }))).toEqual({
+      noise: true,
+      reason: 'well_known_vercel',
+    });
+    expect(
+      filterSignalRows([
+        row({ route: '/%2ewell-known/vercel/flags', status: 500 }),
+        row({ route: '/github/%6cink', status: 500 }),
+      ]).map(r => r.route)
+    ).toEqual(['/github/link']);
+  });
+
+  it('merges percent-encoded route variants in detector aggregation', () => {
+    const aggregate = { method: 'GET', okCount: 0, failCount: 10, failingActors: 3 };
+    const worked = new Set([servedKey('GET', '/github/link')]);
+    const [finding] = evaluateZeroSuccess(
+      [
+        { ...aggregate, route: '/github/link' },
+        { ...aggregate, route: '/github/%6cink' },
+      ],
+      { workedPrior7d: worked, windowMinutes: 15 }
+    );
+    expect(finding?.evidence).toMatchObject({ failCount: 20, distinctActors: 3 });
+    expect(finding?.evidence.route).toBe('/github/link');
+  });
+
   it('splits tRPC batch paths into one route per procedure', () => {
     expect(expandTrpcBatch('/api/trpc/auth.signIn,auth.devicePoll?batch=1')).toEqual([
       '/api/trpc/auth.signIn',

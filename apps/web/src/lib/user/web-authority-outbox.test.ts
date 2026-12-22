@@ -176,8 +176,7 @@ describe('Web lifecycle authority outbox', () => {
       expect(send).not.toHaveBeenCalled();
       expect(
         warn.mock.calls.filter(
-          ([line]) =>
-            typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
+          ([line]) => typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
         )
       ).toEqual([]);
       await expect(

@@ -203,7 +203,11 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
         await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(unreadable);
 
         expect(credentialFailureEvents(warn)).toEqual([
-          { event: 'gateway_byok_credential_failed', route: 'byok-key', reason: 'unreadable-credential' },
+          {
+            event: 'gateway_byok_credential_failed',
+            route: 'byok-key',
+            reason: 'unreadable-credential',
+          },
         ]);
       } finally {
         warn.mockRestore();

@@ -17,7 +17,7 @@ import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cos
 import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
-import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { reportedModelId } from '@kilocode/web-shared/lib/ai-gateway/reported-model';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   getOutputHeaders,
@@ -171,7 +171,7 @@ export type ResponseUsage = {
 
 export type ResponseMetadata = {
   id?: string;
-  model?: string;
+  model?: unknown;
   provider_metadata?: VercelProviderMetaData;
   providerMetadata?: VercelProviderMetaData;
   /** Vercel's generation id, a second copy of the upstream response id. */
@@ -179,8 +179,11 @@ export type ResponseMetadata = {
 };
 
 export function rewriteResponseMetadata(value: ResponseMetadata, context: ResponseUsageContext) {
-  if (value.model !== undefined && !isModelRewriteExempt(context.requested_model)) {
-    value.model = context.requested_model;
+  if (value.model !== undefined) {
+    value.model = reportedModelId(
+      context.requested_model,
+      typeof value.model === 'string' ? value.model : null
+    );
   }
   if (value.provider_metadata !== undefined || value.providerMetadata !== undefined) {
     delete value.provider_metadata;

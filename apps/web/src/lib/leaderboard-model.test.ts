@@ -23,6 +23,8 @@ describe('resolveLeaderboardModel', () => {
   test.each([
     ['~typesafe/jev-latest', 'typesafe/jev-1.14-20261014', 'jev-1.14'],
     ['~typesafe/jev-latest', 'typesafe/jev-1.16-20261216', 'jev-1.16'],
+    ['~typesafe/jev-latest', 'typesafe-ai/jev-1.16.0', 'jev-1.16'],
+    ['~typesafe/jev-latest', 'typesafe-ai/jev-1.16.1', 'jev-1.16.1'],
     ['~liquid/d1-ultra-latest', 'liquid/d1.3-ultra-20261130', 'd1.3-ultra'],
     ['~google/gemini-decision-latest', 'google/gemini-decision-2-20261215', 'gemini-decision-2'],
     [

@@ -718,4 +718,17 @@ describe('rewriteResponseMetadata', () => {
 
     expect(value).toEqual({ model: 'upstream/model' });
   });
+
+  test('leaves a missing model absent and falls back to the request for malformed models', () => {
+    const routed = { ...context, requested_model: 'openrouter/auto' };
+    const missing = {};
+    rewriteResponseMetadata(missing, routed);
+    expect(missing).not.toHaveProperty('model');
+
+    for (const model of [null, 42, { id: 'openai/gpt-5' }]) {
+      const value = { model };
+      rewriteResponseMetadata(value, routed);
+      expect(value.model).toBe(routed.requested_model);
+    }
+  });
 });

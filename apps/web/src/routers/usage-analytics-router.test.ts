@@ -851,6 +851,13 @@ describe('model and provider dimensions', () => {
 });
 
 describe('model dimension', () => {
+  test('filters a missing model as unknown even without an unknown lookup entry', async () => {
+    await usage({ requestedModel: null, model: null, requestCount: 2 });
+    await usage({ requestedModel: 'acme/model', model: 'acme/model', requestCount: 1 });
+    await expect(summaryRequests({ models: ['unknown'] })).resolves.toBe(2);
+    await expect(summaryRequests({ excludedModels: ['unknown'] })).resolves.toBe(1);
+  });
+
   test('reports the model the gateway response reports', async () => {
     await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
     // Routed models report the model that served them, like the gateway response.

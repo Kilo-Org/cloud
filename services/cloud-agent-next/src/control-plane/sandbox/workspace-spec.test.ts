@@ -1,3 +1,4 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { describe, expect, it } from 'vitest';
 import {
   WORKSPACE_IDLE_TIMEOUT_MAX_MS,
@@ -21,6 +22,25 @@ function spec(payerId: string) {
     repositories: [{ fullName: 'acme/repo' }],
   };
 }
+
+describe('workspaceSpecPayloadSchema repositories', () => {
+  it('accepts the maximum environment repository count and rejects one more', () => {
+    const repositories = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ fullName: `acme/repo-${index}` }));
+    expect(
+      workspaceSpecPayloadSchema.safeParse({
+        ...spec('usr_owner'),
+        repositories: repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES),
+      }).success
+    ).toBe(true);
+    expect(
+      workspaceSpecPayloadSchema.safeParse({
+        ...spec('usr_owner'),
+        repositories: repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES + 1),
+      }).success
+    ).toBe(false);
+  });
+});
 
 describe('workspaceSpecPayloadSchema payer', () => {
   it('accepts payer identifiers up to the canonical 256-character bound', () => {

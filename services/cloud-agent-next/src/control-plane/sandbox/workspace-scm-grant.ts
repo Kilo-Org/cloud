@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { isValidSandboxId } from '../../sandbox-id.js';
@@ -64,7 +65,10 @@ const workspaceScmShape = z
     orgId: z.string().min(1).max(128).optional(),
     provider: z.enum(WORKSPACE_SCM_PROVIDERS),
     ...containedScmGrantFields,
-    additionalRepositories: z.array(containedScmAdditionalRepositorySchema).max(100).optional(),
+    additionalRepositories: z
+      .array(containedScmAdditionalRepositorySchema)
+      .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES - 1)
+      .optional(),
   })
   .strict();
 
@@ -381,7 +385,7 @@ export async function issueWorkspaceScmGrant(input: {
   deadlineAt: number;
 }): Promise<WorkspaceScmGrant> {
   const [launch, ...additional] = input.targets;
-  if (launch === undefined || input.targets.length > 100)
+  if (launch === undefined || input.targets.length > ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
     throw new Error('Invalid workspace repositories');
   assertWorkspaceScmSupported(input.targets, input.owner.provider);
   const existing =

@@ -55,8 +55,7 @@ describe('resolveTheme', () => {
     expect(resolved.selection).toBe(-2147483648);
     expect(resolved.cursor).toBe(parseColor(DEFAULT_TERMINAL_THEME.cursor));
     expect(resolved.ansi).toHaveLength(16);
-    expect(resolved.ansi[0]).toBe(parseColor(ansi[0]!));
-    expect(resolved.ansi[15]).toBe(parseColor(ansi[15]!));
+    expect(resolved.ansi).toEqual(ansi.map(color => parseColor(color)));
   });
 
   it.each([0, 1, 15, 17])('rejects an explicit ANSI palette with %i entries', length => {

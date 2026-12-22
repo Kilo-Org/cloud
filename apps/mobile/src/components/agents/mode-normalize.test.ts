@@ -36,13 +36,15 @@ describe('normalizeAgentMode', () => {
 });
 
 describe('dedupeCustomModeOptions', () => {
-  it('drops a built-in collision', () => {
+  it('drops built-ins, empty slugs, and later duplicate values', () => {
     const custom: ModeOption[] = [
       { value: 'code', label: 'My Code', description: '' },
-      { value: 'reviewer', label: 'Reviewer', description: '' },
+      { value: '', label: '', description: '' },
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+      { value: 'reviewer', label: 'Duplicate', description: 'Later' },
     ];
     expect(dedupeCustomModeOptions(custom)).toEqual([
-      { value: 'reviewer', label: 'Reviewer', description: '' },
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
     ]);
   });
 

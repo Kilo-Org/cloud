@@ -9,13 +9,16 @@
 
 import {
   BUILTIN_AGENT_MODES,
+  dedupeCustomModeOptions as dedupeCustomModeOptionsShared,
+  ensureSelectedCustomModeOption,
+  isBuiltinAgentMode,
   isReservedAgentSlug,
   normalizeLegacyAgentMode,
 } from '@kilocode/app-shared/agent-profile';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-export { BUILTIN_AGENT_MODES };
+export { BUILTIN_AGENT_MODES, isBuiltinAgentMode };
 
 export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
 
@@ -64,13 +67,6 @@ type RuntimeAgent = {
   model?: string;
   variant?: string;
 };
-
-const BUILTIN_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_AGENT_MODES);
-
-/** True when `value` is one of the built-in slugs. */
-export function isBuiltinAgentMode(value: AgentMode): value is BuiltinAgentMode {
-  return BUILTIN_MODE_SET.has(value);
-}
 
 /**
  * Normalize a raw mode slug to a valid `AgentMode`.
@@ -122,9 +118,12 @@ export function customModeOptionsFromRuntimeAgents(
   }));
 }
 
-/** Drop custom options whose value collides with a built-in slug. */
+/**
+ * Drop custom options whose value collides with a built-in slug, has an empty
+ * slug, or repeats an earlier value.
+ */
 export function dedupeCustomModeOptions(custom: ModeOption[]): ModeOption[] {
-  return custom.filter(o => !isBuiltinAgentMode(o.value));
+  return dedupeCustomModeOptionsShared(custom);
 }
 
 /**
@@ -139,10 +138,11 @@ export function ensureSelectedCustomOption(
   custom: ModeOption[],
   selected: AgentMode
 ): ModeOption[] {
-  if (isBuiltinAgentMode(selected) || custom.some(o => o.value === selected)) {
-    return custom;
-  }
-  return [...custom, { value: selected, label: '', description: '' }];
+  return ensureSelectedCustomModeOption(custom, selected, value => ({
+    value: value as AgentMode,
+    label: '',
+    description: '',
+  }));
 }
 
 /** Trim a possibly-null model/variant to `undefined` when empty. */

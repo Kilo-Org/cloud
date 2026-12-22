@@ -39,6 +39,13 @@ export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'as
 
 export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
 
+const BUILTIN_AGENT_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_AGENT_MODES);
+
+/** True when `value` is one of the canonical built-in agent mode slugs. */
+export function isBuiltinAgentMode(value: string): value is BuiltinAgentMode {
+  return BUILTIN_AGENT_MODE_SET.has(value);
+}
+
 /** Legacy client mode aliases mapped to their canonical picker slug. */
 export const LEGACY_AGENT_MODE_ALIASES = {
   build: 'code',
@@ -76,6 +83,60 @@ export function normalizeLegacyAgentMode(mode: string | null | undefined): strin
   return Object.prototype.hasOwnProperty.call(LEGACY_AGENT_MODE_ALIASES, mode)
     ? LEGACY_AGENT_MODE_ALIASES[mode as keyof typeof LEGACY_AGENT_MODE_ALIASES]
     : mode;
+}
+
+/** Minimal picker-option shape shared by the web and mobile clients. */
+export type AgentModePickerOption<T extends string = string> = {
+  value: T;
+  label: string;
+  description: string;
+};
+
+/**
+ * Drop custom-mode options that have an empty slug, collide with a built-in
+ * slug (or any extra reserved slug), or repeat an earlier value. The first
+ * occurrence wins.
+ */
+export function dedupeCustomModeOptions<T extends AgentModePickerOption>(
+  options: readonly T[],
+  reservedValues: readonly string[] = BUILTIN_AGENT_MODES
+): T[] {
+  const reserved = new Set(reservedValues);
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const option of options) {
+    if (
+      option.value === '' ||
+      isBuiltinAgentMode(option.value) ||
+      reserved.has(option.value) ||
+      seen.has(option.value)
+    ) {
+      continue;
+    }
+    seen.add(option.value);
+    result.push(option);
+  }
+  return result;
+}
+
+/**
+ * Append the selected custom slug once when it is neither a built-in nor
+ * already listed. Callers supply the row shape so web can label it by slug
+ * while mobile leaves the label empty for its translated fallback.
+ */
+export function ensureSelectedCustomModeOption<T extends AgentModePickerOption>(
+  custom: T[],
+  selected: string,
+  createOption: (value: string) => T
+): T[] {
+  if (
+    !selected ||
+    isBuiltinAgentMode(selected) ||
+    custom.some(option => option.value === selected)
+  ) {
+    return custom;
+  }
+  return [...custom, createOption(selected)];
 }
 
 /**

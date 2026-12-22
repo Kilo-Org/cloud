@@ -993,10 +993,12 @@ const evaluateResolvedPreflight = async (
     requiredOrigins.add(origin);
   }
 
-  // Screenshots capture the tab's compositor surface and snapshots of non-iframe targets fall back to the main frame, so the tab's top document is read either way.
+  // Screenshots capture the tab's compositor surface on every backend, and debugger snapshots of non-iframe targets fall back to the main frame.
   const needsMainDocumentRead =
     input.toolName === 'browser_take_screenshot' ||
-    (input.toolName === 'browser_snapshot' && primaryTargetFrame?.owner === undefined);
+    (input.toolName === 'browser_snapshot' &&
+      input.session.isolatedProbe === undefined &&
+      primaryTargetFrame?.owner === undefined);
 
   if (needsMainDocumentRead) {
     requiredOrigins.add(mainOrigin);

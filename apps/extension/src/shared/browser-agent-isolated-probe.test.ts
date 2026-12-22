@@ -1148,6 +1148,22 @@ describe('isolated refs inside a child frame', () => {
     ).resolves.toStrictEqual({ class: 'act', ok: true, origin: PAY, targetOriginFrame: true });
   });
 
+  it('snapshots a child-frame ref without requiring the top document', async () => {
+    await expect(
+      preflightAgentCall({
+        args: { target: 'e3' },
+        authorized: [{ class: 'read', origin: PAY }],
+        consumeStepToken: () => ({ ok: false }),
+        readWebMcpTools: noWebMcpTools,
+        session: framedSession({ pay: PLAIN, shop: PLAIN }),
+        sessionHandle: 'session-1',
+        stepTokens: [],
+        tabId: 7,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toStrictEqual({ class: 'read', ok: true, origin: PAY, targetOriginFrame: true });
+  });
+
   it('requires the main frame’s read grant for a screenshot targeting a child-frame ref', async () => {
     const screenshot = (
       authorized: readonly { readonly class: 'read'; readonly origin: string }[]

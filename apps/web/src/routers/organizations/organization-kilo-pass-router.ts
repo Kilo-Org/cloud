@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { KILO_PASS_TIERS } from '@kilocode/app-shared/commerce';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
 import { getActiveKiloPassSeatSubscription } from '@/lib/kilo-pass-org/seat-subscription';
 import { listKiloPassOrganizationInvoices } from '@/lib/kilo-pass-org/billing-history';
@@ -33,7 +34,7 @@ import {
   organizationBillingMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 
-const TierSchema = z.enum(['tier_19', 'tier_49', 'tier_199']);
+const TierSchema = z.enum(KILO_PASS_TIERS);
 const AllocationSchema = z.object({
   childOrganizationId: z.uuid(),
   passCount: z.number().int().nonnegative(),

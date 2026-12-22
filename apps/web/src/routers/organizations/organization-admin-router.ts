@@ -59,6 +59,7 @@ import {
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
+import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -256,7 +257,7 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
         'failed',
         'suspended_for_review',
       ]),
-      tier: z.enum(['tier_19', 'tier_49', 'tier_199']),
+      tier: z.enum(KILO_PASS_TIERS),
       tierName: z.string().min(1),
       cadence: z.enum(['monthly', 'yearly']),
       purchasedPassCapacity: z.number().int().nonnegative(),
@@ -1113,9 +1114,9 @@ export const organizationAdminRouter = createTRPCRouter({
               processingCondition: agreementRow.agreement.processing_condition,
               tier: agreementRow.tier,
               tierName:
-                agreementRow.tier === 'tier_19'
+                agreementRow.tier === KiloPassTier.Tier19
                   ? 'Starter'
-                  : agreementRow.tier === 'tier_49'
+                  : agreementRow.tier === KiloPassTier.Tier49
                     ? 'Pro'
                     : 'Expert',
               cadence: agreementRow.agreement.cadence,

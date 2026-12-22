@@ -4,6 +4,8 @@ import { STRIPE_SUBSCRIPTION_STATUSES as CANONICAL_STRIPE_SUBSCRIPTION_STATUSES 
 import {
   KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
   KILO_PASS_SUBSCRIPTION_STATUSES,
+  KILO_PASS_TIERS,
+  KiloPassTier,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PRESENTATION_REASONS,
   isKiloPassSubscriptionEndedStatus,
@@ -194,6 +196,16 @@ describe('canonical commerce literals', () => {
     expect(isKiloPassSubscriptionEndedStatus('paused')).toBe(false);
     expect(isKiloPassSubscriptionEndedStatus('unknown-status')).toBe(false);
     expect(isKiloPassSubscriptionEndedStatus('constructor')).toBe(false);
+  });
+
+  it('keeps the Kilo Pass tier tuple derived from the canonical enum', () => {
+    expect(KILO_PASS_TIERS).toEqual(Object.values(KiloPassTier));
+    expect(KiloPassTier).toMatchObject({
+      Tier19: 'tier_19',
+      Tier49: 'tier_49',
+      Tier199: 'tier_199',
+    });
+    expect(KILO_PASS_TIERS).toEqual(['tier_19', 'tier_49', 'tier_199']);
   });
 
   it('exports the presentation reason and CTA action literals downstream schemas use', () => {

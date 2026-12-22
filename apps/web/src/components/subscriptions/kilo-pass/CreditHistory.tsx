@@ -10,15 +10,19 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import { KiloPassTier } from '@kilocode/app-shared/commerce';
 
-const TIER_DISPLAY_NAMES: Record<string, string> = {
-  tier_19: 'Starter',
-  tier_49: 'Pro',
-  tier_199: 'Expert',
-};
+const TIER_DISPLAY_NAMES = {
+  [KiloPassTier.Tier19]: 'Starter',
+  [KiloPassTier.Tier49]: 'Pro',
+  [KiloPassTier.Tier199]: 'Expert',
+} as const satisfies Record<KiloPassTier, string>;
 
 function humanizeCreditDescription(description: string): string {
-  return description.replace(/tier_\d+/g, match => TIER_DISPLAY_NAMES[match] ?? match);
+  return description.replace(
+    /tier_\d+/g,
+    match => TIER_DISPLAY_NAMES[match as KiloPassTier] ?? match
+  );
 }
 
 type CreditHistoryEntry = {

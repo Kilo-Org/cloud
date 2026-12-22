@@ -513,6 +513,10 @@ describe('replay cutoff: second sources and todatetime', () => {
       `['vercel'] | // c\nunion (['vercel']) | summarize n = count() by route`,
     ],
     [
+      'union behind a comment and a verbatim string',
+      `['vercel'] | where u != @'\\' | /* c */ union (['vercel']) | summarize n = count() by route`,
+    ],
+    [
       'todatetime',
       `['vercel'] | where _time < todatetime('2999-01-01T00:00:00.000Z') | summarize n = count() by route`,
     ],

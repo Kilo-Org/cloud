@@ -102,6 +102,8 @@ const SECOND_SOURCE = /(?:^|\|)\s*(?:union|join|lookup)\b/i;
 const DATASET_HEAD = /^\s*(\[(?:'[^']*'|"[^"]*")\]|[A-Za-z_][\w-]*)/;
 const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g;
 const COMMENT = /\/\/|\/\*/;
+/** `@'...'` reads a backslash literally, which would desynchronize `STRING_LITERAL`. */
+const VERBATIM_STRING = /@['"]/;
 
 /**
  * Reject any hindsight in `apl` / `[startMs, endMs)` relative to `cutoffMs`
@@ -132,8 +134,8 @@ export function guardReplayQuery(
     throw new ReplayCutoffError('replay query window is empty or reversed');
   }
   // The proxy strips comments, so one could hide an operator from the checks below.
-  if (COMMENT.test(apl.replace(STRING_LITERAL, "''"))) {
-    throw new ReplayCutoffError('replay query text contains a comment');
+  if (VERBATIM_STRING.test(apl) || COMMENT.test(apl.replace(STRING_LITERAL, "''"))) {
+    throw new ReplayCutoffError('replay query text contains a comment or a verbatim string');
   }
   if (NOW_OR_AGO.test(apl)) {
     throw new ReplayCutoffError('replay query text uses now() or ago()');

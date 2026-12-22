@@ -45,10 +45,18 @@ export {
   type UtsFeedBinding,
 };
 export {
+  USER_DATA_EXPORT_ACTIVE_STATUSES,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_AUDIENCE,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  USER_DATA_EXPORT_STATUSES,
   USER_DATA_EXPORT_UTS_ROUTES,
+  isActiveUserDataExportStatus,
+  type UserDataExportActiveStatus,
+  type UserDataExportStatus,
   type UserDataExportUtsRouteName,
 } from '@kilocode/uts-contracts';
 

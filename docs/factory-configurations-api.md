@@ -7,12 +7,14 @@ permission. Identity comes only from authentication; owner IDs are never accepte
 parameters or bodies, and object keys and provider URLs are never accepted or returned. Responses
 use `Cache-Control: private, no-store`.
 
-Authentication failures preserve the shared auth response (status `401`, `403`, or `503` with its
-JSON body and any retry metadata) under `private, no-store`. Factory-off, denied-permission and
-unavailable admission refusals are empty `404` or `503` responses. Browser-session configuration
-writes additionally require the app-origin proof (`Origin` matching the app origin, or
-`Sec-Fetch-Site: same-origin` with no conflicting `Origin`) and `Content-Type: application/json`;
-personal bearer tokens are exempt from that browser-only check.
+Authentication failures preserve the shared auth response (status `400`, `401`, `403`, or `503`
+with its JSON body such as `{ "success": false, "error": "..." }` and any retry metadata) under
+`private, no-store`. Factory-off, denied-permission and unavailable admission refusals are empty
+`404` or `503` responses. Browser-session configuration writes additionally require the app-origin
+proof (an `Origin` matching the app origin with no `Sec-Fetch-Site` or `Sec-Fetch-Site: same-origin`,
+or no `Origin` with `Sec-Fetch-Site: same-origin`; a matching `Origin` with a conflicting
+`Sec-Fetch-Site` is refused) and `Content-Type: application/json`; personal bearer tokens are exempt
+from that browser-only check.
 
 A configuration is a personal planning setup: one current immutable revision references an
 editable orchestrator prompt and named skills. Prompt and skill text is stored only in private Blob
@@ -64,8 +66,8 @@ optional or `{}` (unknown fields are rejected).
 - `403 cross_origin_request` / `415 unsupported_media_type`: browser-session write origin or
   content-type refusal.
 - `409 idempotency_conflict`: the same key was used for a different request.
-- `413 payload_too_large`, `401`/`403`/`503` authentication failure, empty `404`/`503` admission
-  refusal, `503 unavailable`.
+- `413 payload_too_large`, `400`/`401`/`403`/`503` authentication failure, empty `404`/`503`
+  admission refusal, `503 unavailable`.
 
 ### `GET /api/factory/configurations`
 
@@ -108,8 +110,8 @@ Version-guarded edit. Required header: `Idempotency-Key`. Body:
 - `409 stale_version`: `expectedVersion` does not match the current version; re-read and retry.
 - `409 idempotency_conflict`: the same `Idempotency-Key` was reused for a different request payload
   for this owner.
-- `413 payload_too_large`, `401`/`403`/`503` authentication failure, empty `404`/`503` admission
-  refusal, `503 unavailable`.
+- `413 payload_too_large`, `400`/`401`/`403`/`503` authentication failure, empty `404`/`503`
+  admission refusal, `503 unavailable`.
 
 ### `GET /api/factory/configurations/{configurationId}/revisions/{revisionId}`
 
@@ -204,14 +206,17 @@ reads. There is no delete or rename configuration route in this contract.
 
 ## Errors
 
-JSON error responses use `{ "error": "<code>" }` with `private, no-store` and nosniff headers:
+Factory route errors use `{ "error": "<code>" }` with `private, no-store` and nosniff headers.
+Authentication failures are passed through from the shared auth layer and preserve their own status
+and JSON body shape (for example `{ "success": false, "error": "..." }`), still under
+`private, no-store`.
 
 | Status | Codes |
 |---|---|
-| 400 | `invalid_request`, `invalid_idempotency_key`, `invalid_cursor` |
-| 401, 403, 503 | Shared auth failure response body (preserved JSON; private no-store; may include retry metadata) |
+| 400 | `invalid_request`, `invalid_idempotency_key`, `invalid_cursor` (or preserved shared auth failure body) |
+| 400, 401, 403, 503 | Shared auth failure response body (preserved JSON such as `{ "success": false, "error": "..." }`; private no-store; may include retry metadata) |
 | 403 | `cross_origin_request` (browser-session write origin proof missing or mismatched) |
-| 404 | `not_found` (also used for disabled/denied admission and foreign or invalid IDs; empty) |
+| 404 | `not_found` (missing, foreign, or invalid IDs) or empty disabled/denied admission refusal |
 | 409 | `stale_version`, `idempotency_conflict` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` (browser-session write requires JSON) |

@@ -16,7 +16,11 @@ import {
   reviseFactoryConfiguration,
   updateFactoryConfigurationInputSchema,
 } from './configurations';
-import { publishFactoryContent, stageFactoryContent } from './content';
+import {
+  discardPendingFactoryContent,
+  publishFactoryContent,
+  stageFactoryContent,
+} from './content';
 import { factoryPgConfig, type FactoryDatabase } from './database';
 import {
   appendFactoryJournalEntry,
@@ -741,6 +745,34 @@ describe('Factory personal configurations with real PostgreSQL', () => {
       .from(contentVersions)
       .where(eq(contentVersions.ownerId, ownerId));
     expect(remainingContent).toEqual([{ id: originalRevision.promptContentId, state: 'ready' }]);
+  });
+
+  it('discards only pending content rows and blobs without touching published content', async () => {
+    const { objects, store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const pendingId = await stageFactoryContent(db, store, ownerId, 'pending text');
+    const readyId = await stageFactoryContent(db, store, ownerId, 'ready text');
+    await db.transaction(tx => publishFactoryContent(tx, ownerId, readyId));
+    expect(objects.has(`content/${pendingId}`)).toBe(true);
+    expect(objects.has(`content/${readyId}`)).toBe(true);
+
+    const discarded = await discardPendingFactoryContent(db, store, ownerId, [
+      pendingId,
+      readyId,
+      randomUUID(),
+    ]);
+
+    expect(discarded).toBe(1);
+    expect(objects.has(`content/${pendingId}`)).toBe(false);
+    expect(objects.has(`content/${readyId}`)).toBe(true);
+    const remaining = await db
+      .select({ id: contentVersions.id, state: contentVersions.state })
+      .from(contentVersions)
+      .where(eq(contentVersions.ownerId, ownerId));
+    expect(remaining).toEqual([{ id: readyId, state: 'ready' }]);
+    const readyStream = await store.get(`content/${readyId}`);
+    expect(readyStream).not.toBeNull();
+    await expect(new Response(readyStream).text()).resolves.toBe('ready text');
   });
 
   it('rejects foreign owner reads cross-configuration revisions and cross-owner content references', async () => {

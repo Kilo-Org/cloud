@@ -419,6 +419,14 @@ describe('backfillUsageBatch', () => {
     expect(await backfillUsageBatch(db)).toEqual({ status: 'unsettled' });
   });
 
+  test('a completed checkpoint is terminal even if it was also paused', async () => {
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET cursor_at = end_at, paused = true`
+    );
+    expect(await runUsageBackfill(db)).toEqual({ status: 'complete' });
+    expect(await backfillUsageBatch(db)).toEqual({ status: 'complete' });
+  });
+
   function healthyReplicas() {
     return {
       healthy: true,
@@ -656,6 +664,32 @@ describe('backfillUsageBatch', () => {
     } finally {
       await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_10`);
     }
+  });
+
+  test('distinguishes a disabled replica from failed probes and pauses the copy', async () => {
+    const health = healthyReplicas();
+    const disabledReplicas = [health.replicas[0].name];
+    jest.mocked(collectReplicationHealth).mockResolvedValueOnce({
+      ...health,
+      replicas: health.replicas.slice(1),
+      disabledReplicas,
+    });
+    const telemetry = createBackfillTelemetry();
+    const events = jest.spyOn(telemetry, 'log');
+    expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+      status: 'unsafe',
+      stop: 'replica_disabled',
+    });
+    expect(events).toHaveBeenCalledWith(
+      'replication',
+      expect.objectContaining({
+        healthy: true,
+        safeToCopy: false,
+        expectedReplicas: health.replicas.length - 1,
+        disabledReplicas,
+      })
+    );
+    expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
   });
 
   test.each(['lag', 'backlog', 'missing'] as const)(

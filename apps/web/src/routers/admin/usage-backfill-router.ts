@@ -17,6 +17,7 @@ const BackfillState = z.enum([
   'unconfigured',
   'paused',
   'indexing',
+  'blocked',
   'unsettled',
   'running',
   'complete',
@@ -47,8 +48,9 @@ type Checkpoint = NonNullable<Awaited<ReturnType<typeof readCheckpoint>>>;
 type IndexProgress = Awaited<ReturnType<typeof getUsageOrganizationIndexProgress>>;
 
 function backfillState(checkpoint: Checkpoint | undefined, indexes: IndexProgress): BackfillState {
+  if (checkpoint?.complete) return 'complete';
+  if (indexes.indexConflict) return 'blocked';
   if (!checkpoint) return 'unconfigured';
-  if (checkpoint.complete) return 'complete';
   if (checkpoint.paused) return 'paused';
   if (indexes.indexesTotal === 0 || indexes.indexesReady < indexes.indexesTotal) return 'indexing';
   return checkpoint.settled ? 'running' : 'unsettled';
@@ -96,6 +98,7 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       // There is no row to lock on first activation. The unique key arbitrates concurrent
       // inserts without updating an existing row, including one the cron already paused.
       if (enabled && expectedState === 'unconfigured') {
+        if ((await getUsageOrganizationIndexProgress(db)).indexConflict) throw checkpointChanged();
         const inserted = await db.execute(sql`
           INSERT INTO ${checkpointTable} DEFAULT VALUES ON CONFLICT (singleton) DO NOTHING
         `);
@@ -109,6 +112,7 @@ export const adminUsageBackfillRouter = createTRPCRouter({
         const indexes = await getUsageOrganizationIndexProgress(tx);
         const state = backfillState(checkpoint, indexes);
         if (state !== expectedState) throw checkpointChanged();
+        if (enabled && indexes.indexConflict) throw checkpointChanged();
         if (!checkpoint) return;
         if (state === 'complete') {
           if (enabled) {

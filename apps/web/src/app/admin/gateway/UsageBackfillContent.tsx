@@ -34,6 +34,11 @@ const states = {
     variant: 'beta',
     help: 'Preparing one partition per minute. Copying starts once all indexes are ready and the cutoff is at least 24 hours old.',
   },
+  blocked: {
+    label: 'Blocked',
+    variant: 'destructive',
+    help: 'Partition or index conflict. Check the organization indexes before resuming.',
+  },
   unsettled: {
     label: 'Waiting',
     variant: 'secondary',
@@ -116,7 +121,12 @@ export function UsageBackfillContent() {
             Enable backfill
             <Switch
               checked={data.enabled}
-              disabled={toggle.isPending || status.isError || data.state === 'complete'}
+              disabled={
+                toggle.isPending ||
+                status.isError ||
+                data.state === 'complete' ||
+                (data.state === 'blocked' && !data.enabled)
+              }
               aria-describedby="backfill-help"
               aria-busy={toggle.isPending}
               onCheckedChange={enabled => toggle.mutate({ enabled, expectedState: data.state })}

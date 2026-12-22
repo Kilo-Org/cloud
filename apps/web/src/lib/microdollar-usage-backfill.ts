@@ -113,8 +113,8 @@ export async function backfillUsageBatch(db: DrizzleDatabase): Promise<Batch> {
       return { status: checkpoint.rowCount ? 'busy' : 'unconfigured' };
     }
     if (!state.locked) return { status: 'busy' };
-    if (state.paused) return { status: 'paused' };
     if (state.complete) return { status: 'complete' };
+    if (state.paused) return { status: 'paused' };
     if (!state.settled) return { status: 'unsettled' };
     if (state.wait_ms > 0) return { status: 'throttled', waitMs: state.wait_ms };
     const {
@@ -127,9 +127,25 @@ export async function backfillUsageBatch(db: DrizzleDatabase): Promise<Batch> {
 async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
   telemetry.context.phase = 'replication';
   const health = await collectReplicationHealth();
+  // Disabling read routing also suppresses the probe but does not stop WAL delivery.
+  // Never increase write load while a physical replica cannot be monitored.
+  const expectedReplicas = KNOWN_READ_REPLICA_COUNT - health.disabledReplicas.length;
+  const safe =
+    health.healthy &&
+    health.disabledReplicas.length === 0 &&
+    health.replicas.length === expectedReplicas &&
+    health.replicas.every(
+      r =>
+        r.replay_delay_seconds !== null &&
+        r.replay_delay_seconds < 5 &&
+        r.receive_replay_gap_bytes !== null &&
+        Number(r.receive_replay_gap_bytes) < 32 * 1024 * 1024
+    );
   telemetry.log('replication', {
     healthy: health.healthy,
-    expectedReplicas: KNOWN_READ_REPLICA_COUNT,
+    safeToCopy: safe,
+    expectedReplicas,
+    disabledReplicas: health.disabledReplicas,
     probeErrors: health.errors.length,
     replicas: health.replicas.map(replica => ({
       name: replica.name,
@@ -139,19 +155,7 @@ async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
         replica.receive_replay_gap_bytes === null ? null : Number(replica.receive_replay_gap_bytes),
     })),
   });
-  if (
-    !health.healthy ||
-    health.replicas.length !== KNOWN_READ_REPLICA_COUNT ||
-    health.replicas.some(
-      r =>
-        r.replay_delay_seconds === null ||
-        r.replay_delay_seconds >= 5 ||
-        r.receive_replay_gap_bytes === null ||
-        Number(r.receive_replay_gap_bytes) >= 32 * 1024 * 1024
-    )
-  ) {
-    return 'replication';
-  }
+  if (!safe) return health.disabledReplicas.length ? 'replica_disabled' : 'replication';
   // Migration 0552 schedules an insert vacuum every 500k rows. Don't let multiple
   // cycles pile up while the previous partition is still freezing.
   telemetry.context.phase = 'vacuum';
@@ -192,7 +196,7 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
     context.totalInserted = state.inserted;
   }
   if (!state || state.paused || state.complete) {
-    return { status: !state ? 'unconfigured' : state.paused ? 'paused' : 'complete' };
+    return { status: !state ? 'unconfigured' : state.complete ? 'complete' : 'paused' };
   }
   let nextProbe = 0;
   log('start', {

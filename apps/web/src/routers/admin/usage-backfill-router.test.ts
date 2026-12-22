@@ -36,6 +36,7 @@ describe('admin.usageBackfill', () => {
       lastStartedAt: null,
       indexesReady: expect.any(Number),
       indexesTotal: expect.any(Number),
+      indexConflict: false,
       batchRows: 500,
       intervalMs: 5_000,
       maxBatches: 10,
@@ -99,6 +100,7 @@ describe('admin.usageBackfill', () => {
         await expect(getUsageOrganizationIndexProgress(tx)).resolves.toEqual({
           indexesReady: initial.indexesReady,
           indexesTotal: initial.indexesTotal + 1,
+          indexConflict: true,
         });
 
         await tx.execute(sql`DROP INDEX ${sql.identifier(index.name)}`);
@@ -106,10 +108,31 @@ describe('admin.usageBackfill', () => {
         await expect(getUsageOrganizationIndexProgress(tx)).resolves.toEqual({
           indexesReady: initial.indexesReady + 1,
           indexesTotal: initial.indexesTotal + 1,
+          indexConflict: false,
         });
         throw rollback;
       })
     ).rejects.toBe(rollback);
+  });
+
+  test('surfaces hard index conflicts and permits pausing but not resuming through them', async () => {
+    const caller = await adminCaller();
+    await db.insert(checkpoint).values({});
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2099_04 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2099-04-01 00:00:00+00') TO ('2099-05-01 00:00:00+00')`);
+    try {
+      await db.execute(
+        sql`CREATE INDEX microdollar_usage_v2_2099_04_org_numeric_created_at_idx ON microdollar_usage_v2_2099_04(cost)`
+      );
+      await expect(caller.get()).resolves.toMatchObject({ state: 'blocked', enabled: true });
+      await caller.setEnabled({ enabled: false, expectedState: 'blocked' });
+      await expect(caller.get()).resolves.toMatchObject({ state: 'blocked', enabled: false });
+      await expect(
+        caller.setEnabled({ enabled: true, expectedState: 'blocked' })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2099_04`);
+    }
   });
 
   test('preserves the checkpoint across pause and resume and returns only ISO progress fields', async () => {

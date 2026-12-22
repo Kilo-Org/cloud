@@ -53,16 +53,17 @@ function expectedIndex(leaf: Leaf) {
 export async function getUsageOrganizationIndexProgress(db: DrizzleConnection) {
   const leaves = await readIndexCatalog(db, false);
   let indexesReady = 0;
+  let indexConflict = leaves.length === 0;
   for (const leaf of leaves) {
-    if (!leaf.usable) continue;
     try {
       expectedIndex(leaf);
-      indexesReady++;
+      if (leaf.usable) indexesReady++;
     } catch {
-      // An unexpected partition or index definition does not count as ready.
+      // Keep pause available even when the index builder would reject the catalog.
+      indexConflict = true;
     }
   }
-  return { indexesReady, indexesTotal: leaves.length };
+  return { indexesReady, indexesTotal: leaves.length, indexConflict };
 }
 
 async function inspectIndexes(db: DrizzleDatabase) {
@@ -101,8 +102,8 @@ export async function prepareUsageOrganizationIndex(
       SELECT paused, cursor_at = end_at AS complete FROM microdollar_usage_v2_backfill WHERE singleton
     `);
     if (!checkpoint) return { status: 'unconfigured' } as const;
-    if (checkpoint.paused) return { status: 'paused' } as const;
     if (checkpoint.complete) return { status: 'complete' } as const;
+    if (checkpoint.paused) return { status: 'paused' } as const;
     const partition = next.partition_name;
     if (next.index_oid !== null) {
       // A cancelled concurrent build can leave its name behind. Do not drop a live

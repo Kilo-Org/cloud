@@ -1,9 +1,11 @@
 import { ACCESS_TOKEN_ALGORITHMS, StsEnvironmentSchema } from '@kilocode/sts-contracts';
 import { UTS_ACCOUNT_AUDIENCE } from '@kilocode/uts-contracts';
-import { type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from 'jose';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { type JWK, errors, jwtVerify } from 'jose';
 import { z } from 'zod';
 import type { Env } from './env';
 import type { StsCallerVerifier } from './exchange/endpoint';
+import { loadProviderJwks, providerJwksKeyResolver } from './provider-jwks-cache';
 import type { MetadataFetcher } from './third-party/metadata';
 
 /**
@@ -55,32 +57,86 @@ export function devMetadataFetcher(env: Env): MetadataFetcher | null {
   };
 }
 
-/** One remote key set per isolate and URL; `jose` caches its keys and refetches on a new `kid`. */
-const keySets = new Map<string, JWTVerifyGetKey>();
+const DevStsJwksSchema = z.object({
+  keys: z.array(z.record(z.string(), z.unknown())),
+});
+const DEV_STS_JWKS_TIMEOUT_MS = 2_000;
+
+type DevStsJwksFailureKind = 'timeout' | 'unreachable';
+
+class DevStsJwksFailure extends Error {
+  override name = 'DevStsJwksFailure';
+  readonly kind: DevStsJwksFailureKind;
+
+  constructor(kind: DevStsJwksFailureKind) {
+    super(kind);
+    this.kind = kind;
+  }
+}
+
+async function fetchDevStsJwksKeys(jwksUrl: string): Promise<readonly JWK[]> {
+  try {
+    const response = await fetchWithTimeout(
+      fetch,
+      jwksUrl,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      DEV_STS_JWKS_TIMEOUT_MS
+    );
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new DevStsJwksFailure('unreachable');
+    }
+    const parsed = DevStsJwksSchema.safeParse(await response.json());
+    if (!parsed.success) throw new DevStsJwksFailure('unreachable');
+    return parsed.data.keys as JWK[];
+  } catch (error) {
+    if (error instanceof DevStsJwksFailure) throw error;
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      throw new DevStsJwksFailure('timeout');
+    }
+    throw new DevStsJwksFailure('unreachable');
+  }
+}
 
 export function devStsCallers(env: Env): StsCallerVerifier | null {
   const jwksUrl = DevVarsSchema.parse(env).DEV_STS_JWKS_URL;
   if (jwksUrl === undefined) return null;
-  let keySet = keySets.get(jwksUrl);
-  if (keySet === undefined) {
-    keySet = createRemoteJWKSet(new URL(jwksUrl), { timeoutDuration: 2_000 });
-    keySets.set(jwksUrl, keySet);
-  }
-  const keys = keySet;
+  const jwksOptions = {
+    negativeCacheError: (reason?: string) =>
+      new DevStsJwksFailure(reason === 'timeout' ? 'timeout' : 'unreachable'),
+    negativeCacheReason: (error: unknown) =>
+      error instanceof DevStsJwksFailure ? error.kind : undefined,
+  };
+  const verifyOptions = {
+    algorithms: [...ACCESS_TOKEN_ALGORITHMS],
+    typ: 'at+jwt',
+    issuer: DEV_STS_ISSUER,
+    audience: UTS_ACCOUNT_AUDIENCE,
+    clockTolerance: 60,
+  };
+  const verifyWithKeys = (token: string, keys: readonly JWK[]) =>
+    jwtVerify(token, providerJwksKeyResolver(keys), verifyOptions);
   return async token => {
     let payload;
     try {
-      payload = (
-        await jwtVerify(token, keys, {
-          algorithms: [...ACCESS_TOKEN_ALGORITHMS],
-          typ: 'at+jwt',
-          issuer: DEV_STS_ISSUER,
-          audience: UTS_ACCOUNT_AUDIENCE,
-          clockTolerance: 60,
-        })
-      ).payload;
+      let loaded = await loadProviderJwks(jwksUrl, false, fetchDevStsJwksKeys, jwksOptions);
+      try {
+        payload = (await verifyWithKeys(token, loaded.keys)).payload;
+      } catch (error) {
+        if (
+          !(
+            error instanceof errors.JWKSNoMatchingKey ||
+            error instanceof errors.JWSSignatureVerificationFailed
+          )
+        ) {
+          throw error;
+        }
+        loaded = await loadProviderJwks(jwksUrl, true, fetchDevStsJwksKeys, jwksOptions);
+        if (!loaded.refreshed) throw error;
+        payload = (await verifyWithKeys(token, loaded.keys)).payload;
+      }
     } catch (error) {
-      return error instanceof Error && error.name === 'JWKSTimeout'
+      return error instanceof DevStsJwksFailure && error.kind === 'timeout'
         ? { status: 'unavailable' }
         : { status: 'invalid' };
     }

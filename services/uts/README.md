@@ -1362,8 +1362,11 @@ arrive in a URL:
 The endpoints are fixed in `src/signin/providers/specs.ts`, checked against each provider's
 OpenID Connect discovery document or API reference; nothing is discovered per request. An ID
 token is verified against the provider's key set (signature, `iss`, `aud`, `exp`, `iat` and the
-flow's `nonce`); `jose` keeps each key set per isolate for 10 minutes (`cacheMaxAge`) and
-refetches it on an unknown `kid` at most once per 30 seconds (`cooldownDuration`). UTS sends the
+flow's `nonce`). Remote provider key sets share one bounded in-isolate cache (`src/provider-jwks-cache.ts`)
+keyed by resolved JWKS URL: 5-minute TTL, 30-second forced-refresh cooldown, 30-second negative
+cache, and at most 256 entries, so a key rotation fetched by sign-in verification is immediately
+visible to OpenAI back-channel logout and workload OIDC/SSF issuer fetching in the same isolate.
+Unknown `kid` or signature mismatch retries once after a forced refresh. UTS sends the
 nonce to every OpenID Connect provider. Each spec's `idTokenNonce` says whether the ID token must
 carry it: `required` refuses a token without it; `if_present` (LinkedIn only, whose ID token has
 no `nonce`) accepts a token without it, and both refuse a token with another nonce. Without PKCE
@@ -2065,7 +2068,9 @@ deletes issued first-party native authorization codes, ends active session-inges
 and sandbox grants, and advances the account's subject revocation cutoff. Valid tokens
 answer `200` (`Cache-Control: no-store`); invalid requests answer `400` without diagnostics (rate
 limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or feed outages answer
-`503` with `Retry-After`.
+`503` with `Retry-After`. Key-set caching and refresh go through the shared provider JWKS cache
+(`src/provider-jwks-cache.ts`), so key rotations stay synchronized with sign-in and workload OIDC
+verification.
 
 ## Shared Signals receiver (SSF 1.0, CAEP 1.0)
 

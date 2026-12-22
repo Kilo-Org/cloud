@@ -1,16 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { googleEmailIsAuthoritative, UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
-import {
-  type JWTPayload,
-  type JWTVerifyGetKey,
-  SignJWT,
-  createRemoteJWKSet,
-  errors,
-  importPKCS8,
-  jwtVerify,
-} from 'jose';
+import { type JWK, type JWTPayload, SignJWT, errors, importPKCS8, jwtVerify } from 'jose';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { loadProviderJwks, providerJwksKeyResolver } from '../../provider-jwks-cache';
 import { readBoundedText } from '../../request-body';
 import type { ClientCredentials, SsoConfig } from './config';
 import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
@@ -26,9 +19,9 @@ import type { ProviderIdentity } from './store';
  * * OpenID Connect: the ID token from the token endpoint is verified against the provider's key
  *   set (signature, `iss`, `aud` = client id, `exp`, `iat`, and `nonce` = the flow's nonce; a
  *   provider whose spec says `idTokenNonce: 'if_present'` may leave `nonce` out, never send another).
- *   `createRemoteJWKSet` keeps each key set in the isolate for 10 minutes (`cacheMaxAge`) and
- *   refetches it on an unknown `kid` at most once per 30 seconds (`cooldownDuration`), so an
- *   isolate fetches a provider's key set at most once per 10 minutes plus those refetches, and
+ *   The shared provider JWKS cache keeps each resolved key set in the isolate for 5 minutes and
+ *   refreshes it on an unknown `kid` or signature mismatch at most once per 30 seconds, so an
+ *   isolate fetches a provider's key set at most once per 5 minutes plus those refetches, and
  *   never more than once per callback.
  * * GitHub has no OpenID Connect: the access token reads `/user` and `/user/emails`, and only the
  *   primary address counts.
@@ -38,8 +31,7 @@ import type { ProviderIdentity } from './store';
 const CALL_TIMEOUT_MS = 10_000;
 /** A provider's token and identity answers are small documents, never held whole beyond this. */
 const PROVIDER_RESPONSE_MAX_BYTES = 64 * 1024;
-const KEY_SET_CACHE_MS = 10 * 60 * 1000;
-const KEY_SET_COOLDOWN_MS = 30 * 1000;
+const KEY_SET_MAX_BYTES = 512 * 1024;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
 const APPLE_AUDIENCE = UTS_APPLE_ISSUER;
@@ -366,19 +358,81 @@ export function normalizeEmail(value: string | null | undefined): string | null 
   return email.length <= 320 && EMAIL.test(email) ? email : null;
 }
 
-const keySets = new Map<string, JWTVerifyGetKey>();
+const ProviderJwksResponseSchema = z.object({
+  keys: z.array(z.record(z.string(), z.unknown())),
+});
 
-function keySet(jwksUri: string): JWTVerifyGetKey {
-  let keys = keySets.get(jwksUri);
-  if (keys === undefined) {
-    keys = createRemoteJWKSet(new URL(jwksUri), {
-      timeoutDuration: CALL_TIMEOUT_MS,
-      cacheMaxAge: KEY_SET_CACHE_MS,
-      cooldownDuration: KEY_SET_COOLDOWN_MS,
-    });
-    keySets.set(jwksUri, keys);
+type ProviderJwksFetchFailureKind = 'timeout' | 'unreachable';
+
+class ProviderJwksFetchFailure extends Error {
+  override name = 'ProviderJwksFetchFailure';
+  readonly kind: ProviderJwksFetchFailureKind;
+
+  constructor(kind: ProviderJwksFetchFailureKind) {
+    super(kind);
+    this.kind = kind;
   }
-  return keys;
+}
+
+async function fetchProviderJwksKeys(jwksUrl: string): Promise<readonly JWK[]> {
+  try {
+    const response = await fetchWithTimeout(
+      fetch,
+      jwksUrl,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+      },
+      CALL_TIMEOUT_MS
+    );
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new ProviderJwksFetchFailure('unreachable');
+    }
+    const text = await readBoundedText(response.body, KEY_SET_MAX_BYTES);
+    if (text === null) throw new ProviderJwksFetchFailure('unreachable');
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new ProviderJwksFetchFailure('unreachable');
+    }
+    const parsed = ProviderJwksResponseSchema.safeParse(body);
+    if (!parsed.success) throw new ProviderJwksFetchFailure('unreachable');
+    return parsed.data.keys as JWK[];
+  } catch (error) {
+    if (error instanceof ProviderJwksFetchFailure) throw error;
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      throw new ProviderJwksFetchFailure('timeout');
+    }
+    throw new ProviderJwksFetchFailure('unreachable');
+  }
+}
+
+function providerJwksFailureToError(error: unknown): ProviderError {
+  if (error instanceof ProviderError) return error;
+  if (error instanceof ProviderJwksFetchFailure) {
+    return new ProviderError(
+      'retryable',
+      error.kind === 'timeout' ? 'jwks_timeout' : 'jwks_unreachable'
+    );
+  }
+  return new ProviderError('retryable', 'jwks_unreachable');
+}
+
+function isKeyRotationError(error: unknown): boolean {
+  return (
+    error instanceof errors.JWKSNoMatchingKey ||
+    error instanceof errors.JWSSignatureVerificationFailed
+  );
+}
+
+function jwtVerifyErrorToProviderError(error: unknown): ProviderError {
+  if (error instanceof errors.JWKSTimeout) return new ProviderError('retryable', 'jwks_timeout');
+  if (error instanceof errors.JOSEError) {
+    return new ProviderError('refused', `id_token_${error.code}`);
+  }
+  return new ProviderError('retryable', 'jwks_unreachable');
 }
 
 export const IdTokenClaimsSchema = z.looseObject({
@@ -442,22 +496,48 @@ export async function verifyIdToken(
   audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
+  const jwksUrl = spec.endpoints.jwks;
+  const jwksOptions = {
+    negativeCacheError: (reason?: string) =>
+      new ProviderJwksFetchFailure(reason === 'timeout' ? 'timeout' : 'unreachable'),
+    negativeCacheReason: (error: unknown) =>
+      error instanceof ProviderJwksFetchFailure ? error.kind : undefined,
+  };
+  const verifyOptions = {
+    issuer: [...spec.endpoints.issuers],
+    audience: typeof audience === 'string' ? audience : [...audience],
+    algorithms: [...spec.idTokenAlgorithms],
+    requiredClaims:
+      spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
+    clockTolerance: 60,
+  };
+  const verifyWithKeys = (keys: readonly JWK[]): Promise<JWTPayload> =>
+    jwtVerify(idToken, providerJwksKeyResolver(keys), verifyOptions).then(result => result.payload);
+
+  let keys: readonly JWK[];
+  try {
+    keys = (await loadProviderJwks(jwksUrl, false, fetchProviderJwksKeys, jwksOptions)).keys;
+  } catch (error) {
+    throw providerJwksFailureToError(error);
+  }
+
   let payload: JWTPayload;
   try {
-    ({ payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
-      issuer: [...spec.endpoints.issuers],
-      audience: typeof audience === 'string' ? audience : [...audience],
-      algorithms: [...spec.idTokenAlgorithms],
-      requiredClaims:
-        spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
-      clockTolerance: 60,
-    }));
+    payload = await verifyWithKeys(keys);
   } catch (error) {
-    if (error instanceof errors.JWKSTimeout) throw new ProviderError('retryable', 'jwks_timeout');
-    if (error instanceof errors.JOSEError)
-      throw new ProviderError('refused', `id_token_${error.code}`);
-    // createRemoteJWKSet rethrows a failed key-set fetch as it came.
-    throw new ProviderError('retryable', 'jwks_unreachable');
+    if (!isKeyRotationError(error)) throw jwtVerifyErrorToProviderError(error);
+    let refreshed: { keys: readonly JWK[]; refreshed: boolean };
+    try {
+      refreshed = await loadProviderJwks(jwksUrl, true, fetchProviderJwksKeys, jwksOptions);
+    } catch (refreshError) {
+      throw providerJwksFailureToError(refreshError);
+    }
+    if (!refreshed.refreshed) throw jwtVerifyErrorToProviderError(error);
+    try {
+      payload = await verifyWithKeys(refreshed.keys);
+    } catch (retryError) {
+      throw jwtVerifyErrorToProviderError(retryError);
+    }
   }
   // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one
   // of them. `jwtVerify` refuses a token that names none of the trusted audiences; this closes the

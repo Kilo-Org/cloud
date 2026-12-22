@@ -1,3 +1,15 @@
+import type { JWK } from 'jose';
+import {
+  clearProviderJwksCache,
+  clearProviderJwksNegativeCacheEntry,
+  loadProviderJwks,
+  mapProviderJwksUrl,
+  mappedProviderJwksUrl,
+  markProviderJwksNegativeCache,
+  providerJwksForceRefreshCooldownActive,
+  providerJwksNegativeCacheEntry,
+} from '../provider-jwks-cache';
+
 /**
  * SSRF-safe HTTPS URL validation and cached OIDC discovery / JWKS fetching for Workload OIDC
  * token exchange.
@@ -6,15 +18,12 @@
  * - HTTPS only, no embedded credentials, no non-default ports except 443.
  * - Rejects IP literals, localhost, `.local`, `.internal`, `.localhost`, and single-label hosts.
  * - Refuses HTTP 3xx redirects (`redirect: 'manual'` + explicit 3xx check), enforces 5s timeout and 256 KiB response cap.
- * - Caches JWKS per issuer for 5 minutes to prevent amplification against external IdPs.
+ * - Discovery caching and the shared provider key-set cache are bounded (256 entries each).
  */
 
 const JWKS_FETCH_TIMEOUT_MS = 5_000;
 const JWKS_MAX_BODY_BYTES = 256 * 1024;
-const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
-const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
-const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
-const JWKS_CACHE_MAX_ENTRIES = 256;
+const CACHED_FAILURE_MESSAGE = 'OIDC issuer temporarily unavailable (cached failure)';
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
 
@@ -67,20 +76,8 @@ export type JwksDocument = {
   keys: JwkKey[];
 };
 
-type CacheEntry = {
-  jwks: JwksDocument;
-  expiresAt: number;
-};
-
-// Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
-const jwksCache = new Map<string, CacheEntry>();
-const negativeCache = new Map<string, number>();
-const lastForceRefreshAt = new Map<string, number>();
-
 export function clearOidcJwksCache(): void {
-  jwksCache.clear();
-  negativeCache.clear();
-  lastForceRefreshAt.clear();
+  clearProviderJwksCache();
 }
 
 async function fetchBoundedJson(
@@ -143,6 +140,27 @@ async function fetchBoundedJson(
   }
 }
 
+async function fetchIssuerJwksKeys(
+  jwksUrl: string,
+  fetcher: typeof fetch
+): Promise<readonly JWK[]> {
+  const rawJwks = (await fetchBoundedJson(jwksUrl, fetcher)) as Record<string, unknown>;
+  if (!Array.isArray(rawJwks?.keys)) {
+    throw new Error('OIDC JWKS document missing keys array');
+  }
+  return rawJwks.keys.filter(
+    (k): k is JwkKey => typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
+  ) as unknown as readonly JWK[];
+}
+
+function jwksDocumentOf(keys: readonly JWK[]): JwksDocument {
+  return {
+    keys: keys.filter(
+      key => typeof key === 'object' && key !== null && typeof (key as JwkKey).kty === 'string'
+    ) as unknown as JwkKey[],
+  };
+}
+
 /**
  * The issuer metadata document that names `jwks_uri`: OIDC Discovery 1.0 appends
  * `/.well-known/openid-configuration` to the issuer; OpenID Shared Signals Framework 1.0 section 7.2
@@ -174,54 +192,46 @@ export async function fetchIssuerJwks(
   const discoveryUrl = discoveryUrlOf(parsedIssuer, normalizedIssuer, metadata);
   const now = options.now ?? Date.now;
   const fetcher = options.fetcher ?? fetch;
-
+  const forceRefresh = options.forceRefresh === true;
   const currentNow = now();
-  // Every cache is keyed by the discovery URL, so an issuer's two documents never share a slot.
-  const cached = jwksCache.get(discoveryUrl);
-  const canForceRefresh =
-    options.forceRefresh === true &&
-    currentNow - (lastForceRefreshAt.get(discoveryUrl) ?? -Infinity) >=
-      JWKS_FORCE_REFRESH_COOLDOWN_MS;
 
-  if (!canForceRefresh) {
-    if (cached && cached.expiresAt > currentNow) {
-      console.info(
-        JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'hit', issuer: normalizedIssuer })
-      );
-      return cached.jwks;
-    }
-    const negativeUntil = negativeCache.get(discoveryUrl);
-    if (negativeUntil !== undefined && negativeUntil > currentNow) {
-      console.info(
-        JSON.stringify({
-          event: 'oidc_jwks_cache',
-          outcome: 'negative_hit',
-          issuer: normalizedIssuer,
-        })
-      );
-      throw new Error('OIDC issuer temporarily unavailable (cached failure)');
-    }
-    console.info(
-      JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'miss', issuer: normalizedIssuer })
+  const logOutcome = (outcome: string): void => {
+    console.info(JSON.stringify({ event: 'oidc_jwks_cache', outcome, issuer: normalizedIssuer }));
+  };
+
+  const load = async (jwksUrl: string, force: boolean): Promise<JwksDocument> => {
+    const loaded = await loadProviderJwks(
+      jwksUrl,
+      force,
+      url => fetchIssuerJwksKeys(url, fetcher),
+      {
+        now,
+        negativeCacheError: () => new Error(CACHED_FAILURE_MESSAGE),
+        onOutcome: outcome => logOutcome(outcome === 'cooldown' ? 'hit' : outcome),
+      }
     );
-  } else {
-    console.info(
-      JSON.stringify({
-        event: 'oidc_jwks_cache',
-        outcome: 'force_refresh',
-        issuer: normalizedIssuer,
-      })
-    );
-    if (
-      !lastForceRefreshAt.has(discoveryUrl) &&
-      lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES
-    ) {
-      const oldestKey = lastForceRefreshAt.keys().next().value;
-      if (oldestKey !== undefined) lastForceRefreshAt.delete(oldestKey);
-    }
-    lastForceRefreshAt.set(discoveryUrl, currentNow);
+    return jwksDocumentOf(loaded.keys);
+  };
+
+  const mappedJwksUrl = mappedProviderJwksUrl(discoveryUrl);
+  if (mappedJwksUrl !== undefined && !forceRefresh) {
+    return await load(mappedJwksUrl, false);
+  }
+  if (
+    mappedJwksUrl !== undefined &&
+    forceRefresh &&
+    (providerJwksForceRefreshCooldownActive(mappedJwksUrl, currentNow) ||
+      providerJwksNegativeCacheEntry(mappedJwksUrl, currentNow) !== undefined)
+  ) {
+    return await load(mappedJwksUrl, true);
   }
 
+  if (providerJwksNegativeCacheEntry(discoveryUrl, currentNow) !== undefined) {
+    logOutcome('negative_hit');
+    throw new Error(CACHED_FAILURE_MESSAGE);
+  }
+
+  let resolvedJwksUrl: string;
   try {
     const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
     if (typeof discovery?.jwks_uri !== 'string') {
@@ -231,34 +241,13 @@ export async function fetchIssuerJwks(
     if (!parsedJwksUri) {
       throw new Error('OIDC jwks_uri must be a public HTTPS URL');
     }
-
-    const rawJwks = (await fetchBoundedJson(parsedJwksUri.toString(), fetcher)) as Record<
-      string,
-      unknown
-    >;
-    if (!Array.isArray(rawJwks?.keys)) {
-      throw new Error('OIDC JWKS document missing keys array');
-    }
-    const jwks: JwksDocument = {
-      keys: rawJwks.keys.filter(
-        (k): k is JwkKey =>
-          typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
-      ),
-    };
-
-    if (!jwksCache.has(discoveryUrl) && jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = jwksCache.keys().next().value;
-      if (oldestKey !== undefined) jwksCache.delete(oldestKey);
-    }
-    negativeCache.delete(discoveryUrl);
-    jwksCache.set(discoveryUrl, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
-    return jwks;
-  } catch (err) {
-    if (!negativeCache.has(discoveryUrl) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = negativeCache.keys().next().value;
-      if (oldestKey !== undefined) negativeCache.delete(oldestKey);
-    }
-    negativeCache.set(discoveryUrl, currentNow + JWKS_NEGATIVE_CACHE_TTL_MS);
-    throw err;
+    resolvedJwksUrl = parsedJwksUri.toString();
+    mapProviderJwksUrl(discoveryUrl, resolvedJwksUrl);
+    clearProviderJwksNegativeCacheEntry(discoveryUrl);
+  } catch (error) {
+    markProviderJwksNegativeCache(discoveryUrl, now());
+    throw error;
   }
+
+  return await load(resolvedJwksUrl, forceRefresh);
 }

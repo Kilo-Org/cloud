@@ -11,6 +11,7 @@ import {
 } from 'jose';
 import { z } from 'zod';
 import { IdentityStoreError } from '../../db/client';
+import { clearProviderJwksCache, loadProviderJwks } from '../../provider-jwks-cache';
 import { readBoundedText, readMediaBody } from '../../request-body';
 import { jsonResponse } from '../../responses';
 import type { FeedEntry } from '../../revocation/entries';
@@ -35,9 +36,6 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_TOKEN_BYTES = 64 * 1024;
 const MAX_JWKS_BYTES = 1024 * 1024;
 const JWKS_TIMEOUT_MS = 5_000;
-const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
-const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
-const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000;
 const USER_AGENT = 'kilo-uts';
 
 /** OpenAI Account Security Notification clock skew and maximum token lifetime. */
@@ -115,21 +113,9 @@ const JwksResponseSchema = z.object({
   keys: z.array(z.record(z.string(), z.unknown())),
 });
 
-type CachedJwks = {
-  keys: readonly JWK[];
-  fetchedAt: number;
-};
-
-// Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
-const jwksCache = new Map<string, CachedJwks>();
-const negativeCache = new Map<string, number>();
-const lastForceRefreshAt = new Map<string, number>();
-
-/** Clears the in-isolate JWKS cache; tests use it between independent runs. */
+/** Clears the shared in-isolate JWKS cache; tests use it between independent runs. */
 export function clearBackchannelJwksCache(): void {
-  jwksCache.clear();
-  negativeCache.clear();
-  lastForceRefreshAt.clear();
+  clearProviderJwksCache();
 }
 
 function nonemptyString(value: unknown): value is string {
@@ -247,31 +233,14 @@ export async function readConfiguredJwks(
   forceRefresh: boolean,
   fetcher: BackchannelLogoutFetcher = fetch
 ): Promise<JwksLoadResult> {
-  const now = Date.now();
-  const cached = jwksCache.get(jwksUrl);
-  if (!forceRefresh && cached !== undefined && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
-    return { keys: cached.keys, refreshed: false };
-  }
-  if (forceRefresh) {
-    const lastForced = lastForceRefreshAt.get(jwksUrl);
-    if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
-      return { keys: cached?.keys ?? [], refreshed: false };
+  return await loadProviderJwks(
+    jwksUrl,
+    forceRefresh,
+    target => fetchJwksDocument(target, fetcher),
+    {
+      negativeCacheError: () => new JwksUnavailableError('jwks_negative_cache'),
     }
-  }
-  const negativeUntil = negativeCache.get(jwksUrl);
-  if (negativeUntil !== undefined && now < negativeUntil) {
-    throw new JwksUnavailableError('jwks_negative_cache');
-  }
-  if (forceRefresh) lastForceRefreshAt.set(jwksUrl, now);
-  try {
-    const keys = await fetchJwksDocument(jwksUrl, fetcher);
-    negativeCache.delete(jwksUrl);
-    jwksCache.set(jwksUrl, { keys, fetchedAt: Date.now() });
-    return { keys, refreshed: true };
-  } catch (error) {
-    negativeCache.set(jwksUrl, Date.now() + JWKS_NEGATIVE_CACHE_TTL_MS);
-    throw error;
-  }
+  );
 }
 
 function normalizeJwksResult(

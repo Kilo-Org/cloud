@@ -8645,6 +8645,16 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
+    // Supports standalone descendant linking in `workspaceFolders.moveSession`, which
+    // updates rows by owner and scope while holding row locks. Ordinary CLI and grouped
+    // sessions are excluded so the partial index only carries standalone scopes. Built
+    // concurrently because `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_standalone_session_scope')
+      .on(table.kilo_user_id, table.cloud_agent_session_scope_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.cloud_agent_session_scope_id} IS NOT NULL`
+      )
+      .concurrently(),
     // Supports the active-sessions cloud-agent candidate query
     // (`listActiveSessions`), which filters top-level cloud-agent rows for one
     // user and orders by `created_at DESC` with a limit of 500. The existing
@@ -14243,6 +14253,15 @@ export const operation_ledgers = pgTable(
       .concurrently()
       .where(
         sql`${table.domain} = 'session' AND ${table.intent} = 'delete_hosted_session' AND ${table.status} IN ('admitted', 'reconcile_pending')`
+      ),
+    // Partial expression: `create_cloud` runtime-location lookups filter by user and
+    // session id in `canonical_result`; keeps historical session ledger rows out. Built
+    // concurrently because the ledger table is large.
+    index('IDX_operation_ledgers_create_cloud_session_id')
+      .on(table.kilo_user_id, sql`("canonical_result"->>'cloudAgentSessionId')`)
+      .concurrently()
+      .where(
+        sql`${table.domain} = 'session' AND ${table.intent} = 'create_cloud' AND ${table.canonical_result}->>'cloudAgentSessionId' IS NOT NULL`
       ),
   ]
 );

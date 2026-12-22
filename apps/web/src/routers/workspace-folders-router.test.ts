@@ -27,9 +27,9 @@ import type * as WorkspaceFoldersRouterModule from './workspace-folders-router';
 import type * as SessionEventsModule from '@/lib/cloud-agent/session-events';
 jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
 
-const { workspaceFoldersRouter } = jest.requireActual<typeof WorkspaceFoldersRouterModule>(
-  './workspace-folders-router'
-);
+const { workspaceFoldersRouter, buildWorkspaceFolderListQuery } = jest.requireActual<
+  typeof WorkspaceFoldersRouterModule
+>('./workspace-folders-router');
 const { queueWorkspaceUpdates } = jest.requireMock<typeof SessionEventsModule>(
   '@/lib/cloud-agent/session-events'
 );
@@ -1151,6 +1151,45 @@ describe('workspaceFolders worktree membership', () => {
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect((await readWorktree(worktreeId))?.folder_id).toBeNull();
     }
+  });
+
+  it('lists a worktree once when it has multiple roots and ignores legacy invalid root ids', async () => {
+    const folder = await createFolder();
+    const mixedWorktreeId = newWorktreeId();
+    const invalidOnlyWorktreeId = newWorktreeId();
+    await insertWorktree({ worktree_id: mixedWorktreeId, folder_id: folder.id });
+    await insertSession({
+      cloud_agent_worktree_id: mixedWorktreeId,
+      cloud_agent_session_id: 'agent_hidden_legacy',
+      created_at: '2020-01-01T00:00:00.000Z',
+    });
+    await insertSession({
+      cloud_agent_worktree_id: mixedWorktreeId,
+      cloud_agent_session_id: newWorkspaceId(),
+    });
+    await insertSession({
+      cloud_agent_worktree_id: mixedWorktreeId,
+      cloud_agent_session_id: newWorkspaceId(),
+    });
+    await insertWorktree({ worktree_id: invalidOnlyWorktreeId, folder_id: folder.id });
+    await insertSession({
+      cloud_agent_worktree_id: invalidOnlyWorktreeId,
+      cloud_agent_session_id: 'agent_hidden_legacy_missing_workspace',
+    });
+    expect((await callerFor().list({ organizationId: null })).folders).toEqual([
+      { ...folder, worktreeIds: [mixedWorktreeId] },
+    ]);
+  });
+
+  it('queries worktree membership with an EXISTS semi-join that validates root session ids in SQL', () => {
+    const query = buildWorkspaceFolderListQuery(db, {
+      userId: USER_ID,
+      organizationId: null,
+    }).toSQL();
+    expect(query.sql.toLowerCase()).toContain('exists (');
+    expect(query.sql.toLowerCase()).not.toContain('left join "cli_sessions_v2"');
+    expect(query.sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" ~');
+    expect(query.params).toEqual(expect.arrayContaining([expect.stringMatching(/^\^workspace_/)]));
   });
 
   it('hides inaccessible, invalid, child-only, rootless, and deleting groups without pruning stored membership', async () => {

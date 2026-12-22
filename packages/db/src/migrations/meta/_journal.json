@@ -3893,6 +3893,13 @@
       "when": 1797946985214,
       "tag": "0555_usage_v2_numeric_organization",
       "breakpoints": true
+    },
+    {
+      "idx": 556,
+      "version": "7",
+      "when": 1797950000000,
+      "tag": "0556_workspace_folders_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -1327,7 +1327,7 @@ describe('combined head and list', () => {
       }
 
       await check({ entrypoint: 'SignerKeys', method: 'jwks' }, fixture.signerKeys.mock.calls, [
-        { feeds: true },
+        { feeds: true, oidcAlgs: true },
       ]);
       await check({ entrypoint: 'FeedReads', method: 'head' }, fixture.head.mock.calls, [
         0,

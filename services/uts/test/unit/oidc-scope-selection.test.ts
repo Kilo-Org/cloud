@@ -45,7 +45,12 @@ describe('the scopes of an OIDC token response', () => {
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);
     expect(parseRequestedScopes(body.scope, 8)).toEqual([UTS_OPENID_EMAIL_SCOPE]);
-    const plain = tokenResponseBody([claimsOf('uts', UTS_OPENID_SCOPE)], ['only'], null, NOW * 1000);
+    const plain = tokenResponseBody(
+      [claimsOf('uts', UTS_OPENID_SCOPE)],
+      ['only'],
+      null,
+      NOW * 1000
+    );
     expect(plain.scope).toBe('openid');
   });
 });

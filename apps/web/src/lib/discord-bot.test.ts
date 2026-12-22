@@ -6,6 +6,7 @@ import {
   kilocode_users,
   organization_memberships,
   organization_sso_domains,
+  organizations,
   platform_integrations,
   user_auth_provider,
   type PlatformIntegration,
@@ -641,9 +642,127 @@ describe('processDiscordBotMessage session start authorization', () => {
     );
 
     expect(result.response).toBe(DISCORD_SESSION_DENIAL_MESSAGES.sso_required);
+    expect(result.response).not.toMatch(/mention the bot again/i);
     expect(mockGetModel).not.toHaveBeenCalled();
     expect(mockGetDiscordBotAuthTokenForOwner).not.toHaveBeenCalled();
     expect(mockRunBot).not.toHaveBeenCalled();
+  });
+
+  it('reports a misconfigured organization SSO policy with support guidance', async () => {
+    const parent = await createTestOrganization('Discord SSO parent', installationOwner.id, 0);
+    const organization = await createTestOrganization('Discord SSO child', installationOwner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, organization.id));
+    await db
+      .update(platform_integrations)
+      .set({ owned_by_user_id: null, owned_by_organization_id: organization.id })
+      .where(
+        and(
+          eq(platform_integrations.owned_by_user_id, installationOwner.id),
+          eq(platform_integrations.platform, 'discord')
+        )
+      );
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${nextSnowflake()}.test`,
+    });
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toBe(DISCORD_SESSION_DENIAL_MESSAGES.sso_misconfigured);
+    expect(result.response).toContain('Kilo support');
+    expect(result.response).not.toMatch(/mention the bot again/i);
+    expect(mockGetModel).not.toHaveBeenCalled();
+    expect(mockGetDiscordBotAuthTokenForOwner).not.toHaveBeenCalled();
+    expect(mockRunBot).not.toHaveBeenCalled();
+  });
+
+  it('denies a parent-organization admin on a child-organization installation', async () => {
+    const parent = await createTestOrganization('Discord parent org', installationOwner.id, 0);
+    const organization = await createTestOrganization('Discord child org', installationOwner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, organization.id));
+    await db
+      .update(platform_integrations)
+      .set({ owned_by_user_id: null, owned_by_organization_id: organization.id })
+      .where(
+        and(
+          eq(platform_integrations.owned_by_user_id, installationOwner.id),
+          eq(platform_integrations.platform, 'discord')
+        )
+      );
+    const parentAdmin = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: parentAdmin.id,
+      role: 'admin',
+    });
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(parentAdmin.id, discordUserId);
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toBe(DISCORD_SESSION_DENIAL_MESSAGES.not_organization_member);
+    expect(mockGetModel).not.toHaveBeenCalled();
+    expect(mockGetDiscordBotAuthTokenForOwner).not.toHaveBeenCalled();
+    expect(mockRunBot).not.toHaveBeenCalled();
+  });
+
+  it('explains that an SSO-required organization cannot use the Discord bot', async () => {
+    const organization = await createTestOrganization('Discord auth SSO', installationOwner.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${nextSnowflake()}.test`,
+    });
+
+    const result = await actualDiscordAuth.getDiscordBotAuthTokenForOwner(
+      { type: 'org', id: organization.id },
+      installationOwner.id
+    );
+
+    expect(result).toMatchObject({ error: expect.stringContaining('not available') });
+    if (!('error' in result)) throw new Error('expected refusal');
+    expect(result.error).not.toMatch(/sign in/i);
+  });
+
+  it('points a misconfigured organization SSO policy at support', async () => {
+    const parent = await createTestOrganization('Discord auth SSO parent', installationOwner.id, 0);
+    const organization = await createTestOrganization(
+      'Discord auth SSO child',
+      installationOwner.id,
+      0
+    );
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${nextSnowflake()}.test`,
+    });
+
+    const result = await actualDiscordAuth.getDiscordBotAuthTokenForOwner(
+      { type: 'org', id: organization.id },
+      installationOwner.id
+    );
+
+    expect(result).toMatchObject({ error: expect.stringContaining('Kilo support') });
+    if (!('error' in result)) throw new Error('expected refusal');
+    expect(result.error).not.toMatch(/sign in/i);
   });
 
   it('returns the installation-bound consent link directly, outside model context, when no installation grant exists', async () => {

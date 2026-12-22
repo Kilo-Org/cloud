@@ -38,12 +38,21 @@ export async function getDiscordBotAuthTokenForOwner(
     try {
       ssoStatus = await findEffectiveOrganizationSsoStatus(db, owner.id);
     } catch {
-      return { error: 'Unable to verify organization SSO policy for this Discord integration' };
-    }
-    if (ssoStatus !== 'not_required') {
       return {
         error:
-          'This organization requires SSO. Sign in through your organization’s SSO in Kilo before using the Discord bot.',
+          'Discord bot access is temporarily unavailable because the organization’s SSO configuration could not be checked. Try again later or contact Kilo support.',
+      };
+    }
+    if (ssoStatus === 'required') {
+      return {
+        error:
+          'Discord bot access is not available for organizations that require SSO. Use Kilo in a browser instead.',
+      };
+    }
+    if (ssoStatus === 'misconfigured') {
+      return {
+        error:
+          'Discord bot access is not available because the organization’s SSO configuration could not be verified. Ask an organization owner to review the SSO settings or contact Kilo support.',
       };
     }
   }

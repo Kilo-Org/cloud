@@ -8,8 +8,7 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Owner } from '@/lib/integrations/core/types';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -21,16 +20,7 @@ import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organ
  */
 const SESSION_ORGANIZATION_ROLES: OrganizationRole[] = ['owner', 'admin', 'member'];
 
-/**
- * Roles inherited from a parent organization, mirroring the organization
- * access rules used elsewhere. `member` is not inherited because
- * ORGANIZATION_PARENT_ACCESS_ROLES does not include it.
- */
-const SESSION_PARENT_ORGANIZATION_ROLES: OrganizationRole[] = ['owner', 'admin'];
-
-const parentOrganizations = alias(organizations, 'parent_organizations');
 const directMemberships = organization_memberships;
-const inheritedMemberships = alias(organization_memberships, 'inherited_organization_memberships');
 
 const DISCORD_PROVIDER_CONDITION = eq(user_auth_provider.provider, 'discord');
 const LINKED_USER_JOIN_CONDITION = eq(kilocode_users.id, user_auth_provider.kilo_user_id);
@@ -38,15 +28,6 @@ const DIRECT_MEMBERSHIP_JOIN_CONDITION = and(
   eq(directMemberships.organization_id, organizations.id),
   eq(directMemberships.kilo_user_id, user_auth_provider.kilo_user_id),
   inArray(directMemberships.role, SESSION_ORGANIZATION_ROLES)
-);
-const PARENT_ORGANIZATION_JOIN_CONDITION = and(
-  eq(parentOrganizations.id, organizations.parent_organization_id),
-  isNull(parentOrganizations.deleted_at)
-);
-const INHERITED_MEMBERSHIP_JOIN_CONDITION = and(
-  eq(inheritedMemberships.organization_id, parentOrganizations.id),
-  eq(inheritedMemberships.kilo_user_id, user_auth_provider.kilo_user_id),
-  inArray(inheritedMemberships.role, SESSION_PARENT_ORGANIZATION_ROLES)
 );
 
 const USER_OWNER_FIELDS = {
@@ -63,7 +44,6 @@ const ORGANIZATION_FIELDS = {
   organizationId: organizations.id,
   organizationDeletedAt: organizations.deleted_at,
   directMembershipRole: directMemberships.role,
-  inheritedMembershipRole: inheritedMemberships.role,
 };
 
 export type DiscordSessionDenialReason =
@@ -72,6 +52,8 @@ export type DiscordSessionDenialReason =
   | 'account_unavailable'
   | 'domain_blocked'
   | 'sso_required'
+  | 'sso_misconfigured'
+  | 'sso_unavailable'
   | 'not_installation_owner'
   | 'not_organization_member';
 
@@ -90,7 +72,11 @@ const ORGANIZATION_MEMBER_MESSAGE =
  */
 const ACCOUNT_UNAVAILABLE_MESSAGE = `A Cloud Agent session cannot be started from this Discord account. Check the Discord connection of the Kilo account you use here at ${APP_URL}/connected-accounts, or contact Kilo support.`;
 const SSO_REQUIRED_MESSAGE =
-  'Starting a Cloud Agent session from Discord needs your organization’s SSO. Sign in through your organization’s SSO in Kilo, then mention the bot again.';
+  'Cloud Agent sessions are not available from Discord for organizations that require SSO. Start a Cloud Agent session in Kilo instead.';
+const SSO_MISCONFIGURED_MESSAGE =
+  'Cloud Agent sessions are not available from Discord because this organization’s SSO configuration could not be verified. Ask an organization owner to review the SSO settings or contact Kilo support.';
+const SSO_UNAVAILABLE_MESSAGE =
+  'Cloud Agent sessions are temporarily unavailable from Discord because this organization’s SSO configuration could not be checked. Try again later or contact Kilo support.';
 
 /** Reply text for each denial reason, so the guidance matches what can unblock it. */
 export const DISCORD_SESSION_DENIAL_MESSAGES: Record<DiscordSessionDenialReason, string> = {
@@ -99,6 +85,8 @@ export const DISCORD_SESSION_DENIAL_MESSAGES: Record<DiscordSessionDenialReason,
   account_unavailable: ACCOUNT_UNAVAILABLE_MESSAGE,
   domain_blocked: ACCOUNT_UNAVAILABLE_MESSAGE,
   sso_required: SSO_REQUIRED_MESSAGE,
+  sso_misconfigured: SSO_MISCONFIGURED_MESSAGE,
+  sso_unavailable: SSO_UNAVAILABLE_MESSAGE,
   not_installation_owner: INSTALLATION_OWNER_MESSAGE,
   not_organization_member: ORGANIZATION_MEMBER_MESSAGE,
 };
@@ -108,8 +96,10 @@ export const DISCORD_SESSION_DENIAL_MESSAGES: Record<DiscordSessionDenialReason,
  * session for this installation.
  *
  * The author must be linked to a Kilo account, and that account must be the
- * installation owner for user-owned installations or an active member of the
- * owning organization for organization-owned installations.
+ * installation owner for user-owned installations or a direct member of the
+ * owning organization for organization-owned installations. Inherited
+ * parent-organization roles are not session members: the organization balance
+ * and Cloud Agent session creation both require direct membership.
  *
  * All required relations are joined in a single query so each authorization
  * check costs one database round trip.
@@ -155,8 +145,6 @@ export async function authorizeDiscordSessionRequester(
     .leftJoin(kilocode_users, LINKED_USER_JOIN_CONDITION)
     .leftJoin(organizations, eq(organizations.id, owner.id))
     .leftJoin(directMemberships, DIRECT_MEMBERSHIP_JOIN_CONDITION)
-    .leftJoin(parentOrganizations, PARENT_ORGANIZATION_JOIN_CONDITION)
-    .leftJoin(inheritedMemberships, INHERITED_MEMBERSHIP_JOIN_CONDITION)
     .where(requesterCondition)
     .limit(1);
   const requester = checkLinkedRequester(row, discordUserId);
@@ -171,9 +159,7 @@ export async function authorizeDiscordSessionRequester(
   }
 
   const organizationIsLive = row.organizationId !== null && row.organizationDeletedAt === null;
-  const isMember =
-    organizationIsLive &&
-    (row.directMembershipRole !== null || row.inheritedMembershipRole !== null);
+  const isMember = organizationIsLive && row.directMembershipRole !== null;
   if (!isMember) {
     return { authorized: false, reason: 'not_organization_member', discordUserId };
   }
@@ -182,10 +168,13 @@ export async function authorizeDiscordSessionRequester(
   try {
     ssoStatus = await findEffectiveOrganizationSsoStatus(db, owner.id);
   } catch {
+    return { authorized: false, reason: 'sso_unavailable', discordUserId };
+  }
+  if (ssoStatus === 'required') {
     return { authorized: false, reason: 'sso_required', discordUserId };
   }
-  if (ssoStatus !== 'not_required') {
-    return { authorized: false, reason: 'sso_required', discordUserId };
+  if (ssoStatus === 'misconfigured') {
+    return { authorized: false, reason: 'sso_misconfigured', discordUserId };
   }
   return { authorized: true, discordUserId, kiloUserId: requester.kiloUserId };
 }

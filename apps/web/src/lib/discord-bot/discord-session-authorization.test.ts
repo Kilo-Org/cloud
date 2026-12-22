@@ -184,7 +184,7 @@ describe('authorizeDiscordSessionRequester', () => {
     ).resolves.toMatchObject({ authorized: false, reason: 'not_organization_member' });
   });
 
-  it('allows a parent-organization admin to use a child-organization installation', async () => {
+  it('denies a parent-organization admin on a child-organization installation', async () => {
     const discordUserId = nextDiscordUserId();
     const parentAdmin = await insertTestUser();
     await linkDiscordAccount(parentAdmin.id, discordUserId);
@@ -198,7 +198,11 @@ describe('authorizeDiscordSessionRequester', () => {
 
     await expect(
       authorizeDiscordSessionRequester({ type: 'org', id: child.id }, discordUserId)
-    ).resolves.toEqual({ authorized: true, discordUserId, kiloUserId: parentAdmin.id });
+    ).resolves.toEqual({
+      authorized: false,
+      discordUserId,
+      reason: 'not_organization_member',
+    });
   });
 
   it('denies a parent-organization member role on a child-organization installation', async () => {
@@ -334,7 +338,7 @@ describe('authorizeDiscordSessionRequester', () => {
     ).resolves.toEqual({
       authorized: false,
       discordUserId,
-      reason: 'sso_required',
+      reason: 'sso_misconfigured',
     });
   });
 
@@ -394,7 +398,7 @@ describe('authorizeDiscordSessionRequester', () => {
     }
   });
 
-  it('runs a single database query when allowing a parent-organization admin', async () => {
+  it('runs a single database query when denying a parent-organization admin', async () => {
     const discordUserId = nextDiscordUserId();
     const parentAdmin = await insertTestUser();
     await linkDiscordAccount(parentAdmin.id, discordUserId);
@@ -418,8 +422,8 @@ describe('authorizeDiscordSessionRequester', () => {
     try {
       await expect(
         authorizeDiscordSessionRequester({ type: 'org', id: child.id }, discordUserId)
-      ).resolves.toMatchObject({ authorized: true });
-      expect(selectSpy).toHaveBeenCalledTimes(2);
+      ).resolves.toMatchObject({ authorized: false, reason: 'not_organization_member' });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
     } finally {
       selectSpy.mockRestore();
     }

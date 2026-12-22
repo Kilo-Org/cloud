@@ -1,5 +1,5 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
-import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { reportedModelId } from '@kilocode/web-shared/lib/ai-gateway/reported-model';
 import {
   getGenerateContentTokens,
   type GenerateContentTokenCounts,
@@ -18,7 +18,7 @@ import {
 
 type GenerateContentBody = ResponseMetadata & {
   responseId?: unknown;
-  modelVersion?: unknown;
+  modelVersion?: string;
   usageMetadata?: ResponseUsage & GenerateContentTokenCounts;
   error?: unknown;
 };
@@ -43,8 +43,8 @@ function rewriteGenerateContentBody(
       preferVercelCost: false,
     });
   }
-  if (body.modelVersion !== undefined && !isModelRewriteExempt(usageContext.requested_model)) {
-    body.modelVersion = usageContext.requested_model;
+  if (body.modelVersion !== undefined) {
+    body.modelVersion = reportedModelId(usageContext.requested_model, body.modelVersion);
   }
   rewriteResponseMetadata(body, usageContext);
   rewriteGenerateContentResponseId(body, responseIds);

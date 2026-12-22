@@ -5,6 +5,7 @@ export const SENSITIVE_QUERY_PARAMS = new Set([
   'confirm_code',
   'email',
   'fuzzysearch',
+  'repofullname',
   'state',
   'token',
 ]);
@@ -187,12 +188,14 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
     }
 
     const sanitizedPathname = redactCapabilityPaths(url.pathname);
-    const sanitizedSearch = sanitizeSearchParams(url.searchParams.toString());
+    const rawSearch = url.searchParams.toString();
+    const sanitizedSearch =
+      isSensitivePath(sanitizedPathname) || !rawSearch ? '' : sanitizeSearchParams(rawSearch);
     const rawFragment = url.hash.slice(1);
     const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
     if (
       sanitizedPathname === url.pathname &&
-      sanitizedSearch === url.searchParams.toString() &&
+      sanitizedSearch === rawSearch &&
       sanitizedFragment === rawFragment
     ) {
       return value;

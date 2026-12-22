@@ -7,7 +7,7 @@ import {
   putImmutable,
   readArchivedObjectBounded,
 } from '../src/relay/archive';
-import { env } from './helpers';
+import { auditBatch, env } from './helpers';
 
 /** The legacy hot-copy drain still reads the old envelope under strict size limits. */
 describe('readArchivedObjectBounded', () => {
@@ -63,6 +63,34 @@ describe('readArchivedObjectBounded', () => {
       kind: 'corrupt',
       detail: 'compressed_size',
     });
+  });
+
+  it('accepts a strict archived envelope and reports malformed envelopes as corrupt', async () => {
+    const valid = {
+      batch: auditBatch(1, 2),
+      prevHash: 'a'.repeat(64),
+      hash: 'b'.repeat(64),
+    };
+    const acceptedKey = 'streams/bounded-test/valid-envelope.json.gz';
+    await putImmutable(env.AUDIT_ARCHIVE, acceptedKey, await gzipJson(valid), 'application/gzip');
+    expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, acceptedKey)).toMatchObject({
+      kind: 'ok',
+      object: valid,
+    });
+
+    for (const [name, body] of [
+      ['non-hex prevHash', { ...valid, prevHash: 'A'.repeat(64) }],
+      ['short hash', { ...valid, hash: 'a'.repeat(63) }],
+      ['extra field', { ...valid, extra: true }],
+      ['invalid batch', { ...valid, batch: { ...valid.batch, toSeq: 3 } }],
+    ] as const) {
+      const key = `streams/bounded-test/malformed-${name.replaceAll(' ', '-')}.json.gz`;
+      await putImmutable(env.AUDIT_ARCHIVE, key, await gzipJson(body), 'application/gzip');
+      expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, key)).toEqual({
+        kind: 'corrupt',
+        detail: 'schema',
+      });
+    }
   });
 
   it('rejects a gzip body that inflates past the cap', async () => {

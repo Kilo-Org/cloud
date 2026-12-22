@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "An yarda",
           "denied": "An hana",
-          "followSetting": "Yana bin saitin extension"
+          "followSetting": "Na asali na Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Shafi {{page}} · Har zuwa layuka 100",
       "previous": "Baya",
       "next": "Gaba"
+    },
+    "filters": {
+      "title": "Tace amfani",
+      "open": "Ƙara tacewa",
+      "dimensionPicker": "Siffar tacewa",
+      "directionPicker": "Hanyar tacewa",
+      "exclude": "Cire",
+      "searchPlaceholder": "Nemo ƙima",
+      "emptyTitle": "Babu ƙima masu dacewa",
+      "emptyDescription": "Gwada wani bincike ko siffa daban.",
+      "activeFilters": "Tacewa masu aiki",
+      "removeFilter": "Cire tacewa {{filter}}",
+      "chipInclude": "Haɗa {{dimension}}: {{value}}",
+      "chipExclude": "Cire {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Fasali"
+      }
     }
   },
   "integrations": {

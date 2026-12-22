@@ -15,6 +15,12 @@ import {
 } from './network-secrets';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
 import { isNetworkSecretAlias } from './network-secret-substitution';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from './aws-stack-proxy-constants.mjs';
+
+export { AWS_STACK_PROXY_VM_ADDRESS, AWS_STACK_PROXY_VM_PORT };
 
 export {
   AWS_STACK_PROXY_ENV_HEADER_PREFIX,
@@ -85,13 +91,6 @@ export const AWS_STACK_PROXY_FRESHNESS_MS = 30_000;
 /** One sandbox subnet holds at most this many instances. */
 export const AWS_STACK_PROXY_MAX_GRANTS = 256;
 export const AWS_STACK_PROXY_NONCE_HEADER = 'x-kilo-proxy-nonce';
-/** Sandbox VMs reach the proxy's plain HTTP endpoints (`/ca.pem`, `/launch`, `/stopped`, `/git-sign`) on this port. */
-export const AWS_STACK_PROXY_VM_PORT = 3129;
-/**
- * The stack proxy's fixed sandbox-facing address. CloudFormation sets `KILO_PROXY_ADDRESS` to it
- * and DHCP points sandbox DNS at it, so a sandbox can name the signature endpoint.
- */
-export const AWS_STACK_PROXY_VM_ADDRESS = '10.84.0.10';
 /** Where a sandbox posts personal commit-signing bytes through its stack proxy. */
 export function awsStackProxyGitSignUrl(): string {
   return `http://${AWS_STACK_PROXY_VM_ADDRESS}:${AWS_STACK_PROXY_VM_PORT}/git-sign`;

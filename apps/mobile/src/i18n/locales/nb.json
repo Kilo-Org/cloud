@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Tillatt",
           "denied": "Nektet",
-          "followSetting": "Følger innstillingen for utvidelsen"
+          "followSetting": "Kilos standard"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Side {{page}} · Opptil 100 rader",
       "previous": "Forrige",
       "next": "Neste"
+    },
+    "filters": {
+      "title": "Filtrer forbruket",
+      "open": "Legg til filter",
+      "dimensionPicker": "Filtreringsdimensjon",
+      "directionPicker": "Filtreringsretning",
+      "exclude": "Utelat",
+      "searchPlaceholder": "Søk etter verdier",
+      "emptyTitle": "Ingen samsvarende verdier",
+      "emptyDescription": "Prøv et annet søk eller en annen dimensjon.",
+      "activeFilters": "Aktive filtre",
+      "removeFilter": "Fjern filter {{filter}}",
+      "chipInclude": "Inkluder {{dimension}}: {{value}}",
+      "chipExclude": "Utelat {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funksjon"
+      }
     }
   },
   "integrations": {

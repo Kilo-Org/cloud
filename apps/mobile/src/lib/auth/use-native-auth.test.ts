@@ -516,6 +516,16 @@ describe('useNativeAuth apple sign-in', () => {
 
     expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
   });
+
+  it('keeps the email-confirmation copy when OAuth sign-in needs the mailbox step-up', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('email_unverified'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('authErrors.emailUnverified'));
+  });
 });
 
 describe('useNativeAuth google sign-in', () => {
@@ -788,6 +798,25 @@ describe('useNativeAuth email code', () => {
       deadEnd: true,
     });
   });
+
+  it.each(['email_unverified', 'method_in_use'] as const)(
+    'points an existing account at the methods control (%s) without offering another code',
+    async code => {
+      mockCompleteSignIn.mockRejectedValue(new MobileUtsError(code));
+      const resultRef = await mountNativeAuth();
+      let result: EmailCodeVerifyResult | undefined = undefined;
+      await act(async () => {
+        result = await mounted(resultRef).verifyEmailCode('person@example.com', '123456');
+      });
+
+      expect(result).toEqual({
+        ok: false,
+        message: i18n.t('authErrors.differentOauth'),
+        recovery: 'options',
+        deadEnd: true,
+      });
+    }
+  );
 
   it('asks the person to wait when the code route rate-limits', async () => {
     mockCompleteSignIn.mockRejectedValue(new MobileUtsError('rate_limited'));

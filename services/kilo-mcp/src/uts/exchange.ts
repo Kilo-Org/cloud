@@ -1,6 +1,4 @@
 import {
-  KILO_API_MCP_CALL_SCOPE,
-  KILO_API_MCP_READ_SCOPE,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
@@ -12,7 +10,11 @@ import {
   resourceOriginOf,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import type { KiloApiDelegation, KiloApiDelegationResult } from './delegation';
+import {
+  delegatedApiScope,
+  type KiloApiDelegation,
+  type KiloApiDelegationResult,
+} from './delegation';
 
 // Only the deployment's UTS issuer gets the MCP subject token. The exchange uses a
 // separate STS caller token and lets UTS carry the subject's tenant into the result.
@@ -121,8 +123,7 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
     ) {
       return failed(null, 'other');
     }
-    const scope =
-      dedicatedScope ?? (target === undefined ? KILO_API_MCP_READ_SCOPE : KILO_API_MCP_CALL_SCOPE);
+    const scope = delegatedApiScope(target, dedicatedScope);
     const caller = await options.callerToken(signal);
     if (caller.status === 'denied') return failed(null, 'caller_denied');
     if (caller.status === 'unavailable') {

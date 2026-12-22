@@ -781,6 +781,37 @@ async function makeDemo(organization: { id: string }): Promise<void> {
     .where(eq(organizations.id, organization.id));
 }
 
+test('routed model labels and filters agree across daily, hourly and live rows', async () => {
+  const model = 'deepseek/deepseek-v4.1-flash-1017';
+  const alias = '~deepseek/deepseek-flash-latest';
+  const free = 'z-ai/glm-5.3:free';
+  const fixtures = [
+    { requestedModel: alias, model: 'deepseek-v4-1-flash-1017' },
+    { requestedModel: 'typesafe/jev-router', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017' },
+    { requestedModel: model, model: 'provider/deployment' },
+    { requestedModel: '~z-ai/glm-latest:free', model: 'zai-org/GLM-5.3' },
+    { requestedModel: 'openrouter/free', model: 'z-ai/glm-5.3-20260816:free' },
+    { requestedModel: alias, model: 'unknown' },
+  ];
+  for (const createdAt of [
+    '2026-12-14T12:15:00Z',
+    '2026-12-15T11:15:00Z',
+    '2026-12-15T12:15:00Z',
+  ]) {
+    for (const fixture of fixtures) {
+      await insertRawUsage({ ...fixture, userId: user.id, organizationId: null, createdAt });
+    }
+  }
+  await rebuildUsageHourlyHour('2026-12-14T12:00:00.000Z', { db });
+  await rebuildUsageHourlyHour('2026-12-15T11:00:00.000Z', { db });
+  await buildDailyDays(['2026-12-14']);
+  await expect(breakdownOf('model', {})).resolves.toEqual({ [model]: 9, [free]: 6, [alias]: 3 });
+  await expect(requestCount({ models: [model] })).resolves.toBe(9);
+  await expect(requestCount({ models: [free] })).resolves.toBe(6);
+  await expect(requestCount({ excludedModels: [free, model] })).resolves.toBe(3);
+  await expect(requestCount({ models: ['z-ai/glm-5.3'] })).resolves.toBe(0);
+});
+
 const DEMO_USAGE_DAYS = ['2026-11-10', '2026-11-11', '2026-11-27', '2026-12-01', '2026-12-14'];
 
 const VARIED_MODELS = [

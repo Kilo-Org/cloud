@@ -135,11 +135,12 @@ export interface BrowserTabsApi {
       listener: (
         tabId: number,
         changeInfo: {
+          readonly groupId?: number;
           readonly pendingUrl?: string;
           readonly status?: string;
           readonly url?: string;
         },
-        tab?: { readonly url?: string }
+        tab?: { readonly groupId?: number; readonly url?: string }
       ) => void
     ) => void;
     readonly removeListener: (

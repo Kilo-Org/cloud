@@ -130,6 +130,22 @@ describe('readEligibleModelSpend', () => {
     expect(await spend()).toEqual({ 'qwen/paid': '75', 'vendor/a': '5', 'vendor/b': '11' });
   });
 
+  test('combines normalized router and alias spend with direct spend before ranking', async () => {
+    const model = 'openai/gpt-6.2-sol';
+    await usage({ requestedModel: model, model, cost: 10 });
+    await usage({
+      requestedModel: '~openai/gpt-sol-latest',
+      model: 'global.openai.gpt-6.2-sol',
+      cost: 5,
+    });
+    await usage({
+      requestedModel: 'nvidia/switchyard',
+      model: 'openai/gpt-6.2-sol-20261117',
+      cost: 8,
+    });
+    expect(await spend()).toEqual({ [model]: '23' });
+  });
+
   test('excludes private custom usage by its recorded provider and counts every other provider', async () => {
     await usage({ model: 'custom/model', cost: 400, provider: 'custom' });
     await usage({ model: 'kilo/custom/model', cost: 300, provider: 'custom' });

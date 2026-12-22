@@ -878,7 +878,7 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
   beforeEach(() => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => Response.json({ permissions: { push: true } }))
+      vi.fn(async () => Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
     );
   });
 

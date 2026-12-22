@@ -26,6 +26,8 @@ import { retireGitHubForgeGrants } from '@/lib/integrations/platforms/github/for
 import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
+export const maxDuration = 300;
+
 /**
  * Cron job endpoint to cleanup expired device authorization requests
  */

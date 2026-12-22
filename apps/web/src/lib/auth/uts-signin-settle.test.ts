@@ -1,7 +1,8 @@
 import type * as DrizzleOrm from 'drizzle-orm';
 import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import type { SsoAuthorityRow } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { deliverSnapshot } from './uts-signin-settle';
+import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { deliverSnapshot, settleMirror } from './uts-signin-settle';
 
 const mockExecute = jest.fn<Promise<{ rows: unknown[] }>, [unknown]>();
 const mockTransaction = jest.fn<Promise<unknown>, [unknown, unknown?]>();
@@ -29,6 +30,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-snapshot', () => ({
   loadWebAccountMirror: jest.fn(),
 }));
+const mockLoadWebAccountMirror = jest.mocked(loadWebAccountMirror);
 jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => ({
   ssoClaimsJsonAgg: 'ssoClaims.claims',
 }));
@@ -114,6 +116,7 @@ function evaluationRow(domain: string, workosOrganizationId: string | null) {
 
 beforeEach(() => {
   mockExecute.mockReset();
+  mockLoadWebAccountMirror.mockReset();
   mockResolveSsoAuthority.mockReset();
   mockDeliverAccountImport.mockReset().mockImplementation(async snapshot => ({
     status: 200,
@@ -129,6 +132,82 @@ beforeEach(() => {
     const run = callback as (tx: unknown) => Promise<unknown>;
     return run({ execute: (...args: [unknown]) => mockExecute(...args) });
   });
+});
+
+it('starts the mirror load eagerly with the pending WorkOS restoration organization', async () => {
+  mockExecute.mockResolvedValue({
+    rows: [
+      {
+        google_user_email: 'member@example.test',
+        blocked_at: null,
+        blocked_reason: null,
+        sso_domain: null,
+        sso_claims: null,
+      },
+    ],
+  });
+  mockLoadWebAccountMirror.mockResolvedValueOnce({
+    outcome: 'temporarily_unavailable',
+    reason: 'uts_registration_unavailable',
+    retryAfterMs: 0,
+  });
+  await expect(
+    settleMirror({
+      subject: SUBJECT,
+      sso: false,
+      pendingWorkosRestorationFor: APP_ORGANIZATION_ID,
+    })
+  ).resolves.toEqual({ outcome: 'retry' });
+  expect(mockLoadWebAccountMirror).toHaveBeenCalledWith(SUBJECT, undefined, undefined, {
+    pendingWorkosRestorationFor: APP_ORGANIZATION_ID,
+  });
+});
+
+it('returns a blocked owner refusal without awaiting a stalled mirror load or refreshing it', async () => {
+  mockExecute.mockResolvedValue({
+    rows: [
+      {
+        google_user_email: 'member@example.test',
+        blocked_at: '2026-01-01T00:00:00.000Z',
+        blocked_reason: 'abuse',
+        sso_domain: null,
+        sso_claims: null,
+      },
+    ],
+  });
+  mockLoadWebAccountMirror.mockReturnValueOnce(new Promise<never>(() => {}));
+  const refreshSource = jest.fn();
+  await expect(settleMirror({ subject: SUBJECT, sso: false, refreshSource })).resolves.toEqual({
+    outcome: 'refused',
+    reason: 'account_blocked',
+  });
+  expect(mockLoadWebAccountMirror).toHaveBeenCalledTimes(1);
+  expect(refreshSource).not.toHaveBeenCalled();
+});
+
+it('runs the post-check refresh only after the owner and SSO checks pass', async () => {
+  mockExecute.mockResolvedValue({
+    rows: [
+      {
+        google_user_email: 'member@example.test',
+        blocked_at: null,
+        blocked_reason: null,
+        sso_domain: null,
+        sso_claims: null,
+      },
+    ],
+  });
+  const initial = { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
+  mockLoadWebAccountMirror.mockResolvedValueOnce(initial);
+  const refreshSource = jest.fn(async (): Promise<{ outcome: 'refused'; reason: string }> => ({
+    outcome: 'refused',
+    reason: 'refreshed',
+  }));
+  await expect(settleMirror({ subject: SUBJECT, sso: false, refreshSource })).resolves.toEqual({
+    outcome: 'refused',
+    reason: 'refreshed',
+  });
+  expect(refreshSource).toHaveBeenCalledWith(initial);
 });
 
 it('settles a mirror snapshot whose live WorkOS organization binding matches', async () => {

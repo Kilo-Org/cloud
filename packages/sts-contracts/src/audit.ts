@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { StsEnvironment } from './bundle';
 
 /**
  * Audit events use a CloudEvents 1.0 envelope with an OCSF payload (design section 8.2).
@@ -89,6 +90,59 @@ export const AUDIT_QUEUES = {
   },
 } as const;
 
+/** The number of UTS audit shards; each shard is one `uts:<environment>:<shard>` stream. */
+export const AUDIT_SHARD_COUNT = 8;
+
+/** A UTS audit shard index, shared by the relay's objects and stream names. */
+export const UtsAuditShardSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(AUDIT_SHARD_COUNT - 1);
+
+const UTS_AUDIT_SHARD_NAMES: ReadonlySet<string> = new Set(
+  Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) => String(shard))
+);
+
+/** Whether a stream's shard segment names one of the UTS audit shards exactly. */
+export function isValidUtsAuditShardName(name: string): boolean {
+  return UTS_AUDIT_SHARD_NAMES.has(name);
+}
+
+/** The `source` of one audit producer in an environment, for example `kilo:sts:production`. */
+export function auditProducerSource(producer: 'sts' | 'uts', environment: string): string {
+  return `kilo:${producer}:${environment}`;
+}
+
+/** The STS audit source for one environment. */
+export function stsSource(environment: StsEnvironment): string {
+  return auditProducerSource('sts', environment);
+}
+
+/** The UTS audit source for one environment. */
+export function utsSource(environment: string): string {
+  return auditProducerSource('uts', environment);
+}
+
+/** Every UTS audit event source accepted by `AuditEventSchema`. */
+export const UTS_AUDIT_EVENT_SOURCES = [utsSource('development'), utsSource('production')] as const;
+export const UtsAuditEventSourceSchema = z.enum(UTS_AUDIT_EVENT_SOURCES);
+
+/** The `ai.kilo.<producer>.` prefix every STS/UTS event type carries. */
+export function auditProducerEventTypePrefix(producer: 'sts' | 'uts'): string {
+  return `ai.kilo.${producer}.`;
+}
+
+/** The `<producer>:<environment>:` prefix of an STS or UTS audit stream. */
+export function auditProducerStreamPrefix(producer: 'sts' | 'uts', environment: string): string {
+  return `${producer}:${environment}:`;
+}
+
+/** The exact stream name of a UTS audit shard. */
+export function auditStreamName(environment: StsEnvironment, shard: number): string {
+  return `${auditProducerStreamPrefix('uts', environment)}${shard}`;
+}
+
 export function auditDeadLetterQueue(queue: string): string {
   return `${queue}${AUDIT_QUEUE_DLQ_SUFFIX}`;
 }
@@ -131,6 +185,16 @@ export const AuditBatchSchema = z
     message: 'toSeq - fromSeq + 1 must equal the event count',
   });
 export type AuditBatch = z.infer<typeof AuditBatchSchema>;
+
+/** A legacy audit archive object: one strict batch envelope with its hash-chain link. */
+const AuditHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const ArchivedBatchSchema = z.strictObject({
+  batch: AuditBatchSchema,
+  prevHash: AuditHashSchema,
+  hash: AuditHashSchema,
+});
+export type ArchivedBatch = z.infer<typeof ArchivedBatchSchema>;
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();

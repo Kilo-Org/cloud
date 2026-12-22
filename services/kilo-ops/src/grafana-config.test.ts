@@ -102,6 +102,10 @@ describe('grafana.ini', () => {
   it('keeps the datasource allowlist derivable to the internal relay only', () => {
     expect(list(GRAFANA_DATA_SOURCE_PROXY_WHITELIST)).toEqual(['cf-ae:80']);
   });
+
+  it('enforces Grafana request validation even for cookieless auth-proxy requests', () => {
+    expect(config.security?.[`${'c'}${'s'}${'r'}${'f'}_always_check`]).toBe('true');
+  });
 });
 
 describe('container reverse proxy', () => {

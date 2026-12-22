@@ -3465,7 +3465,7 @@
         "dataCollection": {
           "allowed": "បានអនុញ្ញាត",
           "denied": "បានបដិសេធ",
-          "followSetting": "ធ្វើតាមការកំណត់របស់ផ្នែកបន្ថែម"
+          "followSetting": "លំនាំដើមរបស់ Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4888,6 +4888,23 @@
       "page": "ទំព័រ {{page}} · រហូតដល់ 100 ជួរ",
       "previous": "មុន",
       "next": "បន្ទាប់"
+    },
+    "filters": {
+      "title": "តម្រងការប្រើប្រាស់",
+      "open": "បន្ថែមតម្រង",
+      "dimensionPicker": "វិមាត្រតម្រង",
+      "directionPicker": "ទិសដៅតម្រង",
+      "exclude": "មិនរាប់បញ្ចូល",
+      "searchPlaceholder": "ស្វែងរកតម្លៃ",
+      "emptyTitle": "គ្មានតម្លៃដែលត្រូវគ្នាទេ",
+      "emptyDescription": "សូមសាកល្បងការស្វែងរក ឬវិមាត្រផ្សេង។",
+      "activeFilters": "តម្រងសកម្ម",
+      "removeFilter": "ដកតម្រង {{filter}}",
+      "chipInclude": "រាប់បញ្ចូល {{dimension}}: {{value}}",
+      "chipExclude": "មិនរាប់បញ្ចូល {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "មុខងារ"
+      }
     }
   },
   "integrations": {

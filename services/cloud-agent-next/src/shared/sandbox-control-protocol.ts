@@ -113,38 +113,9 @@ export const gitAuthorSchema = z
   })
   .strict();
 
-const sessionAttachMcpValueSchema = z.string().max(mcpLimits.MAX_MCP_SECRET_VALUE_LENGTH);
-const sessionAttachMcpValuesSchema = z
-  .record(
-    z.string().min(1).max(mcpLimits.MAX_MCP_ENV_OR_HEADER_KEY_LENGTH),
-    sessionAttachMcpValueSchema
-  )
-  .refine(values => Object.keys(values).length <= mcpLimits.MAX_MCP_ENV_OR_HEADERS_PER_SERVER, {
-    message: mcpLimits.MAX_MCP_ENTRIES_MESSAGE,
-  });
-const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.literal('local'),
-      command: z
-        .array(z.string().max(mcpLimits.MAX_MCP_COMMAND_ARG_LENGTH))
-        .min(1)
-        .max(mcpLimits.MAX_MCP_COMMAND_ARGS),
-      environment: sessionAttachMcpValuesSchema.optional(),
-      enabled: z.boolean().optional(),
-      timeout: z.number().int().positive().max(mcpLimits.MAX_MCP_TIMEOUT_MS).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('remote'),
-      url: z.string().url().max(mcpLimits.MAX_MCP_REMOTE_URL_LENGTH),
-      headers: sessionAttachMcpValuesSchema.optional(),
-      enabled: z.boolean().optional(),
-      timeout: z.number().int().positive().max(mcpLimits.MAX_MCP_TIMEOUT_MS).optional(),
-    })
-    .strict(),
-]);
+const sessionAttachMcpServerSchema = mcpLimits.mcpServerConfigSchema(
+  mcpLimits.mcpPlainSecretValueSchema
+);
 export const sessionAttachMcpServersSchema = z
   .record(z.string().min(1).max(mcpLimits.MAX_MCP_SERVER_NAME_LENGTH), sessionAttachMcpServerSchema)
   .refine(servers => Object.keys(servers).length <= mcpLimits.MAX_MCP_SERVERS, {

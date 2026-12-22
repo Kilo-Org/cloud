@@ -1,7 +1,6 @@
 import {
+  BENCHMARK_BOT,
   BOUNCER_WATCH_BOT,
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
   GATEWAY_CI_BOTS,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -10,7 +9,6 @@ import {
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KWF_INFERENCE_GRANTS,
-  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
 
 /**
@@ -27,23 +25,23 @@ export const BUNDLED_PRODUCTION_POLICIES_SELECTOR = 'bundled:production';
 
 export const PRODUCTION_BOT_TOKEN_POLICIES = [
   {
-    workload: 'auto-routing-benchmark',
-    account: DEFAULT_BENCHMARK_USER_ID,
-    org: DEFAULT_BENCHMARK_ORG_ID,
+    workload: BENCHMARK_BOT.workload,
+    account: BENCHMARK_BOT.userId,
+    org: BENCHMARK_BOT.organizationId,
     scopes: [
       KILO_GATEWAY_INFERENCE_SCOPE,
       KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
       KILO_API_BENCHMARK_CATALOG_SCOPE,
       KILO_API_AUTO_ROUTING_READ_SCOPE,
     ],
-    lifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
   },
   {
     workload: BOUNCER_WATCH_BOT.workload,
     account: BOUNCER_WATCH_BOT.userId,
     org: BOUNCER_WATCH_BOT.organizationId,
     scopes: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_API_WATCH_CATALOG_SCOPE],
-    lifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    lifetimeSeconds: BOUNCER_WATCH_BOT.maxLifetimeSeconds,
   },
   ...Object.entries(GATEWAY_CI_BOTS).map(([workload, bot]) => ({
     workload,

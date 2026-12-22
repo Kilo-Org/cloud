@@ -3470,7 +3470,7 @@
         "dataCollection": {
           "allowed": "A gbà á",
           "denied": "A kọ̀ ọ́",
-          "followSetting": "Ó tẹ̀le ìṣètò àfikún"
+          "followSetting": "Ètò àìyípadà Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4895,6 +4895,23 @@
       "page": "Ojú-ìwé {{page}} · Títí dé 100 ìlà",
       "previous": "Tẹ́lẹ̀",
       "next": "Tókàn"
+    },
+    "filters": {
+      "title": "Ṣe àṣẹ́ ìlò",
+      "open": "Fi àsẹ́ kún",
+      "dimensionPicker": "Ìpín àsẹ́",
+      "directionPicker": "Ọ̀nà àsẹ́",
+      "exclude": "Yọ kúrò",
+      "searchPlaceholder": "Wa àwọn iye",
+      "emptyTitle": "Kò sí iye tó bá mu",
+      "emptyDescription": "Gbìyànjú wíwá tàbí ìpín tó yàtọ̀.",
+      "activeFilters": "Àwọn àsẹ́ tó ń ṣiṣẹ́",
+      "removeFilter": "Yọ àsẹ́ {{filter}} kúrò",
+      "chipInclude": "Fi {{dimension}} kún: {{value}}",
+      "chipExclude": "Yọ {{dimension}} kúrò: {{value}}",
+      "dimensions": {
+        "feature": "Ẹ̀yà"
+      }
     }
   },
   "integrations": {

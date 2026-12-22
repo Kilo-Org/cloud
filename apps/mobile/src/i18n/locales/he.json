@@ -3586,7 +3586,7 @@
         "dataCollection": {
           "allowed": "מותר",
           "denied": "אסור",
-          "followSetting": "לפי הגדרת התוסף"
+          "followSetting": "ברירת המחדל של Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5069,6 +5069,23 @@
       "page": "עמוד {{page}} · עד 100 שורות",
       "previous": "הקודם",
       "next": "הבא"
+    },
+    "filters": {
+      "title": "סינון שימוש",
+      "open": "הוספת מסנן",
+      "dimensionPicker": "ממד סינון",
+      "directionPicker": "כיוון סינון",
+      "exclude": "החרגה",
+      "searchPlaceholder": "חיפוש ערכים",
+      "emptyTitle": "אין ערכים תואמים",
+      "emptyDescription": "יש לנסות חיפוש או ממד אחר.",
+      "activeFilters": "מסננים פעילים",
+      "removeFilter": "הסרת המסנן {{filter}}",
+      "chipInclude": "הכללת {{dimension}}: {{value}}",
+      "chipExclude": "החרגת {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "תכונה"
+      }
     }
   },
   "integrations": {

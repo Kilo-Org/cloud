@@ -1,5 +1,9 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
+import {
+  traceHeaders as buildTraceHeaders,
+  type TraceContext,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
   GatewayRequest,
@@ -447,6 +451,8 @@ type UpstreamFetchInput = {
   signal?: AbortSignal;
   /** Incoming `x-vercel-id`, used to correlate failures with the platform logs. */
   vercelRequestId?: string | null;
+  /** Validated incoming W3C trace context, propagated to the upstream hop. */
+  traceContext?: TraceContext;
   reasoningEffort?: string | null;
   requestErrorMessage?: string;
   /**
@@ -455,6 +461,11 @@ type UpstreamFetchInput = {
    */
   durationBudgetMs: number;
 };
+
+/** The 32-hex trace id for structured logs and failure metadata, when traced. */
+function traceLogMetadata(traceContext: TraceContext | undefined): { traceId?: string } {
+  return traceContext ? { traceId: traceContext.traceId } : {};
+}
 
 async function sendUpstreamFetch({
   provider,
@@ -466,6 +477,7 @@ async function sendUpstreamFetch({
   extraHeaders = {},
   signal,
   vercelRequestId,
+  traceContext,
   reasoningEffort = null,
   requestErrorMessage,
   durationBudgetMs,
@@ -496,6 +508,7 @@ async function sendUpstreamFetch({
     errorExceptInTest(`[upstreamRequest] ${reason.message}`, {
       vercelRequestId: vercelRequestId ?? '<none>',
       phase: headersReceivedAfterMs === null ? 'headers' : 'stream',
+      ...traceLogMetadata(traceContext),
     });
     timeoutController.abort(reason);
   };
@@ -546,6 +559,9 @@ async function sendUpstreamFetch({
   Object.entries(extraHeaders).forEach(([key, value]) => {
     headers.set(key, value);
   });
+  Object.entries(buildTraceHeaders(traceContext)).forEach(([key, value]) => {
+    headers.set(key, value);
+  });
 
   try {
     const targetUrl = resolveUrl();
@@ -583,6 +599,7 @@ async function sendUpstreamFetch({
         upstreamUrl: targetUrl,
         upstreamHeaders: headers,
         body,
+        traceContext,
       });
     } else if (provider.awsBedrock) {
       outgoing = await buildSignedBedrockRequest({
@@ -704,6 +721,7 @@ async function sendUpstreamFetch({
           path,
           code: unverified.code,
           ...(vercelRequestId && { vercelRequestId }),
+          ...traceLogMetadata(traceContext),
         };
         errorExceptInTest('AI gateway upstream connection refused', metadata);
         const reportedError = reportedErrorMessage ? new Error(reportedErrorMessage) : unverified;
@@ -756,6 +774,7 @@ async function sendUpstreamFetch({
         errorName: reportedName,
         errorMessage,
         ...(vercelRequestId && { vercelRequestId }),
+        ...traceLogMetadata(traceContext),
         ...(reportedErrorMessage === undefined && {
           ...(causeCode && { causeCode }),
           ...(causeName && { causeName }),
@@ -824,6 +843,7 @@ export async function upstreamRequest({
   provider,
   signal,
   vercelRequestId,
+  traceContext,
   reasoningEffort,
   durationBudgetMs,
 }: {
@@ -835,6 +855,8 @@ export async function upstreamRequest({
   signal?: AbortSignal;
   /** Incoming `x-vercel-id`, used to correlate failures with the platform logs. */
   vercelRequestId?: string | null;
+  /** Validated incoming W3C trace context, propagated to the upstream hop. */
+  traceContext?: TraceContext;
   reasoningEffort: string | null;
   /** At most `UPSTREAM_DURATION_BUDGET_MS`; less when an earlier attempt of the invocation spent part of it. */
   durationBudgetMs: number;
@@ -853,6 +875,7 @@ export async function upstreamRequest({
     extraHeaders,
     signal,
     vercelRequestId,
+    traceContext,
     reasoningEffort,
     durationBudgetMs,
   });

@@ -803,7 +803,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `AWS_BYOC_RELEASE_BUCKET` | `github:repo` | — | `kilo-byoc-release-481448018896` | S3 bucket for BYOC release image artifacts. |
 | `AWS_BYOC_RELEASE_BUILDER_INSTANCE_PROFILE` | `github:repo` | — | `byoc-release-bootstrap-BuilderInstanceProfile-3iavA7JAXbWK` | IAM instance profile name for the BYOC release image builder. |
 | `AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN` | `github-env:byoc-image-publication` | — | `arn:aws:iam::481448018896:role/byoc-release-bootstrap-Publish…` | IAM role ARN assumed by the byoc-image-publication environment when publishing BYOC release images. |
-| `AWS_EC2_BYOC_CONFIG` | `worker:cloud-agent-next` | — | `{   "approvedHostAmiIds": ["ami-03db87ae65858bf34", "ami-006d…` | Approved EC2 host AMIs and the current Cloud Agent Next BYOC release. |
+| `AWS_EC2_BYOC_CONFIG` | `worker:cloud-agent-next` | — | `{   "approvedHostAmiIds": [     "ami-03db87ae65858bf34",     …` | Approved EC2 host AMIs and the current Cloud Agent Next BYOC release. |
 | `AWS_GITHUB_EGRESS_BAKE_BUCKET` | `github:repo` | — | `github-egress-ci-bootstrap-stagingbucket-wji43rxjyvyq` | Staging S3 bucket used when baking the GitHub egress AMI. |
 | `AWS_GITHUB_EGRESS_BAKE_SG_ID` | `github:repo` | — | `sg-0cdde3eb79de0ecf4` | Security group ID used when baking the GitHub egress AMI. |
 | `AWS_GITHUB_EGRESS_BAKE_SUBNET_ID` | `github:repo` | — | `subnet-0955281e67b3cbc51` | Subnet ID used when baking the GitHub egress AMI. |
@@ -1250,7 +1250,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_ACCOUNT_IMPORT_PROVIDERS` | `vercel:kilocode-app` | — | `apple,claude,openai,anaconda,linkedin` | Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
-| `UTS_BROWSER_DBSC` | `vercel:kilocode-app` | — | `on` | Feature flag enabling Device Bound Session Credentials (DBSC) registration on UTS browser sign-in callbacks. |
 | `UTS_BROWSER_SESSIONS` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config for UTS_BROWSER_SESSIONS. |
 | `UTS_ENVIRONMENT` | `worker:uts`, `worker:uts-feed` | — | `production` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_ENVIRONMENT_UTS_FEED_LOCAL` | `worker:uts-feed-local` (`UTS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |

@@ -1,3 +1,4 @@
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
@@ -63,7 +64,7 @@ export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
   source: z.literal('inherited'),
-  role: z.enum(['owner', 'admin']),
+  role: z.enum(ORGANIZATION_MANAGE_ROLES),
 });
 export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 

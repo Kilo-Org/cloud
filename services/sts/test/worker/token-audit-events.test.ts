@@ -8,7 +8,12 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
-import { deniedEvent, tokenIssuedEvent, tokenKeyRotatedEvent } from '../../src/audit/events';
+import {
+  deniedEvent,
+  stsSource,
+  tokenIssuedEvent,
+  tokenKeyRotatedEvent,
+} from '../../src/audit/events';
 
 // The token events as STS builds them, at their largest: they must pass the producer-side check
 // before every append, and travel alone and in full batches. The audit relay's own tests decode,
@@ -143,7 +148,10 @@ describe('STS token audit events', () => {
 
   it('accept a development source and refuse the retired staging source', () => {
     const event = issued();
-    expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:development' }).success).toBe(
+    expect(stsSource('production')).toBe('kilo:sts:production');
+    expect(stsSource('development')).toBe('kilo:sts:development');
+    expect(event.source).toBe(stsSource('production'));
+    expect(AuditEventSchema.safeParse({ ...event, source: stsSource('development') }).success).toBe(
       true
     );
     expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:staging' }).success).toBe(

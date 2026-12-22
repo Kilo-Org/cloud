@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Heimilað",
           "denied": "Synjað",
-          "followSetting": "Fylgir stillingu viðbótarinnar"
+          "followSetting": "Sjálfgefið fyrir Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Síða {{page}} · Allt að 100 raðir",
       "previous": "Fyrri",
       "next": "Næsta"
+    },
+    "filters": {
+      "title": "Sía notkun",
+      "open": "Bæta við síu",
+      "dimensionPicker": "Síuvídd",
+      "directionPicker": "Síustefna",
+      "exclude": "Útiloka",
+      "searchPlaceholder": "Leita að gildum",
+      "emptyTitle": "Engin samsvarandi gildi",
+      "emptyDescription": "Prófaðu aðra leit eða aðra vídd.",
+      "activeFilters": "Virkar síur",
+      "removeFilter": "Fjarlægja síu {{filter}}",
+      "chipInclude": "Hafa með {{dimension}}: {{value}}",
+      "chipExclude": "Útiloka {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Eiginleiki"
+      }
     }
   },
   "integrations": {

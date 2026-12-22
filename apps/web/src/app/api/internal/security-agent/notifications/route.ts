@@ -26,6 +26,7 @@ import {
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
 import { securityLifecycleEventSchema } from '@kilocode/notifications/schemas';
+import { hasSupersededFindingIgnoredReason } from '@kilocode/worker-utils/security-finding-audit';
 import {
   SecurityNotificationPolicySchema,
   getEligibleSlaNotificationKind,
@@ -164,7 +165,7 @@ function isNotificationStillEligible(
   policy: z.infer<typeof SecurityNotificationPolicySchema>
 ): boolean {
   if (row.findingStatus !== 'open') return false;
-  if ((row.ignoredReason ?? '').startsWith('superseded:')) return false;
+  if (hasSupersededFindingIgnoredReason(row.ignoredReason)) return false;
   if (row.kind === 'new_finding') {
     return (
       policy.new_finding_notifications_enabled &&

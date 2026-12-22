@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "අවසර දී ඇත",
           "denied": "ප්‍රතික්ෂේප කර ඇත",
-          "followSetting": "දිගු සැකසුම අනුගමනය කරයි"
+          "followSetting": "Kilo හි පෙරනිමිය"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "පිටුව {{page}} · පේළි 100ක් දක්වා",
       "previous": "පෙර",
       "next": "ඊළඟ"
+    },
+    "filters": {
+      "title": "භාවිතය පෙරහන් කරන්න",
+      "open": "පෙරහන එකතු කරන්න",
+      "dimensionPicker": "පෙරහන් මානය",
+      "directionPicker": "පෙරහන් දිශාව",
+      "exclude": "බැහැර කරන්න",
+      "searchPlaceholder": "අගයන් සොයන්න",
+      "emptyTitle": "ගැළපෙන අගයන් නැත",
+      "emptyDescription": "වෙනත් සෙවුමක් හෝ මානයක් උත්සාහ කරන්න.",
+      "activeFilters": "සක්‍රීය පෙරහන්",
+      "removeFilter": "{{filter}} පෙරහන ඉවත් කරන්න",
+      "chipInclude": "{{dimension}} ඇතුළත් කරන්න: {{value}}",
+      "chipExclude": "{{dimension}} බැහැර කරන්න: {{value}}",
+      "dimensions": {
+        "feature": "විශේෂාංගය"
+      }
     }
   },
   "integrations": {

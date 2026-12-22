@@ -210,6 +210,9 @@ export const getBrowserRuntime = ({
           ? { tabQuery: query => tabsApi.query(query) }
           : {
               ...(tabsApi.group === undefined ? {} : { group: tabsApi.group.bind(tabsApi) }),
+              ...(tabGroupsApi.get === undefined
+                ? {}
+                : { get: groupId => tabGroupsApi.get?.(groupId) }),
               tabGroupOf: async tabId => {
                 const tab = await tabsApi.get?.(tabId);
 
@@ -235,6 +238,18 @@ export const getBrowserRuntime = ({
     runtimeCleanupWiredTabsApis.add(tabsApi);
     tabsApi.onRemoved?.addListener(tabId => {
       void runtime.disposeTab(tabId);
+    });
+    // A tab leaving its Kilo group (ungrouped or moved elsewhere) loses the session's access to it.
+    tabsApi.onUpdated?.addListener((tabId, changeInfo) => {
+      if (changeInfo.groupId !== undefined) {
+        void runtime.noteTabGroupUpdated(tabId, changeInfo.groupId);
+      }
+    });
+    // Dissolving a Kilo tab group revokes every tab in the session and clears its stale group id.
+    tabGroupsApi?.onRemoved?.addListener(group => {
+      if (group.id !== undefined) {
+        void runtime.noteTabGroupRemoved(group.id);
+      }
     });
     // A tab opened from a tab in a session's group joins that session (D9).
     tabsApi.onCreated?.addListener(tab => {

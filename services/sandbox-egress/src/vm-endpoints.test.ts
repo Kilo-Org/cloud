@@ -63,17 +63,29 @@ async function serve(
     method = 'GET',
     init: { body?: BodyInit; headers?: Record<string, string> } = {}
   ) => fetch(`http://127.0.0.1:${address.port}${path}`, { method, ...init });
-  const callFrom = (localAddress: string, path: string, method = 'GET') =>
+  const callFrom = (
+    localAddress: string,
+    path: string,
+    method = 'GET',
+    init: { body?: string; headers?: Record<string, string> } = {}
+  ) =>
     new Promise<number>((resolve, reject) => {
       const req = httpRequest(
-        { host: '127.0.0.1', port: address.port, path, method, localAddress },
+        {
+          host: '127.0.0.1',
+          port: address.port,
+          path,
+          method,
+          localAddress,
+          headers: init.headers,
+        },
         res => {
           res.resume();
           res.once('end', () => resolve(res.statusCode ?? 0));
         }
       );
       req.once('error', reject);
-      req.end();
+      req.end(init.body);
     });
   return { server, call, callFrom, port: address.port, launch, stopped, gitSign };
 }
@@ -174,6 +186,45 @@ describe('stack proxy VM endpoints', () => {
       });
       expect(response.status).toBe(413);
       expect(f.gitSign).not.toHaveBeenCalled();
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('rate-limits signing bursts per source before reading bodies and recovers as credit refills', async () => {
+    let current = 0;
+    const f = await serve(true, { now: () => current });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 20; i++) {
+        const response = await f.call('/git-sign', 'POST', {
+          headers: { authorization: `Bearer ${handle}` },
+          body: 'commit',
+        });
+        expect(response.status).toBe(200);
+      }
+      const limited = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('retry-after')).toBeTruthy();
+      expect(f.gitSign).toHaveBeenCalledTimes(20);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_git_sign_refused', reason: 'rate_limit' })
+      );
+      const otherSource = await f.callFrom('127.0.0.2', '/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(otherSource).toBe(200);
+      expect(f.gitSign).toHaveBeenCalledTimes(21);
+      current += 1_000;
+      const refilled = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(refilled.status).toBe(200);
     } finally {
       f.server.close();
     }

@@ -366,6 +366,7 @@ async function readOrgMemberWithBotFlag(
 
 export const organizationsMembersRouter = createTRPCRouter({
   listPublic: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .output(PublicOrganizationMembersSchema)
     .query(async ({ input }) => {
@@ -1115,7 +1116,12 @@ export const organizationsMembersRouter = createTRPCRouter({
                 next_attempt_at: null,
                 last_error: 'revoked',
               })
-              .where(eq(external_side_effect_outbox.invitation_id, inviteId));
+              .where(
+                and(
+                  eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
+                  eq(external_side_effect_outbox.invitation_id, inviteId)
+                )
+              );
 
             await createAuditLog({
               action: 'organization.user.revoke_invite',

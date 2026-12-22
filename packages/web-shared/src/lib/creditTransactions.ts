@@ -95,6 +95,10 @@ export async function summarizeUserPayments(kiloUserId: string, fromDb: typeof d
               .select({ id: kilo_pass_issuance_items.id })
               .from(kilo_pass_issuance_items)
               .where(eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id))
+          ),
+          or(
+            isNull(credit_transactions.stripe_payment_id),
+            sql`NOT starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
           )
         )
       )
@@ -283,11 +287,19 @@ export async function getCreditTransactionsForOrganizationPage(
   ]);
 
   const hasMore = transactions.length > CREDIT_TRANSACTIONS_PAGE_SIZE;
-  const entries = transactions.slice(0, CREDIT_TRANSACTIONS_PAGE_SIZE);
-  const lastEntry = entries.at(-1);
+  const rawEntries = transactions.slice(0, CREDIT_TRANSACTIONS_PAGE_SIZE);
+  const lastEntry = rawEntries.at(-1);
 
   return {
-    entries,
+    // Normalize Postgres timestamptz strings to ISO before they reach the
+    // browser: non-ISO output (e.g. `2026-10-22 10:49:31+00`) is not portable
+    // to client-side `new Date` parsing. The cursor keeps the raw value so its
+    // Postgres cast remains microsecond-exact.
+    entries: rawEntries.map(entry => ({
+      ...entry,
+      created_at: new Date(entry.created_at).toISOString(),
+      expiry_date: entry.expiry_date ? new Date(entry.expiry_date).toISOString() : null,
+    })),
     nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
     hasMore,
     summary,

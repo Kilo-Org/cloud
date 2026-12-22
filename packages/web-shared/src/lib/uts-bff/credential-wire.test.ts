@@ -128,6 +128,41 @@ const testCases: TestCase[] = [
       );
     },
   ],
+  [
+    'validates canonical service account ids on credential creation while reading legacy rows',
+    () => {
+      for (const botUserId of [
+        'bot-user-1',
+        'bot-sa-not-a-uuid',
+        `bot-sa-${ID.replace('1', 'A')}`,
+      ]) {
+        assert.equal(
+          CreateCredentialSchema.safeParse({
+            name: 'key',
+            scope: 'kilo-gateway:inference',
+            bot_user_id: botUserId,
+          }).success,
+          false
+        );
+      }
+      assert.equal(
+        CreateCredentialSchema.safeParse({
+          name: 'key',
+          scope: 'kilo-gateway:inference',
+          bot_user_id: `bot-sa-${ID}`,
+        }).success,
+        true
+      );
+      assert.equal(
+        CredentialListSchema.parse({ keys: [headRow] }).keys[0]?.bot_user_id,
+        'bot-user-1'
+      );
+      assert.equal(
+        CredentialListSchema.safeParse({ keys: [{ ...headRow, bot_user_id: '' }] }).success,
+        false
+      );
+    },
+  ],
 ];
 
 // Jest provides a global `it`; `tsx --test` does not, so run the cases inline there.

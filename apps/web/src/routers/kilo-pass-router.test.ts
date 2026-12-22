@@ -8,6 +8,7 @@ import {
   compute_usage_charge,
   credit_transactions,
   exa_usage_log,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_pause_events,
@@ -25,6 +26,8 @@ import {
   user_affiliate_attributions,
 } from '@kilocode/db/schema';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
   KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
@@ -280,6 +283,7 @@ type KiloPassCaller = {
       amountUsd: number;
       kind: KiloPassIssuanceItemKind;
       description: string;
+      expiryDate: string | null;
     }>;
     hasMore: boolean;
     cursor: string | null;
@@ -3935,6 +3939,103 @@ describe('kiloPassRouter', () => {
       );
     });
 
+    it('allows cancelling a past_due subscription', async () => {
+      const stripeMock = getStripeMock();
+      stripeMock.subscriptions.update.mockResolvedValue({});
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-cancel-past-due@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_cancel_past_due',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'past_due',
+        cancelAtPeriodEnd: false,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      await expect(caller.kiloPass.cancelSubscription()).resolves.toEqual({ success: true });
+
+      expect(stripeMock.subscriptions.update).toHaveBeenCalledWith('sub_test_cancel_past_due', {
+        cancel_at_period_end: true,
+      });
+      const updated = await db.query.kilo_pass_subscriptions.findFirst({
+        columns: { cancel_at_period_end: true },
+        where: eq(kilo_pass_subscriptions.stripe_subscription_id, 'sub_test_cancel_past_due'),
+      });
+      expect(updated?.cancel_at_period_end).toBe(true);
+    });
+
+    it('cancels a paused subscription, clears pause_collection, and closes the open pause event', async () => {
+      const stripeMock = getStripeMock();
+      stripeMock.subscriptions.update.mockResolvedValue({});
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-cancel-paused@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_cancel_paused',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'paused',
+        cancelAtPeriodEnd: false,
+      });
+      await db.insert(kilo_pass_pause_events).values({
+        kilo_pass_subscription_id: subscriptionId,
+        paused_at: '2026-02-01T00:00:00.000Z',
+        resumes_at: null,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      await expect(caller.kiloPass.cancelSubscription()).resolves.toEqual({ success: true });
+
+      expect(stripeMock.subscriptions.update).toHaveBeenCalledWith('sub_test_cancel_paused', {
+        cancel_at_period_end: true,
+        pause_collection: '',
+      });
+      const updated = await db.query.kilo_pass_subscriptions.findFirst({
+        columns: { cancel_at_period_end: true, status: true },
+        where: eq(kilo_pass_subscriptions.stripe_subscription_id, 'sub_test_cancel_paused'),
+      });
+      expect(updated?.cancel_at_period_end).toBe(true);
+      expect(updated?.status).toBe('active');
+      const openPauseEvents = await db
+        .select()
+        .from(kilo_pass_pause_events)
+        .where(
+          and(
+            eq(kilo_pass_pause_events.kilo_pass_subscription_id, subscriptionId),
+            isNull(kilo_pass_pause_events.resumed_at)
+          )
+        );
+      expect(openPauseEvents).toHaveLength(0);
+    });
+
+    it.each(['canceled', 'unpaid', 'incomplete_expired'] as const)(
+      'rejects cancelling an ended %s subscription',
+      async status => {
+        const stripeMock = getStripeMock();
+        const user = await insertTestUser({
+          google_user_email: `kilo-pass-cancel-ended-${status}@example.com`,
+        });
+        await insertSubscription({
+          kiloUserId: user.id,
+          stripeSubscriptionId: `sub_test_cancel_ended_${status}`,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status,
+          cancelAtPeriodEnd: false,
+        });
+
+        const caller = await createCallerForUser(user.id);
+        await expect(caller.kiloPass.cancelSubscription()).rejects.toThrow(
+          'Kilo Pass subscription is not currently active.'
+        );
+        expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
+      }
+    );
+
     it('sets cancel_at_period_end on Stripe and updates DB cancel_at_period_end to true', async () => {
       const stripeMock = getStripeMock();
       stripeMock.subscriptions.update.mockResolvedValue({});
@@ -4443,6 +4544,146 @@ describe('kiloPassRouter', () => {
       );
     });
 
+    it('preserves active discounts, default tax rates, and automatic tax on both schedule phases', async () => {
+      const stripeMock = getStripeMock();
+      const now = new Date('2026-01-01T00:00:00.000Z');
+      const stripePeriodEndSeconds = 1_767_225_600;
+      const stripeSubscriptionId = `sub_test_schedule_preserve_${Math.random()}`;
+
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubscriptionId,
+        status: 'active',
+        items: {
+          data: [{ current_period_end: stripePeriodEndSeconds }],
+        },
+      });
+
+      const scheduleId = `sched_preserve_${Math.random()}`;
+      stripeMock.subscriptionSchedules.create.mockResolvedValue({
+        id: scheduleId,
+        phases: [
+          {
+            start_date: stripePeriodEndSeconds - 2_592_000,
+            discounts: [{ discount: 'di_preserve_test' }],
+            default_tax_rates: [{ id: 'txr_preserve_test' }],
+            automatic_tax: { enabled: false, liability: { type: 'account' as const } },
+          },
+        ],
+        current_phase: { start_date: stripePeriodEndSeconds - 2_592_000 },
+      });
+      stripeMock.subscriptionSchedules.update.mockResolvedValue({
+        id: scheduleId,
+        status: KiloPassScheduledChangeStatus.NotStarted,
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-schedule-change-preserve-settings@example.com',
+      });
+
+      await db.insert(kilo_pass_subscriptions).values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubscriptionId,
+        stripe_subscription_id: stripeSubscriptionId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: false,
+        current_streak_months: 3,
+        started_at: now.toISOString(),
+        ended_at: null,
+        next_yearly_issue_at: null,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      await caller.kiloPass.scheduleChange({
+        targetTier: KiloPassTier.Tier49,
+        targetCadence: KiloPassCadence.Monthly,
+      });
+
+      const updateCall = stripeMock.subscriptionSchedules.update.mock.calls[0];
+      if (!updateCall) throw new Error('Expected subscriptionSchedules.update to have been called');
+      const updateArgs = updateCall[1];
+      if (!updateArgs) throw new Error('Expected update call to have a second argument');
+      const preserved = {
+        discounts: [{ discount: 'di_preserve_test' }],
+        default_tax_rates: ['txr_preserve_test'],
+        automatic_tax: { enabled: false, liability: { type: 'account' } },
+      };
+
+      expect(updateArgs.phases?.[0]).toMatchObject(preserved);
+      expect(updateArgs.phases?.[1]).toMatchObject(preserved);
+    });
+
+    it('clears discount and tax phase settings when the current phase has none', async () => {
+      const stripeMock = getStripeMock();
+      const now = new Date('2026-01-01T00:00:00.000Z');
+      const stripePeriodEndSeconds = 1_767_225_600;
+      const stripeSubscriptionId = `sub_test_schedule_clear_${Math.random()}`;
+
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubscriptionId,
+        status: 'active',
+        items: {
+          data: [{ current_period_end: stripePeriodEndSeconds }],
+        },
+      });
+
+      const scheduleId = `sched_clear_${Math.random()}`;
+      stripeMock.subscriptionSchedules.create.mockResolvedValue({
+        id: scheduleId,
+        phases: [
+          {
+            start_date: stripePeriodEndSeconds - 2_592_000,
+            discounts: [],
+            default_tax_rates: [],
+            automatic_tax: { enabled: false },
+          },
+        ],
+        current_phase: { start_date: stripePeriodEndSeconds - 2_592_000 },
+      });
+      stripeMock.subscriptionSchedules.update.mockResolvedValue({
+        id: scheduleId,
+        status: KiloPassScheduledChangeStatus.NotStarted,
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-schedule-change-clear-settings@example.com',
+      });
+
+      await db.insert(kilo_pass_subscriptions).values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubscriptionId,
+        stripe_subscription_id: stripeSubscriptionId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: false,
+        current_streak_months: 3,
+        started_at: now.toISOString(),
+        ended_at: null,
+        next_yearly_issue_at: null,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      await caller.kiloPass.scheduleChange({
+        targetTier: KiloPassTier.Tier49,
+        targetCadence: KiloPassCadence.Monthly,
+      });
+
+      const updateCall = stripeMock.subscriptionSchedules.update.mock.calls[0];
+      if (!updateCall) throw new Error('Expected subscriptionSchedules.update to have been called');
+      const updateArgs = updateCall[1];
+      if (!updateArgs) throw new Error('Expected update call to have a second argument');
+
+      const phases = updateArgs.phases ?? [];
+      expect(phases).toHaveLength(2);
+      for (const phase of phases) {
+        expect(phase.discounts).toBe('');
+        expect(phase.default_tax_rates).toBe('');
+        expect(phase.automatic_tax).toEqual({ enabled: false });
+      }
+    });
+
     it('yearly cadence downtier uses billing cycle end for effectiveAt', async () => {
       const stripeMock = getStripeMock();
       const stripePeriodEndSeconds = 1_767_225_600;
@@ -4498,6 +4739,7 @@ describe('kiloPassRouter', () => {
     });
 
     it('yearly cadence uptier uses nextYearlyIssueAt for effectiveAt', async () => {
+      freezeKiloPassClock('2026-06-01T00:00:00.000Z');
       const stripeMock = getStripeMock();
       const now = new Date('2026-01-01T00:00:00.000Z');
       const nextYearlyIssueAt = new Date('2027-01-01T00:00:00.000Z').toISOString();
@@ -4638,6 +4880,7 @@ describe('kiloPassRouter', () => {
     });
 
     it('yearly tier upgrade resets billing cycle anchor and does not prorate (remaining credits issued separately)', async () => {
+      freezeKiloPassClock('2026-06-01T00:00:00.000Z');
       const stripeMock = getStripeMock();
       const now = new Date('2026-01-01T00:00:00.000Z');
       const nextYearlyIssueAt = new Date('2027-01-01T00:00:00.000Z').toISOString();
@@ -4814,6 +5057,247 @@ describe('kiloPassRouter', () => {
       });
       expect(row?.cancel_at_period_end).toBe(true);
     });
+
+    it('abandons draft/uncollectible invoices before replacing an already-effective scheduled change', async () => {
+      freezeKiloPassClock('2026-12-10T08:55:00.000Z');
+      const stripeMock = getStripeMock();
+      const stripeSubId = `sub_replace_draft_${crypto.randomUUID()}`;
+      const priorScheduleId = `sched_replace_old_${crypto.randomUUID()}`;
+      const newScheduleId = `sched_replace_new_${crypto.randomUUID()}`;
+      const priorScheduledChangeId = crypto.randomUUID();
+      const periodEndSeconds = Math.floor(Date.parse('2027-12-10T08:50:43.000Z') / 1000);
+
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubId,
+        status: 'active',
+        items: { data: [{ current_period_end: periodEndSeconds }] },
+      });
+      stripeMock.subscriptionSchedules.release.mockResolvedValue({});
+      stripeMock.subscriptionSchedules.create.mockResolvedValue({
+        id: newScheduleId,
+        phases: [{ start_date: periodEndSeconds - 31_536_000 }],
+        current_phase: { start_date: periodEndSeconds - 31_536_000 },
+      });
+      stripeMock.subscriptionSchedules.update.mockResolvedValue({
+        id: newScheduleId,
+        status: 'active',
+      });
+      stripeMock.invoices.update.mockResolvedValue({});
+      stripeMock.invoices.voidInvoice.mockResolvedValue({});
+      stripeMock.invoices.list.mockImplementation(async (params: { status?: string }) => {
+        if (params.status === 'draft') {
+          return { data: [{ id: 'in_replace_draft', status: 'draft' }], has_more: false };
+        }
+        if (params.status === 'uncollectible') {
+          return {
+            data: [
+              {
+                id: 'in_replace_uncollectible',
+                status: 'uncollectible',
+                parent: {
+                  subscription_details: {
+                    metadata: {
+                      type: 'kilo-pass',
+                      kiloUserId: 'ignored',
+                      tier: KiloPassTier.Tier49,
+                      cadence: KiloPassCadence.Yearly,
+                      kiloPassScheduledChangeId: priorScheduledChangeId,
+                    },
+                  },
+                },
+              },
+            ],
+            has_more: false,
+          };
+        }
+        return { data: [], has_more: false };
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-replace-effective-draft@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: stripeSubId,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        nextYearlyIssueAt: '2026-12-10T08:50:43.000Z',
+      });
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: priorScheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: priorScheduleId,
+        effective_at: '2026-12-10T08:50:43.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      await (
+        await createCallerForUser(user.id)
+      ).kiloPass.scheduleChange({
+        targetTier: KiloPassTier.Tier19,
+        targetCadence: KiloPassCadence.Yearly,
+      });
+
+      expect(stripeMock.invoices.update).toHaveBeenCalledWith('in_replace_draft', {
+        auto_advance: false,
+      });
+      expect(stripeMock.invoices.voidInvoice).toHaveBeenCalledWith('in_replace_uncollectible');
+      expect(stripeMock.subscriptionSchedules.release).toHaveBeenCalledWith(priorScheduleId);
+    });
+
+    it('refuses replacing an already-effective scheduled change if the invoice settles during abandon', async () => {
+      freezeKiloPassClock('2026-12-10T09:50:00.000Z');
+      const stripeMock = getStripeMock();
+      const stripeSubId = `sub_replace_settled_${crypto.randomUUID()}`;
+      const priorScheduleId = `sched_replace_settled_${crypto.randomUUID()}`;
+      const priorScheduledChangeId = crypto.randomUUID();
+      const periodEndSeconds = Math.floor(Date.parse('2027-12-10T08:50:43.000Z') / 1000);
+
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubId,
+        status: 'active',
+        items: { data: [{ current_period_end: periodEndSeconds }] },
+      });
+      stripeMock.invoices.voidInvoice.mockRejectedValue(new Error('Invoice is already paid'));
+      stripeMock.invoices.retrieve.mockResolvedValue({ id: 'in_raced_open', status: 'paid' });
+
+      let paidCheckCount = 0;
+      stripeMock.invoices.list.mockImplementation(async (params: { status?: string }) => {
+        if (params.status === 'open') {
+          return { data: [{ id: 'in_raced_open', status: 'open' }], has_more: false };
+        }
+        if (params.status === 'paid') {
+          paidCheckCount += 1;
+          if (paidCheckCount === 1) {
+            return { data: [], has_more: false };
+          }
+          return {
+            data: [
+              {
+                id: 'in_raced_open',
+                status: 'paid',
+                parent: {
+                  subscription_details: {
+                    metadata: {
+                      type: 'kilo-pass',
+                      kiloUserId: 'ignored',
+                      tier: KiloPassTier.Tier49,
+                      cadence: KiloPassCadence.Yearly,
+                      kiloPassScheduledChangeId: priorScheduledChangeId,
+                    },
+                  },
+                },
+              },
+            ],
+            has_more: false,
+          };
+        }
+        return { data: [], has_more: false };
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-replace-settled-race@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: stripeSubId,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        nextYearlyIssueAt: '2026-12-10T08:50:43.000Z',
+      });
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: priorScheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: priorScheduleId,
+        effective_at: '2026-12-10T08:50:43.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      await expect(
+        (await createCallerForUser(user.id)).kiloPass.scheduleChange({
+          targetTier: KiloPassTier.Tier19,
+          targetCadence: KiloPassCadence.Yearly,
+        })
+      ).rejects.toThrow(
+        'Scheduled change has already been paid and cannot be replaced until processed.'
+      );
+      expect(stripeMock.subscriptionSchedules.release).not.toHaveBeenCalled();
+    });
+
+    it('advances stale past next_yearly_issue_at to the next future refill when replacing an effective unpaid yearly change with an uptier', async () => {
+      freezeKiloPassClock('2026-12-10T08:55:00.000Z');
+      const stripeMock = getStripeMock();
+      const stripeSubId = `sub_replace_uptier_${crypto.randomUUID()}`;
+      const priorScheduleId = `sched_replace_uptier_old_${crypto.randomUUID()}`;
+      const newScheduleId = `sched_replace_uptier_new_${crypto.randomUUID()}`;
+      const periodEndSeconds = Math.floor(Date.parse('2027-12-10T08:50:43.000Z') / 1000);
+
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubId,
+        status: 'active',
+        items: { data: [{ current_period_end: periodEndSeconds }] },
+      });
+      stripeMock.subscriptionSchedules.release.mockResolvedValue({});
+      stripeMock.subscriptionSchedules.create.mockResolvedValue({
+        id: newScheduleId,
+        phases: [{ start_date: periodEndSeconds - 31_536_000 }],
+        current_phase: { start_date: periodEndSeconds - 31_536_000 },
+      });
+      stripeMock.subscriptionSchedules.update.mockResolvedValue({
+        id: newScheduleId,
+        status: 'active',
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-replace-uptier-future@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: stripeSubId,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        // Cron deliberately left next_yearly_issue_at at the past effective_at during deferral.
+        nextYearlyIssueAt: '2026-12-10T08:50:43.000Z',
+      });
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: crypto.randomUUID(),
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: priorScheduleId,
+        effective_at: '2026-12-10T08:50:43.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      await (
+        await createCallerForUser(user.id)
+      ).kiloPass.scheduleChange({
+        targetTier: KiloPassTier.Tier199,
+        targetCadence: KiloPassCadence.Yearly,
+      });
+
+      const updateCall = stripeMock.subscriptionSchedules.update.mock.calls[0];
+      const updateArgs = updateCall?.[1];
+      const newPhase = updateArgs?.phases?.[1];
+      const expectedFutureUnix = Math.floor(Date.parse('2027-01-10T08:50:43.000Z') / 1000);
+      expect(newPhase?.start_date).toBe(expectedFutureUnix);
+    });
   });
 
   describe('cancelScheduledChange', () => {
@@ -4983,6 +5467,194 @@ describe('kiloPassRouter', () => {
         'Manage this Kilo Pass subscription through the mobile app store.'
       );
       expectNoStripeManagementCalls(stripeMock);
+    });
+
+    it('abandons collectible draft/open invoices before releasing when effective_at has passed', async () => {
+      freezeKiloPassClock('2026-12-10T08:55:00.000Z');
+      const stripeMock = getStripeMock();
+      stripeMock.subscriptionSchedules.release.mockResolvedValue({});
+      stripeMock.invoices.update.mockResolvedValue({});
+      stripeMock.invoices.voidInvoice.mockResolvedValue({});
+      stripeMock.invoices.list.mockImplementation(async (params: { status?: string }) => {
+        if (params.status === 'draft') {
+          return { data: [{ id: 'in_draft_upgrade', status: 'draft' }], has_more: false };
+        }
+        if (params.status === 'open') {
+          return { data: [{ id: 'in_open_upgrade', status: 'open' }], has_more: false };
+        }
+        return { data: [], has_more: false };
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-cancel-effective-draft@example.com',
+      });
+      const stripeSubId = `sub_cancel_draft_${crypto.randomUUID()}`;
+      const scheduleId = `sched_cancel_draft_${crypto.randomUUID()}`;
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: stripeSubId,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        nextYearlyIssueAt: '2026-12-10T08:50:43.000Z',
+      });
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: crypto.randomUUID(),
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: scheduleId,
+        effective_at: '2026-12-10T08:50:43.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      const result = await (await createCallerForUser(user.id)).kiloPass.cancelScheduledChange();
+      expect(result).toEqual({ success: true });
+      expect(stripeMock.invoices.update).toHaveBeenCalledWith('in_draft_upgrade', {
+        auto_advance: false,
+      });
+      expect(stripeMock.invoices.voidInvoice).toHaveBeenCalledWith('in_open_upgrade');
+      expect(stripeMock.subscriptionSchedules.release).toHaveBeenCalledWith(scheduleId);
+    });
+
+    it('refuses cancelScheduledChange when effective_at has passed and the scheduled change invoice is already paid', async () => {
+      freezeKiloPassClock('2026-12-10T09:52:00.000Z');
+      const stripeMock = getStripeMock();
+      const scheduledChangeId = crypto.randomUUID();
+      stripeMock.invoices.list.mockImplementation(async (params: { status?: string }) => {
+        if (params.status === 'paid') {
+          return {
+            data: [
+              {
+                id: 'in_already_paid_upgrade',
+                status: 'paid',
+                parent: {
+                  subscription_details: {
+                    metadata: {
+                      type: 'kilo-pass',
+                      kiloUserId: 'ignored-user',
+                      tier: KiloPassTier.Tier49,
+                      cadence: KiloPassCadence.Yearly,
+                      kiloPassScheduledChangeId: scheduledChangeId,
+                    },
+                  },
+                },
+              },
+            ],
+            has_more: false,
+          };
+        }
+        return { data: [], has_more: false };
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-cancel-already-paid@example.com',
+      });
+      const stripeSubId = `sub_cancel_paid_${crypto.randomUUID()}`;
+      const scheduleId = `sched_cancel_paid_${crypto.randomUUID()}`;
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: stripeSubId,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        nextYearlyIssueAt: '2026-12-10T08:50:43.000Z',
+      });
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: scheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: scheduleId,
+        effective_at: '2026-12-10T08:50:43.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      await expect(
+        (await createCallerForUser(user.id)).kiloPass.cancelScheduledChange()
+      ).rejects.toThrow('Scheduled change has already been paid and cannot be canceled.');
+      expect(stripeMock.subscriptionSchedules.release).not.toHaveBeenCalled();
+
+      const row = await db.query.kilo_pass_scheduled_changes.findFirst({
+        where: eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+      });
+      expect(row?.deleted_at).toBeNull();
+    });
+
+    it('paginates Stripe paid invoice lookups past page 1 before allowing cancelScheduledChange', async () => {
+      freezeKiloPassClock('2026-12-10T09:52:00.000Z');
+      const stripeMock = getStripeMock();
+      const scheduledChangeId = crypto.randomUUID();
+      stripeMock.invoices.list.mockImplementation(
+        async (params: { status?: string; starting_after?: string }) => {
+          if (params.status === 'paid' && !params.starting_after) {
+            return {
+              data: [{ id: 'in_page1_unrelated', status: 'paid', metadata: {} }],
+              has_more: true,
+            };
+          }
+          if (params.status === 'paid' && params.starting_after === 'in_page1_unrelated') {
+            return {
+              data: [
+                {
+                  id: 'in_page2_paid_upgrade',
+                  status: 'paid',
+                  parent: {
+                    subscription_details: {
+                      metadata: {
+                        type: 'kilo-pass',
+                        kiloUserId: 'ignored',
+                        tier: KiloPassTier.Tier49,
+                        cadence: KiloPassCadence.Yearly,
+                        kiloPassScheduledChangeId: scheduledChangeId,
+                      },
+                    },
+                  },
+                },
+              ],
+              has_more: false,
+            };
+          }
+          return { data: [], has_more: false };
+        }
+      );
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-cancel-paginated-paid@example.com',
+      });
+      const stripeSubId = `sub_cancel_page2_${crypto.randomUUID()}`;
+      const scheduleId = `sched_cancel_page2_${crypto.randomUUID()}`;
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: stripeSubId,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        nextYearlyIssueAt: '2026-12-10T08:50:43.000Z',
+      });
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: scheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: scheduleId,
+        effective_at: '2026-12-10T08:50:43.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      await expect(
+        (await createCallerForUser(user.id)).kiloPass.cancelScheduledChange()
+      ).rejects.toThrow('Scheduled change has already been paid and cannot be canceled.');
+      expect(stripeMock.subscriptionSchedules.release).not.toHaveBeenCalled();
     });
   });
 
@@ -5475,6 +6147,109 @@ describe('kiloPassRouter', () => {
         { amountUsd: -9.5, kind: KiloPassIssuanceItemKind.Base },
         { amountUsd: 19, kind: KiloPassIssuanceItemKind.Base },
       ]);
+    });
+
+    it('includes audit-linked Stripe base upgrade top-ups as distinct rows with their own description and expiry', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-history-base-topup@example.com',
+      });
+      const stripeSubId = `sub_history_topup_${crypto.randomUUID()}`;
+      const [subscription] = await db
+        .insert(kilo_pass_subscriptions)
+        .values({
+          kilo_user_id: user.id,
+          provider_subscription_id: stripeSubId,
+          stripe_subscription_id: stripeSubId,
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Yearly,
+          status: 'active',
+          cancel_at_period_end: false,
+          current_streak_months: 1,
+          started_at: '2026-10-10T08:50:43.000Z',
+          next_yearly_issue_at: '2027-01-10T08:50:43.000Z',
+        })
+        .returning({ id: kilo_pass_subscriptions.id });
+      if (!subscription) throw new Error('Expected subscription');
+
+      const [issuance] = await db
+        .insert(kilo_pass_issuances)
+        .values({
+          kilo_pass_subscription_id: subscription.id,
+          issue_month: '2026-12-01',
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: `in_history_topup_${crypto.randomUUID()}`,
+        })
+        .returning({ id: kilo_pass_issuances.id });
+      if (!issuance) throw new Error('Expected issuance');
+
+      const [cronBaseCredit] = await db
+        .insert(credit_transactions)
+        .values({
+          kilo_user_id: user.id,
+          is_free: false,
+          amount_microdollars: 19_000_000,
+          stripe_payment_id: `kilo-pass-yearly-base:${subscription.id}:2026-12-01`,
+          description: 'Kilo Pass monthly base credits (tier19, yearly)',
+          expiry_date: null,
+          created_at: '2026-12-10T09:00:00.000Z',
+          original_baseline_microdollars_used: 0,
+        })
+        .returning({ id: credit_transactions.id });
+      if (!cronBaseCredit) throw new Error('Expected cronBaseCredit');
+
+      await db.insert(kilo_pass_issuance_items).values({
+        kilo_pass_issuance_id: issuance.id,
+        kind: KiloPassIssuanceItemKind.Base,
+        credit_transaction_id: cronBaseCredit.id,
+        amount_usd: 19,
+        created_at: '2026-12-10T09:00:00.000Z',
+      });
+
+      const [topUpCredit] = await db
+        .insert(credit_transactions)
+        .values({
+          kilo_user_id: user.id,
+          is_free: false,
+          amount_microdollars: 30_000_000,
+          stripe_payment_id: `kilo-pass-base-upgrade-topup:in_history_${crypto.randomUUID()}:2026-12-01`,
+          description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
+          paid_credit_policy: 'one_year',
+          expiry_date: '2027-12-11T09:00:00.000Z',
+          created_at: '2026-12-11T09:00:00.000Z',
+          original_baseline_microdollars_used: 0,
+        })
+        .returning({ id: credit_transactions.id });
+      if (!topUpCredit) throw new Error('Expected topUpCredit');
+
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.BaseCreditsIssued,
+        result: KiloPassAuditLogResult.Success,
+        kilo_user_id: user.id,
+        kilo_pass_subscription_id: subscription.id,
+        stripe_subscription_id: stripeSubId,
+        related_credit_transaction_id: topUpCredit.id,
+        related_monthly_issuance_id: issuance.id,
+        payload_json: { kind: 'base_upgrade_topup' },
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getCreditHistory({});
+
+      expect(result.entries).toHaveLength(2);
+      expect(result.entries[0]).toMatchObject({
+        amountUsd: 30,
+        kind: KiloPassIssuanceItemKind.Base,
+        description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
+      });
+      expect(new Date(result.entries[0]?.expiryDate ?? '').toISOString()).toBe(
+        '2027-12-11T09:00:00.000Z'
+      );
+      expect(result.entries[1]).toMatchObject({
+        amountUsd: 19,
+        kind: KiloPassIssuanceItemKind.Base,
+        description: 'Kilo Pass monthly base credits (tier19, yearly)',
+        expiryDate: null,
+      });
     });
   });
 

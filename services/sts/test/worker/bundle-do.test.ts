@@ -3057,6 +3057,71 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(visible.scannedAll).toBe(false);
   });
 
+  it('bounds the indexed delivery-tail count to the active sequence range', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const cutoff = Date.now();
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 300 }, () => ({
+        attributes: { secrets: ['HISTORY_KEY:1'], sources: ['own'] },
+        createdAt: cutoff - 10_000,
+      }))
+    );
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['HISTORY_KEY:1'], sources: ['own'] }, createdAt: cutoff + 10 },
+      { attributes: { secrets: ['HISTORY_KEY:1'], sources: ['shared'] }, createdAt: cutoff + 10 },
+      { attributes: { secrets: ['HISTORY_KEY:1'], sources: ['own'] }, createdAt: cutoff - 10 },
+      { attributes: { secrets: ['HISTORY_KEY:1'], sources: ['own'] }, createdAt: cutoff + 20 },
+    ]);
+    stub = await restart(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await seedWatermark(stub, 304);
+    const results = await runInDurableObject(stub, (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const countCursors: Array<{ rowsRead: number }> = [];
+      const origExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        const cursor = origExec(query, ...bindings);
+        if (query.includes('bundle_delivered_key') && query.includes('count(')) {
+          countCursors.push(cursor);
+        }
+        return cursor;
+      }) as typeof state.storage.sql.exec);
+      try {
+        const all = log.deliveryTailIndexed(state.storage.kv, 'HISTORY_KEY', cutoff);
+        const own = log.deliveryTailIndexed(state.storage.kv, 'HISTORY_KEY', cutoff, true);
+        return {
+          all,
+          own,
+          countCursors: countCursors.map(cursor => cursor.rowsRead),
+        };
+      } finally {
+        execSpy.mockRestore();
+      }
+    });
+    // Active seqs 301, 302, 304 match; the clock-regression hole at 303 is excluded but fails closed.
+    expect(results.all).toMatchObject({
+      deliveriesNamingKey: 3,
+      scannedAll: false,
+      scannedFromSeq: 301,
+      scannedMaxSeq: 304,
+    });
+    expect(results.own).toMatchObject({
+      deliveriesNamingKey: 2,
+      scannedAll: false,
+      scannedFromSeq: 301,
+      scannedMaxSeq: 304,
+    });
+    expect(results.countCursors).toHaveLength(2);
+    // Bounded to the 4-row active sequence range instead of scanning all 304 retained rows.
+    for (const rowsRead of results.countCursors) {
+      expect(rowsRead).toBeLessThan(50);
+    }
+  });
+
   it('rolls back the audit row, index rows and checkpoint when the index write fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const stub = getBundleStub(env, config, 'o11y');

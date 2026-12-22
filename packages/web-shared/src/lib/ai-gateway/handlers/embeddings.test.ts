@@ -49,6 +49,7 @@ import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type * as UsageAccounting from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { MAX_JSON_RESPONSE_BYTES } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import {
   archivedUpstreamIdRecord,
@@ -769,6 +770,31 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
     expect(jest.mocked(countAndStoreEmbeddingUsage).mock.calls[0]?.[3]).toBe(OPENROUTER);
   });
+
+  it('answers an oversized upstream body with a bounded 502', async () => {
+    const upstreamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_JSON_RESPONSE_BYTES + 1));
+      },
+    });
+    mockedFetch.mockResolvedValue(
+      new Response(upstreamBody, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest());
+    await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: expect.stringContaining('maximum allowed size'),
+      error_type: 'upstream_response_too_large',
+      message: expect.stringContaining('maximum allowed size'),
+    });
+  }, 20_000);
 
   it('emits gateway metrics before accounting a platform-funded upstream error', async () => {
     mockedFetch.mockResolvedValue(

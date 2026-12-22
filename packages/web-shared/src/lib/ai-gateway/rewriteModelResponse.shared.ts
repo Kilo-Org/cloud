@@ -2,6 +2,9 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
+  MAX_JSON_RESPONSE_BYTES,
+  MAX_SSE_EVENT_BYTES,
+  UpstreamResponseTooLargeError,
   computeUsageQuote,
   vercelUsageQuote,
   getUpstreamBodyTermination,
@@ -26,6 +29,8 @@ import {
 import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
+
+export { MAX_JSON_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES };
 
 /**
  * Handle passed to the response pipeline so the upstream response body can be
@@ -188,8 +193,6 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
 }
 
 /** Caps the in-memory buffers used while reading committed upstream responses. */
-export const MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024;
-export const MAX_SSE_EVENT_BYTES = 16 * 1024 * 1024;
 export const MAX_CAPTURED_STREAM_BYTES = 32 * 1024 * 1024;
 const SSE_PARSE_CHUNK_BYTES = 64 * 1024;
 const CAPTURE_BLOCK_CHARS = 64 * 1024;
@@ -197,13 +200,6 @@ const SSE_CR = 0x0d;
 const SSE_LF = 0x0a;
 const SSE_CR_BYTES = new Uint8Array([SSE_CR]);
 const SSE_CRLF_BYTES = new Uint8Array([SSE_CR, SSE_LF]);
-
-class UpstreamResponseTooLargeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'UpstreamResponseTooLargeError';
-  }
-}
 
 type ResponseReadError = {
   errorType: 'timeout' | 'upstream_disconnect' | 'upstream_response_too_large';
@@ -218,6 +214,13 @@ function getResponseReadError(
 ): ResponseReadError | null {
   if (typeof error !== 'object' || error === null || !('name' in error)) {
     return null;
+  }
+
+  if (error instanceof UpstreamResponseTooLargeError) {
+    return {
+      errorType: 'upstream_response_too_large',
+      message: withRequestId(error.message, vercelRequestId),
+    };
   }
 
   const upstreamBodyTermination = getUpstreamBodyTermination(error);
@@ -312,14 +315,14 @@ export async function readResponseText(
 
     if (tooLarge) {
       capture?.setReadError(tooLarge);
-      const message = withRequestId(tooLarge.message, vercelRequestId);
-      return {
-        error: tooLarge,
-        errorResponse: NextResponse.json(
-          { error: message, error_type: 'upstream_response_too_large', message },
-          { status: 502, headers }
-        ),
-      };
+      const errorResponse = responseReadErrorResponse(
+        tooLarge,
+        headers,
+        vercelRequestId,
+        reasoningEffort
+      );
+      if (!errorResponse) throw tooLarge;
+      return { error: tooLarge, errorResponse };
     }
 
     text += decoder.decode();
@@ -340,8 +343,8 @@ export async function readResponseText(
 }
 
 /**
- * The response for a body read that failed because the upstream disconnected or timed out, or
- * null for any other read error.
+ * The response for a body read that failed because the upstream disconnected, timed out, or
+ * exceeded the response size limit, or null for any other read error.
  */
 export function responseReadErrorResponse(
   error: unknown,
@@ -357,7 +360,7 @@ export function responseReadErrorResponse(
       error_type: responseReadError.errorType,
       message: responseReadError.message,
     },
-    { status: 503, headers }
+    { status: responseReadError.errorType === 'upstream_response_too_large' ? 502 : 503, headers }
   );
 }
 

@@ -1234,8 +1234,8 @@ describe('createExtensionAgentSessionManager', () => {
         });
         // Initial read plus ten retry reads.
         expect(pageQuery).toHaveBeenCalledTimes(11);
-        // Gate read, probe read, and one retry liveness recheck.
-        expect(listQuery).toHaveBeenCalledTimes(3);
+        // Gate read, probe read, and three retry liveness rechecks.
+        expect(listQuery).toHaveBeenCalledTimes(5);
       } finally {
         vi.useRealTimers();
       }
@@ -1444,17 +1444,18 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        // Liveness probe sleep, five retry sleeps, and five grace-window sleeps.
-        await vi.advanceTimersByTimeAsync(50_000);
+        // The idle recheck and end-grace reads must finish inside the 15s
+        // CLI snapshot deadline: 1s probe + 1s/2s/4s retries + 5s grace.
+        await vi.advanceTimersByTimeAsync(15_000);
 
         const result = await resultPromise;
         expect(result).toMatchObject({ kind: 'success', messages: [] });
         /*
          * The retry stops once the session is no longer running. The expected
-         * page count is the initial read, five retry reads, and five grace
+         * page count is the initial read, three retry reads, and five grace
          * reads; the idle re-check is an active-sessions call.
          */
-        expect(pageQuery).toHaveBeenCalledTimes(11);
+        expect(pageQuery).toHaveBeenCalledTimes(9);
         // Gate read, probe read, and the retry liveness recheck.
         expect(listQuery).toHaveBeenCalledTimes(3);
       } finally {
@@ -1671,11 +1672,42 @@ describe('createExtensionAgentSessionManager', () => {
         await resultPromise;
         // Initial read plus the capped 20 retries.
         expect(pageQuery).toHaveBeenCalledTimes(21);
-        // Initial gate plus liveness rechecks every five retries.
-        expect(listQuery).toHaveBeenCalledTimes(5);
+        // Initial gate plus liveness rechecks every three retries.
+        expect(listQuery).toHaveBeenCalledTimes(7);
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('stays usable after destroy aborts in-flight work', async () => {
+      const trpc = makeTrpcMock();
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+        associatedPr: null,
+        cloud_agent_session_id: null,
+        created_on_platform: 'cli',
+        git_branch: null,
+        git_url: null,
+        organization_id: null,
+        runtimeState: null,
+        session_id: SESSION_ID,
+        title: 'after destroy',
+        total_cost_microdollars: null,
+      });
+      trpc.activeSessions.list.query = mockQuery({ sessions: [] });
+      const manager = createExtensionAgentSessionManager({
+        ...makeDefaultOptions(),
+        trpcClient: trpc as never,
+      });
+
+      manager.destroy();
+
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+        kiloSessionId: SESSION_ID,
+        type: 'read-only',
+      });
+      await expect(capturedConfig!.fetchSession(SESSION_ID)).resolves.toMatchObject({
+        title: 'after destroy',
+      });
     });
 
     it('aborts pending snapshot polling when the manager is destroyed', async () => {

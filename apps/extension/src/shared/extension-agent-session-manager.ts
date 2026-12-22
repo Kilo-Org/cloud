@@ -48,8 +48,12 @@ const SESSION_RESULT_CACHE_TTL_MS = 5000;
 const SESSION_RESULT_CACHE_MAX_ENTRIES = 32;
 const ACTIVE_SESSIONS_CACHE_TTL_MS = 5000;
 const ACTIVE_SESSIONS_CACHE_MAX_ENTRIES = 8;
-/** Re-verify the session is still running every N retry reads. */
-const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
+/**
+ * Re-verify the session is still running every N retry reads. Three reads put
+ * the first recheck after the 1s+2s+4s backoff (~7s), leaving room for the
+ * end-grace window inside the CLI transport's 15s snapshot deadline.
+ */
+const ACTIVE_HISTORY_RECHECK_INTERVAL = 3;
 /**
  * Extra reads after the session stops running. The CLI batches session-ingest
  * until the turn completes, and the ingest can land a moment after the
@@ -57,6 +61,12 @@ const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
  * page.
  */
 const ACTIVE_HISTORY_END_GRACE_READS = 5;
+/**
+ * Cap each end-grace delay so the five-read grace window stays at five seconds
+ * and finishes inside the CLI transport's 15s snapshot deadline even after the
+ * retry backoff before the idle recheck.
+ */
+const ACTIVE_HISTORY_END_GRACE_MAX_DELAY_MS = 1000;
 /**
  * Bound for the not-yet-listed liveness probe. A running session can miss
  * its own row in `activeSessions.list` while the row registers or while the
@@ -382,7 +392,10 @@ async function readPageInEndGraceWindow(
   for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(activeHistoryRetryDelayMs(grace), signal);
+    await defaultFetchSessionSleep(
+      Math.min(ACTIVE_HISTORY_END_GRACE_MAX_DELAY_MS, activeHistoryRetryDelayMs(grace)),
+      signal
+    );
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
     result = await queryPage();
@@ -691,7 +704,7 @@ export function createExtensionAgentSessionManager({
   apiBaseUrl,
   userWebConnection,
 }: Readonly<CreateExtensionAgentSessionManagerOptions>): SessionManager {
-  const managerAbortController = new AbortController();
+  let managerAbortController = new AbortController();
   const sessionResultCache = createBoundedTtlCache<SessionWithRuntimeState>(
     SESSION_RESULT_CACHE_TTL_MS,
     SESSION_RESULT_CACHE_MAX_ENTRIES
@@ -1119,10 +1132,15 @@ export function createExtensionAgentSessionManager({
 
   const destroyManager = manager.destroy.bind(manager);
   manager.destroy = () => {
-    managerAbortController.abort(new Error('Session manager destroyed'));
+    // The extension reuses one manager instance across session views (the view
+    // calls destroy() on unmount), so abort only work started under the old
+    // controller and replace it before any subsequent switchSession call.
+    const destroyedController = managerAbortController;
+    managerAbortController = new AbortController();
     currentInitialSnapshotAbort?.abort(new Error('Session manager destroyed'));
     currentInitialSnapshotAbort = null;
     clearManagerState();
+    destroyedController.abort(new Error('Session manager destroyed'));
     destroyManager();
   };
   return manager;

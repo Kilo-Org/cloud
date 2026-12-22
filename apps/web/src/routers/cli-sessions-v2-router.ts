@@ -2535,14 +2535,33 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
         .limit(1);
 
-      if (!row) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Session not found',
-        });
+      let session: CliSessionV2;
+      let latestRunStatus: LatestRunOutcome['latest_run_status'];
+      let latestRunFailureKind: LatestRunOutcome['latest_run_failure_kind'];
+      let latestRunTerminalAt: LatestRunOutcome['latest_run_terminal_at'];
+      if (row !== undefined) {
+        session = row.session;
+        latestRunStatus = row.latest_run_status;
+        latestRunFailureKind = row.latest_run_failure_kind;
+        latestRunTerminalAt = row.latest_run_terminal_at;
+      } else {
+        // A hosted Session Sync session may no longer have (or never have had)
+        // a legacy cli_sessions_v2 row. Resolve it the same way `get` does so
+        // clients that call this procedure can still open it.
+        const hosted = hostedSummariesConfigured()
+          ? await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id })
+          : null;
+        if (hosted === null) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Session not found',
+          });
+        }
+        session = hosted.row;
+        latestRunStatus = hosted.row.latest_run_status;
+        latestRunFailureKind = hosted.row.latest_run_failure_kind;
+        latestRunTerminalAt = hosted.row.latest_run_terminal_at;
       }
-
-      const { session } = row;
 
       // Re-verify current authorization before returning cached PR metadata.
       // A `cli_sessions_v2` row with our `kilo_user_id` is not proof of current
@@ -2620,23 +2639,28 @@ export const cliSessionsV2Router = createTRPCRouter({
         updated_at: session.updated_at,
         version: session.version,
         total_cost_microdollars: session.total_cost_microdollars,
-        latest_run_status: row.latest_run_status,
-        latest_run_failure_kind: row.latest_run_failure_kind,
-        latest_run_terminal_at: row.latest_run_terminal_at,
+        latest_run_status: latestRunStatus,
+        latest_run_failure_kind: latestRunFailureKind,
+        latest_run_terminal_at: latestRunTerminalAt,
         runtimeState,
         prLinkVerificationKey:
-          row.pr_from_workspace === true ? undefined : getPrLinkVerificationKey(session),
-        associatedPr: formatAssociatedPr(
-          {
-            platform: session.platform,
-            pr_url: session.pr_url,
-            pr_number: session.pr_number,
-            updated_at: session.updated_at,
-            git_url: session.git_url,
-            pr_link_verified_at: session.pr_link_verified_at,
-          },
-          row
-        ),
+          row !== undefined && row.pr_from_workspace === true
+            ? undefined
+            : getPrLinkVerificationKey(session),
+        associatedPr:
+          row === undefined
+            ? null
+            : formatAssociatedPr(
+                {
+                  platform: session.platform,
+                  pr_url: session.pr_url,
+                  pr_number: session.pr_number,
+                  updated_at: session.updated_at,
+                  git_url: session.git_url,
+                  pr_link_verified_at: session.pr_link_verified_at,
+                },
+                row
+              ),
       };
     }),
 

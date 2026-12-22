@@ -52,7 +52,7 @@ type PosthogPerson = {
 };
 
 type ParsePersonsResult =
-  | { kind: 'ok'; persons: PosthogPerson[] }
+  | { kind: 'ok'; persons: PosthogPerson[]; next: string | null }
   | { kind: 'incomplete' }
   | { kind: 'missing_uuid' };
 
@@ -83,7 +83,13 @@ function parsePersons(
   options: { distinctId?: string; email?: string } = {}
 ): ParsePersonsResult {
   if (!isRecord(payload) || !Array.isArray(payload.results)) return { kind: 'incomplete' };
-  if (payload.next) return { kind: 'incomplete' };
+  let next: string | null = null;
+  if (payload.next !== undefined && payload.next !== null) {
+    if (typeof payload.next !== 'string' || payload.next.trim().length === 0) {
+      return { kind: 'incomplete' };
+    }
+    next = payload.next;
+  }
   const byUuid = new Map<string, PosthogPerson>();
   let missingUuid = false;
   for (const entry of payload.results) {
@@ -122,7 +128,22 @@ function parsePersons(
     byUuid.set(uuid, { uuid, emails, distinctIds });
   }
   if (missingUuid) return { kind: 'missing_uuid' };
-  return { kind: 'ok', persons: [...byUuid.values()] };
+  return { kind: 'ok', persons: [...byUuid.values()], next };
+}
+
+function validatePersonsNextUrl(next: string, host: string, environmentId: string): string | null {
+  const expected = new URL(`${environmentsBase(host, environmentId)}/persons/`);
+  let candidate: URL;
+  try {
+    candidate = new URL(next, expected);
+  } catch {
+    return null;
+  }
+  if (candidate.username || candidate.password) return null;
+  if (candidate.origin !== expected.origin) return null;
+  if (candidate.pathname !== expected.pathname) return null;
+  candidate.hash = '';
+  return candidate.href;
 }
 
 function isAcceptedBulkDelete(status: number, body: unknown, ids: string[]): boolean {
@@ -279,28 +300,50 @@ async function lookupPersons(
             : []),
         ];
   for (const lookupQuery of lookups) {
-    const lookup = await deletionFetch(
-      context,
-      `${base}/persons/?${lookupQuery.param}=${encodeURIComponent(lookupQuery.value)}`,
-      { headers }
-    );
-    if ('outcome' in lookup) return lookup;
-    if (!lookup.response.ok) return { outcome: classifyPosthogResponse(lookup.response) };
-    const parsed = parsePersons(await readJsonUnknown(lookup.response), lookupQuery.filter);
-    if (parsed.kind === 'incomplete') {
-      return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
-    }
-    if (parsed.kind === 'missing_uuid') {
-      return { outcome: { kind: 'manual_action_required', errorCode: 'posthog_manual_required' } };
-    }
-    for (const person of parsed.persons) {
-      const existing = merged.get(person.uuid);
-      if (existing) {
-        existing.emails = [...new Set([...existing.emails, ...person.emails])];
-        existing.distinctIds = [...new Set([...existing.distinctIds, ...person.distinctIds])];
+    const visited = new Set<string>();
+    let nextUrl: string | null =
+      `${base}/persons/?${lookupQuery.param}=${encodeURIComponent(lookupQuery.value)}`;
+    while (nextUrl) {
+      const normalizedUrl = new URL(nextUrl);
+      normalizedUrl.hash = '';
+      const requestUrl = normalizedUrl.href;
+      if (visited.has(requestUrl)) {
+        return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
+      }
+      visited.add(requestUrl);
+
+      const pageStop = continueIfLowTime(context);
+      if (pageStop) return { outcome: pageStop };
+
+      const lookup = await deletionFetch(context, requestUrl, { headers });
+      if ('outcome' in lookup) return lookup;
+      if (!lookup.response.ok) return { outcome: classifyPosthogResponse(lookup.response) };
+      const parsed = parsePersons(await readJsonUnknown(lookup.response), lookupQuery.filter);
+      if (parsed.kind === 'incomplete') {
+        return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
+      }
+      if (parsed.kind === 'missing_uuid') {
+        return {
+          outcome: { kind: 'manual_action_required', errorCode: 'posthog_manual_required' },
+        };
+      }
+      for (const person of parsed.persons) {
+        const existing = merged.get(person.uuid);
+        if (existing) {
+          existing.emails = [...new Set([...existing.emails, ...person.emails])];
+          existing.distinctIds = [...new Set([...existing.distinctIds, ...person.distinctIds])];
+          continue;
+        }
+        merged.set(person.uuid, person);
+      }
+      if (parsed.next === null) {
+        nextUrl = null;
         continue;
       }
-      merged.set(person.uuid, person);
+      nextUrl = validatePersonsNextUrl(parsed.next, host, environmentId);
+      if (!nextUrl) {
+        return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
+      }
     }
   }
   return { persons: [...merged.values()] };
@@ -403,10 +446,7 @@ async function verifyPersonsGone(
   const lost = await assertCurrentClaim(context);
   if (lost) return lost;
   await recordPosthogActivity(requestId, 'posthog_verify_unconfirmed');
-  // PostHog's deletion process can take multiple days.
-  // After these limited checks, let account deletion continue without waiting for
-  // PostHog to finish.
-  return { kind: 'succeeded', progress };
+  return { kind: 'needs_attention', errorCode: 'posthog_verify_timeout' };
 }
 
 export const handlePosthog: DeletionHandler = async ({ request, step, context }) => {

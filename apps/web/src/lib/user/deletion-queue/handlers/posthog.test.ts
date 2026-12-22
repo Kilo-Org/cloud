@@ -185,6 +185,181 @@ describe('handlePosthog', () => {
     }
   );
 
+  it('follows validated next pagination for email lookups and deletes every page', async () => {
+    const { request, step, context, email } = await setupLookupRequest();
+    const nextUrl = new URL(
+      `${USER_DELETION_DEFAULT_POSTHOG_HOST}/api/environments/${ENVIRONMENT_ID}/persons/`
+    );
+    nextUrl.searchParams.set('email', email);
+    nextUrl.searchParams.set('cursor', 'page-2');
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/persons/')) {
+        expect(init?.headers).toEqual(
+          expect.objectContaining({ Authorization: 'Bearer test-posthog-key' })
+        );
+        if (url.searchParams.get('cursor') === 'page-2') {
+          return jsonResponse({
+            results: [{ uuid: PERSON_B, distinct_ids: [email], properties: { email } }],
+          });
+        }
+        if (url.searchParams.get('email') === email) {
+          return jsonResponse({
+            results: [{ uuid: PERSON_A, distinct_ids: [email], properties: { email } }],
+            next: nextUrl.toString(),
+          });
+        }
+        return jsonResponse({ results: [] });
+      }
+      if (url.pathname.endsWith('/persons/bulk_delete/')) {
+        const body = JSON.parse(String(init?.body));
+        return jsonResponse(
+          {
+            id: 'deletion-mock',
+            persons_found: body.ids.length,
+            persons_deleted: body.ids.length,
+            events_queued_for_deletion: true,
+            recordings_queued_for_deletion: true,
+            deletion_errors: [],
+          },
+          202
+        );
+      }
+      if (url.pathname.includes('/persons/deletion_status/')) {
+        return completedDeletionStatus(url.searchParams.get('person_uuid') ?? '');
+      }
+      if (
+        url.pathname.endsWith(`/persons/${PERSON_A}/`) ||
+        url.pathname.endsWith(`/persons/${PERSON_B}/`)
+      ) {
+        return new Response(null, { status: 404 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    await expect(handlePosthog({ request, step, context })).resolves.toMatchObject({
+      kind: 'succeeded',
+    });
+
+    const submit = fetchSpy.mock.calls.find(call =>
+      String(call[0]).endsWith('/persons/bulk_delete/')
+    );
+    expect(JSON.parse(String(submit?.[1]?.body))).toEqual({
+      ids: [PERSON_A, PERSON_B],
+      delete_events: true,
+      delete_recordings: true,
+      keep_person: false,
+    });
+    const paginatedCalls = fetchSpy.mock.calls.filter(
+      call => new URL(String(call[0])).searchParams.get('cursor') === 'page-2'
+    );
+    expect(paginatedCalls).toHaveLength(1);
+    expect(String(paginatedCalls[0][0])).toBe(nextUrl.toString());
+  });
+
+  it('follows validated next pagination for user-ID lookups and deletes every page', async () => {
+    const { request, step, context } = await setupUserIdRequest();
+    const nextUrl = new URL(
+      `${USER_DELETION_DEFAULT_POSTHOG_HOST}/api/environments/${ENVIRONMENT_ID}/persons/`
+    );
+    nextUrl.searchParams.set('distinct_id', KILO_USER_ID);
+    nextUrl.searchParams.set('cursor', 'page-2');
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/persons/')) {
+        expect(init?.headers).toEqual(
+          expect.objectContaining({ Authorization: 'Bearer test-posthog-key' })
+        );
+        if (url.searchParams.get('cursor') === 'page-2') {
+          return jsonResponse({
+            results: [{ uuid: PERSON_B, distinct_ids: [KILO_USER_ID] }],
+          });
+        }
+        if (url.searchParams.get('distinct_id') === KILO_USER_ID) {
+          return jsonResponse({
+            results: [{ uuid: PERSON_A, distinct_ids: [KILO_USER_ID] }],
+            next: nextUrl.toString(),
+          });
+        }
+        return jsonResponse({ results: [] });
+      }
+      if (url.pathname.endsWith('/persons/bulk_delete/')) {
+        const body = JSON.parse(String(init?.body));
+        return jsonResponse(
+          {
+            id: 'deletion-mock',
+            persons_found: body.ids.length,
+            persons_deleted: body.ids.length,
+            events_queued_for_deletion: true,
+            recordings_queued_for_deletion: true,
+            deletion_errors: [],
+          },
+          202
+        );
+      }
+      if (url.pathname.includes('/persons/deletion_status/')) {
+        return completedDeletionStatus(url.searchParams.get('person_uuid') ?? '');
+      }
+      if (
+        url.pathname.endsWith(`/persons/${PERSON_A}/`) ||
+        url.pathname.endsWith(`/persons/${PERSON_B}/`)
+      ) {
+        return new Response(null, { status: 404 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    await expect(handlePosthog({ request, step, context })).resolves.toMatchObject({
+      kind: 'succeeded',
+    });
+
+    const submit = fetchSpy.mock.calls.find(call =>
+      String(call[0]).endsWith('/persons/bulk_delete/')
+    );
+    expect(JSON.parse(String(submit?.[1]?.body))).toEqual({
+      ids: [PERSON_A, PERSON_B],
+      delete_events: true,
+      delete_recordings: true,
+      keep_person: false,
+    });
+    const paginatedCalls = fetchSpy.mock.calls.filter(
+      call => new URL(String(call[0])).searchParams.get('cursor') === 'page-2'
+    );
+    expect(paginatedCalls).toHaveLength(1);
+    expect(String(paginatedCalls[0][0])).toBe(nextUrl.toString());
+  });
+
+  it.each<[string, (url: URL, email: string) => unknown]>([
+    ['looping cursor', url => url.toString()],
+    [
+      'wrong environment',
+      (_url, email) => {
+        const url = new URL(
+          `${USER_DELETION_DEFAULT_POSTHOG_HOST}/api/environments/other-environment/persons/`
+        );
+        url.searchParams.set('email', email);
+        return url.toString();
+      },
+    ],
+    ['malformed next', () => 42],
+    ['empty next', () => ''],
+  ])('rejects %s pagination as incomplete without following it', async (_name, makeNext) => {
+    const { request, step, context, email } = await setupLookupRequest();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/persons/')) {
+        return jsonResponse({ results: [], next: makeNext(url, email) });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    await expect(handlePosthog({ request, step, context })).resolves.toEqual({
+      kind: 'needs_attention',
+      errorCode: 'posthog_lookup_incomplete',
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('looks up by distinct_id and email on environments URLs with trailing slashes', async () => {
     const { request, step, context, email } = await setupLookupRequest();
     const fetchSpy = mockPosthogFetch({
@@ -613,9 +788,9 @@ describe('handlePosthog', () => {
     });
   });
 
-  it('succeeds after three pending verification continues', async () => {
+  it('returns posthog_verify_timeout after three pending verification continues and resumes on retry', async () => {
     const { request, context } = await setupSubmittedEffect([PERSON_A]);
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const pendingFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
       if (url.endsWith(`/persons/${PERSON_A}/`)) return jsonResponse({ uuid: PERSON_A });
       throw new Error(`unexpected fetch ${url}`);
@@ -631,7 +806,26 @@ describe('handlePosthog', () => {
 
     const finalStep = await loadStep(request.id);
     const outcome = await handlePosthog({ request, step: finalStep, context });
-    expect(outcome.kind).toBe('succeeded');
+    expect(outcome).toEqual({ kind: 'needs_attention', errorCode: 'posthog_verify_timeout' });
+
+    const preservedStep = await loadStep(request.id);
+    expect(preservedStep.progress_json).toEqual(finalStep.progress_json);
+    expect(preservedStep.progress_json.encrypted_resource_ids).toBeTruthy();
+    expect(preservedStep.progress_json.provider_ref).toBe('submitted');
+
+    pendingFetch.mockRestore();
+    const retryFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith(`/persons/${PERSON_A}/`)) return new Response(null, { status: 404 });
+      if (url.includes('deletion_status/')) return completedDeletionStatus(PERSON_A);
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    await expect(handlePosthog({ request, step: preservedStep, context })).resolves.toMatchObject({
+      kind: 'succeeded',
+    });
+    expect(
+      retryFetch.mock.calls.some(call => String(call[0]).endsWith('/persons/bulk_delete/'))
+    ).toBe(false);
   });
 
   it('returns claim_lost without overwriting progress when the claim is lost during verification', async () => {

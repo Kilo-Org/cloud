@@ -20,6 +20,7 @@ import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import {
   isProtectedDataAvailable,
   ProtectedDataUnavailableError,
+  subscribeToProtectedDataAvailable,
   subscribeToProtectedDataChange,
 } from '@/lib/protected-data';
 import { MOBILE_SCOPES, MOBILE_STARTUP_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
@@ -233,7 +234,18 @@ async function revokeRetiredCredential(refreshToken: string, key?: string): Prom
  * serialize it with sign-in writes: a sign-in that lands while a revocation runs keeps its record.
  */
 async function deleteRetiredRecord(refreshToken: string): Promise<boolean> {
-  const current = await readRecord().catch(() => null);
+  let current: { refreshToken: string } | null = null;
+  try {
+    current = await readRecord();
+  } catch (error) {
+    if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
+      throw error;
+    }
+    // A malformed record cannot belong to a replacement session and can never restore; remove it
+    // so a retired credential does not leave the next launch stuck reading an invalid record.
+    await deleteStoredValue(storeKey(), storageOptions());
+    return true;
+  }
   if (current === null || current.refreshToken !== refreshToken) {
     return false;
   }
@@ -625,13 +637,30 @@ async function retireHeldGrant(held: Active): Promise<void> {
   } finally {
     dropActiveMobileGrant();
   }
+  const restageRevokingRecord = async (): Promise<void> => {
+    try {
+      await stageRevokingRecord();
+    } catch {
+      // A transient write failure leaves the duty for the next launch; the keychain stays the
+      // source of truth for whether a durable obligation already exists.
+    }
+  };
   try {
     await clearRevokedRecord(refreshToken, key);
   } catch {
     // Staging failed and revocation was not attempted either: keep the revocation obligation for
     // the next launch by trying once more now that the failed request has settled.
     if (!staged) {
-      await stageRevokingRecord().catch(() => undefined);
+      if (isProtectedDataAvailable()) {
+        await restageRevokingRecord();
+      } else {
+        // A locked keychain refuses every write, so retrying now would lose the only copy of the
+        // refresh token; keep the obligation and stage it once protected data is available again.
+        const release = subscribeToProtectedDataAvailable(() => {
+          release();
+          void restageRevokingRecord();
+        });
+      }
     }
   }
 }

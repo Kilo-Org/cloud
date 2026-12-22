@@ -755,6 +755,50 @@ describe('mobile UTS grant ownership', () => {
     });
   });
 
+  it('defers staging the revoking record until protected data is available again', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue.mockImplementationOnce(() => {
+      setProtectedDataAvailable(false);
+      return Promise.reject(new ProtectedDataUnavailableError());
+    });
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    try {
+      await retireMobileGrant();
+
+      // A locked keychain rejects every write, so the retry must wait for unlock instead of
+      // dropping the only copy of the refresh token.
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(1);
+      expect(deps.store.has(grantKey)).toBe(false);
+
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+          kind: 'revoking',
+          refreshToken,
+        });
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(2);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('removes a malformed stored record when staging fails and revocation succeeds', async () => {
+    const epoch = currentAuthEpoch();
+    deps.store.set(grantKey, '{not-json');
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue.mockRejectedValueOnce(new Error('transient write failure'));
+
+    await retireMobileGrant();
+
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
   it('durably retires a refused grant from a headless renewal with no refusal handler mounted', async () => {
     await persistMobileGrant(newSession(), new AbortController().signal);
     deps.store.set('active-user-id', subject.userId);

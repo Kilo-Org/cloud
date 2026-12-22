@@ -28,19 +28,17 @@ describe('syncHomeWidgetRefresh', () => {
   });
 
   it('restores the grant before reading its owner again after an unlock', async () => {
-    let restored = false;
-    mocks.ensureRestored.mockImplementationOnce(() => {
-      restored = true;
-      return Promise.resolve(true);
-    });
-    mocks.owner.mockImplementationOnce(() => {
-      if (!restored) {
-        throw new MobileUtsError('superseded');
-      }
-      return 'native:development:widget-reference';
-    });
+    const restored = Promise.withResolvers<boolean>();
+    mocks.ensureRestored.mockReturnValueOnce(restored.promise);
 
-    await syncHomeWidgetRefresh(CONTEXT);
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await vi.waitFor(() => {
+      expect(mocks.ensureRestored).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.owner).not.toHaveBeenCalled();
+
+    restored.resolve(true);
+    await pending;
 
     expect(mocks.ensureRestored).toHaveBeenCalledTimes(1);
     expect(mocks.owner).toHaveBeenCalledTimes(1);

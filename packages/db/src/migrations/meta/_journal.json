@@ -3879,6 +3879,13 @@
       "when": 1797944909588,
       "tag": "0553_drop_legacy_usage_metadata_fks",
       "breakpoints": true
+    },
+    {
+      "idx": 554,
+      "version": "7",
+      "when": 1797945831901,
+      "tag": "0554_email_otp_purpose_scoping",
+      "breakpoints": true
     }
   ]
 }

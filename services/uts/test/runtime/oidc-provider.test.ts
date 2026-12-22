@@ -1013,10 +1013,11 @@ describe('id_token_hint at /authorize', () => {
     expect(seen[1]?.oidc?.hintedUser).toEqual({ subject: ACCOUNT, receivedAtMs: stamp });
 
     // In a request with another code challenge, or altered, it is worth nothing.
-    for (const fields of [
+    const invalidHintCases: Record<string, string>[] = [
       { id_token_hint: sealed, code_challenge: await s256Challenge(`other-${VERIFIER}`) },
       { id_token_hint: `${sealed.slice(0, -4)}AAAA` },
-    ]) {
+    ];
+    for (const fields of invalidHintCases) {
       const refused = await authorizeAs(fields, interacting(seen));
       expect(refused.response.status).toBe(400);
       expect(await errorOf(refused.response)).toBe('invalid_request');

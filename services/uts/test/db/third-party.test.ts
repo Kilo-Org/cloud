@@ -3653,7 +3653,7 @@ describe('relying-party sessions of an issuer browser session', () => {
       `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
          expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
        VALUES ($1, $2, now(), '{passkey}', now() + interval '14 days', now() + interval '29 days',
-         $3, CASE WHEN $3::bytea IS NOT NULL THEN now() END,
+         $3::bytea, CASE WHEN $3::bytea IS NOT NULL THEN now() END,
          CASE WHEN $3::bytea IS NOT NULL THEN now() END,
          CASE WHEN $3::bytea IS NOT NULL THEN '{passkey}'::uts.auth_method[] END)
        RETURNING id`,

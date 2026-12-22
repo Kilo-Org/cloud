@@ -132,14 +132,15 @@ export class UtsKeySetDO extends DurableObject<Env> {
           (_, index) => `${HELD_KEYS_KEY}:${index}`
         );
         const oidcSlotKeys = slotKeys.map((_, index) => `${HELD_OIDC_KEYS_KEY}:${index}`);
-        const [slotMap, oidcSlotMap, legacySigners, storedFeeds, storedEvicted] =
-          await Promise.all([
+        const [slotMap, oidcSlotMap, legacySigners, storedFeeds, storedEvicted] = await Promise.all(
+          [
             ctx.storage.get(slotKeys),
             ctx.storage.get(oidcSlotKeys),
             ctx.storage.get(HELD_KEYS_KEY),
             ctx.storage.get(HELD_FEED_KEYS_KEY),
             ctx.storage.get(EVICTED_OIDC_KIDS_KEY),
-          ]);
+          ]
+        );
         for (const { kid, until } of EvictedOidcKidsSchema.safeParse(storedEvicted).data ?? []) {
           evicted.set(kid, until);
         }

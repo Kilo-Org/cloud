@@ -534,7 +534,7 @@ export async function recordEnkryptUsageLocally(
     scheduleOrganizationLowBalanceAlert(usageWrite.organizationId, outcome.organizationUsage);
     scheduleOrganizationUsageAutoTopUp(outcome.organizationUsage);
   }
-  if (usageWrite.creditsCost !== null) {
+  if (usageWrite.creditsCost !== null || usageWrite.benchmarkCase === true) {
     await settleUsageCredit({
       organizationId: usageWrite.organizationId,
       usageId: id,
@@ -933,7 +933,9 @@ export async function recordEnkryptUsageBatchLocally(
       usageWrite,
       chargedMicrodollars: chargedMicrodollars[index],
     }))
-    .filter(({ usageWrite }) => usageWrite.creditsCost !== null);
+    .filter(
+      ({ usageWrite }) => usageWrite.creditsCost !== null || usageWrite.benchmarkCase === true
+    );
 
   if (settleableWrites.length > 0) {
     const watermarks = new Map<string, number>();

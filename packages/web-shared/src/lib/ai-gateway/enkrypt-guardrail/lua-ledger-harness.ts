@@ -75,7 +75,7 @@ function tokenize(source: string): Token[] {
   const tokens: Token[] = [];
   let index = 0;
   while (index < source.length) {
-    const char = source[index]!;
+    const char = source.charAt(index);
     if (/\s/.test(char)) {
       index += 1;
       continue;
@@ -86,14 +86,14 @@ function tokenize(source: string): Token[] {
     }
     if (/[A-Za-z_]/.test(char)) {
       let end = index + 1;
-      while (end < source.length && /[A-Za-z0-9_]/.test(source[end]!)) end += 1;
+      while (end < source.length && /[A-Za-z0-9_]/.test(source.charAt(end))) end += 1;
       tokens.push({ type: 'name', value: source.slice(index, end) });
       index = end;
       continue;
     }
     if (/[0-9]/.test(char)) {
       let end = index + 1;
-      while (end < source.length && /[0-9.]/.test(source[end]!)) end += 1;
+      while (end < source.length && /[0-9.]/.test(source.charAt(end))) end += 1;
       tokens.push({ type: 'number', value: source.slice(index, end) });
       index = end;
       continue;
@@ -167,11 +167,13 @@ class Parser {
   }
 
   private peek(): Token {
-    return this.tokens[this.position]!;
+    const token = this.tokens[this.position];
+    if (!token) throw new SyntaxError('unexpected end of Lua input');
+    return token;
   }
 
   private next(): Token {
-    const token = this.tokens[this.position]!;
+    const token = this.peek();
     if (token.type !== 'eof') this.position += 1;
     return token;
   }
@@ -407,7 +409,7 @@ function luaNumber(value: LuaValue): number {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) return parsed;
   }
-  throw new Error(`Lua expected number, got ${String(value)}`);
+  throw new Error(`Lua expected number, got ${luaString(value)}`);
 }
 
 function luaString(value: LuaValue): string {
@@ -415,7 +417,10 @@ function luaString(value: LuaValue): string {
   if (typeof value === 'number') return String(value);
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (value === null) return 'nil';
-  return String(value);
+  if (isTable(value)) return 'table';
+  if (isNative(value)) return 'native';
+  if (isFunction(value)) return 'function';
+  return 'object';
 }
 
 class Interpreter {

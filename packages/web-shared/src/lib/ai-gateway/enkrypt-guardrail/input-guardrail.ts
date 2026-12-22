@@ -523,10 +523,12 @@ export function startEnkryptInputGuardrail(
     .then(async resolved => {
       if (resolved) return activeRuntime(resolved);
       await creditBudget?.releaseInitial();
+      await creditBudget?.settled();
       return null;
     })
     .catch(async (error: unknown) => {
       await creditBudget?.releaseInitial();
+      await creditBudget?.settled();
       return failedGuardrailRuntime(error);
     });
 

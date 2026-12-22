@@ -430,6 +430,162 @@ describe('Enkrypt credit budget', () => {
     expect(fieldPrefixes(harness, key, 'h:')).toHaveLength(2);
   });
 
+  it('keeps a charged amount reserved when settlement arrives before reconciliation', async () => {
+    const harness = createLuaRedisHarness();
+    useHarness(harness);
+    const org = `${organizationId}-settle-before-reconcile`;
+    const payer = {
+      totalMicrodollarsAcquired: ENKRYPT_CALL_RESERVATION_MICRODOLLARS,
+      microdollarsUsed: 0,
+    };
+    const budget = createEnkryptCreditBudget(org, payer);
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    const call = await budget.reserveCall();
+    if (!call.ok) throw new Error('expected reservation');
+
+    await settleEnkryptCreditUsage({
+      organizationId: org,
+      usageId: call.reservationId,
+      chargedMicrodollars: ENKRYPT_CALL_RESERVATION_MICRODOLLARS,
+      watermarkMicrodollars: 5_000,
+    });
+
+    expect(fieldPrefixes(harness, redisKey(org), 'u:')).toHaveLength(1);
+    const waiting = createEnkryptCreditBudget(org, payer);
+    await expect(waiting.reserveInitial()).resolves.toEqual({
+      ok: false,
+      availableMicrodollars: 0,
+    });
+  });
+
+  it('keeps a charged amount reserved on local fallback when settlement arrives before reconciliation', async () => {
+    const org = `${organizationId}-local-settle-before-reconcile`;
+    const payer = {
+      totalMicrodollarsAcquired: ENKRYPT_CALL_RESERVATION_MICRODOLLARS,
+      microdollarsUsed: 0,
+    };
+    const budget = createEnkryptCreditBudget(org, payer);
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    const call = await budget.reserveCall();
+    if (!call.ok) throw new Error('expected reservation');
+
+    await settleEnkryptCreditUsage({
+      organizationId: org,
+      usageId: call.reservationId,
+      chargedMicrodollars: ENKRYPT_CALL_RESERVATION_MICRODOLLARS,
+      watermarkMicrodollars: 5_000,
+    });
+
+    const waiting = createEnkryptCreditBudget(org, payer);
+    await expect(waiting.reserveInitial()).resolves.toEqual({
+      ok: false,
+      availableMicrodollars: 0,
+    });
+  });
+
+  it('flushes a fallback settlement through a deferred retry', async () => {
+    const org = `${organizationId}-settlement-retry`;
+    const harness = createLuaRedisHarness();
+    const payer = {
+      totalMicrodollarsAcquired: ENKRYPT_CALL_RESERVATION_MICRODOLLARS,
+      microdollarsUsed: 0,
+    };
+    const budget = createEnkryptCreditBudget(org, payer);
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    const call = await budget.reserveCall();
+    if (!call.ok) throw new Error('expected reservation');
+
+    mockGetDeferredRedisClient
+      .mockRejectedValueOnce(new Error('redis unavailable'))
+      .mockResolvedValue({
+        eval: (script: string, keys: string[], args: Array<string | number>) =>
+          harness.eval(script, keys, args),
+      });
+
+    await settleEnkryptCreditUsage({
+      organizationId: org,
+      usageId: call.reservationId,
+      chargedMicrodollars: 0,
+      watermarkMicrodollars: 0,
+    });
+
+    expect(fieldPrefixes(harness, redisKey(org), 'd:')).toHaveLength(1);
+    expect(fieldPrefixes(harness, redisKey(org), 'h:')).toEqual([]);
+  });
+
+  it('collapses a released fallback hold to one terminal replay entry', async () => {
+    const org = `${organizationId}-replay-collapse`;
+    const deferredEval = jest.fn<Promise<unknown>, RedisEvalArgs>();
+    deferredEval.mockImplementation(async () => null);
+    mockGetDeferredRedisClient.mockResolvedValue({ eval: deferredEval });
+    const budget = createEnkryptCreditBudget(org, {
+      totalMicrodollarsAcquired: 5_000_000,
+      microdollarsUsed: 0,
+    });
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    const call = await budget.reserveCall();
+    if (!call.ok) throw new Error('expected reservation');
+    await budget.releaseCall(call.reservationId, call.reservedMicrodollars);
+    await budget.settled();
+
+    const lastCall = deferredEval.mock.calls[deferredEval.mock.calls.length - 1];
+    const args = lastCall?.[2];
+    expect(args?.[12]).toBe(1);
+    expect(args?.[13]).toBe(`d:${call.reservationId}`);
+  });
+
+  it('adopts a recreated shared ledger instead of rejecting its lower version forever', async () => {
+    const harness = createLuaRedisHarness();
+    useHarness(harness);
+    const org = `${organizationId}-version-reset`;
+    const payer = { totalMicrodollarsAcquired: 10_000, microdollarsUsed: 0 };
+    const budget = createEnkryptCreditBudget(org, payer);
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    const first = await budget.reserveCall();
+    if (!first.ok) throw new Error('expected reservation');
+    await budget.reconcileCall(first.reservationId, 1_000, 5_000);
+    const second = await budget.reserveCall();
+    if (!second.ok) throw new Error('expected reservation');
+    await budget.releaseCall(second.reservationId, 1_000);
+    expect(Number(harness.hashes.get(redisKey(org))?.get('ver'))).toBeGreaterThan(1);
+
+    harness.hashes.delete(redisKey(org));
+    harness.keyExpiries.delete(redisKey(org));
+    resetEnkryptCreditLedgers();
+    const other = createEnkryptCreditBudget(org, payer);
+    await expect(other.reserveInitial()).resolves.toEqual({ ok: true });
+    expect(harness.hashes.get(redisKey(org))?.get('ver')).toBe('1');
+
+    // The warm ledger has an old version and adopts the recreated key's holds and baseline.
+    await expect(budget.reserveCall()).resolves.toMatchObject({ ok: true });
+
+    mockGetRedisClient.mockReset().mockRejectedValue(new Error('redis unavailable'));
+    mockGetDeferredRedisClient.mockReset().mockRejectedValue(new Error('redis unavailable'));
+    for (let index = 0; index < 6; index += 1) {
+      await expect(budget.reserveCall()).resolves.toMatchObject({ ok: true });
+    }
+    await budget.settled();
+  });
+
+  it('keeps a granted call slot when a concurrent attempt hits the scan cap', async () => {
+    const budget = createEnkryptCreditBudget(
+      organizationId,
+      payerWithBalance(ENKRYPT_CALL_RESERVATION_MICRODOLLARS)
+    );
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+    const gate = createEnkryptCallGate(budget, 1);
+    const first = gate.reserve();
+    await expect(gate.reserve()).resolves.toEqual({
+      kind: 'refused',
+      reason: 'scan_limit_exceeded',
+    });
+    const reserved = await first;
+    expect(reserved).toMatchObject({ kind: 'reserved' });
+    if (reserved.kind !== 'reserved') throw new Error('expected reservation');
+    await reserved.release();
+    await gate.settled();
+  });
+
   it('caps calls per request and latches exhaustion across the gate', async () => {
     const gate = createEnkryptCallGate(undefined, 2);
 

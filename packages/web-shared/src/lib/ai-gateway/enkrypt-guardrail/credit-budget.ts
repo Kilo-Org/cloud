@@ -39,6 +39,24 @@ const TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
 /** Empty organization ledgers are dropped from memory after this idle time. */
 const METADATA_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** How often idle organization ledgers are pruned from memory. */
+const LOCAL_LEDGER_SWEEP_INTERVAL_MS = 60 * 1000;
+
+/** Ledgers retain at most this many closed-hold or terminal markers per organization. */
+const MAX_LOCAL_MARKERS = 2048;
+
+/** Pending Redis replays are bounded so a long outage cannot grow command arguments forever. */
+const MAX_PENDING_ENTRIES = 4096;
+
+/** How many previous remote ledger epochs an organization remembers when its key is recreated. */
+const MAX_RETIRED_EPOCHS = 16;
+
+/** Retries for a fallback settlement whose first deferred write did not reach Redis. */
+const SETTLEMENT_SYNC_ATTEMPTS = 3;
+
+/** Base delay between deferred settlement retries. */
+const SETTLEMENT_SYNC_RETRY_MS = 25;
+
 /**
  * Applies pending local updates, folds in the payer's observed high-water usage, and performs one
  * ledger operation. Each reservation id moves through a small lifecycle:
@@ -69,6 +87,9 @@ local amount = tonumber(ARGV[10])
 local required = tonumber(ARGV[11])
 local settleCharged = tonumber(ARGV[12])
 local pendingCount = tonumber(ARGV[13])
+local clientEpoch = ARGV[14 + 2 * pendingCount]
+local maxMarkers = 2048
+local trimMarkersTo = 1024
 local used = 0
 local total = 0
 
@@ -96,19 +117,99 @@ local function liveSettlement(reservationId)
   return redis.call('HEXISTS', key, 's:' .. reservationId) == 1
 end
 
+local epoch = redis.call('HGET', key, 'epoch')
+if not epoch then
+  epoch = clientEpoch
+  redis.call('HSET', key, 'epoch', epoch)
+end
+
+local held = tonumber(redis.call('HGET', key, 'held'))
+local unbilled = tonumber(redis.call('HGET', key, 'unbilled'))
+local markers = tonumber(redis.call('HGET', key, 'markers'))
+local counterVer = tonumber(redis.call('HGET', key, 'counterVer'))
+if not held or not unbilled or not markers or counterVer ~= numField('ver') then
+  held = 0
+  unbilled = 0
+  markers = 0
+  local existing = redis.call('HKEYS', key)
+  for index = 1, #existing do
+    local field = existing[index]
+    local prefix2 = string.sub(field, 1, 2)
+    if prefix2 == 'h:' then
+      held = held + (tonumber(redis.call('HGET', key, field)) or 0)
+    elseif prefix2 == 'u:' then
+      unbilled = unbilled + (tonumber(redis.call('HGET', key, field)) or 0)
+    elseif prefix2 == 'c:' or prefix2 == 'd:' then
+      markers = markers + 1
+    end
+  end
+end
+
+local function removeHold(reservationId)
+  local field = 'h:' .. reservationId
+  local raw = redis.call('HGET', key, field)
+  if raw then
+    held = held - (tonumber(raw) or 0)
+    redis.call('HDEL', key, field)
+  end
+  redis.call('HDEL', key, 'hx:' .. reservationId)
+end
+
+local function setHold(reservationId, rawValue)
+  local field = 'h:' .. reservationId
+  local value = tonumber(rawValue) or 0
+  local raw = redis.call('HGET', key, field)
+  if raw then
+    held = held - (tonumber(raw) or 0)
+  end
+  held = held + value
+  redis.call('HSET', key, field, rawValue)
+end
+
+local function removeUnbilled(reservationId)
+  local field = 'u:' .. reservationId
+  local raw = redis.call('HGET', key, field)
+  if raw then
+    unbilled = unbilled - (tonumber(raw) or 0)
+    redis.call('HDEL', key, field)
+  end
+  redis.call('HDEL', key, 'ux:' .. reservationId)
+end
+
+local function setUnbilled(reservationId, rawValue)
+  local field = 'u:' .. reservationId
+  local value = tonumber(rawValue) or 0
+  local raw = redis.call('HGET', key, field)
+  if raw then
+    unbilled = unbilled - (tonumber(raw) or 0)
+  end
+  unbilled = unbilled + value
+  redis.call('HSET', key, field, rawValue)
+end
+
+local function setMarkerField(field, value)
+  local existed = redis.call('HEXISTS', key, field)
+  redis.call('HSET', key, field, value)
+  if existed ~= 1 then
+    markers = markers + 1
+  end
+end
+
 local function setTombstone(field)
   local expiry = numField(field)
   if expiry and expiry > now then
     return
   end
+  local existed = redis.call('HEXISTS', key, field)
   redis.call('HSET', key, field, tostring(now + riskTtl))
+  if existed ~= 1 then
+    markers = markers + 1
+  end
 end
 
 local function deleteReservation(reservationId)
-  redis.call('HDEL', key, 'h:' .. reservationId)
-  redis.call('HDEL', key, 'hx:' .. reservationId)
-  redis.call('HDEL', key, 'u:' .. reservationId)
-  redis.call('HDEL', key, 'ux:' .. reservationId)
+  removeHold(reservationId)
+  removeUnbilled(reservationId)
   redis.call('HDEL', key, 's:' .. reservationId)
   redis.call('HDEL', key, 'sx:' .. reservationId)
 end
@@ -161,11 +262,10 @@ for index = 0, pendingCount - 1 do
   local value = ARGV[15 + 2 * index]
   if value ~= '' and string.sub(field, 1, 2) == 'c:' then
     local reservationId = string.sub(field, 3)
-    redis.call('HDEL', key, 'h:' .. reservationId)
-    redis.call('HDEL', key, 'hx:' .. reservationId)
+    removeHold(reservationId)
     local expiry = numField(field)
     if not expiry or expiry <= now then
-      redis.call('HSET', key, field, value)
+      setMarkerField(field, value)
     end
   end
 end
@@ -206,9 +306,9 @@ for index = 0, pendingCount - 1 do
   if prefix2 == 'h:' then
     local reservationId = string.sub(field, 3)
     if value == '' then
-      redis.call('HDEL', key, field)
+      removeHold(reservationId)
     elseif not liveTombstone('d:' .. reservationId) and not liveTombstone('c:' .. reservationId) and not liveSettlement(reservationId) then
-      redis.call('HSET', key, field, value)
+      setHold(reservationId, value)
     end
   elseif prefix3 == 'hx:' then
     local reservationId = string.sub(field, 4)
@@ -220,9 +320,9 @@ for index = 0, pendingCount - 1 do
   elseif prefix2 == 'u:' then
     local reservationId = string.sub(field, 3)
     if value == '' then
-      redis.call('HDEL', key, field)
+      removeUnbilled(reservationId)
     elseif not liveTombstone('d:' .. reservationId) then
-      redis.call('HSET', key, field, value)
+      setUnbilled(reservationId, value)
     end
   elseif prefix3 == 'ux:' then
     local reservationId = string.sub(field, 4)
@@ -244,16 +344,14 @@ local function pruneExpired()
       local reservationId = string.sub(field, 3)
       local expiry = numField('hx:' .. reservationId)
       if not expiry or expiry <= now then
-        redis.call('HDEL', key, field)
-        redis.call('HDEL', key, 'hx:' .. reservationId)
+        removeHold(reservationId)
         setTombstone('d:' .. reservationId)
       end
     elseif prefix2 == 'u:' then
       local reservationId = string.sub(field, 3)
       local expiry = numField('ux:' .. reservationId)
       if not expiry or expiry <= now then
-        redis.call('HDEL', key, field)
-        redis.call('HDEL', key, 'ux:' .. reservationId)
+        removeUnbilled(reservationId)
         setTombstone('d:' .. reservationId)
       end
     elseif prefix2 == 's:' then
@@ -267,35 +365,12 @@ local function pruneExpired()
       local expiry = tonumber(redis.call('HGET', key, field)) or 0
       if expiry <= now then
         redis.call('HDEL', key, field)
+        markers = markers - 1
       end
     end
   end
 end
 pruneExpired()
-
-local function heldTotal()
-  local held = 0
-  local fields = redis.call('HKEYS', key)
-  for index = 1, #fields do
-    local field = fields[index]
-    if string.sub(field, 1, 2) == 'h:' then
-      held = held + (tonumber(redis.call('HGET', key, field)) or 0)
-    end
-  end
-  return held
-end
-
-local function unbilledTotal()
-  local unbilled = 0
-  local fields = redis.call('HKEYS', key)
-  for index = 1, #fields do
-    local field = fields[index]
-    if string.sub(field, 1, 2) == 'u:' then
-      unbilled = unbilled + (tonumber(redis.call('HGET', key, field)) or 0)
-    end
-  end
-  return unbilled
-end
 
 local refused = false
 if op == 'reserve' then
@@ -303,11 +378,11 @@ if op == 'reserve' then
   if liveTombstone('d:' .. reservationId) or liveTombstone('c:' .. reservationId) or liveSettlement(reservationId) then
     refused = true
   elseif redis.call('HEXISTS', key, 'h:' .. reservationId) == 0 then
-    local available = total - (used + heldTotal() + unbilledTotal())
+    local available = total - (used + held + unbilled)
     if available < required or available < amount then
       refused = true
     else
-      redis.call('HSET', key, 'h:' .. reservationId, tostring(amount))
+      setHold(reservationId, tostring(amount))
       redis.call('HSET', key, 'hx:' .. reservationId, tostring(now + holdTtl))
     end
   end
@@ -315,8 +390,7 @@ elseif op == 'release' then
   deleteReservation(id)
   setTombstone('d:' .. id)
 elseif op == 'reconcile' then
-  redis.call('HDEL', key, 'h:' .. id)
-  redis.call('HDEL', key, 'hx:' .. id)
+  removeHold(id)
   if amount <= 0 then
     deleteReservation(id)
     setTombstone('d:' .. id)
@@ -324,12 +398,16 @@ elseif op == 'reconcile' then
     -- Already settled; keep the terminal marker.
   else
     if not liveTombstone('c:' .. id) then
-      redis.call('HSET', key, 'c:' .. id, tostring(now + riskTtl))
+      setMarkerField('c:' .. id, tostring(now + riskTtl))
     end
     if redis.call('HEXISTS', key, 'u:' .. id) == 0 then
-      redis.call('HSET', key, 'u:' .. id, tostring(amount))
+      setUnbilled(id, tostring(amount))
       redis.call('HSET', key, 'ux:' .. id, tostring(now + riskTtl))
     else
+      local existingAmount = numField('u:' .. id)
+      if not existingAmount or existingAmount < amount then
+        setUnbilled(id, tostring(amount))
+      end
       local expiry = numField('ux:' .. id)
       if not expiry or expiry <= now then
         redis.call('HSET', key, 'ux:' .. id, tostring(now + riskTtl))
@@ -348,44 +426,42 @@ elseif op == 'settle' then
       if not expiry or expiry <= now then
         redis.call('HSET', key, 'sx:' .. id, tostring(now + riskTtl))
       end
-      redis.call('HDEL', key, 'h:' .. id)
-      redis.call('HDEL', key, 'hx:' .. id)
+      if redis.call('HEXISTS', key, 'u:' .. id) == 0 then
+        setUnbilled(id, tostring(settleCharged))
+        redis.call('HSET', key, 'ux:' .. id, tostring(now + riskTtl))
+      else
+        local existingAmount = numField('u:' .. id)
+        if not existingAmount or existingAmount < settleCharged then
+          setUnbilled(id, tostring(settleCharged))
+        end
+      end
+      removeHold(id)
       resolveSettlements()
     end
   end
 end
 
-pruneExpired()
-local available = total - (used + heldTotal() + unbilledTotal())
+if markers > maxMarkers then
+  local markerFields = redis.call('HKEYS', key)
+  for index = 1, #markerFields do
+    if markers > trimMarkersTo then
+      local field = markerFields[index]
+      local prefix2 = string.sub(field, 1, 2)
+      if prefix2 == 'c:' or prefix2 == 'd:' then
+        redis.call('HDEL', key, field)
+        markers = markers - 1
+      end
+    end
+  end
+end
+
+local available = total - (used + held + unbilled)
 if available < 0 then
   available = 0
 end
 
 local version = (numField('ver') or 0) + 1
-redis.call('HSET', key, 'used', tostring(used), 'total', tostring(total), 'ver', tostring(version))
-
-  local maxExpiry = 0
-  local allFields = redis.call('HKEYS', key)
-  for index = 1, #allFields do
-    local field = allFields[index]
-    local prefix2 = string.sub(field, 1, 2)
-    local prefix3 = string.sub(field, 1, 3)
-    if prefix3 == 'hx:' or prefix3 == 'ux:' or prefix3 == 'sx:' then
-      local expiry = tonumber(redis.call('HGET', key, field)) or 0
-      if expiry > maxExpiry then
-        maxExpiry = expiry
-      end
-    elseif prefix2 == 'c:' or prefix2 == 'd:' then
-      local expiry = tonumber(redis.call('HGET', key, field)) or 0
-      if expiry > maxExpiry then
-        maxExpiry = expiry
-      end
-    end
-  end
-if maxExpiry <= now then
-  maxExpiry = now + riskTtl
-end
-redis.call('PEXPIREAT', key, tostring(maxExpiry))
+redis.call('HSET', key, 'used', tostring(used), 'total', tostring(total), 'ver', tostring(version), 'held', tostring(held), 'unbilled', tostring(unbilled), 'markers', tostring(markers), 'counterVer', tostring(version))
 
 local result = {
   refused and 'refused' or 'ok',
@@ -393,17 +469,35 @@ local result = {
   tostring(used),
   tostring(total),
   tostring(available),
+  epoch,
 }
 local all = redis.call('HGETALL', key)
+local maxExpiry = 0
 for index = 1, #all, 2 do
   local field = all[index]
   local value = all[index + 1]
-  local prefix = string.sub(field, 1, 2)
+  local prefix2 = string.sub(field, 1, 2)
   local prefix3 = string.sub(field, 1, 3)
-  if prefix == 'h:' or prefix == 'u:' or prefix == 's:' or prefix == 'c:' or prefix == 'd:' or prefix3 == 'hx:' or prefix3 == 'ux:' or prefix3 == 'sx:' then
+  if prefix3 == 'hx:' or prefix3 == 'ux:' or prefix3 == 'sx:' then
+    local expiry = tonumber(value) or 0
+    if expiry > maxExpiry then
+      maxExpiry = expiry
+    end
+    result[#result + 1] = field .. '=' .. value
+  elseif prefix2 == 'c:' or prefix2 == 'd:' then
+    local expiry = tonumber(value) or 0
+    if expiry > maxExpiry then
+      maxExpiry = expiry
+    end
+    result[#result + 1] = field .. '=' .. value
+  elseif prefix2 == 'h:' or prefix2 == 'u:' or prefix2 == 's:' then
     result[#result + 1] = field .. '=' .. value
   end
 end
+if maxExpiry <= now then
+  maxExpiry = now + riskTtl
+end
+redis.call('PEXPIREAT', key, tostring(maxExpiry))
 return table.concat(result, '|')
 `;
 
@@ -421,6 +515,8 @@ type LocalLedgerEntry = {
   total: number;
   observed: boolean;
   version: number;
+  epoch: string | null;
+  retiredEpochs: Set<string>;
   atomic: boolean;
   touchedAt: number;
   holds: Map<string, StoredEntry>;
@@ -437,6 +533,7 @@ type LedgerSnapshot = {
   used: number;
   total: number;
   available: number;
+  epoch: string;
   holds: Map<string, StoredEntry>;
   unbilled: Map<string, StoredEntry>;
   settlements: Map<string, StoredSettlement>;
@@ -447,10 +544,14 @@ type LedgerSnapshot = {
 type SendSnapshot = Map<string, PendingValue>;
 
 const localLedgers = new Map<string, LocalLedgerEntry>();
+const deferredSettlementSyncs = new Map<string, Promise<void>>();
+let lastLocalLedgerSweepAt = 0;
 
 /** Clears in-memory fallback ledgers; intended for tests. */
 export function resetEnkryptCreditLedgers(): void {
   localLedgers.clear();
+  deferredSettlementSyncs.clear();
+  lastLocalLedgerSweepAt = 0;
 }
 
 function newLedgerEntry(now: number): LocalLedgerEntry {
@@ -459,6 +560,8 @@ function newLedgerEntry(now: number): LocalLedgerEntry {
     total: 0,
     observed: false,
     version: 0,
+    epoch: null,
+    retiredEpochs: new Set(),
     atomic: false,
     touchedAt: now,
     holds: new Map(),
@@ -470,17 +573,37 @@ function newLedgerEntry(now: number): LocalLedgerEntry {
   };
 }
 
+function hasLedgerEntries(entry: LocalLedgerEntry): boolean {
+  return (
+    entry.holds.size > 0 ||
+    entry.unbilled.size > 0 ||
+    entry.settlements.size > 0 ||
+    entry.closedHolds.size > 0 ||
+    entry.tombstones.size > 0 ||
+    entry.pending.size > 0
+  );
+}
+
+function sweepLocalLedgers(now: number): void {
+  if (now - lastLocalLedgerSweepAt < LOCAL_LEDGER_SWEEP_INTERVAL_MS) return;
+  lastLocalLedgerSweepAt = now;
+  for (const [organizationId, entry] of [...localLedgers]) {
+    const idle = now - entry.touchedAt;
+    if (idle >= METADATA_TTL_MS) {
+      pruneLocalLedger(entry, now, false);
+      if (!hasLedgerEntries(entry)) localLedgers.delete(organizationId);
+    } else {
+      pruneLocalLedger(entry, now);
+    }
+  }
+}
+
 function ledgerEntry(organizationId: string, now = Date.now()): LocalLedgerEntry {
+  sweepLocalLedgers(now);
   const existing = localLedgers.get(organizationId);
   if (existing) {
-    const hasEntries =
-      existing.holds.size > 0 ||
-      existing.unbilled.size > 0 ||
-      existing.settlements.size > 0 ||
-      existing.closedHolds.size > 0 ||
-      existing.tombstones.size > 0 ||
-      existing.pending.size > 0;
-    if (!hasEntries && now - existing.touchedAt >= METADATA_TTL_MS) {
+    pruneLocalLedger(existing, now);
+    if (!hasLedgerEntries(existing) && now - existing.touchedAt >= METADATA_TTL_MS) {
       localLedgers.delete(organizationId);
     } else {
       existing.touchedAt = now;
@@ -509,14 +632,71 @@ function setMarker(
 ): void {
   const existing = map.get(id);
   if (existing !== undefined && existing > now) return;
+  if (!map.has(id) && map.size >= MAX_LOCAL_MARKERS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+      entry.pending.delete(`${prefix}:${oldest}`);
+    }
+  }
   const expiry = now + TOMBSTONE_TTL_MS;
   map.set(id, expiry);
   entry.pending.set(`${prefix}:${id}`, String(expiry));
 }
 
-function clearPendingEntry(entry: LocalLedgerEntry, id: string): void {
+function clearPendingReservation(entry: LocalLedgerEntry, id: string): void {
   for (const field of [`h:${id}`, `hx:${id}`, `u:${id}`, `ux:${id}`, `s:${id}`, `sx:${id}`]) {
-    entry.pending.set(field, null);
+    entry.pending.delete(field);
+  }
+}
+
+function trimPending(entry: LocalLedgerEntry, now: number): void {
+  const tombstoned = new Set<string>();
+  const closed = new Set<string>();
+  for (const [field, value] of [...entry.pending]) {
+    if (field.startsWith('d:') || field.startsWith('c:')) {
+      if (value === null) {
+        entry.pending.delete(field);
+        continue;
+      }
+      const expiry = Number(value);
+      if (Number.isFinite(expiry) && expiry <= now) {
+        entry.pending.delete(field);
+        continue;
+      }
+      if (field.startsWith('d:')) tombstoned.add(field.slice(2));
+      else closed.add(field.slice(2));
+    }
+  }
+  for (const field of [...entry.pending.keys()]) {
+    const separator = field.indexOf(':');
+    const prefix = field.slice(0, separator);
+    const id = field.slice(separator + 1);
+    if (
+      prefix !== 'h' &&
+      prefix !== 'hx' &&
+      prefix !== 'u' &&
+      prefix !== 'ux' &&
+      prefix !== 's' &&
+      prefix !== 'sx'
+    ) {
+      continue;
+    }
+    if (tombstoned.has(id) || ((prefix === 'h' || prefix === 'hx') && closed.has(id))) {
+      entry.pending.delete(field);
+    }
+  }
+  while (entry.pending.size > MAX_PENDING_ENTRIES) {
+    let candidate: string | undefined;
+    for (const field of entry.pending.keys()) {
+      if (field.startsWith('c:') || field.startsWith('d:')) {
+        candidate = field;
+        break;
+      }
+    }
+    if (candidate === undefined) candidate = entry.pending.keys().next().value;
+    if (candidate === undefined) break;
+    entry.pending.delete(candidate);
   }
 }
 
@@ -524,44 +704,50 @@ function retireReservation(entry: LocalLedgerEntry, id: string, now: number): vo
   entry.holds.delete(id);
   entry.unbilled.delete(id);
   entry.settlements.delete(id);
-  clearPendingEntry(entry, id);
+  clearPendingReservation(entry, id);
   setMarker(entry, 'd', entry.tombstones, id, now);
 }
 
-function pruneLocalLedger(entry: LocalLedgerEntry, now: number): void {
+function pruneLocalLedger(entry: LocalLedgerEntry, now: number, tombstoneExpired = true): void {
   for (const [id, hold] of [...entry.holds]) {
     if (hold.expiresAt <= now) {
       entry.holds.delete(id);
-      entry.pending.set(`h:${id}`, null);
-      entry.pending.set(`hx:${id}`, null);
-      setMarker(entry, 'd', entry.tombstones, id, now);
+      if (tombstoneExpired) {
+        retireReservation(entry, id, now);
+      } else {
+        clearPendingReservation(entry, id);
+      }
     }
   }
   for (const [id, unbilled] of [...entry.unbilled]) {
     if (unbilled.expiresAt <= now) {
       entry.unbilled.delete(id);
-      entry.pending.set(`u:${id}`, null);
-      entry.pending.set(`ux:${id}`, null);
-      setMarker(entry, 'd', entry.tombstones, id, now);
+      if (tombstoneExpired) {
+        retireReservation(entry, id, now);
+      } else {
+        clearPendingReservation(entry, id);
+      }
     }
   }
   for (const [id, settlement] of [...entry.settlements]) {
     if (settlement.expiresAt <= now) {
       entry.settlements.delete(id);
-      entry.pending.set(`s:${id}`, null);
-      entry.pending.set(`sx:${id}`, null);
+      entry.pending.delete(`s:${id}`);
+      entry.pending.delete(`sx:${id}`);
     }
   }
-  for (const map of [entry.closedHolds, entry.tombstones]) {
+  for (const [prefix, map] of [
+    ['c', entry.closedHolds],
+    ['d', entry.tombstones],
+  ] as const) {
     for (const [id, expiry] of [...map]) {
-      if (expiry <= now) map.delete(id);
+      if (expiry <= now) {
+        map.delete(id);
+        entry.pending.delete(`${prefix}:${id}`);
+      }
     }
   }
-  for (const field of [...entry.pending.keys()]) {
-    if ((field.startsWith('c:') || field.startsWith('d:')) && entry.pending.get(field) === null) {
-      entry.pending.delete(field);
-    }
-  }
+  trimPending(entry, now);
 }
 
 function resolveLocalSettlements(entry: LocalLedgerEntry, now: number): void {
@@ -570,7 +756,7 @@ function resolveLocalSettlements(entry: LocalLedgerEntry, now: number): void {
     if (settlement.watermark <= 0 || entry.used >= settlement.watermark) {
       entry.settlements.delete(id);
       entry.unbilled.delete(id);
-      clearPendingEntry(entry, id);
+      clearPendingReservation(entry, id);
       setMarker(entry, 'd', entry.tombstones, id, now);
     }
   }
@@ -595,6 +781,7 @@ function observeLocalLedger(
     }
   }
   resolveLocalSettlements(entry, now);
+  trimPending(entry, now);
 }
 
 function projectedAvailability(entry: LocalLedgerEntry): number {
@@ -668,9 +855,10 @@ function clearFlushedPending(entry: LocalLedgerEntry, sent: SendSnapshot): void 
 function parseLedgerResult(reply: unknown): LedgerSnapshot | null {
   if (typeof reply !== 'string') return null;
   const parts = reply.split('|');
-  if (parts.length < 5) return null;
-  const [status, versionRaw, usedRaw, totalRaw, availableRaw, ...entries] = parts;
+  if (parts.length < 6) return null;
+  const [status, versionRaw, usedRaw, totalRaw, availableRaw, epoch, ...entries] = parts;
   if (status !== 'ok' && status !== 'refused') return null;
+  if (typeof epoch !== 'string' || epoch.length === 0) return null;
   const version = Number(versionRaw);
   const used = Number(usedRaw);
   const total = Number(totalRaw);
@@ -689,6 +877,7 @@ function parseLedgerResult(reply: unknown): LedgerSnapshot | null {
     used,
     total,
     available,
+    epoch,
     holds: new Map(),
     unbilled: new Map(),
     settlements: new Map(),
@@ -733,8 +922,19 @@ function parseLedgerResult(reply: unknown): LedgerSnapshot | null {
 }
 
 function applySnapshot(entry: LocalLedgerEntry, snapshot: LedgerSnapshot, now: number): boolean {
-  if (snapshot.version < entry.version) return false;
+  if (entry.retiredEpochs.has(snapshot.epoch)) return false;
+  const previousEpoch = entry.epoch;
+  const reset = previousEpoch !== null && snapshot.epoch !== previousEpoch;
+  if (reset && previousEpoch !== null) {
+    entry.retiredEpochs.add(previousEpoch);
+    if (entry.retiredEpochs.size > MAX_RETIRED_EPOCHS) {
+      const oldest = entry.retiredEpochs.values().next().value;
+      if (oldest !== undefined) entry.retiredEpochs.delete(oldest);
+    }
+  }
+  if (!reset && snapshot.version < entry.version) return false;
   entry.version = snapshot.version;
+  entry.epoch = snapshot.epoch;
   entry.used = Math.max(entry.used, snapshot.used);
   entry.total = Math.max(entry.total, snapshot.total);
   entry.observed = true;
@@ -756,7 +956,20 @@ function applySnapshot(entry: LocalLedgerEntry, snapshot: LedgerSnapshot, now: n
   if (projectedAvailability(entry) < ENKRYPT_SYNC_RESERVATION_THRESHOLD_MICRODOLLARS) {
     entry.atomic = true;
   }
+  trimPending(entry, now);
   return true;
+}
+
+function applyLedgerResult(
+  entry: LocalLedgerEntry,
+  snapshot: LedgerSnapshot,
+  sent: SendSnapshot
+): boolean {
+  const applied = applySnapshot(entry, snapshot, Date.now());
+  if (applied || (entry.epoch !== null && snapshot.epoch === entry.epoch)) {
+    clearFlushedPending(entry, sent);
+  }
+  return applied;
 }
 
 type LedgerOperation = 'reserve' | 'release' | 'reconcile' | 'settle' | 'sync';
@@ -798,6 +1011,7 @@ async function redisLedger(request: LedgerRequest): Promise<LedgerSnapshot | nul
       args.push(field);
       args.push(value === null ? '' : value);
     }
+    args.push(createUsageId());
     const reply = await redis.eval(
       LEDGER_SCRIPT,
       [enkryptCreditReservationRedisKey(request.organizationId)],
@@ -837,12 +1051,14 @@ function localReserve(
   if (projectedAvailability(entry) < ENKRYPT_SYNC_RESERVATION_THRESHOLD_MICRODOLLARS) {
     entry.atomic = true;
   }
+  trimPending(entry, now);
   return { ok: true };
 }
 
 function localRelease(entry: LocalLedgerEntry, payer: EnkryptCreditPayer, id: string, now: number) {
   observeLocalLedger(entry, payer, now);
   retireReservation(entry, id, now);
+  trimPending(entry, now);
 }
 
 function localReconcile(
@@ -854,18 +1070,24 @@ function localReconcile(
 ): void {
   observeLocalLedger(entry, payer, now);
   entry.holds.delete(id);
-  entry.pending.set(`h:${id}`, null);
-  entry.pending.set(`hx:${id}`, null);
   if (actualMicrodollars <= 0) {
     retireReservation(entry, id, now);
+    trimPending(entry, now);
     return;
   }
-  if (liveMarker(entry.tombstones, id, now)) return;
+  if (liveMarker(entry.tombstones, id, now)) {
+    trimPending(entry, now);
+    return;
+  }
   if (!liveMarker(entry.closedHolds, id, now)) {
     setMarker(entry, 'c', entry.closedHolds, id, now);
   }
   const existing = entry.unbilled.get(id);
   if (existing) {
+    if (actualMicrodollars > existing.amount) {
+      existing.amount = actualMicrodollars;
+      entry.pending.set(`u:${id}`, String(actualMicrodollars));
+    }
     if (existing.expiresAt <= now) {
       existing.expiresAt = now + RISK_WINDOW_MS;
       entry.pending.set(`ux:${id}`, String(existing.expiresAt));
@@ -877,6 +1099,7 @@ function localReconcile(
     entry.pending.set(`ux:${id}`, String(expiresAt));
   }
   resolveLocalSettlements(entry, now);
+  trimPending(entry, now);
 }
 
 function localSettle(
@@ -888,17 +1111,16 @@ function localSettle(
 ): void {
   pruneLocalLedger(entry, now);
   if (chargedMicrodollars <= 0) {
-    entry.holds.delete(id);
-    entry.unbilled.delete(id);
-    entry.settlements.delete(id);
-    clearPendingEntry(entry, id);
-    setMarker(entry, 'd', entry.tombstones, id, now);
+    retireReservation(entry, id, now);
+    trimPending(entry, now);
     return;
   }
   if (liveMarker(entry.tombstones, id, now)) return;
   entry.holds.delete(id);
-  entry.pending.set(`h:${id}`, null);
-  entry.pending.set(`hx:${id}`, null);
+  if (!liveMarker(entry.closedHolds, id, now)) {
+    entry.pending.set(`h:${id}`, null);
+    entry.pending.set(`hx:${id}`, null);
+  }
   const existing = entry.settlements.get(id);
   if (!existing || existing.expiresAt <= now) {
     const expiresAt = now + RISK_WINDOW_MS;
@@ -906,7 +1128,24 @@ function localSettle(
     entry.pending.set(`s:${id}`, String(watermarkMicrodollars));
     entry.pending.set(`sx:${id}`, String(expiresAt));
   }
+  const unbilled = entry.unbilled.get(id);
+  if (!unbilled) {
+    const expiresAt = now + RISK_WINDOW_MS;
+    entry.unbilled.set(id, { amount: chargedMicrodollars, expiresAt });
+    entry.pending.set(`u:${id}`, String(chargedMicrodollars));
+    entry.pending.set(`ux:${id}`, String(expiresAt));
+  } else {
+    if (chargedMicrodollars > unbilled.amount) {
+      unbilled.amount = chargedMicrodollars;
+      entry.pending.set(`u:${id}`, String(chargedMicrodollars));
+    }
+    if (unbilled.expiresAt <= now) {
+      unbilled.expiresAt = now + RISK_WINDOW_MS;
+      entry.pending.set(`ux:${id}`, String(unbilled.expiresAt));
+    }
+  }
   resolveLocalSettlements(entry, now);
+  trimPending(entry, now);
 }
 
 export type EnkryptCreditBudget = {
@@ -955,7 +1194,7 @@ export function createEnkryptCreditBudget(
   const deferredSync = (): void => {
     const sent = snapshotPending(entry);
     if (sent.size === 0) return;
-    track(
+    void track(
       redisLedger({
         client: getDeferredRedisClient,
         organizationId: canonical,
@@ -969,8 +1208,7 @@ export function createEnkryptCreditBudget(
         pending: sent,
       }).then(result => {
         if (result === null) return;
-        clearFlushedPending(entry, sent);
-        applySnapshot(entry, result, Date.now());
+        applyLedgerResult(entry, result, sent);
       })
     );
   };
@@ -996,8 +1234,7 @@ export function createEnkryptCreditBudget(
       pending: sent,
     });
     if (result !== null) {
-      clearFlushedPending(entry, sent);
-      applySnapshot(entry, result, Date.now());
+      applyLedgerResult(entry, result, sent);
     }
     return result;
   };
@@ -1109,6 +1346,45 @@ export function createEnkryptCreditBudget(
   };
 }
 
+function waitForSyncRetry(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function flushDeferredSettlement(organizationId: string, entry: LocalLedgerEntry): Promise<void> {
+  const existing = deferredSettlementSyncs.get(organizationId);
+  if (existing) return existing;
+  const run = (async () => {
+    for (let attempt = 0; attempt < SETTLEMENT_SYNC_ATTEMPTS; attempt += 1) {
+      const sent = snapshotPending(entry);
+      if (sent.size === 0) return;
+      const result = await redisLedger({
+        client: getDeferredRedisClient,
+        organizationId,
+        entry,
+        payer: null,
+        op: 'sync',
+        id: '',
+        amount: 0,
+        requiredAvailable: 0,
+        settleCharged: 0,
+        pending: sent,
+      });
+      if (result !== null) {
+        applyLedgerResult(entry, result, sent);
+        if (snapshotPending(entry).size === 0) return;
+        continue;
+      }
+      if (attempt + 1 < SETTLEMENT_SYNC_ATTEMPTS) {
+        await waitForSyncRetry(SETTLEMENT_SYNC_RETRY_MS * 2 ** attempt);
+      }
+    }
+  })().finally(() => {
+    deferredSettlementSyncs.delete(organizationId);
+  });
+  deferredSettlementSyncs.set(organizationId, run);
+  return run;
+}
+
 export type EnkryptBillingSettlement = {
   organizationId: string;
   usageId: string;
@@ -1146,8 +1422,7 @@ export async function settleEnkryptCreditUsage(
     pending: sent,
   });
   if (result !== null) {
-    clearFlushedPending(entry, sent);
-    applySnapshot(entry, result, now);
+    applyLedgerResult(entry, result, sent);
     return;
   }
   localSettle(
@@ -1157,6 +1432,7 @@ export async function settleEnkryptCreditUsage(
     settlement.watermarkMicrodollars,
     now
   );
+  await flushDeferredSettlement(canonical, entry);
 }
 
 export type EnkryptCallReservation =
@@ -1210,10 +1486,6 @@ export function createEnkryptCallGate(
       const reservation = await budget.reserveCall();
       if (!reservation.ok) {
         refused = 'budget_exceeded';
-        return { kind: 'refused', reason: refused };
-      }
-      if (refused) {
-        await budget.releaseCall(reservation.reservationId, reservation.reservedMicrodollars);
         return { kind: 'refused', reason: refused };
       }
       let settled = false;

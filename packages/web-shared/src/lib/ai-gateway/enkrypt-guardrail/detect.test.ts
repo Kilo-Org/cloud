@@ -754,8 +754,41 @@ describe('scanRequest', () => {
         scanned_characters: 0,
         attempts: 0,
       });
+      expect(mockedWarnExceptInTest).not.toHaveBeenCalled();
     }
   );
+
+  it('refunds a granted reservation when the client disconnects while it is being acquired', async () => {
+    const controller = new AbortController();
+    const reconcile = jest.fn(async () => {});
+    const release = jest.fn(async () => {});
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      signal: controller.signal,
+      reserveCall: async () => {
+        controller.abort();
+        return {
+          kind: 'reserved' as const,
+          reservationId: '00000000-0000-4000-8000-000000000010',
+          reconcile,
+          release,
+        };
+      },
+    });
+
+    const result = await scanRequest(makeScan(), dependencies);
+
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(result.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(result.usageRecords).toEqual([]);
+    expect(result.report).toMatchObject({
+      decision: 'client_aborted',
+      error: 'client_aborted',
+      attempts: 0,
+    });
+    expect(mockedWarnExceptInTest).not.toHaveBeenCalled();
+  });
 
   it('reconciles a completed call reservation to its reported cost, or retains it without one', async () => {
     const reconcile = jest.fn(async () => {});

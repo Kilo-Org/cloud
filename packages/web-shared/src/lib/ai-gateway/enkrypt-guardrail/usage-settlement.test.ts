@@ -97,6 +97,80 @@ describe('Enkrypt usage local credit settlement', () => {
     expect(await followUp.reserveInitial()).toEqual({ ok: false, availableMicrodollars: 0 });
   });
 
+  it('releases the reservation for a non-billable benchmark write without a reported cost', async () => {
+    const organizationId = randomUUID();
+    const payer = {
+      totalMicrodollarsAcquired: ENKRYPT_CALL_RESERVATION_MICRODOLLARS,
+      microdollarsUsed: 0,
+    };
+    const budget = createEnkryptCreditBudget(organizationId, payer);
+    expect(await budget.reserveInitial()).toEqual({ ok: true });
+
+    const reservation = await budget.reserveCall();
+    expect(reservation.ok).toBe(true);
+    if (!reservation.ok) throw new Error('expected reservation');
+    await budget.reconcileCall(reservation.reservationId, reservation.reservedMicrodollars, null);
+
+    const mock = createMockDb({
+      transactionResult: { status: 'recorded' as const, organizationUsage: null },
+    });
+
+    const status = await recordEnkryptUsageLocally(
+      buildUsageWrite({
+        id: reservation.reservationId,
+        organizationId,
+        creditsCost: null,
+        benchmarkCase: true,
+      }),
+      mock.db
+    );
+
+    expect(status).toBe('recorded');
+    expect(mock.select).not.toHaveBeenCalled();
+
+    const followUp = createEnkryptCreditBudget(organizationId, payer);
+    expect(await followUp.reserveInitial()).toEqual({ ok: true });
+    await followUp.releaseInitial();
+  });
+
+  it('releases the reservation for a non-billable benchmark batch write without a reported cost', async () => {
+    const organizationId = randomUUID();
+    const payer = {
+      totalMicrodollarsAcquired: ENKRYPT_CALL_RESERVATION_MICRODOLLARS,
+      microdollarsUsed: 0,
+    };
+    const budget = createEnkryptCreditBudget(organizationId, payer);
+    expect(await budget.reserveInitial()).toEqual({ ok: true });
+
+    const reservation = await budget.reserveCall();
+    expect(reservation.ok).toBe(true);
+    if (!reservation.ok) throw new Error('expected reservation');
+    await budget.reconcileCall(reservation.reservationId, reservation.reservedMicrodollars, null);
+
+    const mock = createMockDb({
+      transactionResult: { statuses: ['recorded' as const], organizationUsages: new Map() },
+    });
+
+    const statuses = await recordEnkryptUsageBatchLocally(
+      [
+        buildUsageWrite({
+          id: reservation.reservationId,
+          organizationId,
+          creditsCost: null,
+          benchmarkCase: true,
+        }),
+      ],
+      mock.db
+    );
+
+    expect(statuses).toEqual(['recorded']);
+    expect(mock.select).not.toHaveBeenCalled();
+
+    const followUp = createEnkryptCreditBudget(organizationId, payer);
+    expect(await followUp.reserveInitial()).toEqual({ ok: true });
+    await followUp.releaseInitial();
+  });
+
   it('keeps the conservative reservation intact when creditsCost is null (batch write)', async () => {
     const organizationId = randomUUID();
     const payer = {

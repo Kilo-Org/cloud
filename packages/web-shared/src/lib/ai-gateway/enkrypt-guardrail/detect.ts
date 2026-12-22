@@ -520,10 +520,24 @@ export async function scanRequest(
     return failedVerdict([], noTextSent(scope), { error: notStarted, latencyMs: 0, quiet });
   }
   const reservation = deps.reserveCall ? await deps.reserveCall() : null;
+  const stoppedAfterReserve = abortError(signal, deps);
+  if (stoppedAfterReserve) {
+    // The deadline or client disconnect may have arrived while the reservation round trip ran;
+    // the call is not sent, so refund the hold and report the abort.
+    if (reservation?.kind === 'reserved') await reservation.release();
+    const quiet = stoppedAfterReserve === 'timeout' && warnedTimeout(deps.deadline);
+    return failedVerdict([], noTextSent(scope), {
+      error: stoppedAfterReserve,
+      latencyMs: 0,
+      quiet,
+    });
+  }
   if (reservation?.kind === 'refused') {
+    // The gate latches exhaustion for the rest of the request, so later units log at debug level.
     return failedVerdict([], noTextSent(scope), {
       error: reservation.reason,
       latencyMs: 0,
+      quiet: true,
     });
   }
   if (deps.admitCall && !deps.admitCall()) {

@@ -1757,6 +1757,39 @@ describe('startEnkryptInputGuardrail', () => {
     await expect(waiting.reserveInitial()).resolves.toEqual({ ok: true });
   });
 
+  it('waits for deferred initial-hold synchronization after an extraction error', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    resetEnkryptCreditLedgers();
+    const payer = { totalMicrodollarsAcquired: 5_000_000, microdollarsUsed: 0 };
+    const budget = createEnkryptCreditBudget(scan.organizationId, payer);
+    const settled = jest.spyOn(budget, 'settled');
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.reject(new Error('request extraction failed')),
+      signal,
+      budget
+    );
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    await runAfterTasks();
+
+    expect(settled).toHaveBeenCalled();
+  });
+
+  it('waits for deferred initial-hold synchronization when no guardrail applies', async () => {
+    resetEnkryptCreditLedgers();
+    const payer = { totalMicrodollarsAcquired: 5_000_000, microdollarsUsed: 0 };
+    const budget = createEnkryptCreditBudget(scan.organizationId, payer);
+    const settled = jest.spyOn(budget, 'settled');
+    await expect(budget.reserveInitial()).resolves.toEqual({ ok: true });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(null), signal, budget);
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'skip' });
+    await runAfterTasks();
+
+    expect(settled).toHaveBeenCalled();
+  });
+
   it('releases the initial hold after an extraction error', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     resetEnkryptCreditLedgers();

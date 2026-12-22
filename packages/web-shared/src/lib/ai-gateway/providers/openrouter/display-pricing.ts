@@ -1,4 +1,4 @@
-import type { Endpoint, GatewayModel } from '@kilocode/db/schema-types';
+import type { Endpoint, GatewayModel, OpenRouterPricing } from '@kilocode/db/schema-types';
 
 export type EndpointPricing = NonNullable<Endpoint['pricing']>;
 
@@ -48,6 +48,19 @@ export function undoPricingDiscount(pricing: EndpointPricing): EndpointPricing {
     }
   }
   return result;
+}
+
+/** The `display_pricing` rates of a provider card, without its discount. */
+export function getUndiscountedDisplayRates({
+  display_pricing,
+  discount = 0,
+}: OpenRouterPricing): OpenRouterPricing['display_pricing'] {
+  if (discount <= 0 || discount >= 1) return display_pricing;
+  return display_pricing?.map(rate =>
+    rate.price === undefined
+      ? rate
+      : { ...rate, price: (Number.parseFloat(rate.price) / (1 - discount)).toFixed(12) }
+  );
 }
 
 /** Whether an `overrides` entry is a long-context surcharge rather than a time-of-day window. */

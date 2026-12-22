@@ -1106,42 +1106,61 @@ export async function renameGitHubInstallationRepository(input: {
       return anyChanged;
     }
 
-    const next = renameRepositoryInCache(canonical.repositories, input.repository);
-    if (!next.changed) return false;
+    const canonicalNext = renameRepositoryInCache(canonical.repositories, input.repository);
+    let anyChanged = canonicalNext.changed;
 
-    await tx
-      .update(github_app_installations)
-      .set({
-        repositories: next.repositories,
-        repositories_synced_at: now,
-        observed_at: now,
-        revision: sql`${github_app_installations.revision} + 1`,
-        updated_at: now,
+    if (canonicalNext.changed) {
+      await tx
+        .update(github_app_installations)
+        .set({
+          repositories: canonicalNext.repositories,
+          repositories_synced_at: now,
+          observed_at: now,
+          revision: sql`${github_app_installations.revision} + 1`,
+          updated_at: now,
+        })
+        .where(eq(github_app_installations.id, canonical.id));
+    }
+
+    // Update each connected association cache independently so associations still carrying a
+    // populated cache are renamed even when `canonical.repositories` is null or already updated.
+    const associations = await tx
+      .select({
+        id: platform_integrations.id,
+        repositories: platform_integrations.repositories,
       })
-      .where(eq(github_app_installations.id, canonical.id));
-    await tx
-      .update(platform_integrations)
-      .set({ repositories: next.repositories, repositories_synced_at: now, updated_at: now })
-      .where(
-        and(
-          eq(platform_integrations.github_installation_id, canonical.id),
-          eq(platform_integrations.platform, PLATFORM.GITHUB),
-          isNull(platform_integrations.github_disconnected_at)
-        )
-      );
-    await tx
-      .update(platform_integrations)
-      .set({ repositories: next.repositories, repositories_synced_at: now, updated_at: now })
+      .from(platform_integrations)
       .where(
         and(
           eq(platform_integrations.platform, PLATFORM.GITHUB),
-          eq(platform_integrations.platform_installation_id, input.installationId),
-          effectiveAppTypeCondition(input.appType),
-          isNull(platform_integrations.github_installation_id),
-          isNull(platform_integrations.github_disconnected_at)
+          isNull(platform_integrations.github_disconnected_at),
+          or(
+            eq(platform_integrations.github_installation_id, canonical.id),
+            and(
+              isNull(platform_integrations.github_installation_id),
+              eq(platform_integrations.platform_installation_id, input.installationId),
+              effectiveAppTypeCondition(input.appType)
+            )
+          )
         )
-      );
-    return true;
+      )
+      .for('update');
+
+    for (const integration of associations) {
+      const associationNext = renameRepositoryInCache(integration.repositories, input.repository);
+      if (!associationNext.changed) continue;
+      anyChanged = true;
+      await tx
+        .update(platform_integrations)
+        .set({
+          repositories: associationNext.repositories,
+          repositories_synced_at: now,
+          updated_at: now,
+        })
+        .where(eq(platform_integrations.id, integration.id));
+    }
+
+    return anyChanged;
   });
 }
 

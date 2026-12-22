@@ -630,6 +630,52 @@ export async function fetchGitHubInstallationDetails(
   };
 }
 
+const GitHubRepositoryByIdSchema = z.object({
+  id: z.number(),
+  name: z.string().min(1),
+  full_name: z.string().min(1),
+  private: z.boolean(),
+});
+
+/**
+ * Fetches a single repository's authoritative live metadata by immutable numeric GitHub ID so
+ * out-of-order `repository.renamed` webhook deliveries cannot regress newer cached names.
+ * Returns null when the repository no longer exists or is no longer accessible to the installation.
+ */
+export async function fetchGitHubRepositoryById(
+  installationId: string,
+  repositoryId: number,
+  appType: GitHubAppType = 'standard'
+): Promise<{
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+} | null> {
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    undefined,
+    'management'
+  );
+  try {
+    const response = await octokit.request('GET /repositories/{repository_id}', {
+      repository_id: repositoryId,
+    });
+    return GitHubRepositoryByIdSchema.parse(response.data);
+  } catch (error) {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'status' in error &&
+      (error.status === 404 || error.status === 403)
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 /**
  * Used to show that Kilo is reviewing a PR (e.g., 👀 eyes reaction).
  */

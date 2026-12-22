@@ -1212,6 +1212,11 @@ async function renameFindingsForRepository(
     UPDATE ${security_findings}
     SET
       ${sql.identifier(security_findings.repo_full_name.name)} = ${params.repoFullName},
+      ${sql.identifier(security_findings.dependabot_html_url.name)} = CASE
+        WHEN ${security_findings.dependabot_html_url} IS NOT NULL
+        THEN 'https://github.com/' || ${params.repoFullName} || '/security/dependabot/' || ${security_findings.source_id}
+        ELSE NULL
+      END,
       ${sql.identifier(security_findings.platform_integration_id.name)} = ${params.platformIntegrationId},
       ${sql.identifier(security_findings.updated_at.name)} = now()
     WHERE ${findingOwnerPredicate(params.owner)}
@@ -1251,6 +1256,7 @@ async function probeDependabotAlertStatus(
       `https://api.github.com/repositories/${repositoryId}/dependabot/alerts/${alertNumber}`,
       {
         method: 'GET',
+        signal: AbortSignal.timeout(10_000),
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/vnd.github+json',
@@ -1261,7 +1267,9 @@ async function probeDependabotAlertStatus(
     );
 
     const status = response.status;
-    await response.body?.cancel().catch(() => undefined);
+    // Fire-and-forget: awaiting cancel on a streamed body can stall in some runtimes
+    // (mirrors discardBody in packages/github-egress-client/src/client.ts).
+    void response.body?.cancel().catch(() => undefined);
 
     if (status === 410) {
       return { status: 'withdrawn' };

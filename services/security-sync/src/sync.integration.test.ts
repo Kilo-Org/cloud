@@ -1773,6 +1773,9 @@ describe('security sync owner lease in PostgreSQL', () => {
         expect(await findingsFor(oldName)).toHaveLength(0);
         const renamed = await findingsFor(newName);
         expect(renamed.map(r => r.source_id).sort()).toEqual(['1', '2']);
+        expect(renamed.find(r => r.source_id === '1')?.dependabot_html_url).toBe(
+          `https://github.com/${newName}/security/dependabot/1`
+        );
       } finally {
         await cleanupRelink(oldName, [integrationId]);
         await cleanupRelink(newName, []);

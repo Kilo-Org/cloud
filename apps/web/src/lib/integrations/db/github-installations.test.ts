@@ -1002,6 +1002,27 @@ describe('GitHub installation persistence', () => {
     ];
     expect(canonical?.repositories).toEqual(expected);
     expect(integration?.repositories).toEqual(expected);
+
+    // Even when the canonical cache is null, connected association caches are still renamed.
+    await db
+      .update(github_app_installations)
+      .set({ repositories: null })
+      .where(eq(github_app_installations.id, canonical!.id));
+    await expect(
+      renameGitHubInstallationRepository({
+        installationId: '773005',
+        appType: 'standard',
+        repository: { id: 501, name: 'newest-repo', full_name: 'acme/newest-repo', private: true },
+      })
+    ).resolves.toBe(true);
+    const [updatedIntegration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    expect(updatedIntegration?.repositories).toEqual([
+      { id: 501, name: 'newest-repo', full_name: 'acme/newest-repo', private: true },
+      { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
+    ]);
   });
 
   test('serializes shared attach commit before a concurrent agent enable recheck', async () => {

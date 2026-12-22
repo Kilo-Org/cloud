@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { GitHubAppType } from '../app-selector';
 
+const mockFetchGitHubRepositoryById = jest.fn<
+  Promise<{ id: number; name: string; full_name: string; private: boolean } | null>,
+  [string, number, GitHubAppType]
+>();
 const mockRenameGitHubInstallationRepository = jest.fn<
   Promise<boolean>,
   [
@@ -11,6 +15,14 @@ const mockRenameGitHubInstallationRepository = jest.fn<
     },
   ]
 >();
+
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  fetchGitHubRepositoryById: (
+    installationId: string,
+    repositoryId: number,
+    appType: GitHubAppType
+  ) => mockFetchGitHubRepositoryById(installationId, repositoryId, appType),
+}));
 
 jest.mock('@/lib/integrations/db/github-installations', () => ({
   renameGitHubInstallationRepository: (input: {
@@ -27,8 +39,45 @@ describe('handleRepositoryRenamed', () => {
     jest.clearAllMocks();
   });
 
-  it('updates cached installation repositories by immutable repository id', async () => {
+  it('persists authoritative live repository metadata fetched by immutable id rather than stale payload fields', async () => {
+    mockFetchGitHubRepositoryById.mockResolvedValueOnce({
+      id: 1250230415,
+      name: 'hq-current',
+      full_name: 'acme/hq-current',
+      private: false,
+    });
     mockRenameGitHubInstallationRepository.mockResolvedValueOnce(true);
+
+    const response = await handleRepositoryRenamed(
+      {
+        action: 'renamed',
+        installation: { id: 195967845 },
+        repository: {
+          id: 1250230415,
+          name: 'hq-older',
+          full_name: 'acme/hq-older',
+          private: true,
+        },
+      },
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFetchGitHubRepositoryById).toHaveBeenCalledWith('195967845', 1250230415, 'standard');
+    expect(mockRenameGitHubInstallationRepository).toHaveBeenCalledWith({
+      installationId: '195967845',
+      appType: 'standard',
+      repository: {
+        id: 1250230415,
+        name: 'hq-current',
+        full_name: 'acme/hq-current',
+        private: false,
+      },
+    });
+  });
+
+  it('skips cache updates when the repository is no longer accessible on GitHub', async () => {
+    mockFetchGitHubRepositoryById.mockResolvedValueOnce(null);
 
     const response = await handleRepositoryRenamed(
       {
@@ -45,15 +94,6 @@ describe('handleRepositoryRenamed', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockRenameGitHubInstallationRepository).toHaveBeenCalledWith({
-      installationId: '195967845',
-      appType: 'standard',
-      repository: {
-        id: 1250230415,
-        name: 'hq',
-        full_name: 'acme/hq',
-        private: true,
-      },
-    });
+    expect(mockRenameGitHubInstallationRepository).not.toHaveBeenCalled();
   });
 });

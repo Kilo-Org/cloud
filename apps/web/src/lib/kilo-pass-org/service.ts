@@ -17,9 +17,11 @@ import {
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+} from '@kilocode/app-shared/commerce';
+import {
   KiloPassOrgBonusMode,
   KiloPassOrgIssuanceKind,
-  KiloPassOrgProcessingCondition,
   KiloPassOrgProcessingRunState,
   KiloPassOrgPurchaseChannel,
   KiloPassCadence,
@@ -52,25 +54,12 @@ import type {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
 export type OrganizationKiloPassState =
+  | KiloPassOrgAgreementState
   | 'unavailable'
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended'
   | 'blocked'
   | 'failed';
-export type OrganizationKiloPassCommercialState =
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended';
-export type OrganizationKiloPassProcessingCondition =
-  | 'ready'
-  | 'manual'
-  | 'blocked'
-  | 'overallocated'
-  | 'failed'
-  | 'suspended_for_review';
+export type OrganizationKiloPassCommercialState = KiloPassOrgAgreementState;
+export type OrganizationKiloPassProcessingCondition = KiloPassOrgProcessingCondition;
 type Tier = KiloPassTierValue;
 type Cadence = KiloPassCadenceValue;
 type Allocation = { organizationId: string; passCapacity: number };

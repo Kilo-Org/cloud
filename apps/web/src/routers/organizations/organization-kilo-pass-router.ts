@@ -32,6 +32,11 @@ import {
   organizationBillingProcedure,
   organizationBillingMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KiloPassOrgAgreementStateSchema,
+  KiloPassOrgProcessingConditionSchema,
+} from '@kilocode/app-shared/commerce';
 
 const TierSchema = z.enum(['tier_19', 'tier_49', 'tier_199']);
 const AllocationSchema = z.object({
@@ -52,27 +57,12 @@ const BillingHistoryInputSchema = OrganizationIdInputSchema.extend({
 
 const OrganizationKiloPassStateSchema = z.enum([
   'unavailable',
-  'pending_payment',
-  'active',
-  'cancel_at_period_end',
-  'ended',
+  ...KILO_PASS_ORG_AGREEMENT_STATES,
   'blocked',
   'failed',
 ]);
-const CommercialStateSchema = z.enum([
-  'pending_payment',
-  'active',
-  'cancel_at_period_end',
-  'ended',
-]);
-const ProcessingConditionSchema = z.enum([
-  'ready',
-  'manual',
-  'blocked',
-  'overallocated',
-  'failed',
-  'suspended_for_review',
-]);
+const CommercialStateSchema = KiloPassOrgAgreementStateSchema;
+const ProcessingConditionSchema = KiloPassOrgProcessingConditionSchema;
 const TermsSchema = z.object({
   tier: TierSchema,
   tierName: z.string().min(1),

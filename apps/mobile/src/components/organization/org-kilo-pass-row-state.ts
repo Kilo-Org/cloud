@@ -1,3 +1,7 @@
+import {
+  type KiloPassOrgAgreementState,
+  type KiloPassOrgProcessingCondition,
+} from '@kilocode/app-shared/commerce';
 import { i18n } from '@/i18n';
 import { formatDate, formatNumber, formatPrefixedUsd } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
@@ -11,24 +15,14 @@ import { parseTimestamp } from '@/lib/utils';
  */
 export type OrgKiloPassSummary = {
   state:
+    | KiloPassOrgAgreementState
     | 'unavailable'
-    | 'pending_payment'
     | 'requires_action'
     | 'activating'
-    | 'active'
-    | 'cancel_at_period_end'
-    | 'ended'
     | 'blocked'
     | 'failed';
-  commercialState: 'pending_payment' | 'active' | 'cancel_at_period_end' | 'ended' | null;
-  processingCondition:
-    | 'ready'
-    | 'manual'
-    | 'blocked'
-    | 'overallocated'
-    | 'failed'
-    | 'suspended_for_review'
-    | null;
+  commercialState: KiloPassOrgAgreementState | null;
+  processingCondition: KiloPassOrgProcessingCondition | null;
   agreement: {
     tier: 'tier_19' | 'tier_49' | 'tier_199';
     paidSeatCount: number;

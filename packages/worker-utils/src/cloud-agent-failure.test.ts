@@ -11,6 +11,7 @@ import {
   CloudAgentFailureReasonSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentSafeFailureSchema,
+  CloudAgentSessionFailureSchema,
   classifyCloudAgentFailure,
   isWorkspaceFailureSubtype,
   userVisibleFailureMessage,
@@ -973,6 +974,46 @@ describe('classifyCloudAgentFailure ownership matrix', () => {
     for (const { input, expected } of cases) {
       expect(classifyCloudAgentFailure({ source: 'setup', ...input })).toEqual(expected);
     }
+  });
+});
+
+describe('CloudAgentSessionFailureSchema', () => {
+  it('accepts the canonical setup failure stage/code pairs', () => {
+    expect(
+      CloudAgentSessionFailureSchema.parse({
+        stage: 'initial_admission',
+        code: 'initial_queue_full',
+        admissionCode: 'PENDING_QUEUE_FULL',
+      })
+    ).toEqual({
+      stage: 'initial_admission',
+      code: 'initial_queue_full',
+      admissionCode: 'PENDING_QUEUE_FULL',
+    });
+    expect(
+      CloudAgentSessionFailureSchema.parse({
+        stage: 'transport',
+        code: 'do_rpc_outcome_unknown',
+      })
+    ).toEqual({ stage: 'transport', code: 'do_rpc_outcome_unknown' });
+  });
+
+  it('requires an admission code on initial_admission failures', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects mismatched stage/code combinations', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'transport',
+        code: 'initial_admission_rejected',
+      }).success
+    ).toBe(false);
   });
 });
 

@@ -276,6 +276,7 @@ export { ttlCached } from './ttl-cache.js';
 export type { TtlCache } from './ttl-cache.js';
 
 export {
+  CloudAgentFailedRunDiagnosticSchema,
   CloudAgentQueueReportSchema,
   CloudAgentRunStatuses,
   CloudAgentRunFailureClassifications,

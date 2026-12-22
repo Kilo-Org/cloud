@@ -1562,6 +1562,7 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   if (policy.workload === 'ci-deploy-bouncer') {
     return (
       identity.repository === 'Kilo-Org/bouncer' &&
+      identity.requireRefProtected === true &&
       identity.directWorkflow === true &&
       identity.repositoryId === '1395255492' &&
       sameList(identity.jobWorkflowRefs, [

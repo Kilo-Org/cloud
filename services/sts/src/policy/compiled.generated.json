@@ -411,6 +411,7 @@
       "jobWorkflowRefs": [
         "Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main"
       ],
+      "requireRefProtected": true,
       "directWorkflow": true,
       "events": [
         "push"

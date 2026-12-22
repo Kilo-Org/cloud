@@ -584,8 +584,9 @@ describe('provider sign-in', () => {
     const email = address();
     const subject = randomUUID();
     const accountId = await accountWithEmail(email);
+    const replacedAccountId = await accountWithEmail(address());
     await seedMethod(accountId, 'google', subject, email);
-    const held = await browserSession(accountId);
+    const held = await browserSession(replacedAccountId);
     const { flow } = await startFlow('google');
     const ending = await db.connectAsOwner();
     const {
@@ -594,7 +595,7 @@ describe('provider sign-in', () => {
     await ending.query('BEGIN');
     await ending.query(
       `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
-      [accountId]
+      [replacedAccountId]
     );
     const sessionToken = token();
     const pending = store.completeFlow({

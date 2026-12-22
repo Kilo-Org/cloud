@@ -3784,9 +3784,11 @@ describe('relying-party sessions of an issuer browser session', () => {
     const { rows } = await owner.query<{ id: string }>(
       `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
          auth_time, amr, created_at, expires_at, issuer_browser_session_id)
-       SELECT account_id, client_id, consent_id, scopes, auth_time, amr, created_at, expires_at,
-         issuer_browser_session_id
-       FROM uts.third_party_grant_families CROSS JOIN generate_series(1, $2::integer) WHERE id = $1
+       SELECT account_id, client_id, consent_id, scopes, auth_time, amr,
+         created_at + make_interval(secs => n), expires_at, issuer_browser_session_id
+       FROM uts.third_party_grant_families
+       CROSS JOIN generate_series(1, $2::integer) AS n
+       WHERE id = $1
        RETURNING id`,
       [id, count]
     );
@@ -3816,14 +3818,51 @@ describe('relying-party sessions of an issuer browser session', () => {
       [ids]
     );
     const revokedIds = revoked.map(row => row.id);
-    expect(revokedIds).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS + 1);
-    expect(revokedIds).toContain(live.id);
-    expect(await queuedLogouts(ids)).toEqual(revokedIds);
+    const expectedIds = [...extra.slice(-MAX_BACKCHANNEL_LOGOUT_TARGETS), live.id].sort();
+    expect(revokedIds).toEqual(expectedIds);
+    expect(await queuedLogouts(ids)).toEqual(expectedIds);
     expect(
       await new IdentityStore(app).transaction(tx =>
         grantIssuanceAllowed(tx, accountId, old.clientId)
       )
     ).toBe(true);
+  });
+
+  it('does not let malformed backchannel_logout_uri rows starve valid expired families', async () => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const valid = await expiredFamily(accountId, issuer.id);
+    const badHttp = await expiredFamily(accountId, issuer.id);
+    const badLoopback = await expiredFamily(accountId, issuer.id);
+    await owner.query(
+      `UPDATE uts.third_party_clients
+       SET document = jsonb_set(document, '{backchannel_logout_uri}', '"http://evil.example/logout"'::jsonb)
+       WHERE client_id = $1`,
+      [badHttp.clientId]
+    );
+    await owner.query(
+      `UPDATE uts.third_party_clients
+       SET document = jsonb_set(document, '{backchannel_logout_uri}', '"https://127.0.0.1/logout"'::jsonb)
+       WHERE client_id = $1`,
+      [badLoopback.clientId]
+    );
+    await owner.query(
+      `UPDATE uts.third_party_grant_families
+       SET created_at = created_at + interval '10 seconds'
+       WHERE id = ANY($1::uuid[])`,
+      [[badHttp.id, badLoopback.id]]
+    );
+    const badHttpClones = await repeatExpiredFamily(badHttp.id, MAX_BACKCHANNEL_LOGOUT_TARGETS);
+    const badLoopbackClones = await repeatExpiredFamily(
+      badLoopback.id,
+      MAX_BACKCHANNEL_LOGOUT_TARGETS
+    );
+
+    await signIn.endSession(environment, issuer.hash);
+    expect((await familyRow(valid.id)).status).toBe('revoked');
+    expect(await queuedLogouts([valid.id])).toEqual([valid.id]);
+    const invalidIds = [badHttp.id, ...badHttpClones, badLoopback.id, ...badLoopbackClones];
+    expect(await queuedLogouts(invalidIds)).toEqual([]);
   });
 
   it('retains the grant slots of expired families while their conservative feed entries live', async () => {

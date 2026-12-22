@@ -304,19 +304,24 @@ const activeOidcFamily = and(
   sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`
 );
 
+const EXPIRED_CANDIDATE_HEADROOM = MAX_BACKCHANNEL_LOGOUT_TARGETS * 4;
+
 async function backchannelLogoutCandidates(
   tx: UtsDb,
   accountId: string,
   sessionIds: readonly string[]
-) {
+): Promise<Array<{ sid: string; clientId: string; uri: string }>> {
   const family = thirdPartyGrantFamilies;
   // Families within feed grace must all be revoked. Older families can accumulate while a
-  // client reuses remembered consent, so keep only the newest ones per issuer session at logout.
+  // client reuses remembered consent, so keep only the newest valid ones per issuer session at
+  // logout. Filter obviously malformed URIs in SQL and read headroom before validating in JS so
+  // invalid stored `backchannel_logout_uri` rows cannot starve valid expired families.
   const withinGrace = gt(family.expiresAt, grantFeedCutoff);
   const candidates = tx
     .select({
       sid: family.id,
       clientId: family.clientId,
+      issuerBrowserSessionId: family.issuerBrowserSessionId,
       createdAt: family.createdAt,
       document: thirdPartyClients.document,
       withinGrace: sql<boolean>`${withinGrace}`.as('within_grace'),
@@ -338,19 +343,38 @@ async function backchannelLogoutCandidates(
         eq(thirdPartyGrantFamilies.accountId, accountId),
         sql`${thirdPartyGrantFamilies.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
         activeOidcFamily,
-        sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
+        sql`jsonb_typeof(${thirdPartyClients.document} -> 'backchannel_logout_uri') = 'string'`,
+        sql`${thirdPartyClients.document} ->> 'backchannel_logout_uri' LIKE 'https://%'`,
+        sql`char_length(${thirdPartyClients.document} ->> 'backchannel_logout_uri') <= 2048`
       )
     )
     .as('candidates');
-  return tx
+  const rows = await tx
     .select({
       sid: candidates.sid,
       clientId: candidates.clientId,
+      issuerBrowserSessionId: candidates.issuerBrowserSessionId,
+      withinGrace: candidates.withinGrace,
       document: candidates.document,
     })
     .from(candidates)
-    .where(or(candidates.withinGrace, sql`${candidates.rank} <= ${MAX_BACKCHANNEL_LOGOUT_TARGETS}`))
+    .where(or(candidates.withinGrace, sql`${candidates.rank} <= ${EXPIRED_CANDIDATE_HEADROOM}`))
     .orderBy(desc(candidates.withinGrace), desc(candidates.createdAt), candidates.sid);
+
+  const selected: Array<{ sid: string; clientId: string; uri: string }> = [];
+  const expiredBySession = new Map<string, number>();
+  for (const row of rows) {
+    const uri = backchannelLogoutUriOfDocument(row.document);
+    if (uri === null) continue;
+    if (!row.withinGrace) {
+      const sessionKey = row.issuerBrowserSessionId ?? '';
+      const count = expiredBySession.get(sessionKey) ?? 0;
+      if (count >= MAX_BACKCHANNEL_LOGOUT_TARGETS) continue;
+      expiredBySession.set(sessionKey, count + 1);
+    }
+    selected.push({ sid: row.sid, clientId: row.clientId, uri });
+  }
+  return selected;
 }
 
 /**
@@ -366,9 +390,7 @@ export async function revokeBackchannelOidcFamiliesForSessions(
 ): Promise<string[]> {
   if (sessionIds.length === 0) return [];
   const rows = await backchannelLogoutCandidates(tx, accountId, sessionIds);
-  const revokeIds = rows
-    .filter(row => backchannelLogoutUriOfDocument(row.document) !== null)
-    .map(row => row.sid);
+  const revokeIds = rows.map(row => row.sid);
   if (revokeIds.length === 0) return [];
   const revoked = await revokeThirdPartyFamilies(
     tx,
@@ -442,15 +464,13 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
   const targets: BackchannelLogoutTarget[] = [];
   let truncated = false;
   for (const row of rows) {
-    const uri = backchannelLogoutUriOfDocument(row.document);
-    if (uri === null) continue;
     allRevokeIds.push(row.sid);
     if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
       targets.push({
         clientId: row.clientId,
         subject: session.accountId,
         sid: row.sid,
-        backchannelLogoutUri: uri,
+        backchannelLogoutUri: row.uri,
       });
     } else {
       truncated = true;

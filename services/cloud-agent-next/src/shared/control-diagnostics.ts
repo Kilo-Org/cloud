@@ -135,6 +135,14 @@ export const workloadFailures = [
 export type WorkloadFailure = (typeof workloadFailures)[number];
 
 /**
+ * The one workload limit-source vocabulary. The diagnostic schema and the
+ * wrapper budget logic derive from this list so a new source cannot be emitted
+ * by one and silently dropped by the other.
+ */
+export const workloadLimitSources = ['cgroup', 'explicit', 'meminfo'] as const;
+export type WorkloadLimitSource = (typeof workloadLimitSources)[number];
+
+/**
  * The terminal `session.execution` phases. Both terminal retention/accounting
  * and native stderr projection consult this list.
  */
@@ -156,6 +164,49 @@ export const controlLogWrapperIdSchema = z.string().uuid();
 const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const milliseconds = z.number().min(0).max(Number.MAX_SAFE_INTEGER);
+/**
+ * The one workload statistics field set. The strict diagnostic schema spreads
+ * this fragment and the wrapper stats mapper types its input against it, so a
+ * renamed or added counter cannot be emitted by one side and stripped by the
+ * other.
+ */
+export const workloadStatsFieldsSchema = z.object({
+  oomKills: count.optional(),
+  oomGroupKills: count.optional(),
+  toolOomKills: count.optional(),
+  serverOomKills: count.optional(),
+  currentBytes: count.optional(),
+  peakBytes: count.optional(),
+  anonBytes: count.optional(),
+  fileBytes: count.optional(),
+  shmemBytes: count.optional(),
+  pressureSomeTotal: count.optional(),
+  pressureFullTotal: count.optional(),
+  pressureAvailable: z.boolean().optional(),
+  memoryMaxEvents: count.optional(),
+  memoryOomEvents: count.optional(),
+  cpuUsageUsec: count.optional(),
+  cpuThrottledUsec: count.optional(),
+  cpuThrottleCount: count.optional(),
+  ioReadBytes: count.optional(),
+  ioWriteBytes: count.optional(),
+  toolCurrentBytes: count.optional(),
+  toolPeakBytes: count.optional(),
+  toolAnonBytes: count.optional(),
+  toolFileBytes: count.optional(),
+  toolShmemBytes: count.optional(),
+  toolCpuUsageUsec: count.optional(),
+  toolIoReadBytes: count.optional(),
+  toolIoWriteBytes: count.optional(),
+  serverCurrentBytes: count.optional(),
+  serverPeakBytes: count.optional(),
+  serverAnonBytes: count.optional(),
+  serverFileBytes: count.optional(),
+  serverShmemBytes: count.optional(),
+  serverCpuUsageUsec: count.optional(),
+});
+export type WorkloadStatsFields = z.infer<typeof workloadStatsFieldsSchema>;
+
 const syncStatusSchema = z.enum(['idle', 'busy', 'retry', 'finalizing', 'other']);
 const sessionStatusSchema = z.enum(['completed', 'failed', 'cancelled']);
 const statusSchema = z.union([sessionStatusSchema, z.enum(quietDrainInventoryStatuses)]);
@@ -511,45 +562,13 @@ export const controlDiagnosticFieldsSchema = z
     appliedMaxBytes: count.optional(),
     readbackMaxBytes: count.optional(),
     serverMinBytes: count.optional(),
-    currentBytes: count.optional(),
-    peakBytes: count.optional(),
-    anonBytes: count.optional(),
-    fileBytes: count.optional(),
-    shmemBytes: count.optional(),
-    toolCurrentBytes: count.optional(),
-    toolPeakBytes: count.optional(),
-    serverCurrentBytes: count.optional(),
-    serverPeakBytes: count.optional(),
-    oomKills: count.optional(),
-    oomGroupKills: count.optional(),
-    toolOomKills: count.optional(),
-    serverOomKills: count.optional(),
+    ...workloadStatsFieldsSchema.shape,
     migratedCount: count.optional(),
     toolCount: count.optional(),
     serverCount: count.optional(),
-    pressureSomeTotal: count.optional(),
-    pressureFullTotal: count.optional(),
-    pressureAvailable: z.boolean().optional(),
-    memoryMaxEvents: count.optional(),
-    memoryOomEvents: count.optional(),
-    cpuUsageUsec: count.optional(),
-    cpuThrottledUsec: count.optional(),
-    cpuThrottleCount: count.optional(),
-    ioReadBytes: count.optional(),
-    ioWriteBytes: count.optional(),
-    toolCpuUsageUsec: count.optional(),
-    serverCpuUsageUsec: count.optional(),
-    toolIoReadBytes: count.optional(),
-    toolIoWriteBytes: count.optional(),
-    toolAnonBytes: count.optional(),
-    toolFileBytes: count.optional(),
-    toolShmemBytes: count.optional(),
-    serverAnonBytes: count.optional(),
-    serverFileBytes: count.optional(),
-    serverShmemBytes: count.optional(),
     cpuController: z.boolean().optional(),
     siblingProtection: z.boolean().optional(),
-    workloadLimitSource: z.enum(['cgroup', 'explicit', 'meminfo']).optional(),
+    workloadLimitSource: z.enum(workloadLimitSources).optional(),
   })
   .strict();
 

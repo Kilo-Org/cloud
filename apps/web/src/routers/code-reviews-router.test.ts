@@ -798,7 +798,7 @@ describe('personalReviewAgent.createManualReviewJob', () => {
           draft: false,
           user: { login: 'octocat', id: 583231 },
           base: { ref: 'main', repo: { id: 123, full_name: repo } },
-          head: { ref: 'feature/manual', sha: 'manual-sha' },
+          head: { ref: 'feature/manual', sha: 'a'.repeat(40) },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );

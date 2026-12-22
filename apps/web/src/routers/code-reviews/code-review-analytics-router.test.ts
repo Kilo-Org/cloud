@@ -23,6 +23,8 @@ import { createCallerForUser } from '@/routers/test-utils';
 import * as analyticsContracts from '@/lib/code-reviews/analytics/contracts';
 import type { CodeReviewAnalyticsManifest } from '@/lib/code-reviews/analytics/contracts';
 
+const randomSha = () => `${crypto.randomUUID().replaceAll('-', '')}00000000`;
+
 function manifest(input: {
   type: CodeReviewAnalyticsManifest['change']['type'];
   impact: CodeReviewAnalyticsManifest['change']['impact'];
@@ -169,7 +171,7 @@ describe('Code Reviewer analytics router', () => {
       prAuthorGithubId: '1234',
       baseRef: 'main',
       headRef: 'feature-missing-result',
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       platform: 'github',
     });
     await createCodeReviewAttempt({
@@ -188,7 +190,7 @@ describe('Code Reviewer analytics router', () => {
     await captureReview({
       repository,
       prNumber: 1,
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       model: claudeModel,
       analyticsManifest: manifest({
         type: 'feature',
@@ -202,7 +204,7 @@ describe('Code Reviewer analytics router', () => {
     await captureReview({
       repository,
       prNumber: 1,
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       model: claudeModel,
       analyticsManifest: manifest({
         type: 'bug_fix',
@@ -213,7 +215,7 @@ describe('Code Reviewer analytics router', () => {
     await captureReview({
       repository,
       prNumber: 2,
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       model: gptModel,
       analyticsManifest: manifest({
         type: 'feature',
@@ -224,21 +226,21 @@ describe('Code Reviewer analytics router', () => {
     await captureReview({
       repository,
       prNumber: 3,
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       model: gptModel,
       analyticsManifest: manifest({ type: 'bug_fix', impact: 'low' }),
     });
     await captureReview({
       repository,
       prNumber: 4,
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       model: gptModel,
       analyticsManifest: manifest({ type: 'maintenance', impact: 'high', confidence: 'low' }),
     });
     await captureReview({
       repository,
       prNumber: 5,
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       model: gptModel,
       analyticsManifest: manifest({
         type: 'bug_fix',
@@ -251,7 +253,7 @@ describe('Code Reviewer analytics router', () => {
     await captureReview({
       repository: personalRepository,
       prNumber: 99,
-      headSha: crypto.randomUUID(),
+      headSha: randomSha(),
       analyticsManifest: manifest({ type: 'feature', impact: 'high' }),
       owner: { type: 'user', id: outsiderId, userId: outsiderId },
     });

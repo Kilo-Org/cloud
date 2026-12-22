@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -108,6 +109,7 @@ jest.mock('@/lib/bot-identity', () => ({
   unlinkKiloUser: jest.fn(),
 }));
 
+const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const REPO = 'acme/review-conflict';
 const REPO_ID = 9001;
 const INSTALLATION_ID = '445566';
@@ -138,7 +140,7 @@ function reviewWebhookRequest(headSha: string, deliveryId?: string): NextRequest
       html_url: `https://github.com/${REPO}/pull/${PR_NUMBER}`,
       user: { id: 1, login: 'test-user', avatar_url: 'https://example.com/a.png', type: 'User' },
       head: { sha: headSha, ref: 'feature/review-conflict', repo: { full_name: REPO } },
-      base: { sha: 'sha-base', ref: 'main' },
+      base: { sha: sha('sha-base'), ref: 'main' },
     },
     repository: {
       id: REPO_ID,
@@ -314,21 +316,21 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
 
   it('cancels the review at the earlier commit and creates the current one when the older commit arrived first', async () => {
     const olderReviewId = await seedReview({
-      headSha: 'sha-older',
+      headSha: sha('sha-older'),
       status: 'running',
       checkRunId: 5001,
     });
     // The preflight read misses the review that a parallel delivery is about to
     // commit, so this delivery reaches the insert with the row already present.
     mockFindActiveReviewsForPR.mockImplementationOnce(async () => []);
-    mockGetPRHeadCommit.mockResolvedValue('sha-newer');
+    mockGetPRHeadCommit.mockResolvedValue(sha('sha-newer'));
 
-    const { response, body } = await sendDelivery('sha-newer');
+    const { response, body } = await sendDelivery(sha('sha-newer'));
 
     expect(response.status).toBe(202);
     const rows = await reviewRows();
     const older = rows.find(row => row.id === olderReviewId);
-    const newer = rows.find(row => row.headSha === 'sha-newer');
+    const newer = rows.find(row => row.headSha === sha('sha-newer'));
     expect(older).toMatchObject({ status: 'cancelled', terminalReason: 'superseded' });
     expect(newer).toMatchObject({ status: 'pending' });
     expect(body.reviewId).toBe(newer?.id);
@@ -353,7 +355,7 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
       INSTALLATION_ID,
       'acme',
       'review-conflict',
-      'sha-newer',
+      sha('sha-newer'),
       expect.anything(),
       'standard',
       integrationId,
@@ -364,18 +366,18 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
 
   it('cancels the earlier commit review before inserting the current one when the head is confirmed', async () => {
     const earlierReviewId = await seedReview({
-      headSha: 'sha-earlier',
+      headSha: sha('sha-earlier'),
       status: 'queued',
       checkRunId: 5002,
     });
-    mockGetPRHeadCommit.mockResolvedValue('sha-current');
+    mockGetPRHeadCommit.mockResolvedValue(sha('sha-current'));
 
-    const { response, body } = await sendDelivery('sha-current');
+    const { response, body } = await sendDelivery(sha('sha-current'));
 
     expect(response.status).toBe(202);
     const rows = await reviewRows();
     const earlier = rows.find(row => row.id === earlierReviewId);
-    const current = rows.find(row => row.headSha === 'sha-current');
+    const current = rows.find(row => row.headSha === sha('sha-current'));
     expect(earlier).toMatchObject({ status: 'cancelled', terminalReason: 'superseded' });
     expect(current).toMatchObject({ status: 'pending' });
     expect(body.reviewId).toBe(current?.id);
@@ -399,14 +401,14 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
 
   it('keeps the current commit review when a delayed delivery for an older commit loses the insert race', async () => {
     const currentReviewId = await seedReview({
-      headSha: 'sha-current',
+      headSha: sha('sha-current'),
       status: 'running',
       checkRunId: 5003,
     });
     mockFindActiveReviewsForPR.mockImplementationOnce(async () => []);
-    mockGetPRHeadCommit.mockResolvedValue('sha-current');
+    mockGetPRHeadCommit.mockResolvedValue(sha('sha-current'));
 
-    const { response, body } = await sendDelivery('sha-delayed');
+    const { response, body } = await sendDelivery(sha('sha-delayed'));
 
     expect(response.status).toBe(200);
     expect(body).toEqual({ message: 'Stale delivery for an older commit' });
@@ -424,10 +426,10 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
   });
 
   it('reuses the review at the same commit for a repeated delivery', async () => {
-    const first = await sendDelivery('sha-same');
+    const first = await sendDelivery(sha('sha-same'));
     expect(first.response.status).toBe(202);
 
-    const second = await sendDelivery('sha-same');
+    const second = await sendDelivery(sha('sha-same'));
     expect(second.response.status).toBe(200);
     expect(second.body).toMatchObject({
       message: 'Review already exists for this commit',
@@ -436,18 +438,18 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
 
     const rows = await reviewRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ headSha: 'sha-same', status: 'pending' });
+    expect(rows[0]).toMatchObject({ headSha: sha('sha-same'), status: 'pending' });
     expect(mockCreateCheckRun).toHaveBeenCalledTimes(1);
   });
 
   it('reuses a manual review at the same commit without cancelling it', async () => {
     const manualReviewId = await seedReview({
-      headSha: 'sha-manual-same',
+      headSha: sha('sha-manual-same'),
       status: 'pending',
       manual: true,
     });
 
-    const { response, body } = await sendDelivery('sha-manual-same');
+    const { response, body } = await sendDelivery(sha('sha-manual-same'));
 
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
@@ -466,16 +468,16 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
 
   it('never cancels a manual review that blocks the insert and answers 409', async () => {
     const manualReviewId = await seedReview({
-      headSha: 'sha-manual',
+      headSha: sha('sha-manual'),
       status: 'pending',
       manual: true,
     });
     // A manual provider review is not part of the automatic review scope, so
     // the real preflight already misses it; the insert still conflicts on the
     // active-publisher index.
-    mockGetPRHeadCommit.mockResolvedValue('sha-current');
+    mockGetPRHeadCommit.mockResolvedValue(sha('sha-current'));
 
-    const { response, body } = await sendDelivery('sha-current');
+    const { response, body } = await sendDelivery(sha('sha-current'));
 
     expect(response.status).toBe(409);
     expect(body).toEqual({ message: 'Another review is still active for this pull request' });
@@ -498,13 +500,13 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
 
   it('answers 503 without cancelling when GitHub cannot confirm the head, and lets the retry through', async () => {
     const activeReviewId = await seedReview({
-      headSha: 'sha-active',
+      headSha: sha('sha-active'),
       status: 'running',
       checkRunId: 5004,
     });
     mockGetPRHeadCommit.mockRejectedValue(new Error('GitHub unavailable'));
 
-    const first = await sendDelivery('sha-current');
+    const first = await sendDelivery(sha('sha-current'));
 
     expect(first.response.status).toBe(503);
     const rows = await reviewRows();
@@ -527,8 +529,8 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
       .where(eq(webhook_event_signatures.event_signature, first.deliveryId));
     expect(claim).toBeUndefined();
 
-    mockGetPRHeadCommit.mockResolvedValue('sha-current');
-    const retry = await sendDelivery('sha-current', first.deliveryId);
+    mockGetPRHeadCommit.mockResolvedValue(sha('sha-current'));
+    const retry = await sendDelivery(sha('sha-current'), first.deliveryId);
 
     expect(retry.response.status).toBe(202);
     const retriedRows = await reviewRows();
@@ -536,7 +538,7 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
       status: 'cancelled',
       terminalReason: 'superseded',
     });
-    expect(retriedRows.find(row => row.headSha === 'sha-current')).toMatchObject({
+    expect(retriedRows.find(row => row.headSha === sha('sha-current'))).toMatchObject({
       status: 'pending',
     });
   });

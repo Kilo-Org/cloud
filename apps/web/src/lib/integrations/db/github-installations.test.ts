@@ -3004,7 +3004,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/disconnect-review-cleanup',
-      headSha: 'disconnect-review-cleanup-head-sha',
+      headSha: '1111111111111111111111111111111111111111',
       platform: 'github',
     });
     await updateCodeReviewStatus(activeReviewId, 'queued');
@@ -3027,7 +3027,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/unrelated-integration-review',
-      headSha: 'unrelated-integration-review-head-sha',
+      headSha: '2222222222222222222222222222222222222222',
       platform: 'github',
     });
     await updateCodeReviewStatus(unrelatedReviewId, 'queued');
@@ -3093,7 +3093,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/uninstall-review-cleanup',
-      headSha: 'uninstall-review-cleanup-head-sha',
+      headSha: '3333333333333333333333333333333333333333',
       platform: 'github',
       triggerSource: 'manual',
     });
@@ -3163,7 +3163,7 @@ describe('GitHub installation persistence', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/uninstall-rollback',
-      headSha: 'uninstall-rollback-head-sha',
+      headSha: '4444444444444444444444444444444444444444',
       platform: 'github',
       triggerSource: 'manual',
     });

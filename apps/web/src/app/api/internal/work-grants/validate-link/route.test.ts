@@ -460,7 +460,7 @@ beforeAll(async () => {
     title: 'Fixture review',
     description: null,
     author: { id: 1, username: 'fixture', name: 'Fixture' },
-    sha: 'fixture-sha-gitlab-ingress',
+    sha: 'a'.repeat(40),
     web_url: url,
   });
   const authorizedInstallation = { ...gitlabIntegration, webhook_secret: 'fixture-webhook-secret' };
@@ -486,7 +486,7 @@ beforeAll(async () => {
         created_at: timestamp,
         updated_at: timestamp,
         action: 'open',
-        last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
+        last_commit: { id: 'a'.repeat(40), message: 'Fixture' },
       },
     }),
     authorizedInstallation,

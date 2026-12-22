@@ -13,7 +13,10 @@ import {
   type SsoAuthorityRow,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainStoredLookupKeys,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -36,7 +39,11 @@ async function loadLiveDomainAuthorities(
   db: OrganizationSsoDb,
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
-  if (domains.length === 0) return [];
+  const lookupKeys = new Set<string>();
+  for (const domain of domains) {
+    for (const key of ssoDomainStoredLookupKeys(domain)) lookupKeys.add(key);
+  }
+  if (lookupKeys.size === 0) return [];
 
   return db
     .select({
@@ -49,8 +56,15 @@ async function loadLiveDomainAuthorities(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
-      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
+      and(
+        inArray(organization_sso_domains.domain, [...lookupKeys]),
+        isNull(organizations.deleted_at)
+      )
     );
+}
+
+function canonicalClaimDomain(row: Pick<SsoAuthorityRow, 'domain' | 'matchedDomain'>): string {
+  return normalizeSsoDomain(row.domain) ?? row.matchedDomain;
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
@@ -139,20 +153,24 @@ async function effectivePolicyForRows(
       normalizedDomains.add(domain);
       // The inline authority read matches stored domains, while the previous two-query
       // implementation matched JavaScript-normalized domains. A stored value whose
-      // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
+      // normalization changes it, or a canonical A-label with legacy Unicode aliases,
+      // keeps the exact old lookup through the fallback.
+      if (domain !== rawDomain || ssoDomainStoredLookupKeys(rawDomain).length > 1) {
+        edgeNormalizedDomains.add(rawDomain);
+      }
     }
   }
 
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const matchedDomain = canonicalClaimDomain(authority);
+    if (!normalizedDomains.has(matchedDomain)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(matchedDomain) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(matchedDomain, matches);
   };
   if (preloadedAuthorities) {
     for (const organization of organizationRows) {

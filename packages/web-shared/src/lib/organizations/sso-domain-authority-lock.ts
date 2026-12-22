@@ -1,7 +1,10 @@
 import { sql } from 'drizzle-orm';
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainStoredLookupKeys,
+} from '@kilocode/app-shared/organizations/sso-domain';
 
 /**
  * The mailbox (SSO) domain authority writer contract.
@@ -49,8 +52,7 @@ export function ssoDomainAuthorityDomains(
   const normalized = new Set<string>();
   for (const domain of domains) {
     if (!domain) continue;
-    const key = ssoDomainAuthorityLockKey(domain);
-    if (key) normalized.add(key.slice('sso-domain:'.length));
+    for (const key of ssoDomainStoredLookupKeys(domain)) normalized.add(key);
   }
   return [...normalized].sort();
 }

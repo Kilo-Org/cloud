@@ -567,18 +567,15 @@ describe('organization SSO policy', () => {
     ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
-  test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
+  test('matches a legacy unicode claim by its canonical A-label', async () => {
     const organization = await createOrganization({ name: 'Greek Case Organization' }, [
       'example.οσ',
     ]);
 
-    // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
-    // (example.ος). The claim matches the query through the database expression, so it stays
-    // authoritative; bucketing by a JavaScript fold would drop it.
     const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
     expect(authorities.get('Example.Οσ')).toEqual({
       status: 'required',
-      domain: 'example.οσ',
+      domain: 'example.xn--0xai',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
@@ -586,13 +583,12 @@ describe('organization SSO policy', () => {
 
   test('resolves a fallback authority when normalization changes the stored domain', async () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
-    // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
-    // lowercases it to the final ς. The inline read cannot answer for the
-    // JavaScript-normalized domain, so the fallback looks up 'example.ος' directly.
+    // The inline read matches stored domains, so a legacy unicode row needs the
+    // lookup that expands the canonical A-label back to its unicode form.
     const authorityRow = {
       id: organizationId,
-      domain: 'example.ος',
-      matchedDomain: 'example.ος',
+      domain: 'münchen.de',
+      matchedDomain: 'münchen.de',
       parentOrganizationId: null,
       workosOrganizationId: 'org_sso_policy_mixed_case',
     };
@@ -601,7 +597,7 @@ describe('organization SSO policy', () => {
         {
           id: organizationId,
           deletedAt: null,
-          domains: ['example.οΣ'],
+          domains: ['münchen.de'],
           parentOrganizationId: null,
           parentId: null,
           parentDeletedAt: null,
@@ -638,7 +634,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.ος'],
+        domains: ['xn--mnchen-3ya.de'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);
@@ -646,6 +642,80 @@ describe('organization SSO policy', () => {
     } finally {
       primarySelect.mockRestore();
     }
+  });
+
+  test('resolves a fallback authority for a canonical A-label stored domain', async () => {
+    const organizationId = '00000000-0000-0000-0000-000000000002';
+    const legacyUnicodeClaim = {
+      id: organizationId,
+      domain: 'münchen.de',
+      matchedDomain: 'münchen.de',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_sso_policy_a_label',
+    };
+    const selectionResults: unknown[][] = [
+      [
+        {
+          id: organizationId,
+          deletedAt: null,
+          domains: ['xn--mnchen-3ya.de'],
+          parentOrganizationId: null,
+          parentId: null,
+          parentDeletedAt: null,
+          parentDomains: [],
+          parentParentOrganizationId: null,
+          workosOrganizationId: 'org_sso_policy_a_label',
+          parentWorkosOrganizationId: null,
+          authorityRows: [],
+        },
+      ],
+      [legacyUnicodeClaim],
+    ];
+    type FakeQuery = {
+      from: () => FakeQuery;
+      leftJoin: () => FakeQuery;
+      innerJoin: () => FakeQuery;
+      where: () => Promise<unknown[]>;
+    };
+    const select = jest.fn(() => {
+      const rows = selectionResults.shift() ?? [];
+      const query: FakeQuery = {
+        from: () => query,
+        leftJoin: () => query,
+        innerJoin: () => query,
+        where: () => Promise.resolve(rows),
+      };
+      return query;
+    });
+    const client = { select } as unknown as typeof db;
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(resolveEffectiveOrganizationSsoPolicy(organizationId, client)).resolves.toEqual({
+        status: 'required',
+        organizationId,
+        source: 'self',
+        sourceOrganizationId: organizationId,
+        domains: ['xn--mnchen-3ya.de'],
+        workosOrganizationId: 'org_sso_policy_a_label',
+      });
+      expect(select).toHaveBeenCalledTimes(2);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
+  });
+
+  test('canonicalizes the domain returned for non-canonical authority input', async () => {
+    const organization = await createOrganization({ name: 'IDN Authority Organization' }, [
+      'münchen.de',
+    ]);
+
+    await expect(resolveSsoAuthorityForDomain('  MÜNCHEN.DE  ')).resolves.toEqual({
+      status: 'required',
+      domain: 'xn--mnchen-3ya.de',
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
   });
 
   test('matches live claims by stored domain so the unique index stays usable', async () => {

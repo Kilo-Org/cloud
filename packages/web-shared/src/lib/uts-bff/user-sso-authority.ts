@@ -53,6 +53,9 @@ export function ssoAuthorityForUser(
   // `k` while PostgreSQL C collation leaves unchanged).
   if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain) || sqlDomain !== normalized)
     return undefined;
+  // An A-label domain may also have a legacy Unicode row stored, which the exact SQL match
+  // does not see; let the live resolver check every stored alias.
+  if (domain.split('.').some(label => label.startsWith('xn--'))) return undefined;
   return domainAuthorityFromClaims(
     normalized,
     (claims ?? []).filter(claim => claim.matchedDomain === normalized)

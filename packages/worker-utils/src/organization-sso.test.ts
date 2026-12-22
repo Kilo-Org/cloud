@@ -228,6 +228,40 @@ describe('the interactive organization SSO admission', () => {
   });
 });
 
+describe('the canonical A-label organization SSO policy', () => {
+  it('loads legacy Unicode authorities when a stored domain is already an A-label', async () => {
+    const row = organizationRow({
+      domains: ['xn--mnchen-3ya.de'],
+      workosOrganizationId: 'org_workos',
+      domainAuthorities: [],
+    });
+    let selects = 0;
+    await expect(
+      findEffectiveOrganizationSsoStatus(
+        fakeDb(
+          [
+            [row],
+            [
+              {
+                id: ORG,
+                domain: 'münchen.de',
+                matchedDomain: 'münchen.de',
+                parentOrganizationId: null,
+                workosOrganizationId: 'org_workos',
+              },
+            ],
+          ],
+          () => {
+            selects++;
+          }
+        ),
+        ORG
+      )
+    ).resolves.toBe('required');
+    expect(selects).toBe(2);
+  });
+});
+
 describe('the inherited organization SSO policy', () => {
   const CHILD = '33333333-3333-4333-8333-333333333333';
   const PARENT = '44444444-4444-4444-8444-444444444444';

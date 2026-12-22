@@ -15,6 +15,40 @@ import { projectSafeAssistantError } from './assistant-failure.js';
  */
 export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
 
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      index + 1 < value.length &&
+      (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00
+    ) {
+      bytes += 4;
+      index++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
+export function isWithinIngestEventLimit(value: unknown): boolean {
+  let serialized: string | undefined;
+  if (typeof value === 'string') serialized = value;
+  else {
+    try {
+      serialized = JSON.stringify(value);
+    } catch {
+      return false;
+    }
+  }
+  if (serialized === undefined) return true;
+  return utf8ByteLength(serialized) <= MAX_INGEST_EVENT_BYTES;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

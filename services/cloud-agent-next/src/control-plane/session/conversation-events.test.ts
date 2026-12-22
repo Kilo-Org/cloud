@@ -2,7 +2,9 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished } from 'vitest';
+import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
+import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
 import {
   materializePreparationEvent,
   readLatestPreparationAttemptForMessage,
@@ -1382,3 +1384,269 @@ it.each([
     expect(readLatestPreparationAttemptForMessage(queries, 'msg_unknown')).toBeNull();
   }
 );
+
+it('rejects oversized Kilo v2 message updates by exact UTF-8 bytes without persisting', async () => {
+  const { queries, statements, publish } = await fixture();
+  statements.length = 0;
+  const oversizedText = publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_oversized_utf8',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'é'.repeat(MAX_INGEST_EVENT_BYTES / 2) }],
+      },
+    },
+  });
+  expect(oversizedText).toBeNull();
+  expect(queries.findByEntityId('message/msg_oversized_utf8')).toBeNull();
+
+  const oversizedInline = publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_oversized_inline',
+        type: 'assistant',
+        time: { created: 2 },
+        files: [
+          {
+            mime: 'image/png',
+            name: 'inline.png',
+            source: { type: 'inline' },
+            data: 'a'.repeat(MAX_INGEST_EVENT_BYTES),
+          },
+        ],
+        passthrough: 'x'.repeat(MAX_INGEST_EVENT_BYTES),
+      },
+    },
+  });
+  expect(oversizedInline).toBeNull();
+  expect(queries.findByEntityId('message/msg_oversized_inline')).toBeNull();
+  expect(statements.filter(statement => insertInto(statement.sql, 'events'))).toHaveLength(0);
+});
+
+it('rejects oversized conversation source, live event, and identifiers but keeps healthy siblings', async () => {
+  const { queries, publish } = await fixture();
+  expect(
+    publish({
+      type: 'conversation.source',
+      properties: {
+        sessionID: kiloSessionId,
+        source: {
+          ...source,
+          session: { ...source.session, title: 'a'.repeat(MAX_INGEST_EVENT_BYTES) },
+        },
+      },
+    })
+  ).toBeNull();
+  expect(queries.findByEntityId(`conversation-source/${kiloSessionId}`)).toBeNull();
+
+  expect(
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_oversized_live',
+          type: 'session.status',
+          data: { sessionID: kiloSessionId, padding: 'a'.repeat(MAX_INGEST_EVENT_BYTES) },
+        },
+      },
+    })
+  ).toBeNull();
+
+  const longSessionId = `ses_${'a'.repeat(KILO2_IDENTIFIER_MAX_LENGTH)}`;
+  expect(
+    publish({
+      type: 'conversation.source',
+      properties: {
+        sessionID: longSessionId,
+        source: {
+          ...source,
+          session: { ...source.session, id: longSessionId },
+        },
+      },
+    })
+  ).toBeNull();
+  const longMessageId = `msg_${'a'.repeat(KILO2_IDENTIFIER_MAX_LENGTH)}`;
+  expect(publish(assistantUpdate(longMessageId, 'text'))).toBeNull();
+  expect(queries.findByEntityId(`message/${longMessageId}`)).toBeNull();
+
+  const sourceStored = publish({
+    type: 'conversation.source',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      extra: 'ignored',
+    },
+  });
+  expect(sourceStored).not.toBeNull();
+  expect(JSON.stringify(sourceStored)).not.toContain('"extra"');
+
+  const messageStored = publish({
+    ...assistantUpdate('msg_extra_fields', 'hello'),
+    properties: {
+      ...assistantUpdate('msg_extra_fields', 'hello').properties,
+      extra: 'ignored',
+    },
+  });
+  expect(messageStored).not.toBeNull();
+  expect(JSON.stringify(messageStored)).not.toContain('"extra"');
+
+  const liveStored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      extra: 'ignored',
+      event: {
+        id: 'evt_healthy_live',
+        type: 'session.status',
+        data: { sessionID: kiloSessionId },
+        extraEvent: 'ignored',
+      },
+    },
+  });
+  expect(liveStored).not.toBeNull();
+  expect(JSON.stringify(liveStored)).not.toContain('"extra"');
+  expect(JSON.stringify(liveStored)).not.toContain('"extraEvent"');
+});
+
+it('stops accumulated Kilo v2 deltas and .done updates at the byte limit without mutating state', async () => {
+  const { queries, partText, publish } = await fixture();
+  const baseText = 'a'.repeat(MAX_INGEST_EVENT_BYTES - 4096);
+  const baseUpdate = assistantUpdate('msg_delta_cap', baseText);
+  expect(
+    publish({
+      ...baseUpdate,
+      properties: {
+        ...baseUpdate.properties,
+        message: { ...baseUpdate.properties.message, time: { created: 2 } },
+      },
+    })
+  ).not.toBeNull();
+  const beforeCursor = queries.getUpdateCursor();
+
+  expect(
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_delta_oversized',
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_delta_cap',
+            ordinal: 0,
+            delta: 'b'.repeat(8192),
+          },
+        },
+      },
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  const storedMessage = JSON.stringify(queries.findByEntityId('message/msg_delta_cap'));
+  expect(storedMessage).toContain(baseText);
+  expect(storedMessage).not.toContain('bbbb');
+
+  expect(
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_done_oversized',
+          type: 'session.text.done',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_delta_cap',
+            ordinal: 0,
+            text: 'a'.repeat(MAX_INGEST_EVENT_BYTES),
+          },
+        },
+      },
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  expect(partText.get('message/msg_delta_cap', 'message')).toBeUndefined();
+
+  const healthy = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_delta_healthy',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_delta_cap',
+          ordinal: 0,
+          delta: '!',
+        },
+      },
+    },
+  });
+  expect(healthy).not.toBeNull();
+  expect(partText.get('message/msg_delta_cap', 'message')?.properties.message.content).toEqual([
+    { type: 'text', text: `${baseText}!` },
+  ]);
+});
+
+it('stops accumulated v1 part deltas at the byte limit without advancing the cursor', async () => {
+  const { queries, publish } = await fixture();
+  const baseText = 'a'.repeat(MAX_INGEST_EVENT_BYTES - 4096);
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_delta_cap',
+          messageID: 'msg_v1_delta_cap',
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: baseText,
+        },
+      },
+    })
+  ).not.toBeNull();
+  const beforeCursor = queries.getUpdateCursor();
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_v1_delta_cap',
+        sessionID: kiloSessionId,
+        partID: 'prt_delta_cap',
+        field: 'text',
+        delta: 'b'.repeat(8192),
+      },
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  const storedPart = JSON.stringify(queries.findByEntityId('part/msg_v1_delta_cap/prt_delta_cap'));
+  expect(storedPart).toContain(baseText);
+  expect(storedPart).not.toContain('bbbb');
+
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_v1_delta_cap',
+        sessionID: kiloSessionId,
+        partID: 'prt_delta_cap',
+        field: 'text',
+        delta: '!',
+      },
+    })
+  ).not.toBeNull();
+});

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { slimPersistedKilocodeEvent } from './ingest-frame.js';
+import {
+  isWithinIngestEventLimit,
+  MAX_INGEST_EVENT_BYTES,
+  slimPersistedKilocodeEvent,
+} from './ingest-frame.js';
 
 describe('slimPersistedKilocodeEvent', () => {
   it('keeps cheap user message fields and drops summary diffs plus raw errors', () => {
@@ -278,5 +282,18 @@ describe('slimPersistedKilocodeEvent', () => {
         part: { type: 'reasoning', id: 'part_1', text: 'thinking', time: { start: 1 } },
       },
     });
+  });
+});
+
+describe('isWithinIngestEventLimit', () => {
+  it('enforces the cap in exact UTF-8 bytes', () => {
+    expect(isWithinIngestEventLimit('a'.repeat(MAX_INGEST_EVENT_BYTES))).toBe(true);
+    expect(isWithinIngestEventLimit('a'.repeat(MAX_INGEST_EVENT_BYTES + 1))).toBe(false);
+    expect(isWithinIngestEventLimit('é'.repeat(MAX_INGEST_EVENT_BYTES / 2))).toBe(true);
+    expect(isWithinIngestEventLimit('é'.repeat(MAX_INGEST_EVENT_BYTES / 2 + 1))).toBe(false);
+    expect(isWithinIngestEventLimit('€'.repeat(Math.floor(MAX_INGEST_EVENT_BYTES / 3) + 1))).toBe(
+      false
+    );
+    expect(isWithinIngestEventLimit({ text: 'a'.repeat(MAX_INGEST_EVENT_BYTES) })).toBe(false);
   });
 });

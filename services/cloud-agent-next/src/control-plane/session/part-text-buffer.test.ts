@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
 import {
   createPartTextBuffer,
   PART_TEXT_FLUSH_MS,
@@ -156,6 +157,29 @@ describe('createPartTextBuffer', () => {
     vi.advanceTimersByTime(PART_TEXT_FLUSH_MS);
     expect(batches).toEqual([[2]]);
     expect(errors).toHaveLength(2);
+    buffer.clear();
+  });
+
+  it('refuses to flush oversized buffered text without blocking healthy rows', () => {
+    const batches: number[][] = [];
+    const errors: unknown[] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => errors.push(error),
+    });
+    buffer.set('part/oversized', partText('oversized', 'é'.repeat(MAX_INGEST_EVENT_BYTES / 2), 1));
+    buffer.set('part/healthy', partText('healthy', 'ok', 2));
+
+    buffer.flush();
+
+    expect(batches).toEqual([[2]]);
+    expect(errors).toHaveLength(1);
+    expect(buffer.get('part/oversized', 'part')).toBeUndefined();
+    expect(buffer.get('part/healthy', 'part')?.text).toBe('ok');
     buffer.clear();
   });
 });

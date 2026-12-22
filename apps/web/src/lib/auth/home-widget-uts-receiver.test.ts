@@ -191,7 +191,7 @@ describe('UTS Home widget receipt', () => {
     mockEligibility.mockResolvedValueOnce({
       ok: false,
       status: 403,
-      errorCode: 'EMAIL_DOMAIN_BLOCKED',
+      errorCode: 'BLOCKED',
     });
 
     await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({

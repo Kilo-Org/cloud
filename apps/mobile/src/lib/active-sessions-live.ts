@@ -23,7 +23,11 @@
  */
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
-import { isNeedsInputAttentionKind } from '@kilocode/notifications';
+import {
+  CLOUD_AGENT_CONNECTION_ID,
+  effectiveActiveSessionStatus,
+  isAttentionStatusKind,
+} from '@kilocode/app-shared/cloud-agent';
 import {
   type CliConnectionData,
   cliConnectionDataSchema,
@@ -39,13 +43,7 @@ import {
 import { buildActiveSessionsInput } from '@/lib/agent-session-input';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 
-/**
- * Sentinel `connectionId` for cloud-agent rows merged into `activeSessions.list`
- * when `includeCloudAgentSessions` is on. Must match the router contract in
- * `apps/web/src/routers/active-sessions-router.ts`. Real CLI connection ids are
- * generated and never equal this literal.
- */
-export const CLOUD_AGENT_CONNECTION_ID = 'cloud-agent';
+export { CLOUD_AGENT_CONNECTION_ID };
 
 /**
  * Tray list input: the org context plus the cloud-merge opt-in. The live-sync
@@ -86,7 +84,7 @@ const ENRICHMENT_FIELDS = ['createdOnPlatform', 'createdAt', 'updatedAt'] as con
 
 /** Structured question/permission — the Active Now "NEEDS INPUT" badge. */
 export function isAttentionStatus(status: string | null | undefined): boolean {
-  return isNeedsInputAttentionKind(status);
+  return isAttentionStatusKind(status);
 }
 
 /**
@@ -97,10 +95,7 @@ export function effectiveStatus(
   live: string | null | undefined,
   stored: string | null | undefined
 ): string {
-  if (isAttentionStatus(stored) && stored != null) {
-    return stored;
-  }
-  return live ?? '';
+  return effectiveActiveSessionStatus(live, stored);
 }
 
 function isRootWsSession(session: IncomingWsSession): boolean {

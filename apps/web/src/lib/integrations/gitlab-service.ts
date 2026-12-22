@@ -1045,6 +1045,7 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
         updated_at: new Date().toISOString(),
       })
       .where(eq(platform_integrations.id, integration.id));
+    await fenceInstallationWorkGrants(tx, [integration.id]);
     await tx
       .delete(platform_oauth_credentials)
       .where(eq(platform_oauth_credentials.platform_integration_id, integration.id));

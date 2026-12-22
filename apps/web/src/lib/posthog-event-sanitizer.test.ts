@@ -353,6 +353,49 @@ describe('sanitizePostHogEvent', () => {
     });
   });
 
+  it('keeps relative and prose-like attribute values intact while sanitizing embedded URLs', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__title: '/',
+        attr__data_path: '/settings',
+        attr__data_source:
+          'Source: https://a.example/x?foo=1 https://b.example/auth/verify-magic-link?token=secret',
+        attr__data_list: 'https://a.example/x?foo=1 https://b.example/y?token=secret',
+        $elements: [
+          {
+            attr__href: '/settings',
+            attr__src: '/',
+            attributes: {
+              attr__data_path: '/settings',
+              attr__data_source: 'Source: https://app.kilo.ai/credits?token=secret&tab=usage',
+              attr__data_list: 'https://a.example/x?foo=1,https://b.example/y?token=secret',
+            },
+            text: 'open `https://app.kilo.ai/credits?token=secret`',
+          },
+        ],
+      },
+    });
+
+    expect(event.properties.attr__title).toBe('/');
+    expect(event.properties.attr__data_path).toBe('/settings');
+    expect(event.properties.attr__data_source).toBe(
+      'Source: https://a.example/x?foo=1 https://b.example/auth/verify-magic-link'
+    );
+    expect(event.properties.attr__data_list).toBe('https://a.example/x?foo=1 https://b.example/y');
+    expect(event.properties.$elements[0]).toEqual({
+      attr__href: '/settings',
+      attr__src: '/',
+      attributes: {
+        attr__data_path: '/settings',
+        attr__data_source: 'Source: https://app.kilo.ai/credits?tab=usage',
+        attr__data_list: 'https://a.example/x?foo=1,https://b.example/y',
+      },
+      text: 'open `https://app.kilo.ai/credits`',
+    });
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

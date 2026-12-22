@@ -38,9 +38,7 @@ function sanitizeTextValue(value: unknown): unknown {
 }
 
 function sanitizeAttributeValue(value: unknown): unknown {
-  if (typeof value !== 'string') return sanitizeAnalyticsUrlValue(value);
-  const sanitizedUrl = sanitizeAnalyticsUrlValue(value);
-  return sanitizeAnalyticsUrlText(typeof sanitizedUrl === 'string' ? sanitizedUrl : value);
+  return typeof value === 'string' ? sanitizeAnalyticsUrlText(value) : value;
 }
 
 function sanitizeAttributes(attributes: Properties): Properties {

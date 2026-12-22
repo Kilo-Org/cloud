@@ -399,4 +399,75 @@ describe('sanitizeAnalyticsUrl', () => {
     );
     expect(sanitizeAnalyticsPathname('/api/device-auth/codes')).toBe('/api/device-auth/codes');
   });
+
+  it('preserves hash-route fragments while redacting their parameters', () => {
+    expect(
+      sanitizeAnalyticsUrlText(
+        'open https://eu-west-1.console.aws.amazon.com/cloudformation/home?region=eu-west-1#/stacks/stackinfo?stackId=123'
+      )
+    ).toBe(
+      'open https://eu-west-1.console.aws.amazon.com/cloudformation/home?region=eu-west-1#/stacks/stackinfo?stackId=123'
+    );
+    expect(
+      sanitizeAnalyticsUrlText('open https://app.kilo.ai/cloud#/callback?token=secret&tab=usage')
+    ).toBe('open https://app.kilo.ai/cloud#/callback?tab=usage');
+    expect(sanitizeAnalyticsUrlText('open #/callback?confirm_code=secret&request_id=req_1')).toBe(
+      'open #/callback?request_id=req_1'
+    );
+  });
+
+  it('redacts delimiter-separated, relative, and punctuation-prefixed references', () => {
+    expect(
+      sanitizeAnalyticsUrlText('See https://a.example/x?foo=1,https://b.example/y?token=secret')
+    ).toBe('See https://a.example/x?foo=1,https://b.example/y');
+    expect(
+      sanitizeAnalyticsUrlText('See https://a.example/x?foo=1;https://b.example/y?token=secret')
+    ).toBe('See https://a.example/x?foo=1;https://b.example/y');
+    expect(sanitizeAnalyticsUrlText('open ?token=secret&tab=usage')).toBe('open ?tab=usage');
+    expect(sanitizeAnalyticsUrlText('open #confirm_code=secret&request_id=req_1')).toBe(
+      'open #request_id=req_1'
+    );
+    for (const prefix of ['*', '>', '|']) {
+      expect(sanitizeAnalyticsUrlText(`${prefix}https://a.example/x?token=secret`)).toBe(
+        `${prefix}https://a.example/x`
+      );
+    }
+  });
+
+  it('preserves question marks that do not start a query string', () => {
+    for (const value of [
+      'user?.name',
+      '(?:abc)',
+      'a?b:c',
+      'What?Really',
+      'const pattern = /(?:a|b)?c/;',
+      'if (ready ? open() : close()) {}',
+    ]) {
+      expect(sanitizeAnalyticsUrlText(value)).toBe(value);
+    }
+    expect(sanitizeAnalyticsUrlText('open ?token=secret&tab=usage')).toBe('open ?tab=usage');
+  });
+
+  it('redacts query and fragment parameters when URL parsing fails', () => {
+    expect(
+      sanitizeAnalyticsUrlText(
+        'open https://example.com:99999/credits?token=secret&tab=usage#confirm_code=secret&request_id=req_1'
+      )
+    ).toBe('open https://example.com:99999/credits?tab=usage#request_id=req_1');
+    expect(
+      sanitizeAnalyticsUrlValue('https://example.com:99999/credits?token=secret&tab=usage')
+    ).toBe('https://example.com:99999/credits?tab=usage');
+  });
+
+  it('keeps closing delimiters and following text outside sanitized URLs', () => {
+    expect(sanitizeAnalyticsUrlText('`https://app.kilo.ai/credits?token=secret`')).toBe(
+      '`https://app.kilo.ai/credits`'
+    );
+    expect(sanitizeAnalyticsUrlText('https://app.kilo.ai/credits?token=secret。')).toBe(
+      'https://app.kilo.ai/credits。'
+    );
+    expect(sanitizeAnalyticsUrlText('https://app.kilo.ai/credits?token=secret日本語')).toBe(
+      'https://app.kilo.ai/credits日本語'
+    );
+  });
 });

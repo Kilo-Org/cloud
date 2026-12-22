@@ -86,12 +86,46 @@ export function sanitizeAnalyticsText(value: string): string {
   return redactCapabilityPaths(value);
 }
 
-const URL_IN_TEXT = /(^|[\s"'`=(\[<,;:])((?:[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>\\]+|\/[^\s"'<>\\]+)/gi;
+const URL_IN_TEXT =
+  /(?<![A-Za-z0-9_])(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^\s"'`<>\\,;\P{ASCII}]+|\/[^\s"'`<>\\,;\P{ASCII}]+)|\?(?=[^\s"'`<>\\,;\P{ASCII}]*=)[^\s"'`<>\\,;\P{ASCII}]+|#(?:\/[^\s"'`<>\\,;\P{ASCII}]*|[A-Za-z0-9_.%+-]+=[^\s"'`<>\\,;\P{ASCII}]*)/gu;
 const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]+$/;
+
+function extractFallbackPathname(value: string): string {
+  if (value.startsWith('//')) {
+    const pathStart = value.indexOf('/', 2);
+    return pathStart === -1 ? '/' : value.slice(pathStart);
+  }
+  if (value.startsWith('/')) return value;
+  const schemeEnd = value.indexOf('://');
+  if (schemeEnd === -1) return value;
+  const pathStart = value.indexOf('/', schemeEnd + 3);
+  return pathStart === -1 ? '/' : value.slice(pathStart);
+}
+
+function sanitizeMalformedUrlCandidate(candidate: string): string {
+  const fragmentStart = candidate.indexOf('#');
+  const rawFragment = fragmentStart === -1 ? null : candidate.slice(fragmentStart + 1);
+  const beforeFragment = fragmentStart === -1 ? candidate : candidate.slice(0, fragmentStart);
+  const queryStart = beforeFragment.indexOf('?');
+  const rawQuery = queryStart === -1 ? null : beforeFragment.slice(queryStart + 1);
+  const rawBase = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+
+  const sanitizedBase = redactCapabilityPaths(rawBase);
+  const sanitizedPathname = redactCapabilityPaths(extractFallbackPathname(rawBase));
+  const sanitizedQuery =
+    rawQuery === null || isSensitivePath(sanitizedPathname) ? '' : sanitizeSearchParams(rawQuery);
+  const sanitizedFragment = rawFragment === null ? '' : sanitizeAnalyticsFragment(rawFragment);
+
+  return `${sanitizedBase}${sanitizedQuery ? `?${sanitizedQuery}` : ''}${
+    sanitizedFragment ? `#${sanitizedFragment}` : ''
+  }`;
+}
 
 function sanitizeUrlTextCandidateCore(candidate: string): string {
   const isProtocolRelative = candidate.startsWith('//');
   const isRootRelative = candidate.startsWith('/') && !isProtocolRelative;
+  const isQueryRelative = candidate.startsWith('?');
+  const isFragmentRelative = candidate.startsWith('#');
 
   try {
     const url = new URL(
@@ -114,6 +148,15 @@ function sanitizeUrlTextCandidateCore(candidate: string): string {
       return candidate;
     }
 
+    if (isFragmentRelative) {
+      return sanitizedFragment ? `#${sanitizedFragment}` : '';
+    }
+    if (isQueryRelative) {
+      return `${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
+        sanitizedFragment ? `#${sanitizedFragment}` : ''
+      }`;
+    }
+
     const prefix = isRootRelative
       ? ''
       : isProtocolRelative
@@ -126,7 +169,7 @@ function sanitizeUrlTextCandidateCore(candidate: string): string {
       sanitizedFragment ? `#${sanitizedFragment}` : ''
     }`;
   } catch {
-    return redactCapabilityPaths(candidate);
+    return sanitizeMalformedUrlCandidate(candidate);
   }
 }
 
@@ -138,9 +181,8 @@ function sanitizeUrlTextCandidate(candidate: string): string {
 }
 
 export function sanitizeAnalyticsUrlText(value: string): string {
-  return redactCapabilityPaths(value).replace(
-    URL_IN_TEXT,
-    (_match, prefix: string, candidate: string) => `${prefix}${sanitizeUrlTextCandidate(candidate)}`
+  return redactCapabilityPaths(value).replace(URL_IN_TEXT, candidate =>
+    sanitizeUrlTextCandidate(candidate)
   );
 }
 
@@ -150,13 +192,22 @@ export function sanitizeAnalyticsUrlText(value: string): string {
  * anchor fragment (`#top`) carries no pairs and is kept.
  */
 export function sanitizeAnalyticsFragment(fragment: string): string {
+  const queryStart = fragment.indexOf('?');
+  const route = queryStart === -1 ? '' : fragment.slice(0, queryStart);
+  if (
+    fragment.startsWith('/') ||
+    fragment.startsWith('!/') ||
+    (route !== '' && !route.includes('='))
+  ) {
+    const sanitizedRoute = redactCapabilityPaths(
+      queryStart === -1 ? fragment : fragment.slice(0, queryStart)
+    );
+    if (queryStart === -1 || isSensitivePath(sanitizedRoute)) return sanitizedRoute;
+    const sanitizedQuery = sanitizeSearchParams(fragment.slice(queryStart + 1));
+    return `${sanitizedRoute}${sanitizedQuery ? `?${sanitizedQuery}` : ''}`;
+  }
   if (!fragment.includes('=')) return fragment;
-  const sanitized = new URLSearchParams();
-  new URLSearchParams(fragment).forEach((value, key) => {
-    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return;
-    sanitized.append(key, value);
-  });
-  return sanitized.toString();
+  return sanitizeSearchParams(fragment);
 }
 
 /** A path with its own query and fragment sanitized. */
@@ -243,6 +294,6 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
       sanitizedSearch ? `?${sanitizedSearch}` : ''
     }${sanitizedFragment ? `#${sanitizedFragment}` : ''}`;
   } catch {
-    return value;
+    return sanitizeMalformedUrlCandidate(value);
   }
 }

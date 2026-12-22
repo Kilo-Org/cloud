@@ -2185,7 +2185,8 @@ jobs:
       # git-token, github-app, scim and session-sync suites read the STS test
       # fixture; kiloclaw runs the controller workspace's Vitest files;
       # kilo-mcp reads worker-utils; session-ingest reads the
-      # notifications and security-auto-analysis sources; UTS reads the web
+      # notifications and security-auto-analysis sources; uts-contracts and
+      # worker-uts-auth import app-shared/organizations; UTS reads the web
       # and STS sources; uts-feed reads UTS; and STS's repo suites import the secrets
       # modules of the other services. Widen a case when a suite starts
       # reading a workspace outside its closure.
@@ -2237,6 +2238,9 @@ jobs:
                 --filter 'cloudflare-session-sync...'
                 --filter 'user-data-export...'
               )
+              ;;
+            @kilocode/uts-contracts|@kilocode/worker-uts-auth)
+              args+=(--filter '@kilocode/app-shared...')
               ;;
             cloudflare-uts)
               args+=(

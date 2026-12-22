@@ -286,9 +286,9 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     # The suite runs one Playwright worker at a time, so four shards on the
-    # default runner keep the heavier shard's wall time within the workflow's
-    # budget. The pinned Playwright has a Chromium build for Ubuntu 24.04.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # medium 4-vCPU runner keep headed Chrome fast with 16 GB RAM headroom while
+    # cutting idle cores. The pinned Playwright has a Chromium build for Ubuntu 24.04.
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read

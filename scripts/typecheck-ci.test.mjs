@@ -1708,6 +1708,7 @@ test('workspace-tests installs the workspace closure plus the root project', () 
     'auto-routing-benchmark...',
     'cloudflare-sts...',
     'kiloclaw-controller...',
+    '@kilocode/app-shared...',
     '@kilocode/worker-utils...',
     'notifications...',
     'cloudflare-security-auto-analysis...',
@@ -1726,6 +1727,11 @@ test('workspace-tests installs the workspace closure plus the root project', () 
     install.run,
     /kiloclaw\)[\s\S]*?--filter 'kiloclaw-controller\.\.\.'[\s\S]*?;;/,
     'kiloclaw must install kiloclaw-controller for controller Vitest suites'
+  );
+  assert.match(
+    install.run,
+    /@kilocode\/uts-contracts\|@kilocode\/worker-uts-auth\)[\s\S]*?--filter '@kilocode\/app-shared\.\.\.'[\s\S]*?;;/,
+    'uts-contracts and worker-uts-auth must install app-shared'
   );
 });
 
@@ -2057,10 +2063,7 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   );
   assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4], 'four shards run');
   assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/4)');
-  assert.equal(
-    job['runs-on'],
-    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
-  );
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
   assert.match(run.run, /"--shard=\$SHARD\/4"/);

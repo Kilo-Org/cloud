@@ -339,6 +339,23 @@ export type BuildProfileConfigIndicatorStateInput = {
   hasRepoBindingError?: boolean;
 };
 
+export {
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  locateFrontmatterBlock,
+  parseSkillFrontmatter,
+  skillCompanionFileSegments,
+  acceptedSkillCompanionFiles,
+  skillCompanionFileIssues,
+  type FrontmatterDelimiter,
+  type FrontmatterBlock,
+  type SkillCompanionFileSpec,
+} from './skill-contract';
+
 /**
  * Copy-agnostic precedence state machine for the profile configuration
  * indicator shared by web and mobile. Layer ordering, unique profile-name

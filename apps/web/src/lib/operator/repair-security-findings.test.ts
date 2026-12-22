@@ -340,6 +340,58 @@ describe('runRepairSecurityFindingsBatch', () => {
       rename_skipped_repo_mismatch: 1,
     });
   });
+
+  it('dry-run matches apply for chained renames where an earlier rename vacates a target repo', async () => {
+    const ownerUserId = `op-repair-chain-${randomUUID()}`;
+    await seedUser(ownerUserId);
+
+    const midRow = await seedFinding({
+      owned_by_user_id: ownerUserId,
+      repo_full_name: 'acme/mid-repo',
+      source_id: '7',
+      status: 'fixed',
+    });
+    const startRow = await seedFinding({
+      owned_by_user_id: ownerUserId,
+      repo_full_name: 'acme/start-repo',
+      source_id: '7',
+      status: 'fixed',
+    });
+
+    const args = RepairSecurityFindingsArgsSchema.parse({
+      ownerUserId,
+      renames: [
+        {
+          findingId: midRow.id,
+          expectedRepoFullName: 'acme/mid-repo',
+          targetRepoFullName: 'acme/final-repo',
+          targetProviderRepositoryId: '2001',
+        },
+        {
+          findingId: startRow.id,
+          expectedRepoFullName: 'acme/start-repo',
+          targetRepoFullName: 'acme/mid-repo',
+          targetProviderRepositoryId: '2002',
+        },
+      ],
+    });
+
+    const preview = await runRepairSecurityFindingsBatch({ mode: 'dry-run', args, cursor: null });
+    expect(preview.counts).toMatchObject({
+      rename_requested: 2,
+      rename_eligible: 2,
+      rename_updated: 0,
+      rename_skipped_conflict: 0,
+    });
+
+    const applied = await runRepairSecurityFindingsBatch({ mode: 'apply', args, cursor: null });
+    expect(applied.counts).toMatchObject({
+      rename_requested: 2,
+      rename_eligible: 2,
+      rename_updated: 2,
+      rename_skipped_conflict: 0,
+    });
+  });
 });
 
 describe('POST /api/internal/operator/repair-security-findings', () => {

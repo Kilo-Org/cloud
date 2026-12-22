@@ -319,9 +319,10 @@ export async function runRepairSecurityFindingsBatch(
             eq(security_findings.status, 'open')
           )
         )
-        .returning({ id: security_findings.id });
+        .returning();
 
-      if (updated.length !== 1) {
+      const updatedRow = updated[0];
+      if (!updatedRow) {
         counts.close_skipped_concurrent_change += 1;
         continue;
       }
@@ -329,13 +330,13 @@ export async function runRepairSecurityFindingsBatch(
 
       await insertSecurityFindingAuditEvent(tx, {
         owner: auditOwner,
-        finding: { ...existing, status: 'ignored' },
+        finding: updatedRow,
         actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
         action: SecurityAuditLogAction.FindingStatusChange,
         occurredAt,
         eventKey: deriveSecurityFindingAuditEventKey([
           keyOwnerPart,
-          existing.id,
+          updatedRow.id,
           SecurityAuditLogAction.FindingStatusChange,
           'operator_withdrawn_cleanup',
           occurredAt,
@@ -345,8 +346,8 @@ export async function runRepairSecurityFindingsBatch(
         afterState: { status: 'ignored', reason_code: 'withdrawn' },
         metadata: {
           source: 'dependabot',
-          repo_full_name: existing.repo_full_name,
-          source_alert_number: existing.source_id,
+          repo_full_name: updatedRow.repo_full_name,
+          source_alert_number: updatedRow.source_id,
           reason: 'github_alert_withdrawn',
         },
       });

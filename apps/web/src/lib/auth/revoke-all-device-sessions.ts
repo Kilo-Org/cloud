@@ -7,7 +7,7 @@ import {
 } from '@kilocode/db/device-session-realtime-outbox';
 import { and, count, desc, eq, gt, inArray, isNull, isNotNull, lt, sql } from 'drizzle-orm';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { legacyDeliveryTokenCleanupCtes } from '@/lib/user/session-revocation';
+import { legacyDeliveryTokenCleanupCtes } from '../user/session-revocation';
 import {
   accumulateUnconfirmedDeviceClosures,
   closeDeviceSessionRealtimeConnections,

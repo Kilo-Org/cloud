@@ -754,7 +754,7 @@ export async function completeMint(
             ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
           ],
         };
-  let signed: SignedMint | Response;
+  let signed: SignedMint | Response | undefined;
   let idToken: string | undefined;
   const signWithIdToken = deps.signWithIdToken;
   if (flow === 'authorization_code' && oidcIndex !== -1 && signWithIdToken !== undefined) {
@@ -765,13 +765,17 @@ export async function completeMint(
       current,
       dpopJkt
     );
-    if (combined instanceof Response) {
-      signed = combined;
-    } else {
+    if (combined.status === 'signed') {
       signed = combined.signed;
       idToken = combined.idToken;
+    } else if (combined.status === 'error') {
+      signed = combined.response;
     }
-  } else {
+    // `unavailable`: fall through to separate signMany and signIdToken calls, so a mint Worker
+    // during a mixed-version rollout still works with an older signer object that lacks the
+    // combined RPC.
+  }
+  if (signed === undefined) {
     signed = await signMinted(deps, client, grantId, current, undefined, dpopJkt);
     if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
       const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
@@ -829,11 +833,17 @@ function withMintedSid(minted: Minted, grantId: string): Minted {
   };
 }
 
+type SignedWithIdTokenResult =
+  | { status: 'signed'; signed: SignedMint; idToken: string }
+  | { status: 'unavailable' }
+  | { status: 'error'; response: Response };
+
 /**
  * Signs the access tokens and the OIDC ID token of an authorization_code exchange in one Signer
  * DO RPC, so both share one signing key and kid. Claims the schema refuses (such as a client id
- * that is no URL) or a signer failure answers an error, which the code exchange turns into
- * `invalid_grant`.
+ * that is no URL) or a signer refusal answers an error, which the code exchange turns into
+ * `invalid_grant`; an unavailable signer answers `unavailable`, so the caller can fall back to
+ * separate `signMany` and `signIdToken` calls (an older signer during a rollout).
  */
 async function signMintedWithIdToken(
   deps: Pick<TokenDeps, 'config' | 'scopes'> & {
@@ -843,7 +853,7 @@ async function signMintedWithIdToken(
   grantId: string,
   minted: Minted,
   dpopJkt?: Uint8Array
-): Promise<{ signed: SignedMint; idToken: string } | Response> {
+): Promise<SignedWithIdTokenResult> {
   const prepared = await prepareAccessTokenClaims(
     deps,
     client,
@@ -852,7 +862,7 @@ async function signMintedWithIdToken(
     undefined,
     dpopJkt
   );
-  if (prepared instanceof Response) return prepared;
+  if (prepared instanceof Response) return { status: 'error', response: prepared };
   let baseClaims;
   try {
     baseClaims = idTokenBaseClaims(
@@ -865,12 +875,15 @@ async function signMintedWithIdToken(
     console.error(
       JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
     );
-    return oauthError('server_error', 500);
+    return { status: 'error', response: oauthError('server_error', 500) };
   }
   const result = await deps.signWithIdToken(grantId, prepared.claims, baseClaims);
-  if (result.status === 'unavailable') return temporarilyUnavailable();
-  if (result.status === 'misconfigured') return oauthError('server_error', 500);
+  if (result.status === 'unavailable') return { status: 'unavailable' };
+  if (result.status === 'misconfigured') {
+    return { status: 'error', response: oauthError('server_error', 500) };
+  }
   return {
+    status: 'signed',
     signed: { claims: prepared.claims, tokens: result.tokens, nowMs: prepared.nowMs },
     idToken: result.idToken,
   };

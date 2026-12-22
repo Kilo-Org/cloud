@@ -787,9 +787,13 @@ async function handleOtherOAuthRequest(
           ...secret,
           ...(sealKey === undefined ? {} : { sealKey }),
         });
-      return await (deps.withStoreScope === undefined
-        ? authorize()
-        : deps.withStoreScope(authorize));
+      // Only a GET may reuse the request's connection across the hand-off and issueCode phases:
+      // a POST consent form makes outbound STS/Web calls (organization membership,
+      // service-account creation, SSO starts) with no release hook, so it keeps dedicated
+      // per-operation connections.
+      return await (request.method === 'GET' && deps.withStoreScope !== undefined
+        ? deps.withStoreScope(authorize)
+        : authorize());
     }
     case UTS_PAR_PATH:
       return await handlePushedAuthorization(request, {

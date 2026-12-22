@@ -214,6 +214,68 @@ describe('/authorize identity-store connection reuse', () => {
     expect(queries.map(query => query.text)).toEqual(["SELECT 'handoff'", "SELECT 'grants'"]);
     expect(clients[0]?.ended).toBe(true);
   });
+
+  it('keeps a POST /authorize outside the reuse scope across its outbound calls', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession(CONNECTION_STRING, context);
+    const grants: GrantsAccess = work =>
+      session.access(async identityStore => {
+        await probe(identityStore, 'grants');
+        const store = {
+          issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+        } as unknown as GrantStore;
+        return await work(store);
+      });
+    let heldDuringOutbound = -1;
+    const handoff: AuthorizationHandoff = async request => {
+      expect(request.method).toBe('POST');
+      await session.access(async identityStore => {
+        await probe(identityStore, 'handoff');
+      });
+      // Simulates the outbound STS/Web calls a POST consent form makes (org membership,
+      // service-account creation, SSO starts): no identity-store connection is held open.
+      heldDuringOutbound = clients.filter(client => !client.ended).length;
+      return {
+        status: 'approved',
+        approval: {
+          clientKind: 'first_party',
+          accountId: 'oauth/user',
+          browserSessionId: null,
+          authTime: new Date(),
+          amr: ['passkey'],
+          orgId: null,
+        },
+      };
+    };
+    const deps = depsFor(session, grants, handoff);
+    const url = new URL(`${config.endpoints.issuer}/authorize`);
+    url.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: 'kilo-cli',
+      redirect_uri: 'http://127.0.0.1:4100/callback',
+      code_challenge: await s256Challenge(VERIFIER),
+      code_challenge_method: 'S256',
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      state: 'state-1',
+      dpop_jkt: Buffer.alloc(32, 1).toString('base64url'),
+    }).toString();
+    const response = await handleOAuthRequest(
+      new Request(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ confirmation: 'posted-form' }).toString(),
+      }),
+      '/authorize',
+      deps
+    );
+    expect(response?.status).toBe(302);
+    expect(response?.headers.get('Location')).toContain('code=');
+    await Promise.all(promises);
+    expect(heldDuringOutbound).toBe(0);
+    expect(clients.map(client => client.id)).toEqual([1, 2]);
+    expect(queries.map(query => query.text)).toEqual(["SELECT 'handoff'", "SELECT 'grants'"]);
+    expect(clients.every(client => client.ended)).toBe(true);
+  });
 });
 
 describe('OIDC completeMint signing RPC', () => {
@@ -300,5 +362,48 @@ describe('OIDC completeMint signing RPC', () => {
     expect(body.access_token).toBe('access-token');
     expect(body.id_token).toBe('id-token');
     expect(events).toEqual(['releaseStore', 'sign', 'signIdToken']);
+  });
+
+  it('falls back when the combined signer RPC is unavailable', async () => {
+    const events: string[] = [];
+    const response = await completeMint(
+      {
+        ...mintDeps(events, true),
+        signWithIdToken: async () => {
+          events.push('signWithIdToken');
+          return { status: 'unavailable' as const };
+        },
+      },
+      client,
+      grantId,
+      minted,
+      null,
+      'authorization_code'
+    );
+    expect(response.status).toBe(200);
+    const body = TokenResponseSchema.parse(await response.json());
+    expect(body.access_token).toBe('access-token');
+    expect(body.id_token).toBe('id-token');
+    expect(events).toEqual(['releaseStore', 'signWithIdToken', 'sign', 'signIdToken']);
+  });
+
+  it('does not fall back when the combined signer refuses the claims', async () => {
+    const events: string[] = [];
+    const response = await completeMint(
+      {
+        ...mintDeps(events, true),
+        signWithIdToken: async () => {
+          events.push('signWithIdToken');
+          return { status: 'misconfigured' as const, reason: 'invalid_claims' };
+        },
+      },
+      client,
+      grantId,
+      minted,
+      null,
+      'authorization_code'
+    );
+    expect(response.status).toBe(500);
+    expect(events).toEqual(['releaseStore', 'signWithIdToken']);
   });
 });

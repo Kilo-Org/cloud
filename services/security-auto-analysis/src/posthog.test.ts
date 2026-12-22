@@ -11,7 +11,10 @@ describe('trackSecurityAnalysisCompleted', () => {
     vi.stubGlobal('fetch', fetchSpy);
 
     await trackSecurityAnalysisCompleted({
-      env: { NEXT_PUBLIC_POSTHOG_KEY: 'phc_test' },
+      env: { NEXT_PUBLIC_POSTHOG_KEY: 'phc_test' } as unknown as Pick<
+        CloudflareEnv,
+        'NEXT_PUBLIC_POSTHOG_KEY'
+      >,
       findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       finding: {
         owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -70,7 +73,10 @@ describe('trackSecurityAnalysisCompleted', () => {
     vi.stubGlobal('fetch', fetchSpy);
 
     await trackSecurityAnalysisCompleted({
-      env: { NEXT_PUBLIC_POSTHOG_KEY: undefined },
+      env: { NEXT_PUBLIC_POSTHOG_KEY: undefined } as unknown as Pick<
+        CloudflareEnv,
+        'NEXT_PUBLIC_POSTHOG_KEY'
+      >,
       findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       finding: {
         owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -110,7 +116,10 @@ describe('trackSecurityAnalysisCompleted', () => {
     vi.stubGlobal('fetch', fetchSpy);
 
     await trackSecurityAnalysisCompleted({
-      env: { NEXT_PUBLIC_POSTHOG_KEY: '' },
+      env: { NEXT_PUBLIC_POSTHOG_KEY: '' } as unknown as Pick<
+        CloudflareEnv,
+        'NEXT_PUBLIC_POSTHOG_KEY'
+      >,
       findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       finding: {
         owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',

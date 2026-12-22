@@ -6,9 +6,13 @@ import {
   detectNewRefusalReason,
   detectRepetitionLoop,
   detectZeroSuccess,
-  DETECTOR_APL_TEMPLATES,
+  evaluateNewRefusalReason,
   evaluateReleaseDelta,
+  evaluateRepetitionLoop,
+  evaluateZeroSuccess,
   MAX_MECHANISM_CHARS,
+  newRefusalFingerprint,
+  refusalIdentity,
   refusalKey,
   trpcProcedureFromRoute,
 } from './detectors';
@@ -22,7 +26,7 @@ import {
   type SignalEventRow,
 } from './noise-filters';
 import { createClosedEpisode } from './episode-machine';
-import { buildWebhookPayload } from './shadow-runner';
+import { buildWebhookPayload } from './runner';
 
 const T0 = 1_700_000_000_000;
 
@@ -99,9 +103,9 @@ describe('route normalization', () => {
       '/api/cron/dispatch-bouncer-credit-event-outbox'
     );
     // A dotless segment after `trpc` gets no camelCase allowance: token
-    // shapes redact through the normal rule, plain lowercase words survive.
-    expect(normalizeRoute('/api/trpc/aB3dE9xQ')).toBe('/api/trpc/[param]');
-    expect(normalizeRoute('/api/trpc/aBcDeFgHiJkLmNoPqRsT')).toBe('/api/trpc/[param]');
+    // shapes collapse to `[procedure]`, plain lowercase words survive.
+    expect(normalizeRoute('/api/trpc/aB3dE9xQ')).toBe('/api/trpc/[procedure]');
+    expect(normalizeRoute('/api/trpc/aBcDeFgHiJkLmNoPqRsT')).toBe('/api/trpc/[procedure]');
     expect(normalizeRoute('/api/trpc/health')).toBe('/api/trpc/health');
     // Digits split across separators still add up outside tRPC.
     expect(normalizeRoute('/accounts/acct-123-456-789/view')).toBe('/accounts/[param]/view');
@@ -256,7 +260,7 @@ describe('detectNewRefusalReason', () => {
       event: 'sign_in_settled',
       reason: 'known',
     });
-    const prior = new Set([refusalKey(rows[0] as SignalEventRow)]);
+    const prior = new Set([refusalIdentity('api', refusalKey(rows[0] as SignalEventRow))]);
     expect(detectNewRefusalReason(rows, { priorRefusalKeys: prior, windowMinutes: 60 })).toEqual(
       []
     );
@@ -372,38 +376,106 @@ describe('evaluateReleaseDelta', () => {
   });
 });
 
-describe('DETECTOR_APL_TEMPLATES', () => {
-  it('provides a replayable template per row detector with no baked-in dataset', () => {
-    for (const template of Object.values(DETECTOR_APL_TEMPLATES)) {
-      expect(template.apl).toContain('{dataset}');
-      expect(template.windowMinutes).toBeGreaterThan(0);
+describe('tRPC procedure labels', () => {
+  it('keeps only registered-name shapes and builds evidence from the canonical label', () => {
+    const EMAIL = 'jane.doe@example.com';
+    const TOKEN = 'tok_9f8e7d6c5b4a3210fedcba98';
+    const JWT_PART = 'eyJhbGciOiJIUzI1NiJ9';
+    expect(normalizeRoute(`/app-shell/api/trpc/${EMAIL}`)).toBe('/app-shell/api/trpc/[procedure]');
+    expect(normalizeRoute(`/api/trpc/user.get,${TOKEN}`)).toBe('/api/trpc/user.get,[procedure]');
+    expect(normalizeRoute(`/api/trpc/${encodeURIComponent('user.get')}x%40y`)).toBe(
+      '/api/trpc/[procedure]'
+    );
+    expect(normalizeRoute(`/api/trpc/user.${'a'.repeat(130)}`)).toBe('/api/trpc/[procedure]');
+    expect(normalizeRoute('/app-shell/api/trpc/cliSessionsV2.list')).toBe(
+      '/app-shell/api/trpc/cliSessionsV2.list'
+    );
+
+    const findings = evaluateNewRefusalReason(
+      [EMAIL, TOKEN, JWT_PART].map(label => ({
+        route: `/app-shell/api/trpc/${label}`,
+        status: 403,
+        failCount: 10,
+        distinctActors: 4,
+        peakWindowActors: 4,
+      })),
+      { priorRefusalKeys: new Set(), windowMinutes: 60 }
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence.route).toBe('/app-shell/api/trpc/[procedure]');
+    expect(findings[0]?.mechanism).toBe(
+      'new_refusal:route:/app-shell/api/trpc/[procedure]|status:403|code:'
+    );
+  });
+});
+
+describe('new-refusal identity', () => {
+  it('matches an active episode on its own surface whatever the row order', () => {
+    const route = '/api/shared';
+    const aggregate = { route, status: 403, failCount: 10, distinctActors: 4, peakWindowActors: 4 };
+    const key = refusalKey({ route, status: 403 });
+    const apiFingerprint = newRefusalFingerprint('api', key);
+    const context = {
+      priorRefusalKeys: new Set([refusalIdentity('api', key), refusalIdentity('gateway', key)]),
+      activeFingerprints: new Set([apiFingerprint]),
+      windowMinutes: 60,
+    };
+    for (const rows of [
+      [
+        { ...aggregate, surface: 'gateway' as const },
+        { ...aggregate, surface: 'api' as const },
+      ],
+      [
+        { ...aggregate, surface: 'api' as const },
+        { ...aggregate, surface: 'gateway' as const },
+      ],
+    ]) {
+      expect(evaluateNewRefusalReason(rows, context).map(finding => finding.fingerprint)).toEqual([
+        apiFingerprint,
+      ]);
     }
-    expect(Object.keys(DETECTOR_APL_TEMPLATES).sort()).toEqual([
-      'new_refusal_reason',
-      'release_delta',
-      'repetition_loop',
-      'zero_success',
-    ]);
+  });
+});
+
+describe('aggregate evaluators', () => {
+  it('never sums actor counts of raw routes that normalize to one key', () => {
+    // Two raw paths, two failing actors each: the same actor can sit in both,
+    // so the merged key holds at least two actors, not four.
+    const aggregate = { method: 'POST', okCount: 0, failCount: 10, failingActors: 2 };
+    const worked = new Set([servedKey('POST', '/api/orgs/[id]/members')]);
+    expect(
+      evaluateZeroSuccess(
+        [
+          { ...aggregate, route: '/api/orgs/12345/members' },
+          { ...aggregate, route: '/api/orgs/67890/members' },
+        ],
+        { workedPrior7d: worked, windowMinutes: 15 }
+      )
+    ).toEqual([]);
+    const [finding] = evaluateZeroSuccess(
+      [
+        { ...aggregate, route: '/api/orgs/12345/members', failingActors: 3 },
+        { ...aggregate, route: '/api/orgs/67890/members' },
+      ],
+      { workedPrior7d: worked, windowMinutes: 15 }
+    );
+    expect(finding?.evidence).toMatchObject({ distinctActors: 3, failCount: 20 });
+    expect(finding?.evidence.route).toBe('/api/orgs/[id]/members');
   });
 
-  it('converts _time to epoch milliseconds (not the inverted conversion)', () => {
-    for (const template of Object.values(DETECTOR_APL_TEMPLATES)) {
-      expect(template.apl).toContain(
-        "timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01)))"
-      );
-      expect(template.apl).not.toContain('unixtime_milliseconds_todatetime');
-    }
-  });
-
-  it('projects the noise-filter columns in every template', () => {
-    for (const [detectorId, template] of Object.entries(DETECTOR_APL_TEMPLATES)) {
-      expect(template.apl, detectorId).toContain('wafAction=wafAction');
-      expect(template.apl, detectorId).toContain('botFlagged=false');
-      expect(template.apl, detectorId).toContain('bouncerFlagged=false');
-      expect(template.apl, detectorId).toContain('synthetic=synthetic');
-      expect(template.apl, detectorId).toContain('surface=surface');
-      expect(template.apl, detectorId).not.toContain('userAgent');
-    }
+  it('counts a looping actor once across raw routes that normalize to one key', () => {
+    const loop = { method: 'GET', okCount: 0, failCount: 40, looping: true };
+    const aggregates = [
+      { ...loop, route: '/api/chat/111111/messages', actorId: 'a' },
+      { ...loop, route: '/api/chat/222222/messages', actorId: 'a' },
+      { ...loop, route: '/api/chat/333333/messages', actorId: 'b' },
+    ];
+    expect(evaluateRepetitionLoop(aggregates, { windowMinutes: 10 })).toEqual([]);
+    const [finding] = evaluateRepetitionLoop(
+      [...aggregates, { ...loop, route: '/api/chat/444444/messages', actorId: 'c' }],
+      { windowMinutes: 10 }
+    );
+    expect(finding?.evidence).toMatchObject({ distinctActors: 3, failCount: 160 });
   });
 });
 

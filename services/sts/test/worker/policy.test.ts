@@ -2045,6 +2045,8 @@ secrets: [APP_TWO_SECRET]
       'O11Y_SLACK_WEBHOOK_PAGE',
       'O11Y_SLACK_WEBHOOK_TICKET',
       'O11Y_CF_CONTAINERS_API_TOKEN',
+      'O11Y_AXIOM_QUERY_TOKEN',
+      'KWF_O11Y_INTAKE_TOKEN',
     ];
     expect(o11y?.secrets).toEqual([...o11ySharedSecrets, 'CF_ANALYTICS_ENGINE_TOKEN']);
     const auditRelay = policyIndex.get('production', 'audit-relay');

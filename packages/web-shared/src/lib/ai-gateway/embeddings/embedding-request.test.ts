@@ -86,21 +86,15 @@ describe('buildUpstreamBody', () => {
     }
   );
 
-  it.each([
-    ['plugins', [{ id: 'web' }]],
-    ['tools', [{ type: 'function' }]],
-    ['tool_choice', 'auto'],
-    ['route', 'fallback'],
-    ['unknown_field', 'value'],
-  ])('should strip unsupported caller %s field', (field, value) => {
-    const result = buildUpstreamBody({
-      model: 'openai/text-embedding-3-small',
+  it('preserves new provider fields when removing fixed dimensions', () => {
+    const request = {
+      model: 'mistralai/mistral-embed-2312',
       input: 'hello',
-      [field]: value,
-    });
+      provider: { order: ['Mistral'], future_option: { enabled: false } },
+      future_field: [{ value: 0 }],
+    };
 
-    expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
-    expect(result).not.toHaveProperty(field);
+    expect(buildUpstreamBody({ ...request, dimensions: 1024 })).toEqual(request);
   });
 
   it('should strip client providerOptions', () => {

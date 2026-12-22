@@ -26,7 +26,7 @@ let terminals: SandboxTerminals;
 
 function startTerminals(
   limits: ConstructorParameters<typeof SandboxTerminals>[0]['limits'] = {},
-  killGraceMs = 200
+  killGraceMs = 2_000
 ) {
   terminals = new SandboxTerminals({
     workload: {
@@ -346,7 +346,7 @@ describe('SandboxTerminals', () => {
   });
 
   it('kills a SIGHUP-ignoring shell session on closeAll before resolving', async () => {
-    startTerminals();
+    startTerminals({}, 200);
     const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
       crypto.randomUUID()
     );
@@ -433,7 +433,7 @@ describe('SandboxTerminals', () => {
   );
 
   it('kills a SIGHUP-ignoring shell session at the lifetime cap', async () => {
-    startTerminals({ maxLifetimeMs: 1500 });
+    startTerminals({ maxLifetimeMs: 1500 }, 200);
     const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
       crypto.randomUUID()
     );

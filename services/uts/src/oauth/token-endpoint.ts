@@ -783,8 +783,8 @@ async function signIdToken(
         : { ...minted.oidc, sid: grantId },
   };
   const nowSeconds = Math.floor(signed.nowMs / 1000);
-  // A client that asked for `ES384` in its metadata document gets that key; every other client gets
-  // the signer's current token key, whose algorithm the access token just signed names.
+  // A client whose metadata document names an algorithm gets that one or no token; every other
+  // client gets the signer's current token key, whose algorithm the access token just signed names.
   const requestedAlg = minted.oidc?.signedResponseAlg;
   const options = requestedAlg === undefined ? undefined : { alg: requestedAlg };
   const expectedAlg = requestedAlg ?? signingAlgOfJwt(signed.tokens[0]);
@@ -803,7 +803,7 @@ async function signIdToken(
   if (result.status === 'unavailable') return temporarilyUnavailable();
   if (result.status === 'misconfigured') return oauthError('server_error', 500);
   if (requestedAlg !== undefined) {
-    logLegacyAlgUsed('id_token', clientId);
+    if (requestedAlg === 'ES384') logLegacyAlgUsed('id_token', clientId);
     return result.token;
   }
   // If the signer rotated between `signMany` (access token) and `signIdToken` (EdDSA ↔ ML-DSA-87),

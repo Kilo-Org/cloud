@@ -48,6 +48,10 @@ export type UtsSigningAlg = (typeof UTS_SIGNING_ALGS)[number];
 export const UTS_ID_TOKEN_SIGNING_ALGS = ['ML-DSA-87', 'ES384', 'EdDSA'] as const;
 export type IdTokenSigningAlg = (typeof UTS_ID_TOKEN_SIGNING_ALGS)[number];
 
+/** The algorithms a client document can ask for by `id_token_signed_response_alg`. */
+export const UTS_CLIENT_ID_TOKEN_ALGS = ['ML-DSA-87', 'ES384'] as const;
+export type ClientIdTokenAlg = (typeof UTS_CLIENT_ID_TOKEN_ALGS)[number];
+
 export function isIdTokenSigningAlg(alg: unknown): alg is IdTokenSigningAlg {
   return typeof alg === 'string' && (UTS_ID_TOKEN_SIGNING_ALGS as readonly string[]).includes(alg);
 }

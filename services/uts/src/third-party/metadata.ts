@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
+import { UTS_CLIENT_ID_TOKEN_ALGS, type ClientIdTokenAlg } from '../keys/ed25519';
 import * as limits from './limits';
 export * from './limits';
 
@@ -451,7 +452,7 @@ export function backchannelLogoutUriOfDocument(document: unknown): string | null
   return typeof uri === 'string' && backchannelLogoutUrlProblem(uri) === null ? uri : null;
 }
 
-const ServedIdTokenAlgSchema = z.enum(['ML-DSA-87', 'ES384']).nullish();
+const ServedIdTokenAlgSchema = z.enum(UTS_CLIENT_ID_TOKEN_ALGS).nullish();
 
 /**
  * Whether UTS signs ID Tokens with a document's `id_token_signed_response_alg`, or the document
@@ -461,19 +462,23 @@ export function servesIdTokenAlg(value: unknown): boolean {
   return ServedIdTokenAlgSchema.safeParse(value).success;
 }
 
-const Es384ClientSchema = z.looseObject({ id_token_signed_response_alg: z.literal('ES384') });
+const SignedResponseAlgDocumentSchema = z.looseObject({
+  id_token_signed_response_alg: z.enum(UTS_CLIENT_ID_TOKEN_ALGS),
+});
 
 /**
- * `ES384` when a stored client metadata document asks for it, else undefined: the default algorithm.
- * A document that names an algorithm UTS does not serve also gives undefined; it gets no ID Token.
+ * The algorithm a stored client metadata document asks for, else undefined: the signer's current
+ * token key, whatever its algorithm. A document that names an algorithm UTS does not serve also
+ * gives undefined; it gets no ID Token.
  */
-export function signedResponseAlgOfDocument(document: unknown): 'ES384' | undefined {
-  return Es384ClientSchema.safeParse(document).data?.id_token_signed_response_alg;
+export function signedResponseAlgOfDocument(document: unknown): ClientIdTokenAlg | undefined {
+  return SignedResponseAlgDocumentSchema.safeParse(document).data?.id_token_signed_response_alg;
 }
 
 /**
- * The `post_logout_redirect_uris` of a stored client metadata document, or undefined when it names
- * none. A stored value that does not validate registers no return at all.
+ * The `post_logout_redirect_uris` of a stored client metadata document, or undefined when `value`
+ * is null or undefined: the document has no such member. A stored value that does not validate
+ * registers no return at all; a caller passes an explicit JSON `null` as `false`.
  */
 export function postLogoutRedirectUrisOfDocument(value: unknown): string[] | undefined {
   if (value === null || value === undefined) return undefined;

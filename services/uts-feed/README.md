@@ -7,8 +7,13 @@ Frankfurt is served near itself.
 ## Key set
 
 `GET /.well-known/jwks.json` serves the UTS JWKS: the current and next key of all 16 signer objects
-(32 token keys) and of the 2 feed objects (4 feed keys), plus, for 1 hour and 10 minutes after each
-rotation, the key that retired (54 keys right after every object rotates together).
+(32 token keys and 32 `ES384` OIDC keys) and of the 2 feed objects (4 feed keys), 68 keys in all,
+plus, for 1 hour and 10 minutes after each rotation, the key that retired (102 keys right after
+every object rotates together).
+
+The mint Worker lists the `uts-oidc-` keys only for a feed Worker that asks with `oidcAlgs`. Deploy
+this Worker before `services/uts`, so that the key set lists those keys before any `ES384` token is
+issued. An earlier mint Worker ignores the request and answers without them.
 
 - `Cache-Control: max-age=<at most 300>, stale-if-error=<at most 86400>` (design 5.7), with two
   ages in whole seconds beside it:

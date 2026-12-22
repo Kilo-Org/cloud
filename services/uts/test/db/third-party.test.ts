@@ -1298,7 +1298,7 @@ it('reads the ID Token algorithm from the client document, and narrows openid em
   };
   const optedIn = await exchange('ES384');
   expect(optedIn.oidc?.signedResponseAlg).toBe('ES384');
-  expect((await exchange('ML-DSA-87')).oidc).not.toHaveProperty('signedResponseAlg');
+  expect((await exchange('ML-DSA-87')).oidc?.signedResponseAlg).toBe('ML-DSA-87');
   expect((await exchange(undefined)).oidc).not.toHaveProperty('signedResponseAlg');
 
   const rotated = sha256(token());

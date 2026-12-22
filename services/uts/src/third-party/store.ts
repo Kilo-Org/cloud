@@ -315,7 +315,8 @@ const clientFields = {
   status: thirdPartyClients.status,
   name: thirdPartyClients.clientName,
   redirectUris: thirdPartyClients.redirectUris,
-  postLogoutRedirectUris: sql<unknown>`${thirdPartyClients.document} -> 'post_logout_redirect_uris'`,
+  // An explicit JSON `null` reads as `false`, so SQL NULL means only that the member is absent.
+  postLogoutRedirectUris: sql<unknown>`coalesce(nullif(${thirdPartyClients.document} -> 'post_logout_redirect_uris', 'null'::jsonb), CASE WHEN ${thirdPartyClients.document} ? 'post_logout_redirect_uris' THEN 'false'::jsonb END)`,
   idTokenAlg: sql<unknown>`${thirdPartyClients.document} -> 'id_token_signed_response_alg'`,
   etag: thirdPartyClients.etag,
   fetchedAt: thirdPartyClients.fetchedAt,
@@ -388,7 +389,7 @@ function cachedClient(
     'status' | 'redirectUris' | 'etag' | 'fetchedAt' | 'cacheSeconds'
   > & {
     name: string;
-    /** The document's `post_logout_redirect_uris` as stored. */
+    /** The document's `post_logout_redirect_uris`: null when absent, false for a JSON `null`. */
     postLogoutRedirectUris: unknown;
     /** The document's `id_token_signed_response_alg` as stored. */
     idTokenAlg: unknown;
@@ -536,7 +537,10 @@ function identityStoreThirdPartyWithRunner(
             status: 'active',
             name: metadata.client_name,
             redirectUris: metadata.redirect_uris,
-            postLogoutRedirectUris: metadata.post_logout_redirect_uris,
+            postLogoutRedirectUris:
+              metadata.post_logout_redirect_uris === null
+                ? false
+                : metadata.post_logout_redirect_uris,
             idTokenAlg: metadata.id_token_signed_response_alg,
             authorizationCode:
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,

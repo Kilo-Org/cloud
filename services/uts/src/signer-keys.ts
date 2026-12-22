@@ -30,9 +30,11 @@ import {
 } from './account/bearer';
 import {
   UTS_FEED_DO_CLASS,
+  UTS_KEY_SET_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
   doRpcAuthParam,
   feedRpcIdentity,
+  keySetRpcIdentity,
   mintDoRpcAuth,
   signerRpcIdentity,
 } from './dos/rpc-auth';
@@ -232,6 +234,44 @@ export function newSignerKeysCache(): SignerKeysCache {
     stored: { signers: null, feeds: null },
     copy: null,
     read: { status: 'idle' },
+  };
+}
+
+/** `answers` without the signer keys whose kid is in `kids`. */
+export function withoutKids(answers: SignerAnswers, kids: ReadonlySet<string>): SignerAnswers {
+  if (kids.size === 0) return answers;
+  return {
+    signers: answers.signers.map(answer =>
+      answer.status === 'fulfilled' && answer.value.status === 'ok'
+        ? {
+            ...answer,
+            value: { ...answer.value, keys: answer.value.keys.filter(key => !kids.has(key.kid)) },
+          }
+        : answer
+    ),
+    feeds: answers.feeds,
+  };
+}
+
+/** Drops one signer `kid` from a shard's held keys and copy; read times stay. */
+export function evictKid(cache: SignerKeysCache, kid: string): void {
+  const keep = (keys: UtsPublicJwk[]) => keys.filter(key => key.kid !== kid);
+  cache.held = {
+    ...cache.held,
+    signers: cache.held.signers.map(entry =>
+      entry === null ? null : { ...entry, keys: keep(entry.keys) }
+    ),
+  };
+  if (cache.copy === null) return;
+  const { answer, readAt } = cache.copy;
+  cache.copy = {
+    readAt,
+    answer: {
+      ...answer,
+      signers: answer.signers.map(entry =>
+        entry.status === 'ok' ? { ...entry, keys: keep(entry.keys) } : entry
+      ),
+    },
   };
 }
 
@@ -655,6 +695,41 @@ export async function readKeySetShard(
     return { status: 'misconfigured' };
   }
   return { status: 'answered', answer: result.answer };
+}
+
+/**
+ * Drops one removed `ES384` OIDC `kid` from all 8 key-set shards. Any shard can hold it, and
+ * storage outlives the shard's instance, so a shard that did not confirm throws and the caller
+ * retries.
+ */
+export async function evictOidcKidFromShards(
+  env: Env,
+  config: UtsConfig,
+  ctx: SecretsExecutionContext | undefined,
+  kid: string
+): Promise<void> {
+  const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
+  const results = await Promise.allSettled(
+    Array.from({ length: KEY_SET_SHARD_COUNT }, async (_, shard) => {
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_KEY_SET_DO_CLASS,
+          method: 'evictOidcKid',
+          object: keySetRpcIdentity(config, shard),
+        })
+      );
+      if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
+      const result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).evictOidcKid(kid, auth))
+      );
+      if (result.status !== 'evicted') throw new Error(`answered ${result.status}`);
+    })
+  );
+  const failed = results.flatMap((result, shard) =>
+    result.status === 'rejected' ? [`shard ${shard}: ${String(result.reason)}`] : []
+  );
+  if (failed.length > 0) throw new Error(failed.join('; '));
 }
 
 const isolateCopies = new WeakMap<UtsConfig, Map<string, AccessTokenKeyCopy>>();

@@ -397,7 +397,7 @@ describe('metadata fetch', () => {
   });
 
   it.each([
-    ['ML-DSA-87', undefined],
+    ['ML-DSA-87', 'ML-DSA-87'],
     ['ES384', 'ES384'],
     [undefined, undefined],
   ])('accepts id_token_signed_response_alg %s', async (alg, signed) => {
@@ -462,6 +462,8 @@ describe('metadata fetch', () => {
     expect(postLogoutRedirectUrisOfDocument(uris)).toEqual(uris);
     expect(postLogoutRedirectUrisOfDocument([])).toEqual([]);
     expect(postLogoutRedirectUrisOfDocument(null)).toBeUndefined();
+    // The store reads an explicit JSON `null` as `false`: named, but no usable list.
+    expect(postLogoutRedirectUrisOfDocument(false)).toEqual([]);
   });
 
   it('accepts a published key set of public keys', async () => {

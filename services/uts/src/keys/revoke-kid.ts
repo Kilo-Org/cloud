@@ -3,6 +3,7 @@ import {
   RevokeKidRequestSchema,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  signerOfOidcKid,
   signerOfSignerKid,
 } from '@kilocode/uts-contracts';
 import type { RemoveKidResult } from '../dos/UtsSignerDO';
@@ -31,6 +32,10 @@ import type { KidRemoval } from './lifecycle';
  * confirmation UI migrates (dual-accept), but the route logs
  * `uts.keys.revoke_kid.unbound_staff_token` for every such call so the migration stays visible.
  *
+ * An OIDC key also leaves every key-set shard's held keys, since relying parties read the key set
+ * and never the feed: a shard would otherwise publish it for up to 24 hours of a signer failure.
+ * A shard that did not confirm answers 503, after the record and the publish.
+ *
  * The signer object removes the key at once (so nothing signs under it again); the identity store
  * then records the feed entry and the audit row that names the operator, in one transaction, and
  * the feed publishes the entry. The order is fail-closed: a signer that cannot be called, a
@@ -45,6 +50,8 @@ export type RevokeKidDeps = {
   staff: (authorization: string | null) => Promise<StaffCheck>;
   /** The signer object's `removeKid`; a deploy error or an unknown `kid` answers without a write. */
   removeKid: (kid: string) => Promise<RemoveKidResult>;
+  /** Drops a removed OIDC key from every key-set shard; throws unless all confirm. */
+  evictOidcKid: (kid: string) => Promise<void>;
   /** The revocation row and its audit row, one transaction. */
   record: (
     kid: string,
@@ -122,6 +129,15 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   if (removed.status === 'unknown_kid') {
     return jsonResponse({ error: 'unknown_kid' }, 404);
   }
+  let evicted = true;
+  if (signerOfOidcKid(kid) !== null) {
+    try {
+      await deps.evictOidcKid(kid);
+    } catch (error) {
+      logFailure('uts.keys.revoke_kid.evict_failed', { kid, signer, error: String(error) });
+      evicted = false;
+    }
+  }
   let entries: FeedEntry[];
   try {
     entries = await deps.record(kid, removed.removal, {
@@ -140,6 +156,7 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
     logFailure('uts.keys.revoke_kid.unpublished', { kid, signer, outcome: published });
     return retryLater(5);
   }
+  if (!evicted) return retryLater(5);
   console.log(
     JSON.stringify({
       event: 'uts.keys.revoke_kid',

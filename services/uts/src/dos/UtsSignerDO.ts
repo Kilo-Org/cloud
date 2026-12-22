@@ -19,7 +19,12 @@ import {
   UTS_TOKEN_TYPE,
   type SignableClaims,
 } from '../keys/claims';
-import { generateEs384OidcKey, generateSigningKey, importSigningKey } from '../keys/ed25519';
+import {
+  generateEs384OidcKey,
+  generateSigningKey,
+  importSigningKey,
+  type ClientIdTokenAlg,
+} from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
@@ -69,7 +74,8 @@ export type SignRefusal =
   | 'environment_mismatch'
   | 'issued_at_out_of_range'
   | 'already_expired'
-  | 'expires_too_late';
+  | 'expires_too_late'
+  | 'alg_mismatch';
 
 /**
  * A refused object (wrong name or jurisdiction) answers every call with `misconfigured`: a deploy
@@ -154,9 +160,10 @@ export type RemoveKidResult =
 
 /**
  * Relying-party signing options. Without `alg` the token is signed under the signer's current token
- * key (`ML-DSA-87`); `ES384` signs under its separate OIDC key, for a client that opted in.
+ * key, `ML-DSA-87` or the last `EdDSA` one; `ML-DSA-87` refuses (`alg_mismatch`) while that key is
+ * `EdDSA`, and `ES384` signs under the separate OIDC key.
  */
-export type RelyingPartySignOptions = { alg?: 'ES384' };
+export type RelyingPartySignOptions = { alg?: ClientIdTokenAlg };
 
 type Loaded = { state: SignerState; signingKey: CryptoKey };
 
@@ -402,6 +409,9 @@ export class UtsSignerDO extends DurableObject<Env> {
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const { state, signingKey } = options?.alg === 'ES384' ? phase.oidc : phase;
     const { kid, publicJwk } = state.current;
+    if (options?.alg !== undefined && publicJwk.alg !== options.alg) {
+      return { status: 'refused', reason: 'alg_mismatch' };
+    }
     const token = await new SignJWT(admission.claims)
       .setProtectedHeader({ alg: publicJwk.alg, typ: kind.typ, kid })
       .sign(signingKey);

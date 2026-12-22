@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { backchannelLogoutOutbox, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
+import type { ClientIdTokenAlg } from '../keys/ed25519';
 import {
   backchannelLogoutUriOfDocument,
   signedResponseAlgOfDocument,
@@ -49,8 +50,8 @@ export type ClaimedBackchannelLogout = {
   clientActive?: boolean;
   /** Current validated `backchannel_logout_uri` from the client's cached document, if active. */
   currentLogoutUri?: string | null;
-  /** `ES384` when the client's cached document asks for it now. */
-  signedResponseAlg?: 'ES384';
+  /** The algorithm the client's cached document asks for now. */
+  signedResponseAlg?: ClientIdTokenAlg;
 };
 
 export type SettleBackchannelLogoutResult =

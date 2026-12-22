@@ -64,7 +64,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
     }
   });
 
-  it('asks for ES384 only for a client that opted in, and logs each such token once signed', async () => {
+  it('asks for the algorithm the client names, and logs each ES384 token once signed', async () => {
     const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
       const target = {
@@ -84,6 +84,10 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       };
       await sendBackchannelLogout(target, deps);
       expect(signLogoutToken.mock.lastCall?.[1]).toBeUndefined();
+      expect(logs).not.toHaveBeenCalled();
+
+      await sendBackchannelLogout({ ...target, signedResponseAlg: 'ML-DSA-87' }, deps);
+      expect(signLogoutToken.mock.lastCall?.[1]).toEqual({ alg: 'ML-DSA-87' });
       expect(logs).not.toHaveBeenCalled();
 
       const optedIn = { ...target, signedResponseAlg: 'ES384' as const };

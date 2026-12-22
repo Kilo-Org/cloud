@@ -103,6 +103,48 @@ describe('SignerKeys entrypoint reads', () => {
     expect(await keyTypes({ oidcAlgs: false })).toEqual(new Set(['AKP']));
   });
 
+  it('evicts an OIDC key only for an authorized caller, also from a read that still lists it', async () => {
+    const shard = getKeySetShardStub(env, config, 0);
+    await runInDurableObject(shard, async (instance: UtsKeySetDO) => {
+      const allKids = async () => {
+        const read = await instance.signerKeys({ oidcAlgs: true });
+        if (read.status !== 'ok') throw new Error(`answered ${read.status}`);
+        return read.answer.signers.flatMap(entry =>
+          entry.status === 'ok' ? entry.keys.map(key => key.kid) : []
+        );
+      };
+      const before = await allKids();
+      const oidcKid = before.find(kid => kid.startsWith('uts-oidc-'));
+      const tokenKid = before.find(kid => kid.startsWith('uts-token-'));
+      if (oidcKid === undefined || tokenKid === undefined) throw new Error('keys are missing');
+      const unauthorized = { status: 'refused', reason: 'unauthorized' };
+      expect(await instance.evictOidcKid(oidcKid)).toEqual(unauthorized);
+      expect(
+        await instance.evictOidcKid(oidcKid, fixtureRpcAuth('keyset', 'evictOidcKid', 1))
+      ).toEqual(unauthorized);
+      const auth = fixtureRpcAuth('keyset', 'evictOidcKid', 0);
+      expect(await instance.evictOidcKid(tokenKid, auth)).toEqual({
+        status: 'refused',
+        reason: 'invalid_kid',
+      });
+      expect(await allKids()).toEqual(before);
+
+      expect(await instance.evictOidcKid(oidcKid, auth)).toEqual({ status: 'evicted' });
+      const after = before.filter(kid => kid !== oidcKid);
+      expect(await allKids()).toEqual(after);
+      // The signer still lists the key, as a read that was in flight at the removal does.
+      const later = Date.now() + SIGNER_KEYS_COPY_MS + 1_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+      try {
+        expect(await allKids()).toEqual(after);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    // Its held keys carry a read time ahead of the clock, which would outrank later reads.
+    await runInDurableObject(shard, (_instance, state) => state.storage.deleteAll());
+  });
+
   it('disposes an RPC result that fails validation', async () => {
     const dispose = vi.fn();
     const binding = { signerKeys: async () => ({ [Symbol.dispose]: dispose }) };

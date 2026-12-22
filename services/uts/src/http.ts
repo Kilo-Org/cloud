@@ -66,7 +66,7 @@ import {
   signerOfSignerKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { shardAccessTokenKeys } from './signer-keys';
+import { evictOidcKidFromShards, shardAccessTokenKeys } from './signer-keys';
 import {
   UTS_SIGNER_DO_CLASS,
   doRpcAuthParam,
@@ -1349,6 +1349,7 @@ async function handleMintRequest(
           clearTimeout(timer);
         }
       },
+      evictOidcKid: kid => evictOidcKidFromShards(env, config, ctx, kid),
       record: (kid, removal, staff) =>
         withIdentityStore(
           setup.operatorConnectionString,

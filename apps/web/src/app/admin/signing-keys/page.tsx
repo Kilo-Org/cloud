@@ -29,6 +29,9 @@ type RevokeResult = {
 };
 
 function resultMessage(result: RevokeResult): string {
+  if (result.kid.startsWith('uts-oidc-')) {
+    return `Removed ${result.kid} from signer ${result.signer} and the key set. OIDC clients stop trusting it when they next fetch the key set.`;
+  }
   return `Removed ${result.kid} from signer ${result.signer}. Verifiers reject tokens it signed until ${new Date(result.revokeUntil).toLocaleString()}.`;
 }
 

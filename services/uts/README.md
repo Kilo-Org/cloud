@@ -76,7 +76,9 @@ Each object:
   `uts-oidc-<signer>-<RFC 7638 thumbprint>` and rotated on the same schedule. They sign only the ID
   and Logout Tokens of a client whose metadata document names
   `id_token_signed_response_alg: ES384`; every other token is signed with a token key.
-  `publicKeys` returns them only to a caller that asks with `oidcAlgs`;
+  `publicKeys` returns them only to a caller that asks with `oidcAlgs`. The emergency removal of one
+  also drops it from the held keys of every key-set shard (`evictOidcKid`), because relying parties
+  read only the key set, never the revocation feed;
 - signs with `sign(claims)`: a compact JWS with header `alg: EdDSA`, `typ: at+jwt`, `kid`. It refuses
   a claim set with another issuer or environment, an `iat` more than 60 seconds from now, an `exp`
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.
@@ -316,7 +318,8 @@ when a check fails. Both stop their Workers when they end, also on SIGINT (exit 
 (exit 143).
 
 `scripts/keyset-e2e.ts` starts the mint and feed Workers under `wrangler dev`, in one persisted
-state directory, and runs the key-set proof: 36 keys with `Age` and `Kilo-Key-Set-Oldest-Age`
+state directory, and runs the key-set proof: 68 keys (32 token, 32 `ES384` OIDC and 4 feed keys;
+up to 102 right after a rotation) with `Age` and `Kilo-Key-Set-Oldest-Age`
 under 17 seconds and cache windows that end with the 24-hour hold, no private key part, RFC 8414
 metadata, a token signed through `/__dev/sign` that verifies with jose while a tampered one does
 not, every key-set shard storing the signers' keys (a reader Worker in one `wrangler dev` with the

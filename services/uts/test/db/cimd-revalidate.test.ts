@@ -160,6 +160,26 @@ describe('client metadata revalidation', () => {
     expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject(expected);
   });
 
+  it('registers no logout return for an explicit null, unlike a document without the member', async () => {
+    const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+    const saved = await thirdParty.saveClient({
+      clientId,
+      metadata: {
+        client_id: clientId,
+        client_name: 'Example OIDC client',
+        redirect_uris: [REDIRECT],
+        post_logout_redirect_uris: null,
+      },
+      etag: '"v1"',
+      cacheSeconds: 600,
+      expectedFetchedAt: null,
+    });
+    const expected = { status: 'active', record: { postLogoutRedirectUris: [] } };
+    expect(saved).toMatchObject(expected);
+    expect(await thirdParty.readClient(clientId)).toMatchObject(expected);
+    expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject(expected);
+  });
+
   it('stores a document with unusable OIDC members, and reads back no logout return and no ID Token algorithm', async () => {
     const plain = await thirdParty.readClient(await stored());
     if (plain?.status !== 'active') throw new Error('expected an active row');

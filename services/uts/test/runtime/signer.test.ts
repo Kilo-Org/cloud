@@ -2,14 +2,24 @@ import { runInDurableObject } from 'cloudflare:test';
 import {
   signerOfPublicJwk,
   signerOfTokenKid,
+  tokenKid,
   UTS_LOGOUT_TOKEN_JWT_TYPE,
   UtsPublicJwkSchema,
 } from '@kilocode/uts-contracts';
-import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
+import {
+  calculateJwkThumbprint,
+  createLocalJWKSet,
+  decodeProtectedHeader,
+  exportJWK,
+  generateKeyPair,
+  jwtVerify,
+} from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
+import { PrivateJwkSchema } from '../../src/keys/ed25519';
+import { signerForGrant } from '../../src/keys/signer-choice';
 import {
   KID_REMOVAL_RECEIPT_MS,
   OIDC_ES384_STATE_KEY,
@@ -18,7 +28,7 @@ import {
   type SignerState,
   type StoredSignerState,
 } from '../../src/keys/lifecycle';
-import { logoutTokenClaims } from '../../src/token/mint';
+import { logoutTokenClaims, logoutTokenSignerAccess } from '../../src/token/mint';
 import { claims, keySet, resetSigner, restartSigner, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
@@ -418,11 +428,60 @@ describe('ID tokens', () => {
     await verifyEs384(signed.token, UTS_LOGOUT_TOKEN_JWT_TYPE);
 
     // Without the option both keep the default key.
-    const tokenKid = (await storedState()).current.kid;
-    expect(await signer().signLogoutToken(logout, auth)).toMatchObject({ kid: tokenKid });
+    const defaultKid = (await storedState()).current.kid;
+    expect(await signer().signLogoutToken(logout, auth)).toMatchObject({ kid: defaultKid });
     expect(
       await signer().signIdToken(idClaims(), fixtureRpcAuth('signer', 'signIdToken', SIGNER), {})
-    ).toMatchObject({ kid: tokenKid });
+    ).toMatchObject({ kid: defaultKid });
+  });
+
+  it('refuses a token for a client that asked for ML-DSA-87 while its current key is EdDSA', async () => {
+    const idAuth = () => fixtureRpcAuth('signer', 'signIdToken', SIGNER);
+    const logoutAuth = () => fixtureRpcAuth('signer', 'signLogoutToken', SIGNER);
+    const logout = () =>
+      logoutTokenClaims(
+        config,
+        { clientId: CLIENT_ID, subject: 'user-test', sid: crypto.randomUUID() },
+        Math.floor(Date.now() / 1000)
+      );
+    const mlDsa = { alg: 'ML-DSA-87' } as const;
+    expect(await signer().signIdToken(idClaims(), idAuth(), mlDsa)).toMatchObject({
+      status: 'signed',
+    });
+
+    const state = await storedState();
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    const privateJwk = PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
+    if (privateJwk.kty !== 'OKP') throw new Error('expected an Ed25519 key');
+    const { kty, crv, x } = privateJwk;
+    const kid = tokenKid(SIGNER, await calculateJwkThumbprint({ kty, crv, x }));
+    const publicJwk = UtsPublicJwkSchema.parse({ kty, crv, x, kid, alg: 'EdDSA', use: 'sig' });
+    const draining = SignerStateSchema.parse({
+      ...state,
+      current: { kid, publicJwk, privateJwk, activatedAt: state.current.activatedAt },
+    });
+    await runInDurableObject(signer(), (_instance, object) =>
+      object.storage.put('signer-state', draining)
+    );
+    await restartSigner(SIGNER);
+
+    const refused = { status: 'refused', reason: 'alg_mismatch' };
+    expect(await signer().signIdToken(idClaims(), idAuth(), mlDsa)).toEqual(refused);
+    expect(await signer().signLogoutToken(logout(), logoutAuth(), mlDsa)).toEqual(refused);
+    // A client that names no algorithm still gets the draining key.
+    expect(await signer().signIdToken(idClaims(), idAuth())).toMatchObject({
+      status: 'signed',
+      kid,
+    });
+    // The mint answers a retryable failure, never the EdDSA token.
+    const claimSet = logout();
+    if (claimSet === null) throw new Error('no logout claims');
+    let sid: string;
+    do sid = crypto.randomUUID();
+    while (signerForGrant(sid) !== SIGNER);
+    expect(await logoutTokenSignerAccess(env, config)({ ...claimSet, sid }, mlDsa)).toEqual({
+      status: 'unavailable',
+    });
   });
 
   it('refuses the same claim sets under ES384', async () => {

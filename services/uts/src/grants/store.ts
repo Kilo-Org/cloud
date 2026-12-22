@@ -8,6 +8,7 @@ import {
 import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore } from '../db/client';
 import type { clientKind } from '../db/tables';
+import type { ClientIdTokenAlg } from '../keys/ed25519';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -183,8 +184,8 @@ export type Minted = {
     nonce: string | null;
     email: { address: string; verified: boolean } | null;
     sid?: string;
-    /** The client document asks for `ES384` ID Tokens (`id_token_signed_response_alg`). */
-    signedResponseAlg?: 'ES384';
+    /** The algorithm the client document asks for (`id_token_signed_response_alg`). */
+    signedResponseAlg?: ClientIdTokenAlg;
   };
   /**
    * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token

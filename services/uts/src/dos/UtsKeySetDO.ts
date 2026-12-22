@@ -1,7 +1,8 @@
-import type { SignerKeysAnswer } from '@kilocode/uts-contracts';
+import { signerOfOidcKid, type SignerKeysAnswer } from '@kilocode/uts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
+  evictKid,
   heldKindEntriesToStore,
   newSignerKeysCache,
   readSignerObjects,
@@ -9,12 +10,14 @@ import {
   readStoredSignerKeys,
   signerKeysAnswer,
   storedSignerEntries,
+  withoutKids,
   withoutOidcKeys,
   withStoredOidcKeys,
   type HeldSignerKeys,
   type SignerKeysCache,
 } from '../signer-keys';
 import { dataCenter } from './data-center';
+import { UTS_KEY_SET_DO_CLASS, keySetRpcIdentity, verifyDoRpcAuth } from './rpc-auth';
 import { keySetShardOfObjectId } from './stubs';
 
 /** KV storage key of the shard's held signer keys (public keys only). */
@@ -39,9 +42,38 @@ export type KeySetShardResult =
   | { status: 'ok'; answer: SignerKeysAnswer }
   | { status: 'misconfigured'; reason: string };
 
+export type EvictOidcKidResult =
+  | { status: 'evicted' }
+  | { status: 'refused'; reason: 'unauthorized' | 'invalid_kid' }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason: string };
+
 type Phase =
-  | { status: 'serving'; shard: number; cache: SignerKeysCache; logged: boolean }
+  | {
+      status: 'serving';
+      shard: number;
+      cache: SignerKeysCache;
+      /**
+       * The kids evicted since this instance started. A signer read that was in flight at the
+       * eviction can still list one; no read that starts after it does, so a restart needs none.
+       */
+      evicted: Set<string>;
+      logged: boolean;
+    }
   | { status: 'refused'; reason: string };
+
+/** The storage entries of every signer's held keys, token and OIDC keys apart. */
+function heldSignerRecords(
+  signers: ReadonlyArray<HeldSignerKeys | null>
+): Record<string, HeldSignerKeys | null> {
+  const records: Record<string, HeldSignerKeys | null> = {};
+  for (const [index, entry] of signers.entries()) {
+    const { token, oidc } = storedSignerEntries(entry);
+    records[`${HELD_KEYS_KEY}:${index}`] = token;
+    records[`${HELD_OIDC_KEYS_KEY}:${index}`] = oidc;
+  }
+  return records;
+}
 
 /**
  * One of the 8 key-set shards (design 5.7), named `<environment>:keyset:<0-7>`, in the `eu`
@@ -55,7 +87,8 @@ type Phase =
  * objects under `held-feed-keys`: a restarted shard, which a deploy or an eviction causes, still
  * answers a failing object's last good keys until 24 hours after the read they came from, so a
  * cold feed isolate never builds a key set without them. Workers RPC exposes every public method
- * of the class, so the only public member is the RPC method `signerKeys`.
+ * of the class, so the only public members are the RPC methods `signerKeys`, which returns public
+ * keys, and `evictOidcKid`, which changes what the shard holds and so checks its caller.
  */
 export class UtsKeySetDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
@@ -71,7 +104,13 @@ export class UtsKeySetDO extends DurableObject<Env> {
       return;
     }
     const cache = newSignerKeysCache();
-    this.#phase = { status: 'serving', shard: id.index, cache, logged: false };
+    this.#phase = {
+      status: 'serving',
+      shard: id.index,
+      cache,
+      evicted: new Set(),
+      logged: false,
+    };
     // A load that throws (a storage failure) resets the object, and the next call loads again; the
     // catch only keeps that rejection from surfacing as unhandled.
     ctx
@@ -152,14 +191,51 @@ export class UtsKeySetDO extends DurableObject<Env> {
     }
     // Awaited above: `signerKeysAnswer` polls/awaits the fresh read, so `cache.held` is current
     // before the off-path store below runs.
-    const answer = await signerKeysAnswer(phase.cache, startedAt =>
-      readSignerObjects(this.env, this.#config, startedAt, this.ctx)
+    const answer = await signerKeysAnswer(phase.cache, async startedAt =>
+      withoutKids(
+        await readSignerObjects(this.env, this.#config, startedAt, this.ctx),
+        phase.evicted
+      )
     );
     // Off the response path; `#storeHeld` sets its dedup mark before its first await, so
     // concurrent calls still write the same held keys at most once.
     this.ctx.waitUntil(this.#storeHeld(phase.cache).catch(() => undefined));
     if (options?.oidcAlgs === true) return { status: 'ok', answer };
     return { status: 'ok', answer: { ...answer, signers: answer.signers.map(withoutOidcKeys) } };
+  }
+
+  /**
+   * Drops one removed `ES384` OIDC `kid` from this shard's copy, held keys and storage, so a later
+   * signer failure or shard restart cannot publish it again. Relying parties never read the
+   * revocation feed, so the key set is their only recall. The emergency key removal
+   * (src/keys/revoke-kid.ts) is the one caller. A repeat stores the same keys again, so a retry
+   * after a lost answer is safe.
+   */
+  async evictOidcKid(kid: string, auth?: string): Promise<EvictOidcKidResult> {
+    const phase = this.#phase;
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const gate = await verifyDoRpcAuth(
+      this.env,
+      this.#config,
+      this.ctx,
+      {
+        class: UTS_KEY_SET_DO_CLASS,
+        method: 'evictOidcKid',
+        object: keySetRpcIdentity(this.#config, phase.shard),
+      },
+      auth
+    );
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    if (signerOfOidcKid(kid) === null) return { status: 'refused', reason: 'invalid_kid' };
+    const { cache } = phase;
+    phase.evicted.add(kid);
+    evictKid(cache, kid);
+    // A shard that holds nothing also loaded nothing usable from storage.
+    if (cache.held.signers.some(entry => entry !== null)) {
+      await this.ctx.storage.put(heldSignerRecords(cache.held.signers));
+    }
+    return { status: 'evicted' };
   }
 
   /**
@@ -188,13 +264,7 @@ export class UtsKeySetDO extends DurableObject<Env> {
       // signer-first write order are exact.
       const writes: Promise<void>[] = [];
       if (signersToWrite) {
-        const entries: Record<string, HeldSignerKeys | null> = {};
-        for (const [index, entry] of cache.held.signers.entries()) {
-          const { token, oidc } = storedSignerEntries(entry);
-          entries[`${HELD_KEYS_KEY}:${index}`] = token;
-          entries[`${HELD_OIDC_KEYS_KEY}:${index}`] = oidc;
-        }
-        writes.push(this.ctx.storage.put(entries));
+        writes.push(this.ctx.storage.put(heldSignerRecords(cache.held.signers)));
       }
       if (feedsToWrite) writes.push(this.ctx.storage.put(HELD_FEED_KEYS_KEY, cache.held.feeds));
       await Promise.all(writes);

@@ -9,8 +9,8 @@ import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway
 
 /**
  * The default bound of a scan, which admins can change in the gateway configuration. The input
- * guardrail starts one deadline for all Enkrypt calls of a request, which run with bounded
- * concurrency: those of its blocking detectors first, then those of its log-only detectors.
+ * guardrail starts one deadline for all Enkrypt calls of a request, which run one at a time:
+ * those of its blocking detectors first, then those of its log-only detectors.
  * The gateway awaits the blocking scans just before the upstream request, so this is the most
  * latency an enabled organization's request can gain. The log-only scans, which the request does
  * not wait for, get what the blocking scans leave of it. Defined here so the request log UI can
@@ -154,9 +154,8 @@ const scanOutcomeShape = {
   attempts: z.number(),
   credits_cost: z.number().nullable(),
   /**
-   * For an input part, the sum of its calls' latencies: the total time spent in Enkrypt calls,
-   * which with bounded concurrency can exceed the elapsed time of the scan. Older reports may also
-   * include time spent waiting for a free call slot.
+   * For an input part, the sum of its calls' latencies, since a request's calls run one at a time.
+   * Older reports may include overlapping calls or time spent waiting for a free call slot.
    */
   latency_ms: z.number(),
 };

@@ -136,11 +136,10 @@ const enkryptLimit = (bounds: { min: number; max: number }) =>
 
 /**
  * Limits on the gateway's calls to Enkrypt, stored under `enkrypt` in the gateway configuration.
- * `calls_per_minute` caps each organization's calls across all gateway instances together,
- * coarsely, so total calls can reach this limit for each active organization; `timeout_ms` is
- * the deadline shared by the Enkrypt calls of one guardrail; `max_scan_characters` is the most
- * text one call scans. A missing or invalid value reads as its default, so a bad save never
- * breaks the gateway's hot path.
+ * `calls_per_minute` caps the calls of all gateway instances together, coarsely; `timeout_ms` is
+ * the deadline shared by the Enkrypt calls of one guardrail; `max_scan_characters` is the most text
+ * one call scans. A missing or invalid value reads as its default, so a bad save never breaks the
+ * gateway's hot path.
  */
 export const EnkryptLimitsSchema = z.object({
   calls_per_minute: enkryptLimit(ENKRYPT_LIMIT_BOUNDS.calls_per_minute).catch(1_000),

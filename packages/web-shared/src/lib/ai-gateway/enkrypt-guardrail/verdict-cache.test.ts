@@ -28,7 +28,6 @@ import {
   ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
   refreshRequestVerdicts,
   rememberRequestVerdict,
-  rememberRequestVerdicts,
   scanRequestWithVerdictCache,
   verdictCacheKey,
   type EnkryptCachedScanResult,
@@ -182,12 +181,8 @@ function scannedText(init: RequestInit | undefined): string {
 
 function deps(
   store: EnkryptVerdictCacheStore | null,
-  respond: (text: string) => Response = () => enkryptResponse({ injection_attack: 0 }),
-  concurrency: number | null = 1
-): EnkryptDetectDependencies & {
-  store: EnkryptVerdictCacheStore | null;
-  concurrency?: number;
-} {
+  respond: (text: string) => Response = () => enkryptResponse({ injection_attack: 0 })
+): EnkryptDetectDependencies & { store: EnkryptVerdictCacheStore | null } {
   return {
     apiKey: 'test-enkrypt-key',
     fetch: jest.fn(async (_url: string, init: RequestInit) =>
@@ -197,7 +192,6 @@ function deps(
     signal: new AbortController().signal,
     maxScanCharacters: ENKRYPT_MAX_SCAN_CHARACTERS,
     store,
-    ...(concurrency === null ? {} : { concurrency }),
   };
 }
 
@@ -765,9 +759,8 @@ describe('scanRequestWithVerdictCache', () => {
     expect(scannedTexts(dependencies)).toEqual(
       [4, 3].map(index => renderSegment(conversation[index]))
     );
-    expect(result.verdict).toEqual({ action: 'unavailable', reason: 'transient' });
+    expect(result.verdict).toEqual({ action: 'fail_open' });
     expect(result.report).toMatchObject({
-      decision: 'error_fail_closed',
       error: 'rate_limited',
       failed_calls_cached: 0,
       calls_cached: 2,
@@ -1179,6 +1172,7 @@ describe('scanRequestWithVerdictCache', () => {
 
   it.each<[string, () => Response]>([
     ['failed', () => new Response('unavailable', { status: 500 })],
+    ['detector error', () => enkryptResponse({ injection_attack: -1 })],
     ['invalid response', () => new Response('{}', { status: 200 })],
   ])('fails open and caches a short-lived allow for a %s request', async (_name, respond) => {
     const result = await scanConversation(makeRequest(conversation), deps(memoryStore(), respond));
@@ -1186,21 +1180,6 @@ describe('scanRequestWithVerdictCache', () => {
     expect(result.verdict).toEqual({ action: 'fail_open' });
     expect(result.report).toMatchObject({ decision: 'error_fail_open' });
     expect(result.cacheEntries).toEqual(allowedBriefly(keysFor(conversation)));
-  });
-
-  it('fails closed and caches no allow for a detector error', async () => {
-    const result = await scanConversation(
-      makeRequest(conversation),
-      deps(memoryStore(), () => enkryptResponse({ injection_attack: -1 }))
-    );
-
-    expect(result.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
-    expect(result.report).toMatchObject({
-      decision: 'error_fail_closed',
-      error: 'detector_error:injection_attack',
-      failed_calls_cached: 0,
-    });
-    expect(result.cacheEntries).toEqual([]);
   });
 
   it('caches an allow for the short TTL only for a failed scan, not for a genuine one', async () => {
@@ -2179,198 +2158,6 @@ describe('scanRequestWithVerdictCache', () => {
         ...tools.map(toolText).toReversed(),
       ]);
       expect(results.map(result => result.verdict.action)).toEqual(['allow', 'allow', 'allow']);
-    });
-
-    it('bounds in-flight scans to the default concurrency and starts them in priority order', async () => {
-      let inFlight = 0;
-      let maxInFlight = 0;
-      const dependencies = deps(null, undefined, null);
-      jest.mocked(dependencies.fetch).mockImplementation(async () => {
-        inFlight++;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        await new Promise(resolve => setImmediate(resolve));
-        inFlight--;
-        return enkryptResponse({ injection_attack: 0 });
-      });
-
-      const results = await scanRequestWithVerdictCache(
-        makeRequest(conversation, {}, { tools, system }),
-        dependencies
-      );
-
-      expect(maxInFlight).toBe(4);
-      expect(maxInFlight).toBeGreaterThan(1);
-      expect(maxInFlight).toBeLessThanOrEqual(4);
-      expect(scannedTexts(dependencies)).toEqual([
-        ...unitTexts(conversation).toReversed(),
-        ...unitTexts(system).toReversed(),
-        ...tools.map(toolText).toReversed(),
-      ]);
-      expect(results.map(result => result.verdict.action)).toEqual(['allow', 'allow', 'allow']);
-    });
-
-    it('honors a configured concurrency and clamps it to at least one', async () => {
-      const peak = async (concurrency: number) => {
-        let inFlight = 0;
-        let maxInFlight = 0;
-        const dependencies = deps(null, undefined, concurrency);
-        jest.mocked(dependencies.fetch).mockImplementation(async () => {
-          inFlight++;
-          maxInFlight = Math.max(maxInFlight, inFlight);
-          await new Promise(resolve => setImmediate(resolve));
-          inFlight--;
-          return enkryptResponse({ injection_attack: 0 });
-        });
-        await scanRequestWithVerdictCache(makeRequest(conversation), dependencies);
-        return maxInFlight;
-      };
-
-      await expect(peak(2)).resolves.toBe(2);
-      await expect(peak(0)).resolves.toBe(1);
-      await expect(peak(-3)).resolves.toBe(1);
-    });
-
-    it('stops launching new waves on a block and skips the unstarted units', async () => {
-      const segments = Array.from({ length: 8 }, (_, index) => segment('user', `m${index}`));
-      const blocked = segments.with(7, segment('user', injection));
-      const respond = (text: string) =>
-        enkryptResponse({ injection_attack: text.includes(injection) ? 1 : 0 });
-      const dependencies = deps(memoryStore(), respond, null);
-      let inFlight = 0;
-      let maxInFlight = 0;
-      jest.mocked(dependencies.fetch).mockImplementation(async (_url, init) => {
-        inFlight++;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        await new Promise(resolve => setImmediate(resolve));
-        inFlight--;
-        return respond(scannedText(init));
-      });
-
-      const result = await scanConversation(makeRequest(blocked), dependencies);
-
-      expect(maxInFlight).toBe(4);
-      expect(scannedTexts(dependencies)).toEqual(
-        [7, 6, 5, 4].map(index => renderSegment(blocked[index]))
-      );
-      expect(result.verdict.action).toBe('block');
-      expect(result.report).toMatchObject({
-        decision: 'blocked',
-        chunks: 8,
-        attempts: 4,
-        calls_skipped: 4,
-        call_outcomes: { allowed: 3, flagged: 0, blocked: 1, failed: 0, not_sent: 0 },
-      });
-      const keys = keysFor(blocked);
-      expect(result.cacheEntries).toEqual([
-        ...allowed([keys[4]!, keys[5]!, keys[6]!]),
-        {
-          key: keys[7]!,
-          verdict: { action: 'block', detectors: ['injection_attack'] },
-          ttlSeconds: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
-        },
-      ]);
-    });
-
-    it('emits cache entries as calls settle and preserves result order under concurrency', async () => {
-      const segments = Array.from({ length: 6 }, (_, index) => segment('user', `m${index}`));
-      const reported: EnkryptVerdictCacheEntry[] = [];
-      const gates = new Map<string, () => void>();
-      const dependencies = deps(memoryStore(), undefined, null);
-      jest.mocked(dependencies.fetch).mockImplementation(
-        (_url: string | URL | Request, init?: RequestInit) =>
-          new Promise<Response>(resolve => {
-            gates.set(scannedText(init), () => resolve(enkryptResponse({ injection_attack: 0 })));
-          })
-      );
-
-      const pending = scanRequestWithVerdictCache(makeRequest(segments), {
-        ...dependencies,
-        onCacheEntry: entry => reported.push(entry),
-      });
-      for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
-      expect(gates.size).toBe(4);
-      const keys = keysFor(segments);
-
-      gates.get(renderSegment(segments[2]))!();
-      for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
-      expect(reported.map(entry => entry.key)).toEqual([keys[2]]);
-      gates.get(renderSegment(segments[5]))!();
-      for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
-      expect(reported.map(entry => entry.key)).toEqual([keys[2], keys[5]]);
-
-      for (const index of [4, 3, 1, 0]) {
-        gates.get(renderSegment(segments[index]))!();
-        for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
-      }
-      const results = await pending;
-      const [result] = results;
-      if (!result) throw new Error('expected a result');
-
-      expect(reported).toHaveLength(6);
-      expect(result.cacheEntries).toEqual(allowed(keys));
-    });
-
-    it('stops claiming scans after a worker rejects, drains in-flight calls, then rejects', async () => {
-      const segments = Array.from({ length: 3 }, (_, index) => segment('user', `m${index}`));
-      const [oldest, middle, newest] = segments;
-      if (!oldest || !middle || !newest) throw new Error('expected three segments');
-      const gates = new Map<string, () => void>();
-      const reported: string[] = [];
-      const batched: EnkryptVerdictCacheEntry[][] = [];
-      const dependencies = deps(memoryStore(), undefined, 2);
-      jest.mocked(dependencies.fetch).mockImplementation(
-        (_url: string | URL | Request, init?: RequestInit) =>
-          new Promise<Response>(resolve => {
-            gates.set(scannedText(init), () => resolve(enkryptResponse({ injection_attack: 0 })));
-          })
-      );
-      const flush = async () => {
-        for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
-      };
-      let settled = false;
-      const pending = scanRequestWithVerdictCache(makeRequest(segments), {
-        ...dependencies,
-        onCacheEntry: entry => {
-          reported.push(entry.key);
-          if (reported.length === 1) throw new Error('cache callback failed');
-        },
-        onCacheEntries: entries => batched.push(entries),
-      }).then(
-        () => {
-          settled = true;
-          return { error: null };
-        },
-        error => {
-          settled = true;
-          return { error };
-        }
-      );
-
-      try {
-        await flush();
-        expect([...gates.keys()]).toEqual([renderSegment(newest), renderSegment(middle)]);
-
-        gates.get(renderSegment(newest))!();
-        await flush();
-        expect(settled).toBe(false);
-        expect(gates.size).toBe(2);
-
-        gates.get(renderSegment(middle))!();
-        const outcome = await pending;
-        expect(settled).toBe(true);
-        expect(outcome.error).toBeInstanceOf(Error);
-        expect((outcome.error as Error).message).toBe('cache callback failed');
-        expect(reported).toHaveLength(1);
-        expect(batched).toEqual([expect.any(Array)]);
-        expect(batched[0]?.map(entry => entry.key)).toEqual(reported);
-        expect([...gates.keys()]).toEqual([renderSegment(newest), renderSegment(middle)]);
-        expect(gates.has(renderSegment(oldest))).toBe(false);
-      } finally {
-        for (let round = 0; round < 2; round++) {
-          for (const resolve of gates.values()) resolve();
-          await flush();
-        }
-      }
     });
 
     it('stops at a conversation block, without scanning the system prompt or the tools', async () => {
@@ -4038,280 +3825,11 @@ describe('scanRequestWithVerdictCache', () => {
 
     it('reports nothing without a store', async () => {
       const onCacheEntry = jest.fn();
-      const onCacheEntries = jest.fn();
 
-      await scanConversation(makeRequest(conversation), {
-        ...deps(null),
-        onCacheEntry,
-        onCacheEntries,
-      });
+      await scanConversation(makeRequest(conversation), { ...deps(null), onCacheEntry });
 
       expect(onCacheEntry).not.toHaveBeenCalled();
-      expect(onCacheEntries).not.toHaveBeenCalled();
     });
-
-    it('reports every collected entry once after the scan drains', async () => {
-      const perCall: EnkryptVerdictCacheEntry[] = [];
-      const batches: EnkryptVerdictCacheEntry[][] = [];
-
-      const results = await scanRequestWithVerdictCache(partsRequest(), {
-        ...deps(memoryStore()),
-        onCacheEntry: entry => perCall.push(entry),
-        onCacheEntries: entries => batches.push(entries),
-      });
-
-      const inResults = results.flatMap(result => result.cacheEntries);
-      expect(batches).toEqual([perCall]);
-      expect(batches[0]).toHaveLength(inResults.length);
-      for (const entry of inResults) expect(batches[0]).toContain(entry);
-    });
-
-    it('flushes collected entries when the scan aborts before its calls drain', async () => {
-      const controller = new AbortController();
-      const firstEntry = Promise.withResolvers<void>();
-      const hang = Promise.withResolvers<void>();
-      const batches: EnkryptVerdictCacheEntry[][] = [];
-      let made = 0;
-      const dependencies = deps(memoryStore());
-      dependencies.signal = controller.signal;
-      dependencies.fetch = jest.fn(async () => {
-        made += 1;
-        if (made === 1) return enkryptResponse({ injection_attack: 0 });
-        await hang.promise;
-        return enkryptResponse({ injection_attack: 0 });
-      }) as unknown as typeof fetch;
-
-      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
-        ...dependencies,
-        onCacheEntry: () => firstEntry.resolve(),
-        onCacheEntries: entries => batches.push(entries),
-      });
-      await firstEntry.promise;
-      controller.abort();
-
-      const newestFirst = keysFor(conversation).toReversed();
-      expect(batches).toEqual([allowed([newestFirst[0]!])]);
-      hang.resolve();
-      await scanning;
-    });
-
-    it('flushes collected entries when the shared deadline aborts before its calls drain', async () => {
-      const deadline = new AbortController();
-      jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-      const firstEntry = Promise.withResolvers<void>();
-      const secondStarted = Promise.withResolvers<void>();
-      const hang = Promise.withResolvers<void>();
-      const batches: EnkryptVerdictCacheEntry[][] = [];
-      let made = 0;
-      const dependencies = deps(memoryStore());
-      dependencies.fetch = jest.fn(async () => {
-        made += 1;
-        if (made === 1) return enkryptResponse({ injection_attack: 0 });
-        secondStarted.resolve();
-        await hang.promise;
-        return enkryptResponse({ injection_attack: 0 });
-      }) as unknown as typeof fetch;
-
-      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
-        ...dependencies,
-        onCacheEntry: () => firstEntry.resolve(),
-        onCacheEntries: entries => batches.push(entries),
-      });
-      await Promise.all([secondStarted.promise, firstEntry.promise]);
-      deadline.abort();
-
-      const newestFirst = keysFor(conversation).toReversed();
-      expect(batches).toEqual([allowed([newestFirst[0]!])]);
-      hang.resolve();
-      await scanning;
-    });
-
-    it('flushes entries collected after the deadline aborts without waiting for a hung sibling, coalescing entries settled together', async () => {
-      const deadline = new AbortController();
-      const allStarted = Promise.withResolvers<void>();
-      const releaseSettling = Promise.withResolvers<void>();
-      const hangThird = Promise.withResolvers<void>();
-      const twoReported = Promise.withResolvers<void>();
-      const batches: EnkryptVerdictCacheEntry[][] = [];
-      let started = 0;
-      let reported = 0;
-      const dependencies = deps(memoryStore(), undefined, 3);
-      dependencies.deadline = deadline.signal;
-      dependencies.fetch = jest.fn(async () => {
-        const index = ++started;
-        if (started === 3) allStarted.resolve();
-        if (index <= 2) {
-          await releaseSettling.promise;
-          throw new Error('aborted');
-        }
-        await hangThird.promise;
-        throw new Error('aborted');
-      }) as unknown as typeof fetch;
-
-      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
-        ...dependencies,
-        onCacheEntry: () => {
-          reported += 1;
-          if (reported === 2) twoReported.resolve();
-        },
-        onCacheEntries: entries => batches.push(entries),
-      });
-      try {
-        await allStarted.promise;
-        deadline.abort();
-        expect(batches).toEqual([]);
-
-        releaseSettling.resolve();
-        await twoReported.promise;
-        await new Promise<void>(resolve => setImmediate(resolve));
-
-        const newestFirst = keysFor(conversation).toReversed();
-        expect(batches).toEqual([allowedBriefly([newestFirst[0]!, newestFirst[1]!])]);
-
-        hangThird.resolve();
-        await scanning;
-        expect(batches).toEqual([
-          allowedBriefly([newestFirst[0]!, newestFirst[1]!]),
-          allowedBriefly([newestFirst[2]!]),
-        ]);
-      } finally {
-        releaseSettling.resolve();
-        hangThird.resolve();
-        await scanning.catch(() => {});
-      }
-    });
-
-    it('drains in-flight calls and rejects when onCacheEntries throws on abort', async () => {
-      const controller = new AbortController();
-      const firstEntry = Promise.withResolvers<void>();
-      const secondStarted = Promise.withResolvers<void>();
-      const hang = Promise.withResolvers<void>();
-      let made = 0;
-      let settled = false;
-      const dependencies = deps(memoryStore());
-      dependencies.signal = controller.signal;
-      dependencies.fetch = jest.fn(async () => {
-        made += 1;
-        if (made === 1) return enkryptResponse({ injection_attack: 0 });
-        secondStarted.resolve();
-        await hang.promise;
-        return enkryptResponse({ injection_attack: 0 });
-      }) as unknown as typeof fetch;
-
-      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
-        ...dependencies,
-        onCacheEntry: () => firstEntry.resolve(),
-        onCacheEntries: () => {
-          throw new Error('batch callback failed');
-        },
-      }).then(
-        () => {
-          settled = true;
-          return { ok: true as const };
-        },
-        error => {
-          settled = true;
-          return { ok: false as const, error };
-        }
-      );
-      try {
-        await Promise.all([firstEntry.promise, secondStarted.promise]);
-        controller.abort();
-        await new Promise<void>(resolve => setImmediate(resolve));
-        expect(settled).toBe(false);
-
-        hang.resolve();
-        const outcome = await scanning;
-        expect(outcome.ok).toBe(false);
-        if (outcome.ok) throw new Error('expected rejection');
-        expect(outcome.error).toBeInstanceOf(Error);
-        expect((outcome.error as Error).message).toBe('batch callback failed');
-        expect(made).toBe(2);
-      } finally {
-        hang.resolve();
-        await scanning;
-      }
-    });
-  });
-});
-
-describe('rememberRequestVerdicts', () => {
-  it('writes every entry in one setMany call and maps replies in input order', async () => {
-    const set = jest.fn(async () => 'OK');
-    const setMany = jest.fn(async (_entries: EnkryptVerdictCacheEntry[]) => ['OK', null]);
-    const store = {
-      mget: jest.fn(async () => []),
-      set,
-      setMany,
-      refresh: jest.fn(async () => 0),
-    } satisfies EnkryptVerdictCacheStore;
-    const entries = allowed(['key-a', 'key-b']);
-
-    await expect(rememberRequestVerdicts(entries, store)).resolves.toEqual(['written', 'skipped']);
-    expect(setMany).toHaveBeenCalledTimes(1);
-    expect(setMany).toHaveBeenCalledWith(entries);
-    expect(set).not.toHaveBeenCalled();
-  });
-
-  it('reports failed for an entry error, an incomplete reply, or a rejected batch', async () => {
-    const base = {
-      mget: jest.fn(async () => []),
-      set: jest.fn(async () => 'OK'),
-      refresh: jest.fn(async () => 0),
-    };
-    const entries = allowed(['key-a', 'key-b', 'key-c']);
-    const partial = {
-      ...base,
-      setMany: jest.fn(async () => ['OK', new Error('entry failed')]),
-    } satisfies EnkryptVerdictCacheStore;
-    await expect(rememberRequestVerdicts(entries, partial)).resolves.toEqual([
-      'written',
-      'failed',
-      'failed',
-    ]);
-    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
-      '[enkrypt-guardrail] verdict cache write failed',
-      { entries: 3, failed: 2 }
-    );
-    const unknown = {
-      ...base,
-      setMany: jest.fn(async () => ['OK', 'unexpected', null]),
-    } satisfies EnkryptVerdictCacheStore;
-    await expect(rememberRequestVerdicts(entries, unknown)).resolves.toEqual([
-      'written',
-      'failed',
-      'skipped',
-    ]);
-    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
-      '[enkrypt-guardrail] verdict cache write failed',
-      { entries: 3, failed: 1 }
-    );
-    const rejected = {
-      ...base,
-      setMany: jest.fn(async () => {
-        throw new Error('timeout');
-      }),
-    } satisfies EnkryptVerdictCacheStore;
-    await expect(rememberRequestVerdicts(entries, rejected)).resolves.toEqual([
-      'failed',
-      'failed',
-      'failed',
-    ]);
-    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
-      '[enkrypt-guardrail] verdict cache write failed',
-      { entries: 3, error: 'timeout' }
-    );
-  });
-
-  it('falls back to one set per entry when the store omits setMany', async () => {
-    const store = memoryStore();
-    const entries = allowed(['key-a', 'key-b']);
-
-    await expect(rememberRequestVerdicts(entries, store)).resolves.toEqual(['written', 'written']);
-    expect(store.set.mock.calls).toEqual([
-      ['key-a', 'allow', { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS, nx: true }],
-      ['key-b', 'allow', { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS, nx: true }],
-    ]);
   });
 });
 

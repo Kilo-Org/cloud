@@ -55,7 +55,7 @@ test('a click that opens a dialog returns its modal state, and browser_handle_di
     const hub = await startFakeHub();
     cleanups.push(() => hub.close());
     const { context, extensionId, userDataDir } = await launchExtensionContext({
-      grantPermissions: ['downloads'],
+      grantPermissions: ['downloads', 'webNavigation'],
     });
     cleanups.push(async () => {
       try {

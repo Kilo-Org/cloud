@@ -1451,7 +1451,7 @@ test('the no-permission fallback refuses the same click and names the grant', as
         path: testInfo.outputPath('06-fallback-refusal.png'),
       });
     },
-    { grantPermissionRequest: false, launch: { grantPermissions: [] } }
+    { grantPermissionRequest: false, launch: { grantPermissions: ['webNavigation'] } }
   );
 });
 

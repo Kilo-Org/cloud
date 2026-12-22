@@ -1,4 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings } from '@kilocode/db/schema';
 import type { NewSecurityFinding } from '@kilocode/db/schema';
@@ -178,6 +180,46 @@ describe('getDashboardStats', () => {
       title: 'Finding needing analysis',
       analysisStatus: null,
     });
+  });
+
+  it('extracts dashboard JSONB fields once in the shared base CTE', async () => {
+    const executeSpy = jest.spyOn(readDb, 'execute').mockResolvedValueOnce({
+      rows: [
+        {
+          data: {
+            sla: [],
+            severity: [],
+            status: [],
+            analysis: null,
+            mttr: [],
+            overdue: [],
+            priority: [],
+            repo_health: { rows: [], repository_count: 0 },
+          },
+        },
+      ],
+    } as never);
+    try {
+      await getDashboardStats({
+        owner: { userId: 'test-user' },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      const query = executeSpy.mock.calls[0]?.[0] as SQL;
+      const sqlText = new PgDialect().sqlToQuery(query).sql;
+      expect(sqlText).toMatch(/->'sandboxAnalysis'->>'isExploitable'\s+AS is_exploitable/);
+      expect(sqlText).toMatch(/->'triage'->>'suggestedAction'\s+AS triage_suggested_action/);
+      expect(sqlText).toMatch(/AS suggested_action/);
+      expect(sqlText).not.toMatch(/"analysis"\s+AS\s+analysis\b/);
+
+      const downstream = sqlText.slice(sqlText.indexOf('open_agg AS'));
+      expect(downstream).not.toContain('analysis->');
+      const repoHealth = sqlText.slice(sqlText.indexOf('repo_health AS'));
+      expect(repoHealth).not.toContain("status = 'open'");
+    } finally {
+      executeSpy.mockRestore();
+    }
   });
 
   it('reads dashboard aggregates and lists in a single database round trip', async () => {

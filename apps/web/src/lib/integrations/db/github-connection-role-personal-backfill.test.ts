@@ -200,10 +200,7 @@ describe('personal GitHub installation role backfill', () => {
     expect(await readRole(row.id)).toBeNull();
   });
 
-  test('classifies only one association per installation identity', async () => {
-    // Two users associated with one installation: the per-owner uniqueness rule
-    // cannot hold both rows for one user, and the workflow identity index cannot
-    // hold both as workflow, so the oldest association takes the role.
+  test('leaves every association roleless when multiple personal rows share an installation identity', async () => {
     const [first] = await db
       .insert(platform_integrations)
       .values(personalIntegration('890007', { created_at: '2026-01-01T00:00:00.000Z' }))
@@ -221,9 +218,125 @@ describe('personal GitHub installation role backfill', () => {
 
     await applyConnectionRoleBackfill();
 
-    expect(await readRole(first.id)).toBe('workflow');
-    // The second association would collide with the workflow identity index, so
-    // it stays out of the listing rather than breaking the migration.
+    expect(await readRole(first.id)).toBeNull();
     expect(await readRole(second.id)).toBeNull();
+  });
+
+  test('leaves a personal row roleless when a competing organization row shares the installation', async () => {
+    const organization = await createTestOrganization(
+      'Role backfill competing org',
+      otherUserId,
+      0
+    );
+    const [orgRow] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organization.id,
+        created_by_user_id: otherUserId,
+        platform: 'github',
+        integration_type: 'app',
+        integration_status: 'active',
+        platform_installation_id: '890008',
+        platform_account_login: 'acme',
+        github_app_type: 'standard',
+        repositories: REPOSITORIES,
+        repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+      })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890008'))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+    expect(await readRole(orgRow.id)).toBeNull();
+  });
+
+  test.each([
+    ['pending approval history', { metadata: { pending_approval: {} } }],
+    ['completed installation history', { metadata: { completed_installation: {} } }],
+    ['migration 0205 dedup suspension', { suspended_by: 'migration-0205-github-dedup' }],
+  ])('leaves a personal row with %s roleless', async (_label, overrides) => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890009', overrides))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test.each([
+    ['shared canonical installation', { sharing_mode: 'web_cloud_agent' as const }],
+    ['canonical admission check', { sharing_admission_checked_at: new Date().toISOString() }],
+    ['canonical auth-invalid state', { auth_invalid_at: new Date().toISOString() }],
+  ])('leaves a personal row on %s roleless', async (_label, overrides) => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({ ...installation('890010'), ...overrides })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890010', { github_installation_id: canonical.id }))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a personal row roleless when an agent_only peer shares the installation', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890011'))
+      .returning();
+    const [peer] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890011', {
+          owned_by_user_id: otherUserId,
+          created_by_user_id: otherUserId,
+          github_installation_id: canonical.id,
+          github_connection_role: 'agent_only',
+        })
+      )
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890011', { github_installation_id: canonical.id }))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+    expect(await readRole(peer.id)).toBe('agent_only');
+  });
+
+  test.each([
+    ['blocked at', { blocked_at: new Date().toISOString() }],
+    ['blocked reason', { blocked_reason: 'abuse' }],
+  ])('leaves a personal row roleless when its owner is %s', async (_label, overrides) => {
+    const blockedUserId = `oauth/github-personal-role-blocked-${_label.replace(/\s+/g, '-')}`;
+    await insertTestUser({
+      id: blockedUserId,
+      google_user_email: `${blockedUserId}@example.com`,
+      ...overrides,
+    });
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890012', {
+          owned_by_user_id: blockedUserId,
+          created_by_user_id: blockedUserId,
+        })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
   });
 });

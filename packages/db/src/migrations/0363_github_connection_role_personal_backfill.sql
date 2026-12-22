@@ -13,24 +13,22 @@
 -- backfill in 0322 so only an unambiguous, healthy, user-owned installation is
 -- reclassified:
 --
---   * one candidate per installation identity (oldest created_at), so the role
---     cannot collide with UQ_platform_integrations_github_workflow_identity;
---   * no other row already claims the workflow role for the identity or for the
---     same canonical installation, so UQ_platform_integrations_github_workflow_canonical
---     and existing ownership stay untouched;
---   * the installation is real: bound to a live canonical
+--   * no other platform_integrations row (personal or organization, regardless
+--     of role) shares the installation identity or the canonical installation,
+--     so ambiguous identities, competing organization rows and shared
+--     agent_only peers stay untouched;
+--   * the row carries no deduplication or pending-installation history and was
+--     not suspended by migration 0205's deduplication cleanup;
+--   * the installation is real: bound to a live, exclusive canonical
 --     github_app_installations row, or provably not canonicalized yet;
 --   * the association is active and carries no suspension, reauthentication or
---     local-disconnect marker.
+--     local-disconnect marker;
+--   * the personal owner exists and is not blocked.
 --
 -- Organization-owned rows, pending rows, deduplicated rows, unhealthy rows and
 -- shadowed identities are left exactly as they are.
 WITH candidate AS (
-  SELECT
-    pi.id,
-    pi.created_at,
-    COALESCE(pi.github_app_type, 'standard') AS identity_app_type,
-    pi.platform_installation_id AS identity_installation_id
+  SELECT pi.id
   FROM platform_integrations pi
   WHERE pi.platform = 'github'
     AND pi.integration_type = 'app'
@@ -39,33 +37,45 @@ WITH candidate AS (
     AND pi.owned_by_organization_id IS NULL
     AND pi.platform_installation_id ~ '^[1-9][0-9]*$'
     AND (pi.github_app_type IN ('standard', 'lite') OR pi.github_app_type IS NULL)
-    AND NOT (COALESCE(pi.metadata, '{}'::jsonb) ? 'github_dedup')
+    AND NOT (COALESCE(pi.metadata, '{}'::jsonb) ?| ARRAY[
+      'github_dedup',
+      'pending_approval',
+      'completed_installation'
+    ])
+    AND pi.suspended_by IS DISTINCT FROM 'migration-0205-github-dedup'
     AND pi.integration_status = 'active'
     AND pi.suspended_at IS NULL
     AND pi.auth_invalid_at IS NULL
     AND pi.github_disconnected_at IS NULL
     AND NOT EXISTS (
       SELECT 1
-      FROM platform_integrations claimed
-      WHERE claimed.github_connection_role = 'workflow'
-        AND claimed.platform_installation_id = pi.platform_installation_id
-        AND COALESCE(claimed.github_app_type, 'standard') =
-          COALESCE(pi.github_app_type, 'standard')
+      FROM platform_integrations peer
+      WHERE peer.id <> pi.id
+        AND peer.platform = 'github'
+        AND (
+          (
+            peer.platform_installation_id = pi.platform_installation_id
+            AND COALESCE(peer.github_app_type, 'standard') =
+              COALESCE(pi.github_app_type, 'standard')
+          )
+          OR (
+            pi.github_installation_id IS NOT NULL
+            AND peer.github_installation_id = pi.github_installation_id
+          )
+        )
     )
-    AND (
-      pi.github_installation_id IS NULL
-      OR NOT EXISTS (
-        SELECT 1
-        FROM platform_integrations claimed
-        WHERE claimed.github_connection_role = 'workflow'
-          AND claimed.github_installation_id = pi.github_installation_id
-      )
+    AND EXISTS (
+      SELECT 1
+      FROM kilocode_users owner
+      WHERE owner.id = pi.owned_by_user_id
+        AND owner.blocked_at IS NULL
+        AND NULLIF(owner.blocked_reason, '') IS NULL
     )
     AND (
       -- The linked canonical installation, when there is one, must be the
-      -- active record for this exact installation identity: the runtime
-      -- authorization joins the canonical row through github_installation_id
-      -- and requires it to be live.
+      -- active exclusive record for this exact installation identity: the
+      -- runtime authorization joins the canonical row through
+      -- github_installation_id and requires it to be live and exclusive.
       EXISTS (
         SELECT 1
         FROM github_app_installations installation
@@ -75,6 +85,9 @@ WITH candidate AS (
           AND installation.lifecycle_state = 'active'
           AND installation.suspended_at IS NULL
           AND installation.deleted_at IS NULL
+          AND installation.auth_invalid_at IS NULL
+          AND installation.sharing_mode = 'exclusive'
+          AND installation.sharing_admission_checked_at IS NULL
       )
       -- Otherwise the association is a legacy row that was never canonicalized,
       -- which is the same state the runtime authorization already accepts for
@@ -89,17 +102,8 @@ WITH candidate AS (
         )
       )
     )
-), ranked AS MATERIALIZED (
-  SELECT
-    id,
-    row_number() OVER (
-      PARTITION BY identity_app_type, identity_installation_id
-      ORDER BY created_at, id
-    ) AS position
-  FROM candidate
 )
 UPDATE platform_integrations pi
 SET github_connection_role = 'workflow'
-FROM ranked
-WHERE pi.id = ranked.id
-  AND ranked.position = 1;
+FROM candidate
+WHERE pi.id = candidate.id;

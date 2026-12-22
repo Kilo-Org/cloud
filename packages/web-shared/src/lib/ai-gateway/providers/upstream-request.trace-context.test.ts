@@ -103,13 +103,14 @@ describe('upstreamRequest W3C trace context propagation', () => {
     expect(headers.get('tracestate')).toBeNull();
   });
 
-  it.each([
+  const invalidHeaderCases: [string, Record<string, string>][] = [
     ['no trace headers', {}],
     ['a version ff traceparent', { traceparent: `ff-${TRACE_ID}-00f067aa0ba902b7-01` }],
     ['an all-zero trace id', { traceparent: `00-${'0'.repeat(32)}-00f067aa0ba902b7-01` }],
     ['an all-zero parent id', { traceparent: `00-${TRACE_ID}-${'0'.repeat(16)}-01` }],
     ['a malformed traceparent', { traceparent: 'not-a-traceparent' }],
-  ])('adds no trace headers for %s', async (_description, values) => {
+  ];
+  it.each(invalidHeaderCases)('adds no trace headers for %s', async (_description, values) => {
     const fetchMock = mockFetch();
     const traceContext = parseTraceContext(new Headers(values));
 
@@ -123,9 +124,9 @@ describe('upstreamRequest W3C trace context propagation', () => {
 
   it('adds only the trace id to upstream failure logs and Sentry metadata', async () => {
     const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
-    global.fetch = jest
-      .fn<typeof fetch>()
-      .mockRejectedValue(new TypeError('fetch failed', { cause }));
+    global.fetch = jest.fn(async () => {
+      throw new TypeError('fetch failed', { cause });
+    });
     const traceContext = parseTraceContext(
       new Headers({ traceparent: TRACEPARENT, tracestate: TRACESTATE })
     );

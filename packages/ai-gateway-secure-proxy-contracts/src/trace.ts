@@ -41,10 +41,10 @@ export function parseTraceparent(
 
   const [, version, traceId, parentId] = match;
   if (version === INVALID_VERSION) return undefined;
-  if (traceId === ZERO_TRACE_ID) return undefined;
-  if (parentId === ZERO_PARENT_ID) return undefined;
+  if (traceId === undefined || traceId === ZERO_TRACE_ID) return undefined;
+  if (parentId === undefined || parentId === ZERO_PARENT_ID) return undefined;
 
-  return { traceparent: value, traceId: traceId as string };
+  return { traceparent: value, traceId };
 }
 
 /**

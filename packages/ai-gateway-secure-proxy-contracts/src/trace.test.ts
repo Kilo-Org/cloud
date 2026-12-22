@@ -30,7 +30,7 @@ describe('parseTraceparent', () => {
     ['oversized field', `00-${TRACE_ID}-00f067aa0ba902b7-01-00`],
     ['non-hex', 'zz-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'],
     ['not a traceparent', 'not-a-traceparent'],
-  ])('rejects %s', (_description, value) => {
+  ] as const)('rejects %s', (_description, value) => {
     expect(parseTraceparent(value)).toBeUndefined();
   });
 });
@@ -53,7 +53,7 @@ describe('validateTracestate', () => {
     ['control character', 'evil=1\u0000'],
     ['non-ASCII', 'vendor=值的'],
     ['tab', 'vendor=\t1'],
-  ])('rejects %s', (_description, value) => {
+  ] as const)('rejects %s', (_description, value) => {
     expect(validateTracestate(value)).toBeUndefined();
   });
 });

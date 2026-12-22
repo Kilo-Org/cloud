@@ -1,18 +1,21 @@
--- Release any earlier migration's locks before waiting for the ledger. Acquire the
--- ADD COLUMN lock recursively (parent and leaves) with a short queue window. A failed
--- attempt releases all locks taken in its subtransaction before sleeping. Keep the
--- generated ALTER and Drizzle's journal write atomic: a failed deploy leaves neither.
+-- Isolate the generated ALTER as in 0455: release the parent and leaf locks before
+-- later migrations. A retry after this transaction committed but before Drizzle
+-- recorded it must skip the ALTER without queuing behind live ledger traffic.
 COMMIT;--> statement-breakpoint
 BEGIN;--> statement-breakpoint
+SET LOCAL lock_timeout = '250ms';--> statement-breakpoint
 DO $$
-DECLARE
-  previous_timeout text := current_setting('lock_timeout');
 BEGIN
-  SET LOCAL lock_timeout = '250ms';
+  IF EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = 'public.microdollar_usage_v2'::regclass
+      AND attname = 'organization_numeric_id' AND NOT attisdropped
+  ) THEN
+    RETURN;
+  END IF;
   FOR attempt IN 1..10 LOOP
     BEGIN
-      LOCK TABLE "microdollar_usage_v2" IN ACCESS EXCLUSIVE MODE;
-      PERFORM set_config('lock_timeout', previous_timeout, true);
+      ALTER TABLE "microdollar_usage_v2" ADD COLUMN "organization_numeric_id" integer;
       RETURN;
     EXCEPTION WHEN lock_not_available THEN
       IF attempt = 10 THEN RAISE; END IF;
@@ -20,4 +23,5 @@ BEGIN
     END;
   END LOOP;
 END $$;--> statement-breakpoint
-ALTER TABLE "microdollar_usage_v2" ADD COLUMN "organization_numeric_id" integer;
+COMMIT;--> statement-breakpoint
+BEGIN;

@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  merge_group:
   schedule:
     # Daily full-history scan catches secrets in older commits and in the
     # current tree even when no PR or push touched them.
@@ -20,131 +21,55 @@ permissions:
 
 jobs:
   trufflehog:
-    # Pull requests and pushes scan only the diff range on the default runner.
-    # The daily full-history scan is non-blocking and runs on flex scheduling.
+    # Pull requests, merge groups, and main pushes scan only the commit diff on
+    # the default 2-vCPU runner using the local git mirror. The daily
+    # full-history scan is non-blocking and runs on flex scheduling.
     runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
     steps:
-      # A two-commit shallow blobless checkout carries the tested merge commit
-      # and both parents for a pull request, and HEAD plus its parent for a
-      # single-commit main push. The base step below fetches anything else.
-      - name: Checkout code (diff scan)
-        if: github.event_name != 'schedule'
+      - name: Checkout code
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: 2
-          filter: blob:none
+          fetch-depth: 0
           persist-credentials: false
           # TruffleHog runs git inside a Docker container that mounts only the
           # workspace, so dissociate copies mirror objects into .git/objects.
           dissociate: true
 
-      - name: Checkout code (full history)
-        if: github.event_name == 'schedule'
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          dissociate: true
-
       - name: Setup Node
-        if: github.event_name != 'schedule'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
-      # On canonical main pushes, skip the scan when a pull_request run of this
-      # workflow already scanned the exact Git tree at HEAD^{tree}. Fails closed
-      # to a diff scan (or full scan when the base is missing) on any mismatch.
-      - name: Verify canonical tree already scanned on main
+      # On canonical main pushes, skip the scan when a merge_group run of this
+      # workflow already scanned the exact Git tree at HEAD^{tree}.
+      - name: Verify canonical merge-queue scan reuse on main
         id: main_reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: trufflehog.yml
-          REUSE_EVENTS: pull_request
         run: |
           res=$(node scripts/ci/verify-main-tree-reuse.mjs)
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve diff scan base
-        id: base
-        if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true'
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-          GITHUB_REF: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          base=""
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            # HEAD is GitHub's tested merge commit; its first parent is the
-            # exact base it was merged onto (avoiding stale base.sha drift).
-            if git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
-              base=$(git rev-parse HEAD^1)
-            else
-              base="$PR_BASE_SHA"
-            fi
-          else
-            base="$PUSH_BEFORE_SHA"
-          fi
-          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
-            if ! git cat-file -e "${base}^{commit}" 2> /dev/null; then
-              git fetch --no-tags --filter=blob:none --depth=1 origin "$base" 2> /dev/null || true
-            fi
-            # Deepen a multi-commit push until the base is reachable from HEAD.
-            for deepen in 2 4 8 16 32; do
-              if git merge-base --is-ancestor "$base" HEAD 2> /dev/null; then
-                break
-              fi
-              git fetch --no-tags --filter=blob:none --deepen="$deepen" origin "$GITHUB_REF" 2> /dev/null || break
-            done
-            # Fail closed unless the base is an ancestor of HEAD.
-            if ! git cat-file -e "${base}^{commit}" 2> /dev/null || ! git merge-base --is-ancestor "$base" HEAD 2> /dev/null; then
-              base=""
-            fi
-          else
-            base=""
-          fi
-          if [ -n "$base" ]; then
-            # Hydrate only the two snapshots the diff compares so TruffleHog
-            # can read them inside its container without network access.
-            missing=$(git rev-list --objects --missing=print "$base^{tree}" HEAD^{tree} "$base..HEAD" 2> /dev/null | sed -n 's/^?//p' | sort -u || true)
-            if [ -n "$missing" ]; then
-              printf '%s\n' "$missing" | git fetch --no-tags --no-write-fetch-head --no-filter --stdin origin 2> /dev/null || true
-            fi
-          fi
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
-          if [ -z "$base" ]; then
-            echo "full=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "full=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Fetch full history when the base cannot be resolved
-        if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true' && steps.base.outputs.full == 'true'
-        run: |
-          set -euo pipefail
-          # Fail closed to the same full-history scan the schedule runs.
-          git fetch --no-tags --unshallow --no-filter origin "$GITHUB_REF" 2> /dev/null || git fetch --no-tags --unshallow --no-filter origin
-
-      - name: Secret Scanning (diff)
-        if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true' && steps.base.outputs.full == 'false'
+      - name: Secret Scanning (merge group)
+        if: >-
+          github.event_name == 'merge_group' &&
+          github.event.merge_group.base_sha != github.event.merge_group.head_sha
         uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
         with:
-          base: ${{ steps.base.outputs.sha }}
-          head: ${{ github.sha }}
+          base: ${{ github.event.merge_group.base_sha }}
+          head: ${{ github.event.merge_group.head_sha }}
           extra_args: --results=verified,unknown --exclude-paths=.github/trufflehog-exclude-paths.txt
 
-      - name: Secret Scanning (full)
-        if: github.event_name == 'schedule' || (github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true' && steps.base.outputs.full == 'true')
+      - name: Secret Scanning
+        if: github.event_name != 'merge_group' && steps.main_reuse.outputs.reused != 'true'
         uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
         with:
-          base: ''
-          head: ${{ github.sha }}
           extra_args: --results=verified,unknown --exclude-paths=.github/trufflehog-exclude-paths.txt

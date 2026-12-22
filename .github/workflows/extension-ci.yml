@@ -24,7 +24,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      actions: read
     outputs:
       extension: ${{ steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}
       # What the Chrome e2e shards read. The bundle holds the extension, the two
@@ -59,21 +58,6 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # This workflow has no merge_group trigger, so a main push reuses a green
-      # pull_request run only when its exact tested merge-commit tree matches
-      # HEAD^{tree}. Anything else fails closed and runs the detection.
-      - name: Verify canonical merge-queue CI reuse on main
-        id: main_reuse
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_FILE: extension-ci.yml
-          REUSE_EVENTS: pull_request
-        run: |
-          res=$(node scripts/ci/verify-main-tree-reuse.mjs)
-          echo "$res"
-          echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
-
       # dorny/paths-filter has no built-in retry: one dropped connection to
       # api.github.com ("other side closed" while listing the PR's changed
       # files) fails the step and, with it, every check that needs this job.
@@ -81,7 +65,6 @@ jobs:
       # transient resets; a persistent failure still fails the job.
       - name: Detect dependency-input changes
         id: filter_resources
-        if: steps.main_reuse.outputs.reused != 'true'
         continue-on-error: true
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
@@ -110,7 +93,6 @@ jobs:
       # The input set comes from the detector, so it stays in one place.
       - name: Detect dependency-input changes against the detector base
         id: resources_base
-        if: steps.main_reuse.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
         run: |
@@ -146,7 +128,6 @@ jobs:
 
       - name: Detect explicit changes
         id: filter
-        if: steps.main_reuse.outputs.reused != 'true'
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
           filters: |
@@ -190,7 +171,6 @@ jobs:
 
       - name: Detect affected workspaces
         id: workspaces
-        if: steps.main_reuse.outputs.reused != 'true'
         run: |
           matrix=$(scripts/changed-workspaces.sh)
           echo "extension=$(jq -r 'any(.[]; .dir == "apps/extension")' <<< "$matrix")" >> "$GITHUB_OUTPUT"

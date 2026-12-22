@@ -30,15 +30,6 @@ function makeRun(overrides = {}) {
   };
 }
 
-function makePullRequestRun(overrides = {}) {
-  return makeRun({
-    id: 54321,
-    event: 'pull_request',
-    head_branch: 'feature/mobile',
-    ...overrides,
-  });
-}
-
 test('reuses verified canonical merge_group CI pass with identical tree SHA', async () => {
   const result = await verifyMainTreeReuse(baseEnv, {
     localTreeSha: () => TREE,
@@ -58,17 +49,17 @@ test('reuses verified canonical merge_group CI pass with identical tree SHA', as
   assert.equal(result.treeSha, TREE);
 });
 
-test('reuses a verified pull_request run for the configured workflow', async () => {
+test('reuses a verified canonical merge_group run for a configured workflow file', async () => {
   const urls = [];
   const result = await verifyMainTreeReuse(
-    { ...baseEnv, workflowFile: 'extension-ci.yml', events: ['pull_request'] },
+    { ...baseEnv, workflowFile: 'kilo-app-ci.yml' },
     {
       localTreeSha: () => TREE,
       localCommitTreeSha: () => '',
       fetchImpl: async url => {
         urls.push(url);
         if (url.includes('/runs?')) {
-          return new Response(JSON.stringify({ workflow_runs: [makePullRequestRun()] }), {
+          return new Response(JSON.stringify({ workflow_runs: [makeRun({ id: 54321 })] }), {
             status: 200,
           });
         }
@@ -80,39 +71,13 @@ test('reuses a verified pull_request run for the configured workflow', async () 
     }
   );
   assert.equal(result.reused, true);
-  assert.equal(result.event, 'pull_request');
+  assert.equal(result.event, 'merge_group');
   assert.equal(result.runId, '54321');
   assert.equal(result.treeSha, TREE);
   assert.ok(
-    urls[0].includes('/actions/workflows/extension-ci.yml/runs?event=pull_request'),
-    'the query names the configured workflow and event'
+    urls[0].includes('/actions/workflows/kilo-app-ci.yml/runs?event=merge_group'),
+    'the query names the configured workflow and merge_group event'
   );
-});
-
-test('searches multiple events in order and accepts a pull_request proof after merge_group misses', async () => {
-  const result = await verifyMainTreeReuse(
-    { ...baseEnv, workflowFile: 'trufflehog.yml', events: ['merge_group', 'pull_request'] },
-    {
-      localTreeSha: () => TREE,
-      localCommitTreeSha: () => '',
-      fetchImpl: async url => {
-        if (url.includes('event=merge_group')) {
-          return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
-        }
-        if (url.includes('event=pull_request')) {
-          return new Response(JSON.stringify({ workflow_runs: [makePullRequestRun()] }), {
-            status: 200,
-          });
-        }
-        if (url.endsWith(`/git/commits/${HEAD_SHA}`)) {
-          return new Response(JSON.stringify({ tree: { sha: TREE } }), { status: 200 });
-        }
-        return new Response(null, { status: 404 });
-      },
-    }
-  );
-  assert.equal(result.reused, true);
-  assert.equal(result.event, 'pull_request');
 });
 
 test('fails closed on non-main push, pull_request, fork repo, or missing token', async () => {
@@ -136,18 +101,20 @@ test('fails closed on non-main push, pull_request, fork repo, or missing token',
   }
 });
 
-test('fails closed on unsupported reuse events', async () => {
-  const result = await verifyMainTreeReuse(
-    { ...baseEnv, events: ['push'] },
-    {
-      localTreeSha: () => TREE,
-      fetchImpl: async () => {
-        throw new Error('must not fetch');
-      },
-    }
-  );
-  assert.equal(result.reused, false);
-  assert.equal(result.reason, 'unsupported-reuse-event');
+test('fails closed on unsupported reuse events including pull_request and push', async () => {
+  for (const events of [['push'], ['pull_request']]) {
+    const result = await verifyMainTreeReuse(
+      { ...baseEnv, events },
+      {
+        localTreeSha: () => TREE,
+        fetchImpl: async () => {
+          throw new Error('must not fetch');
+        },
+      }
+    );
+    assert.equal(result.reused, false);
+    assert.equal(result.reason, 'unsupported-reuse-event');
+  }
 });
 
 test('rejects non-queue branches, non-success conclusions, fork head_repository, and mismatched trees', async () => {
@@ -172,33 +139,6 @@ test('rejects non-queue branches, non-success conclusions, fork head_repository,
   });
   assert.equal(result.reused, false);
   assert.equal(result.reason, 'no-matching-merge-group-tree');
-});
-
-test('rejects pull_request runs from forks, without a branch, or with mismatched trees', async () => {
-  const runs = [
-    makePullRequestRun({ head_repository: { full_name: 'Fork/cloud' }, head_sha: FORK_SHA }),
-    makePullRequestRun({ head_branch: '', head_sha: FORK_SHA }),
-    makePullRequestRun({ event: 'merge_group', head_branch: 'feature', head_sha: FORK_SHA }),
-    makePullRequestRun({ head_sha: HEAD_SHA }),
-  ];
-  const result = await verifyMainTreeReuse(
-    { ...baseEnv, events: ['pull_request'] },
-    {
-      localTreeSha: () => TREE,
-      localCommitTreeSha: () => '',
-      fetchImpl: async url => {
-        if (url.includes('/runs?')) {
-          return new Response(JSON.stringify({ workflow_runs: runs }), { status: 200 });
-        }
-        if (url.endsWith(`/git/commits/${HEAD_SHA}`)) {
-          return new Response(JSON.stringify({ tree: { sha: OTHER_TREE } }), { status: 200 });
-        }
-        throw new Error(`unexpected commit lookup: ${url}`);
-      },
-    }
-  );
-  assert.equal(result.reused, false);
-  assert.equal(result.reason, 'no-matching-run-tree');
 });
 
 test('fails closed on API errors', async () => {

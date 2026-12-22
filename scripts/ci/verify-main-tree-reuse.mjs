@@ -6,7 +6,7 @@ const CANONICAL_REPO = 'Kilo-Org/cloud';
 const MERGE_QUEUE_BRANCH_PREFIX = 'gh-readonly-queue/main/';
 const MAX_CANDIDATES = 15;
 const REQUEST_TIMEOUT_MS = 15_000;
-const SUPPORTED_EVENTS = new Set(['merge_group', 'pull_request']);
+const SUPPORTED_EVENTS = new Set(['merge_group']);
 
 function readLocalTreeSha(cwd) {
   try {
@@ -49,34 +49,28 @@ async function fetchJson(url, token, fetchImpl) {
 }
 
 function validateRun(run, event) {
-  if (
-    run?.event !== event ||
-    run?.status !== 'completed' ||
-    run?.conclusion !== 'success' ||
-    run?.repository?.full_name !== CANONICAL_REPO ||
-    run?.head_repository?.full_name !== CANONICAL_REPO ||
-    typeof run?.head_branch !== 'string' ||
-    typeof run?.head_sha !== 'string' ||
-    !SHA_RE.test(run.head_sha)
-  ) {
-    return false;
-  }
-  if (event === 'merge_group') {
-    return run.head_branch.startsWith(MERGE_QUEUE_BRANCH_PREFIX);
-  }
-  return run.head_branch.length > 0;
+  return (
+    run?.event === event &&
+    event === 'merge_group' &&
+    run?.status === 'completed' &&
+    run?.conclusion === 'success' &&
+    run?.repository?.full_name === CANONICAL_REPO &&
+    run?.head_repository?.full_name === CANONICAL_REPO &&
+    typeof run?.head_branch === 'string' &&
+    run.head_branch.startsWith(MERGE_QUEUE_BRANCH_PREFIX) &&
+    typeof run?.head_sha === 'string' &&
+    SHA_RE.test(run.head_sha)
+  );
 }
 
 /**
- * Verify whether a canonical workflow run on `Kilo-Org/cloud` already
- * succeeded for the exact Git tree SHA at `HEAD^{tree}`.
+ * Verify whether a canonical `merge_group` workflow run on `Kilo-Org/cloud`
+ * already succeeded for the exact Git tree SHA at `HEAD^{tree}`.
  *
- * `workflowFile` selects the workflow (`ci.yml` by default) and `events`
- * selects the run events that can prove the tree (`merge_group` by default;
- * workflows without a merge_group trigger pass `pull_request`). A run proves
- * the tree only when it completed successfully on the canonical repository,
- * its event's branch shape matches, and its commit's tree equals
- * `HEAD^{tree}`.
+ * `workflowFile` selects the workflow (`ci.yml` by default). Only canonical
+ * `merge_group` runs targeting `main` can prove a main-push tree; `pull_request`
+ * runs are rejected because they can target non-main stacked branches and API
+ * `head_sha` points to the PR head rather than the tested merge commit.
  *
  * Fails closed (`{ reused: false, reason }`) on any mismatch, missing token,
  * non-main ref, non-canonical repo, unsupported event, or API error so direct

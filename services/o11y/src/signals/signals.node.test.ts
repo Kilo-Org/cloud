@@ -93,7 +93,7 @@ describe('episode state machine', () => {
     };
     expect(EpisodeStateSchema.safeParse(chronic).success).toBe(true);
 
-    let state = chronic;
+    let state: EpisodeState = chronic;
     for (let count = 1; count < CONSECUTIVE_BELOW_TO_RESOLVE; count++) {
       const progress = transitionSignalEpisode(state, {
         kind: 'below',

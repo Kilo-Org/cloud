@@ -362,6 +362,10 @@ export async function deleteGitHubReviewRepositoryAssignmentsForInstallation(
     .where(eq(github_review_repository_assignments.github_installation_id, githubInstallationId));
 }
 
+function isGitHubRepositoryId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 /** The numeric repository id a review names, from the integration's cached list. */
 export async function findGitHubRepositoryIdForReview(
   integration: PlatformIntegration,
@@ -369,8 +373,10 @@ export async function findGitHubRepositoryIdForReview(
   client: AssignmentDb = db
 ): Promise<number | null> {
   const normalizedRepoFullName = repoFullName.toLowerCase();
-  const matchesRepo = (repository: PlatformIntegration['repositories'][number] | undefined) =>
-    typeof repository?.id === 'number' &&
+  const matchesRepo = (
+    repository: NonNullable<PlatformIntegration['repositories']>[number] | undefined
+  ) =>
+    isGitHubRepositoryId(repository?.id) &&
     typeof repository?.full_name === 'string' &&
     repository.full_name.toLowerCase() === normalizedRepoFullName;
   const cached = Array.isArray(integration.repositories)

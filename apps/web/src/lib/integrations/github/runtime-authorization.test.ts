@@ -684,15 +684,17 @@ describe('runtime rejection diagnostics', () => {
         'code_review'
       )
     ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
-    await expect(
-      assertGitHubInstallationRuntimeAuthorized(
-        'installation-1',
-        'lite',
-        'integration-1',
-        'code_review',
-        0
-      )
-    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+    for (const repositoryId of [0, -1, 42.5]) {
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          'installation-1',
+          'lite',
+          'integration-1',
+          'code_review',
+          repositoryId
+        )
+      ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+    }
     expect(mockHasGitHubReviewRepositoryAssignmentForOrganization).not.toHaveBeenCalled();
 
     mockHasGitHubReviewRepositoryAssignmentForOrganization.mockResolvedValueOnce(false);

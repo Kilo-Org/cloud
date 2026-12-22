@@ -5,6 +5,7 @@ import {
   github_review_repository_assignments,
   organizations,
   platform_integrations,
+  type PlatformIntegration,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { assertGitHubAutomationCanBeEnabled } from './sharing-compatibility';
@@ -480,7 +481,13 @@ describe('GitHub review repository assignments', () => {
     await db
       .update(platform_integrations)
       .set({
-        repositories: [{ id: 77, name: 'Repo', full_name: 'Acme/OwnerRepo', private: false }],
+        repositories: [
+          { id: '77', name: 'String id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: 0, name: 'Zero id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: -5, name: 'Negative id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: 42.5, name: 'Fractional id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: 77, name: 'Repo', full_name: 'Acme/OwnerRepo', private: false },
+        ],
       })
       .where(eq(platform_integrations.id, workflow.id));
 
@@ -491,8 +498,33 @@ describe('GitHub review repository assignments', () => {
     await expect(
       findGitHubRepositoryIdForReview(cachedIntegration, 'acme/cachedrepo')
     ).resolves.toBe(55);
+    const malformedIntegration = {
+      ...workflow,
+      repositories: [
+        { id: '55', name: 'String id', full_name: 'Acme/CachedRepo', private: false },
+        { id: 0, name: 'Zero id', full_name: 'Acme/CachedRepo', private: false },
+        { id: -5, name: 'Negative id', full_name: 'Acme/CachedRepo', private: false },
+        { id: 42.5, name: 'Fractional id', full_name: 'Acme/CachedRepo', private: false },
+        { id: 56, name: 'Missing name', full_name: undefined, private: false },
+        { id: 57, name: 'Numeric name', full_name: 58, private: false },
+        ...cachedIntegration.repositories,
+      ],
+    } as unknown as PlatformIntegration;
+    await expect(
+      findGitHubRepositoryIdForReview(malformedIntegration, 'acme/cachedrepo')
+    ).resolves.toBe(55);
     await expect(
       findGitHubRepositoryIdForReview({ ...workflow, repositories: [] }, 'acme/OWNERREPO')
     ).resolves.toBe(77);
+    await expect(
+      findGitHubRepositoryIdForReview({ ...workflow, repositories: null }, 'acme/ownerRepo')
+    ).resolves.toBe(77);
+    await db
+      .update(platform_integrations)
+      .set({ repositories: null })
+      .where(eq(platform_integrations.id, workflow.id));
+    await expect(
+      findGitHubRepositoryIdForReview({ ...workflow, repositories: [] }, 'acme/OWNERREPO')
+    ).resolves.toBeNull();
   });
 });

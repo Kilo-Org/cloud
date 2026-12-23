@@ -879,4 +879,62 @@ describe('Kilo SDK page R2 prefetch', () => {
       sqlite.close();
     }
   });
+
+  it('prefetches upcoming R2 part keys across both part layouts', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const bodies = new Map<string, unknown>([
+        ['trigger-key', partInfo('msg_trigger', 'prt_001', 'trigger')],
+        ['mixed-current', partInfo('msg_mixed', 'prt_001', 'current')],
+        ['mixed-prev', partInfo('msg_mixed', 'prt_002', 'previous')],
+      ]);
+      seedSession(sqlite, [
+        { id: 'msg_mixed', created: 100, parts: [] },
+        {
+          id: 'msg_trigger',
+          created: 200,
+          parts: [{ partId: 'prt_001', text: 'trigger', r2Key: 'trigger-key' }],
+        },
+      ]);
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_mixed/prt_001',
+        itemType: 'part',
+        itemData: '{}',
+        itemDataR2Key: 'mixed-current',
+        ingestedAt: 10,
+      });
+      insertIngestItem(sqlite, {
+        itemId: 'msg_mixed/prt_002',
+        itemType: 'part',
+        itemData: '{}',
+        itemDataR2Key: 'mixed-prev',
+        ingestedAt: 11,
+      });
+      const r2 = createR2Mock({ bodies });
+
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 })
+      ).resolves.toEqual({
+        messages: [
+          {
+            info: messageInfo('msg_mixed', 100),
+            parts: [
+              partInfo('msg_mixed', 'prt_001', 'current'),
+              partInfo('msg_mixed', 'prt_002', 'previous'),
+            ],
+          },
+          {
+            info: messageInfo('msg_trigger', 200),
+            parts: [partInfo('msg_trigger', 'prt_001', 'trigger')],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      expect(r2.maxInFlight()).toBeGreaterThanOrEqual(2);
+      expect([...r2.getCalls].sort()).toEqual(['mixed-current', 'mixed-prev', 'trigger-key']);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

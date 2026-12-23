@@ -1261,28 +1261,32 @@ function collectUpcomingPartR2Keys(
       previousPartLayoutOverlapsPartPrefix(message.identity.id)
         ? getPartItemIdentityRanges(message.identity.id)
         : [getPartItemIdentityRange(message.identity.id)];
-    const rangeCondition = or(
-      ...ranges.map(range =>
-        and(gte(ingestItems.item_id, range.start), lt(ingestItems.item_id, range.end))
-      )
-    );
-    const rows = db
-      .select({
-        id: ingestItems.id,
-        item_data_r2_key: ingestItems.item_data_r2_key,
-      })
-      .from(ingestItems)
-      .where(
-        and(
-          eq(ingestItems.item_type, 'part'),
-          isNotNull(ingestItems.item_data_r2_key),
-          rangeCondition
+    const queryLimit = R2_HYDRATION_PREFETCH_CONCURRENCY - keys.length;
+    // One range query per layout keeps every read on the (item_type, item_id) index.
+    const rowsByRange = ranges.map(range =>
+      db
+        .select({
+          id: ingestItems.id,
+          item_data_r2_key: ingestItems.item_data_r2_key,
+        })
+        .from(ingestItems)
+        .where(
+          and(
+            eq(ingestItems.item_type, 'part'),
+            gte(ingestItems.item_id, range.start),
+            lt(ingestItems.item_id, range.end),
+            isNotNull(ingestItems.item_data_r2_key)
+          )
         )
-      )
-      .orderBy(ingestItems.id)
-      .limit(KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE)
-      .all();
+        .orderBy(ingestItems.id)
+        .limit(queryLimit)
+        .all()
+    );
+    const rows = rowsByRange.flat().sort((left, right) => left.id - right.id);
+    let lastRowId: number | undefined;
     for (const row of rows) {
+      if (row.id === lastRowId) continue;
+      lastRowId = row.id;
       remainingUpperBound -= KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES;
       const key = row.item_data_r2_key;
       if (key === null || maximumBytesByKey.has(key)) continue;

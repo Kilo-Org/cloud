@@ -22,9 +22,6 @@ import {
 } from '@kilocode/app-shared/observability';
 import { requestUrlString, TRPC_PATH, trpcProcedureText } from '@/lib/telemetry/request-target';
 
-export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES } from '@kilocode/app-shared/observability';
-export type { LatencyBatch, LatencySample } from '@kilocode/app-shared/observability';
-
 /** Request header carrying the per-call id the server logs on its timing line. */
 export const LATENCY_REQUEST_ID_HEADER = 'x-kilo-request-id';
 

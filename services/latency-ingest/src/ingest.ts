@@ -18,8 +18,6 @@ import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 import { createUtsUserGate, userBearerFamily, type UserBearerEnv } from '@kilocode/worker-uts-auth';
 
-export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES } from '@kilocode/app-shared/observability';
-
 /**
  * Reject a version header longer than this. Store builds report versions such
  * as `1.0.13`, so the cap only bounds the shape of the caller-supplied value

@@ -1,8 +1,7 @@
-import { LATENCY_INGEST_PATH } from '@kilocode/app-shared/observability';
+import { LATENCY_INGEST_PATH, type LatencyBatch } from '@kilocode/app-shared/observability';
 import { latencyIngestAccessToken } from '@/lib/auth/uts-api';
 import { LATENCY_INGEST_URL } from '@/lib/config';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
-import { type LatencyBatch } from '@/lib/telemetry/request-latency';
 
 /**
  * Resolve the ingest worker URL from the configured service base URL, using the

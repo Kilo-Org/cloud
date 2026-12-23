@@ -1,8 +1,9 @@
-import {
-  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
-  AUTO_ROUTING_PRODUCTION_ORIGIN,
-} from '@kilocode/auto-routing-contracts';
 import { isLoopbackHostname } from '../loopback-host';
+import {
+  AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS,
+  AUTO_ROUTING_SENDER_ROUTES,
+  type AutoRoutingSenderRoute,
+} from './auto-routing-sender-routes';
 
 /**
  * The credential the shared auto-routing clients (`auto-routing-decision.ts`,
@@ -19,28 +20,7 @@ import { isLoopbackHostname } from '../loopback-host';
  * tests) sends nothing: only a sender can mint the token, and nothing falls back to the secret.
  */
 
-/**
- * The route families of both receivers, as their `GOVERNED_ROUTES` name them (the benchmark's
- * prefixed `benchmark`); each maps to one scope (`auto-routing-sender-scopes.ts`).
- */
-export type AutoRoutingSenderRoute =
-  | 'decide'
-  | 'adminRead'
-  | 'adminWrite'
-  | 'benchmarkRoutingTablesRead'
-  | 'benchmarkAdminRead'
-  | 'benchmarkAdminWrite';
-
-/**
- * Each receiver's production origin, shared with its `RESOURCE_ORIGINS`
- * (`services/auto-routing/src/auth.ts`, `services/auto-routing-benchmark/src/auth.ts`): the only
- * place either app's sender sends a production STS token. In development the sender only talks
- * to the local Worker on loopback, whose dev-stack port carries the worktree's offset.
- */
-const RECEIVER_PRODUCTION_ORIGINS = {
-  'auto-routing': AUTO_ROUTING_PRODUCTION_ORIGIN,
-  'auto-routing-benchmark': AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
-} as const;
+export type { AutoRoutingSenderRoute };
 
 /** The STS environments the receivers serve. */
 export type AutoRoutingReceiverEnvironment = 'production' | 'development';
@@ -57,8 +37,8 @@ export function isAutoRoutingReceiverOrigin(
   environment: AutoRoutingReceiverEnvironment
 ): boolean {
   if (environment === 'development') return isLoopbackOrigin(url);
-  const receiver = route.startsWith('benchmark') ? 'auto-routing-benchmark' : 'auto-routing';
-  return url.origin === RECEIVER_PRODUCTION_ORIGINS[receiver];
+  const { receiver } = AUTO_ROUTING_SENDER_ROUTES[route];
+  return url.origin === AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS[receiver];
 }
 
 export type AutoRoutingCredential =

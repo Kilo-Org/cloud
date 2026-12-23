@@ -1152,9 +1152,9 @@ jobs:
 
     env:
       NODE_ENV: test
-      POSTGRES_URL: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && 'postgresql://postgres:postgres@kwf-warm-postgres:5432/postgres' || 'postgresql://postgres:postgres@localhost:5432/postgres' }}
+      POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       POSTGRES_CONNECT_TIMEOUT: 30000
-      UPSTASH_REDIS_REST_URL: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && 'http://kwf-warm-redis-http:8079' || 'http://localhost:8079' }}
+      UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
       # Use 14 Jest workers on 16-vCPU warm Spot runners (168 workers across 12 shards) and
       # 7 workers on 8-vCPU Blacksmith runners, keeping headroom for Postgres/Redis/SRH.
@@ -1668,7 +1668,7 @@ jobs:
     timeout-minutes: 15
 
     env:
-      POSTGRES_URL: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && 'postgresql://postgres:postgres@kwf-warm-postgres:5432/postgres' || 'postgresql://postgres:postgres@localhost:5432/postgres' }}
+      POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     # Only the `other` part runs the Postgres tests; on warm GCE Spot hosts the

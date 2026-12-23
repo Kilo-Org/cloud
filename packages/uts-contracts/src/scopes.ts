@@ -413,6 +413,8 @@ export const KILO_CHAT_USE_SCOPE = 'kilo-chat:chat.use';
  * registry, the event-service UTS gate, and the mobile token issuer.
  */
 export const EVENT_SERVICE_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
+/** Use the tools of the `pages` production deployment, the first-party Pages service. */
+export const PAGES_TOOLS_USE_SCOPE = 'pages:tools.use';
 /** Use the tools of the `pages-dev` deployment, the first-party Pages service. */
 export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
 /**
@@ -1318,7 +1320,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     browserSessionMint: true,
     browserSessionCoalescable: true,
   }),
-  // Pages (design 5.9): the `pages-dev` deployment's tools, for the web app's Pages exchange only.
+  // Pages (design 5.9): the `pages` and `pages-dev` deployments' tools, for the web app's Pages exchange only.
+  [PAGES_TOOLS_USE_SCOPE]: firstPartyScope('pages', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
   [PAGES_DEV_TOOLS_USE_SCOPE]: firstPartyScope('pages-dev', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

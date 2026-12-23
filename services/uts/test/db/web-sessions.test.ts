@@ -554,11 +554,11 @@ describe('kilo-web code exchange', () => {
     const freshAfter = new Date(Math.floor(Date.now() / 1000) * 1000 - 1_000 + 500);
     const after = new Date(freshAfter.getTime() + 1);
     const before = new Date(freshAfter.getTime() - 1);
-    const setSessionTime = (time: Date) =>
-      owner.query('UPDATE uts.browser_sessions SET auth_time = $1 WHERE id = $2', [
-        time,
-        prior.sessionId,
-      ]);
+    const setSessionTime = (time: Date, provenAuthTime: Date | null = time) =>
+      owner.query(
+        'UPDATE uts.browser_sessions SET auth_time = $1, proven_auth_time = $3 WHERE id = $2',
+        [time, prior.sessionId, provenAuthTime]
+      );
     await setSessionTime(after);
     const challenge = await browserRecoveryCodeChallenge('first-signed-request');
     const pending = await issueWebCode(prior.accountId, prior.sessionId, {
@@ -612,6 +612,13 @@ describe('kilo-web code exchange', () => {
     expect(Math.floor(before.getTime() / 1000)).toBe(Math.floor(freshAfter.getTime() / 1000));
     expect(await exchange(stale, replacement, { recovery })).toEqual({ outcome: 'invalid_grant' });
     await expectUnchanged(stale);
+    expect(await exchange(pending, replacement, { recovery })).toEqual({
+      outcome: 'invalid_grant',
+    });
+    await expectUnchanged(pending);
+
+    // A silent provider sign-in opens a newer session, but proves no new authentication.
+    await setSessionTime(after, null);
     expect(await exchange(pending, replacement, { recovery })).toEqual({
       outcome: 'invalid_grant',
     });

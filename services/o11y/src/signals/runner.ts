@@ -34,10 +34,12 @@ import { fetchWithTimeout } from '@kilocode/worker-utils';
 
 import type { SignalFinding } from './detectors';
 import {
+  chronicNotificationOwed,
   createClosedEpisode,
   seedBaselineEpisode,
   transitionSignalEpisode,
 } from './episode-machine';
+import { REFUSAL_SOURCE_IDS, type RefusalSourceId } from './state-types';
 
 export const SIGNALS_ENV = {
   enabled: 'O11Y_SIGNALS_ENABLED',
@@ -97,6 +99,7 @@ export const SignalFindingSchema = z
     mechanism: z.string().min(1).max(200),
     failure: z.string().min(1).max(200),
     flowId: FlowIdSchema.optional(),
+    source: z.enum(REFUSAL_SOURCE_IDS).optional(),
     evidence: SignalEvidenceSchema,
   })
   .strict();
@@ -106,6 +109,7 @@ export const StoredSignalEpisodeSchema = z
     episode: EpisodeStateSchema,
     finding: SignalFindingSchema,
     dispatchedOpen: z.boolean(),
+    baselineSeeded: z.boolean().optional(),
   })
   .strict();
 export type StoredSignalEpisode = z.infer<typeof StoredSignalEpisodeSchema>;
@@ -119,6 +123,10 @@ export type SignalRunInput = {
   observedDetectors: ReadonlySet<DetectorId>;
   /** Detectors still collecting their baseline: findings seed silent chronic episodes. */
   baselineDetectors: ReadonlySet<DetectorId>;
+  /** Refusal sources still collecting their per-source baseline: their findings stay silent. */
+  baselineSources?: ReadonlySet<RefusalSourceId>;
+  /** Refusal sources whose telemetry read failed this run: their episodes observe nothing. */
+  unavailableSources?: ReadonlySet<RefusalSourceId>;
   /** Prior episodes by fingerprint; absent means closed. */
   episodes: ReadonlyMap<string, StoredSignalEpisode>;
 };
@@ -346,11 +354,20 @@ export async function runSignalRunner(
     const prior = current(finding.fingerprint);
     const priorEpisode = prior?.episode ?? createClosedEpisode();
     const dispatchedOpen = prior?.dispatchedOpen ?? false;
+    const baselineSeeded = prior?.baselineSeeded === true;
+    const baselineGated =
+      input.baselineDetectors.has(finding.detectorId) ||
+      (finding.source !== undefined && input.baselineSources?.has(finding.source) === true);
 
-    if (input.baselineDetectors.has(finding.detectorId)) {
+    if (baselineGated) {
       const episode = seedBaselineEpisode(priorEpisode, deps.nowMs);
       if (payloadFor(finding, episode) === null) continue;
-      summary.changed.set(finding.fingerprint, { episode, finding, dispatchedOpen });
+      summary.changed.set(finding.fingerprint, {
+        episode,
+        finding,
+        dispatchedOpen,
+        baselineSeeded: true,
+      });
       logJson(deps, {
         event: 'o11y.signal.baseline',
         fingerprint: finding.fingerprint,
@@ -360,44 +377,75 @@ export async function runSignalRunner(
     }
 
     const transition = transitionSignalEpisode(priorEpisode, { kind: 'above', atMs: deps.nowMs });
-    if (!transition.notify) {
-      // Non-notify progress (open->open, resolving->open, ...) persists with
-      // the latest evidence; it owes no POST.
-      if (payloadFor(finding, transition.state) === null) continue;
-      summary.changed.set(finding.fingerprint, {
-        episode: transition.state,
-        finding,
-        dispatchedOpen,
-      });
+    if (transition.notify) {
+      // A notify transition is committed only after delivery; every other
+      // outcome leaves the prior state, so the next run notifies again.
+      const outcome = await deliver(finding, transition.state, transition.transition);
+      if (outcome === 'dispatched') {
+        summary.changed.set(finding.fingerprint, {
+          episode: transition.state,
+          finding,
+          dispatchedOpen: config.dispatchMode === 'webhook',
+        });
+      }
       continue;
     }
-    // A notify transition is committed only after delivery; every other
-    // outcome leaves the prior state, so the next run notifies again.
-    const outcome = await deliver(finding, transition.state, transition.transition);
-    if (outcome === 'dispatched') {
-      summary.changed.set(finding.fingerprint, {
-        episode: transition.state,
-        finding,
-        dispatchedOpen: config.dispatchMode === 'webhook',
-      });
+    if (
+      config.dispatchMode === 'webhook' &&
+      chronicNotificationOwed(transition.state, dispatchedOpen, baselineSeeded)
+    ) {
+      // One-shot delivery for a chronic episode seeded while its baseline was
+      // collecting: 2xx marks it dispatched and clears baselineSeeded so later
+      // chronic ticks stay silent. Shadow mode never marks it dispatched, so
+      // switching to webhook still opens once.
+      const outcome = await deliver(finding, transition.state, 'chronic->chronic');
+      if (outcome === 'dispatched') {
+        summary.changed.set(finding.fingerprint, {
+          episode: transition.state,
+          finding,
+          dispatchedOpen: config.dispatchMode === 'webhook',
+        });
+      }
+      continue;
     }
+    // Non-notify progress (open->open, resolving->open, ...) persists with
+    // the latest evidence; it owes no POST.
+    if (payloadFor(finding, transition.state) === null) continue;
+    summary.changed.set(finding.fingerprint, {
+      episode: transition.state,
+      finding,
+      dispatchedOpen,
+      ...(baselineSeeded ? { baselineSeeded: true } : {}),
+    });
   }
 
   for (const [fingerprint, prior] of input.episodes) {
     if (seen.has(fingerprint)) continue;
     const { detectorId } = prior.finding;
     if (!input.observedDetectors.has(detectorId) || cutDetectors.has(detectorId)) continue;
+    const findingSource =
+      prior.finding.source ??
+      (prior.finding.detectorId === 'new_refusal_reason' ? 'vercel' : undefined);
+    if (findingSource !== undefined && input.unavailableSources?.has(findingSource) === true) {
+      continue;
+    }
     const transition = transitionSignalEpisode(prior.episode, { kind: 'below', atMs: deps.nowMs });
     if (!transition.stateChanged) continue;
     const closes = transition.state.state === 'closed' && prior.episode.state !== 'closed';
+    const { baselineSeeded: priorBaselineSeeded, ...priorWithoutSeeded } = prior;
     if (!closes || !prior.dispatchedOpen) {
-      summary.changed.set(fingerprint, { ...prior, episode: transition.state });
+      // Resolving clears any baseline seed; still-active baseline episodes keep it.
+      summary.changed.set(fingerprint, {
+        ...priorWithoutSeeded,
+        episode: transition.state,
+        ...(!closes && priorBaselineSeeded === true ? { baselineSeeded: true } : {}),
+      });
       continue;
     }
     const outcome = await deliver(prior.finding, transition.state, transition.transition);
     if (outcome === 'dispatched') {
       summary.changed.set(fingerprint, {
-        ...prior,
+        ...priorWithoutSeeded,
         episode: transition.state,
         dispatchedOpen: false,
       });

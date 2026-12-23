@@ -2,6 +2,7 @@
  * Slack notification delivery for SLO, container allocation and queue alerts.
  */
 
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { AlertSeverity } from './slo-config';
 import type { ContainerAllocations } from './container-allocations';
 import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
@@ -64,11 +65,25 @@ export type DeadLetterQueueAlertPayload = {
   oldestMessageTimestamp?: Date;
 };
 
+export type PagesHealthAlertPayload = {
+  alertType: 'pages_health';
+  state: 'down' | 'recovered';
+  severity: AlertSeverity;
+  name: string;
+  url: string;
+  status?: number;
+  code?: string;
+  consecutiveFailures?: number;
+  durationSeconds?: number;
+  latencyMs?: number;
+};
+
 export type AlertPayload =
   | SloAlertPayload
   | ContainerAllocationAlertPayload
   | QueueBacklogAlertPayload
-  | DeadLetterQueueAlertPayload;
+  | DeadLetterQueueAlertPayload
+  | PagesHealthAlertPayload;
 
 // ── Page next steps and runbooks ─────────────────────────────────────────────
 
@@ -159,6 +174,8 @@ function formatAlertTypeLabel(alertType: AlertPayload['alertType']): string {
       return 'Queue Backlog';
     case 'dead_letter_queue':
       return 'Dead-Letter Queue';
+    case 'pages_health':
+      return 'Pages Health';
   }
 }
 
@@ -327,6 +344,83 @@ function buildDeadLetterQueueSlackMessage(alert: DeadLetterQueueAlertPayload): o
   return slackBody(alert.severity, headerText, blocks);
 }
 
+function formatDurationSeconds(seconds: number): string {
+  const clamped = Math.max(0, Math.round(seconds));
+  if (clamped < 60) return `${clamped}s`;
+  const minutes = Math.floor(clamped / 60);
+  const remSeconds = clamped % 60;
+  return remSeconds === 0 ? `${minutes}m` : `${minutes}m ${remSeconds}s`;
+}
+
+const PAGES_RUNBOOK_URL = 'https://github.com/Kilo-Org/cloud/blob/main/services/pages/README.md';
+
+function buildPagesHealthSlackMessage(alert: PagesHealthAlertPayload): object {
+  const statusLabel = alert.status !== undefined ? `HTTP ${alert.status}` : 'No response';
+
+  if (alert.state === 'recovered') {
+    const headerText = ':white_check_mark: RECOVERED — Pages Health Probe Healthy';
+    const fields = [
+      plainTextField('Target', alert.name),
+      plainTextField('Status', statusLabel),
+      ...(alert.durationSeconds !== undefined
+        ? [{ type: 'mrkdwn', text: `*Downtime:*\n${formatDurationSeconds(alert.durationSeconds)}` }]
+        : []),
+    ];
+    const blocks = [
+      headerBlock(alert.severity, headerText),
+      { type: 'section', fields },
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: `URL: ${escapeSlackText(alert.url)} is healthy again.` },
+      },
+      ...(alert.severity === 'page'
+        ? [
+            {
+              type: 'section',
+              text: {
+                type: 'mrkdwn',
+                text: `Next step: verify recent STS broker/deploy changes and close any open incident. Runbook: ${PAGES_RUNBOOK_URL}`,
+              },
+            },
+          ]
+        : []),
+    ];
+    const pageBody =
+      alert.severity === 'page'
+        ? `Affected: ${escapeSlackText(alert.name)} (${escapeSlackText(alert.url)}). Recovered with ${statusLabel}. Next step: verify recent STS broker/deploy changes and close any open incident. Runbook: ${PAGES_RUNBOOK_URL}`
+        : undefined;
+    return slackBody(alert.severity, headerText, blocks, pageBody);
+  }
+
+  const headerText = `${formatSeverityLabel(alert.severity)} — Pages Health Probe Failed`;
+  const reason = alert.code ?? 'unhealthy';
+  const nextStep = `Next step: curl ${escapeSlackText(alert.url)}, inspect recent deploys and STS SecretsBroker auth logs, and notify the Pages owner. Runbook: ${PAGES_RUNBOOK_URL}`;
+  const fields = [
+    plainTextField('Target', alert.name),
+    plainTextField('Status', statusLabel),
+    plainTextField('Reason', reason),
+    ...(alert.consecutiveFailures !== undefined
+      ? [{ type: 'mrkdwn', text: `*Consecutive failures:*\n${alert.consecutiveFailures}` }]
+      : []),
+  ];
+  const blocks = [
+    headerBlock(alert.severity, headerText),
+    { type: 'section', fields },
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: `URL: ${escapeSlackText(alert.url)}` },
+    },
+    ...(alert.severity === 'page'
+      ? [{ type: 'section', text: { type: 'mrkdwn', text: nextStep } }]
+      : []),
+  ];
+  const pageBody =
+    alert.severity === 'page'
+      ? `Affected: ${escapeSlackText(alert.name)} (${escapeSlackText(alert.url)}). Status: ${statusLabel}, reason: ${escapeSlackText(reason)}. ${nextStep}`
+      : undefined;
+  return slackBody(alert.severity, headerText, blocks, pageBody);
+}
+
 /**
  * Builds a Slack Block Kit message body for the given alert.
  * Exported for testing.
@@ -339,6 +433,8 @@ export function buildSlackMessage(alert: AlertPayload): object {
       return buildQueueBacklogSlackMessage(alert);
     case 'dead_letter_queue':
       return buildDeadLetterQueueSlackMessage(alert);
+    case 'pages_health':
+      return buildPagesHealthSlackMessage(alert);
     default:
       return buildSloSlackMessage(alert);
   }
@@ -348,11 +444,13 @@ export function buildSlackMessage(alert: AlertPayload): object {
 
 export async function sendAlertNotification(
   alert: AlertPayload,
-  env: O11ySecretsEnv
+  env: O11ySecretsEnv,
+  ctx?: SecretsExecutionContext
 ): Promise<void> {
   const webhookUrl = await readO11ySecret(
     env,
-    alert.severity === 'page' ? 'O11Y_SLACK_WEBHOOK_PAGE' : 'O11Y_SLACK_WEBHOOK_TICKET'
+    alert.severity === 'page' ? 'O11Y_SLACK_WEBHOOK_PAGE' : 'O11Y_SLACK_WEBHOOK_TICKET',
+    ctx
   );
 
   const body = buildSlackMessage(alert);

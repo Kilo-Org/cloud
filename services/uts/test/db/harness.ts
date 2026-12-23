@@ -179,8 +179,9 @@ export async function insertAccount(client: pg.Client): Promise<string> {
 
 export async function insertBrowserSession(client: pg.Client, accountId: string): Promise<string> {
   const result = await client.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, proven_auth_time)
+     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days', now())
      RETURNING id`,
     [accountId, randomHash()]
   );
@@ -193,8 +194,9 @@ export async function insertDeviceSession(
   clientClass: 'desktop' | 'mobile' = 'desktop'
 ): Promise<string> {
   const result = await client.query<{ id: string }>(
-    `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
-     VALUES ($1, $2, 'test device', 'linux', now(), '{passkey}')
+    `INSERT INTO uts.device_sessions
+       (account_id, client_class, device_label, platform, auth_time, amr, proven_auth_time)
+     VALUES ($1, $2, 'test device', 'linux', now(), '{passkey}', now())
      RETURNING id`,
     [accountId, clientClass]
   );

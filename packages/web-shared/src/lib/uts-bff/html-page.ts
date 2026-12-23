@@ -65,7 +65,7 @@ export type UtsHtmlPageSpec = {
 
 const CSS = `${SIGNIN_BASE_CSS}
 .actions { flex-wrap: wrap; align-items: stretch; }
-.actions > :is(a, form) { flex: 1 1 0; min-inline-size: 0; }
+.actions > :is(a, form) { flex: 1 1 9rem; min-inline-size: 0; }
 .actions form > button { inline-size: 100%; }
 @media (max-width: 30rem) {
   input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }

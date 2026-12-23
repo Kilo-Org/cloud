@@ -529,7 +529,7 @@ describe('review findings round 2', () => {
   it('re-posts a bound device sign-out after feed publication fails', async () => {
     const cookie = 'B'.repeat(43);
     const binding = await approvalSession(cookie);
-    const { deps } = fakeSignIn({ endSession: async () => [] });
+    const { deps } = fakeSignIn({ endSession: async () => ({ feedEntries: [], targets: [] }) });
     const response = await handleDeviceSignOut(
       new Request(`${ISSUER}/device/sign-out`, {
         method: 'POST',

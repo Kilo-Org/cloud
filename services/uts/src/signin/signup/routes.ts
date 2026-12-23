@@ -38,6 +38,7 @@ import {
 } from '../pages';
 import type { CompleteSignUpResult, PendingSignUp } from '../providers/store';
 import { isSameOriginPost } from '../requests';
+import { replacedSession } from '../session';
 import { clearedSignUpCookie, signUpCookieName } from './cookie';
 
 /**
@@ -525,6 +526,7 @@ async function settle(
         cookieHash: await sha256(cookie),
         expectedAccount: accountId,
         sessionTokenHash: await sha256(sessionToken),
+        ...(await replacedSession(request)),
         network: requestNetwork(request),
       })
     );

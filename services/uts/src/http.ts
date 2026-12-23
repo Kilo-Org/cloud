@@ -1136,10 +1136,6 @@ async function handleMintRequest(
       if (response !== null) return response;
     }
   }
-  const canary = {
-    environment: config.environment,
-    appUserId: config.accountImportCanaryId ?? null,
-  };
   if (isInternalSubjectPath(pathname)) {
     const importContinuity = importContinuityFor(env, config, secrets);
     const internal = await handleInternalRequest(request, pathname, {
@@ -1158,9 +1154,7 @@ async function handleMintRequest(
         pathname === UTS_AUTHORITY_READINESS_HEARTBEAT_PATH
           ? bulkReadinessDeps(env, config, ctx, importContinuity, mintOf().ssoAuthority)
           : null,
-      importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
       serviceTokens: mintOf().serviceTokens,
-      canary,
       subjects: subjectDeps(env, ctx, config, mintOf().ssoAuthority),
       importSubjects:
         pathname === UTS_ACCOUNT_IMPORT_PATH
@@ -1174,7 +1168,6 @@ async function handleMintRequest(
     const replica = env.IDENTITY_STORE_REPLICA;
     const accountCheck = await handleAccountCheckRequest(request, pathname, {
       serviceTokens: mintOf().serviceTokens,
-      canary,
       check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
       emailExists:
         env.IDENTITY_STORE === undefined

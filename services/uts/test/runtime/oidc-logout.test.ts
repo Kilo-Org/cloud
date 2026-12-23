@@ -77,7 +77,9 @@ async function idToken(): Promise<string> {
 }
 
 function logoutDeps(options: { outcome?: PublishOutcome; clients?: ThirdPartyClients } = {}) {
-  const store = fakeSignIn({ endSession: async () => entries });
+  const store = fakeSignIn({
+    endSession: async () => ({ feedEntries: entries, targets: [] }),
+  });
   const publisher = recordingPublisher(options.outcome);
   const deps = oauthDeps(fakeGrants().access, {
     signIn: store.deps,

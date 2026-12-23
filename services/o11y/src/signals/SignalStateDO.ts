@@ -25,11 +25,15 @@ import {
   signalServedRoutes,
 } from './sqlite-schema';
 import {
+  EXTRA_REFUSAL_SOURCE_IDS,
   HISTORY_REFRESH_MS,
   REFUSAL_KEY_RETENTION_MS,
+  REFUSAL_SOURCE_BASELINE_ROW_IDS,
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
+  type RefusalBaselineRecord,
   type RefusalKeySighting,
+  type RefusalSourceId,
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
@@ -66,6 +70,8 @@ export type SignalRunCommit = {
   runId: string;
   nowMs: number;
   baseline: SignalBaselineRecord;
+  /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
+  sourceBaselines?: Partial<Record<RefusalSourceId, RefusalBaselineRecord>>;
   /** Episodes the run changed. */
   episodes: StoredEpisodeRecord[];
   servedSightings: ServedRouteSighting[];
@@ -81,12 +87,18 @@ function isStale(stored: number | null, next: number): boolean {
 /** One stored row as a validated episode, or null for a corrupt or outdated row. */
 function parseEpisodeRow(row: typeof signalEpisodes.$inferSelect): StoredSignalEpisode | null {
   try {
-    const episode: unknown = JSON.parse(row.episode_json);
+    const stored: unknown = JSON.parse(row.episode_json);
     const finding: unknown = JSON.parse(row.finding_json);
+    // Rows written before `baselineSeeded` existed hold a bare EpisodeState; newer rows wrap it.
+    const wrapped =
+      typeof stored === 'object' && stored !== null && 'episode' in stored
+        ? (stored as { episode: unknown; baselineSeeded?: unknown })
+        : { episode: stored, baselineSeeded: false };
     const parsed = StoredSignalEpisodeSchema.safeParse({
-      episode,
+      episode: wrapped.episode,
       finding,
       dispatchedOpen: row.dispatched_open,
+      ...(wrapped.baselineSeeded === true ? { baselineSeeded: true } : {}),
     });
     return parsed.success ? parsed.data : null;
   } catch {
@@ -142,11 +154,21 @@ export class SignalStateDO extends DurableObject<Env> {
   }
 
   loadSignalState(): SignalStateSnapshot {
-    const baseline = this.db
-      .select()
-      .from(signalBaseline)
-      .where(eq(signalBaseline.id, BASELINE_ROW_ID))
-      .get();
+    const baselineRows = this.db.select().from(signalBaseline).all();
+    const baseline = baselineRows.find(row => row.id === BASELINE_ROW_ID);
+    const sourceBaselines: Partial<Record<RefusalSourceId, RefusalBaselineRecord>> = {};
+    for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
+      const row = baselineRows.find(
+        candidate => candidate.id === REFUSAL_SOURCE_BASELINE_ROW_IDS[source]
+      );
+      if (row !== undefined) {
+        sourceBaselines[source] = {
+          startedAtMs: row.started_at_ms,
+          backfilledFromMs: row.backfilled_from_ms,
+          backfillFailures: row.backfill_failures,
+        };
+      }
+    }
     const episodes: StoredEpisodeRecord[] = [];
     for (const row of this.db.select().from(signalEpisodes).all()) {
       const parsed = parseEpisodeRow(row);
@@ -168,6 +190,7 @@ export class SignalStateDO extends DurableObject<Env> {
               backfillFailures: baseline.backfill_failures,
               lastInvariantCompletedHourMs: baseline.last_invariant_completed_hour_ms,
             },
+      ...(Object.keys(sourceBaselines).length === 0 ? {} : { sourceBaselines }),
       episodes,
       servedRoutes: this.db
         .select()
@@ -227,6 +250,20 @@ export class SignalStateDO extends DurableObject<Env> {
         .values({ id: BASELINE_ROW_ID, ...baseline })
         .onConflictDoUpdate({ target: signalBaseline.id, set: baseline })
         .run();
+      for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
+        const record = commit.sourceBaselines?.[source];
+        if (record === undefined) continue;
+        const values = {
+          started_at_ms: record.startedAtMs,
+          backfilled_from_ms: record.backfilledFromMs,
+          backfill_failures: record.backfillFailures,
+        };
+        this.db
+          .insert(signalBaseline)
+          .values({ id: REFUSAL_SOURCE_BASELINE_ROW_IDS[source], ...values })
+          .onConflictDoUpdate({ target: signalBaseline.id, set: values })
+          .run();
+      }
 
       for (const episode of commit.episodes) {
         // Validated on write as on read: a row the next load would reject is never stored, so
@@ -235,6 +272,7 @@ export class SignalStateDO extends DurableObject<Env> {
           episode: episode.episode,
           finding: episode.finding,
           dispatchedOpen: episode.dispatchedOpen,
+          ...(episode.baselineSeeded === true ? { baselineSeeded: true } : {}),
         });
         if (!valid.success) {
           console.warn(
@@ -247,7 +285,10 @@ export class SignalStateDO extends DurableObject<Env> {
         }
         const values = {
           state: episode.episode.state,
-          episode_json: JSON.stringify(episode.episode),
+          episode_json: JSON.stringify({
+            episode: episode.episode,
+            baselineSeeded: episode.baselineSeeded === true,
+          }),
           finding_json: JSON.stringify(episode.finding),
           dispatched_open: episode.dispatchedOpen,
           updated_at_ms: commit.nowMs,

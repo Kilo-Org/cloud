@@ -33,6 +33,11 @@ import {
   type ReplayTransportResult,
 } from './replay-client';
 
+/** Test-local stand-in for the proxy's IP redaction; keeps narrowed CI free of service imports. */
+function redactSensitive(text: string): string {
+  return text.replace(/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g, '[ip]');
+}
+
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -381,13 +386,20 @@ const brokenRow = {
 /** A state whose baseline is complete and where `brokenRow`'s route worked a day ago. */
 function baselineCompleteState(): ReplaySignalState {
   const state = createReplaySignalState();
+  const sourceBaseline = {
+    startedAtMs: T0 - 30 * DAY,
+    backfilledFromMs: T0 - 60 * DAY,
+    backfillFailures: 0,
+  };
+  const baseline = { ...sourceBaseline, lastInvariantCompletedHourMs: null };
   state.commit({
     nowMs: T0 - DAY,
-    baseline: {
-      startedAtMs: T0 - 30 * DAY,
-      backfilledFromMs: T0 - 60 * DAY,
-      backfillFailures: 0,
-      lastInvariantCompletedHourMs: null,
+    baseline,
+    sourceBaselines: {
+      kilo_audit: sourceBaseline,
+      vercel_events: sourceBaseline,
+      cloudflare_logpush: sourceBaseline,
+      cloudflare_workers_uts: sourceBaseline,
     },
     episodes: [],
     servedSightings: [
@@ -430,6 +442,39 @@ describe('replay tick', () => {
     expect(closed.payloads).toHaveLength(1);
     expect(closed.payloads[0]?.episode.state).toBe('closed');
     expect(closed.payloads[0]?.fingerprint).toBe(open.payloads[0]?.fingerprint);
+  });
+
+  it('emits zero_success when the vercel baseline is complete even if an extra source is incomplete', async () => {
+    const state = createReplaySignalState();
+    const baseline = {
+      startedAtMs: T0 - 30 * DAY,
+      backfilledFromMs: T0 - 60 * DAY,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    };
+    state.commit({
+      nowMs: T0 - DAY,
+      baseline,
+      episodes: [],
+      servedSightings: [
+        { routeKey: routeAggregateKey(brokenRow), atMs: T0 - 2 * DAY, ok: false },
+        { routeKey: routeAggregateKey(brokenRow), atMs: T0 - DAY, ok: true },
+      ],
+      refusalSightings: [],
+      deployments: [],
+    });
+    const tick = await runReplayTick({
+      client: tickClient([brokenRow]),
+      state,
+      nowMs: T0,
+    });
+    // The extra sources start collecting their own baselines now, widening baselineComplete.
+    expect(tick.baselineComplete).toBe(false);
+    expect(tick.payloads).toHaveLength(1);
+    expect(tick.payloads[0]).toMatchObject({
+      detectorId: 'zero_success',
+      episode: { state: 'open' },
+    });
   });
 
   it('marks a tick with truncated reads incomplete and emits nothing for it', async () => {
@@ -559,17 +604,9 @@ describe('actor identity through proxy redaction', () => {
   const RAW_ACTORS = ['198.51.100.1', '198.51.100.2', '198.51.100.3'];
   const surrogateOf = (index: number) => `${'a'.repeat(63)}${index}`;
 
-  // Local stand-in for the proxy's IPv4 redaction tier. Tests in this package
-  // must not import from another Worker's src/ across the workspace boundary:
-  // CI installs only this package's workspace closure, so cross-service
-  // relative imports fail to resolve there.
-  function redactProxyIp(text: string): string {
-    return text.replace(/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g, '[ip]');
-  }
-
   it('the proxy redaction collapses raw IPs and leaves a hash surrogate intact', () => {
-    expect(RAW_ACTORS.map(actor => redactProxyIp(actor))).toEqual(['[ip]', '[ip]', '[ip]']);
-    expect(redactProxyIp(surrogateOf(1))).toBe(surrogateOf(1));
+    expect(RAW_ACTORS.map(actor => redactSensitive(actor))).toEqual(['[ip]', '[ip]', '[ip]']);
+    expect(redactSensitive(surrogateOf(1))).toBe(surrogateOf(1));
   });
 
   /** Axiom plus the proxy: string cells pass the proxy's real redaction before returning. */
@@ -577,7 +614,7 @@ describe('actor identity through proxy redaction', () => {
     const viaProxy = (columns: string[], rows: unknown[][]): ReplayTransportResult => ({
       columns,
       rows: rows.map(row =>
-        row.map(cell => (typeof cell === 'string' ? redactProxyIp(cell) : cell))
+        row.map(cell => (typeof cell === 'string' ? redactSensitive(cell) : cell))
       ),
       truncated: false,
       isPartial: false,
@@ -667,7 +704,7 @@ describe('actor identity through proxy redaction', () => {
     const client = createReplayAxiomClient({
       cutoffMs: () => T0,
       transport: async () =>
-        okResult([['/api/loop', redactProxyIp(RAW_ACTORS[0] ?? '')]], ['route', 'actorId']),
+        okResult([['/api/loop', redactSensitive(RAW_ACTORS[0] ?? '')]], ['route', 'actorId']),
     });
     const result = await client({
       apl: `['vercel']\n| summarize n = count() by route, actorId`,

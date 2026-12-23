@@ -566,9 +566,11 @@ export function computeCheckCacheKeys({
 }
 
 function main() {
+  const argv = process.argv.slice(2);
+  const batchRequested = argv.includes('--batch-workspaces');
   let result = { cacheable: false, key: '' };
   try {
-    const args = parseArgs(process.argv.slice(2));
+    const args = parseArgs(argv);
     if (args.batchWorkspaces) {
       const entries = computeCheckCacheKeys({
         kind: args.kind,
@@ -582,6 +584,10 @@ function main() {
     }
     result = computeCheckCacheKey(args);
   } catch {
+    if (batchRequested) {
+      process.stdout.write('[]\n');
+      return;
+    }
     result = { cacheable: false, key: '' };
   }
   process.stdout.write(`key=${result.key}\ncacheable=${result.cacheable}\n`);

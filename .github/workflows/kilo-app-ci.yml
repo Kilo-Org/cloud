@@ -131,7 +131,6 @@ jobs:
       # never parses the lockfile and needs no installed dependencies.
       - name: Detect mobile-relevant changes
         id: detect
-        if: steps.main_reuse.outputs.reused != 'true'
         env:
           PR_OR_GROUP_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}

@@ -961,6 +961,110 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     }
   });
 
+  it('rejects invalid runtime workflow payloads before idempotency lookups or blob staging', async () => {
+    const { store, objects, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const createKey = `create-${randomUUID()}`;
+    const created = await appliedCreate(db, store, ownerId, createKey);
+    const editKey = `revise-${randomUUID()}`;
+    const revised = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey: editKey,
+      expectedVersion: 1,
+      prompt: 'Updated prompt',
+    });
+    if (revised.status !== 'applied') throw new Error('Expected applied revise');
+    const initialPuts = puts();
+    const initialBlobs = objects.size;
+
+    const snapshot = async () => ({
+      configurations: await db
+        .select({ value: count() })
+        .from(configurations)
+        .where(eq(configurations.ownerId, ownerId)),
+      revisions: await db
+        .select({ value: count() })
+        .from(configurationRevisions)
+        .innerJoin(configurations, eq(configurations.id, configurationRevisions.configurationId))
+        .where(eq(configurations.ownerId, ownerId)),
+      contentVersions: await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, ownerId)),
+      journal: await db
+        .select({ value: count() })
+        .from(factoryJournal)
+        .where(eq(factoryJournal.ownerId, ownerId)),
+      idempotency: await db
+        .select({ value: count() })
+        .from(idempotencyRecords)
+        .where(eq(idempotencyRecords.ownerId, ownerId)),
+    });
+
+    const trackDatabase = () => {
+      const calls: string[] = [];
+      const trackedMethods = new Set(['select', 'insert', 'update', 'delete', 'transaction']);
+      const tracked = new Proxy(db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (
+            typeof property === 'string' &&
+            trackedMethods.has(property) &&
+            typeof value === 'function'
+          ) {
+            return (...args: unknown[]) => {
+              calls.push(property);
+              return value.apply(target, args);
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as FactoryDatabase;
+      return { db: tracked, calls };
+    };
+
+    const malformedWorkflows = [
+      { ...quickFixWorkflow, schemaVersion: 2 },
+      { ...quickFixWorkflow, documentRoles: 'not-an-array' },
+      { ...quickFixWorkflow, permissions: { admin: true } },
+      { ...quickFixWorkflow, documentRoles: ['duplicate-role', 'duplicate-role'] },
+    ] as unknown as FactoryWorkflowDefinition[];
+
+    for (const malformedWorkflow of malformedWorkflows) {
+      const before = await snapshot();
+      for (const idempotencyKey of [createKey, `fresh-create-${randomUUID()}`]) {
+        const tracked = trackDatabase();
+        await expect(
+          createFactoryConfiguration(tracked.db, store, {
+            ownerId,
+            idempotencyKey,
+            workflow: malformedWorkflow,
+          })
+        ).rejects.toBeInstanceOf(ZodError);
+        expect(tracked.calls).toEqual([]);
+      }
+      for (const idempotencyKey of [editKey, `fresh-edit-${randomUUID()}`]) {
+        const tracked = trackDatabase();
+        await expect(
+          reviseFactoryConfiguration(tracked.db, store, {
+            ownerId,
+            configurationId: created.id,
+            idempotencyKey,
+            expectedVersion: 2,
+            prompt: 'Valid prompt update',
+            skills: [{ name: 'valid-skill', text: 'Valid skill update' }],
+            workflow: malformedWorkflow,
+          })
+        ).rejects.toBeInstanceOf(ZodError);
+        expect(tracked.calls).toEqual([]);
+      }
+      expect(await snapshot()).toEqual(before);
+      expect(puts()).toBe(initialPuts);
+      expect(objects.size).toBe(initialBlobs);
+    }
+  });
+
   it('replays matching idempotent writes and rejects mismatched retries without duplicate effects', async () => {
     const { store, puts } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;

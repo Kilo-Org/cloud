@@ -232,12 +232,13 @@ async function fetchJwksDocument(
   } catch {
     return { ok: false, kind: 'retryable', reason: 'jwks_body_unreadable' };
   }
-  if (text === null) return { ok: false, kind: 'refused', reason: 'jwks_too_large' };
+  if (text === null) return { ok: false, kind: 'retryable', reason: 'jwks_too_large' };
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(text);
   } catch {
-    return { ok: false, kind: 'refused', reason: 'jwks_invalid_json' };
+    // A truncated or malformed document is an upstream transfer failure, not a refusal.
+    return { ok: false, kind: 'retryable', reason: 'jwks_invalid_json' };
   }
   const parsed = JwksResponseSchema.safeParse(parsedJson);
   if (!parsed.success) return { ok: false, kind: 'refused', reason: 'jwks_invalid_shape' };

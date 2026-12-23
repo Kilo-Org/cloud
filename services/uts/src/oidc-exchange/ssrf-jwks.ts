@@ -93,9 +93,13 @@ function setDiscoveryMetadata(discoveryUrl: string, metadata: DiscoveryMetadata)
 
 function recordDiscoveryFailure(
   discoveryUrl: string,
-  existing: DiscoveryMetadata | undefined,
+  previous: DiscoveryMetadata | undefined,
   failedAt: number
 ): void {
+  const existing = discoveryCache.get(discoveryUrl);
+  // A concurrent request may have written newer metadata (a success or its own failure) while
+  // this discovery fetch was in flight: never replace or mark that newer entry.
+  if (existing !== previous) return;
   const failedUntil = failedAt + DISCOVERY_NEGATIVE_CACHE_TTL_MS;
   if (existing !== undefined) {
     existing.failedUntil = failedUntil;
@@ -343,13 +347,17 @@ export async function fetchIssuerJwksWithStatus(
   // cannot log a discovery miss while still serving unexpired keys, and can detect canonical
   // failures for this JWKS URL without refetching discovery.
   const keysSnapshot = peekJwks(jwksUri);
+  const finishedAt = now();
+  const keysFresh =
+    keysSnapshot.keys !== null && finishedAt < keysSnapshot.fetchedAt + ISSUER_JWKS_TTL_MS;
   setDiscoveryMetadata(discoveryUrl, {
     issuer: declared,
     jwksUri,
-    expiresAt:
-      keysSnapshot.keys !== null
-        ? keysSnapshot.fetchedAt + ISSUER_JWKS_TTL_MS
-        : now() + DISCOVERY_CACHE_TTL_MS,
+    // Only align with keys that are still fresh; a failed JWKS refresh leaves expired keys in
+    // the canonical entry, and those must not make the just-fetched metadata immediately stale.
+    expiresAt: keysFresh
+      ? keysSnapshot.fetchedAt + ISSUER_JWKS_TTL_MS
+      : finishedAt + DISCOVERY_CACHE_TTL_MS,
     failedUntil: 0,
   });
 

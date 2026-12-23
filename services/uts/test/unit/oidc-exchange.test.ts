@@ -253,6 +253,90 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
       fetchIssuerJwksWithStatus('https://redirect.example.com', { fetcher })
     ).rejects.toThrow(/refused redirect HTTP 302/);
   });
+
+  it('does not let a failed discovery fetch overwrite a concurrent successful discovery', async () => {
+    const now = 10_000;
+    const firstDiscovery = Promise.withResolvers<Response>();
+    const firstStarted = Promise.withResolvers<void>();
+    const first = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      now: () => now,
+      fetcher: (async () => {
+        firstStarted.resolve();
+        return await firstDiscovery.promise;
+      }) as typeof fetch,
+    });
+    await firstStarted.promise;
+
+    const secondFetcher = (async (url: string | URL | Request) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      return target.includes('/.well-known/')
+        ? Response.json({
+            issuer: 'https://idp.example.com',
+            jwks_uri: 'https://idp.example.com/jwks.json',
+          })
+        : Response.json({ keys: [{ kty: 'RSA', kid: 'k1' }] });
+    }) as typeof fetch;
+    await expect(
+      fetchIssuerJwksWithStatus('https://idp.example.com', {
+        now: () => now,
+        fetcher: secondFetcher,
+      })
+    ).resolves.toMatchObject({ issuer: 'https://idp.example.com' });
+
+    firstDiscovery.reject(new Error('discovery down'));
+    await expect(first).rejects.toThrow('discovery down');
+
+    const unexpected = vi.fn(async () => {
+      throw new Error('unexpected fetch');
+    });
+    await expect(
+      fetchIssuerJwksWithStatus('https://idp.example.com', {
+        now: () => now,
+        fetcher: unexpected as unknown as typeof fetch,
+      })
+    ).resolves.toMatchObject({ issuer: 'https://idp.example.com' });
+    expect(unexpected).not.toHaveBeenCalled();
+  });
+
+  it('keeps freshly fetched discovery metadata valid when the JWKS refresh fails', async () => {
+    const key = { kty: 'RSA', kid: 'k1' };
+    let now = 1_000;
+    let failJwks = false;
+    const urls: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      urls.push(url);
+      if (url.includes('/.well-known/')) {
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
+        });
+      }
+      if (failJwks) return new Response('down', { status: 503 });
+      return Response.json({ keys: [key] });
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => now });
+    now += 5 * 60 * 1000 + 1_000;
+    failJwks = true;
+    await expect(
+      fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => now })
+    ).rejects.toThrow();
+    const discoveryCalls = () =>
+      urls.filter(url => url.includes('/.well-known/openid-configuration')).length;
+    expect(discoveryCalls()).toBe(2);
+
+    now += 31_000;
+    failJwks = false;
+    const refreshed = await fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => now,
+    });
+    expect(refreshed.jwks.keys).toEqual([key]);
+    expect(refreshed.refreshed).toBe(true);
+    expect(discoveryCalls()).toBe(2);
+  });
 });
 
 describe('External OIDC JWT algorithms and issuer spelling', () => {

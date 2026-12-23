@@ -154,25 +154,34 @@ type SuccessSettlement =
   | { status: 'newer-keys'; keys: readonly JwkKey[]; generation: number; fetchedAt: number }
   | (ActiveFailure & { status: 'failure' });
 
+function storeKeys(
+  entry: CacheEntry,
+  keys: readonly JwkKey[],
+  now: number
+): { status: 'committed'; keys: readonly JwkKey[]; generation: number; fetchedAt: number } {
+  entry.epoch += 1;
+  entry.keys = keys;
+  entry.fetchedAt = now;
+  entry.expiresAt = now + JWKS_CACHE_TTL_MS;
+  entry.generation = ++generationSeq;
+  entry.backoffUntil = 0;
+  entry.consecutiveFailures = 0;
+  entry.lastFailureReason = null;
+  entry.refusedUntil = 0;
+  entry.lastRefusalReason = null;
+  return { status: 'committed', keys, generation: entry.generation, fetchedAt: now };
+}
+
 function settleSuccess(
   entry: CacheEntry,
   token: AttemptToken,
   keys: readonly JwkKey[],
-  now: number
+  now: number,
+  ttlMs = JWKS_CACHE_TTL_MS
 ): SuccessSettlement {
   if (token.seq > entry.latestAppliedSeq) {
-    entry.epoch += 1;
     entry.latestAppliedSeq = token.seq;
-    entry.keys = keys;
-    entry.fetchedAt = now;
-    entry.expiresAt = now + JWKS_CACHE_TTL_MS;
-    entry.generation = ++generationSeq;
-    entry.backoffUntil = 0;
-    entry.consecutiveFailures = 0;
-    entry.lastFailureReason = null;
-    entry.refusedUntil = 0;
-    entry.lastRefusalReason = null;
-    return { status: 'committed', keys, generation: entry.generation, fetchedAt: now };
+    return storeKeys(entry, keys, now);
   }
   // A newer-started attempt or an invalidation settled first. Honor its failure barrier before
   // serving any keys, and never repopulate an entry that was invalidated.
@@ -181,12 +190,18 @@ function settleSuccess(
     return { ...failure, status: 'failure' };
   }
   if (entry.keys !== null) {
-    return {
-      status: 'newer-keys',
-      keys: entry.keys,
-      generation: entry.generation,
-      fetchedAt: entry.fetchedAt,
-    };
+    if (now < entry.fetchedAt + ttlMs) {
+      return {
+        status: 'newer-keys',
+        keys: entry.keys,
+        generation: entry.generation,
+        fetchedAt: entry.fetchedAt,
+      };
+    }
+    // The cached keys are stale for this consumer (canonical TTL expired or a shorter consumer
+    // TTL such as the issuer's five minutes): commit this attempt's fresh keys instead of
+    // reporting expired keys as a newer successful result.
+    return storeKeys(entry, keys, now);
   }
   if (entry.lastRefusalReason !== null) {
     return { status: 'failure', kind: 'refused', reason: entry.lastRefusalReason };
@@ -326,12 +341,45 @@ export async function loadProviderJwks<V = readonly JwkKey[]>(
   const serveCached = async (
     keys: readonly JwkKey[],
     generation: number,
-    fetchedAt: number
+    fetchedAt: number,
+    remainingRetries = 2
   ): Promise<ProviderJwksLoadResult<V>> => {
     if (validate === undefined) {
       return { ok: true, keys, generation, fetchedAt, view: keys as unknown as V };
     }
     const view = await validate(keys, { generation, fetchedAt });
+    if (entry.generation !== generation || entry.fetchedAt !== fetchedAt) {
+      // Another attempt committed or invalidated the entry while validation was yielding. Discard
+      // this stale result: never invalidate newer keys or return a superseded snapshot.
+      if (remainingRetries > 0) {
+        const currentNow = Date.now();
+        const failure = activeFailure(entry, currentNow);
+        if (failure !== null) {
+          return failure.kind === 'refused'
+            ? { ok: false, kind: 'refused', reason: failure.reason }
+            : {
+                ok: false,
+                kind: 'retryable',
+                reason: failure.reason,
+                retryAfterSeconds: failure.retryAfterSeconds,
+              };
+        }
+        if (entry.keys !== null && currentNow < entry.expiresAt) {
+          return await serveCached(
+            entry.keys,
+            entry.generation,
+            entry.fetchedAt,
+            remainingRetries - 1
+          );
+        }
+      }
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: entry.lastFailureReason ?? 'jwks_unreachable',
+        retryAfterSeconds: 1,
+      };
+    }
     if (view === null) {
       // Raw keys cached by another consumer may not satisfy this consumer (or may carry invalid
       // material): drop the shared entry and arm the canonical refusal window.
@@ -359,7 +407,18 @@ export async function loadProviderJwks<V = readonly JwkKey[]>(
   }
   if (forceRefresh) {
     if (entry.keys !== null && !forceRefreshAllowed(entry, now)) {
-      return await serveCached(entry.keys, entry.generation, entry.fetchedAt);
+      // Another consumer recently exercised the shared forced-refresh cooldown: signal a retryable
+      // cooldown rather than returning the unchanged cached keys as an ordinary success.
+      const remainingMs = (entry.lastForceRefreshAt ?? now) + JWKS_FORCE_REFRESH_COOLDOWN_MS - now;
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: 'jwks_refresh_cooldown',
+        retryAfterSeconds: Math.min(
+          MAX_RETRY_AFTER_SECONDS,
+          Math.max(1, Math.ceil(remainingMs / 1000))
+        ),
+      };
     }
     // Engage the shared forced-refresh cooldown observed by every consumer of this URL.
     entry.lastForceRefreshAt = now;
@@ -498,7 +557,8 @@ export async function loadBackchannelJwks(
   return {
     ok: true,
     keys: settlement.keys,
-    refreshed: settlement.status === 'committed',
+    // A newer-started fetch that committed fresh keys is a fresh result for this caller too.
+    refreshed: true,
   };
 }
 
@@ -568,13 +628,14 @@ export async function loadIssuerJwks(
     return { ok: false, reason: outcome.reason, cachedFailure: false };
   }
   const finishedAt = options.now();
-  const settlement = settleSuccess(entry, token, outcome.keys, finishedAt);
+  const settlement = settleSuccess(entry, token, outcome.keys, finishedAt, ttlMs);
   if (settlement.status === 'failure') {
     return { ok: false, reason: ISSUER_CACHED_FAILURE, cachedFailure: true };
   }
   return {
     ok: true,
     keys: settlement.keys,
-    refreshed: settlement.status === 'committed',
+    // A newer-started fetch that committed fresh keys is a fresh result for this caller too.
+    refreshed: true,
   };
 }

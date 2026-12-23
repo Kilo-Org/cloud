@@ -1,5 +1,13 @@
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  invalidateJwks,
+  loadIssuerJwks,
+  loadProviderJwks,
+  peekJwks,
+  type JwkKey,
+  type JwksFetchOutcome,
+} from '../../src/jwks-cache';
 import { clearOidcJwksCache, fetchIssuerJwksWithStatus } from '../../src/oidc-exchange/ssrf-jwks';
 import {
   clearBackchannelJwksCache,
@@ -438,5 +446,269 @@ describe('canonical isolate JWKS cache', () => {
       .setExpirationTime('5m')
       .sign(ecPair.privateKey);
     await expect(verifyIdToken(ecSpec, CLIENT_ID, ecToken)).resolves.toMatchObject({ sub: 'u' });
+  });
+
+  it('does not invalidate newer keys when a stale cache-hit validation fails', async () => {
+    const oldKeys: JwkKey[] = [{ kty: 'RSA', kid: 'old' }];
+    const newKeys: JwkKey[] = [{ kty: 'RSA', kid: 'new' }];
+    const seeded = await loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => ({ ok: true, keys: oldKeys }),
+      validate: () => 'seed-view',
+    });
+    if (!seeded.ok) throw new Error('expected seeded keys');
+    const staleStarted = Promise.withResolvers<void>();
+    const staleDecision = Promise.withResolvers<void>();
+    const pending = loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => {
+        throw new Error('unexpected JWKS fetch');
+      },
+      validate: async (_keys, meta) => {
+        if (meta !== null && meta.generation === seeded.generation) {
+          staleStarted.resolve();
+          await staleDecision.promise;
+          return null;
+        }
+        return 'fresh-view';
+      },
+    });
+    await staleStarted.promise;
+
+    const refreshed = await loadProviderJwks<string>(JWKS_URL, {
+      forceRefresh: true,
+      fetch: async () => ({ ok: true, keys: newKeys }),
+      validate: () => 'fresh-view',
+    });
+    expect(refreshed).toMatchObject({ ok: true, keys: newKeys });
+
+    staleDecision.resolve();
+    await expect(pending).resolves.toMatchObject({ ok: true, keys: newKeys, view: 'fresh-view' });
+    expect(peekJwks(JWKS_URL).keys).toEqual(newKeys);
+  });
+
+  it('does not return a superseded cache-hit validation after the entry changes', async () => {
+    const oldKeys: JwkKey[] = [{ kty: 'RSA', kid: 'old' }];
+    const newKeys: JwkKey[] = [{ kty: 'RSA', kid: 'new' }];
+    const seeded = await loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => ({ ok: true, keys: oldKeys }),
+      validate: () => 'seed-view',
+    });
+    if (!seeded.ok) throw new Error('expected seeded keys');
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pending = loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => {
+        throw new Error('unexpected JWKS fetch');
+      },
+      validate: async (_keys, meta) => {
+        if (meta !== null && meta.generation === seeded.generation) {
+          started.resolve();
+          await release.promise;
+          return 'stale-view';
+        }
+        return 'fresh-view';
+      },
+    });
+    await started.promise;
+    const refreshed = await loadProviderJwks<string>(JWKS_URL, {
+      forceRefresh: true,
+      fetch: async () => ({ ok: true, keys: newKeys }),
+      validate: () => 'fresh-view',
+    });
+    expect(refreshed).toMatchObject({ ok: true, keys: newKeys });
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ ok: true, keys: newKeys, view: 'fresh-view' });
+  });
+
+  it('does not return cache-hit keys invalidated while validation was yielding', async () => {
+    const oldKeys: JwkKey[] = [{ kty: 'RSA', kid: 'old' }];
+    const seeded = await loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => ({ ok: true, keys: oldKeys }),
+      validate: () => 'seed-view',
+    });
+    if (!seeded.ok) throw new Error('expected seeded keys');
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pending = loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => {
+        throw new Error('unexpected JWKS fetch');
+      },
+      validate: async (_keys, meta) => {
+        if (meta !== null && meta.generation === seeded.generation) {
+          started.resolve();
+          await release.promise;
+        }
+        return 'stale-view';
+      },
+    });
+    await started.promise;
+    invalidateJwks(JWKS_URL, 'jwks_invalid');
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      kind: 'refused',
+      reason: 'jwks_invalid',
+    });
+    expect(peekJwks(JWKS_URL).keys).toBeNull();
+  });
+
+  it('reports a newer concurrent backchannel key set as refreshed', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    const olderFetch = Promise.withResolvers<Response>();
+    const newerFetch = Promise.withResolvers<Response>();
+    const olderStarted = Promise.withResolvers<void>();
+    const newerStarted = Promise.withResolvers<void>();
+    const older = readConfiguredJwks(JWKS_URL, false, async () => {
+      olderStarted.resolve();
+      return await olderFetch.promise;
+    });
+    await olderStarted.promise;
+    const newer = readConfiguredJwks(JWKS_URL, false, async () => {
+      newerStarted.resolve();
+      return await newerFetch.promise;
+    });
+    await newerStarted.promise;
+    newerFetch.resolve(jsonKeys([second.jwk]));
+    await expect(newer).resolves.toEqual({ keys: [second.jwk], refreshed: true });
+    olderFetch.resolve(jsonKeys([first.jwk]));
+    await expect(older).resolves.toEqual({ keys: [second.jwk], refreshed: true });
+  });
+
+  it('reports a newer concurrent issuer key set as refreshed', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    const olderFetch = Promise.withResolvers<JwksFetchOutcome>();
+    const olderStarted = Promise.withResolvers<void>();
+    const older = loadIssuerJwks(JWKS_URL, {
+      now: () => 5_000,
+      fetch: async () => {
+        olderStarted.resolve();
+        return await olderFetch.promise;
+      },
+    });
+    await olderStarted.promise;
+    const newer = loadIssuerJwks(JWKS_URL, {
+      now: () => 5_000,
+      fetch: async () => ({ ok: true, keys: [second.jwk as JwkKey] }),
+    });
+    await expect(newer).resolves.toMatchObject({
+      ok: true,
+      keys: [second.jwk],
+      refreshed: true,
+    });
+    olderFetch.resolve({ ok: true, keys: [first.jwk as JwkKey] });
+    await expect(older).resolves.toMatchObject({
+      ok: true,
+      keys: [second.jwk],
+      refreshed: true,
+    });
+  });
+
+  it('commits fresh backchannel keys instead of returning expired newer-keys', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    await readConfiguredJwks(JWKS_URL, false, async () => jsonKeys([first.jwk]));
+    now += 10 * 60 * 1000 + 1_000;
+    const olderFetch = Promise.withResolvers<Response>();
+    const olderStarted = Promise.withResolvers<void>();
+    const older = readConfiguredJwks(JWKS_URL, false, async () => {
+      olderStarted.resolve();
+      return await olderFetch.promise;
+    });
+    await olderStarted.promise;
+    await expect(
+      readConfiguredJwks(JWKS_URL, false, async () => new Response('down', { status: 503 }))
+    ).rejects.toThrow('jwks_status_503');
+    now += 30_000 + 1_000;
+    olderFetch.resolve(jsonKeys([second.jwk]));
+    await expect(older).resolves.toEqual({ keys: [second.jwk], refreshed: true });
+  });
+
+  it('commits fresh issuer keys when a newer failure left keys past the issuer TTL', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    let now = 1_000;
+    const ttlMs = 5 * 60 * 1000;
+    const seeded = await loadIssuerJwks(JWKS_URL, {
+      now: () => now,
+      ttlMs,
+      fetch: async () => ({ ok: true, keys: [first.jwk as JwkKey] }),
+    });
+    expect(seeded).toMatchObject({ ok: true, refreshed: true });
+    now += ttlMs + 1_000;
+    const olderFetch = Promise.withResolvers<JwksFetchOutcome>();
+    const olderStarted = Promise.withResolvers<void>();
+    const older = loadIssuerJwks(JWKS_URL, {
+      now: () => now,
+      ttlMs,
+      fetch: async () => {
+        olderStarted.resolve();
+        return await olderFetch.promise;
+      },
+    });
+    await olderStarted.promise;
+    await expect(
+      loadIssuerJwks(JWKS_URL, {
+        now: () => now,
+        ttlMs,
+        fetch: async () => ({ ok: false, kind: 'retryable', reason: 'down' }),
+      })
+    ).resolves.toMatchObject({ ok: false, cachedFailure: false });
+    now += 30_000 + 1_000;
+    olderFetch.resolve({ ok: true, keys: [second.jwk as JwkKey] });
+    await expect(older).resolves.toMatchObject({
+      ok: true,
+      keys: [second.jwk],
+      refreshed: true,
+    });
+  });
+
+  it('treats oversized and malformed backchannel JWKS answers as retryable on the shared cache', async () => {
+    const first = await signingKey('k1');
+    const token = await idToken(first.privateKey, 'k1');
+    for (const [body, reason] of [
+      ['{bad', 'jwks_invalid_json'],
+      ['x'.repeat(1024 * 1024 + 1), 'jwks_too_large'],
+    ] as const) {
+      clearOidcJwksCache();
+      await expect(
+        readConfiguredJwks(JWKS_URL, false, async () => new Response(body, { status: 200 }))
+      ).rejects.toThrow(reason);
+      const unexpected = vi.fn(async () => {
+        throw new Error('unexpected JWKS fetch');
+      });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(unexpected);
+      await expect(verifyIdToken(spec, CLIENT_ID, token)).rejects.toMatchObject({
+        failure: { kind: 'retryable', reason },
+      });
+      expect(unexpected).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('signals a retryable cooldown when a forced provider refresh is suppressed', async () => {
+    const first = await signingKey('k1');
+    const rotated = await signingKey('k2');
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonKeys([first.jwk]))
+      .mockResolvedValueOnce(new Response('down', { status: 503 }));
+    await verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'));
+    now += 31_000;
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(rotated.privateKey, 'k2'))
+    ).rejects.toMatchObject({ failure: { kind: 'retryable', reason: 'jwks_503' } });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    now += 1_000;
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(rotated.privateKey, 'k2'))
+    ).rejects.toMatchObject({
+      failure: { kind: 'retryable', reason: 'jwks_refresh_cooldown', retryAfterSeconds: 29 },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });

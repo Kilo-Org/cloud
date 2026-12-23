@@ -287,7 +287,7 @@ const JSON_SECRET_KEY =
   '(?=[A-Za-z0-9_.-]*?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id))[A-Za-z0-9_.-]+';
 const BARE_SECRET_PREFIX_RE = new RegExp(`(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*`, 'gi');
 const BARE_AUTH_SCHEME_RE = /(?:Bearer|Basic)\s/iy;
-const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?![A-Za-z0-9_-])/iy;
+const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?=$|[\s,;}]|\]+(?=$|[\s,;}]))/iy;
 const BARE_TOKEN_RE = /[^\s,;}\]]+/y;
 const BARE_TOKEN_SUFFIX_RE = /[^\s,;}]*/y;
 

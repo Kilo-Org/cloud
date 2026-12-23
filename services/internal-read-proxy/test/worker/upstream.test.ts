@@ -271,6 +271,12 @@ describe('redactSensitive', () => {
     expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
     expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');
     expect(redactSensitive('token: [part1]]part2')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret].tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]/tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]+abc=')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]]tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]')).toBe('token: [secret]');
+    expect(redactSensitive('[token:[secret]]')).toBe('[token:[secret]]');
     expect(redactSensitive('token: [abc def')).toBe('token:[secret] def');
     expect(redactSensitive('Authorization:   Bearer abc')).toBe('Authorization:   Bearer [secret]');
   });

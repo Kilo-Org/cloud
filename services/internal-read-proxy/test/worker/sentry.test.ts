@@ -1334,6 +1334,35 @@ describe('Sentry internal read proxy', () => {
     ).not.toContain('tail-value');
   });
 
+  it('scrubs non-word secret tails glued to placeholders while preserving standalone placeholders', () => {
+    for (const tail of [
+      '.tail-marker',
+      '/tail-marker',
+      '+tail-marker=',
+      ':tail-marker',
+      '@tail-marker',
+    ]) {
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `token: [secret]${tail}` }).message
+      ).not.toContain('tail-marker');
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `jwt=[secret]${tail}` }).message
+      ).not.toContain('tail-marker');
+      expect(
+        Event.parse({
+          eventID: EVENT_ID,
+          message: `{"token": [secret]${tail}}`,
+        }).message
+      ).not.toContain('tail-marker');
+    }
+    expect(Event.parse({ eventID: EVENT_ID, message: 'Authorization: [secret]' }).message).toBe(
+      'Authorization: [secret]'
+    );
+    expect(Event.parse({ eventID: EVENT_ID, message: '[token:[secret]]' }).message).toBe(
+      '[token:[secret]]'
+    );
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,

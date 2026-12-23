@@ -228,7 +228,12 @@ async function pickerModelDetails(
         ? vercelModel
         : undefined;
     // Free IDs can route to a paid Vercel model without inheriting its prices.
-    const limits = pickerModelLimits(endpoints, eligibleVercel, ignored);
+    const limits = pickerModelLimits(
+      endpoints,
+      eligibleVercel,
+      ignored,
+      model.supported_parameters?.includes('tools') ?? false
+    );
     const defaultVercel = free ? undefined : eligibleVercel;
     for (const provider of preferred) {
       if (ignored.includes(normalizeInferenceProviderId(provider))) continue;
@@ -280,13 +285,26 @@ async function pickerModelDetails(
 
 function endpointMaxima(
   endpoints: readonly Endpoint[],
+  gateway: 'openrouter' | 'vercel',
+  requiresTools: boolean,
   isIgnored: (endpoint: Endpoint) => boolean
 ) {
   let context = 0;
   let output = 0;
   for (const endpoint of endpoints) {
-    // Both public catalogs report 0 for active endpoints. Older rows may omit status.
-    if ((endpoint.status !== undefined && endpoint.status !== 0) || isIgnored(endpoint)) continue;
+    // Vercel still routes status 1 endpoints with a scheduled deprecation.
+    if (
+      endpoint.status !== undefined &&
+      endpoint.status !== 0 &&
+      !(gateway === 'vercel' && endpoint.status === 1)
+    )
+      continue;
+    if (
+      gateway === 'openrouter' &&
+      (endpoint.tag?.endsWith('/flex') || endpoint.tag?.endsWith('/priority'))
+    )
+      continue;
+    if ((requiresTools && endpoint.supports_tools === false) || isIgnored(endpoint)) continue;
     context = Math.max(context, endpoint.context_length ?? 0);
     output = Math.max(output, endpoint.max_completion_tokens ?? 0);
   }
@@ -295,24 +313,25 @@ function endpointMaxima(
 
 // A single small endpoint shouldn't cap its gateway, and one gateway alone shouldn't
 // raise the budget above what the other can serve. Zero means no usable observation.
-function sharedLimit(openRouter: number, vercel: number, fallback = 0) {
-  if (openRouter && vercel) return Math.min(openRouter, vercel);
-  return openRouter || vercel || fallback;
+function sharedLimit(openRouter: number, vercel = 0) {
+  if (openRouter > 0 && vercel > 0) return Math.min(openRouter, vercel);
+  return Math.max(openRouter, vercel);
 }
 
 function pickerModelLimits(
   endpoints: readonly Endpoint[],
   vercel: GatewayModelWithEndpoints | undefined,
-  ignored: readonly string[]
+  ignored: readonly string[],
+  requiresTools: boolean
 ) {
-  const openRouterMax = endpointMaxima(endpoints, endpoint =>
+  const openRouterMax = endpointMaxima(endpoints, 'openrouter', requiresTools, endpoint =>
     ignored.includes(normalizeInferenceProviderId(endpoint.tag ?? endpoint.provider_name ?? ''))
   );
-  const vercelMax = endpointMaxima(vercel?.endpoints ?? [], endpoint =>
+  const vercelMax = endpointMaxima(vercel?.endpoints ?? [], 'vercel', requiresTools, endpoint =>
     ignored.some(id => isVercelEndpointOfProvider(endpoint, id))
   );
-  const context = sharedLimit(openRouterMax.context, vercelMax.context, vercel?.context_window);
-  const output = sharedLimit(openRouterMax.output, vercelMax.output, vercel?.max_tokens);
+  const context = sharedLimit(openRouterMax.context, vercelMax.context || vercel?.context_window);
+  const output = sharedLimit(openRouterMax.output, vercelMax.output || vercel?.max_tokens);
   return {
     ...(context > 0 && { context_length: context }),
     ...(output > 0 && { max_completion_tokens: output }),

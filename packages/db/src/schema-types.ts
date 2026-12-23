@@ -5186,6 +5186,7 @@ export const EndpointSchema = z.object({
   tag: z.string().optional(),
   provider_name: z.string().optional(),
   status: z.number().int().optional().catch(undefined),
+  supports_tools: z.boolean().optional(),
   context_length: z.number().optional(),
   max_completion_tokens: z.number().int().positive().optional().catch(undefined),
   pricing: EndpointPricingSchema.optional(),
@@ -5199,8 +5200,16 @@ export const EndpointSchema = z.object({
 
 export type Endpoint = z.infer<typeof EndpointSchema>;
 
+// Keep the same compact capability flag as the stored endpoint projection.
+const UpstreamEndpointSchema = EndpointSchema.omit({ supports_tools: true })
+  .extend({ supported_parameters: z.array(z.unknown()).optional().catch(undefined) })
+  .transform(({ supported_parameters, ...endpoint }) => ({
+    ...endpoint,
+    ...(supported_parameters && { supports_tools: supported_parameters.includes('tools') }),
+  }));
+
 export const EndpointsSchema = z.object({
-  data: z.object({ endpoints: z.array(EndpointSchema) }),
+  data: z.object({ endpoints: z.array(UpstreamEndpointSchema) }),
 });
 
 // =============================================================================

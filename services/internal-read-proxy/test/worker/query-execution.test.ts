@@ -1,5 +1,7 @@
+import { Buffer } from 'node:buffer';
 import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { serializeCell } from '../../src/db/query';
 import type { ProxyConfig } from '../../src/env';
 import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
 import { encodeRouteOutput } from '../../src/routes';
@@ -43,6 +45,52 @@ function executorHarness(
       }),
   };
 }
+
+describe('serializeCell', () => {
+  it('serializes binary cells to PostgreSQL hex text without leaking backing-buffer bytes', () => {
+    expect(serializeCell(new Uint8Array(0))).toBe('\\x');
+    expect(serializeCell(Buffer.alloc(0))).toBe('\\x');
+
+    const allBytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const expectedAll = `\\x${Array.from(allBytes, byte => byte.toString(16).padStart(2, '0')).join('')}`;
+    expect(serializeCell(allBytes)).toBe(expectedAll);
+    expect(serializeCell(Buffer.from(allBytes))).toBe(expectedAll);
+
+    const backing = Uint8Array.from([0xaa, 0xbb, 0x00, 0xff, 0x11, 0x22, 0x33]);
+    const slice = backing.subarray(2, 5);
+    expect(serializeCell(slice)).toBe('\\x00ff11');
+
+    const large = Buffer.alloc(1024 * 1024, 0xab);
+    const serialized = serializeCell(large);
+    expect(typeof serialized).toBe('string');
+    expect(serialized).toBe(`\\x${'ab'.repeat(1024 * 1024)}`);
+  });
+
+  it('encodes Uint8Array views without per-byte indexed reads', () => {
+    const backing = Uint8Array.from([0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff]);
+    let indexedReads = 0;
+    const view = new Proxy(backing, {
+      get(target, property) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) indexedReads += 1;
+        return Reflect.get(target, property, target);
+      },
+    });
+
+    expect(serializeCell(view)).toBe('\\x00017f80feff');
+    expect(indexedReads).toBe(0);
+  });
+
+  it('preserves non-binary cell values', () => {
+    expect(serializeCell(null)).toBeNull();
+    expect(serializeCell(undefined)).toBeNull();
+    expect(serializeCell(123n)).toBe('123');
+    expect(serializeCell(new Date('2026-01-02T03:04:05.000Z'))).toBe('2026-01-02T03:04:05.000Z');
+    expect(serializeCell(42)).toBe(42);
+    expect(serializeCell('text')).toBe('text');
+    const obj = { a: 1 };
+    expect(serializeCell(obj)).toBe(obj);
+  });
+});
 
 describe('buildQueryAuditEvent', () => {
   it('builds the event source from the canonical internal-read-proxy source prefix', () => {

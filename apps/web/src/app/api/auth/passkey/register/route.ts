@@ -217,7 +217,10 @@ async function recordAdminPasskeyEnrollment(params: {
       }
     );
   } catch (error) {
-    captureException(error, { tags: { source: 'admin_passkey_enrollment_audit' } });
+    captureException(new Error('Admin passkey enrollment audit failed'), {
+      tags: { source: 'admin_passkey_enrollment_audit' },
+      extra: safeFailureMetadata(error),
+    });
   }
 }
 
@@ -508,7 +511,7 @@ function emailCodeRefused(refusal: PasskeyEnrollmentCodeRefusal): NextResponse {
 const safeErrorIdentifierSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
 const safeHttpStatusSchema = z.number().int().min(100).max(599);
 
-function safeEmailFailureMetadata(error: unknown): {
+function safeFailureMetadata(error: unknown): {
   errorName: string;
   errorCode?: string;
   statusCode?: number;
@@ -557,7 +560,7 @@ async function sendEnrollmentCode(
   }).catch((error: unknown) => {
     captureException(new Error('Passkey enrollment code email delivery failed'), {
       tags: { source: 'passkey_enrollment_code_email', phase: 'send' },
-      extra: safeEmailFailureMetadata(error),
+      extra: safeFailureMetadata(error),
     });
     return { sent: false, reason: 'send_threw' } as const;
   });
@@ -572,7 +575,7 @@ async function sendEnrollmentCode(
     } catch (error) {
       captureException(new Error('Passkey enrollment code cleanup failed'), {
         tags: { source: 'passkey_enrollment_code_email', phase: 'cleanup' },
-        extra: safeEmailFailureMetadata(error),
+        extra: safeFailureMetadata(error),
       });
     }
     return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });

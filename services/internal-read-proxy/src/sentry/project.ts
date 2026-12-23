@@ -14,7 +14,8 @@ import {
 // scrubs known credentials, IPs, emails, and cookies as defense in depth.
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
-const AuthorizationHeader = /\b(?:proxy-)?authorization[ \t]*:[^\r\n]+/gi;
+const AuthorizationHeader =
+  /\b(?:proxy-)?authorization[ \t]*:(?:[ \t]*(?:bearer|basic)[ \t]*\r?\n[^\r\n]+|[^\r\n]+)/gi;
 // Every pattern below (`CookieHeader`, `CredentialHeader`, `AuthorizationHeader`, and every
 // `SECRET_KEY_NAMES` alternative) contains one of these substrings, so a text without a hint
 // cannot match any of them.
@@ -84,6 +85,33 @@ function secretValueEnd(text: string, start: number): number {
     }
     return scanLimit;
   }
+  if (
+    first === '\\' &&
+    text[start + 1] === '\\' &&
+    text[start + 2] === '\\' &&
+    text[start + 3] === '"'
+  ) {
+    let cursor = start + 4;
+    while (cursor < scanLimit) {
+      if (text[cursor] === '\\') {
+        let bs = 1;
+        while (cursor + bs < scanLimit && text[cursor + bs] === '\\') bs++;
+        if (text[cursor + bs] === '"') {
+          if (bs % 8 === 3) return cursor + bs + 1;
+          if (bs % 8 === 7) {
+            cursor += bs + 1;
+            continue;
+          }
+          return cursor;
+        }
+        cursor += bs;
+        continue;
+      }
+      if (text[cursor] === '"') return cursor;
+      cursor++;
+    }
+    return scanLimit;
+  }
   if (first === '[' || first === '{' || first === '(' || first === '"' || first === "'") {
     let quote: string | undefined;
     const closers: string[] = [];
@@ -129,41 +157,72 @@ function secretValueEnd(text: string, start: number): number {
 const SECRET_KEY_NAMES =
   '[a-z0-9_-]{0,32}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token|session[_-]?id|session|jwt)[a-z0-9_-]{0,32}';
 
-// Separate passes so quoted/escaped JSON fields and header pairs redact BEFORE bare keys; a bare
-// key at the end of an innocent string (`{"error":"invalid token:","password":"hunter2"}`) cannot
-// treat the closing delimiter quote as an opening quote and swallow the next JSON key.
-const QUOTED_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(\\\\?["'])(${SECRET_KEY_NAMES})\\2\\s*([:,=])\\s*`,
+// Separate outer-to-inner passes so outer JSON keys redact BEFORE inner escaped/single-quoted keys
+// and bare keys; an inner key ending an innocent string (`{"error":"invalid \"token\":","password":
+// "hunter2"}`) cannot treat the outer closing quote as an opening quote.
+const QUOTED_DOUBLE_SECRET_KEY_RE = new RegExp(
+  `([\\[(]\\s*)?(?<!\\\\)"(${SECRET_KEY_NAMES})"\\s*([:,=])\\s*`,
+  'gi'
+);
+const ESCAPED_DOUBLE_SECRET_KEY_RE = new RegExp(
+  `([\\[(]\\s*)?(?<!\\\\)\\\\"(${SECRET_KEY_NAMES})\\\\"\\s*([:,=])\\s*`,
+  'gi'
+);
+const DOUBLE_ESCAPED_DOUBLE_SECRET_KEY_RE = new RegExp(
+  `([\\[(]\\s*)?(?<!\\\\)\\\\{3}"(${SECRET_KEY_NAMES})\\\\{3}"\\s*([:,=])\\s*`,
+  'gi'
+);
+const QUOTED_SINGLE_SECRET_KEY_RE = new RegExp(
+  `([\\[(]\\s*)?(?<!\\\\)'(${SECRET_KEY_NAMES})'\\s*([:,=])\\s*`,
+  'gi'
+);
+const ESCAPED_SINGLE_SECRET_KEY_RE = new RegExp(
+  `([\\[(]\\s*)?(?<!\\\\)\\\\'(${SECRET_KEY_NAMES})\\\\'\\s*([:,=])\\s*`,
   'gi'
 );
 const BARE_SECRET_KEY_RE = new RegExp(`\\b(${SECRET_KEY_NAMES})\\b\\s*([:=])\\s*`, 'gi');
 
-function redactStructuredSecrets(text: string): string {
-  if (text.indexOf('"') === -1 && text.indexOf("'") === -1) return text;
-  const key = QUOTED_SECRET_KEY_RE;
+function redactStructuredKeyPass(text: string, key: RegExp, quoteReplacement: string): string {
   key.lastIndex = 0;
+  const parity = createQuoteParityTracker();
   let chunks: string[] | undefined;
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
     const listPrefix = match[1];
-    const quote = match[2];
-    const sep = match[4];
+    const sep = match[3];
     const pair = sep === ',';
     if (pair && listPrefix === undefined) continue;
     const valueStart = key.lastIndex;
+    if (
+      valueStart < text.length &&
+      isClosingDelimiterQuote(text, parity, match.index + (listPrefix?.length ?? 0), valueStart)
+    ) {
+      key.lastIndex = valueStart;
+      continue;
+    }
     const valueEnd = secretValueEnd(text, valueStart);
     if (valueEnd === valueStart) continue;
     if (valueEnd === valueStart + 8 && text.slice(valueStart, valueEnd) === '[secret]') continue;
     const openList = listPrefix?.trimStart().startsWith('(') ? '(' : '[';
-    const escapedQuote = quote.startsWith('\\');
     (chunks ??= []).push(
       text.slice(copiedUntil, match.index),
       pair
         ? `${openList}"[redacted-header]","[secret]"`
-        : escapedQuote
-          ? `${listPrefix ?? ''}\\"[redacted-header]\\":\\"[secret]\\"`
-          : `${listPrefix ?? ''}"[redacted-header]":"[secret]"`
+        : `${listPrefix ?? ''}${quoteReplacement}[redacted-header]${quoteReplacement}:${quoteReplacement}[secret]${quoteReplacement}`
     );
+    const first = text[valueStart];
+    if (
+      first === '"' ||
+      first === "'" ||
+      (first === '\\' &&
+        (text[valueStart + 1] === '"' ||
+          text[valueStart + 1] === "'" ||
+          (text[valueStart + 1] === '\\' &&
+            text[valueStart + 2] === '\\' &&
+            text[valueStart + 3] === '"')))
+    ) {
+      skipConsumedSpanParity(text, parity, match.index, valueEnd);
+    }
     copiedUntil = valueEnd;
     key.lastIndex = valueEnd;
   }
@@ -172,6 +231,25 @@ function redactStructuredSecrets(text: string): string {
   return chunks.join('');
 }
 
+function redactStructuredSecrets(text: string): string {
+  let out = text;
+  if (out.indexOf('"') !== -1) {
+    out = redactStructuredKeyPass(out, QUOTED_DOUBLE_SECRET_KEY_RE, '"');
+  }
+  if (out.indexOf('\\"') !== -1) {
+    out = redactStructuredKeyPass(out, ESCAPED_DOUBLE_SECRET_KEY_RE, '\\"');
+  }
+  if (out.indexOf('\\\\\\"') !== -1) {
+    out = redactStructuredKeyPass(out, DOUBLE_ESCAPED_DOUBLE_SECRET_KEY_RE, '\\\\\\"');
+  }
+  if (out.indexOf("'") !== -1) {
+    out = redactStructuredKeyPass(out, QUOTED_SINGLE_SECRET_KEY_RE, '"');
+  }
+  if (out.indexOf("\\'") !== -1) {
+    out = redactStructuredKeyPass(out, ESCAPED_SINGLE_SECRET_KEY_RE, '\\"');
+  }
+  return out;
+}
 function redactBareSecrets(text: string): string {
   if (text.indexOf(':') === -1 && text.indexOf('=') === -1) return text;
   const key = BARE_SECRET_KEY_RE;

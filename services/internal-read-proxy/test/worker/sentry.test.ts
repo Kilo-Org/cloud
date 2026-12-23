@@ -1410,6 +1410,20 @@ describe('Sentry internal read proxy', () => {
       ['msg="token: foo", note="bad token:" password="hunter2"', 'hunter2'],
       ["msg='token: foo', note='bad token:' password='hunter2'", 'hunter2'],
       ['msg="bad api_key=foo", note="missing api_key=" password="hunter2"', 'hunter2'],
+      ['{"error":"invalid \\"token\\":","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \'token\':","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \\\\\\"token\\\\\\":","password":"hunter2"}', 'hunter2'],
+      ['{"note":"{\\"error\\":\\"invalid \'token\':\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['{\\"error\\":\\"bad password=\\\\\\"hunter2\\\\\\"\\"}', 'hunter2'],
+      ['passphrase=correct horse battery staple', 'staple'],
+      ["Can't auth: password: ';s3cr3t!'", 's3cr3t'],
+      ["Can't sign in: password=';s3cr3t!'", 's3cr3t'],
+      ['token: \\"a,b\\"', 'a,b'],
+      ['Authorization: "Bearer abc,def"', 'abc,def'],
+      ['Authorization: Bearer "abc,def"', 'abc,def'],
+      ['Authorization: Bearer\nmy-secret-token', 'my-secret-token'],
+      ['\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"', 'hunter2'],
+      ["\\'password\\':\\'hunter2\\'", 'hunter2'],
     ] as const) {
       const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
       expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);

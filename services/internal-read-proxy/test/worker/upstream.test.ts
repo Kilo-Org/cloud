@@ -361,9 +361,41 @@ describe('redactSensitive', () => {
       ['msg="token: foo", note="bad token:" password="hunter2"', 'hunter2'],
       ["msg='token: foo', note='bad token:' password='hunter2'", 'hunter2'],
       ['msg="bad api_key=foo", note="missing api_key=" password="hunter2"', 'hunter2'],
+      ['{"error":"invalid \\"token\\":","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \'token\':","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \\\\\\"token\\\\\\":","password":"hunter2"}', 'hunter2'],
+      ['{"note":"{\\"error\\":\\"invalid \'token\':\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['{\\"error\\":\\"bad password=\\\\\\"hunter2\\\\\\"\\"}', 'hunter2'],
+      ['{"error":"password=\\"hunter2\\""}', 'hunter2'],
+      ['passphrase=correct horse battery staple', 'staple'],
+      ['credential=alpha beta; ok=1', 'beta'],
+      ['session_id=part1 part2, ok=1', 'part2'],
+      ["Can't auth: password: ';s3cr3t!'", 's3cr3t'],
+      ["Can't sign in: password=';s3cr3t!'", 's3cr3t'],
+      ['token: \\"a,b\\"', 'a,b'],
+      ['Authorization: "Bearer abc,def"', 'abc,def'],
+      ['Authorization: Bearer "abc,def"', 'abc,def'],
+      ['Authorization: Bearer\nmy-secret-token', 'my-secret-token'],
+      ['\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"', 'hunter2'],
+      ["\\'password\\':\\'hunter2\\'", 'hunter2'],
     ] as const) {
       expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);
     }
+    expect(redactSensitive('{"error":"invalid \\"token\\":","password":"hunter2"}')).toBe(
+      '{"error":"invalid \\"token\\":","password":"[secret]"}'
+    );
+    expect(redactSensitive('{"error":"invalid \'token\':","password":"hunter2"}')).toBe(
+      '{"error":"invalid \'token\':","password":"[secret]"}'
+    );
+    expect(redactSensitive('passphrase=correct horse battery staple')).toBe('passphrase=[secret]');
+    expect(redactSensitive('credential=alpha beta; ok=1')).toBe('credential=[secret]; ok=1');
+    expect(redactSensitive('Authorization: Bearer\nmy-secret-token')).toBe(
+      'Authorization: Bearer [secret]'
+    );
+    expect(redactSensitive('\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"')).toBe(
+      '\\\\\\"password\\\\\\":\\\\\\"[secret]\\\\\\"'
+    );
+    expect(redactSensitive("\\'password\\':\\'hunter2\\'")).toBe("\\'password\\':\\'[secret]\\'");
   });
 
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {

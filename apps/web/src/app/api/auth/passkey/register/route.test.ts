@@ -438,6 +438,50 @@ describe('POST /api/auth/passkey/register', () => {
     );
   });
 
+  it('logs only safe bounded error metadata when admin passkey enrollment audit throws', async () => {
+    const admin = await insertUser({ is_admin: true, google_user_name: 'Secret Admin Name' });
+    const rawDbError = Object.assign(
+      new Error(
+        `Failed inserting audit row for admin ${admin.google_user_email} (${admin.google_user_name})`
+      ),
+      { code: '23505', detail: `Key (email)=(${admin.google_user_email}) already exists` }
+    );
+    mockRecordAdminAction.mockRejectedValueOnce(rawDbError);
+    mockGetUserFromAuth.mockResolvedValue({
+      user: admin,
+      authFailedResponse: null,
+      webSessionId: 'session-1',
+      authenticatedAt: Math.floor(Date.now() / 1000) - 60,
+    } as never);
+    mockVerifyRegistration.mockResolvedValue({ credential_id: 'credential-1' } as never);
+
+    const response = await POST(
+      createRequest({
+        action: 'verify',
+        challengeId,
+        response: attestation,
+        emailCode: unusedEmailCode,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, capturedContext] = mockCaptureException.mock.calls[0] ?? [];
+    expect(capturedError).toBeInstanceOf(Error);
+    expect(capturedError).not.toBe(rawDbError);
+    expect((capturedError as Error).message).toBe('Admin passkey enrollment audit failed');
+    expect(capturedContext).toEqual({
+      tags: { source: 'admin_passkey_enrollment_audit' },
+      extra: { errorName: 'Error', errorCode: '23505' },
+    });
+    const serialized = JSON.stringify([
+      capturedError instanceof Error ? capturedError.message : capturedError,
+      capturedContext,
+    ]);
+    expect(serialized).not.toContain(admin.google_user_email);
+    expect(serialized).not.toContain('Secret Admin Name');
+  });
+
   it('allows an admin enrollment with a live step-up proof', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user: { ...fakeUser, is_admin: true },

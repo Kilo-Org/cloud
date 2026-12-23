@@ -1831,7 +1831,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(GetSessionMessagesPageInput)
     .output(baseGetSessionMessagesPageNextOutputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       await assertOrganizationOwnsSession({
         organizationId: input.organizationId,
         userId: ctx.user.id,
@@ -1849,19 +1849,32 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         return await withControlPlaneReadBudget({
           clock: ctx,
           message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-          read: () =>
-            client.getSessionMessagesPage(
-              {
-                sessionId: input.sessionId,
-                kiloSessionId: input.kiloSessionId,
-                cursor: input.cursor,
-                limit: input.limit,
-                toolDisplay: input.toolDisplay,
-              },
-              ctx.cloudAgentAuthority ? input.organizationId : undefined
-            ),
+          read: budget =>
+            signal === undefined
+              ? client.getSessionMessagesPage(
+                  {
+                    sessionId: input.sessionId,
+                    kiloSessionId: input.kiloSessionId,
+                    cursor: input.cursor,
+                    limit: input.limit,
+                    toolDisplay: input.toolDisplay,
+                  },
+                  ctx.cloudAgentAuthority ? input.organizationId : undefined
+                )
+              : client.getSessionMessagesPage(
+                  {
+                    sessionId: input.sessionId,
+                    kiloSessionId: input.kiloSessionId,
+                    cursor: input.cursor,
+                    limit: input.limit,
+                    toolDisplay: input.toolDisplay,
+                  },
+                  ctx.cloudAgentAuthority ? input.organizationId : undefined,
+                  { signal: AbortSignal.any([signal, budget]) }
+                ),
         });
       } catch (error) {
+        if (signal?.aborted === true) throw error;
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
           sessionReadTrpcError(

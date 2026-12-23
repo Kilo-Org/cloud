@@ -1030,20 +1030,10 @@ describe('cli-sessions-v2-router', () => {
               expect(await Promise.race([stalled.promise, chat])).toBeUndefined();
               await jest.advanceTimersByTimeAsync(1_500);
               expect((await chat).props.state.queries).toEqual([]);
-              const callbacks = afterCallbacks.splice(afterCallbackStart);
-              expect(callbacks).toHaveLength(1);
-              const [completePrefetch] = callbacks;
-              let completed = false;
-              const postResponse = Promise.resolve(completePrefetch()).then(() => {
-                completed = true;
-              });
-              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1_501);
-              expect(completed).toBe(false);
-              expect(log).not.toHaveBeenCalledWith(
-                expect.stringContaining('session_ingest_timeout')
-              );
-              await jest.advanceTimersByTimeAsync(1);
-              await postResponse;
+              expect(afterCallbacks.length).toBe(afterCallbackStart);
+              expect(
+                log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+              ).toEqual([]);
             } else {
               const pending = requestPage();
               expect(await Promise.race([stalled.promise, pending])).toBeUndefined();
@@ -1056,22 +1046,22 @@ describe('cli-sessions-v2-router', () => {
                   data: { code: 'SERVICE_UNAVAILABLE' },
                 },
               });
+              expect(
+                log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+              ).toEqual([
+                [
+                  JSON.stringify({
+                    type: 'session_ingest_timeout',
+                    route: '/api/session/:sessionId/messages',
+                    stage,
+                    budget: 'control_plane_upstream',
+                    durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+                    outcome: 'timeout',
+                  }),
+                ],
+              ]);
             }
 
-            expect(
-              log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
-            ).toEqual([
-              [
-                JSON.stringify({
-                  type: 'session_ingest_timeout',
-                  route: '/api/session/:sessionId/messages',
-                  stage,
-                  budget: 'control_plane_upstream',
-                  durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-                  outcome: 'timeout',
-                }),
-              ],
-            ]);
             expect(errorLog).not.toHaveBeenCalled();
             expect(captureException).not.toHaveBeenCalled();
 

@@ -1,6 +1,5 @@
 import 'server-only';
 import type { ReactNode } from 'react';
-import { after } from 'next/server';
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
@@ -43,17 +42,29 @@ export async function PrefetchedCloudChat({
   children: ReactNode;
 }) {
   const queryClient = new QueryClient();
-  const seed = seedCachedTranscript(queryClient, sessionId as KiloSessionId, organizationId).catch(
-    (error: unknown) => {
-      if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
-    }
-  );
+  const controller = new AbortController();
+  const seed = seedCachedTranscript(
+    queryClient,
+    sessionId as KiloSessionId,
+    organizationId,
+    controller.signal
+  ).catch((error: unknown) => {
+    if (controller.signal.aborted || isAbortError(error)) return;
+    if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
+  });
   const cutoff = Promise.withResolvers<'cutoff'>();
-  const timer = setTimeout(() => cutoff.resolve('cutoff'), CHAT_PREFETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    controller.abort();
+    cutoff.resolve('cutoff');
+  }, CHAT_PREFETCH_TIMEOUT_MS);
   const outcome = await Promise.race([seed, cutoff.promise]);
   clearTimeout(timer);
-  if (outcome === 'cutoff') after(() => seed);
+  if (outcome === 'cutoff') controller.abort();
   return <HydrationBoundary state={dehydrate(queryClient)}>{children}</HydrationBoundary>;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
 }
 
 function isExpectedSessionReadError(error: unknown): boolean {
@@ -73,8 +84,10 @@ async function readFirstPage(
   caller: RootCaller,
   sessionId: KiloSessionId,
   cloudAgentSessionId: string | null,
-  organizationId: string | null
+  organizationId: string | null,
+  signal: AbortSignal
 ): Promise<CachedSessionSnapshotPage | null> {
+  if (signal.aborted) return null;
   if (cloudAgentSessionId?.startsWith('workspace_')) {
     const wirePage = await fetchWebCloudSessionSnapshotPage(
       {
@@ -90,9 +103,9 @@ async function readFirstPage(
         },
       },
       cloudAgentSessionId as CloudAgentSessionId,
-      organizationId ? { organizationId } : {}
+      organizationId ? { organizationId, signal } : { signal }
     );
-    if (wirePage === null || wirePage.kind !== 'success') return null;
+    if (signal.aborted || wirePage === null || wirePage.kind !== 'success') return null;
     // The adapter validated the wire shape; the transform can still reject a
     // source that belongs to another session. A seed is optional, so both the
     // rejected result and a throwing transform seed nothing.
@@ -118,12 +131,13 @@ async function readFirstPage(
       },
     },
     sessionId,
-    {}
+    { signal }
   ).catch((error: unknown) => {
+    if (signal.aborted || isAbortError(error)) return null;
     if (isSessionMessagesPageTimeout(error)) return null;
     throw error;
   });
-  if (outcome?.kind !== 'success') return null;
+  if (signal.aborted || outcome?.kind !== 'success') return null;
   const { kind: _kind, ...page } = outcome;
   return page;
 }
@@ -131,19 +145,24 @@ async function readFirstPage(
 async function seedCachedTranscript(
   queryClient: QueryClient,
   sessionId: KiloSessionId,
-  organizationId: string | null
+  organizationId: string | null,
+  signal: AbortSignal
 ): Promise<void> {
+  if (signal.aborted) return;
   const context = await createTRPCContext();
-  const caller = rootRouter.createCaller(context);
+  if (signal.aborted) return;
+  const caller = rootRouter.createCaller(context, { signal });
   const session = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
+  if (signal.aborted) return;
   if (session.organization_id !== organizationId) return;
   const page = await readFirstPage(
     caller,
     sessionId,
     session.cloud_agent_session_id,
-    organizationId
+    organizationId,
+    signal
   );
-  if (!page) return;
+  if (signal.aborted || !page) return;
 
   const data = toFetchedSessionData(sessionId, session);
   // Settings are cached only for Cloud Agent sessions, as the SDK caches them.

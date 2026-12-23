@@ -19,8 +19,12 @@ import {
 } from '@kilocode/cloud-agent-sdk/snapshot-page';
 import { z } from 'zod';
 
-type SessionReadOptions = { context: { skipBatch: boolean } };
+type SessionReadOptions = { context: { skipBatch: boolean }; signal?: AbortSignal };
 const SESSION_READ_OPTIONS: SessionReadOptions = { context: { skipBatch: true } };
+
+function sessionReadOptions(signal: AbortSignal | undefined): SessionReadOptions {
+  return signal === undefined ? SESSION_READ_OPTIONS : { ...SESSION_READ_OPTIONS, signal };
+}
 const INITIAL_WEB_HISTORY_PAGE_SIZE = 100;
 const INITIAL_CLI_HISTORY_PAGE_SIZE = 20;
 const INITIAL_HISTORY_USER_TURNS = 2;
@@ -38,7 +42,11 @@ const historyUserMessageSchema = z.union([
 
 async function loadRecentUserTurns<
   Page extends { messages: unknown[]; nextCursor: string | null; omittedItemCount: number },
->(first: Page, load: (cursor: string) => Promise<Page | null>): Promise<Page> {
+>(
+  first: Page,
+  load: (cursor: string) => Promise<Page | null>,
+  signal?: AbortSignal
+): Promise<Page> {
   let page = first;
   let bytes = new TextEncoder().encode(JSON.stringify(first)).byteLength;
   const users = new Set<string>();
@@ -52,6 +60,7 @@ async function loadRecentUserTurns<
   countUsers(first.messages);
 
   for (let count = 1; count < MAX_INITIAL_HISTORY_PAGES; count++) {
+    if (signal?.aborted) break;
     const cursor = page.nextCursor;
     if (users.size >= INITIAL_HISTORY_USER_TURNS || !cursor || cursors.has(cursor)) break;
     if (bytes >= MAX_INITIAL_HISTORY_BYTES) break;
@@ -60,11 +69,13 @@ async function loadRecentUserTurns<
     try {
       older = await load(cursor);
     } catch (error) {
+      if (signal?.aborted) break;
       if (!isSessionMessagesPageTimeout(error)) {
         Sentry.captureException(error, { tags: { source: 'initial-history-continuation' } });
       }
       break;
     }
+    if (signal?.aborted) break;
     if (!older || (older.nextCursor && cursors.has(older.nextCursor))) break;
     // The SDK never trims the initial page, so it must fit the retained window.
     if (page.messages.length + older.messages.length > RETAINED_MESSAGE_WINDOW) break;
@@ -132,9 +143,15 @@ export type CloudSessionPageRead = CloudSessionMessagesWirePage | SessionSnapsho
 export async function fetchWebCloudSessionSnapshotPage(
   trpcClient: CloudSessionPageTrpcClient,
   sessionId: CloudAgentSessionId,
-  options: { organizationId?: string; kiloSessionId?: string; cursor?: string; limit?: number }
+  options: {
+    organizationId?: string;
+    kiloSessionId?: string;
+    cursor?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  }
 ): Promise<CloudSessionPageRead> {
-  const { organizationId, limit, ...pageOptions } = options;
+  const { organizationId, limit, signal, ...pageOptions } = options;
   const pageLimit = limit ?? (pageOptions.cursor ? undefined : INITIAL_WEB_HISTORY_PAGE_SIZE);
   // Completed tool bodies arrive as bounded previews; expanded cards read the complete call.
   const input = {
@@ -149,11 +166,11 @@ export async function fetchWebCloudSessionSnapshotPage(
     const result = organizationId
       ? await trpcClient.organizations.cloudAgentNext.getSessionMessagesPage.query(
           { ...pageInput, organizationId },
-          SESSION_READ_OPTIONS
+          sessionReadOptions(signal)
         )
       : await trpcClient.cloudAgentNext.getSessionMessagesPage.query(
           pageInput,
-          SESSION_READ_OPTIONS
+          sessionReadOptions(signal)
         );
     const parsed = cloudSessionMessagesPageWireSchema.safeParse(result);
     return parsed.success ? parsed.data : sessionSnapshotFailureMessage('invalid_data');
@@ -161,14 +178,20 @@ export async function fetchWebCloudSessionSnapshotPage(
   const first = await read(input);
   if (first === null || isSessionSnapshotFailure(first)) return first;
   if (options.cursor || limit !== undefined) return first;
-  return loadRecentUserTurns(first, async cursor => {
-    const older = await read({ ...input, cursor, limit: undefined });
-    if (older === null || isSessionSnapshotFailure(older)) return null;
-    if (older.info.id !== first.info.id || older.source?.version !== first.source?.version) {
-      return null;
-    }
-    return older;
-  });
+  if (signal?.aborted) return first;
+  return loadRecentUserTurns(
+    first,
+    async cursor => {
+      if (signal?.aborted) return null;
+      const older = await read({ ...input, cursor, limit: undefined });
+      if (older === null || isSessionSnapshotFailure(older)) return null;
+      if (older.info.id !== first.info.id || older.source?.version !== first.source?.version) {
+        return null;
+      }
+      return older;
+    },
+    signal
+  );
 }
 
 function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessageHistoryPage {
@@ -178,27 +201,36 @@ function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessag
 export async function fetchWebSessionSnapshotPage(
   trpcClient: SessionPageTrpcClient,
   kiloSessionId: KiloSessionId,
-  options: { cursor?: string }
+  options: { cursor?: string; signal?: AbortSignal }
 ): Promise<SessionSnapshotPageOutcome> {
   const first = await readWebSessionSnapshotPage(trpcClient, kiloSessionId, options);
   if (first.kind !== 'success' || options.cursor) return first;
-  return loadRecentUserTurns(first, async cursor => {
-    const older = await readWebSessionSnapshotPage(trpcClient, kiloSessionId, { cursor });
-    return older.kind === 'success' && older.info.id === first.info.id ? older : null;
-  });
+  if (options.signal?.aborted) return first;
+  return loadRecentUserTurns(
+    first,
+    async cursor => {
+      if (options.signal?.aborted) return null;
+      const older = await readWebSessionSnapshotPage(trpcClient, kiloSessionId, {
+        cursor,
+        signal: options.signal,
+      });
+      return older.kind === 'success' && older.info.id === first.info.id ? older : null;
+    },
+    options.signal
+  );
 }
 
 async function readWebSessionSnapshotPage(
   trpcClient: SessionPageTrpcClient,
   kiloSessionId: KiloSessionId,
-  options: { cursor?: string }
+  options: { cursor?: string; signal?: AbortSignal }
 ): Promise<SessionSnapshotPageOutcome> {
   const result = await trpcClient.cliSessionsV2.getSessionMessagesPage.query(
     {
       session_id: kiloSessionId,
       ...(options.cursor ? { cursor: options.cursor } : { limit: INITIAL_CLI_HISTORY_PAGE_SIZE }),
     },
-    SESSION_READ_OPTIONS
+    sessionReadOptions(options.signal)
   );
 
   const history = result.history;

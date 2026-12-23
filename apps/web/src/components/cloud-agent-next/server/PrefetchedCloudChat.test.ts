@@ -15,21 +15,44 @@ const mockIngestPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockOrgCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
+const mockAfter = jest.fn();
+const mockCreateTRPCContext = jest.fn<() => Promise<{ user: { id: string } }>>();
+const mockGetSessionOptions: Array<{ signal?: AbortSignal } | undefined> = [];
+const mockIngestPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
+const mockCloudPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
+const mockOrgCloudPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
 
+jest.mock('next/server', () => ({ after: mockAfter }));
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: async () => ({ user: { id: 'oauth/test' } }),
+  createTRPCContext: () => mockCreateTRPCContext(),
 }));
 jest.mock('@/routers/root-router', () => ({
   rootRouter: {
-    createCaller: () => ({
+    createCaller: (_context: unknown, options?: { signal?: AbortSignal }) => ({
       cliSessionsV2: {
-        getWithRuntimeState: (input: unknown) => mockGetSession(input),
-        getSessionMessagesPage: (input: unknown) => mockIngestPage(input),
+        getWithRuntimeState: (input: unknown) => {
+          mockGetSessionOptions.push(options);
+          return mockGetSession(input);
+        },
+        getSessionMessagesPage: (input: unknown) => {
+          mockIngestPageOptions.push(options);
+          return mockIngestPage(input);
+        },
       },
-      cloudAgentNext: { getSessionMessagesPage: (input: unknown) => mockCloudPage(input) },
+      cloudAgentNext: {
+        getSessionMessagesPage: (input: unknown) => {
+          mockCloudPageOptions.push(options);
+          return mockCloudPage(input);
+        },
+      },
       organizations: {
-        cloudAgentNext: { getSessionMessagesPage: (input: unknown) => mockOrgCloudPage(input) },
+        cloudAgentNext: {
+          getSessionMessagesPage: (input: unknown) => {
+            mockOrgCloudPageOptions.push(options);
+            return mockOrgCloudPage(input);
+          },
+        },
       },
     }),
   },
@@ -103,6 +126,13 @@ async function seededPage(organization: string | null) {
 describe('chat server prefetch', () => {
   beforeEach(() => {
     mockCaptureException.mockClear();
+    mockAfter.mockClear();
+    mockCreateTRPCContext.mockReset();
+    mockCreateTRPCContext.mockResolvedValue({ user: { id: 'oauth/test' } });
+    mockGetSessionOptions.length = 0;
+    mockIngestPageOptions.length = 0;
+    mockCloudPageOptions.length = 0;
+    mockOrgCloudPageOptions.length = 0;
     mockGetSession.mockReset();
     mockIngestPage.mockReset();
     mockCloudPage.mockReset();
@@ -188,5 +218,80 @@ describe('chat server prefetch', () => {
 
     expect(await seededPage(null)).toBeUndefined();
     expect(mockCaptureException).toHaveBeenCalledWith(error);
+  });
+
+  it('aborts the in-flight runtime read at the deadline without scheduling after()', async () => {
+    const runtime = Promise.withResolvers<unknown>();
+    mockGetSession.mockReturnValue(runtime.promise);
+    jest.useFakeTimers();
+    try {
+      const pending = seededPage(null);
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(1_500);
+
+      expect(await pending).toBeUndefined();
+      expect(mockAfter).not.toHaveBeenCalled();
+      expect(mockGetSessionOptions[0]?.signal?.aborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+
+      runtime.resolve(session());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mockCloudPage).not.toHaveBeenCalled();
+      expect(mockIngestPage).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('aborts an in-flight transcript read at the deadline and skips continuation pages', async () => {
+    mockGetSession.mockResolvedValue(session());
+    const transcript = Promise.withResolvers<unknown>();
+    mockCloudPage.mockReturnValue(transcript.promise);
+    jest.useFakeTimers();
+    try {
+      const pending = seededPage(null);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(1_500);
+
+      expect(await pending).toBeUndefined();
+      expect(mockAfter).not.toHaveBeenCalled();
+      expect(mockCloudPageOptions[0]?.signal?.aborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+
+      transcript.resolve(previewPage());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mockCloudPage).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not start a session read when the context resolves after the deadline', async () => {
+    const context = Promise.withResolvers<{ user: { id: string } }>();
+    mockCreateTRPCContext.mockReturnValue(context.promise);
+    jest.useFakeTimers();
+    try {
+      const pending = seededPage(null);
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(1_500);
+
+      expect(await pending).toBeUndefined();
+      expect(mockAfter).not.toHaveBeenCalled();
+
+      context.resolve({ user: { id: 'oauth/test' } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mockGetSession).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

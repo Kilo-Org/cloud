@@ -1558,9 +1558,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
                   sessionMessagesUnavailable,
                   signal === undefined ? budget : AbortSignal.any([signal, budget])
                 )
-              : client.getSessionMessagesPage(input),
+              : signal === undefined
+                ? client.getSessionMessagesPage(input)
+                : client.getSessionMessagesPage(input, undefined, {
+                    signal: AbortSignal.any([signal, budget]),
+                  }),
         });
       } catch (error) {
+        if (signal?.aborted === true) throw error;
         throw (
           sessionReadTrpcError(
             error,

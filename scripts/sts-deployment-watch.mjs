@@ -1045,13 +1045,27 @@ async function readIntegrityFindings(env, fetchImpl, now) {
       throw new Error(`Cloudflare ${what} could not be read`);
     return body.result;
   };
-  // A missing or non-numeric `result_info.total_pages` is malformed paging information, not
-  // the end of the list: fail closed instead of silently stopping after page 1.
+  // A missing or non-numeric paging total is malformed paging information, not the end of the
+  // list: fail closed instead of silently stopping after page 1. Some Cloudflare endpoints (such
+  // as `/workers/domains`) omit `total_pages` and return `total_count` + `per_page` instead.
   const totalPagesOf = (body, what) => {
-    const totalPages = body.result_info?.total_pages;
-    if (!Number.isInteger(totalPages) || totalPages < 1)
+    const info = body.result_info;
+    const totalPages = info?.total_pages;
+    if (totalPages !== undefined) {
+      if (!Number.isInteger(totalPages) || totalPages < 1)
+        throw new Error(`Cloudflare ${what} could not be read`);
+      return totalPages;
+    }
+    const totalCount = info?.total_count;
+    const perPage = info?.per_page;
+    if (
+      !Number.isInteger(totalCount) ||
+      totalCount < 0 ||
+      !Number.isInteger(perPage) ||
+      perPage < 1
+    )
       throw new Error(`Cloudflare ${what} could not be read`);
-    return totalPages;
+    return Math.max(1, Math.ceil(totalCount / perPage));
   };
   let routes = null;
   let domains = null;

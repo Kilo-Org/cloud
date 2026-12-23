@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
+import { UTS_CLIENT_ID_TOKEN_ALGS, type ClientIdTokenAlg } from '../keys/ed25519';
 import * as limits from './limits';
 export * from './limits';
 
@@ -306,6 +307,16 @@ const SHARED_SECRET_AUTH_METHODS = new Set([
  */
 const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
 
+/** The redirect URIs a document registers, for the authorization response or after a logout. */
+const RegisteredRedirectUrisSchema = z
+  .array(
+    z
+      .string()
+      .max(THIRD_PARTY_REDIRECT_URI_MAX_LENGTH)
+      .refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed')
+  )
+  .max(limits.THIRD_PARTY_REDIRECT_URIS_MAX_COUNT);
+
 /**
  * The members UTS reads. Other members are allowed and kept (a reader ignores what it does not
  * know). A document for a confidential client is refused: UTS serves third-party clients as public
@@ -321,15 +332,19 @@ export const ClientMetadataSchema = z
   .looseObject({
     client_id: z.string(),
     client_name: ClientNameSchema,
-    redirect_uris: z
-      .array(
-        z
-          .string()
-          .max(THIRD_PARTY_REDIRECT_URI_MAX_LENGTH)
-          .refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed')
-      )
-      .max(limits.THIRD_PARTY_REDIRECT_URIS_MAX_COUNT)
-      .default([]),
+    redirect_uris: RegisteredRedirectUrisSchema.default([]),
+    /**
+     * OIDC RP-Initiated Logout 1.0 section 3.1: where `/logout` may return. A document without it
+     * returns to its `redirect_uris`. Kept as sent, so an unusable value never locks out a client
+     * that needs no logout return; `postLogoutRedirectUrisOfDocument` then registers none.
+     */
+    post_logout_redirect_uris: z.unknown().optional(),
+    /**
+     * OIDC Dynamic Client Registration 1.0 section 2: the algorithm of the client's ID and Logout
+     * Tokens. UTS signs with `ML-DSA-87` unless the document asks for `ES384`. Kept as sent, so any
+     * other algorithm refuses only the requests that ask for an ID Token (`servesIdTokenAlg`).
+     */
+    id_token_signed_response_alg: z.unknown().optional(),
     token_endpoint_auth_method: z.string().optional(),
     token_endpoint_auth_methods_supported: z
       .array(z.string())
@@ -440,6 +455,52 @@ export function backchannelLogoutUriOfDocument(document: unknown): string | null
   const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;
   if (typeof uri !== 'string' || backchannelLogoutUrlProblem(uri) !== null) return null;
   return new URL(uri).href;
+}
+
+const ServedIdTokenAlgSchema = z.enum(UTS_CLIENT_ID_TOKEN_ALGS).nullish();
+
+/**
+ * Whether UTS signs ID Tokens with a document's `id_token_signed_response_alg`, or the document
+ * names none. A client that names another algorithm would refuse every ID Token UTS signs.
+ */
+export function servesIdTokenAlg(value: unknown): boolean {
+  return ServedIdTokenAlgSchema.safeParse(value).success;
+}
+
+const IdTokenAlgDocumentSchema = z.looseObject({
+  id_token_signed_response_alg: z.unknown().optional(),
+});
+
+/**
+ * Whether a stored client metadata document asks for an algorithm UTS does not serve: such a client
+ * would refuse any ID or Logout Token, so it gets none.
+ */
+export function asksUnservedIdTokenAlg(document: unknown): boolean {
+  const parsed = IdTokenAlgDocumentSchema.safeParse(document);
+  return parsed.success && !servesIdTokenAlg(parsed.data.id_token_signed_response_alg);
+}
+
+const SignedResponseAlgDocumentSchema = z.looseObject({
+  id_token_signed_response_alg: z.enum(UTS_CLIENT_ID_TOKEN_ALGS),
+});
+
+/**
+ * The algorithm a stored client metadata document asks for, else undefined: the signer's current
+ * token key, whatever its algorithm. A document that names an algorithm UTS does not serve also
+ * gives undefined; it gets no ID Token.
+ */
+export function signedResponseAlgOfDocument(document: unknown): ClientIdTokenAlg | undefined {
+  return SignedResponseAlgDocumentSchema.safeParse(document).data?.id_token_signed_response_alg;
+}
+
+/**
+ * The `post_logout_redirect_uris` of a stored client metadata document, or undefined when `value`
+ * is null or undefined: the document has no such member. A stored value that does not validate
+ * registers no return at all; a caller passes an explicit JSON `null` as `false`.
+ */
+export function postLogoutRedirectUrisOfDocument(value: unknown): string[] | undefined {
+  if (value === null || value === undefined) return undefined;
+  return RegisteredRedirectUrisSchema.safeParse(value).data ?? [];
 }
 
 /** `fetch` as the deployed Worker calls it; the development entry routes test hosts locally. */

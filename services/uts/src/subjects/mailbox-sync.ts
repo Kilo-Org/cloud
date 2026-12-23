@@ -538,7 +538,13 @@ async function syncMailboxRows(
       .where(target);
     const removed = await tx
       .delete(m)
-      .where(and(eq(m.accountId, subject), eq(m.provider, 'email'), ne(m.providerSubject, email)));
+      .where(
+        and(
+          eq(m.accountId, subject),
+          eq(m.provider, 'email'),
+          unconfirmed ? undefined : ne(m.providerSubject, email)
+        )
+      );
     await auditEmail(tx, input, 'primary_email.synced', {
       requestedBy: actor,
       sourceVersion: version,
@@ -564,11 +570,15 @@ async function syncMailboxRows(
   if (unconfirmed) {
     if (!changed && !deleted) await consumeSignInEmailCodesForAddresses(tx, [email]);
     if (account) {
-      const removed = await tx
-        .delete(m)
-        .where(
-          and(eq(m.accountId, subject), eq(m.provider, 'email'), eq(m.providerSubject, email))
-        );
+      const removed = changed
+        ? 0
+        : (
+            await tx
+              .delete(m)
+              .where(
+                and(eq(m.accountId, subject), eq(m.provider, 'email'), eq(m.providerSubject, email))
+              )
+          ).rowCount;
       if (outcome !== 'refused' && !settled) {
         // If neither an old nor destination email method was removed, still verify a usable
         // method. A required-domain move settles here too when the changed branch did not,
@@ -576,11 +586,11 @@ async function syncMailboxRows(
         // matches the account.
         const scimMove = actor === 'system:scim-mailbox-move';
         const unusable =
-          removed.rowCount === 0 &&
+          removed === 0 &&
           required.kind !== 'required' &&
           !scimMove &&
           !(await remainingMethods(tx, subject, email, required, unmirrored)).usable;
-        if (unusable || removed.rowCount !== 0 || required.kind === 'required' || scimMove) {
+        if (unusable || removed !== 0 || required.kind === 'required' || scimMove) {
           const settlement = await settleEmailRemoval(tx, input, required, unmirrored, feedMode);
           feedEntries = settlement.feedEntries;
           if (settlement.recoveryRequired) outcome = 'refused';

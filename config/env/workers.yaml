@@ -178,35 +178,6 @@ vars:
     production: 'org:*'
     targets:
       - worker:cloud-agent-next
-  CF_ACCESS_AUD:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
-    production: 7f6eda4c0714f6ea2afb74a3f055db65659b67571a913eab42468636a9b8c8be
-    targets:
-      - worker:kilo-ops-dev
-  CF_ACCESS_AUD_KILO_OPS:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
-    production: ff0440ec2c45e7188331f1430ddf35d2b11fa408ca9b3a58068b80816a0e1d80
-    targets:
-      - target: worker:kilo-ops
-        as: CF_ACCESS_AUD
-  CF_ACCESS_TEAM:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_TEAM`.
-    production: engineering-e11
-    targets:
-      - worker:kilo-ops
-      - worker:kilo-ops-dev
-  CF_ACCOUNT_ID:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCOUNT_ID`.
-    production: e115e769bcdd4c3d66af59d3332cb394
-    targets:
-      - worker:kilo-ops
-      - worker:kilo-ops-dev
-  CF_CLICKHOUSE_URL:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_CLICKHOUSE_URL`.
-    production: https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql
-    targets:
-      - worker:kilo-ops
-      - worker:kilo-ops-dev
   CF_DEPLOY_ACCOUNT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`.
     production: ''
@@ -339,7 +310,6 @@ vars:
       - worker:cloud-agent-next
       - worker:code-review-infra
       - worker:internal-read-proxy
-      - worker:kilo-ops
       - worker:model-eval-ingest
       - worker:scim-sync
       - worker:security-auto-analysis
@@ -353,8 +323,6 @@ vars:
       - target: worker:ai-attribution-dev
         as: ENVIRONMENT
       - target: worker:cloud-agent-next-dev
-        as: ENVIRONMENT
-      - target: worker:kilo-ops-dev
         as: ENVIRONMENT
       - target: worker:model-eval-ingest-dev
         as: ENVIRONMENT
@@ -391,11 +359,6 @@ vars:
     production: kiloclaw-machines
     targets:
       - worker:kiloclaw
-  GF_SERVER_ROOT_URL:
-    description: Cloudflare Worker Wrangler non-secret variable `GF_SERVER_ROOT_URL`.
-    production: https://ops.kiloapps.io/
-    targets:
-      - worker:kilo-ops
   GITHUB_APP_BOT_USER_ID:
     description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`.
     production: '240665456'
@@ -1221,6 +1184,8 @@ vars:
     description: Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`.
     production: development
     targets:
+      - target: worker:ai-attribution-dev
+        as: STS_ENVIRONMENT
       - target: worker:cloud-agent-next-dev
         as: STS_ENVIRONMENT
       - target: worker:o11y-local
@@ -1231,6 +1196,7 @@ vars:
     description: Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`.
     production: http://localhost:8825
     targets:
+      - worker:ai-attribution-dev
       - worker:cloud-agent-next-dev
       - worker:o11y-local
       - worker:sts-local
@@ -1300,6 +1266,12 @@ vars:
     production: https://session-sync.kiloapps.io
     targets:
       - target: worker:session-sync
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_AI_ATTRIBUTION_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: http://localhost:8787
+    targets:
+      - target: worker:ai-attribution-dev
         as: STS_RESOURCE_ORIGIN
   STS_RESOURCE_ORIGIN_USER_DATA_EXPORT:
     description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
@@ -1395,6 +1367,16 @@ vars:
   UTS_MAIL_FROM:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`.
     production: Kilo Code <hi@app.kilocode.ai>
+    targets:
+      - worker:uts
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE:
+    description: Enable UTS issuer support for MCP organization pending-interactions scope.
+    production: 'on'
+    targets:
+      - worker:uts
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE:
+    description: Enable UTS issuer support for mobile organization pending-interactions scope.
+    production: 'on'
     targets:
       - worker:uts
   UTS_PERSONAL_DOMAIN_SSO_MODE:

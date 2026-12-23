@@ -1,6 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { createDoRpcAuthToken, signDoRpcCall, verifyDoRpcAuth } from '../../src/do-rpc-auth';
+import {
+  createDoRpcAuthToken,
+  invalidateDoRpcAuthCaches,
+  signDoRpcCall,
+  verifyDoRpcAuth,
+} from '../../src/do-rpc-auth';
 import type { Env } from '../../src/env';
 import { sha256Hex } from '../../src/token-ledger';
 import { readDoRpcHmacSecrets } from '../../src/upstream';
@@ -9,6 +14,7 @@ import { readDoRpcHmacSecrets } from '../../src/upstream';
 const TEST_KEY = 'irp-do-rpc-test-hmac-key-0123456789';
 const PREVIOUS_KEY = 'irp-do-rpc-prev-hmac-key-0123456789';
 const WRONG_KEY = 'irp-do-rpc-wrong-hmac-key-9876543210';
+const ROTATED_KEY = 'irp-do-rpc-rotated-hmac-key-0123456789';
 
 const keylessEnv: Env = {
   ...env,
@@ -403,5 +409,110 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
       mode: 'unavailable',
     });
     expect(Date.now() - started).toBeLessThan(1_500);
+  });
+
+  it('performs zero WebCrypto work on warm-path sign and verify within one bucket', async () => {
+    invalidateDoRpcAuthCaches();
+    const base = Math.floor(Date.now() / 30_000) * 30_000 + 1_000;
+    const objectIdentity = 'object-warm-path';
+    const token = await createDoRpcAuthToken(
+      TEST_KEY,
+      'TokenLedgerDO',
+      'mint',
+      objectIdentity,
+      base
+    );
+    const warmInput = {
+      className: 'TokenLedgerDO' as const,
+      method: 'mint',
+      objectIdentity,
+      auth: token,
+      nowMs: base,
+    };
+    expect(await verifyDoRpcAuth(keyedEnv, warmInput)).toEqual({ mode: 'verified' });
+    expect(await signDoRpcCall(keyedEnv, 'TokenLedgerDO', 'mint', objectIdentity, base)).toBe(
+      token
+    );
+
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        const signed = await signDoRpcCall(keyedEnv, 'TokenLedgerDO', 'mint', objectIdentity, base);
+        expect(signed).toBe(token);
+        expect(await verifyDoRpcAuth(keyedEnv, { ...warmInput, auth: signed })).toEqual({
+          mode: 'verified',
+        });
+      }
+      expect(digest).not.toHaveBeenCalled();
+      expect(importKey).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+    } finally {
+      digest.mockRestore();
+      importKey.mockRestore();
+      sign.mockRestore();
+    }
+  });
+
+  it('evicts retired keys and cached bucket signatures on rotation, clear, and invalidation', async () => {
+    invalidateDoRpcAuthCaches();
+    const base = Math.floor(Date.now() / 30_000) * 30_000 + 1_000;
+    const objectIdentity = 'object-rotation-eviction';
+    const rotatedEnv: Env = { ...keylessEnv, IRP_DO_RPC_HMAC_KEY: ROTATED_KEY };
+    const signFor = (target: Env) =>
+      signDoRpcCall(target, 'TokenLedgerDO', 'mint', objectIdentity, base);
+
+    const token = await signFor(keyedEnv);
+    if (token === undefined) throw new Error('expected signed token');
+    expect(
+      await verifyDoRpcAuth(keyedEnv, {
+        className: 'TokenLedgerDO',
+        method: 'mint',
+        objectIdentity,
+        auth: token,
+        nowMs: base,
+      })
+    ).toEqual({ mode: 'verified' });
+
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    try {
+      // Rotating to a new active key evicts the retired key and its cached signature.
+      const rotatedToken = await signFor(rotatedEnv);
+      expect(rotatedToken).toBeDefined();
+      expect(rotatedToken).not.toBe(token);
+      expect(importKey.mock.calls.length).toBeGreaterThan(0);
+      expect(sign.mock.calls.length).toBeGreaterThan(0);
+
+      // Rotating back to the original key must re-import and re-sign, not reuse the retired key.
+      importKey.mockClear();
+      sign.mockClear();
+      expect(await signFor(keyedEnv)).toBe(token);
+      expect(importKey.mock.calls.length).toBeGreaterThan(0);
+      expect(sign.mock.calls.length).toBeGreaterThan(0);
+
+      // Explicit invalidation drops cached signatures too.
+      invalidateDoRpcAuthCaches();
+      importKey.mockClear();
+      sign.mockClear();
+      expect(await signFor(keyedEnv)).toBe(token);
+      expect(importKey.mock.calls.length).toBeGreaterThan(0);
+      expect(sign.mock.calls.length).toBeGreaterThan(0);
+
+      // Clearing the active key evicts it; re-provisioning re-imports and re-signs.
+      importKey.mockClear();
+      sign.mockClear();
+      expect(await signFor(keylessEnv)).toBeUndefined();
+      importKey.mockClear();
+      sign.mockClear();
+      expect(await signFor(keyedEnv)).toBe(token);
+      expect(importKey.mock.calls.length).toBeGreaterThan(0);
+      expect(sign.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      importKey.mockRestore();
+      sign.mockRestore();
+      invalidateDoRpcAuthCaches();
+    }
   });
 });

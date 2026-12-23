@@ -79,7 +79,7 @@ function testApp() {
   const app = new Hono<AppEnv>();
   app.get(
     kiloclawServiceReceiver.metadataPath,
-    c => kiloclawServiceReceiver.protectedResourceMetadata(c.env) ?? c.notFound()
+    c => kiloclawServiceReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
   );
   app.use('/api/platform/*', internalApiMiddleware);
   app.all('/api/platform/*', c => c.json({ ok: true }));
@@ -183,25 +183,25 @@ describe('internalApiMiddleware STS admission', () => {
     const res = await testApp().request(
       path,
       { headers: { 'x-internal-api-key': SECRET } },
-      env({ INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts' }),
+      env(),
       ctx
     );
     expect(res.status).toBe(401);
   });
 
-  it.each(['legacy-only', 'legacy-and-sts'])(
-    'admits the legacy shared secret outside production (%s)',
-    async mode => {
-      const res = await testApp().request(
-        '/api/platform/status?userId=u1',
-        { headers: { 'x-internal-api-key': SECRET } },
-        env({ WORKER_ENV: 'development', INTERNAL_CREDENTIAL_ACCEPT: mode }),
-        ctx
-      );
-      expect(res.status).toBe(200);
-      expect(fetchMock).not.toHaveBeenCalled();
-    }
-  );
+  it.each([
+    ['a mapped', '/api/platform/status?userId=u1'],
+    ['an unmapped', '/api/platform/not-a-mapped-route'],
+  ])('refuses the legacy shared secret on %s route in development', async (_kind, path) => {
+    const res = await testApp().request(
+      path,
+      { headers: { 'x-internal-api-key': SECRET } },
+      env({ WORKER_ENV: 'development' }),
+      ctx
+    );
+    expect(res.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it('refuses a scoped token from the wrong workload with 403', async () => {
     const res = await testApp().request(

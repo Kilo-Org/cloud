@@ -21,7 +21,7 @@ import {
   OrganizationMemberSearchEmailSchema,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
-import { PAGES_AUTH_MEMBERS_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
+import { PAGES_AUTH_MEMBERS_SCOPE, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
 import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
 
@@ -68,8 +68,8 @@ function refuse(status: number, error: string) {
  * Searches one organization's members, or confirms one member, for a person
  * signed in to a Pages deployment.
  *
- * A Pages deployment calls this from its server with a scoped STS token for the `pages-dev`
- * workload as a bearer credential, and one of:
+ * A Pages deployment calls this from its server with a scoped STS token for that deployment's
+ * workload (`pages` or `pages-dev`) as a bearer credential, and one of:
  *
  *     POST /api/pages-auth/organization-members
  *     { audience, searcher_id, organization_id, proof, query }
@@ -114,7 +114,7 @@ export const POST = withRestTiming(
     const input = parsed.data;
     const { audience, searcher_id: searcherId } = input;
 
-    const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_MEMBERS_GRANT);
+    const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_MEMBERS_SCOPE);
     if ('refusal' in caller) return caller.refusal;
 
     const verifiedProof = await verifyPagesMemberSearchProof(input.proof, {

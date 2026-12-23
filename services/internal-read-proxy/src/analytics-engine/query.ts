@@ -33,6 +33,51 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
+/**
+ * Encodes UTF-8 text directly into a growable buffer that never exceeds `maxBytes`.
+ * A single `encodeInto` pass replaces per-fragment byte-length scanning and joined copies.
+ */
+export class BoundedUtf8Writer {
+  private readonly maxBytes: number;
+  private buffer: Uint8Array;
+  private length = 0;
+
+  constructor(maxBytes: number, initialCapacity: number) {
+    this.maxBytes = maxBytes;
+    this.buffer = new Uint8Array(Math.min(maxBytes, Math.max(1, initialCapacity)));
+  }
+
+  get byteLength(): number {
+    return this.length;
+  }
+
+  write(text: string): boolean {
+    let offset = 0;
+    while (offset < text.length) {
+      if (this.length === this.buffer.length && !this.grow()) return false;
+      const chunk = offset === 0 ? text : text.slice(offset);
+      const { read, written } = encoder.encodeInto(chunk, this.buffer.subarray(this.length));
+      this.length += written;
+      offset += read;
+      if (read < chunk.length && !this.grow()) return false;
+    }
+    return true;
+  }
+
+  finish(): Uint8Array {
+    return this.buffer.subarray(0, this.length);
+  }
+
+  private grow(): boolean {
+    if (this.buffer.length >= this.maxBytes) return false;
+    const nextLength = Math.min(this.maxBytes, Math.max(this.buffer.length * 2, this.length + 1));
+    const next = new Uint8Array(nextLength);
+    next.set(this.buffer.subarray(0, this.length));
+    this.buffer = next;
+    return true;
+  }
+}
+
 // The allowlisted datasets are for operational counters and non-secret dimensions (such as
 // model, status, and timing). Output scrubbing is defense in depth, not a guarantee about
 // sensitive data in free-form dimensions or a substitute for keeping secrets out of telemetry.
@@ -167,10 +212,16 @@ async function executeQueryWithSignal(
     }
 
     const sensitiveCols = meta.map(column => isSensitiveFieldKey(column.name));
+    const columns = meta.map(({ name, type }) => ({
+      name: redactAeText(name, redactMemo),
+      type: redactAeText(type, redactMemo),
+    }));
+    const writer = new BoundedUtf8Writer(MAX_RESPONSE_BYTES, bounded.bytes.byteLength);
+    if (!writer.write(`{"status":"ok","columns":${JSON.stringify(columns)},"rows":[`)) {
+      return encodeRouteOutput({ status: 'response_too_large' });
+    }
     let visibleRows = 0;
     let rowCount = 0;
-    let rowBytes = 0;
-    const rowStrings: string[] = [];
     for (const record of data) {
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
@@ -179,16 +230,14 @@ async function executeQueryWithSignal(
       const row = meta.map((column, columnIndex) =>
         redactAeField(column.name, record[column.name], redactMemo, 0, sensitiveCols[columnIndex])
       );
-      const rowString = JSON.stringify(row);
-      rowBytes += utf8ByteLength(rowString);
-      if (rowBytes > MAX_RESPONSE_BYTES) return encodeRouteOutput({ status: 'response_too_large' });
+      if (rowCount > 0 && !writer.write(',')) {
+        return encodeRouteOutput({ status: 'response_too_large' });
+      }
+      if (!writer.write(JSON.stringify(row))) {
+        return encodeRouteOutput({ status: 'response_too_large' });
+      }
       rowCount += 1;
-      rowStrings.push(rowString);
     }
-    const columns = meta.map(({ name, type }) => ({
-      name: redactAeText(name, redactMemo),
-      type: redactAeText(type, redactMemo),
-    }));
     const endedAt = Date.now();
     if (endedAt >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
     const result = {
@@ -198,15 +247,9 @@ async function executeQueryWithSignal(
       truncated: visibleRows > maxRows,
       durationMs: Math.max(0, endedAt - startedAt),
     };
-    const prefix = `{"status":"ok","columns":${JSON.stringify(columns)},"rows":[`;
     const suffix = `],"rowCount":${rowCount},"truncated":${result.truncated},"durationMs":${result.durationMs}}`;
-    const totalBytes =
-      utf8ByteLength(prefix) + rowBytes + Math.max(0, rowCount - 1) + utf8ByteLength(suffix);
-    if (totalBytes > MAX_RESPONSE_BYTES) {
-      return encodeRouteOutput({ status: 'response_too_large' });
-    }
-    const encodedBody = encoder.encode(`${prefix}${rowStrings.join(',')}${suffix}`);
-    return compactRouteOutput(result, encodedBody);
+    if (!writer.write(suffix)) return encodeRouteOutput({ status: 'response_too_large' });
+    return compactRouteOutput(result, writer.finish());
   } catch {
     return encodeRouteOutput(
       signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE

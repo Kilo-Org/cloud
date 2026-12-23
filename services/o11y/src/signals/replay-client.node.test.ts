@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { redactSensitive } from '../../../internal-read-proxy/src/upstream';
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from './axiom';
 import { routeAggregateKey } from './detectors';
 import { createClosedEpisode } from './episode-machine';
@@ -33,6 +32,11 @@ import {
   type ReplayTransport,
   type ReplayTransportResult,
 } from './replay-client';
+
+/** Test-local stand-in for the proxy's IP redaction; keeps narrowed CI free of service imports. */
+function redactSensitive(text: string): string {
+  return text.replace(/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g, '[ip]');
+}
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -279,7 +283,12 @@ describe('response cache', () => {
 });
 
 describe('in-memory state mirrors the production store', () => {
-  const baseline = { startedAtMs: T0, backfilledFromMs: T0, backfillFailures: 0 };
+  const baseline = {
+    startedAtMs: T0,
+    backfilledFromMs: T0,
+    backfillFailures: 0,
+    lastInvariantCompletedHourMs: null,
+  };
   function commit(state: ReplaySignalState, nowMs: number, extra: object = {}) {
     state.commit({
       nowMs,
@@ -377,9 +386,21 @@ const brokenRow = {
 /** A state whose baseline is complete and where `brokenRow`'s route worked a day ago. */
 function baselineCompleteState(): ReplaySignalState {
   const state = createReplaySignalState();
+  const sourceBaseline = {
+    startedAtMs: T0 - 30 * DAY,
+    backfilledFromMs: T0 - 60 * DAY,
+    backfillFailures: 0,
+  };
+  const baseline = { ...sourceBaseline, lastInvariantCompletedHourMs: null };
   state.commit({
     nowMs: T0 - DAY,
-    baseline: { startedAtMs: T0 - 30 * DAY, backfilledFromMs: T0 - 60 * DAY, backfillFailures: 0 },
+    baseline,
+    sourceBaselines: {
+      kilo_audit: sourceBaseline,
+      vercel_events: sourceBaseline,
+      cloudflare_logpush: sourceBaseline,
+      cloudflare_workers_uts: sourceBaseline,
+    },
     episodes: [],
     servedSightings: [
       { routeKey: routeAggregateKey(brokenRow), atMs: T0 - 2 * DAY, ok: false },
@@ -421,6 +442,39 @@ describe('replay tick', () => {
     expect(closed.payloads).toHaveLength(1);
     expect(closed.payloads[0]?.episode.state).toBe('closed');
     expect(closed.payloads[0]?.fingerprint).toBe(open.payloads[0]?.fingerprint);
+  });
+
+  it('emits zero_success when the vercel baseline is complete even if an extra source is incomplete', async () => {
+    const state = createReplaySignalState();
+    const baseline = {
+      startedAtMs: T0 - 30 * DAY,
+      backfilledFromMs: T0 - 60 * DAY,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    };
+    state.commit({
+      nowMs: T0 - DAY,
+      baseline,
+      episodes: [],
+      servedSightings: [
+        { routeKey: routeAggregateKey(brokenRow), atMs: T0 - 2 * DAY, ok: false },
+        { routeKey: routeAggregateKey(brokenRow), atMs: T0 - DAY, ok: true },
+      ],
+      refusalSightings: [],
+      deployments: [],
+    });
+    const tick = await runReplayTick({
+      client: tickClient([brokenRow]),
+      state,
+      nowMs: T0,
+    });
+    // The extra sources start collecting their own baselines now, widening baselineComplete.
+    expect(tick.baselineComplete).toBe(false);
+    expect(tick.payloads).toHaveLength(1);
+    expect(tick.payloads[0]).toMatchObject({
+      detectorId: 'zero_success',
+      episode: { state: 'open' },
+    });
   });
 
   it('marks a tick with truncated reads incomplete and emits nothing for it', async () => {

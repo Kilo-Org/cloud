@@ -720,5 +720,75 @@ class RolloutOutcomeClassification(unittest.TestCase):
         self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "completed")
 
 
+class ModernPanelAttemptCaps(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.out = Path(self.temporary.name) / "out"
+
+    def test_current_attempts_validator_enforces_cap_and_policy_matches(self):
+        hashes = modern_panel.implementation_hashes()
+        retryable = {"implementation_hashes": hashes, "semantic_failures": [], "eligible": False, "errors": [{"retryable_pretest": True, "test_started": False}], "retryable_pretest_failure": True}
+        eligible = {"implementation_hashes": hashes, "semantic_failures": [], "eligible": True, "errors": [], "retryable_pretest_failure": False}
+        self.assertTrue(modern_panel.current_attempts_valid([retryable, eligible]))
+        self.assertFalse(modern_panel.current_attempts_valid([retryable, retryable, eligible]))
+        self.assertEqual(modern_panel.RETRY_POLICY, "At most two current-code attempts; only recognised PRE-TEST connection/Docker-5xx/HTTP-timeout errors retry. Semantic failures or inconsistent gold grades require a new manifest, never a retry. Superseded infrastructure attempts remain recorded but do not veto a real source-code fix.")
+
+    def test_validate_loop_stops_at_current_attempt_cap_and_persists_matching_policy(self):
+        hashes = modern_panel.implementation_hashes()
+        task = {"instance_id": "fixture__task-1", "patch": ""}
+        calls = []
+        def evaluate(*args, **kwargs):
+            calls.append(1)
+            raise modern_panel.EvaluationFailure(ConnectionError("transient"), False, f"run-{len(calls)}")
+        context = SimpleNamespace(selected_tasks=lambda out, ids: [task], implementation_hashes=lambda: hashes, evaluate=evaluate, current_attempts_valid=modern_panel.current_attempts_valid)
+        with self.assertRaisesRegex(RuntimeError, "Fixture acceptance failed"):
+            modern_panel.validate(self.out, [], context=context)
+        self.assertEqual(len(calls), 2)
+        saved = study.load(self.out / "fixtures" / "fixture__task-1.json")
+        self.assertEqual(len(saved["attempts"]), 2)
+        self.assertEqual(saved["retry_policy"], modern_panel.RETRY_POLICY)
+        self.assertIs(saved["eligible"], False)
+
+    def test_runtime_smoke_validator_enforces_retained_attempt_cap(self):
+        node = "tests/test_mod.py::test_retained"
+        task = {"PASS_TO_PASS": [node]}
+        imported = {"valid": True, "origins": ["/testbed/pkg"], "distributions": [{"base_source": True, "source_root": "/testbed"}]}
+        def smoke(count):
+            attempts = [{"node": node if index == count - 1 else f"tests/test_mod.py::other_{index}", "status": "PASSED", "not_present_at_base": index < count - 1} for index in range(count)]
+            return {"import": imported, "retained_node": node, "retained_status": "PASSED", "timed_out": False, "output_sha256": "sha256", "attempts": attempts, "valid": True}
+        self.assertTrue(modern_panel.runtime_smoke_valid(task, smoke(8)))
+        self.assertFalse(modern_panel.runtime_smoke_valid(task, smoke(9)))
+
+    def test_runtime_smoke_loop_stops_at_retained_attempt_cap(self):
+        node = "tests/test_mod.py::test_retained"
+        task = {"instance_id": "fixture__task-1", "test_patch": "", "PASS_TO_PASS": [f"tests/test_mod.py::test_{index}" for index in range(12)], "install_config": {"test_cmd": "pytest -q", "log_parser": "fake"}}
+        calls = []
+        class Container:
+            attrs = {"Image": "fixture-image"}
+            def exec_run(self, command, **kwargs):
+                if "python -c" in command[-1]:
+                    return SimpleNamespace(exit_code=0, output=json.dumps({"valid": True, "origins": ["/testbed/pkg"], "distributions": [{"base_source": True, "source_root": "/testbed"}]}).encode())
+                return SimpleNamespace(exit_code=0, output=b"")
+        parser_module = types.ModuleType("swebench.harness.log_parsers")
+        parser_module.MAP_REPO_TO_PARSER = {"fake": lambda output, spec: {}}
+        docker_utils = types.ModuleType("swebench.harness.docker_utils")
+        def run_with_timeout(container, command, timeout):
+            calls.append(1)
+            return "not collected", False, 0.0
+        docker_utils.exec_run_with_timeout = run_with_timeout
+        test_spec = types.ModuleType("swebench.harness.test_spec")
+        spec_module = types.ModuleType("swebench.harness.test_spec.test_spec")
+        spec_module.REMOTE_CONDA_ACTIVATE = "conda"
+        test_spec.test_spec = spec_module
+        harness = types.ModuleType("swebench.harness")
+        modules = {"swebench": types.ModuleType("swebench"), "swebench.harness": harness, "swebench.harness.docker_utils": docker_utils, "swebench.harness.log_parsers": parser_module, "swebench.harness.test_spec": test_spec, "swebench.harness.test_spec.test_spec": spec_module}
+        context = SimpleNamespace(config=lambda: {"evaluator_timeout_seconds": 10})
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(modern_panel, "make_spec", lambda task, image: SimpleNamespace()):
+            with self.assertRaisesRegex(RuntimeError, "Retained-node proof failed"):
+                modern_panel.runtime_smoke(self.out, task, Container(), context=context)
+        self.assertEqual(len(calls), 8)
+
+
 if __name__ == "__main__":
     unittest.main()

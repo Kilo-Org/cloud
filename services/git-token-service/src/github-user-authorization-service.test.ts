@@ -142,7 +142,12 @@ vi.mock('@kilocode/db/client', () => ({
   },
 }));
 
-import { GitHubUserAuthorizationService } from './github-user-authorization-service.js';
+import {
+  GitHubUserAuthorizationService,
+  clearGitHubRepoPushPermissionCache,
+  createGitHubRepoPushPermissionCache,
+  invalidateGitHubRepoPushPermissionCacheForAuthorization,
+} from './github-user-authorization-service.js';
 import { fakeKmsBinding, forbiddenSts } from './kms-test-fixture';
 
 const scheme = 'github-user-token-rsa-aes-256-gcm';
@@ -205,17 +210,24 @@ function conditionColumnNames(value: unknown, seen = new Set<object>()): string[
   return [...own, ...Object.values(record).flatMap(entry => conditionColumnNames(entry, seen))];
 }
 
-function makeService(extra: Record<string, unknown> = {}) {
-  return new GitHubUserAuthorizationService({
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-    HYPERDRIVE: { connectionString: 'postgres://test' },
-    USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
-    USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
-    USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
-    STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'client-secret' }),
-    GITHUB_APP_CLIENT_ID: 'client-id',
-    ...extra,
-  } as unknown as CloudflareEnv);
+function makeService(
+  extra: Record<string, unknown> = {},
+  dependencies?: ConstructorParameters<typeof GitHubUserAuthorizationService>[2]
+) {
+  return new GitHubUserAuthorizationService(
+    {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
+      USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+      STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'client-secret' }),
+      GITHUB_APP_CLIENT_ID: 'client-id',
+      ...extra,
+    } as unknown as CloudflareEnv,
+    undefined,
+    dependencies
+  );
 }
 
 describe('GitHubUserAuthorizationService envelope selection', () => {
@@ -235,6 +247,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
+    clearGitHubRepoPushPermissionCache();
     vi.stubGlobal(
       'fetch',
       vi
@@ -618,6 +631,7 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
+    clearGitHubRepoPushPermissionCache();
   });
 
   it('is idempotent when the local authorization is absent', async () => {
@@ -1104,6 +1118,7 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
+    clearGitHubRepoPushPermissionCache();
   });
 
   it('accepts a concurrent refresh winner instead of failing when the generation moved under the lock', async () => {
@@ -1633,6 +1648,7 @@ describe('provided credential lifecycle', () => {
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
+    clearGitHubRepoPushPermissionCache();
     vi.stubGlobal(
       'fetch',
       vi
@@ -1779,6 +1795,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
+    clearGitHubRepoPushPermissionCache();
   });
 
   function providerFetch() {
@@ -1983,5 +2000,503 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     expect(database.leaseClaims).toBe(0);
     expect(database.updates).toEqual([]);
     expect(database.deleted).toBe(false);
+  });
+});
+
+describe('GitHubUserAuthorizationService repository push-permission cache', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    clearGitHubRepoPushPermissionCache();
+    database.rows = [makeRow()];
+    database.grantRows = [];
+    database.updates = [];
+    database.updatedRow = undefined;
+    database.deleted = false;
+    database.deleteWinsRace = true;
+    database.rowAfterDelete = undefined;
+    database.updateLosesRace = false;
+    database.rowAfterLostUpdate = undefined;
+    database.lockExecutions = 0;
+    database.depth = 0;
+    database.selectSequence = undefined;
+    database.leaseDenied = false;
+    database.releaseDenied = false;
+    database.leaseReleases = 0;
+    database.leaseClaims = 0;
+    database.accountBlocked = false;
+    database.accountConditions = [];
+  });
+
+  function pushAccessFetch() {
+    return vi.fn(async () =>
+      Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+    );
+  }
+
+  it('reuses a verified push permission across service instances while still updating use metadata', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    const second = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(first).toMatchObject({ selected: true, token: 'access-token' });
+    expect(second).toMatchObject({ selected: true, token: 'access-token' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(database.updates).toHaveLength(2);
+    expect(database.updates[1]).toMatchObject({ last_used_at: expect.any(String) });
+  });
+
+  it('normalizes owner/repo case in the cache key', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'ACME/Repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates entries across credential version, connection generation, and base URL changes', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].credential_version = 2;
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].connection_generation = 'generation_2';
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    await makeService({ GITHUB_API_BASE_URL: 'https://github.example' }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('isolates entries across authorization id, GitHub user id, and credential source', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].id = 'authorization_2';
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].github_user_id = '43';
+    database.rows[0].access_token_encrypted = encryptKeyedEnvelope(
+      'access-token',
+      scheme,
+      { keyId: 'active', publicKeyPem: activePublicKey },
+      'github-user-authorization:v1:user_1:standard:43:access'
+    );
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].credential_source = 'provided_token';
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('never caches negative, failed, or malformed probes', async () => {
+    const malformedProbes: Array<() => Response> = [
+      () =>
+        new Response('not-json', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      () =>
+        Response.json({
+          full_name: 'acme/repo',
+          permissions: { push: true },
+          padding: 'x'.repeat(70 * 1024),
+        }),
+      () => Response.json({ full_name: 'acme/repo', permissions: {} }),
+      () => Response.json({ full_name: 'other/repo', permissions: { push: true } }),
+    ];
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ full_name: 'acme/repo', permissions: { push: false } })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockRejectedValueOnce(new Error('network down'));
+    for (const probe of malformedProbes) {
+      fetchMock.mockResolvedValueOnce(probe()).mockResolvedValueOnce(probe());
+    }
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
+      .mockResolvedValueOnce(
+        Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+      ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
+    }
+    for (let probe = 0; probe < malformedProbes.length; probe += 1) {
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        await expect(
+          makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+        ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
+      }
+    }
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    expect(fetchMock).toHaveBeenCalledTimes(3 + malformedProbes.length * 2 + 1);
+  });
+
+  it('lets a custom cache TTL expire entries before reusing them', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const repoPushPermissionCache = createGitHubRepoPushPermissionCache({ ttlMs: 0 });
+
+    await makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    await makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds the default cache to 1,000 entries with a 60-second TTL', () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const cache = createGitHubRepoPushPermissionCache();
+
+      for (let index = 0; index < 1_000; index += 1) {
+        cache.set(`key:${index}`, 'authorization_1');
+      }
+      cache.set('key:1000', 'authorization_1');
+      expect(cache.get('key:0')).toBe(false);
+      expect(cache.get('key:1')).toBe(true);
+      expect(cache.get('key:1000')).toBe(true);
+
+      now = 1_000 + 59_999;
+      expect(cache.get('key:1000')).toBe(true);
+      now = 1_000 + 60_000;
+      expect(cache.get('key:1000')).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('uses insertion-based TTL and LRU eviction in the cache implementation', () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const ttlCache = createGitHubRepoPushPermissionCache({ ttlMs: 100 });
+      ttlCache.set('key', 'authorization_1');
+      now = 1_050;
+      expect(ttlCache.get('key')).toBe(true);
+      now = 1_100;
+      expect(ttlCache.get('key')).toBe(false);
+
+      const lruCache = createGitHubRepoPushPermissionCache({ maxEntries: 2, ttlMs: 1_000 });
+      lruCache.set('a', 'authorization_1');
+      lruCache.set('b', 'authorization_1');
+      expect(lruCache.get('a')).toBe(true);
+      lruCache.set('c', 'authorization_1');
+      expect(lruCache.get('a')).toBe(true);
+      expect(lruCache.get('b')).toBe(false);
+      expect(lruCache.get('c')).toBe(true);
+
+      const clampedCache = createGitHubRepoPushPermissionCache({ maxEntries: 0, ttlMs: 1_000 });
+      clampedCache.set('key', 'authorization_1');
+      expect(clampedCache.get('key')).toBe(true);
+
+      const scopedCache = createGitHubRepoPushPermissionCache({ ttlMs: 1_000 });
+      scopedCache.set('a', 'authorization_1');
+      scopedCache.set('b', 'authorization_2');
+      scopedCache.invalidateAuthorization('authorization_1');
+      expect(scopedCache.get('a')).toBe(false);
+      expect(scopedCache.get('b')).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('invalidates cached entries on disconnect', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    database.rows[0].credential_source = 'provided_token';
+    database.rows[0].access_token_expires_at = null;
+    database.rows[0].refresh_token_encrypted = null;
+    database.rows[0].refresh_token_expires_at = null;
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached entries on revocation and explicit helper invalidation', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    await makeService().getUserAccessToken('user_1', {
+      op: 'reportRejected',
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    invalidateGitHubRepoPushPermissionCacheForAuthorization('authorization_1');
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates cached entries when an expired provided token is observed', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    database.rows[0].credential_source = 'provided_token';
+    database.rows[0].access_token_expires_at = new Date(Date.now() + 60_000).toISOString();
+    database.rows[0].refresh_token_encrypted = null;
+    database.rows[0].refresh_token_expires_at = null;
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].access_token_expires_at = new Date(Date.now() - 1).toISOString();
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toEqual({ selected: false, reason: 'revoked' });
+    database.rows[0].access_token_expires_at = new Date(Date.now() + 60_000).toISOString();
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached entries when revocation or expiration is observed by token release', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].revoked_at = new Date().toISOString();
+    await expect(makeService().getUserAccessToken('user_1', { op: 'fetch' })).resolves.toEqual({
+      connected: false,
+      reason: 'revoked',
+    });
+    database.rows[0].revoked_at = null;
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    database.rows[0].credential_source = 'provided_token';
+    database.rows[0].access_token_expires_at = new Date(Date.now() + 60_000).toISOString();
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].access_token_expires_at = new Date(Date.now() - 1).toISOString();
+    await expect(makeService().getUserAccessToken('user_1', { op: 'fetch' })).resolves.toEqual({
+      connected: false,
+      reason: 'revoked',
+    });
+    database.rows[0].access_token_expires_at = new Date(Date.now() + 60_000).toISOString();
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('invalidates cached entries when selection observes a revoked row', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].revoked_at = new Date().toISOString();
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toEqual({ selected: false, reason: 'revoked' });
+    database.rows[0].revoked_at = null;
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a probe cached concurrently while a refreshed row is revoked', async () => {
+    const fetchMock = vi.fn(async (input: unknown) =>
+      String(input).includes('/login/oauth/access_token')
+        ? Response.json({
+            access_token: 'next-access-token',
+            expires_in: 3600,
+            refresh_token: 'next-refresh-token',
+            refresh_token_expires_in: 7200,
+          })
+        : Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const inner = createGitHubRepoPushPermissionCache();
+    let invalidations = 0;
+    const repoPushPermissionCache = {
+      ...inner,
+      invalidateAuthorization(authorizationId: string) {
+        invalidations += 1;
+        inner.invalidateAuthorization(authorizationId);
+        if (invalidations === 1) {
+          // Model a concurrent request caching a positive probe after the
+          // refresh invalidation and before the post-refresh reload.
+          inner.set('concurrent-probe-key', authorizationId);
+        }
+      },
+    };
+
+    await makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    database.updatedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'next-access-token',
+        refresh: 'next-refresh-token',
+      }),
+      credential_version: 2,
+      revoked_at: new Date().toISOString(),
+    };
+    database.rows[0].access_token_expires_at = new Date(Date.now() - 1_000).toISOString();
+
+    await expect(
+      makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toEqual({ selected: false, reason: 'no_user_authorization' });
+
+    expect(invalidations).toBe(2);
+    expect(repoPushPermissionCache.get('concurrent-probe-key')).toBe(false);
+  });
+
+  it('invalidates cached entries when a refresh succeeds', async () => {
+    const fetchMock = vi.fn(async (input: unknown) =>
+      String(input).includes('/login/oauth/access_token')
+        ? Response.json({
+            access_token: 'next-access-token',
+            expires_in: 3600,
+            refresh_token: 'next-refresh-token',
+            refresh_token_expires_in: 7200,
+          })
+        : Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const inner = createGitHubRepoPushPermissionCache();
+    const invalidated: string[] = [];
+    const repoPushPermissionCache = {
+      ...inner,
+      invalidateAuthorization(authorizationId: string) {
+        invalidated.push(authorizationId);
+        inner.invalidateAuthorization(authorizationId);
+      },
+    };
+
+    await makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    const refreshedRow = makeRow(activePublicKey, 'active', {
+      access: 'next-access-token',
+      refresh: 'next-refresh-token',
+    });
+    refreshedRow.credential_version = 2;
+    database.updatedRow = refreshedRow;
+    database.rows[0].access_token_expires_at = new Date(Date.now() - 1_000).toISOString();
+
+    await expect(
+      makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toMatchObject({ selected: true, token: 'next-access-token' });
+
+    expect(invalidated).toContain('authorization_1');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates cached entries when a post-refresh reload observes a deleted row during selection', async () => {
+    const repoPushPermissionCache = createGitHubRepoPushPermissionCache();
+    repoPushPermissionCache.set('probe-key', 'authorization_1');
+    const expiringRow = {
+      ...makeRow(),
+      access_token_expires_at: new Date(Date.now() - 1_000).toISOString(),
+    };
+    const concurrentlyRotatedRow = {
+      ...makeRow(),
+      credential_version: 2,
+    };
+    database.selectSequence = [expiringRow, concurrentlyRotatedRow, undefined];
+
+    await expect(
+      makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toEqual({ selected: false, reason: 'no_user_authorization' });
+
+    expect(repoPushPermissionCache.get('probe-key')).toBe(false);
+  });
+
+  it('invalidates cached entries when a post-refresh reload observes a revoked or missing row during token release', async () => {
+    const repoPushPermissionCache = createGitHubRepoPushPermissionCache();
+    const expiringRow = {
+      ...makeRow(),
+      access_token_expires_at: new Date(Date.now() - 1_000).toISOString(),
+    };
+    const concurrentlyRotatedRow = {
+      ...makeRow(),
+      credential_version: 2,
+    };
+
+    repoPushPermissionCache.set('revoked-probe', 'authorization_1');
+    database.selectSequence = [
+      expiringRow,
+      concurrentlyRotatedRow,
+      { ...concurrentlyRotatedRow, revoked_at: new Date().toISOString() },
+    ];
+    await expect(
+      makeService({}, { repoPushPermissionCache }).getUserAccessToken('user_1', { op: 'fetch' })
+    ).resolves.toEqual({ connected: false, reason: 'not_connected' });
+    expect(repoPushPermissionCache.get('revoked-probe')).toBe(false);
+
+    repoPushPermissionCache.set('unbound-probe', 'authorization_1');
+    database.selectSequence = [expiringRow, concurrentlyRotatedRow, undefined];
+    await expect(
+      makeService({}, { repoPushPermissionCache }).getUserAccessToken(
+        'user_1',
+        { op: 'fetch' },
+        { grantId: 'grant_1' }
+      )
+    ).resolves.toBe('grant_not_bound');
+    expect(repoPushPermissionCache.get('unbound-probe')).toBe(false);
+  });
+
+  it('invalidates cached entries when refresh observes a deleted row under the lock', async () => {
+    const repoPushPermissionCache = createGitHubRepoPushPermissionCache();
+    repoPushPermissionCache.set('deleted-probe', 'authorization_1');
+    const expiringRow = {
+      ...makeRow(),
+      access_token_expires_at: new Date(Date.now() - 1_000).toISOString(),
+    };
+    database.selectSequence = [expiringRow, undefined];
+
+    await expect(
+      makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toEqual({ selected: false, reason: 'refresh_failed' });
+
+    expect(repoPushPermissionCache.get('deleted-probe')).toBe(false);
   });
 });

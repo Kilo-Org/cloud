@@ -1,16 +1,28 @@
-import type { SignerKeysAnswer } from '@kilocode/uts-contracts';
+import {
+  signerOfOidcKid,
+  UTS_SIGNER_KEYS_HOLD_MS,
+  UtsOidcKidSchema,
+  type SignerKeysAnswer,
+} from '@kilocode/uts-contracts';
 import { DurableObject } from 'cloudflare:workers';
+import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
+  evictKid,
   heldKindEntriesToStore,
   newSignerKeysCache,
   readSignerObjects,
   readStoredFeedKeys,
   readStoredSignerKeys,
   signerKeysAnswer,
+  storedSignerEntries,
+  withoutOidcKeys,
+  withStoredOidcKeys,
+  type HeldSignerKeys,
   type SignerKeysCache,
 } from '../signer-keys';
 import { dataCenter } from './data-center';
+import { UTS_KEY_SET_DO_CLASS, keySetRpcIdentity, verifyDoRpcAuth } from './rpc-auth';
 import { keySetShardOfObjectId } from './stubs';
 
 /** KV storage key of the shard's held signer keys (public keys only). */
@@ -21,6 +33,16 @@ const HELD_KEYS_KEY = 'held-keys';
  * release reads and a rollback of the mint Worker restores its held signer keys.
  */
 const HELD_FEED_KEYS_KEY = 'held-feed-keys';
+/**
+ * KV storage key prefix of each signer's held `ES384` OIDC keys, beside its `held-keys` entry for
+ * the same rollback reason. Every entry holds one signer's few keys, far under the value limit.
+ */
+const HELD_OIDC_KEYS_KEY = 'held-oidc-keys';
+/** KV storage key of the evicted OIDC kids, each with the time its eviction ends. */
+const EVICTED_OIDC_KIDS_KEY = 'evicted-oidc-kids';
+const EvictedOidcKidsSchema = z.array(
+  z.strictObject({ kid: UtsOidcKidSchema, until: z.number().int().positive() })
+);
 
 /**
  * A refused shard (wrong name or jurisdiction) answers every call with `misconfigured`: a deploy
@@ -30,9 +52,39 @@ export type KeySetShardResult =
   | { status: 'ok'; answer: SignerKeysAnswer }
   | { status: 'misconfigured'; reason: string };
 
+export type EvictOidcKidResult =
+  | { status: 'evicted' }
+  | { status: 'refused'; reason: 'unauthorized' | 'invalid_kid' }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason: string };
+
 type Phase =
-  | { status: 'serving'; shard: number; cache: SignerKeysCache; logged: boolean }
+  | {
+      status: 'serving';
+      shard: number;
+      cache: SignerKeysCache;
+      /**
+       * Each evicted OIDC kid with the time its eviction ends: 24 hours after it, the longest a
+       * feed Worker isolate holds keys it read before. The answer names them, so an isolate drops
+       * them too, and they never return from a signer read that was in flight at the eviction.
+       */
+      evicted: Map<string, number>;
+      logged: boolean;
+    }
   | { status: 'refused'; reason: string };
+
+/** The storage entries of every signer's held keys, token and OIDC keys apart. */
+function heldSignerRecords(
+  signers: ReadonlyArray<HeldSignerKeys | null>
+): Record<string, HeldSignerKeys | null> {
+  const records: Record<string, HeldSignerKeys | null> = {};
+  for (const [index, entry] of signers.entries()) {
+    const { token, oidc } = storedSignerEntries(entry);
+    records[`${HELD_KEYS_KEY}:${index}`] = token;
+    records[`${HELD_OIDC_KEYS_KEY}:${index}`] = oidc;
+  }
+  return records;
+}
 
 /**
  * One of the 8 key-set shards (design 5.7), named `<environment>:keyset:<0-7>`, in the `eu`
@@ -41,12 +93,13 @@ type Phase =
  * 2 feed objects normally see at most 2 reads per 5 seconds, whatever the number of feed
  * isolates (design 3); a failed call first moves an isolate to the peer cohort shard, and only
  * a peer failure spills it to shards 2-7, which the hourly cron keeps warm in rotation. The
- * shard keeps the 5-second combined copy in memory and every
- * object's held keys in memory and in its storage, the signers under `held-keys` and the feed
+ * shard keeps the 5-second combined copy in memory and every object's held keys in memory and in
+ * its storage, the signers under `held-keys` (their OIDC keys under `held-oidc-keys`) and the feed
  * objects under `held-feed-keys`: a restarted shard, which a deploy or an eviction causes, still
  * answers a failing object's last good keys until 24 hours after the read they came from, so a
  * cold feed isolate never builds a key set without them. Workers RPC exposes every public method
- * of the class, so the only public member is the RPC method `signerKeys`.
+ * of the class, so the only public members are the RPC methods `signerKeys`, which returns public
+ * keys, and `evictOidcKid`, which changes what the shard holds and so checks its caller.
  */
 export class UtsKeySetDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
@@ -62,7 +115,14 @@ export class UtsKeySetDO extends DurableObject<Env> {
       return;
     }
     const cache = newSignerKeysCache();
-    this.#phase = { status: 'serving', shard: id.index, cache, logged: false };
+    const evicted = new Map<string, number>();
+    this.#phase = {
+      status: 'serving',
+      shard: id.index,
+      cache,
+      evicted,
+      logged: false,
+    };
     // A load that throws (a storage failure) resets the object, and the next call loads again; the
     // catch only keeps that rejection from surfacing as unhandled.
     ctx
@@ -71,11 +131,19 @@ export class UtsKeySetDO extends DurableObject<Env> {
           { length: cache.held.signers.length },
           (_, index) => `${HELD_KEYS_KEY}:${index}`
         );
-        const [slotMap, legacySigners, storedFeeds] = await Promise.all([
-          ctx.storage.get(slotKeys),
-          ctx.storage.get(HELD_KEYS_KEY),
-          ctx.storage.get(HELD_FEED_KEYS_KEY),
-        ]);
+        const oidcSlotKeys = slotKeys.map((_, index) => `${HELD_OIDC_KEYS_KEY}:${index}`);
+        const [slotMap, oidcSlotMap, legacySigners, storedFeeds, storedEvicted] = await Promise.all(
+          [
+            ctx.storage.get(slotKeys),
+            ctx.storage.get(oidcSlotKeys),
+            ctx.storage.get(HELD_KEYS_KEY),
+            ctx.storage.get(HELD_FEED_KEYS_KEY),
+            ctx.storage.get(EVICTED_OIDC_KIDS_KEY),
+          ]
+        );
+        for (const { kid, until } of EvictedOidcKidsSchema.safeParse(storedEvicted).data ?? []) {
+          evicted.set(kid, until);
+        }
         const storedSigners =
           slotMap.size > 0 ? slotKeys.map(key => slotMap.get(key) ?? null) : legacySigners;
         // Each kind loads and baselines independently, at its persisted keys' earliest read
@@ -83,8 +151,12 @@ export class UtsKeySetDO extends DurableObject<Env> {
         // read that refreshes a read time still stores. One kind's invalid or absent blob
         // never discards the other kind.
         if (storedSigners !== undefined) {
-          const parsed = readStoredSignerKeys(storedSigners);
-          if (parsed !== null) {
+          const tokenKeys = readStoredSignerKeys(storedSigners);
+          if (tokenKeys !== null) {
+            const parsed = withStoredOidcKeys(
+              tokenKeys,
+              oidcSlotKeys.map(key => oidcSlotMap.get(key))
+            );
             cache.held.signers = parsed;
             const persisted = parsed.flatMap(entry => (entry === null ? [] : [entry.readAt]));
             if (persisted.length > 0) {
@@ -125,9 +197,10 @@ export class UtsKeySetDO extends DurableObject<Env> {
 
   /**
    * Every signer's and both feed objects' keys: the shard's copy while under 5 seconds old, else
-   * a new read.
+   * a new read. The signers' `ES384` OIDC keys go only to a caller that sets `oidcAlgs`: an isolate
+   * of an earlier release asks without it during a deploy, and its schema refuses them.
    */
-  async signerKeys(): Promise<KeySetShardResult> {
+  async signerKeys(options?: { oidcAlgs?: boolean }): Promise<KeySetShardResult> {
     const phase = this.#phase;
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     if (!phase.logged) {
@@ -136,13 +209,70 @@ export class UtsKeySetDO extends DurableObject<Env> {
     }
     // Awaited above: `signerKeysAnswer` polls/awaits the fresh read, so `cache.held` is current
     // before the off-path store below runs.
-    const answer = await signerKeysAnswer(phase.cache, startedAt =>
-      readSignerObjects(this.env, this.#config, startedAt, this.ctx)
+    const answer = await signerKeysAnswer(
+      phase.cache,
+      startedAt => readSignerObjects(this.env, this.#config, startedAt, this.ctx),
+      phase.evicted
     );
     // Off the response path; `#storeHeld` sets its dedup mark before its first await, so
     // concurrent calls still write the same held keys at most once.
     this.ctx.waitUntil(this.#storeHeld(phase.cache).catch(() => undefined));
-    return { status: 'ok', answer };
+    if (options?.oidcAlgs === true) {
+      const now = Date.now();
+      const evictedOidcKids = [...phase.evicted].flatMap(([kid, until]) =>
+        until > now ? [kid] : []
+      );
+      return {
+        status: 'ok',
+        answer: evictedOidcKids.length === 0 ? answer : { ...answer, evictedOidcKids },
+      };
+    }
+    return { status: 'ok', answer: { ...answer, signers: answer.signers.map(withoutOidcKeys) } };
+  }
+
+  /**
+   * Drops one removed `ES384` OIDC `kid` from this shard's copy, held keys and storage, so a later
+   * signer failure or shard restart cannot publish it again, and names it in every answer for 24
+   * hours, so a feed Worker isolate drops it from its own keys too. Relying parties never read the
+   * revocation feed, so the key set is their only recall. The emergency key removal
+   * (src/keys/revoke-kid.ts) is the one caller. A repeat stores the same keys again, so a retry
+   * after a lost answer is safe.
+   */
+  async evictOidcKid(kid: string, auth?: string): Promise<EvictOidcKidResult> {
+    const phase = this.#phase;
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const gate = await verifyDoRpcAuth(
+      this.env,
+      this.#config,
+      this.ctx,
+      {
+        class: UTS_KEY_SET_DO_CLASS,
+        method: 'evictOidcKid',
+        object: keySetRpcIdentity(this.#config, phase.shard),
+      },
+      auth
+    );
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    if (signerOfOidcKid(kid) === null) return { status: 'refused', reason: 'invalid_kid' };
+    const { cache } = phase;
+    const now = Date.now();
+    for (const [earlier, until] of phase.evicted) {
+      if (until <= now) phase.evicted.delete(earlier);
+    }
+    phase.evicted.set(kid, now + UTS_SIGNER_KEYS_HOLD_MS);
+    evictKid(cache, kid);
+    await this.ctx.storage.put({
+      [EVICTED_OIDC_KIDS_KEY]: [...phase.evicted].map(([evictedKid, until]) => ({
+        kid: evictedKid,
+        until,
+      })),
+      // A shard that holds nothing also loaded nothing usable from storage.
+      ...(cache.held.signers.some(entry => entry !== null)
+        ? heldSignerRecords(cache.held.signers)
+        : {}),
+    });
+    return { status: 'evicted' };
   }
 
   /**
@@ -171,13 +301,7 @@ export class UtsKeySetDO extends DurableObject<Env> {
       // signer-first write order are exact.
       const writes: Promise<void>[] = [];
       if (signersToWrite) {
-        writes.push(
-          this.ctx.storage.put(
-            Object.fromEntries(
-              cache.held.signers.map((entry, index) => [`${HELD_KEYS_KEY}:${index}`, entry])
-            )
-          )
-        );
+        writes.push(this.ctx.storage.put(heldSignerRecords(cache.held.signers)));
       }
       if (feedsToWrite) writes.push(this.ctx.storage.put(HELD_FEED_KEYS_KEY, cache.held.feeds));
       await Promise.all(writes);

@@ -1,6 +1,8 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  Es384PublicJwkSchema,
   feedOfFeedKid,
+  signerOfPublicJwk,
   signerOfTokenKid,
   UTS_FEED_COUNT,
   UTS_KEY_SET_COPY_MS,
@@ -28,9 +30,11 @@ import {
 } from './account/bearer';
 import {
   UTS_FEED_DO_CLASS,
+  UTS_KEY_SET_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
   doRpcAuthParam,
   feedRpcIdentity,
+  keySetRpcIdentity,
   mintDoRpcAuth,
   signerRpcIdentity,
 } from './dos/rpc-auth';
@@ -75,6 +79,12 @@ export const SIGNER_READ_DEADLINE_MS = 5 * 1000;
  */
 export const KEY_SET_SHARD_DEADLINE_MS = UTS_KEY_SET_SHARD_DEADLINE_MS;
 
+/**
+ * Every shard call of an OIDC key eviction, retries included, ends by this deadline, so the
+ * emergency removal route answers its retryable 503 inside the admin console's 8-second timeout.
+ */
+const EVICT_OIDC_KID_DEADLINE_MS = 3 * 1000;
+
 const WAIT_INITIAL_MS = 5;
 const WAIT_MAX_MS = 250;
 
@@ -110,6 +120,51 @@ export const StoredSignerKeysSchema = z
       ),
     'every kid must be a token kid of its signer'
   );
+
+/**
+ * One signer's held `ES384` OIDC keys, stored beside its `held-keys` entry and not in it: every
+ * earlier release refuses a `held-keys` entry that lists one.
+ */
+const StoredOidcKeysSchema = z.strictObject({
+  keys: z.array(Es384PublicJwkSchema).min(1),
+  readAt: z.number().int().positive(),
+});
+
+/** Splits one signer's held keys into its `held-keys` entry and its OIDC-key entry. */
+export function storedSignerEntries(entry: HeldSignerKeys | null): {
+  token: HeldSignerKeys | null;
+  oidc: HeldSignerKeys | null;
+} {
+  if (entry === null) return { token: null, oidc: null };
+  const { keys, readAt } = entry;
+  const oidcKeys = keys.filter(key => key.kty === 'EC');
+  return {
+    token: { keys: keys.filter(key => key.kty !== 'EC'), readAt },
+    oidc: oidcKeys.length === 0 ? null : { keys: oidcKeys, readAt },
+  };
+}
+
+/**
+ * `signers` with the stored OIDC keys of each signer added back. OIDC keys of another read than the
+ * token keys beside them, or that do not parse, are left out: the next good read brings them.
+ */
+export function withStoredOidcKeys(
+  signers: ReadonlyArray<HeldSignerKeys | null>,
+  storedOidc: readonly unknown[]
+): ReadonlyArray<HeldSignerKeys | null> {
+  return signers.map((entry, signer) => {
+    if (entry === null) return null;
+    const oidc = StoredOidcKeysSchema.safeParse(storedOidc[signer]);
+    if (
+      !oidc.success ||
+      oidc.data.readAt !== entry.readAt ||
+      oidc.data.keys.some(key => signerOfPublicJwk(key) !== signer)
+    ) {
+      return entry;
+    }
+    return { keys: [...entry.keys, ...oidc.data.keys], readAt: entry.readAt };
+  });
+}
 
 /** The held feed keys, stored under their own `held-feed-keys` entry in the same format. */
 export const StoredFeedKeysSchema = z
@@ -185,6 +240,54 @@ export function newSignerKeysCache(): SignerKeysCache {
     stored: { signers: null, feeds: null },
     copy: null,
     read: { status: 'idle' },
+  };
+}
+
+/** `answers` without the signer keys whose eviction hold in `kids` is still active at `now`. */
+function withoutKids(
+  answers: SignerAnswers,
+  kids: ReadonlyMap<string, number> | undefined,
+  now: number
+): SignerAnswers {
+  if (kids === undefined || kids.size === 0) return answers;
+  return {
+    signers: answers.signers.map(answer =>
+      answer.status === 'fulfilled' && answer.value.status === 'ok'
+        ? {
+            ...answer,
+            value: {
+              ...answer.value,
+              keys: answer.value.keys.filter(key => {
+                const until = kids.get(key.kid);
+                return until === undefined || until <= now;
+              }),
+            },
+          }
+        : answer
+    ),
+    feeds: answers.feeds,
+  };
+}
+
+/** Drops one signer `kid` from a shard's held keys and copy; read times stay. */
+export function evictKid(cache: SignerKeysCache, kid: string): void {
+  const keep = (keys: UtsPublicJwk[]) => keys.filter(key => key.kid !== kid);
+  cache.held = {
+    ...cache.held,
+    signers: cache.held.signers.map(entry =>
+      entry === null ? null : { ...entry, keys: keep(entry.keys) }
+    ),
+  };
+  if (cache.copy === null) return;
+  const { answer, readAt } = cache.copy;
+  cache.copy = {
+    readAt,
+    answer: {
+      ...answer,
+      signers: answer.signers.map(entry =>
+        entry.status === 'ok' ? { ...entry, keys: keep(entry.keys) } : entry
+      ),
+    },
   };
 }
 
@@ -401,7 +504,8 @@ function finishRead(
  */
 export async function signerKeysAnswer(
   cache: SignerKeysCache,
-  readSigners: ReadSigners
+  readSigners: ReadSigners,
+  evicted?: ReadonlyMap<string, number>
 ): Promise<SignerKeysAnswer> {
   const now = Date.now();
   if (cache.copy !== null && now - cache.copy.readAt < SIGNER_KEYS_COPY_MS) {
@@ -411,7 +515,7 @@ export async function signerKeysAnswer(
     return await waitForRead(cache, cache.read.startedAt);
   }
   cache.read = { status: 'reading', startedAt: now };
-  return finishRead(cache, now, await readSigners(now));
+  return finishRead(cache, now, withoutKids(await readSigners(now), evicted, Date.now()));
 }
 
 /**
@@ -438,7 +542,9 @@ export async function readSignerObjects(
         );
         if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
         return await withCallScope({ deadlineAt }, () =>
-          plainRpcResult(getSignerStub(env, config, signer, { retry }).publicKeys(auth))
+          plainRpcResult(
+            getSignerStub(env, config, signer, { retry }).publicKeys(auth, { oidcAlgs: true })
+          )
         );
       })
     ),
@@ -522,8 +628,9 @@ export async function readThroughIsolateShard(
  * One signer-keys read for the binding whose props are `props`, answered by key-set shard
  * `shard`. It answers only the feed Worker of the mint Worker's own environment. Any
  * other caller, or a binding without props, gets `refused` without a shard call. The feed objects'
- * keys go only to a caller whose request asks for them (`SignerKeysRequest`); a request that is
- * missing or not valid gets the signer keys alone, the answer every feed Worker release accepts.
+ * keys and the signers' `ES384` OIDC keys each go only to a caller whose request asks for them
+ * (`SignerKeysRequest`); a request that is missing or not valid gets the token keys alone, the
+ * answer every feed Worker release accepts.
  */
 export async function signerKeysRead(
   env: Env,
@@ -541,8 +648,9 @@ export async function signerKeysRead(
     auth
   );
   if (admission.status === 'refused') return { status: 'refused' };
+  const asked = SignerKeysRequestSchema.safeParse(request).data;
+  const wantsFeeds = asked?.feeds === true;
   if (admission.status === 'unavailable') {
-    const wantsFeeds = SignerKeysRequestSchema.safeParse(request).data?.feeds === true;
     return {
       status: 'answered',
       answer: {
@@ -562,19 +670,25 @@ export async function signerKeysRead(
     };
   }
   const read = await readKeySetShard(env, config, shard);
-  if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
-    return read;
-  }
+  if (read.status !== 'answered') return read;
+  const { feeds, signers, evictedOidcKids, ...rest } = read.answer;
+  const wantsOidcKeys = asked?.oidcAlgs === true;
   return {
     status: 'answered',
     answer: {
-      signers: read.answer.signers,
-      ...(read.answer.heldSigners === undefined ? {} : { heldSigners: read.answer.heldSigners }),
-      ...(read.answer.incompleteSigners === undefined
-        ? {}
-        : { incompleteSigners: read.answer.incompleteSigners }),
+      ...rest,
+      signers: wantsOidcKeys ? signers : signers.map(withoutOidcKeys),
+      ...(wantsOidcKeys && evictedOidcKids !== undefined ? { evictedOidcKids } : {}),
+      ...(wantsFeeds && feeds !== undefined ? { feeds } : {}),
     },
   };
+}
+
+/** `entry` without its `ES384` OIDC keys, which a reader of an earlier release cannot parse. */
+export function withoutOidcKeys(entry: SignerKeysEntry): SignerKeysEntry {
+  return entry.status === 'ok'
+    ? { ...entry, keys: entry.keys.filter(key => key.kty !== 'EC') }
+    : entry;
 }
 
 /**
@@ -591,7 +705,7 @@ export async function readKeySetShard(
   const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const result = await withCallScope({ deadlineAt }, () =>
-    plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).signerKeys())
+    plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).signerKeys({ oidcAlgs: true }))
   );
   if (result.status === 'misconfigured') {
     console.error(
@@ -600,6 +714,41 @@ export async function readKeySetShard(
     return { status: 'misconfigured' };
   }
   return { status: 'answered', answer: result.answer };
+}
+
+/**
+ * Drops one removed `ES384` OIDC `kid` from all 8 key-set shards. Any shard can hold it, and
+ * storage outlives the shard's instance, so a shard that did not confirm throws and the caller
+ * retries.
+ */
+export async function evictOidcKidFromShards(
+  env: Env,
+  config: UtsConfig,
+  ctx: SecretsExecutionContext | undefined,
+  kid: string
+): Promise<void> {
+  const deadlineAt = Date.now() + EVICT_OIDC_KID_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
+  const results = await Promise.allSettled(
+    Array.from({ length: KEY_SET_SHARD_COUNT }, async (_, shard) => {
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_KEY_SET_DO_CLASS,
+          method: 'evictOidcKid',
+          object: keySetRpcIdentity(config, shard),
+        })
+      );
+      if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
+      const result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).evictOidcKid(kid, auth))
+      );
+      if (result.status !== 'evicted') throw new Error(`answered ${result.status}`);
+    })
+  );
+  const failed = results.flatMap((result, shard) =>
+    result.status === 'rejected' ? [`shard ${shard}: ${String(result.reason)}`] : []
+  );
+  if (failed.length > 0) throw new Error(failed.join('; '));
 }
 
 const isolateCopies = new WeakMap<UtsConfig, Map<string, AccessTokenKeyCopy>>();

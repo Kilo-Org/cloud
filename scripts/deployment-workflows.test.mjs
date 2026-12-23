@@ -51,7 +51,7 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex' \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -354,7 +354,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
       github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
       inputs: {
         target_environment: 'production',
-        worker_matrix: '["services/cloud-agent-next","services/kilo-ops"]',
+        worker_matrix: '["services/cloud-agent-next","services/kilo-chat"]',
       },
       needs: {
         'deploy-changed-sts': { result: 'failure' },
@@ -4375,9 +4375,11 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   // The handoff is the platform package's ELF executable. dist/vc.js downloads a
   // native binary at runtime when that package is missing, so a credential-bearing
   // job must never run the launcher.
+  assert.match(installStep.run, /x86_64\) arch=x64 ;;/);
+  assert.match(installStep.run, /aarch64\|arm64\) arch=arm64 ;;/);
   assert.match(
     installStep.run,
-    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-x64\/bin\/vercel"/
+    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-\$\{arch\}\/bin\/vercel"/
   );
   assert.match(installStep.run, /\[ ! -x "\$native" \]/);
   assert.match(installStep.run, /7f454c46/);
@@ -5872,6 +5874,46 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
   }
   assert.deepEqual([...grant.zones].sort(), [...zones].sort());
   assert.deepEqual([...grant.intendedRoutes].sort(), [...intendedRoutes].sort());
+  const groupIdByName = new Map(grant.permissionGroups.map(group => [group.name, group.id]));
+  const expectedGroupsByScript = {};
+  const expectedZonesByScript = {};
+  for (const config of configs) {
+    const scriptRoutes = [
+      ...(config.routes ?? []),
+      ...(config.route === undefined ? [] : [config.route]),
+    ];
+    const groups = [groupIdByName.get('Workers Scripts Write')];
+    if ((config.containers?.length ?? 0) > 0)
+      groups.push(groupIdByName.get('Workers Containers Write'));
+    if (scriptRoutes.length > 0) {
+      groups.push(groupIdByName.get('Workers Routes Write'), groupIdByName.get('Zone Read'));
+      expectedZonesByScript[config.name] = [
+        ...new Set(scriptRoutes.map(route => ROUTE_ZONE_IDS[route.zone_name])),
+      ].sort();
+    }
+    if (
+      (config.queues?.producers?.length ?? 0) > 0 ||
+      (config.queues?.consumers?.length ?? 0) > 0
+    ) {
+      groups.push(groupIdByName.get('Queues Write'));
+    }
+    if ((config.d1_databases?.length ?? 0) > 0) groups.push(groupIdByName.get('D1 Write'));
+    if ((config.r2_buckets?.length ?? 0) > 0) {
+      groups.push(groupIdByName.get('Workers R2 Storage Write'));
+    }
+    expectedGroupsByScript[config.name] = groups.sort();
+  }
+  const actualGroupsByScript = Object.fromEntries(
+    Object.entries(grant.permissionGroupsByScript ?? {}).map(([script, ids]) => [
+      script,
+      [...ids].sort(),
+    ])
+  );
+  const actualZonesByScript = Object.fromEntries(
+    Object.entries(grant.zonesByScript ?? {}).map(([script, ids]) => [script, [...ids].sort()])
+  );
+  assert.deepEqual(actualGroupsByScript, expectedGroupsByScript);
+  assert.deepEqual(actualZonesByScript, expectedZonesByScript);
 });
 
 test('every Worker deploy path gates its upload on the built bundle hash', () => {

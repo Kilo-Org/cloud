@@ -41,8 +41,9 @@ During provisioning or migration, have the database administrator apply these pr
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
 Owner-scoped content and journal reads need `SELECT`, while the runtime role must not update or
 delete audit rows, change idempotency hashes or delete idempotency records. Configuration
-revisions and their named skills are append-only: the runtime role may read and insert them and
-update only a configuration's version, current revision and `updated_at`. Configuration workflow
+revisions and their named skills, and task revisions, their milestones, units, condition bindings
+and checklists, are append-only: the runtime role may read and insert them and update only a
+configuration's or task's version, current revision and `updated_at`. Configuration workflow
 defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
 table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
 additive migration. Profile bindings and publications are separate mutable projection state: the
@@ -69,6 +70,13 @@ GRANT SELECT, INSERT ON factory.configurations TO factory_app;
 GRANT UPDATE (version, current_revision_id, updated_at) ON factory.configurations TO factory_app;
 GRANT SELECT, INSERT ON factory.configuration_revisions TO factory_app;
 GRANT SELECT, INSERT ON factory.configuration_revision_skills TO factory_app;
+GRANT SELECT, INSERT ON factory.tasks TO factory_app;
+GRANT UPDATE (version, current_revision_id, updated_at) ON factory.tasks TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revisions TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_milestones TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_units TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_unit_conditions TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_unit_checklist TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_bindings TO factory_app;
 GRANT UPDATE (status, pending_profile_name, updated_at) ON factory.configuration_profile_bindings TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_managed_items TO factory_app;
@@ -79,11 +87,12 @@ REVOKE ALL PRIVILEGES ON factory.access_grants FROM factory_app;
 
 Check that `factory_app` can run the owner-scoped read/insert/state-update operations above and
 cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
-request hashes or delete idempotency records, delete configurations, update or delete configuration
-revisions or skills, update configuration columns other than `version`, `current_revision_id` and
-`updated_at` (including `owner_id`), change a configuration owner, or change binding ownership,
-profile ID or publication owner/revision links outside their allowed state columns, including via
-inherited privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
+request hashes or delete idempotency records, delete configurations or tasks, update or delete
+configuration revisions/skills, task revisions, milestones, units, condition bindings or checklists,
+update configuration or task columns other than `version`, `current_revision_id` and `updated_at`
+(including `owner_id`), change a configuration or task owner, or change binding ownership, profile ID
+or publication owner/revision links outside their allowed state columns, including via inherited
+privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
 Infisical Cloud EU, project `kilo`, production `/workloads/web`. Check the deployed
 [Web STS policy](../services/sts/policy/web.yaml) and
 [Web secret names](../apps/web/src/production-secret-names.ts). Never deploy the owner URL.
@@ -180,18 +189,27 @@ rollback.
   unreferenced pending uploads, then in one transaction removes the owner's profile publication
   state (`configuration_profile_publications`), managed profile identities
   (`configuration_profile_managed_items`) and profile bindings (`configuration_profile_bindings`),
-  then the owner's configuration rows in dependency order—`configuration_revision_skills` first,
-  then `configuration_revisions`, then `configurations` so the deferred current-revision constraint
-  is checked at commit—before deleting owner-scoped content, instruction rows and their Blob objects
-  only after verifying they are unreferenced, and finally owner-scoped idempotency records. Deleting
-  Factory bindings/identities does not delete Cloud Agent profiles or their content; use the Cloud
-  profile deletion path separately for the bound personal profile IDs. Workflow definitions are
-  JSONB metadata on their `configuration_revisions` rows and have no separate Blob object; removing
-  the owner's revision rows removes them with the rest of the revision history. For `content_versions`,
-  deleting an owner's configuration revision/skill rows removes their FK references; also verify no
-  retained `configuration_revisions.prompt_content_id`,
-  `configuration_revision_skills.content_id`, or `attempt_instructions` row references the content
-  or instruction version before deleting a ready row or Blob object. For `instruction_versions`,
-  "not pinned" means no `attempt_instructions` row references the version. Preserve journal audit
-  rows (metadata only, no payload text, workflow content or provider URLs) and pinned instruction
-  history. Re-run cleanup and verify remaining references. Never infer ownership for legacy rows.
+  then the owner's task rows in dependency order—`task_revision_unit_checklist` and
+  `task_revision_unit_conditions` first, then `task_revision_units`, then
+  `task_revision_milestones`, then `task_revisions`, then `tasks`—then the owner's configuration
+  rows in dependency order—`configuration_revision_skills` first, then `configuration_revisions`,
+  then `configurations`—so the deferred current-revision constraints are checked at commit and
+  neither task revisions nor profile publications reference deleted configuration revisions—before
+  deleting owner-scoped content, instruction rows and their Blob objects only after verifying they
+  are unreferenced, and finally owner-scoped idempotency records. Deleting Factory bindings/identities
+  does not delete Cloud Agent profiles or their content; use the Cloud profile deletion path
+  separately for the bound personal profile IDs. Workflow definitions are JSONB metadata on their
+  `configuration_revisions` rows and have no separate Blob object; removing the owner's revision
+  rows removes them with the rest of the revision history. For `content_versions`, deleting an
+  owner's configuration revision/skill rows and task revision rows removes their FK references; also
+  verify no retained `configuration_revisions.prompt_content_id`,
+  `configuration_revision_skills.content_id`, `task_revisions.prompt_content_id`,
+  `task_revision_milestones.plan_content_id`,
+  `task_revision_milestones.exit_criteria_content_id`,
+  `task_revision_units.description_content_id`,
+  `task_revision_unit_checklist.label_content_id`, or `attempt_instructions` row references the
+  content or instruction version before deleting a ready row or Blob object. For
+  `instruction_versions`, "not pinned" means no `attempt_instructions` row references the version.
+  Preserve journal audit rows (metadata only, no payload text, workflow content or provider URLs)
+  and pinned instruction history. Re-run cleanup and verify remaining references. Never infer
+  ownership for legacy rows.

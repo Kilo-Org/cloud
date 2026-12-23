@@ -760,6 +760,82 @@ describe('worktree review rebase', () => {
     assert.equal(next, null);
   });
 
+  it('rejects overlapping quote matches as ambiguous', () => {
+    const patch = `${patchHeader}@@ -1,3 +1,3 @@\n same\n same\n same\n`;
+    const source = fixture(patch);
+    const reviewed = comment('overlapping', {
+      anchor: anchor({ side: 'additions', startLine: 1, endLine: 2 }, source),
+    });
+    const nextCapture = { ...capture, revision: 4, capturedAt: '2026-09-01T11:00:00Z' };
+    const nextFile = { ...source.file, revision: 4 };
+    assert.equal(rebaseWorktreeReviewComment(reviewed, nextCapture, nextFile, source.diff), null);
+    const batch = rebaseWorktreeReviewCommentsForFile(
+      [reviewed],
+      nextCapture,
+      nextFile,
+      source.diff
+    );
+    assert.equal(batch.length, 1);
+    assert.equal(batch[0], reviewed);
+    assert.equal(batch[0]?.anchor.capture.revision, capture.revision);
+  });
+
+  it('normalizes each diff row once and stops at a second match', () => {
+    const rowCount = 80;
+    const patch = `${patchHeader}@@ -1,${rowCount} +1,${rowCount} @@\n${' same\n'.repeat(rowCount)}`;
+    const source = fixture(patch);
+    const reviewed = comment('repeated', {
+      anchor: anchor({ side: 'additions', startLine: 1, endLine: 2 }, source),
+    });
+    let replacements = 0;
+    const countingLines = source.diff.additionLines.map(text => ({
+      replace: (pattern: RegExp, replacement: string) => {
+        replacements += 1;
+        return text.replace(pattern, replacement);
+      },
+    })) as unknown as string[];
+    const next = rebaseWorktreeReviewComment(
+      reviewed,
+      { ...capture, revision: 4 },
+      { ...source.file, revision: 4 },
+      { ...source.diff, additionLines: countingLines }
+    );
+    assert.equal(next, null);
+    assert.equal(replacements, 3);
+  });
+
+  it('collects and normalizes diff rows once for a batch of comments', () => {
+    const rowCount = 24;
+    const patchRows = Array.from({ length: rowCount }, (_, index) => ` line-${index}\n`).join('');
+    const patch = `${patchHeader}@@ -1,${rowCount} +1,${rowCount} @@\n${patchRows}`;
+    const source = fixture(patch);
+    const comments = Array.from({ length: rowCount }, (_, index) =>
+      comment(`batch-${index}`, {
+        anchor: anchor({ side: 'additions', startLine: index + 1, endLine: index + 1 }, source),
+      })
+    );
+    let lineReads = 0;
+    const countingLines = new Proxy(source.diff.additionLines, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) lineReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const nextCapture = { ...capture, revision: 4, capturedAt: '2026-09-01T11:00:00Z' };
+    const nextFile = { ...source.file, revision: 4 };
+    const diff = { ...source.diff, additionLines: countingLines };
+    const next = rebaseWorktreeReviewCommentsForFile(comments, nextCapture, nextFile, diff);
+    assert.equal(next.length, rowCount);
+    assert.ok(next.every((item, index) => item.id === `batch-${index}`));
+    assert.ok(next.every(item => item.anchor.capture.revision === 4));
+    assert.ok(lineReads <= rowCount * 2, `expected one diff row collection, read ${lineReads}`);
+
+    lineReads = 0;
+    const current = rebaseWorktreeReviewCommentsForFile(comments, capture, source.file, diff);
+    assert.equal(current.length, rowCount);
+    assert.equal(lineReads, 0);
+  });
+
   it('keeps a mixed quote across a capture bump', () => {
     const source = fixture();
     const reviewed = comment('mixed', {

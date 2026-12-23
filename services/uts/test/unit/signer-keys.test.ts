@@ -1,5 +1,6 @@
 import {
   feedKid,
+  oidcKid,
   tokenKid,
   UTS_FEED_COUNT,
   UTS_SIGNER_COUNT,
@@ -23,7 +24,9 @@ import {
   SIGNER_READ_DEADLINE_MS,
   signerKeysAnswer,
   StoredFeedKeysSchema,
+  storedSignerEntries,
   StoredSignerKeysSchema,
+  withStoredOidcKeys,
   type HeldKeys,
   type ReadSigners,
   type SignerAnswers,
@@ -559,6 +562,47 @@ describe('readThroughIsolateShard', () => {
     const moved = await currentShard();
     expect(moved).not.toBe(failed);
     if (failed < KEY_SET_ACTIVE_SHARD_COUNT) expect(moved).toBe(failed ^ 1);
+  });
+});
+
+describe('held ES384 OIDC keys', () => {
+  const oidcKeyOf = (signer: number): UtsPublicJwk => ({
+    kty: 'EC',
+    crv: 'P-384',
+    x: 'X'.repeat(64),
+    y: 'Y'.repeat(64),
+    kid: oidcKid(signer, 'T'.repeat(43)),
+    alg: 'ES384',
+    use: 'sig',
+  });
+  const held = Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
+    signer === 5 ? null : { keys: [...keysOf(signer), oidcKeyOf(signer)], readAt: T0 }
+  );
+
+  it('are stored beside held-keys entries every earlier release still reads, and load back', () => {
+    const stored = held.map(storedSignerEntries);
+    const token = stored.map(entry => entry.token);
+    expect(StoredSignerKeysSchema.safeParse(held).success).toBe(false);
+    expect(StoredSignerKeysSchema.parse(token)).toEqual(token);
+    expect(
+      withStoredOidcKeys(
+        token,
+        stored.map(entry => entry.oidc)
+      )
+    ).toEqual(held);
+  });
+
+  it('are left out when they are absent, malformed, of another read or of another signer', () => {
+    const entry = { keys: keysOf(0), readAt: T0 };
+    for (const oidc of [
+      undefined,
+      null,
+      { keys: 'x', readAt: T0 },
+      { keys: [oidcKeyOf(0)], readAt: T0 - 1 },
+      { keys: [oidcKeyOf(1)], readAt: T0 },
+    ]) {
+      expect(withStoredOidcKeys([entry], [oidc])).toEqual([entry]);
+    }
   });
 });
 

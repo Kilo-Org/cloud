@@ -1236,10 +1236,108 @@ it('counts bearer-only grants only while their access credentials can still affe
   });
 });
 
+it('refuses an OIDC scope at the exchange while the document names an unserved ID Token algorithm, without spending the code', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+  await thirdParty.saveClient({
+    clientId,
+    metadata: {
+      client_id: clientId,
+      client_name: 'Example OAuth client',
+      redirect_uris: ['https://client.example.com/callback'],
+      id_token_signed_response_alg: 'RS256',
+    },
+    etag: null,
+    cacheSeconds: 600,
+    expectedFetchedAt: null,
+  });
+  const issue = async (granted?: { audiences: string[]; scopes: string[] }) => {
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: granted?.scopes ?? [SCOPE],
+    });
+    if (consent.outcome !== 'granted') throw new Error('expected a granted consent');
+    return await consentCode(accountId, clientId, consent.consentId, granted);
+  };
+  // The client keeps its plain OAuth grants.
+  expect(await grants.exchangeCode(await issue())).toMatchObject({ outcome: 'issued' });
+
+  const oidc = await issue({ audiences: ['uts'], scopes: ['uts:openid'] });
+  expect(await grants.exchangeCode(oidc)).toEqual({ outcome: 'invalid_scope', feedEntries: [] });
+  // The family would keep the code's OIDC scope, so narrowing it away does not help.
+  const mixed = await issue({ audiences: ['kilo-mcp', 'uts'], scopes: [SCOPE, 'uts:openid'] });
+  expect(await grants.exchangeCode({ ...mixed, scopes: [SCOPE] })).toEqual({
+    outcome: 'invalid_scope',
+    feedEntries: [],
+  });
+  await owner.query(
+    `UPDATE uts.third_party_clients
+     SET document = document - 'id_token_signed_response_alg' WHERE client_id = $1`,
+    [clientId]
+  );
+  expect(await grants.exchangeCode(oidc)).toMatchObject({ outcome: 'issued' });
+});
+
+it('reads the ID Token algorithm from the client document, and narrows openid email to openid on refresh', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const exchange = async (alg: 'ES384' | 'ML-DSA-87' | undefined) => {
+    const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+    await thirdParty.saveClient({
+      clientId,
+      metadata: {
+        client_id: clientId,
+        client_name: 'Example OIDC client',
+        redirect_uris: ['https://client.example.com/callback'],
+        id_token_signed_response_alg: alg,
+      },
+      etag: null,
+      cacheSeconds: 600,
+      expectedFetchedAt: null,
+    });
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: ['uts:openid.email'],
+    });
+    if (consent.outcome !== 'granted') throw new Error('expected a granted consent');
+    const input = await consentCode(accountId, clientId, consent.consentId, {
+      audiences: ['uts'],
+      scopes: ['uts:openid.email'],
+    });
+    const result = await grants.exchangeCode(input);
+    if (result.outcome !== 'issued') throw new Error(`answered ${result.outcome}`);
+    return { clientId, input, oidc: result.oidc };
+  };
+  const optedIn = await exchange('ES384');
+  expect(optedIn.oidc?.signedResponseAlg).toBe('ES384');
+  expect((await exchange('ML-DSA-87')).oidc?.signedResponseAlg).toBe('ML-DSA-87');
+  expect((await exchange(undefined)).oidc).not.toHaveProperty('signedResponseAlg');
+
+  const rotated = sha256(token());
+  expect(
+    await grants.refreshThirdParty({
+      environment,
+      clientId: optedIn.clientId,
+      tokenHash: optedIn.input.refreshTokenHash,
+      newTokenHash: rotated,
+      scopes: ['uts:openid'],
+      resources: null,
+    })
+  ).toMatchObject({ outcome: 'issued', scopes: ['uts:openid'] });
+});
+
 async function consentCode(
   accountId: string,
   clientId: string,
-  consentId: string
+  consentId: string,
+  granted = { audiences: ['kilo-mcp'], scopes: [SCOPE] }
 ): Promise<ExchangeCodeInput> {
   const code = token();
   const verifier = token();
@@ -1252,8 +1350,7 @@ async function consentCode(
       accountId,
       browserSessionId: null,
       redirectUri: 'https://client.example.com/callback',
-      audiences: ['kilo-mcp'],
-      scopes: [SCOPE],
+      ...granted,
       orgId: null,
       codeChallenge: challenge,
       authTime: new Date(),
@@ -3278,7 +3375,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     const sessionBId = sessionRows.find(r => r.token_hash.equals(sessionBTokenHash))!.id;
 
     const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
-    const seedClient = async () => {
+    const seedClient = async (members: Record<string, unknown> = {}) => {
       const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
       await owner.query(
         `INSERT INTO uts.third_party_clients
@@ -3292,6 +3389,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
             redirect_uris: ['https://rp.example.com/cb'],
             backchannel_logout_uri: logoutUri,
             backchannel_logout_session_required: true,
+            ...members,
           }),
         ]
       );
@@ -3354,6 +3452,16 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       sessionAId
     );
 
+    // A client that asks for an unserved algorithm gets no Logout Token, but its family still ends.
+    const unservedClient = await seedClient({ id_token_signed_response_alg: 'RS256' });
+    const unservedConsent = await seedConsent(unservedClient, ['uts:openid']);
+    const unservedFamily = await seedFamily(
+      unservedClient,
+      unservedConsent,
+      ['uts:openid'],
+      sessionAId
+    );
+
     const ended = await signIn.endSession(environment, sessionATokenHash);
     expect(ended.targets).toEqual([
       {
@@ -3366,9 +3474,10 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     // Only oidcFamilyA was revoked; nonOidcFamilyA and oidcFamilyB (same consent, other session) stay active.
     const { rows: statuses } = await owner.query<{ id: string; status: string }>(
       `SELECT id, status FROM uts.third_party_grant_families WHERE id = ANY($1::uuid[])`,
-      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB]]
+      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB, unservedFamily]]
     );
     const byId = new Map(statuses.map(r => [r.id, r.status]));
+    expect(byId.get(unservedFamily)).toBe('revoked');
     expect(byId.get(oidcFamilyA)).toBe('revoked');
     expect(byId.get(nonOidcFamilyA)).toBe('active');
     expect(byId.get(oidcFamilyB)).toBe('active');
@@ -3644,6 +3753,146 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       [mine[0].id]
     );
     expect(await outbox.prune(100)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('refuses service-account delegated code issue, exchange, and refresh after the approver is demoted or the service account loses standing', async () => {
+    const adminId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const clientId = await client(false, [
+      UTS_GRANT_TYPES.authorizationCode,
+      UTS_GRANT_TYPES.refreshToken,
+    ]);
+    authorityFixture.member(adminId, orgId, 'admin');
+    authorityFixture.member(serviceAccountId, orgId, 'member');
+    const redirectUri = 'https://client.example.com/callback';
+    const consentId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, org_id, scopes, gate_pass_id, service_account_id)
+         VALUES ($1, $2, $3, '{kilo-gateway:inference}', $4, $5)
+         RETURNING id`,
+        [
+          adminId,
+          clientId,
+          orgId,
+          await insertGatePass(owner, adminId, 'third_party_approve'),
+          serviceAccountId,
+        ]
+      )
+    ).rows[0].id;
+
+    // 1. Issue as admin, demote to member before exchange -> invalid_grant with no family row.
+    const demotedCode = token();
+    const demotedChallenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(demotedCode),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: demotedChallenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+
+    authorityFixture.member(adminId, orgId, 'member');
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(demotedCode),
+        clientId,
+        redirectUri,
+        codeChallenge: demotedChallenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'invalid_grant' });
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_grant_families WHERE consent_id = $1', [
+          consentId,
+        ])
+      ).rowCount
+    ).toBe(0);
+
+    // 2. Issue while demoted -> access_denied.
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(token()),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: sha256(token()).toString('base64url'),
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toEqual({ outcome: 'access_denied' });
+
+    // 3. Restore admin, exchange to create family, then remove service account -> refresh refuses.
+    authorityFixture.member(adminId, orgId, 'admin');
+    const liveCode = token();
+    const liveChallenge = sha256(token()).toString('base64url');
+    const refreshToken = token();
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(liveCode),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: liveChallenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(liveCode),
+        clientId,
+        redirectUri,
+        codeChallenge: liveChallenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(refreshToken),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', subjectId: serviceAccountId });
+
+    authorityFixture.removeMember(serviceAccountId, orgId);
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        tokenHash: sha256(refreshToken),
+        clientId,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'invalid_grant' });
   });
 });
 

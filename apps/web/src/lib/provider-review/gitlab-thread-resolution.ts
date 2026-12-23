@@ -249,19 +249,24 @@ export async function recheckGitLabCandidate(params: {
     accessToken: params.accessToken,
     instanceUrl: params.instanceUrl,
   };
-  const mr = await fetchGitLabMergeRequest({
-    accessToken: params.accessToken,
-    projectId: params.projectPath,
-    mrIid: params.mrIid,
-    instanceUrl: params.instanceUrl,
-  });
+  const [mrResult, discussionResult] = await Promise.allSettled([
+    fetchGitLabMergeRequest({
+      accessToken: params.accessToken,
+      projectId: params.projectPath,
+      mrIid: params.mrIid,
+      instanceUrl: params.instanceUrl,
+    }),
+    requestGitLabJson<unknown>(
+      access,
+      `/api/v4/projects/${projectSegment(params.projectPath)}/merge_requests/${params.mrIid}/discussions/${encodeURIComponent(params.candidate.threadId)}`
+    ),
+  ]);
+  if (mrResult.status === 'rejected') throw mrResult.reason;
+  const mr = mrResult.value;
   if (mr.state !== 'opened') return { ok: false, reason: 'mr_not_open' };
   if (mr.sha !== params.pinnedHeadSha) return { ok: false, reason: 'head_moved' };
-
-  const raw = await requestGitLabJson<unknown>(
-    access,
-    `/api/v4/projects/${projectSegment(params.projectPath)}/merge_requests/${params.mrIid}/discussions/${encodeURIComponent(params.candidate.threadId)}`
-  );
+  if (discussionResult.status === 'rejected') throw discussionResult.reason;
+  const raw = discussionResult.value;
   const parsed = discussionSchema.safeParse(raw);
   if (!parsed.success) return { ok: false, reason: 'thread_unreadable' };
   if (parsed.data.notes.length !== 1) return { ok: false, reason: 'thread_replied' };

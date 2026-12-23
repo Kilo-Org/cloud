@@ -114,11 +114,6 @@ const EnvVarsSchema = z
      * DPoP`, and first-party clients must present `Authorization: DPoP` with a `DPoP` proof.
      */
     UTS_BIND_DPOP_ACCESS_TOKENS: z.enum(['on', 'off']).optional(),
-    /**
-     * `on` admits only a device-bound passkey (created without the backup-eligible flag) to a
-     * passkey step-up. Absent or `off` (the default) admits every passkey of the account.
-     */
-    UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
       .string()
@@ -219,11 +214,6 @@ export type UtsConfig = {
   dpopNonceStrict?: true;
   /** Emits `cnf.jkt` and `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof. */
   bindDpopAccessTokens?: true;
-  /**
-   * Admits only device-bound passkeys to every passkey step-up (src/signin/passkey/hardware.ts).
-   * Absent admits every passkey of the account, synced or not.
-   */
-  stepUpRequireHardwarePasskey?: true;
   /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
   sandboxV1EnabledIds?: SandboxV1Allowlist;
   patLookupConnections?: number;
@@ -273,8 +263,6 @@ export type Env = {
   UTS_DPOP_NONCE_MODE?: string;
   /** `on` emits `cnf.jkt` + `token_type: 'DPoP'` on DPoP-minted access tokens; absent or `off` emits Bearer. */
   UTS_BIND_DPOP_ACCESS_TOKENS?: string;
-  /** `on` admits only device-bound passkeys to a step-up; absent or `off` admits every passkey. */
-  UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -419,9 +407,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
     ...(vars.UTS_BIND_DPOP_ACCESS_TOKENS === 'on' ? { bindDpopAccessTokens: true as const } : {}),
-    ...(vars.UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY === 'on'
-      ? { stepUpRequireHardwarePasskey: true as const }
-      : {}),
+
     sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

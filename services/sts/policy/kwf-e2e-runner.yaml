@@ -29,5 +29,6 @@ dynamic:
     permissions:
       actions: read
       contents: read
+      deployments: read
       pull_requests: read
     maxPerHour: 30

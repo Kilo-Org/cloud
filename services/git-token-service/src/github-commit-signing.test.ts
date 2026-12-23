@@ -14,7 +14,10 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { testSts } from './sts-test-fixture';
 import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { createKmsCommitSigner } from './github-commit-signing-kms.js';
-import type { GitHubUserAuthorizationDependencies } from './github-user-authorization-service.js';
+import {
+  createGitHubRepoPushPermissionCache,
+  type GitHubUserAuthorizationDependencies,
+} from './github-user-authorization-service.js';
 
 const database = vi.hoisted(() => ({
   row: undefined as Record<string, unknown> | undefined,
@@ -278,6 +281,36 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
     expect(names).toContain('blocked_at');
     expect(names).toContain('blocked_reason');
   });
+
+  it.each([
+    ['revoked', { revoked_at: new Date().toISOString() }],
+    [
+      'an expired provided token',
+      {
+        credential_source: 'provided_token',
+        access_token_expires_at: new Date(Date.now() - 1_000).toISOString(),
+      },
+    ],
+  ])(
+    'invalidates a cached repository probe when the row is already %s',
+    async (_label, overrides) => {
+      const repoPushPermissionCache = createGitHubRepoPushPermissionCache();
+      repoPushPermissionCache.set('probe', AUTHORIZATION_ID);
+      database.row = makeRow(overrides);
+
+      const result = await createService({}, {}, { repoPushPermissionCache }).signCommitForUser({
+        kiloUserId: KILO_USER_ID,
+        githubUserId: GITHUB_USER_ID,
+        authorizationId: AUTHORIZATION_ID,
+        connectionGeneration: CONNECTION_GENERATION,
+        signingKeyVersion: SIGNING_KEY_VERSION,
+        commitBytes: makeCommit(),
+      });
+
+      expect(result).toEqual({ ok: false, reason: 'not_connected' });
+      expect(repoPushPermissionCache.get('probe')).toBe(false);
+    }
+  );
 
   it('refuses a delisted user even with a matching stored key and tuple', async () => {
     const result = await createService(

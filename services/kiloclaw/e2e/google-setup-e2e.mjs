@@ -4,9 +4,10 @@
  *
  * Requires:
  *   1. Local Postgres running (postgres://postgres:postgres@localhost:5432/postgres)
- *   2. kiloclaw worker running locally (pnpm start → localhost:8795)
+ *   2. Local STS broker + kiloclaw worker running (pnpm dev:start local-auth kiloclaw → localhost:8795)
  *   3. Kilo Web running locally against the same DB and worker
  *   4. Docker running
+ *   5. KILOCLAW_STS_TOKEN set to a scoped STS `web` bearer token (`kiloclaw:platform.web.call`)
  *
  * The test:
  *   1. Creates a temporary user in the DB
@@ -47,8 +48,11 @@ const devVars = loadDevVars();
 
 const WORKER_URL = process.env.WORKER_URL ?? 'http://localhost:8795';
 const APP_URL = process.env.KILO_APP_URL ?? 'http://localhost:3000';
-const INTERNAL_SECRET =
-  process.env.INTERNAL_SECRET ?? devVars.INTERNAL_API_SECRET ?? 'dev-internal-secret';
+const KILOCLAW_STS_TOKEN = process.env.KILOCLAW_STS_TOKEN ?? '';
+if (!KILOCLAW_STS_TOKEN) {
+  console.error('Error: KILOCLAW_STS_TOKEN must be set to a scoped STS bearer token.');
+  process.exit(1);
+}
 const NEXTAUTH_SECRET =
   process.env.NEXTAUTH_SECRET ?? devVars.NEXTAUTH_SECRET ?? 'dev-secret-change-me';
 const DATABASE_URL =
@@ -85,7 +89,8 @@ function sql(query) {
 
 async function internalGet(urlPath) {
   const res = await fetch(`${WORKER_URL}${urlPath}`, {
-    headers: { 'x-internal-api-key': INTERNAL_SECRET },
+    redirect: 'error',
+    headers: { authorization: `Bearer ${KILOCLAW_STS_TOKEN}` },
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
 }
@@ -93,7 +98,11 @@ async function internalGet(urlPath) {
 async function internalPost(urlPath, body) {
   const res = await fetch(`${WORKER_URL}${urlPath}`, {
     method: 'POST',
-    headers: { 'x-internal-api-key': INTERNAL_SECRET, 'content-type': 'application/json' },
+    redirect: 'error',
+    headers: {
+      authorization: `Bearer ${KILOCLAW_STS_TOKEN}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
@@ -102,7 +111,8 @@ async function internalPost(urlPath, body) {
 async function internalDelete(urlPath) {
   const res = await fetch(`${WORKER_URL}${urlPath}`, {
     method: 'DELETE',
-    headers: { 'x-internal-api-key': INTERNAL_SECRET },
+    redirect: 'error',
+    headers: { authorization: `Bearer ${KILOCLAW_STS_TOKEN}` },
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
 }
@@ -170,7 +180,11 @@ cleanupFns.push(() => {
 const provisionController = new AbortController();
 void fetch(`${WORKER_URL}/api/platform/provision`, {
   method: 'POST',
-  headers: { 'x-internal-api-key': INTERNAL_SECRET, 'content-type': 'application/json' },
+  redirect: 'error',
+  headers: {
+    authorization: `Bearer ${KILOCLAW_STS_TOKEN}`,
+    'content-type': 'application/json',
+  },
   body: JSON.stringify({ userId: USER_ID }),
   signal: provisionController.signal,
 }).catch(() => {});

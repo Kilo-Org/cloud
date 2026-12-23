@@ -3077,6 +3077,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: release-commit-push
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
   events:
@@ -3101,6 +3102,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: release-keys
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
   events:

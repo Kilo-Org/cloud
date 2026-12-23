@@ -201,6 +201,10 @@ function selectBuilder() {
       joins.push(tableName(table));
       return builder;
     },
+    leftJoin(table: unknown, _condition?: unknown) {
+      joins.push(tableName(table));
+      return builder;
+    },
     where(condition: unknown) {
       where = condition;
       return builder;
@@ -670,6 +674,63 @@ describe('syncMembershipRemoval', () => {
     expect(workflowUpdate).toBeDefined();
     expect(workflowUpdate?.params).toContain('wf-0');
     expect(workflowUpdate?.params).not.toContain('wf-1');
+  });
+
+  it('revokes elevated work-source grants (webhook_bot, security_actor, root, derived) on demotion while keeping parentless session grants', async () => {
+    reset();
+    const rows = [
+      {
+        id: 'ws-webhook',
+        scopes: ['cloud-agent-next:webhook.org-bot.execute'],
+        principal: 'webhook_bot',
+        kind: 'installation',
+        parentGrantId: null,
+      },
+      {
+        id: 'ws-security',
+        scopes: ['cloud-agent-next:security-analysis.control'],
+        principal: 'security_actor',
+        kind: 'installation',
+        parentGrantId: null,
+      },
+      {
+        id: 'ws-root',
+        scopes: ['cloud-agent-next:review-session.start'],
+        principal: 'session',
+        kind: 'root',
+        parentGrantId: null,
+      },
+      {
+        id: 'ws-derived',
+        scopes: ['cloud-agent-next:review-session.start'],
+        principal: 'session',
+        kind: 'installation',
+        parentGrantId: 'ws-root',
+      },
+      {
+        id: 'ws-session-plain',
+        scopes: ['kilo-gateway:slack.inference'],
+        principal: 'session',
+        kind: 'installation',
+        parentGrantId: null,
+      },
+    ];
+    hoisted.selectResponses.set('workflow_grants', rows);
+    hoisted.updateQueues.set('workflow_grants', [
+      [{ id: 'ws-webhook' }, { id: 'ws-security' }, { id: 'ws-root' }, { id: 'ws-derived' }],
+    ]);
+    hoisted.updateQueues.set('org_bot_keys', [[]]);
+    hoisted.updateQueues.set('sandbox_grants', [[]]);
+
+    await syncMembershipRemoval(tx, input('demoted'));
+
+    const workflowUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'workflow_grants'
+    );
+    expect(workflowUpdate?.params).toEqual(
+      expect.arrayContaining(['ws-webhook', 'ws-security', 'ws-root', 'ws-derived'])
+    );
+    expect(workflowUpdate?.params).not.toContain('ws-session-plain');
   });
 });
 

@@ -120,6 +120,8 @@ export type ExchangeDeps = {
   sign: SignerAccess;
   scopes: ScopeRegistry;
   exchange: ExchangeService;
+  /** Called once the STS caller verified and an exchange rule admits it. */
+  onCallerAuthenticated?: () => void;
   workloadOidcExchange?: {
     withStore: WorkloadOidcStoreAccess;
     isServiceAccountActive: IsServiceAccountActive;
@@ -224,6 +226,7 @@ export async function handleTokenExchange(
   if (environmentRules.length === 0) {
     return invalidClient('the STS token does not allow this exchange');
   }
+  deps.onCallerAuthenticated?.();
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 

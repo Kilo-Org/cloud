@@ -15,9 +15,11 @@ import type { RevocationFeedSource } from '@kilocode/verify';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import {
   feedRpcIdentity,
+  keySetRpcIdentity,
   managerAuthRpcIdentity,
   signerRpcIdentity,
   UTS_FEED_DO_CLASS,
+  UTS_KEY_SET_DO_CLASS,
   UTS_MANAGER_AUTH_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
 } from '../../src/dos/rpc-auth';
@@ -30,7 +32,7 @@ import { config, env } from './test-env';
 export const DO_RPC_FIXTURE_KEY = 'do-rpc-hmac-primary-fixture-key-0001';
 
 export function fixtureRpcAuth(
-  kind: 'signer' | 'feed' | 'manager',
+  kind: 'signer' | 'feed' | 'keyset' | 'manager',
   method: string,
   index = 0
 ): string {
@@ -39,7 +41,9 @@ export function fixtureRpcAuth(
       ? [UTS_SIGNER_DO_CLASS, signerRpcIdentity(config, index)]
       : kind === 'feed'
         ? [UTS_FEED_DO_CLASS, feedRpcIdentity(config, index)]
-        : [UTS_MANAGER_AUTH_DO_CLASS, managerAuthRpcIdentity(config)];
+        : kind === 'keyset'
+          ? [UTS_KEY_SET_DO_CLASS, keySetRpcIdentity(config, index)]
+          : [UTS_MANAGER_AUTH_DO_CLASS, managerAuthRpcIdentity(config)];
   const bucket = Math.floor(Date.now() / 30_000);
   const tag = createHmac('sha384', DO_RPC_FIXTURE_KEY)
     .update(`v2\n${className}\n${method}\n${object}\n${bucket}`)
@@ -140,7 +144,7 @@ export async function resetKeySetShards(): Promise<void> {
 /** One `signerKeys()` call through `binding`, validated and then disposed as the feed Worker does. */
 export async function readSignerKeys(
   binding: SignerKeysBinding = env.FEED_MINT,
-  request: SignerKeysRequest = { feeds: true }
+  request: SignerKeysRequest = { feeds: true, oidcAlgs: true }
 ): Promise<SignerKeysRead> {
   return withRpcResult(await binding.signerKeys(request), raw => SignerKeysReadSchema.parse(raw));
 }

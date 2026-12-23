@@ -21,7 +21,7 @@ import {
 const ownerId = 'oauth/github-role-backfill-owner';
 
 const BACKFILL_MIGRATION = '0322_github_connection_role_org_backfill.sql';
-const CLEANUP_MIGRATION = '0558_demote_invalid_github_workflow_roles.sql';
+const CLEANUP_MIGRATION = '0559_demote_invalid_github_workflow_roles.sql';
 
 async function applyMigration(filename: string) {
   const migration = readFileSync(
@@ -393,7 +393,7 @@ describe('organization GitHub installation role backfill', () => {
   });
 });
 
-describe('forward cleanup migration 0558 (demote invalid GitHub workflow roles)', () => {
+describe('forward cleanup migration 0559 (demote invalid GitHub workflow roles)', () => {
   let organizationA: string;
   let organizationB: string;
 

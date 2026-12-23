@@ -23,6 +23,7 @@ import {
   type SignInMethods,
   finishFlow,
   flowCookieName,
+  flowSecrets,
   lazyImportRefusal,
   signInChoices,
 } from '../../src/signin/flows';
@@ -47,7 +48,7 @@ import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { idpConfirmationBinding } from '../../src/signin/requests';
 import { handleSsoRequest, startSso } from '../../src/signin/sso/routes';
-import { sha256 } from '../../src/token/credentials';
+import { base64url, sha256 } from '../../src/token/credentials';
 import { deviceDeps, fakeSignIn } from './signin-support';
 import { fakeGrants, oauthDeps, storeFailure } from './oauth-support';
 import { config, env } from './test-env';
@@ -157,16 +158,19 @@ it('takes the same browser account through target WorkOS before binding CLI orga
     { ...methods, resolve },
     'workos',
     workos.searchParams.get('state'),
-    async () => ({
-      status: 'ok',
-      identity: {
-        subject: 'workos-subject',
-        workosConnectionId: 'conn_target',
-        workosOrganizationId: 'org_target',
-        email: 'work@example.org',
-        emailProven: false,
-      },
-    })
+    async ({ verifier }) => {
+      expect(base64url(await sha256(verifier))).toBe(workos.searchParams.get('code_challenge'));
+      return {
+        status: 'ok',
+        identity: {
+          subject: 'workos-subject',
+          workosConnectionId: 'conn_target',
+          workosOrganizationId: 'org_target',
+          email: 'work@example.org',
+          emailProven: false,
+        },
+      };
+    }
   );
   expect(finished.status).toBe(303);
   expect(resolve).not.toHaveBeenCalled();
@@ -2117,6 +2121,77 @@ describe('SSO routes', () => {
     ]);
   });
 
+  it('sends WorkOS the PKCE verifier of the challenge its start carried', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/signin/done',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: crypto.randomUUID(),
+          accountId: 'a',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date(),
+          amr: ['oauth'] as const,
+        },
+      }),
+    });
+    const start = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/start`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'email=person%40corp.example&return_to=%2Fsignin%2Fdone',
+      }),
+      '/signin/sso/start',
+      methods
+    );
+    if (start === null) throw new Error('expected the SSO start');
+    const cookie = cookiePair(setCookies(start)[0]);
+    const target =
+      /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(await start.text())?.[1] ?? '';
+    const authorize = new URL(target.replaceAll('&amp;', '&')).searchParams;
+    expect(authorize.get('code_challenge_method')).toBe('S256');
+
+    const exchanges: { url: string; body: URLSearchParams }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a form body');
+      exchanges.push({
+        url: input instanceof Request ? input.url : String(input),
+        body: new URLSearchParams(init.body),
+      });
+      return Response.json({
+        profile: {
+          id: 'prof_1',
+          connection_id: 'conn_1',
+          organization_id: 'org_1',
+          email: 'person@corp.example',
+        },
+      });
+    });
+    const query = new URLSearchParams({ code: 'c', state: authorize.get('state') ?? '' });
+    const finished = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/callback?${query.toString()}`, {
+        headers: { Cookie: cookie },
+      }),
+      '/signin/sso/callback',
+      methods
+    );
+    expect(finished?.status).toBe(303);
+    expect(exchanges.map(exchange => exchange.url)).toEqual(['https://api.workos.com/sso/token']);
+    const verifier = exchanges[0].body.get('code_verifier') ?? '';
+    expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(base64url(await sha256(verifier))).toBe(authorize.get('code_challenge'));
+    expect(calls.map(call => call.method)).toContain('completeFlow');
+  });
+
   it('binds an automatic device SSO renewal in the stored return path, not a cookie', async () => {
     const appOrganizationId = crypto.randomUUID();
     const binding = { accountId: 'oauth/device-renewal', sessionId: crypto.randomUUID() };
@@ -2747,7 +2822,11 @@ describe('IdP-initiated SSO', () => {
     const location = new URL(target.replaceAll('&amp;', '&'));
     expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
     expect(location.searchParams.get('connection')).toBe('conn_1');
-    expect(setCookies(result.response)[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    const [flowCookie] = setCookies(result.response);
+    expect(flowCookie).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    const { challenge } = await flowSecrets(cookiePair(flowCookie).split('=')[1]);
+    expect(location.searchParams.get('code_challenge')).toBe(challenge);
+    expect(location.searchParams.get('code_challenge_method')).toBe('S256');
     expect(calls).toMatchObject([
       {
         method: 'startFlow',
@@ -4037,14 +4116,14 @@ describe('email routes', () => {
     expect(style).toMatch(/button, \.button \{[^}]*position: relative/);
     expect(style).toMatch(/button, \.button \{[^}]*overflow: visible/);
     expect(style).toMatch(/\.badge \{[^}]*position: absolute/);
-    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: -0\.5625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: 50%/);
     expect(style).toMatch(/\.badge \{[^}]*inset-inline-end: 0\.625rem/);
-    expect(style).toMatch(/\.badge \{[^}]*border: 1px solid var\(--border\)/);
-    expect(style).toMatch(/\.badge \{[^}]*background: var\(--card\)/);
+    expect(style).toMatch(/\.badge \{[^}]*transform: translateY\(-50%\)/);
     expect(style).toMatch(/\.badge \{[^}]*pointer-events: none/);
-    // Stacked tiles keep a full gap, and no rule re-fills the badge for primary buttons.
-    expect(style).toMatch(/\.providers \{ gap: 0\.75rem/);
-    expect(style).not.toMatch(/button:not\(\.button-outline\) \.badge/);
+    // Primary buttons override the badge to a dark contrasting pill.
+    expect(style).toMatch(
+      /:is\(button, \.button\):not\([^)]*\) \.badge \{[^}]*color: var\(--primary-foreground\)/
+    );
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {

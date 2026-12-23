@@ -69,7 +69,6 @@ import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   createPendingLinkForDifferentOAuth,
-  getPendingLinkMethods,
   resolvePendingLinkForUser,
 } from '@/lib/auth/pending-link';
 import { captureException, captureMessage } from '@sentry/nextjs';
@@ -155,7 +154,8 @@ async function settlementFailureResponse(
             token: created.secret,
             provider: row.provider,
             email: row.email,
-            methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
+            // The app uses GitHub to offer browser sign-in. None of these methods imply enrollment.
+            methods: ['apple', 'google', 'passkey', 'email', 'github'],
             emailCode: row.email_code_allowed,
             expiresAt: new Date(row.expires_at).toISOString(),
           },

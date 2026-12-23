@@ -23,6 +23,7 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity';
 import {
   SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   deriveSecurityFindingAuditEventKey,
@@ -419,21 +420,11 @@ export async function listSecurityFindings(
 
     const whereClause = and(...conditions);
 
-    const severityOrder = sql`CASE ${security_findings.severity}
-      WHEN 'critical' THEN 1
-      WHEN 'high' THEN 2
-      WHEN 'medium' THEN 3
-      WHEN 'low' THEN 4
-      ELSE 5
-    END`;
-
-    const severityOrderReversed = sql`CASE ${security_findings.severity}
-      WHEN 'low' THEN 1
-      WHEN 'medium' THEN 2
-      WHEN 'high' THEN 3
-      WHEN 'critical' THEN 4
-      ELSE 0
-    END`;
+    const severityOrder = getSecuritySeverityRankSql(security_findings.severity);
+    const severityOrderReversed = getSecuritySeverityRankSql(security_findings.severity, {
+      reversed: true,
+      fallbackRank: 0,
+    });
 
     let orderByClause: SQL[];
     if (sortBy === 'sla_due_at_asc') {
@@ -475,21 +466,11 @@ export async function listSecurityFindings(
         .where(whereClause)
     );
 
-    const filteredSeverityOrder = sql`CASE ${filtered.severity}
-      WHEN 'critical' THEN 1
-      WHEN 'high' THEN 2
-      WHEN 'medium' THEN 3
-      WHEN 'low' THEN 4
-      ELSE 5
-    END`;
-
-    const filteredSeverityOrderReversed = sql`CASE ${filtered.severity}
-      WHEN 'low' THEN 1
-      WHEN 'medium' THEN 2
-      WHEN 'high' THEN 3
-      WHEN 'critical' THEN 4
-      ELSE 0
-    END`;
+    const filteredSeverityOrder = getSecuritySeverityRankSql(filtered.severity);
+    const filteredSeverityOrderReversed = getSecuritySeverityRankSql(filtered.severity, {
+      reversed: true,
+      fallbackRank: 0,
+    });
 
     let filteredOrderByClause: SQL[];
     if (sortBy === 'sla_due_at_asc') {

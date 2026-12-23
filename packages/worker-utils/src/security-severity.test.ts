@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { SecuritySeverity } from '@kilocode/db/schema-types';
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   getSecuritySeverityRank,
+  getSecuritySeverityRankSql,
   getSecuritySeverityThresholdRank,
   isSecuritySeverity,
 } from './security-severity';
@@ -32,5 +35,34 @@ describe('security severity rank', () => {
     ['all', 3],
   ] as const)('maps threshold %s to rank %i', (threshold, rank) => {
     expect(getSecuritySeverityThresholdRank(threshold)).toBe(rank);
+  });
+
+  it('generates SQL rank branches from the shared rank map', () => {
+    const dialect = new PgDialect();
+    const rendered = dialect.sqlToQuery(getSecuritySeverityRankSql(sql.identifier('severity'))).sql;
+    expect(rendered).toBe(
+      `CASE WHEN "severity" = 'critical' THEN 0 ` +
+        `WHEN "severity" = 'high' THEN 1 ` +
+        `WHEN "severity" = 'medium' THEN 2 ` +
+        `WHEN "severity" = 'low' THEN 3 ` +
+        `ELSE 4 END`
+    );
+  });
+
+  it('reverses rank order for ascending severity sorts while keeping the queued fallback', () => {
+    const dialect = new PgDialect();
+    const rendered = dialect.sqlToQuery(
+      getSecuritySeverityRankSql(sql.identifier('severity'), {
+        reversed: true,
+        fallbackRank: 0,
+      })
+    ).sql;
+    expect(rendered).toBe(
+      `CASE WHEN "severity" = 'critical' THEN 4 ` +
+        `WHEN "severity" = 'high' THEN 3 ` +
+        `WHEN "severity" = 'medium' THEN 2 ` +
+        `WHEN "severity" = 'low' THEN 1 ` +
+        `ELSE 0 END`
+    );
   });
 });

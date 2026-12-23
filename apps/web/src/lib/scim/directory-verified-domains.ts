@@ -61,6 +61,20 @@ export function dnsVerifiedDomains(organization: Organization): string[] {
 }
 
 /**
+ * Lowercased domains the WorkOS organization has verified, from an
+ * organization object the caller already fetched.
+ *
+ * `?? []` because the SDK types `domains` as present but other readers in this
+ * repo do not trust that (`organization-sso-router.ts:150,158,182`).
+ */
+export function verifiedDomainsOf(organization: Organization): string[] {
+  return (organization.domains ?? [])
+    .filter(domain => domain.state === 'verified')
+    .map(domain => domain.domain.trim().toLowerCase())
+    .filter(domain => domain !== '');
+}
+
+/**
  * Lowercased domains the organization has verified.
  *
  * `workOSOrganizationId` is `organizations.external_org_id`, which directory
@@ -96,14 +110,7 @@ export async function listVerifiedDomains(workOSOrganizationId: string): Promise
     );
   }
 
-  // `?? []` because the SDK types `domains` as present but other readers in
-  // this repo do not trust that (`organization-sso-router.ts:150,158,182`).
-  // Without it an omitted field throws a TypeError, which the caller wraps as
-  // a lookup failure and turns into the same un-parkable 500.
-  return (organization.domains ?? [])
-    .filter(domain => domain.state === 'verified')
-    .map(domain => domain.domain.trim().toLowerCase())
-    .filter(domain => domain !== '');
+  return verifiedDomainsOf(organization);
 }
 
 /**

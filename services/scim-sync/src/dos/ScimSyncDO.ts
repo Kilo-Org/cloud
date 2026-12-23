@@ -25,6 +25,7 @@ import {
   MAX_RETRY_DELAY_SECONDS,
   PAGE_LIMIT,
   SCIM_SYNC_DO_NAME,
+  UNAVAILABLE_MAX_ATTEMPTS,
 } from '../util/constants';
 import { clampPollIntervalSeconds } from '../util/interval';
 import { logger } from '../util/logger';
@@ -352,9 +353,14 @@ export class ScimSyncDO extends DurableObject<Env> {
    *
    * `terminal` parks at once: no arrival order and no waiting repairs a
    * structural violation or a claim the directory cannot substantiate.
-   * `unavailable` never parks: the app not answering says nothing about the
-   * event, and parking the stream over a missing secret would discard every
-   * event behind it.
+   *
+   * `unavailable` retries with exponential backoff so transient network
+   * hiccups, outages, and deploy skew recover without discarding events, then
+   * parks once an event exhausts `UNAVAILABLE_MAX_ATTEMPTS` consecutive
+   * `unavailable` failures so a single poison event (such as a payload causing
+   * a persistent 500) cannot wedge the shared cursor forever. Auth failures
+   * (401/403) happen before any event payload is read and stay held so a
+   * misconfigured secret never discards events.
    *
    * `conflict` names a dependency an event *behind* the cursor can supply, so it
    * is retried — but only within two bounds, because the cursor is shared by
@@ -380,6 +386,23 @@ export class ScimSyncDO extends DurableObject<Env> {
     if (outcome.class === 'terminal') {
       return { class: 'terminal', reason: outcome.reason };
     }
+
+    if (outcome.class === 'unavailable') {
+      // Auth failures (401/403) come from the Worker's own credential before
+      // any event payload is read, so they cannot be a poison event; keep
+      // holding the cursor rather than discarding events over a secret mismatch.
+      if (outcome.status === 401 || outcome.status === 403) return null;
+
+      if (failure.attempts >= UNAVAILABLE_MAX_ATTEMPTS) {
+        const reason = outcome.reason ?? 'the app remained unavailable';
+        return {
+          class: 'unavailable',
+          reason: `${reason}; parked after ${failure.attempts} consecutive unavailable attempts`,
+        };
+      }
+      return null;
+    }
+
     if (outcome.class !== 'conflict') return null;
 
     const reason = outcome.reason ?? 'the app answered with a retryable conflict';

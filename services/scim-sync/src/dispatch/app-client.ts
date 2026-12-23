@@ -20,12 +20,13 @@ import { REQUEST_TIMEOUT_MS } from '../util/constants';
  *   cursor and retry, bounded by `CONFLICT_RETRY_BUDGET_MS` for the event and
  *   again for its directory, then park.
  * - `terminal`: nothing the directory can send repairs it. Park immediately.
- * - `unavailable`: the app could not apply the event, and nothing about the
- *   event says it is unapplicable. Hold the cursor and retry indefinitely;
- *   never park. A missing or wrong secret, a Worker deployed ahead of the app,
- *   and a bug in a request this Worker builds are all operator problems rather
- *   than bad events, and parking the stream over one would discard every event
- *   behind it.
+ * - `unavailable`: the app could not apply the event, and nothing in the
+ *   response classifies the event as a structured conflict or terminal
+ *   rejection. Hold the cursor and retry with exponential backoff up to
+ *   `UNAVAILABLE_MAX_ATTEMPTS` consecutive failures (except 401/403 auth
+ *   failures, which hold indefinitely because they occur before any payload is
+ *   read), then park so a poison event causing persistent 5xxs cannot wedge
+ *   the shared cursor forever.
  */
 export type AttemptClass = 'applied' | 'conflict' | 'terminal' | 'unavailable';
 

@@ -20,6 +20,7 @@ import {
   PARKED_EVENT_RETENTION_MS,
   SCIM_SYNC_WORKLOAD,
   SEED_CURSOR_KEY,
+  UNAVAILABLE_MAX_ATTEMPTS,
 } from '../../src/util/constants';
 import { logger } from '../../src/util/logger';
 import { testBundle } from '../../../sts/test/worker-bundle-fixture';
@@ -615,35 +616,164 @@ describe('response classes', () => {
     expect(state.parked).toEqual([]);
   });
 
-  it('never parks a 5xx, however many times it repeats', async () => {
-    const target = stub('server-error');
+  it('holds transient 5xx failures with exponential backoff and applies once the app recovers', async () => {
+    const target = stub('transient-server-error');
+    const clock = steppingClock(0);
     const routes: AppRoute[] = [
-      { method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 500 }] },
+      { method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 503 }] },
     ];
 
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const delaysMs: number[] = [];
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const before = Date.now();
+      harness({ pages: [[directoryEvent('evt_1')]], routes });
+      await runInDurableObject(target, async (instance, instanceState) => {
+        await instance.alarm();
+        const nextAlarmAt = await instanceState.storage.getAlarm();
+        expect(nextAlarmAt).not.toBeNull();
+        delaysMs.push(nextAlarmAt! - before);
+      });
+      const status = await target.getStatus();
+      expect(status.lastPoll?.heldFailure).toMatchObject({
+        eventId: 'evt_1',
+        attempts: attempt,
+        lastClass: 'unavailable',
+        lastStatus: 503,
+      });
+      expect(status.lastPoll?.eventsParked).toBe(0);
+      clock.advanceBy(delaysMs[delaysMs.length - 1]!);
+    }
+
+    // Exponential backoff grows across consecutive transient attempts without
+    // parking the event.
+    expect(delaysMs[1]).toBeGreaterThan(delaysMs[0]!);
+    expect(delaysMs[2]).toBeGreaterThan(delaysMs[1]!);
+    expect((await readState(target)).parked).toEqual([]);
+
+    // Once the app recovers, the held event applies and the cursor advances.
+    harness({ pages: [[directoryEvent('evt_1')]] });
+    const recovered = await runInDurableObject(target, instance => instance.poll());
+
+    expect(recovered.eventsApplied).toBe(1);
+    expect(recovered.eventsParked).toBe(0);
+    expect(recovered.heldFailure).toBeNull();
+    expect(recovered.cursor).toBe('evt_1');
+    const state = await readState(target);
+    expect(state.parked).toEqual([]);
+    expect(state.failures).toBe(0);
+    expect(state.rows[CURSOR_KEY]).toBe('evt_1');
+  });
+
+  it('parks a persistent 500 after UNAVAILABLE_MAX_ATTEMPTS consecutive attempts and advances the cursor', async () => {
+    const target = stub('persistent-server-error');
+    const poisonRoute: AppRoute = {
+      method: 'PUT',
+      path: '/users/dir_usr_01',
+      replies: [{ status: 500 }],
+    };
+    const poisonEvent = userEvent('evt_poison', 'dsync.user.created', {
+      directoryId: 'directory_01',
+    });
+    const otherTenantEvent = userEvent('evt_other_tenant', 'dsync.user.created', {
+      directoryId: 'directory_02',
+      userId: 'dir_usr_02',
+      email: 'grace@other.test',
+    });
+
+    for (let attempt = 1; attempt < UNAVAILABLE_MAX_ATTEMPTS; attempt += 1) {
+      harness({ pages: [[poisonEvent, otherTenantEvent]], routes: [poisonRoute] });
+      const result = await runInDurableObject(target, instance => instance.poll());
+      expect(result.heldFailure).toMatchObject({
+        eventId: 'evt_poison',
+        attempts: attempt,
+        lastClass: 'unavailable',
+        lastStatus: 500,
+      });
+      expect(result.eventsParked).toBe(0);
+      expect(result.eventsApplied).toBe(0);
+      expect((await readState(target)).rows[CURSOR_KEY]).toBeUndefined();
+    }
+
+    // On the final attempt the poison event parks, the cursor advances past it,
+    // and the other tenant's event behind it applies in the same poll.
+    harness({ pages: [[poisonEvent, otherTenantEvent]], routes: [poisonRoute] });
+    const parked = await runInDurableObject(target, instance => instance.poll());
+
+    expect(parked.heldFailure).toBeNull();
+    expect(parked.eventsParked).toBe(1);
+    expect(parked.eventsApplied).toBe(1);
+    expect(parked.cursor).toBe('evt_other_tenant');
+
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_poison']);
+    expect(state.parkedClasses['evt_poison']).toBe('unavailable');
+    expect(state.parkedReasons['evt_poison']).toContain(
+      `parked after ${UNAVAILABLE_MAX_ATTEMPTS} consecutive unavailable attempts`
+    );
+    expect(state.failures).toBe(0);
+    expect(state.rows[CURSOR_KEY]).toBe('evt_other_tenant');
+    expect((await target.getStatus()).parkedCount).toBe(1);
+  });
+
+  it('does not count prior conflict attempts toward the unavailable retry cap', async () => {
+    const target = stub('conflict-then-unavailable');
+    const conflictRoute: AppRoute = {
+      method: 'PUT',
+      path: '/organizations/directory_01',
+      replies: [{ status: 409, code: 'directory_not_found' }],
+    };
+    const unavailableRoute: AppRoute = {
+      method: 'PUT',
+      path: '/organizations/directory_01',
+      replies: [{ status: 503 }],
+    };
+
+    for (let attempt = 1; attempt < UNAVAILABLE_MAX_ATTEMPTS; attempt += 1) {
+      harness({ pages: [[directoryEvent('evt_1')]], routes: [conflictRoute] });
+      const result = await runInDurableObject(target, instance => instance.poll());
+      expect(result.heldFailure).toMatchObject({
+        eventId: 'evt_1',
+        attempts: attempt,
+        lastClass: 'conflict',
+      });
+      expect(result.eventsParked).toBe(0);
+    }
+
+    // A single transient 503 after repeated conflicts starts its own
+    // consecutive unavailable count instead of parking immediately.
+    harness({ pages: [[directoryEvent('evt_1')]], routes: [unavailableRoute] });
+    const afterBlip = await runInDurableObject(target, instance => instance.poll());
+
+    expect(afterBlip.eventsParked).toBe(0);
+    expect(afterBlip.heldFailure).toMatchObject({
+      eventId: 'evt_1',
+      attempts: 1,
+      lastClass: 'unavailable',
+      lastStatus: 503,
+    });
+    expect((await readState(target)).parked).toEqual([]);
+  });
+
+  it('never parks a 401, because a wrong secret is not a bad event', async () => {
+    const target = stub('unauthorized');
+    const routes: AppRoute[] = [
+      { method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 401 }] },
+    ];
+
+    for (let attempt = 1; attempt <= UNAVAILABLE_MAX_ATTEMPTS + 1; attempt += 1) {
       harness({ pages: [[directoryEvent('evt_1')]], routes });
       const result = await runInDurableObject(target, instance => instance.poll());
-      expect(result.heldFailure).toMatchObject({ attempts: attempt, lastClass: 'unavailable' });
+      expect(result.heldFailure).toMatchObject({
+        attempts: attempt,
+        lastClass: 'unavailable',
+        lastStatus: 401,
+      });
       expect(result.eventsParked).toBe(0);
     }
 
     const state = await readState(target);
     expect(state.parked).toEqual([]);
     expect(state.rows[CURSOR_KEY]).toBeUndefined();
-  });
-
-  it('never parks a 401, because a wrong secret is not a bad event', async () => {
-    const target = stub('unauthorized');
-    harness({
-      pages: [[directoryEvent('evt_1')]],
-      routes: [{ method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 401 }] }],
-    });
-
-    const result = await runInDurableObject(target, instance => instance.poll());
-
-    expect(result.heldFailure).toMatchObject({ lastClass: 'unavailable', lastStatus: 401 });
-    expect(result.eventsParked).toBe(0);
   });
 
   describe('STS credential', () => {

@@ -1067,6 +1067,7 @@ jobs:
       UPSTASH_REDIS_REST_TOKEN: example_token
       # The medium runner has 4 vCPUs; one Jest worker per vCPU saturates it.
       JEST_MAX_WORKERS: 4
+      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1503,6 +1504,7 @@ jobs:
 
     env:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     # Only the `other` part runs the Postgres tests. An empty image skips the
     # service container.
@@ -1986,6 +1988,7 @@ jobs:
       UTS_PG_PORT: 5432
       # The suite refuses an admin URL whose host is not a loopback address.
       UTS_TEST_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
+      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -2198,6 +2201,8 @@ jobs:
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
     runs-on: ${{ matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
+    env:
+      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

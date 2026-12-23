@@ -254,6 +254,7 @@ jobs:
       - name: Verify (typecheck, lint, unit tests)
         env:
           KILO_TYPECHECK_TRPC_BUILT: '1'
+          BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
         run: pnpm --filter kilo-extension verify
 
   # Chrome end-to-end tests. The Playwright suite runs one worker at a time, so it

@@ -64,7 +64,11 @@ export default defineConfig({
             dependencies: {
               // pnpm patches modify packages at unchanged versions, which runtime
               // package tracking cannot detect. Globs resolve from this config root.
-              '**': ['../../patches/**'],
+              '**': [
+                '../../patches/**',
+                'Dockerfile.containers.runtime-free',
+                '../../.github/workflows/ci.yml',
+              ],
             },
           }),
         ]

@@ -21,6 +21,7 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"
   }

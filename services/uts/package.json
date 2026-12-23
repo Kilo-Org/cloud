@@ -42,6 +42,7 @@
     "@types/node": "catalog:",
     "@types/pg": "8.23.1",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "drizzle-kit": "catalog:",
     "playwright": "1.65.0",
     "tsx": "catalog:",

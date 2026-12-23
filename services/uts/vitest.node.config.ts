@@ -1,7 +1,39 @@
+import blacksmith from '@useblacksmith/vitest';
 import { defineConfig } from 'vitest/config';
 import { NODE_RUNTIME_TEST_FILES, WORKERS_UNIT_TEST_FILES } from './test/vitest-suites';
 
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
+
 export default defineConfig({
+  plugins: useBlacksmithTestSelection
+    ? [
+        blacksmith({
+          dependencies: {
+            // Globs resolve from this config root; map repo-root pnpm patches
+            // and fs-read migrations, scripts, wrangler configs and sources
+            // that runtime import tracking cannot see.
+            '**': [
+              '../../patches/**',
+              'migrations/**',
+              'drizzle/**',
+              'src/**',
+              'scripts/provision-kid-revoker-roles.sql',
+              'scripts/clients-e2e.ts',
+              'scripts/signin-e2e.ts',
+              'wrangler*.jsonc',
+              'import-continuity-evidence.json',
+              '../../**/wrangler*.json',
+              '../../**/wrangler*.jsonc',
+              '../../**/wrangler*.toml',
+              '../../config/**',
+              '../../dev/local/auth/workloads.json',
+            ],
+          },
+        }),
+      ]
+    : [],
   test: {
     // `pnpm test` runs the unit, repo and script projects, which need no database.
     projects: [

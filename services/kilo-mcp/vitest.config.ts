@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
+import blacksmith from '@useblacksmith/vitest';
 import { defineConfig, type Plugin } from 'vitest/config';
+
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
 /**
  * `cloudflare:workers` (DurableObject, WorkerEntrypoint) does not exist under
@@ -33,7 +38,30 @@ function rawSql(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [rawSql()],
+  plugins: [
+    rawSql(),
+    ...(useBlacksmithTestSelection
+      ? [
+          blacksmith({
+            dependencies: {
+              // Globs resolve from this config root; map repo-root pnpm patches
+              // and fs-read catalog, registry manifest, wrangler config, SQL
+              // migrations and skills that runtime import tracking cannot see.
+              '**': [
+                '../../patches/**',
+                'catalog.json',
+                'server.json',
+                'wrangler.jsonc',
+                'drizzle/**',
+                'src/**/*.md',
+                'src/**/*.sql',
+                '../../.kilo/skills/**',
+              ],
+            },
+          }),
+        ]
+      : []),
+  ],
   resolve: {
     alias: {
       'cloudflare:workers': cloudflareWorkersStub,

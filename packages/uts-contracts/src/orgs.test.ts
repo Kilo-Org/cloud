@@ -15,9 +15,12 @@ import { BrowserInheritedMembershipSchema } from './browser-sessions';
 import {
   ORGANIZATION_ID_HEADER,
   UTS_AUTHORITY_VERSION_HEADER,
+  UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UtsIdempotencyKeySchema,
+  UtsOrgServiceAccountCreateRequestSchema,
   UtsOrgServiceAccountSchema,
   UtsOrgsListItemSchema,
   UtsOrgsListRequestSchema,
@@ -49,6 +52,25 @@ describe('the organizations list contract', () => {
 
   it('carries at most five hundred organizations', () => {
     expect(UTS_ORGS_LIST_MAX).toBe(500);
+  });
+
+  it('names the service-account creation idempotency header and validates compact keys', () => {
+    expect(UTS_IDEMPOTENCY_KEY_HEADER).toBe('idempotency-key');
+    expect(UtsIdempotencyKeySchema.parse('sa-create.v1.abc_DEF-123')).toBe(
+      'sa-create.v1.abc_DEF-123'
+    );
+    expect(UtsIdempotencyKeySchema.safeParse('').success).toBe(false);
+    expect(UtsIdempotencyKeySchema.safeParse('has space').success).toBe(false);
+    expect(UtsIdempotencyKeySchema.safeParse('x'.repeat(201)).success).toBe(false);
+    // The key stays in the header so the strict JSON body keeps its rolling-deploy shape.
+    expect(
+      UtsOrgServiceAccountCreateRequestSchema.safeParse({
+        appUserId: 'user-1',
+        organizationId: item.id,
+        name: 'CI',
+        idempotencyKey: 'nope',
+      }).success
+    ).toBe(false);
   });
 
   it('accepts legacy and canonical stored service account ids in org listings', () => {

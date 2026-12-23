@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import {
   kilocode_users,
+  organization_service_accounts,
   uts_account_import_outbox,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -16,6 +18,8 @@ import {
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   serviceAccountEmail,
   serviceAccountUserId,
+  ServiceAccountLimitReachedError,
+  ServiceAccountNotFoundError,
   setOrganizationServiceAccountStatus,
 } from './service-account-service';
 
@@ -121,5 +125,119 @@ describe('service-account-service identity helpers', () => {
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, account.kilo_user_id));
     }
+  });
+});
+
+describe('service-account creation idempotency', () => {
+  it('replays the deterministic account before enforcing quota and scopes keys to the organization', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('SA idempotency', owner.id, 0);
+    const otherOrg = await createTestOrganization('SA idempotency other', owner.id, 0);
+    const idempotencyKey = `sa-create.v1.${randomUUID()}`;
+    const input = {
+      organizationId: org.id,
+      name: 'Retry Bot',
+      createdByUserId: owner.id,
+      maxAccountsPerOrg: 1,
+      idempotencyKey,
+    };
+
+    const concurrent = await Promise.all([
+      createOrganizationServiceAccount(input),
+      createOrganizationServiceAccount(input),
+      createOrganizationServiceAccount(input),
+    ]);
+    const first = concurrent[0]!;
+    expect(concurrent.map(account => account.id)).toEqual([first.id, first.id, first.id]);
+    expect(first.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+
+    const replayed = await createOrganizationServiceAccount({
+      ...input,
+      organizationId: org.id.toUpperCase(),
+    });
+    expect(replayed.id).toBe(first.id);
+    expect(
+      await db
+        .select()
+        .from(organization_service_accounts)
+        .where(eq(organization_service_accounts.organization_id, org.id))
+    ).toHaveLength(1);
+
+    const other = await createOrganizationServiceAccount({
+      ...input,
+      organizationId: otherOrg.id,
+    });
+    expect(other.id).not.toBe(first.id);
+
+    await expect(
+      createOrganizationServiceAccount({
+        ...input,
+        idempotencyKey: `sa-create.v1.${randomUUID()}`,
+      })
+    ).rejects.toBeInstanceOf(ServiceAccountLimitReachedError);
+    expect(
+      await db
+        .select()
+        .from(organization_service_accounts)
+        .where(eq(organization_service_accounts.organization_id, org.id))
+    ).toHaveLength(1);
+  });
+
+  it('refuses to resurrect a soft-deleted account for a replayed key', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('SA deleted replay', owner.id, 0);
+    const idempotencyKey = `sa-create.v1.${randomUUID()}`;
+    const input = {
+      organizationId: org.id,
+      name: 'Deleted Bot',
+      createdByUserId: owner.id,
+      idempotencyKey,
+    };
+    const created = await createOrganizationServiceAccount(input);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ deleted_at: new Date().toISOString(), status: 'suspended' })
+      .where(eq(organization_service_accounts.id, created.id));
+
+    await expect(createOrganizationServiceAccount(input)).rejects.toBeInstanceOf(
+      ServiceAccountNotFoundError
+    );
+    const rows = await db
+      .select()
+      .from(organization_service_accounts)
+      .where(eq(organization_service_accounts.organization_id, org.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.deleted_at).not.toBeNull();
+  });
+
+  it('refuses to replay a suspended account for a replayed key', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('SA suspended replay', owner.id, 0);
+    const idempotencyKey = `sa-create.v1.${randomUUID()}`;
+    const input = {
+      organizationId: org.id,
+      name: 'Suspended Bot',
+      createdByUserId: owner.id,
+      idempotencyKey,
+    };
+    const created = await createOrganizationServiceAccount(input);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, created.id));
+
+    await expect(createOrganizationServiceAccount(input)).rejects.toBeInstanceOf(
+      ServiceAccountNotFoundError
+    );
+    const rows = await db
+      .select()
+      .from(organization_service_accounts)
+      .where(eq(organization_service_accounts.organization_id, org.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe('suspended');
   });
 });

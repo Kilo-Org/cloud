@@ -20,6 +20,20 @@ export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
 export const UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH = '/api/internal/uts/orgs/service-accounts/create';
 
 /**
+ * Retry-invariant key for Service Account creation calls. It travels in a header rather than the
+ * strict JSON body so older UTS Workers and older Web deployments stay wire-compatible during a
+ * rolling deploy: an old Web ignores it, and an old UTS omits it.
+ */
+export const UTS_IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
+
+/** A bounded, printable idempotency key sent by UTS and validated by both sides. */
+export const UtsIdempotencyKeySchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[\x21-\x7e]+$/);
+
+/**
  * The zero-downtime opt-in for the authority-version fields on the `ok` answers of the orgs-list
  * and SSO-resolve reads: a caller that understands `authority_version` (orgs list) and
  * `organization_authority_version` (SSO resolve) sends this header with value `1`, and only then

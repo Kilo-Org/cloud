@@ -662,10 +662,7 @@ describe('control-plane file log archive', () => {
       signal: AbortSignal.timeout(10_000),
       expectedUid: (process.getuid?.() ?? 0) + 1,
     });
-    expect(mismatchedUidBody).toBeDefined();
-    if (!mismatchedUidBody) throw new Error('Expected wrapper-only archive');
-    const mismatchedArchive = await extract(Buffer.from(mismatchedUidBody), files.root);
-    expect([...mismatchedArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
+    expect(mismatchedUidBody).toBeUndefined();
 
     const symlinkRoot = path.join(files.root, 'symlink-homes');
     await symlink(files.homeRoot, symlinkRoot);
@@ -680,6 +677,24 @@ describe('control-plane file log archive', () => {
     const symlinkArchive = await extract(Buffer.from(symlinkBody), files.root);
     expect([...symlinkArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
 
+    await chmod(files.nativeLogDir, 0o777);
+    const worldWritableSubdirBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(worldWritableSubdirBody).toBeDefined();
+    if (!worldWritableSubdirBody) {
+      throw new Error('Expected wrapper-only archive for world-writable log subdirectory');
+    }
+    const worldWritableSubdirArchive = await extract(
+      Buffer.from(worldWritableSubdirBody),
+      files.root
+    );
+    expect([...worldWritableSubdirArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
+    await chmod(files.nativeLogDir, 0o755);
+
     await chmod(files.homeRoot, 0o777);
     const worldWritableBody = await collectControlFileLogArchive({
       wrapperLogPath: files.wrapperLogPath,
@@ -688,8 +703,7 @@ describe('control-plane file log archive', () => {
       signal: AbortSignal.timeout(10_000),
     });
     expect(worldWritableBody).toBeDefined();
-    if (!worldWritableBody)
-      throw new Error('Expected wrapper-only archive for world-writable root');
+    if (!worldWritableBody) throw new Error('Expected wrapper-only archive for world-writable root');
     const worldWritableArchive = await extract(Buffer.from(worldWritableBody), files.root);
     expect([...worldWritableArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
   });

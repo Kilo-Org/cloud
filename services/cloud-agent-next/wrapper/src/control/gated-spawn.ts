@@ -9,6 +9,23 @@ import type { Writable } from 'node:stream';
 import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../../src/shared/runtime-environment.js';
 
 const GATE_SCRIPT = 'IFS= read -r start && [ "$start" = start ] && exec -- "$@"';
+const POST_GATE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export type GatedSpawnOptions = SpawnOptions & {
+  /**
+   * Trusted environment variables injected only at `exec` time after the gate
+   * has been placed in its cgroup and released. Never exposed to `/bin/sh`.
+   */
+  postGateEnv?: Readonly<Record<string, string>>;
+};
+
+export type GatedSpawnOptionsWithoutStdio = SpawnOptionsWithoutStdio & {
+  /**
+   * Trusted environment variables injected only at `exec` time after the gate
+   * has been placed in its cgroup and released. Never exposed to `/bin/sh`.
+   */
+  postGateEnv?: Readonly<Record<string, string>>;
+};
 
 /**
  * Shell-startup, option, and interpreter-loader variables stripped before
@@ -28,10 +45,12 @@ const GATED_SHELL_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
   ZDOTDIR: true,
   FPATH: true,
   GLOBIGNORE: true,
+  BUN_OPTIONS: true,
   NODE_OPTIONS: true,
   PYTHONSTARTUP: true,
   PERL5OPT: true,
   RUBYOPT: true,
+  GCONV_PATH: true,
 };
 
 export function sanitizeGatedSpawnEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
@@ -50,6 +69,20 @@ export function sanitizeGatedSpawnEnv(env: NodeJS.ProcessEnv | undefined): NodeJ
   return sanitized;
 }
 
+function formatPostGateEnvAssignments(
+  postGateEnv: Readonly<Record<string, string>> | undefined
+): string[] {
+  if (postGateEnv === undefined) return [];
+  const assignments: string[] = [];
+  for (const [key, value] of Object.entries(postGateEnv)) {
+    if (!POST_GATE_ENV_KEY.test(key) || value.includes('\0')) {
+      throw new Error(`Invalid post-gate environment variable: ${key}`);
+    }
+    assignments.push(`${key}=${value}`);
+  }
+  return assignments;
+}
+
 /**
  * Starts `command` behind a shell that waits for `start` on stdin, so the caller can move the
  * child into a cgroup before it execs or forks. `options.stdio` must make stdin a pipe; the
@@ -60,14 +93,28 @@ export function sanitizeGatedSpawnEnv(env: NodeJS.ProcessEnv | undefined): NodeJ
 export function spawnGated(
   command: string,
   args: string[],
-  options: SpawnOptionsWithoutStdio
+  options: GatedSpawnOptionsWithoutStdio
 ): ChildProcessWithoutNullStreams;
-export function spawnGated(command: string, args: string[], options: SpawnOptions): ChildProcess;
-export function spawnGated(command: string, args: string[], options: SpawnOptions): ChildProcess {
-  return spawn('/bin/sh', ['-c', GATE_SCRIPT, 'kilo-owned', command, ...args], {
-    ...options,
+export function spawnGated(
+  command: string,
+  args: string[],
+  options: GatedSpawnOptions
+): ChildProcess;
+export function spawnGated(
+  command: string,
+  args: string[],
+  options: GatedSpawnOptions
+): ChildProcess {
+  const { postGateEnv, ...spawnOptions } = options;
+  const assignments = formatPostGateEnvAssignments(postGateEnv);
+  const execArgs =
+    assignments.length > 0
+      ? ['/usr/bin/env', '--', ...assignments, command, ...args]
+      : [command, ...args];
+  return spawn('/bin/sh', ['-c', GATE_SCRIPT, 'kilo-owned', ...execArgs], {
+    ...spawnOptions,
     shell: false,
-    env: sanitizeGatedSpawnEnv(options.env),
+    env: sanitizeGatedSpawnEnv(spawnOptions.env),
   });
 }
 

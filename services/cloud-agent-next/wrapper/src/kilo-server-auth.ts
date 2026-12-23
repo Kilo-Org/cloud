@@ -79,6 +79,11 @@ const KILO_SERVER_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
   PYTHONSTARTUP: true,
   PERL5OPT: true,
   RUBYOPT: true,
+  GCONV_PATH: true,
+  SHINIT: true,
+  PS4: true,
+  FPATH: true,
+  GLOBIGNORE: true,
 };
 
 function shellSingleQuote(value: string): string {

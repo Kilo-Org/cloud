@@ -34,12 +34,11 @@ function isSafeArchiveSegment(name: string): boolean {
 
 function isTrustedDirectoryStat(
   stat: { isDirectory(): boolean; uid: number; mode: number } | undefined,
-  expectedUid: number | undefined,
-  rejectWorldWritable: boolean
+  expectedUid: number | undefined
 ): boolean {
   if (!stat?.isDirectory()) return false;
   if (expectedUid !== undefined && stat.uid !== expectedUid) return false;
-  if (rejectWorldWritable && (stat.mode & 0o002) !== 0) return false;
+  if ((stat.mode & 0o002) !== 0) return false;
   return true;
 }
 
@@ -78,20 +77,20 @@ async function logFiles(
   const native: LogFile[] = [];
   for (const root of homeRoots) {
     const rootStat = await lstat(root).catch(() => undefined);
-    if (!isTrustedDirectoryStat(rootStat, expectedUid, true)) continue;
+    if (!isTrustedDirectoryStat(rootStat, expectedUid)) continue;
     const homes = await readdir(root, { withFileTypes: true }).catch(() => []);
     for (const home of homes) {
       if (!home.isDirectory() || !isSafeArchiveSegment(home.name)) continue;
       const homeDir = path.join(root, home.name);
       const homeStat = await lstat(homeDir).catch(() => undefined);
-      if (!isTrustedDirectoryStat(homeStat, expectedUid, false)) continue;
+      if (!isTrustedDirectoryStat(homeStat, expectedUid)) continue;
       for (const runtime of ['kilo', 'kilo2']) {
         let directory = homeDir;
         let valid = true;
         for (const part of ['.local', 'share', runtime, 'log']) {
           directory = path.join(directory, part);
           const stat = await lstat(directory).catch(() => undefined);
-          if (!isTrustedDirectoryStat(stat, expectedUid, false)) {
+          if (!isTrustedDirectoryStat(stat, expectedUid)) {
             valid = false;
             break;
           }
@@ -120,7 +119,8 @@ async function logFiles(
 async function captureFile(
   filePath: string,
   maxBytes: number,
-  redact: (text: string) => string
+  redact: (text: string) => string,
+  expectedUid: number | undefined
 ): Promise<Buffer | undefined> {
   const file = await open(
     filePath,
@@ -130,6 +130,7 @@ async function captureFile(
   try {
     const stat = await file.stat();
     if (!stat.isFile()) return undefined;
+    if (expectedUid !== undefined && stat.uid !== expectedUid) return undefined;
     const start = Math.max(0, stat.size - maxBytes);
     const buffer = Buffer.alloc(Math.min(stat.size, maxBytes));
     const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
@@ -180,7 +181,12 @@ export async function collectControlFileLogArchive(input: {
       }
       const stagedPath = resolveStagedPath(stagingRoot, file.name);
       if (!stagedPath) continue;
-      const body = await captureFile(file.path, Math.min(MAX_FILE_BYTES, remaining), input.redact);
+      const body = await captureFile(
+        file.path,
+        Math.min(MAX_FILE_BYTES, remaining),
+        input.redact,
+        expectedUid
+      );
       if (!body) continue;
       input.signal.throwIfAborted();
       await mkdir(path.dirname(stagedPath), { recursive: true, mode: 0o700 });

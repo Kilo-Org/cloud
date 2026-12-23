@@ -34,6 +34,7 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
       PYTHONSTARTUP: '/tmp/evil.py',
       PERL5OPT: '-Mevil',
       RUBYOPT: '-revil',
+      GCONV_PATH: '/tmp/evil-gconv',
       LD_PRELOAD: '/tmp/evil.so',
       LD_LIBRARY_PATH: '/tmp/evil',
       LD_CUSTOM: '1',
@@ -44,7 +45,6 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
     expect(sanitized).toEqual({
       PATH: '/usr/local/bin:/usr/bin:/bin',
       HOME: '/home/worktree',
-      BUN_OPTIONS: '--preload=/home/worktree/.run/kilo-server-env-1/preload.cjs',
       SAFE_APP_VAR: 'kept',
     });
   });
@@ -98,5 +98,97 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
     expect(existsSync(startupMarker)).toBe(false);
     expect(existsSync(ps4Marker)).toBe(false);
     expect(existsSync(funcMarker)).toBe(false);
+  });
+
+  it('keeps trusted postGateEnv hidden from pre-gate /bin/sh and delivers it to the execd child', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'gated-spawn-postgate-'));
+    directories.push(root);
+    const untrustedScript = path.join(root, 'untrusted.sh');
+    const trustedBashEnv = path.join(root, 'trusted-bash-env.sh');
+    const trustedEnv = path.join(root, 'trusted-env.sh');
+    const untrustedMarker = path.join(root, 'untrusted-ran');
+    const preGateMarker = path.join(root, 'pre-gate-ran');
+    await writeFile(untrustedScript, `printf evil > ${JSON.stringify(untrustedMarker)}\n`);
+    await writeFile(
+      trustedBashEnv,
+      `HOOK_ACTIVE=yes\nprintf trusted > ${JSON.stringify(preGateMarker)}\n`
+    );
+    await writeFile(trustedEnv, `printf trusted > ${JSON.stringify(preGateMarker)}\n`);
+
+    // Before the gate releases, killing /bin/sh must not have executed either untrusted or postGateEnv hooks.
+    const gatedOnly = spawnGated('/bin/sh', ['-c', 'echo should-not-run'], {
+      stdio: 'pipe',
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        ENV: untrustedScript,
+        BASH_ENV: untrustedScript,
+      },
+      postGateEnv: {
+        BASH_ENV: trustedBashEnv,
+        ENV: trustedEnv,
+      },
+    });
+    const gatedOnlyClosed = Promise.withResolvers<number | null>();
+    gatedOnly.once('error', gatedOnlyClosed.reject);
+    gatedOnly.once('close', code => gatedOnlyClosed.resolve(code));
+    gatedOnly.stdin.end();
+    await gatedOnlyClosed.promise;
+    expect(existsSync(untrustedMarker)).toBe(false);
+    expect(existsSync(preGateMarker)).toBe(false);
+
+    // After the gate releases, the exec'd child receives trusted postGateEnv values verbatim (no shell expansion).
+    const expansionMarker = path.join(root, 'expansion-ran');
+    const literalValue = `$(touch ${expansionMarker})`;
+    const trustedBunOptions = '--preload=/home/worktree/.run/kilo-server-env-1/preload.cjs';
+    const child = spawnGated(
+      '/bin/sh',
+      [
+        '-c',
+        'hook=$(bash -c \'printf "%s" "${HOOK_ACTIVE-unset}"\'); printf "%s|%s|%s|%s|%s|%s" "$SAFE_VAR" "${BUN_OPTIONS-unset}" "${BASH_ENV-unset}" "${ENV-unset}" "${LITERAL-unset}" "$hook"',
+      ],
+      {
+        stdio: 'pipe',
+        env: {
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+          SAFE_VAR: 'kept',
+          BUN_OPTIONS: '--preload=/tmp/untrusted.cjs',
+          BASH_ENV: untrustedScript,
+          ENV: untrustedScript,
+        },
+        postGateEnv: {
+          BUN_OPTIONS: trustedBunOptions,
+          BASH_ENV: trustedBashEnv,
+          ENV: trustedEnv,
+          LITERAL: literalValue,
+        },
+      }
+    );
+
+    let stdout = '';
+    child.stdout.on('data', chunk => {
+      stdout += String(chunk);
+    });
+    const closed = Promise.withResolvers<number | null>();
+    child.once('error', closed.reject);
+    child.once('close', code => closed.resolve(code));
+
+    releaseGate(child.stdin);
+    child.stdin.end();
+
+    const code = await closed.promise;
+    expect(code).toBe(0);
+    expect(stdout).toBe(
+      `kept|${trustedBunOptions}|${trustedBashEnv}|${trustedEnv}|${literalValue}|yes`
+    );
+    expect(existsSync(untrustedMarker)).toBe(false);
+    expect(existsSync(preGateMarker)).toBe(true);
+    expect(existsSync(expansionMarker)).toBe(false);
+
+    expect(() =>
+      spawnGated('/bin/sh', ['-c', 'true'], {
+        stdio: 'pipe',
+        postGateEnv: { '-u': 'PATH' },
+      })
+    ).toThrow('Invalid post-gate environment variable');
   });
 });

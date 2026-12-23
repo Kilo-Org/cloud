@@ -187,6 +187,11 @@ export const EXECUTION_RESERVED_ENV_VARS = [
   'PYTHONSTARTUP',
   'PERL5OPT',
   'RUBYOPT',
+  'GCONV_PATH',
+  'SHINIT',
+  'PS4',
+  'FPATH',
+  'GLOBIGNORE',
   'PATH',
 ] as const;
 

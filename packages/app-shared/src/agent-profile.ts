@@ -267,6 +267,11 @@ export const RESERVED_ENVIRONMENT_KEY_NAMES = [
   'PYTHONSTARTUP',
   'PERL5OPT',
   'RUBYOPT',
+  'GCONV_PATH',
+  'SHINIT',
+  'PS4',
+  'FPATH',
+  'GLOBIGNORE',
   'PATH',
 ] as const;
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
-import type { CouncilSpecialist } from '@kilocode/db/schema-types';
+import {
+  COUNCIL_BLOCKING_SEVERITY,
+  COUNCIL_FINDING_SEVERITIES,
+  type CouncilSpecialist,
+} from '@kilocode/db/schema-types';
 import { COUNCIL_RESULT_MARKER_TAG } from '@kilocode/worker-utils/code-review-council';
 import {
   buildCouncilOrchestratorPrompt,
@@ -91,7 +95,10 @@ describe('buildCouncilOrchestratorPrompt', () => {
       aggregationStrategy: 'majority',
     });
 
+    const severityList = COUNCIL_FINDING_SEVERITIES.join('|');
     expect(prompt).toContain(COUNCIL_RESULT_MARKER_TAG);
+    expect(prompt).toContain(`"severity":"${severityList}"`);
+    expect(prompt).toContain(`each severity MUST be one of ${severityList}`);
     expect(prompt).toContain('subagent_type "security"');
     expect(prompt).toContain('subagent_type "performance"');
     expect(prompt).toContain('BASE REVIEW CONTEXT');
@@ -168,10 +175,32 @@ describe('buildSpecialistAgentPrompt', () => {
     const prompt = buildSpecialistAgentPrompt(specialist({ id: 'security', name: 'Security' }));
     expect(prompt).toContain('security concerns');
     expect(prompt).toContain('"findings"');
-    expect(prompt).toContain('critical|warning|suggestion|nitpick');
+    expect(prompt).toContain(`"severity":"${COUNCIL_FINDING_SEVERITIES.join('|')}"`);
     // The specialist must NOT vote — the vote is code-derived from severities.
     expect(prompt).toContain('Do NOT cast a vote');
     expect(prompt).not.toContain('"vote"');
+  });
+
+  it('derives the severity scale and merge-blocking rule from canonical constants', () => {
+    const prompt = buildSpecialistAgentPrompt(specialist({ id: 'security', name: 'Security' }));
+    const guidanceLines = COUNCIL_FINDING_SEVERITIES.map(severity =>
+      prompt.split('\n').find(line => line.startsWith(`- ${severity} — `))
+    );
+
+    expect(guidanceLines.every(Boolean)).toBe(true);
+    const blockingLines = guidanceLines.filter(line => line?.includes('blocks a merge'));
+    expect(blockingLines).toHaveLength(1);
+    expect(blockingLines[0]).toContain(`- ${COUNCIL_BLOCKING_SEVERITY} — `);
+
+    for (const [index, severity] of COUNCIL_FINDING_SEVERITIES.entries()) {
+      const line = guidanceLines[index] ?? '';
+      if (severity === COUNCIL_BLOCKING_SEVERITY) {
+        expect(line).toContain('This is the ONLY severity that blocks a merge');
+      } else {
+        expect(line).toContain('non-blocking');
+        expect(line).not.toContain('blocks a merge');
+      }
+    }
   });
 
   it('bounds the specialist: read-only, diff-scoped, and convergent (no runaway loop)', () => {

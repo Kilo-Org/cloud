@@ -1,11 +1,17 @@
 import 'server-only';
 
-import type { CouncilAggregationStrategy, CouncilSpecialist } from '@kilocode/db/schema-types';
+import {
+  COUNCIL_FINDING_SEVERITIES,
+  type CouncilAggregationStrategy,
+  type CouncilFindingSeverity,
+  type CouncilSpecialist,
+} from '@kilocode/db/schema-types';
 import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import {
   COUNCIL_RESULT_MARKER_TAG,
   formatAggregationStrategy,
+  isBlockingSeverity,
 } from '@kilocode/worker-utils/code-review-council';
 
 /**
@@ -20,6 +26,26 @@ import {
  * in local development. The machine-readable manifest contract below is the load-bearing
  * part and must stay in sync with `CouncilResultManifestSchema` / `parseCouncilResultManifest`.
  */
+
+const SEVERITY_LIST = COUNCIL_FINDING_SEVERITIES.join('|');
+
+/** Descriptions keyed by canonical severity so adding/reordering the scale cannot omit a label. */
+const SEVERITY_DESCRIPTIONS: Record<CouncilFindingSeverity, string> = {
+  critical: 'a genuinely blocking problem in your lens.',
+  warning: 'a real but non-blocking concern.',
+  suggestion: 'an optional, non-blocking improvement.',
+  nitpick: 'a trivial or stylistic, non-blocking nit.',
+};
+
+function formatSeverityGuidance(): string {
+  return COUNCIL_FINDING_SEVERITIES.map(severity => {
+    const description = SEVERITY_DESCRIPTIONS[severity];
+    if (isBlockingSeverity(severity)) {
+      return `- ${severity} — ${description} This is the ONLY severity that blocks a merge, so use it only for issues that should truly stop the change.`;
+    }
+    return `- ${severity} — ${description}`;
+  }).join('\n');
+}
 
 /** Per-specialist sub-agent prompt: review only through this specialist's lens. */
 export function buildSpecialistAgentPrompt(specialist: CouncilSpecialist): string {
@@ -39,17 +65,13 @@ export function buildSpecialistAgentPrompt(specialist: CouncilSpecialist): strin
     '  re-analyze — once you have reviewed the changes through your lens, report and STOP.',
     '',
     'Report back to the coordinator with a single JSON object (no prose) of the form:',
-    '{"model":"<the exact model slug you are running as>","findings":[{"path":"...","line":<number|null>,"severity":"critical|warning|suggestion|nitpick","rationale":"..."}]}',
+    `{"model":"<the exact model slug you are running as>","findings":[{"path":"...","line":<number|null>,"severity":"${SEVERITY_LIST}","rationale":"..."}]}`,
     '',
     'Set "model" to the concrete model you are actually running as (not an "auto" alias);',
     'omit the field if you cannot determine it.',
     '',
     'Severity — assign EXACTLY one per finding from this fixed scale:',
-    '- critical — a genuinely blocking problem in your lens. This is the ONLY severity that',
-    '  blocks a merge, so use it only for issues that should truly stop the change.',
-    '- warning — a real but non-blocking concern.',
-    '- suggestion — an optional improvement.',
-    '- nitpick — trivial or stylistic.',
+    formatSeverityGuidance(),
     '',
     'Report ONLY issues within your lens. Do NOT cast a vote or state any overall verdict —',
     'our system computes the vote and decision from your findings. ALWAYS include the',
@@ -126,12 +148,12 @@ export function buildCouncilOrchestratorPrompt(params: {
     'own line in your final message, verbatim on a line by itself. It does NOT need to be',
     'the very last line — if any other trailing markers are required, they may follow it:',
     '',
-    `<!-- ${COUNCIL_RESULT_MARKER_TAG} {"specialists":[{"specialistId":"<id>","model":"<model the specialist reported, or omit>","findings":[{"path":"<path>","line":<number|null>,"severity":"critical|warning|suggestion|nitpick","rationale":"<text>"}]}]} -->`,
+    `<!-- ${COUNCIL_RESULT_MARKER_TAG} {"specialists":[{"specialistId":"<id>","model":"<model the specialist reported, or omit>","findings":[{"path":"<path>","line":<number|null>,"severity":"${SEVERITY_LIST}","rationale":"<text>"}]}]} -->`,
     '',
     'Include one entry per specialist, using the subagent_type as its specialistId, and',
     "pass through each specialist's findings (with their severity) AND reported model",
     'verbatim. EVERY entry MUST include a "findings" array (use [] for a specialist that',
-    'found nothing), and each severity MUST be one of critical|warning|suggestion|nitpick.',
+    `found nothing), and each severity MUST be one of ${SEVERITY_LIST}.`,
     'Omit the model field for a specialist that did not report one. Do NOT include',
     'any vote, decision, or verdict — our system derives the votes from the severities and',
     'computes the decision (with coverage checks); a model-authored verdict could contradict it.',

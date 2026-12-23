@@ -2006,12 +2006,26 @@ test('a stray or unproxied DNS record in the dedicated zone pages through watch'
   assert.match(unproxiedOut.payload, /is not proxied/);
 });
 
-test('apex NS and SOA records stay quiet beside a proxied watched hostname', async () => {
+test('apex NS, SOA and allowlisted CAA records stay quiet beside a proxied watched hostname', async () => {
   for (const type of ['A', 'AAAA', 'CNAME']) {
     const stub = stubFetch({
       dnsRecords: [
         { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
         { id: 'dns-soa', name: 'kilo-sts.dev', type: 'SOA', proxied: false },
+        {
+          id: 'dns-caa-1',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "letsencrypt.org"',
+          proxied: false,
+        },
+        {
+          id: 'dns-caa-2',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "pki.goog"',
+          proxied: false,
+        },
         { id: 'dns-sts', name: STS_HOSTNAME, type, proxied: true },
       ],
     });
@@ -2021,7 +2035,7 @@ test('apex NS and SOA records stay quiet beside a proxied watched hostname', asy
   }
 });
 
-test('a non-apex NS record is a dns-record finding while apex NS and SOA stay clean', () => {
+test('non-apex NS/CAA and unexpected apex CAA records are findings while allowlisted apex records stay clean', () => {
   const base = {
     routes: null,
     domains: null,
@@ -2037,26 +2051,82 @@ test('a non-apex NS record is a dns-record finding while apex NS and SOA stay cl
       dnsRecords: [
         { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
         { id: 'dns-soa', name: 'kilo-sts.dev', type: 'SOA', proxied: false },
+        {
+          id: 'dns-caa',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "letsencrypt.org"',
+          proxied: false,
+        },
         { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
       ],
       wafRules: [],
     },
   });
   assert.deepEqual(apex, []);
-  const delegated = integrityFindings({
+  const unexpected = integrityFindings({
     ...base,
     zone: {
       dnsRecords: [
         { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
         { id: 'dns-sub-ns', name: 'sub.kilo-sts.dev', type: 'NS', proxied: false },
+        {
+          id: 'dns-sub-caa',
+          name: 'sub.kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "letsencrypt.org"',
+          proxied: false,
+        },
+        {
+          id: 'dns-apex-caa-deny',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue ";"',
+          proxied: false,
+        },
         { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
       ],
       wafRules: [],
     },
   });
-  assert.equal(delegated.length, 1);
-  assert.equal(delegated[0].kind, 'dns-record');
-  assert.match(delegated[0].message, /sub\.kilo-sts\.dev/);
+  assert.equal(unexpected.length, 3);
+  assert.equal(unexpected[0].kind, 'dns-record');
+  assert.match(unexpected[0].message, /sub\.kilo-sts\.dev/);
+  assert.equal(unexpected[1].kind, 'dns-record');
+  assert.match(unexpected[1].message, /sub\.kilo-sts\.dev/);
+  assert.equal(unexpected[2].kind, 'dns-record');
+  assert.match(unexpected[2].message, /dns-apex-caa-deny/);
+});
+
+test('integrity finding messages over 120 chars are not truncated mid-sentence and chunk across Slack blocks', async () => {
+  const strayRecords = Array.from({ length: 22 }, (_, i) => ({
+    id: `4b5950d34345ecbff052e55ad8281c${String(i).padStart(2, '0')}`,
+    name: `stray-${i}.kilo-sts.dev`,
+    type: 'A',
+    proxied: true,
+  }));
+  const stub = stubFetch({
+    dnsRecords: [...strayRecords, { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '22');
+  const payload = JSON.parse(outputs.payload);
+  const sectionBlocks = payload.blocks.filter(b => b.type === 'section');
+  assert.ok(sectionBlocks.length >= 4, 'expected findings to split across multiple section blocks');
+  for (const block of sectionBlocks) {
+    assert.ok(
+      block.text.text.length <= 3000,
+      `section block exceeded 3000 chars: ${block.text.text.length}`
+    );
+  }
+  assert.match(
+    outputs.payload,
+    /DNS record stray-0\.kilo-sts\.dev \(id 4b5950d34345ecbff052e55ad8281c00\) exists in the dedicated STS zone of sts\.kilo-sts\.dev; only that hostname may/
+  );
+  assert.match(
+    outputs.payload,
+    /DNS record stray-21\.kilo-sts\.dev \(id 4b5950d34345ecbff052e55ad8281c21\) exists in the dedicated STS zone of sts\.kilo-sts\.dev; only that hostname may/
+  );
 });
 
 test('STS_WATCH_ZONE_ID pointing at the retired shared zone fails closed', async () => {

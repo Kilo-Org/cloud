@@ -33,6 +33,8 @@ export const STS_HOSTNAME = 'sts.kilo-sts.dev';
 export const KILO_STS_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
 const RETIRED_SHARED_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
 const DEDICATED_ZONE_APEX = 'kilo-sts.dev';
+const ALLOWED_APEX_CAA_CONTENTS = new Set(['0 issue "letsencrypt.org"', '0 issue "pki.goog"']);
+const SLACK_SECTION_MAX_CHARS = 2900;
 export const PINNED_STS_SCRIPT_TAG = '1c85818c62ee49379f27b2592db9330a';
 /** Minted STS deploy tokens are named `sts-<environment>-<workload>-<run>-<slot>` and always expire. */
 const STS_TOKEN_NAME_PREFIXES = ['sts-production-', 'sts-staging-'];
@@ -328,13 +330,13 @@ export function unexpectedDeployments(deployments, spans, since) {
 }
 
 /** Cloudflare-supplied text for a Slack mrkdwn field: no markup, no code-span breakout. */
-export function escapeMrkdwn(value) {
+export function escapeMrkdwn(value, maxLength = 120) {
   return String(value ?? 'unknown')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/[`*_~]/g, '')
-    .slice(0, 120);
+    .slice(0, maxLength);
 }
 
 /** A ledger-safe, stable part of an integrity key, derived from Cloudflare-supplied text. */
@@ -419,11 +421,20 @@ export function integrityFindings({
     let hasRecord = false;
     for (const record of zone.dnsRecords ?? []) {
       // Cloudflare always lists the apex NS and SOA records; they can never be proxied and
-      // name the zone, not a stray hostname, so they are not findings. A non-apex NS record
-      // delegates a subdomain away, so only the apex is exempt.
+      // name the zone, not a stray hostname, so they are not findings. Allowlisted apex CAA
+      // records restrict which CAs may issue certificates for the zone; unexpected apex CAA
+      // values or any non-apex NS/CAA record still raise a finding.
+      const normalizedName = record.name.toLowerCase().replace(/\.$/, '');
       if (
-        (record.type === 'NS' || record.type === 'SOA') &&
-        record.name.toLowerCase().replace(/\.$/, '') === DEDICATED_ZONE_APEX
+        normalizedName === DEDICATED_ZONE_APEX &&
+        (record.type === 'NS' ||
+          record.type === 'SOA' ||
+          (record.type === 'CAA' &&
+            ALLOWED_APEX_CAA_CONTENTS.has(
+              String(record.content ?? '')
+                .trim()
+                .toLowerCase()
+            )))
       )
         continue;
       if (
@@ -520,7 +531,7 @@ export function slackPayload({ found, clamped, clampReason, since, integrity = [
     const by = deployment.annotations?.['workers/triggered_by'];
     return `• ${script} deployment ${escapeMrkdwn(deployment.id)} at ${escapeMrkdwn(deployment.created_on)}, source ${escapeMrkdwn(deployment.source)}, triggered by ${escapeMrkdwn(by)}`;
   });
-  for (const finding of integrity) lines.push(`• ${escapeMrkdwn(finding.message)}`);
+  for (const finding of integrity) lines.push(`• ${escapeMrkdwn(finding.message, 300)}`);
   if (clamped) {
     const why =
       clampReason === 'exhausted'
@@ -544,11 +555,23 @@ export function slackPayload({ found, clamped, clampReason, since, integrity = [
       : integrity.length > 0
         ? `First action: compare each finding with the Cloudflare dashboard (Workers routes and Custom Domains of the kiloapps.io zone, the sts script tag, and account API tokens) and contact the STS incident owner immediately if it does not match. Containment is the incident owner's decision. Runbook: <${UNEXPECTED_DEPLOY_RUNBOOK}|unexpected STS deployment>`
         : `First action: compare the \`sts\` and \`sts-staging\` deployments before ${new Date(since).toISOString()} in the Cloudflare dashboard with the \`Deploy services/sts\` jobs of that window. Only ${DEPLOY_OWNER} may deploy STS. Runbook: <${WATCH_STALE_RUNBOOK}|watch coverage loss>`;
+  const bodyBlocks = [];
+  let current = text;
+  for (const line of lines) {
+    const candidate = `${current}\n${line}`;
+    if (candidate.length > SLACK_SECTION_MAX_CHARS && current.length > 0) {
+      bodyBlocks.push({ type: 'section', text: { type: 'mrkdwn', text: current } });
+      current = line;
+    } else {
+      current = candidate;
+    }
+  }
+  bodyBlocks.push({ type: 'section', text: { type: 'mrkdwn', text: current } });
   return {
     text,
     blocks: [
       { type: 'header', text: { type: 'plain_text', text: 'STS deployment watch' } },
-      { type: 'section', text: { type: 'mrkdwn', text: `${text}\n${lines.join('\n')}` } },
+      ...bodyBlocks,
       { type: 'section', text: { type: 'mrkdwn', text: nextStep } },
       { type: 'section', text: { type: 'mrkdwn', text: `<${runUrl}|Watch run>` } },
     ],

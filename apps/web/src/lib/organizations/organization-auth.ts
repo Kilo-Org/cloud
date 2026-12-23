@@ -8,7 +8,6 @@ import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -22,6 +21,7 @@ import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.s
 import type { CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
+  assertOrganizationSso,
   effectiveMembershipRole,
   organizationRestAccessContext,
   resolveOrganizationAccessAndFetchOrg,
@@ -69,7 +69,7 @@ type MembershipSso =
   | { status: 'not_required' | 'misconfigured' }
   | { status: 'required'; workosOrganizationId: string };
 
-type AuthorizedOrgData = {
+export type AuthorizedOrgData = {
   user: UserWithRole;
   organization: Organization;
   access: OrganizationAccess;
@@ -274,26 +274,35 @@ export async function getAuthorizedOrgContext(
     };
   }
 
-  // A verified interactive UTS user bearer answers to the path organization's live SSO policy. A
-  // personal bearer carries no organization, so this route, which resolves the target from its
-  // path rather than from the credential, applies it once membership admits the caller; a workload
-  // or delegated bearer carries no marker and keeps its grant-based admission. A failed policy
-  // read is retryable, never open.
-  const ssoRefusal = async (): Promise<DataOrNextError<AuthorizedOrgData> | null> => {
-    if (auth.userBearerFamily !== 'uts' || auth.utsInteractiveSso === undefined) return null;
-    let admitted: boolean;
+  // Every interactive credential - an interactive UTS user sign-in or a browser session (legacy
+  // NextAuth or UTS) - answers to the target organization's live SSO policy once membership
+  // admits the caller. Workload and delegated credentials carry no interactive marker and keep
+  // their grant-based admission. A failed policy read is retryable, never open.
+  const ssoRefusal = async (
+    targetOrganizationId: string
+  ): Promise<DataOrNextError<AuthorizedOrgData> | null> => {
+    const restContext = organizationRestAccessContext(auth, {
+      // The membership SSO check reads only the verified credential provenance;
+      // headers are not needed and may be unavailable outside a request scope.
+      headers: options.requestHeaders ?? new Headers(),
+      method: requestMethod,
+      surface: auditSurface,
+    });
+    const browserSessionSsoRequired = restContext.browserSso !== undefined;
     try {
-      admitted = await admitsInteractiveOrganizationCredential(db, {
-        organizationId,
-        amr: auth.utsInteractiveSso.amr,
-        ...(auth.signedOrganizationId !== undefined && {
-          tokenOrganizationId: auth.signedOrganizationId,
-        }),
-        ...(auth.utsInteractiveSso.ssoOrganizationId !== undefined && {
-          ssoOrganizationId: auth.utsInteractiveSso.ssoOrganizationId,
-        }),
-      });
-    } catch {
+      await assertOrganizationSso(restContext, targetOrganizationId, db);
+      return null;
+    } catch (error) {
+      if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+        return {
+          success: false,
+          nextResponse: NextResponse.json(
+            { error: 'sso_required' },
+            { status: 403, headers: { 'cache-control': 'no-store' } }
+          ),
+          ...(browserSessionSsoRequired ? { browserSessionSsoRequired: true as const } : {}),
+        };
+      }
       return {
         success: false,
         nextResponse: NextResponse.json(
@@ -302,14 +311,6 @@ export async function getAuthorizedOrgContext(
         ),
       };
     }
-    if (admitted) return null;
-    return {
-      success: false,
-      nextResponse: NextResponse.json(
-        { error: 'sso_required' },
-        { status: 403, headers: { 'cache-control': 'no-store' } }
-      ),
-    };
   };
 
   // A qualifying membership authorizes on its own, staff included, and never
@@ -330,7 +331,7 @@ export async function getAuthorizedOrgContext(
     );
     const membership = direct ?? memberRows.find(row => row.role === memberRole);
     if (membership) {
-      const refusal = await ssoRefusal();
+      const refusal = await ssoRefusal(membership.organization.id);
       if (refusal !== null) return refusal;
       return successResult({
         data: {

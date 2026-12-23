@@ -79,7 +79,12 @@ function writeMetadata(
 function writeMultipartParts(
   root: string,
   name: string,
-  parts: Array<{ partNumber: number; blobId: string; objectKey: string }>
+  parts: Array<{
+    partNumber: number;
+    blobId: string;
+    objectKey: string | null;
+    uploadId?: string;
+  }>
 ): void {
   const db = new DatabaseSync(join(root, 'miniflare-R2BucketObject', name));
   try {
@@ -87,7 +92,7 @@ function writeMultipartParts(
       'INSERT INTO _mf_multipart_parts (upload_id, part_number, blob_id, object_key) VALUES (?, ?, ?, ?)'
     );
     for (const part of parts) {
-      insertPart.run('upload-id', part.partNumber, part.blobId, part.objectKey);
+      insertPart.run(part.uploadId ?? 'upload-id', part.partNumber, part.blobId, part.objectKey);
     }
   } finally {
     db.close();
@@ -166,6 +171,102 @@ describe('readArchive', () => {
     expect(result.objects).toBe(1);
     expect(result.conflicts).toBe(0);
     expect(result.archived.get('uts:development:0')?.get(1)).toBe(batch.events[0]?.id);
+  });
+
+  it('reassembles multiple multipart objects using only parts scoped to each object key', () => {
+    const root = makeRoot();
+    const event = batch.events[0]!;
+    const firstBatch = {
+      ...batch,
+      stream: 'uts:first:0',
+      fromSeq: 1,
+      toSeq: 2,
+      events: [
+        { ...event, id: testEventId(1) },
+        { ...event, id: testEventId(2) },
+      ],
+    };
+    const secondBatch = {
+      ...batch,
+      stream: 'uts:second:0',
+      fromSeq: 5,
+      toSeq: 6,
+      events: [
+        { ...event, id: testEventId(5) },
+        { ...event, id: testEventId(6) },
+      ],
+    };
+    const firstKey = 'streams/uts:first:0/batches/multipart.gz';
+    const secondKey = 'streams/uts:second:0/batches/multipart.gz';
+    const zeroPartsKey = 'streams/uts:empty:0/batches/zero-parts.gz';
+
+    const split = (gzipped: Buffer, sizes: number[]): Buffer[] => {
+      const chunks: Buffer[] = [];
+      let offset = 0;
+      for (const size of sizes) {
+        chunks.push(gzipped.subarray(offset, offset + size));
+        offset += size;
+      }
+      chunks.push(gzipped.subarray(offset));
+      return chunks;
+    };
+    const firstGzip = gzipSync(JSON.stringify(firstBatch));
+    const firstCut = Math.floor(firstGzip.length / 3);
+    const [firstPartA, firstPartB, firstPartC] = split(firstGzip, [firstCut, firstCut]);
+    const secondGzip = gzipSync(JSON.stringify(secondBatch));
+    const secondCut = Math.floor(secondGzip.length / 2);
+    const [secondPartA, secondPartB] = split(secondGzip, [secondCut]);
+
+    writeRawBlob(root, 'probe-bucket', 'first-part-1', firstPartA!);
+    writeRawBlob(root, 'probe-bucket', 'first-part-2', firstPartB!);
+    writeRawBlob(root, 'probe-bucket', 'first-part-3', firstPartC!);
+    writeRawBlob(root, 'probe-bucket', 'second-part-1', secondPartA!);
+    writeRawBlob(root, 'probe-bucket', 'second-part-2', secondPartB!);
+    writeBlob(root, 'probe-bucket', 'dead-letter-part', {
+      ...batch,
+      stream: 'uts:dead:0',
+    });
+    writeRawBlob(root, 'probe-bucket', 'uncommitted-part', 'uncommitted-payload');
+
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: firstKey, blobId: null },
+      { key: secondKey, blobId: null },
+      { key: zeroPartsKey, blobId: null },
+    ]);
+    writeMultipartParts(root, 'fixture-r2-object.sqlite', [
+      { uploadId: 'upload-first', partNumber: 3, blobId: 'first-part-3', objectKey: firstKey },
+      { uploadId: 'upload-first', partNumber: 1, blobId: 'first-part-1', objectKey: firstKey },
+      { uploadId: 'upload-first', partNumber: 2, blobId: 'first-part-2', objectKey: firstKey },
+      { uploadId: 'upload-second', partNumber: 2, blobId: 'second-part-2', objectKey: secondKey },
+      { uploadId: 'upload-second', partNumber: 1, blobId: 'second-part-1', objectKey: secondKey },
+      {
+        uploadId: 'upload-dead',
+        partNumber: 1,
+        blobId: 'dead-letter-part',
+        objectKey: 'dead-letter/uts:first:0/message.gz',
+      },
+      {
+        uploadId: 'upload-pending',
+        partNumber: 1,
+        blobId: 'uncommitted-part',
+        objectKey: null,
+      },
+    ]);
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(2);
+    expect(result.conflicts).toBe(0);
+    expect([...result.archived.keys()].sort()).toEqual(['uts:first:0', 'uts:second:0']);
+    expect(result.archived.get('uts:empty:0')).toBeUndefined();
+    expect([...result.archived.get('uts:first:0')!.entries()]).toEqual([
+      [1, testEventId(1)],
+      [2, testEventId(2)],
+    ]);
+    expect([...result.archived.get('uts:second:0')!.entries()]).toEqual([
+      [5, testEventId(5)],
+      [6, testEventId(6)],
+    ]);
   });
 
   it('reads a strict legacy ArchivedBatchSchema envelope and counts its events', () => {

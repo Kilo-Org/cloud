@@ -14,8 +14,10 @@ import {
   activeJwksFailure,
   canForceRefreshJwks,
   clearCanonicalJwksCache,
+  currentJwksCommitSeq,
   loadIssuerJwks,
   peekJwks,
+  peekJwksCommitSeq,
   type IssuerCacheEvent,
   type IssuerJwksLoadResult,
   type JwkKey,
@@ -322,7 +324,7 @@ export async function fetchIssuerJwksWithStatus(
   };
 
   let joinedLeader = false;
-  let joinedSnapshot: { jwksUri: string; generation: number } | null = null;
+  let joinedCommitSeq: number | null = null;
   let joinPolls = DISCOVERY_INFLIGHT_MAX_POLLS;
   const joinDeadline = Date.now() + DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS;
 
@@ -330,16 +332,20 @@ export async function fetchIssuerJwksWithStatus(
     cached: DiscoveryMetadata | undefined,
     result: IssuerJwksResult
   ): IssuerJwksResult => {
-    if (!joinedLeader || result.refreshed || cached === undefined || cached.jwksUri === '') {
+    if (
+      !joinedLeader ||
+      joinedCommitSeq === null ||
+      result.refreshed ||
+      cached === undefined ||
+      cached.jwksUri === ''
+    ) {
       return result;
     }
-    const snapshot = peekJwks(cached.jwksUri);
-    if (snapshot.keys === null) return result;
-    const committed =
-      joinedSnapshot === null ||
-      joinedSnapshot.jwksUri !== cached.jwksUri ||
-      joinedSnapshot.generation !== snapshot.generation;
-    return committed ? { ...result, refreshed: true } : result;
+    // Only report fresh keys when the canonical key set this result serves was committed after
+    // this call joined the leader (the leader may have only fetched discovery metadata and hit a
+    // key set that was already fresh).
+    const committedAfterJoin = peekJwksCommitSeq(cached.jwksUri) > joinedCommitSeq;
+    return committedAfterJoin ? { ...result, refreshed: true } : result;
   };
 
   for (;;) {
@@ -399,9 +405,7 @@ export async function fetchIssuerJwksWithStatus(
       if (nowMs >= joinDeadline || joinPolls <= 0) break;
       if (!joinedLeader) {
         joinedLeader = true;
-        const jwksUri = cached !== undefined && cached.jwksUri !== '' ? cached.jwksUri : null;
-        joinedSnapshot =
-          jwksUri === null ? null : { jwksUri, generation: peekJwks(jwksUri).generation };
+        joinedCommitSeq = currentJwksCommitSeq();
       }
       joinPolls -= 1;
       waited = true;

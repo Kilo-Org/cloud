@@ -375,7 +375,10 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     releaseDiscovery.resolve();
 
     const results = await Promise.all([leader, ...followers]);
-    for (const result of results) expect(result.jwks.keys).toEqual([key]);
+    for (const result of results) {
+      expect(result.jwks.keys).toEqual([key]);
+      expect(result.refreshed).toBe(true);
+    }
     expect(discoveryCalls).toBe(1);
     expect(jwksCalls).toBe(1);
   });

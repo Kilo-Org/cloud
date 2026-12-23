@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { POST } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { User } from '@kilocode/db/schema';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  revokeWebSessionById,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
+import { revokeStepUpProofsForSession } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   endBrowserSession,
   readBrowserSession,
@@ -556,6 +560,50 @@ test('an unconfirmed initial-binding legacy sign-out keeps the pepper and every 
   expect(await confirmed.json()).toEqual({ status: 'ended' });
   expect(confirmed.headers.getSetCookie()).toEqual(expectedCookies);
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('local legacy sign-out revokes the named session and its proofs before clearing cookies', async () => {
+  const legacyCookie = '__Secure-next-auth.session-token=legacy-fixture';
+  const cookie = `${legacyCookie}; __Host-kilo-web-binding-${bindingHash}=${originalBinding}`;
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'initial',
+    authority: { ...authority, state: 'initial', user_id: null, family: null },
+  });
+  const webSessionId = 'local-session-fixture';
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user: oldUser,
+    webSessionId,
+    webSessionPepper: null,
+    authFailedResponse: null,
+  } as never);
+  jest
+    .mocked(revokeWebSessionById)
+    .mockRejectedValueOnce(new Error('Revocation store unavailable'));
+
+  const retry = await call({ action: 'prepare', revokeAllBrowsers: false }, cookie);
+  expect(retry.status).toBe(503);
+  expect(await retry.json()).toEqual({ status: 'retry' });
+  expect(retry.headers.getSetCookie()).toEqual([]);
+  expect(recordAuthEvent).not.toHaveBeenCalled();
+
+  const ended = await call({ action: 'prepare', revokeAllBrowsers: false }, cookie);
+  expect(ended.status).toBe(200);
+  expect(ended.headers.getSetCookie()).toEqual([
+    '__Secure-next-auth.session-token=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
+  ]);
+  expect(revokeWebSessionById).toHaveBeenLastCalledWith(
+    oldUser.id,
+    webSessionId,
+    expect.any(Date),
+    expect.anything()
+  );
+  expect(revokeStepUpProofsForSession).toHaveBeenCalledWith(
+    oldUser.id,
+    webSessionId,
+    'session_revoked',
+    jest.mocked(revokeWebSessionById).mock.lastCall?.[3]
+  );
+  expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
 test('an unregistered deployment returns 404 without mutating state', async () => {

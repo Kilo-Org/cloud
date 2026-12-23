@@ -6,6 +6,7 @@ import {
   countAdmissionCondition,
   KeyCollisionError,
   persistAttestedKey,
+  PlayIntegrityCallerRateLimitError,
   PlayIntegrityDecodeBudgetExhaustedError,
   reportAttestedKeyCollision,
   requireAdmissionPayload,
@@ -19,6 +20,7 @@ export type NativeAdmissionEvaluation =
   | { kind: 'absent' }
   | { kind: 'verified'; verification: VerifyAdmissionOk }
   | { kind: 'refused'; errorCode: string; recovery?: AdmissionRecoveryHint }
+  | { kind: 'rate_limited'; retryAfterSeconds: number }
   | { kind: 'budget_exhausted'; retryAfterSeconds: number }
   | { kind: 'unavailable' };
 
@@ -32,6 +34,8 @@ export type NativeAdmissionEvaluationOptions = {
    * GrapheneOS and other non-Play-Integrity Android builds) can still sign in.
    */
   allowAbsent?: boolean;
+  /** Platform-observed caller address for per-caller Play Integrity capping. */
+  callerAddress?: string;
 };
 
 export type NativeAdmissionOutcome =
@@ -42,7 +46,11 @@ export type NativeAdmissionGateOptions = {
   /** Mobile admission telemetry; only the native token route records it. */
   telemetry?: Pick<
     NativeTokenTelemetry,
-    'admissionMissing' | 'admissionRefused' | 'admissionPassed' | 'admissionProviderFault'
+    | 'addressRateLimited'
+    | 'admissionMissing'
+    | 'admissionRefused'
+    | 'admissionPassed'
+    | 'admissionProviderFault'
   >;
   /**
    * Passes a refusal's recovery hint to the client. Set by the routes whose
@@ -51,6 +59,8 @@ export type NativeAdmissionGateOptions = {
    * the bare error code.
    */
   recovery?: boolean;
+  /** Platform-observed caller address for per-caller Play Integrity capping. */
+  callerAddress?: string;
 };
 
 /**
@@ -63,7 +73,7 @@ export type NativeAdmissionGateOptions = {
  */
 export async function evaluateNativeAdmission(
   rawBody: unknown,
-  { telemetry, allowAbsent = false }: NativeAdmissionEvaluationOptions = {}
+  { telemetry, allowAbsent = false, callerAddress }: NativeAdmissionEvaluationOptions = {}
 ): Promise<NativeAdmissionEvaluation> {
   const admission =
     typeof rawBody === 'object' && rawBody !== null && 'admission' in rawBody
@@ -80,7 +90,10 @@ export async function evaluateNativeAdmission(
   }
 
   try {
-    const verified = await verifyAdmissionAsync(payload);
+    const verified =
+      callerAddress !== undefined
+        ? await verifyAdmissionAsync(payload, { callerAddress })
+        : await verifyAdmissionAsync(payload);
     if (!verified.ok) {
       countAdmissionCondition('native_admission_refused');
       telemetry?.admissionRefused(verified.detail);
@@ -103,6 +116,13 @@ export async function evaluateNativeAdmission(
       reportAttestedKeyCollision();
       return { kind: 'refused', errorCode: ADMISSION_REQUIRED };
     }
+    if (error instanceof PlayIntegrityCallerRateLimitError) {
+      // This caller spent its per-caller Play Integrity decode cap before the
+      // global daily budget was touched: a retryable 429, never a refusal of
+      // the device or a server-wide outage.
+      telemetry?.addressRateLimited();
+      return { kind: 'rate_limited', retryAfterSeconds: error.retryAfterSeconds };
+    }
     if (error instanceof PlayIntegrityDecodeBudgetExhaustedError) {
       // The daily Play Integrity decode budget is spent: a retryable fault
       // until the Pacific day rolls over, never a refusal of this device.
@@ -121,16 +141,17 @@ export async function evaluateNativeAdmission(
  * touched, so a refused device leaves no side effect behind.
  *
  * A missing or malformed `admission` field and a refused proof are a 403; a
- * provider fault is a retryable 500, never reported as a refusal of the
- * device. An exhausted daily Play Integrity decode budget is a retryable 503
- * with a `Retry-After` header for the seconds until the budget day rolls over,
- * also never a refusal of the device.
+ * caller that exceeds its per-caller Play Integrity decode allowance gets a
+ * retryable 429 with `Retry-After`; a provider fault is a retryable 500, never
+ * reported as a refusal of the device. An exhausted daily Play Integrity decode
+ * budget is a retryable 503 with a `Retry-After` header for the seconds until
+ * the budget day rolls over, also never a refusal of the device.
  */
 export async function verifyNativeAdmissionOrRefuse(
   rawBody: unknown,
-  { telemetry, recovery = false }: NativeAdmissionGateOptions = {}
+  { telemetry, recovery = false, callerAddress }: NativeAdmissionGateOptions = {}
 ): Promise<NativeAdmissionOutcome> {
-  const evaluation = await evaluateNativeAdmission(rawBody, { telemetry });
+  const evaluation = await evaluateNativeAdmission(rawBody, { telemetry, callerAddress });
   if (evaluation.kind === 'verified') {
     return { ok: true, verification: evaluation.verification };
   }
@@ -143,6 +164,18 @@ export async function verifyNativeAdmissionOrRefuse(
           ...(recovery && evaluation.recovery ? { recovery: evaluation.recovery } : {}),
         },
         { status: 403 }
+      ),
+    };
+  }
+  if (evaluation.kind === 'rate_limited') {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'RATE_LIMITED' },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(evaluation.retryAfterSeconds) },
+        }
       ),
     };
   }

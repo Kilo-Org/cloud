@@ -54,6 +54,26 @@ describe('cloneWorkerDatabase', () => {
     expect(query).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps retrying past four locked attempts under the default budget', async () => {
+    const createImpl = jest
+      .fn<Promise<unknown>, [sql: string]>()
+      .mockRejectedValueOnce(postgresError('55006'))
+      .mockRejectedValueOnce(postgresError('55006'))
+      .mockRejectedValueOnce(postgresError('55006'))
+      .mockRejectedValueOnce(postgresError('55006'))
+      .mockRejectedValueOnce(postgresError('55006'))
+      .mockResolvedValueOnce(undefined);
+    const { adminClient } = createAdminClient(createImpl);
+
+    await cloneWorkerDatabase({
+      adminClient,
+      dbName: 'postgres-2b',
+      templateName: 'postgres-template',
+    });
+
+    expect(createImpl).toHaveBeenCalledTimes(6);
+  });
+
   it('fails immediately when the template database is missing', async () => {
     const createImpl = jest.fn<Promise<unknown>, [sql: string]>(() =>
       Promise.reject(postgresError('3D000'))

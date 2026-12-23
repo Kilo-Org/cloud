@@ -23,7 +23,10 @@ type CloneWorkerDatabaseOptions = {
 
 type TestPartitionDb = Parameters<typeof provisionWebhookEventPartitions>[0];
 
-const RETRY_BACKOFF_MS = [50, 150, 350, 700] as const;
+// Jest workers start together and all clone the same template database, so the
+// later workers can wait through up to three earlier copies. Keep retrying well
+// past one copy's duration before reporting the template as stuck.
+const RETRY_BACKOFF_MS = [50, 100, 200, 400, 800, 1_000, 1_500, 2_000, 3_000, 4_000] as const;
 const TEMPLATE_LOCKED_SQLSTATE = '55006';
 const MISSING_DATABASE_SQLSTATE = '3D000';
 
@@ -139,7 +142,7 @@ export async function cloneWorkerDatabase({
   adminClient,
   dbName,
   templateName,
-  maxAttempts = 5,
+  maxAttempts = RETRY_BACKOFF_MS.length + 1,
 }: CloneWorkerDatabaseOptions): Promise<void> {
   const quotedDbName = quoteIdentifier(dbName);
   const quotedTemplateName = quoteIdentifier(templateName);

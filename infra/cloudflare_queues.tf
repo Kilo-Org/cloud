@@ -21,12 +21,12 @@ locals {
     # gmail-push
     "gmail-push-notifications" = "93de3bf99c4d461894e29f16b3191d41"
     # kiloclaw
-    "kiloclaw-snapshot-restore"     = "9ebb8584614146bb959373ee3810dae7"
-    "kiloclaw-snapshot-restore-dlq" = "70a8ce6b2e5b4a1b93738482db2579fa"
-    "kiloclaw-billing-lifecycle"    = "563fcb881a8944f9a29ab2f406fb4977"
+    "kiloclaw-snapshot-restore"      = "9ebb8584614146bb959373ee3810dae7"
+    "kiloclaw-snapshot-restore-dlq"  = "70a8ce6b2e5b4a1b93738482db2579fa"
+    "kiloclaw-billing-lifecycle"     = "563fcb881a8944f9a29ab2f406fb4977"
     "kiloclaw-billing-lifecycle-dlq" = "ded7ea9bfcf04ebc916b9f3c75d1d6c9"
-    "kiloclaw-inbound-email"        = "9244ecccc123478abe8575b49305832a"
-    "kiloclaw-inbound-email-dlq"    = "4d4a748289eb449384da0b42ac04b2be"
+    "kiloclaw-inbound-email"         = "9244ecccc123478abe8575b49305832a"
+    "kiloclaw-inbound-email-dlq"     = "4d4a748289eb449384da0b42ac04b2be"
     # notifications
     "notifications-receipts"     = "3391686388ba45bb9a197b61fe8af89c"
     "notifications-receipts-dlq" = "3abd73ddc1f54ae29d2fabc3988cdd68"

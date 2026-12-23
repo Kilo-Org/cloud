@@ -211,6 +211,15 @@ function deviceReturnOf(
   };
 }
 
+/** True for a device-page return path that carries the sealed continuation parameter. */
+export function hasSealedContinuation(raw: string): boolean {
+  try {
+    return deviceReturnOf(raw)?.sealed != null;
+  } catch {
+    return false;
+  }
+}
+
 /** The internal query parameter that binds a device renewal, server-side only. */
 const RENEWAL_PARAM = 'uts_device_renew';
 

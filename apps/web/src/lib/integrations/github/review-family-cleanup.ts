@@ -21,6 +21,7 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
 }): Promise<void> {
   const leavingIsAdmitted = canOrganizationCreateSharedGitHubConnection(input.organizationId);
   const rootOrganizationId = input.previousRootOrganizationId ?? input.organizationId;
+  const leavingIsOldRoot = rootOrganizationId === input.organizationId;
   const workflowHolder = alias(platform_integrations, 'family_workflow_holder');
   const leavingWorkflowHolder = alias(platform_integrations, 'leaving_family_workflow_holder');
   const familyChild = alias(organizations, 'family_child');
@@ -92,7 +93,23 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
               leavingWorkflowHolder.github_installation_id,
               platform_integrations.github_installation_id
             ),
-            eq(leavingWorkflowHolder.owned_by_organization_id, input.organizationId)
+            leavingIsOldRoot
+              ? or(
+                  eq(leavingWorkflowHolder.owned_by_organization_id, input.organizationId),
+                  exists(
+                    db
+                      .select({ id: familyChild.id })
+                      .from(familyChild)
+                      .where(
+                        and(
+                          eq(familyChild.id, leavingWorkflowHolder.owned_by_organization_id),
+                          eq(familyChild.parent_organization_id, rootOrganizationId),
+                          isNull(familyChild.deleted_at)
+                        )
+                      )
+                  )
+                )
+              : eq(leavingWorkflowHolder.owned_by_organization_id, input.organizationId)
           )
         )
     )

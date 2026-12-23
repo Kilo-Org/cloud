@@ -17,7 +17,7 @@ const mockIsOrganizationInGitHubReviewFamily = jest.fn(
   async (_githubInstallationId: string, _organizationId: string) => false
 );
 const mockFilterOrganizationsInGitHubReviewFamily = jest.fn(
-  async (_githubInstallationId: string, organizationIds: readonly string[]) => [...organizationIds]
+  async (_githubInstallationId: string, _organizationIds: readonly string[]) => [] as string[]
 );
 
 jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
@@ -543,6 +543,8 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
       .mockClear()
       .mockReturnValueOnce(outerQuery as never)
       .mockReturnValueOnce(subQuery as never);
+    mockFilterOrganizationsInGitHubReviewFamily.mockClear();
+    mockFilterOrganizationsInGitHubReviewFamily.mockResolvedValueOnce(['organization-1']);
 
     await expect(
       filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
@@ -642,6 +644,64 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
       expect(mockFilterOrganizationsInGitHubReviewFamily).toHaveBeenCalledWith(
         'canonical-installation-1',
         [familyOrganization, outsiderOrganization]
+      );
+    } finally {
+      if (previousAllowlist === undefined) {
+        delete process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;
+      } else {
+        process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = previousAllowlist;
+      }
+    }
+  });
+
+  it('rejects allowlist-admitted organization-owned rows after removal from the allowlist', async () => {
+    const previousAllowlist = process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;
+    const allowlistedOrganization = '00000000-0000-4000-8000-00000000000a';
+    try {
+      const candidate = {
+        ...association,
+        integration: {
+          ...association.integration,
+          owned_by_user_id: null,
+          owned_by_organization_id: allowlistedOrganization,
+          github_connection_role: 'agent_only' as const,
+          github_installation_id: 'canonical-installation-1',
+        },
+        installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+        userRecordId: null,
+      };
+      const query = {
+        from: jest.fn().mockReturnThis(),
+        leftJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockResolvedValue([candidate]),
+      };
+      const subQuery = {
+        from: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnValue({}),
+      };
+      const select = jest.mocked(db.select).mockClear();
+      mockFilterOrganizationsInGitHubReviewFamily.mockClear();
+
+      process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = allowlistedOrganization;
+      select.mockReturnValueOnce(query as never).mockReturnValueOnce(subQuery as never);
+      await expect(
+        filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
+          'integration-1',
+        ])
+      ).resolves.toEqual(['integration-1']);
+      expect(mockFilterOrganizationsInGitHubReviewFamily).not.toHaveBeenCalled();
+
+      process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+      select.mockReturnValueOnce(query as never).mockReturnValueOnce(subQuery as never);
+      mockFilterOrganizationsInGitHubReviewFamily.mockResolvedValueOnce([]);
+      await expect(
+        filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
+          'integration-1',
+        ])
+      ).resolves.toEqual([]);
+      expect(mockFilterOrganizationsInGitHubReviewFamily).toHaveBeenCalledWith(
+        'canonical-installation-1',
+        [allowlistedOrganization]
       );
     } finally {
       if (previousAllowlist === undefined) {
@@ -1008,6 +1068,67 @@ describe('runtime rejection diagnostics', () => {
         )
       ).resolves.toBeUndefined();
       expect(mockIsOrganizationInGitHubReviewFamily).not.toHaveBeenCalled();
+    } finally {
+      if (previousAllowlist === undefined) {
+        delete process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;
+      } else {
+        process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = previousAllowlist;
+      }
+    }
+  });
+
+  it('rejects an allowlisted organization-owned association after allowlist removal', async () => {
+    const previousAllowlist = process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS =
+      '00000000-0000-4000-8000-00000000000a';
+    try {
+      const sharedAssociation = {
+        ...association,
+        integration: {
+          ...association.integration,
+          owned_by_user_id: null,
+          owned_by_organization_id: '00000000-0000-4000-8000-00000000000a',
+          github_connection_role: 'agent_only' as const,
+        },
+        installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+        userRecordId: null,
+      };
+      const query = {
+        from: jest.fn().mockReturnThis(),
+        leftJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockResolvedValue([sharedAssociation]),
+      };
+      const select = jest
+        .mocked(db.select)
+        .mockClear()
+        .mockReturnValue(query as never);
+
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          'installation-1',
+          'lite',
+          'integration-1',
+          'agent'
+        )
+      ).resolves.toBeUndefined();
+
+      process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+      mockIsOrganizationInGitHubReviewFamily.mockClear();
+      mockIsOrganizationInGitHubReviewFamily.mockResolvedValueOnce(false);
+      select.mockReturnValue(query as never);
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          'installation-1',
+          'lite',
+          'integration-1',
+          'agent'
+        )
+      ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+      expect(mockIsOrganizationInGitHubReviewFamily).toHaveBeenCalledWith(
+        association.integration.github_installation_id,
+        '00000000-0000-4000-8000-00000000000a'
+      );
     } finally {
       if (previousAllowlist === undefined) {
         delete process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;

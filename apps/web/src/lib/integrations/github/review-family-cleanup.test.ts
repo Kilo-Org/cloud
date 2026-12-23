@@ -139,6 +139,37 @@ describe('disconnectLeavingFamilyReviewLinks', () => {
     expect(await readDisconnectedAt(siblingLink.id)).not.toBeNull();
   });
 
+  test('disconnects sibling links when the root departs and a child holds the workflow', async () => {
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    const root = await seedOrganization('Departing root');
+    const holder = await seedOrganization('Departing root holder', root.id);
+    const sibling = await seedOrganization('Departing root sibling', root.id);
+    const installation = await seedInstallation();
+    await seedLink({ organizationId: holder.id, installation, role: 'workflow' });
+    const rootLink = await seedLink({
+      organizationId: root.id,
+      installation,
+      role: 'agent_only',
+    });
+    const siblingLink = await seedLink({
+      organizationId: sibling.id,
+      installation,
+      role: 'agent_only',
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, root.id));
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: root.id,
+      previousRootOrganizationId: root.id,
+    });
+
+    expect(await readDisconnectedAt(rootLink.id)).not.toBeNull();
+    expect(await readDisconnectedAt(siblingLink.id)).not.toBeNull();
+  });
+
   test('disconnects previous family links when the workflow holder is deleted', async () => {
     process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
     const root = await seedOrganization('Deleted holder root');

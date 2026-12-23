@@ -138,6 +138,8 @@ export class GitHubAppCredentialLifecycle {
 
   protected invalidateRepoPushPermissionCache(_authorizationId: string): void {}
 
+  protected invalidateLastUsedWriteThrottle(_authorizationId: string): void {}
+
   protected getDatabase(): WorkerDb {
     if (!this.env.HYPERDRIVE) {
       throw new EncryptionConfigurationError('GitHub authorization database is not configured');
@@ -459,7 +461,10 @@ export class GitHubAppCredentialLifecycle {
       const result = await db.transaction(tx =>
         this.commitRefresh(tx, candidate, refreshed, attemptId, writer)
       );
-      if (result === 'refreshed') this.invalidateRepoPushPermissionCache(candidate.id);
+      if (result === 'refreshed') {
+        this.invalidateRepoPushPermissionCache(candidate.id);
+        this.invalidateLastUsedWriteThrottle(candidate.id);
+      }
       return result;
     } finally {
       writer.wipe();
@@ -536,6 +541,7 @@ export class GitHubAppCredentialLifecycle {
       .limit(1);
     if (!authorization) {
       this.invalidateRepoPushPermissionCache(candidate.id);
+      this.invalidateLastUsedWriteThrottle(candidate.id);
       return 'transient_failure';
     }
     if (authorization.revoked_at) return 'terminal_rejection';
@@ -617,6 +623,7 @@ export class GitHubAppCredentialLifecycle {
       .limit(1);
     if (!authorization) {
       this.invalidateRepoPushPermissionCache(candidate.id);
+      this.invalidateLastUsedWriteThrottle(candidate.id);
       return 'transient_failure';
     }
     if (authorization.revoked_at) return 'terminal_rejection';
@@ -797,6 +804,7 @@ export class GitHubAppCredentialLifecycle {
     authorization: AuthorizationRow
   ): Promise<void> {
     this.invalidateRepoPushPermissionCache(authorization.id);
+    this.invalidateLastUsedWriteThrottle(authorization.id);
     const [current] = await db
       .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
       .from(user_github_app_tokens)
@@ -834,6 +842,7 @@ export class GitHubAppCredentialLifecycle {
     reason: string
   ): Promise<void> {
     this.invalidateRepoPushPermissionCache(authorization.id);
+    this.invalidateLastUsedWriteThrottle(authorization.id);
     await db.transaction(async tx => {
       const [current] = await tx
         .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })

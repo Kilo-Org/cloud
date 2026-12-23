@@ -12,7 +12,7 @@ import {
   lockGitHubGrant,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-import { and, eq, exists } from 'drizzle-orm';
+import { and, eq, exists, isNull, lt, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
@@ -99,6 +99,8 @@ const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS = 60_000;
+const DEFAULT_LAST_USED_WRITE_THROTTLE_MAX_ENTRIES = 1000;
+const DEFAULT_LAST_USED_WRITE_THROTTLE_TTL_MS = 5 * 60 * 1000;
 const RepositoryAccessSchema = z.object({
   full_name: z.string().min(1),
   permissions: z.object({ push: z.boolean() }),
@@ -115,21 +117,22 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
   );
 }
 
-export type GitHubRepoPushPermissionCache = {
+type AuthorizationScopedCache = {
   get(key: string): boolean;
   set(key: string, authorizationId: string): void;
   invalidateAuthorization(authorizationId: string): void;
   clear(): void;
 };
 
-export function createGitHubRepoPushPermissionCache(
-  options: { maxEntries?: number; ttlMs?: number } = {}
-): GitHubRepoPushPermissionCache {
-  const maxEntries = Math.max(
-    1,
-    Math.floor(options.maxEntries ?? DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES)
-  );
-  const ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS);
+export type GitHubRepoPushPermissionCache = AuthorizationScopedCache;
+export type GitHubLastUsedWriteThrottle = AuthorizationScopedCache;
+
+function createAuthorizationScopedCache(
+  options: { maxEntries?: number; ttlMs?: number },
+  defaults: { maxEntries: number; ttlMs: number }
+): AuthorizationScopedCache {
+  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? defaults.maxEntries));
+  const ttlMs = Math.max(0, options.ttlMs ?? defaults.ttlMs);
   const entries = new Map<string, { authorizationId: string; expiresAt: number }>();
   return {
     get(key) {
@@ -164,7 +167,26 @@ export function createGitHubRepoPushPermissionCache(
   };
 }
 
+export function createGitHubRepoPushPermissionCache(
+  options: { maxEntries?: number; ttlMs?: number } = {}
+): GitHubRepoPushPermissionCache {
+  return createAuthorizationScopedCache(options, {
+    maxEntries: DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES,
+    ttlMs: DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS,
+  });
+}
+
+export function createGitHubLastUsedWriteThrottle(
+  options: { maxEntries?: number; ttlMs?: number } = {}
+): GitHubLastUsedWriteThrottle {
+  return createAuthorizationScopedCache(options, {
+    maxEntries: DEFAULT_LAST_USED_WRITE_THROTTLE_MAX_ENTRIES,
+    ttlMs: DEFAULT_LAST_USED_WRITE_THROTTLE_TTL_MS,
+  });
+}
+
 const defaultGitHubRepoPushPermissionCache = createGitHubRepoPushPermissionCache();
+const defaultGitHubLastUsedWriteThrottle = createGitHubLastUsedWriteThrottle();
 
 export function invalidateGitHubRepoPushPermissionCacheForAuthorization(
   authorizationId: string
@@ -176,6 +198,16 @@ export function clearGitHubRepoPushPermissionCache(): void {
   defaultGitHubRepoPushPermissionCache.clear();
 }
 
+export function invalidateGitHubLastUsedWriteThrottleForAuthorization(
+  authorizationId: string
+): void {
+  defaultGitHubLastUsedWriteThrottle.invalidateAuthorization(authorizationId);
+}
+
+export function clearGitHubLastUsedWriteThrottle(): void {
+  defaultGitHubLastUsedWriteThrottle.clear();
+}
+
 export type GitHubUserAuthorizationDependencies = {
   /** Test seam: a simulated KMS commit signer. */
   kmsCommitSigner?: KmsCommitSigner;
@@ -183,6 +215,8 @@ export type GitHubUserAuthorizationDependencies = {
   kmsSignBudgetMs?: number;
   /** Test seam: override the shared repository push-permission cache. */
   repoPushPermissionCache?: GitHubRepoPushPermissionCache;
+  /** Test seam: override the shared last-used write throttle. */
+  lastUsedWriteThrottle?: GitHubLastUsedWriteThrottle;
 };
 
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
@@ -229,6 +263,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
       this.invalidateRepoPushPermissionCache(authorization.id);
+      this.invalidateLastUsedWriteThrottle(authorization.id);
       return { selected: false, reason: 'revoked' };
     }
 
@@ -258,6 +293,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           .limit(1);
         if (!reloaded || reloaded.revoked_at) {
           this.invalidateRepoPushPermissionCache(authorization.id);
+          this.invalidateLastUsedWriteThrottle(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };
         }
         authorization = reloaded;
@@ -334,10 +370,6 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         pushPermissionCache.set(pushPermissionCacheKey, authorization.id);
       }
 
-      await db
-        .update(user_github_app_tokens)
-        .set({ last_used_at: new Date().toISOString() })
-        .where(eq(user_github_app_tokens.id, authorization.id));
       const email = `${authorization.github_user_id}+${authorization.github_login}@users.noreply.github.com`;
       // The row conditions are cheap and go first, so an account without a
       // stored key never reads organization membership.
@@ -360,6 +392,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           email,
         };
       }
+      await this.recordLastUsedAt(db, authorization);
       return {
         selected: true,
         token,
@@ -382,8 +415,76 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     this.repoPushPermissionCache().invalidateAuthorization(authorizationId);
   }
 
+  protected override invalidateLastUsedWriteThrottle(authorizationId: string): void {
+    this.lastUsedWriteThrottle().invalidateAuthorization(authorizationId);
+  }
+
   private repoPushPermissionCache(): GitHubRepoPushPermissionCache {
     return this.dependencies?.repoPushPermissionCache ?? defaultGitHubRepoPushPermissionCache;
+  }
+
+  private lastUsedWriteThrottle(): GitHubLastUsedWriteThrottle {
+    return this.dependencies?.lastUsedWriteThrottle ?? defaultGitHubLastUsedWriteThrottle;
+  }
+
+  /**
+   * Off the token-selection critical path, throttle duplicate last_used_at writes,
+   * and guard the SQL update so concurrent isolates never move the timestamp back.
+   */
+  private async recordLastUsedAt(db: WorkerDb, authorization: AuthorizationRow): Promise<void> {
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - DEFAULT_LAST_USED_WRITE_THROTTLE_TTL_MS;
+    const lastUsedMs = authorization.last_used_at ? Date.parse(authorization.last_used_at) : NaN;
+    if (Number.isFinite(lastUsedMs) && lastUsedMs >= cutoffMs) return;
+
+    const throttle = this.lastUsedWriteThrottle();
+    const throttleKey = `${authorization.id}:${authorization.credential_version}`;
+    if (throttle.get(throttleKey)) return;
+    throttle.set(throttleKey, authorization.id);
+
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    const write = this.persistLastUsedAt(db, authorization, nowMs, cutoffIso);
+    if (typeof this.ctx?.waitUntil === 'function') {
+      try {
+        this.ctx.waitUntil(write);
+        return;
+      } catch {
+        // A partial ctx stub must not break selection; fall back to a best-effort await.
+      }
+    }
+    await write;
+  }
+
+  private async persistLastUsedAt(
+    db: WorkerDb,
+    authorization: AuthorizationRow,
+    nowMs: number,
+    cutoffIso: string
+  ): Promise<void> {
+    try {
+      await db
+        .update(user_github_app_tokens)
+        .set({ last_used_at: new Date(nowMs).toISOString() })
+        .where(
+          and(
+            eq(user_github_app_tokens.id, authorization.id),
+            isNull(user_github_app_tokens.revoked_at),
+            or(
+              isNull(user_github_app_tokens.last_used_at),
+              lt(user_github_app_tokens.last_used_at, cutoffIso)
+            )
+          )
+        );
+    } catch (error) {
+      this.lastUsedWriteThrottle().invalidateAuthorization(authorization.id);
+      console.warn(
+        JSON.stringify({
+          logTag: 'github_user_authorization_last_used_update_failed',
+          authorizationId: authorization.id,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+      );
+    }
   }
 
   /**
@@ -438,6 +539,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
       this.invalidateRepoPushPermissionCache(authorization.id);
+      this.invalidateLastUsedWriteThrottle(authorization.id);
       return deny('not_connected');
     }
     const hasLegacyKey = authorization.signing_key_encrypted !== null;
@@ -595,6 +697,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
       this.invalidateRepoPushPermissionCache(authorization.id);
+      this.invalidateLastUsedWriteThrottle(authorization.id);
       return { connected: false, reason: 'revoked' };
     }
 
@@ -652,10 +755,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         .limit(1);
       if (!reloaded && grantId !== undefined) {
         this.invalidateRepoPushPermissionCache(authorization.id);
+        this.invalidateLastUsedWriteThrottle(authorization.id);
         return 'grant_not_bound';
       }
       if (!reloaded || reloaded.revoked_at) {
         this.invalidateRepoPushPermissionCache(authorization.id);
+        this.invalidateLastUsedWriteThrottle(authorization.id);
         return { connected: false, reason: 'not_connected' };
       }
       if (grantId === undefined && reloaded.connection_generation !== null) {

@@ -13,6 +13,9 @@ const database = vi.hoisted(() => ({
   grantRows: [] as Array<Record<string, unknown>>,
   updates: [] as Array<Record<string, unknown>>,
   updatedRow: undefined as Record<string, unknown> | undefined,
+  updateConditions: [] as unknown[],
+  updateGate: undefined as Promise<void> | undefined,
+  updateError: undefined as Error | undefined,
   // Test seam: lets a test store a newer credential generation, so a
   // conditional update matches no row and later reads see the stored row.
   updateLosesRace: false,
@@ -89,18 +92,35 @@ vi.mock('@kilocode/db/client', () => ({
         set: (values: Record<string, unknown>) => {
           database.updates.push(values);
           return {
-            where: () => ({
-              returning: async () => {
-                if (database.updateLosesRace) {
-                  database.rows = database.rowAfterLostUpdate ? [database.rowAfterLostUpdate] : [];
-                  return [];
-                }
-                if (!database.updatedRow) return [];
-                database.rows = [database.updatedRow];
-                return [database.updatedRow];
-              },
-              then: undefined,
-            }),
+            where: (condition?: unknown) => {
+              database.updateConditions.push(condition);
+              const settle = async () => {
+                if (database.updateGate) await database.updateGate;
+                if (database.updateError) throw database.updateError;
+              };
+              return {
+                returning: async () => {
+                  await settle();
+                  if (database.updateLosesRace) {
+                    database.rows = database.rowAfterLostUpdate
+                      ? [database.rowAfterLostUpdate]
+                      : [];
+                    return [];
+                  }
+                  if (!database.updatedRow) return [];
+                  database.rows = [database.updatedRow];
+                  return [database.updatedRow];
+                },
+                then: (
+                  onFulfilled?: (value: unknown) => void,
+                  onRejected?: (reason: unknown) => void
+                ) =>
+                  settle().then(
+                    () => onFulfilled?.(undefined),
+                    reason => onRejected?.(reason)
+                  ),
+              };
+            },
           };
         },
       }),
@@ -144,8 +164,11 @@ vi.mock('@kilocode/db/client', () => ({
 
 import {
   GitHubUserAuthorizationService,
+  clearGitHubLastUsedWriteThrottle,
   clearGitHubRepoPushPermissionCache,
+  createGitHubLastUsedWriteThrottle,
   createGitHubRepoPushPermissionCache,
+  invalidateGitHubLastUsedWriteThrottleForAuthorization,
   invalidateGitHubRepoPushPermissionCacheForAuthorization,
 } from './github-user-authorization-service.js';
 import { fakeKmsBinding, forbiddenSts } from './kms-test-fixture';
@@ -212,7 +235,8 @@ function conditionColumnNames(value: unknown, seen = new Set<object>()): string[
 
 function makeService(
   extra: Record<string, unknown> = {},
-  dependencies?: ConstructorParameters<typeof GitHubUserAuthorizationService>[2]
+  dependencies?: ConstructorParameters<typeof GitHubUserAuthorizationService>[2],
+  ctx?: ConstructorParameters<typeof GitHubUserAuthorizationService>[1]
 ) {
   return new GitHubUserAuthorizationService(
     {
@@ -225,7 +249,7 @@ function makeService(
       GITHUB_APP_CLIENT_ID: 'client-id',
       ...extra,
     } as unknown as CloudflareEnv,
-    undefined,
+    ctx,
     dependencies
   );
 }
@@ -248,6 +272,10 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     database.accountConditions = [];
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
+    clearGitHubLastUsedWriteThrottle();
+    database.updateConditions = [];
+    database.updateGate = undefined;
+    database.updateError = undefined;
     vi.stubGlobal(
       'fetch',
       vi
@@ -632,6 +660,10 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     database.accountConditions = [];
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
+    clearGitHubLastUsedWriteThrottle();
+    database.updateConditions = [];
+    database.updateGate = undefined;
+    database.updateError = undefined;
   });
 
   it('is idempotent when the local authorization is absent', async () => {
@@ -1119,6 +1151,10 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     database.accountConditions = [];
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
+    clearGitHubLastUsedWriteThrottle();
+    database.updateConditions = [];
+    database.updateGate = undefined;
+    database.updateError = undefined;
   });
 
   it('accepts a concurrent refresh winner instead of failing when the generation moved under the lock', async () => {
@@ -1649,6 +1685,10 @@ describe('provided credential lifecycle', () => {
     database.accountConditions = [];
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
+    clearGitHubLastUsedWriteThrottle();
+    database.updateConditions = [];
+    database.updateGate = undefined;
+    database.updateError = undefined;
     vi.stubGlobal(
       'fetch',
       vi
@@ -1796,6 +1836,10 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     database.accountConditions = [];
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
+    clearGitHubLastUsedWriteThrottle();
+    database.updateConditions = [];
+    database.updateGate = undefined;
+    database.updateError = undefined;
   });
 
   function providerFetch() {
@@ -2007,6 +2051,10 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
   beforeEach(() => {
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
+    clearGitHubLastUsedWriteThrottle();
+    database.updateConditions = [];
+    database.updateGate = undefined;
+    database.updateError = undefined;
     database.rows = [makeRow()];
     database.grantRows = [];
     database.updates = [];
@@ -2033,7 +2081,7 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     );
   }
 
-  it('reuses a verified push permission across service instances while still updating use metadata', async () => {
+  it('reuses a verified push permission across service instances while throttling use metadata', async () => {
     const fetchMock = pushAccessFetch();
     vi.stubGlobal('fetch', fetchMock);
 
@@ -2049,8 +2097,8 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     expect(first).toMatchObject({ selected: true, token: 'access-token' });
     expect(second).toMatchObject({ selected: true, token: 'access-token' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(database.updates).toHaveLength(2);
-    expect(database.updates[1]).toMatchObject({ last_used_at: expect.any(String) });
+    expect(database.updates).toHaveLength(1);
+    expect(database.updates[0]).toMatchObject({ last_used_at: expect.any(String) });
   });
 
   it('normalizes owner/repo case in the cache key', async () => {
@@ -2498,5 +2546,274 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     ).resolves.toEqual({ selected: false, reason: 'refresh_failed' });
 
     expect(repoPushPermissionCache.get('deleted-probe')).toBe(false);
+  });
+});
+
+describe('GitHubUserAuthorizationService last-used write throttling', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    clearGitHubLastUsedWriteThrottle();
+    clearGitHubRepoPushPermissionCache();
+    database.rows = [makeRow()];
+    database.grantRows = [];
+    database.updates = [];
+    database.updatedRow = undefined;
+    database.updateConditions = [];
+    database.updateGate = undefined;
+    database.updateError = undefined;
+    database.deleted = false;
+    database.deleteWinsRace = true;
+    database.rowAfterDelete = undefined;
+    database.updateLosesRace = false;
+    database.rowAfterLostUpdate = undefined;
+    database.lockExecutions = 0;
+    database.depth = 0;
+    database.selectSequence = undefined;
+    database.leaseDenied = false;
+    database.releaseDenied = false;
+    database.leaseReleases = 0;
+    database.leaseClaims = 0;
+    database.accountBlocked = false;
+    database.accountConditions = [];
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
+    );
+  });
+
+  it('throttles repeated last_used_at writes for the same authorization', async () => {
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(database.updates).toHaveLength(1);
+    expect(database.updates[0]).toMatchObject({ last_used_at: expect.any(String) });
+
+    invalidateGitHubLastUsedWriteThrottleForAuthorization('authorization_1');
+    await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    expect(database.updates).toHaveLength(2);
+  });
+
+  it('skips last_used_at writes when the loaded timestamp is recent', async () => {
+    database.rows[0].last_used_at = new Date().toISOString();
+
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    expect(database.updates).toEqual([]);
+  });
+
+  it('writes stale timestamps with a conditional SQL guard', async () => {
+    database.rows[0].last_used_at = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+
+    expect(database.updates).toHaveLength(1);
+    const names = database.updateConditions.flatMap(condition => conditionColumnNames(condition));
+    expect(names).toContain('id');
+    expect(names).toContain('revoked_at');
+    expect(names).toContain('last_used_at');
+  });
+
+  it('defers last_used_at persistence via waitUntil without blocking selection', async () => {
+    let release!: () => void;
+    database.updateGate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const scheduled: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        scheduled.push(promise);
+      },
+    };
+    const selection = makeService({}, undefined, ctx).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    try {
+      const outcome = await Promise.race([
+        selection.then(value => ({ kind: 'selected' as const, value })),
+        new Promise(resolve => setImmediate(() => resolve({ kind: 'blocked' as const }))),
+      ]);
+      expect(outcome).toMatchObject({ kind: 'selected', value: { selected: true } });
+      expect(scheduled).toHaveLength(1);
+    } finally {
+      release();
+      await Promise.allSettled(scheduled);
+    }
+  });
+
+  it('falls back to an awaited best-effort write when waitUntil is unavailable', async () => {
+    let release!: () => void;
+    database.updateGate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const selection = makeService(
+      {},
+      undefined,
+      {} as ConstructorParameters<typeof GitHubUserAuthorizationService>[1]
+    ).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    try {
+      const outcome = await Promise.race([
+        selection.then(value => ({ kind: 'selected' as const, value })),
+        new Promise(resolve => setImmediate(() => resolve({ kind: 'blocked' as const }))),
+      ]);
+      expect(outcome).toEqual({ kind: 'blocked' });
+    } finally {
+      release();
+    }
+    await expect(selection).resolves.toMatchObject({ selected: true, token: 'access-token' });
+  });
+
+  it('never fails selection on a write error, logs sanitized metadata, and retries later', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    database.updateError = new Error('database unavailable');
+    const scheduled: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        scheduled.push(promise);
+      },
+    };
+
+    await expect(
+      makeService({}, undefined, ctx).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    expect(scheduled).toHaveLength(1);
+    await scheduled[0];
+
+    expect(warn).toHaveBeenCalledOnce();
+    const logged = String(warn.mock.calls[0]?.[0]);
+    expect(JSON.parse(logged)).toEqual({
+      logTag: 'github_user_authorization_last_used_update_failed',
+      authorizationId: 'authorization_1',
+      errorName: 'Error',
+    });
+    expect(logged).not.toContain('access-token');
+    expect(logged).not.toContain('refresh-token');
+
+    database.updateError = undefined;
+    await expect(
+      makeService({}, undefined, ctx).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    expect(scheduled).toHaveLength(2);
+    await scheduled[1];
+    expect(database.updates).toHaveLength(2);
+  });
+
+  it('invalidates throttle entries on revocation and refresh', async () => {
+    const inner = createGitHubLastUsedWriteThrottle();
+    const invalidated: string[] = [];
+    const lastUsedWriteThrottle = {
+      ...inner,
+      invalidateAuthorization(authorizationId: string) {
+        invalidated.push(authorizationId);
+        inner.invalidateAuthorization(authorizationId);
+      },
+    };
+    const service = () => makeService({}, { lastUsedWriteThrottle }, undefined);
+
+    await service().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+    database.rows[0].revoked_at = new Date().toISOString();
+    await expect(
+      service().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toEqual({ selected: false, reason: 'revoked' });
+    expect(invalidated).toContain('authorization_1');
+
+    invalidated.length = 0;
+    const refreshedRow = makeRow(activePublicKey, 'active', {
+      access: 'next-access-token',
+      refresh: 'next-refresh-token',
+    });
+    refreshedRow.credential_version = 2;
+    database.rows = [
+      {
+        ...makeRow(),
+        access_token_expires_at: new Date(Date.now() - 1_000).toISOString(),
+      },
+    ];
+    database.updatedRow = refreshedRow;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) =>
+        String(input).includes('/login/oauth/access_token')
+          ? Response.json({
+              access_token: 'next-access-token',
+              expires_in: 3600,
+              refresh_token: 'next-refresh-token',
+              refresh_token_expires_in: 7200,
+            })
+          : Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+      )
+    );
+    await expect(
+      service().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'next-access-token' });
+    expect(invalidated).toContain('authorization_1');
+  });
+
+  it('bounds the default throttle to 1,000 entries with a five-minute TTL', () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const throttle = createGitHubLastUsedWriteThrottle();
+
+      for (let index = 0; index < 1_000; index += 1) {
+        throttle.set(`key:${index}`, 'authorization_1');
+      }
+      throttle.set('key:1000', 'authorization_1');
+      expect(throttle.get('key:0')).toBe(false);
+      expect(throttle.get('key:1')).toBe(true);
+      expect(throttle.get('key:1000')).toBe(true);
+
+      now = 1_000 + 5 * 60 * 1000 - 1;
+      expect(throttle.get('key:1000')).toBe(true);
+      now = 1_000 + 5 * 60 * 1000;
+      expect(throttle.get('key:1000')).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('uses insertion-based TTL and LRU eviction in the throttle implementation', () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const ttlThrottle = createGitHubLastUsedWriteThrottle({ ttlMs: 100 });
+      ttlThrottle.set('key', 'authorization_1');
+      now = 1_050;
+      expect(ttlThrottle.get('key')).toBe(true);
+      now = 1_100;
+      expect(ttlThrottle.get('key')).toBe(false);
+
+      const lruThrottle = createGitHubLastUsedWriteThrottle({ maxEntries: 2, ttlMs: 1_000 });
+      lruThrottle.set('a', 'authorization_1');
+      lruThrottle.set('b', 'authorization_1');
+      expect(lruThrottle.get('a')).toBe(true);
+      lruThrottle.set('c', 'authorization_1');
+      expect(lruThrottle.get('a')).toBe(true);
+      expect(lruThrottle.get('b')).toBe(false);
+      expect(lruThrottle.get('c')).toBe(true);
+
+      const scopedThrottle = createGitHubLastUsedWriteThrottle({ ttlMs: 1_000 });
+      scopedThrottle.set('a', 'authorization_1');
+      scopedThrottle.set('b', 'authorization_2');
+      scopedThrottle.invalidateAuthorization('authorization_1');
+      expect(scopedThrottle.get('a')).toBe(false);
+      expect(scopedThrottle.get('b')).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

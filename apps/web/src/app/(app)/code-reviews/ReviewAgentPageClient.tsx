@@ -188,13 +188,13 @@ function PreInstallSettings({
   onRetryConfig: () => Promise<unknown> | void;
 }) {
   return (
-    <Collapsible className="group border-border bg-card rounded-xl border">
+    <Collapsible defaultOpen className="group border-border bg-card rounded-xl border">
       <CollapsibleTrigger className="focus-visible:ring-ring/50 hover:bg-surface-overlay/60 flex min-h-11 w-full items-start justify-between gap-4 rounded-xl px-4 py-3 text-left transition-colors focus-visible:ring-[3px] focus-visible:outline-none motion-reduce:transition-none sm:min-h-9">
         <span className="flex flex-col gap-1">
           <span className="type-label text-foreground">Pre-install review settings</span>
           <span className="type-body text-muted-foreground">
-            Optionally choose your model, focus areas, and rules before connecting. You can change
-            these later.
+            Review current coverage, then optionally choose your model, focus areas, and rules
+            before connecting. You can change these later.
           </span>
         </span>
         <ChevronDown

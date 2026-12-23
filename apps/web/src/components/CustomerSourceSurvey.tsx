@@ -23,6 +23,10 @@ const BYOK_PATH = /^(?:\/byok|\/organizations\/[0-9a-f-]{36}\/byok)(?:\/|$)/;
 // The organizations list is action-dense; a floating survey would cover the
 // workspace actions and onboarding preview on both desktop and mobile.
 const ORGANIZATIONS_LIST_PATH = /^\/organizations\/?$/;
+// Code Reviewer settings and onboarding keep toggles, scope controls and setup
+// steps in dense cards; a floating survey would cover them on desktop and mobile.
+const CODE_REVIEWS_PATH =
+  /^(?:\/code-reviews|\/organizations\/[0-9a-f-]{36}\/code-reviews)(?:\/|$)/;
 
 export function shouldShowCustomerSourceSurvey(
   customerSource: string | null | undefined,
@@ -34,7 +38,8 @@ export function shouldShowCustomerSourceSurvey(
     !CREDITS_PATH.test(pathname) &&
     !USAGE_PATH.test(pathname) &&
     !BYOK_PATH.test(pathname) &&
-    !ORGANIZATIONS_LIST_PATH.test(pathname)
+    !ORGANIZATIONS_LIST_PATH.test(pathname) &&
+    !CODE_REVIEWS_PATH.test(pathname)
   );
 }
 

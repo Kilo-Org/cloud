@@ -286,13 +286,22 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     );
   }
 
-  async function expandPreInstallSettings() {
+  async function setPreInstallExpanded(expanded: boolean) {
     const trigger = preInstallTrigger();
     expect(trigger).not.toBeNull();
+    if (trigger?.getAttribute('aria-expanded') === String(expanded)) return;
     await act(async () => {
       trigger?.click();
     });
     await flush();
+  }
+
+  async function expandPreInstallSettings() {
+    await setPreInstallExpanded(true);
+  }
+
+  async function collapsePreInstallSettings() {
+    await setPreInstallExpanded(false);
   }
 
   it('focuses the disconnected GitHub screen on setup without operational tabs or settings form', async () => {
@@ -309,9 +318,9 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(setupCta?.className).toContain('focus-visible:ring');
     expect(setupCta?.getAttribute('data-variant')).toBe('default');
 
-    // The setup card replaces the operational dashboard until the integration is connected.
+    // The setup card replaces the operational dashboard until the integration is connected,
+    // while the pre-install settings stay visible so current coverage is never hidden.
     expect(container.textContent).toContain('Connect GitHub to start reviewing pull requests');
-    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
     expect(container.querySelector('[data-testid="jobs-panel"]')).toBeNull();
     expect(container.querySelector('[data-testid="memory-panel"]')).toBeNull();
 
@@ -339,17 +348,26 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       expect(tab.className).toContain('focus-visible:ring');
     }
 
-    // Optional pre-install settings stay behind a collapsed disclosure trigger.
+    // Pre-install settings are expanded by default so the coverage status and scope controls are
+    // immediately observable, and remain collapsible for users who want to focus on setup.
     const trigger = preInstallTrigger();
     expect(trigger).not.toBeNull();
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
     expect(trigger?.className).toContain('min-h-11');
     expect(trigger?.className).toContain('sm:min-h-9');
     expect(trigger?.className).toContain('focus-visible:ring');
+    const config = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+    expect(config).not.toBeNull();
+    expect(config?.getAttribute('data-platform')).toBe('github');
+    expect(config?.getAttribute('data-integration-connected')).toBe('false');
   });
 
-  it('reveals pre-install settings with a secondary Save action when expanded', async () => {
+  it('keeps pre-install settings collapsible and restores them with a secondary Save action', async () => {
     await renderClient();
+
+    await collapsePreInstallSettings();
+    expect(preInstallTrigger()?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
 
     await expandPreInstallSettings();
 
@@ -375,9 +393,10 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(setupCta?.className).toContain('sm:min-h-9');
     expect(setupCta?.getAttribute('data-variant')).toBe('default');
     expect(container.textContent).toContain('Connect GitLab to start reviewing merge requests');
-    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
     expect(preInstallTrigger()).not.toBeNull();
 
+    await collapsePreInstallSettings();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
     await expandPreInstallSettings();
 
     const config = container.querySelector<HTMLElement>('[data-testid="review-config"]');
@@ -438,8 +457,6 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
   it('reports integration connected to the form only once the integration is connected', async () => {
     await renderClient();
 
-    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
-    await expandPreInstallSettings();
     expect(
       container
         .querySelector<HTMLElement>('[data-testid="review-config"]')
@@ -657,12 +674,14 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     await renderClient();
 
     expect(container.querySelector('a[href="/integrations/github"]')).not.toBeNull();
-    expect(container.textContent).not.toContain('Could not load review settings');
-
-    await expandPreInstallSettings();
-
     expect(container.textContent).toContain('Could not load review settings');
     expect(buttonByText('Try again')).toBeNull();
     expect(container.querySelector('a[href="/integrations/github"]')).not.toBeNull();
+
+    await collapsePreInstallSettings();
+    expect(container.textContent).not.toContain('Could not load review settings');
+
+    await expandPreInstallSettings();
+    expect(container.textContent).toContain('Could not load review settings');
   });
 });

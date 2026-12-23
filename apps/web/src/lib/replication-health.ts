@@ -50,10 +50,10 @@ const PROBE_TIMEOUT_MS = 5_000;
 /**
  * Snowflake replication is temporarily disabled. Keep collecting and logging
  * its slot state, but do not fail the health check until replication is enabled
- * again. Other logical replication slots remain monitored.
+ * again. Its Openflow connector uses a separate, unprefixed slot name.
  */
 export function isReplicationSlotMonitored(slotName: string): boolean {
-  return !slotName.startsWith('snowflake_');
+  return !slotName.startsWith('snowflake_') && slotName !== 'openflow_replication_slot';
 }
 
 /**

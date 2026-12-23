@@ -1174,25 +1174,22 @@ __mouse(el, 'mouseenter', flags);
 __mouse(el, 'mousemove', flags);
 return __finish('Hovered over ' + ${scriptJson(selector)} + '.');`;
 
+const SCRIPTING_DROP_PATHS_UNAVAILABLE_ERROR =
+  'Browser drop with paths is not available in Firefox: the page cannot read local files. Pass data instead.';
+
 const buildDropPageScript = ({
   data,
-  paths,
   selector,
 }: {
   readonly data: Readonly<Record<string, string>>;
-  readonly paths: readonly string[];
   readonly selector: string;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
 const el = __element(${scriptJson(selector)});
 const data = ${scriptJson(data)};
-const paths = ${scriptJson(paths)};
 const dataEntries = Object.entries(data);
-if (dataEntries.length === 0 && paths.length === 0) {
-  throw new Error('At least one of "paths" or "data" must be provided.');
-}
 if (dataEntries.length === 0) {
-  throw new Error('Browser drop with paths is not available in Firefox: the page cannot read local files. Pass data instead.');
+  throw new Error('At least one of "paths" or "data" must be provided.');
 }
 el.scrollIntoView({ block: 'center', inline: 'center' });
 const rect = el.getBoundingClientRect();
@@ -3818,10 +3815,15 @@ export const createBrowserToolSession = ({
           return { error: resolved.error, ok: false };
         }
 
+        const paths = parsed.data.paths ?? [];
+
+        if (paths.length > 0) {
+          return { error: SCRIPTING_DROP_PATHS_UNAVAILABLE_ERROR, ok: false };
+        }
+
         return runPageTool(
           buildDropPageScript({
             data: parsed.data.data ?? {},
-            paths: parsed.data.paths ?? [],
             selector: resolved.selector,
           }),
           { frameId: resolved.frameId }

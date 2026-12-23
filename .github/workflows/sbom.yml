@@ -30,7 +30,9 @@ jobs:
     # workflow_dispatch. Only the canonical repo needs the weekly SBOM
     # regeneration.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # The scheduled re-scan is non-blocking and runs on flex scheduling; the
+    # lockfile-triggered push and manual runs keep the default runner.
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     name: Source dependency SBOM
     steps:

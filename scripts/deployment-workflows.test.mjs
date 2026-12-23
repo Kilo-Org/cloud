@@ -51,7 +51,7 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex' \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -354,7 +354,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
       github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
       inputs: {
         target_environment: 'production',
-        worker_matrix: '["services/cloud-agent-next","services/kilo-ops"]',
+        worker_matrix: '["services/cloud-agent-next","services/kilo-chat"]',
       },
       needs: {
         'deploy-changed-sts': { result: 'failure' },
@@ -4375,9 +4375,11 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   // The handoff is the platform package's ELF executable. dist/vc.js downloads a
   // native binary at runtime when that package is missing, so a credential-bearing
   // job must never run the launcher.
+  assert.match(installStep.run, /x86_64\) arch=x64 ;;/);
+  assert.match(installStep.run, /aarch64\|arm64\) arch=arm64 ;;/);
   assert.match(
     installStep.run,
-    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-x64\/bin\/vercel"/
+    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-\$\{arch\}\/bin\/vercel"/
   );
   assert.match(installStep.run, /\[ ! -x "\$native" \]/);
   assert.match(installStep.run, /7f454c46/);

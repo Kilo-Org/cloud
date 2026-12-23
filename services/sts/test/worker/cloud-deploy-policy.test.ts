@@ -853,7 +853,6 @@ dynamic:
     expect(policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0]).toMatchObject({
       intendedRoutesByScript: {
         'kilo-ai-attribution': ['ai-attribution.kiloapps.io/*'],
-        'kilo-ops': ['ops.kiloapps.io/*'],
         kiloclaw: ['*.kiloclaw.ai/*'],
       },
     });

@@ -4037,14 +4037,14 @@ describe('email routes', () => {
     expect(style).toMatch(/button, \.button \{[^}]*position: relative/);
     expect(style).toMatch(/button, \.button \{[^}]*overflow: visible/);
     expect(style).toMatch(/\.badge \{[^}]*position: absolute/);
-    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: -0\.5625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: 50%/);
     expect(style).toMatch(/\.badge \{[^}]*inset-inline-end: 0\.625rem/);
-    expect(style).toMatch(/\.badge \{[^}]*border: 1px solid var\(--border\)/);
-    expect(style).toMatch(/\.badge \{[^}]*background: var\(--card\)/);
+    expect(style).toMatch(/\.badge \{[^}]*transform: translateY\(-50%\)/);
     expect(style).toMatch(/\.badge \{[^}]*pointer-events: none/);
-    // Stacked tiles keep a full gap, and no rule re-fills the badge for primary buttons.
-    expect(style).toMatch(/\.providers \{ gap: 0\.75rem/);
-    expect(style).not.toMatch(/button:not\(\.button-outline\) \.badge/);
+    // Primary buttons override the badge to a dark contrasting pill.
+    expect(style).toMatch(
+      /:is\(button, \.button\):not\([^)]*\) \.badge \{[^}]*color: var\(--primary-foreground\)/
+    );
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {

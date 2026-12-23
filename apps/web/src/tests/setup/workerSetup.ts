@@ -4,25 +4,14 @@ import 'tsconfig-paths/register';
 import {
   cleanupDbForTest,
   closeAllDrizzleConnections,
-  Pool,
   Client,
 } from '@kilocode/web-shared/lib/drizzle';
 import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
 import { kiloclaw_subscriptions } from '@kilocode/db/schema';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import {
-  provisionComputeUsageChargePartitions,
-  provisionEnkryptUsagePartitions,
-  provisionExaUsageLogPartitions,
-  provisionManualRequestLabelPartitions,
-  provisionUsageDailyPartitions,
-  provisionUsageHourlyPartitions,
-} from '@/lib/usage-partitions';
-import { provisionWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
 import { existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, resolve, sep } from 'path';
 import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
+import { cloneWorkerDatabase, templateDbNameFor } from './template-db';
 
 // Use a file-system flag to ensure this setup runs only once per worker across all test files
 const getSetupFlagPath = (workerId: string) =>
@@ -54,82 +43,17 @@ beforeAll(async () => {
   const originalUrl = getEnvVariable('POSTGRES_URL') ?? '';
   const url = new URL(originalUrl);
   const targetDbName = url.pathname.slice(1); // Remove leading slash
+  const templateName = templateDbNameFor(targetDbName);
   const dbName = `${targetDbName}-${workerId}`;
-  const testDbUrl = originalUrl.replace(/\/[^/]+$/, `/${dbName}`);
 
   const client = new Client({
     connectionString: originalUrl.replace('sslmode=require&', ''),
   });
   await client.connect();
-  await client.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
-  await client.query(`CREATE DATABASE "${dbName}"`);
-  await client.end();
-
-  const testPool = new Pool({
-    connectionString: testDbUrl.replace('sslmode=require&', ''),
-  });
   try {
-    const testDb = drizzle(testPool);
-    await migrate(testDb, { migrationsFolder: '../../packages/db/src/migrations' });
-
-    // Production keeps this rolling window current via cron. Each Jest worker
-    // starts from the static migration snapshot, so it needs the same window
-    // before tests insert rows whose created_at defaults to now().
-    const { errors: partitionErrors } = await provisionExaUsageLogPartitions(testDb);
-    if (partitionErrors.length > 0) {
-      const [{ name, error }] = partitionErrors;
-      throw new Error(
-        `Failed to create Exa usage log partition ${name}: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-
-    const { errors: chargePartitionErrors } = await provisionComputeUsageChargePartitions(testDb);
-    if (chargePartitionErrors.length > 0) {
-      const [{ name, error }] = chargePartitionErrors;
-      throw new Error(
-        `Failed to create compute usage charge partition ${name}: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-
-    const { errors: enkryptPartitionErrors } = await provisionEnkryptUsagePartitions(testDb);
-    if (enkryptPartitionErrors.length > 0) {
-      const [{ name, error }] = enkryptPartitionErrors;
-      throw new Error(
-        `Failed to create Enkrypt usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-
-    const { errors: manualLabelErrors } = await provisionManualRequestLabelPartitions(testDb);
-    if (manualLabelErrors.length > 0) {
-      const [{ name, error }] = manualLabelErrors;
-      throw new Error(`Failed to create manual request label partition ${name}`, { cause: error });
-    }
-
-    const { errors: usageHourlyPartitionErrors } = await provisionUsageHourlyPartitions(testDb);
-    if (usageHourlyPartitionErrors.length > 0) {
-      const [{ name, error }] = usageHourlyPartitionErrors;
-      throw new Error(
-        `Failed to create hourly usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-
-    const { errors: usageDailyPartitionErrors } = await provisionUsageDailyPartitions(testDb);
-    if (usageDailyPartitionErrors.length > 0) {
-      const [{ name, error }] = usageDailyPartitionErrors;
-      throw new Error(
-        `Failed to create daily usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-
-    const { errors: webhookPartitionErrors } = await provisionWebhookEventPartitions(testDb);
-    if (webhookPartitionErrors.length > 0) {
-      const [{ name, error }] = webhookPartitionErrors;
-      throw new Error(
-        `Failed to create webhook event partition ${name}: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
+    await cloneWorkerDatabase({ adminClient: client, dbName, templateName });
   } finally {
-    await testPool.end();
+    await client.end();
   }
 
   // IMPORTANT: Update the environment variable for the current worker process.

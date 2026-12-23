@@ -64,7 +64,7 @@ import { fileURLToPath } from 'node:url';
 // their key scripts are attributed in OWNED, which is consulted first.
 const GLOBAL = [
   /^(package\.json|\.npmrc|\.pnpmfile\.cjs|\.nvmrc|tsconfig[^/]*\.json)$/,
-  /^\.github\/workflows\/(ci|kilo-app-ci)\.yml$/,
+  /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/actions\//,
   /^scripts\/(affected-workspaces\.mjs|changed-dependencies\.mjs|build-key-inputs\.mjs|ttsc-plugin-key\.mjs)$/,
 ];
@@ -125,6 +125,9 @@ const EXTRA_CHECK_INPUTS = [
     /^services\/github-egress\/deploy\/aws\/(template\.egress\.json|verify-bundle\.mjs)$/,
     'services/sts',
   ],
+  // services/sts/test/repo/policy-files.test.ts and worker/cloud-workflow-files.ts
+  // inspect kilo-app-ci.yml without needing a repo-wide full check or STS redeploy.
+  [/^\.github\/workflows\/kilo-app-ci\.yml$/, 'services/sts'],
 ];
 
 // [pattern, workspace, test files]: files whose change affects only tests in a
@@ -1108,7 +1111,14 @@ export function selectAffected({
       changed.add(owned[1]);
       runtimeChanged.add(owned[1]);
     }
-    if (owned || rootRead || isNeutral(file)) continue;
+    let extraChecked = false;
+    for (const [pattern, reader] of EXTRA_CHECK_INPUTS) {
+      if (pattern.test(file) && readers.has(reader)) {
+        changed.add(reader);
+        extraChecked = true;
+      }
+    }
+    if (owned || rootRead || extraChecked || isNeutral(file)) continue;
     reasons.push(`${file} is outside every workspace`);
   }
 

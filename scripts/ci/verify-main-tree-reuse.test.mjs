@@ -49,6 +49,37 @@ test('reuses verified canonical merge_group CI pass with identical tree SHA', as
   assert.equal(result.treeSha, TREE);
 });
 
+test('reuses a verified canonical merge_group run for a configured workflow file', async () => {
+  const urls = [];
+  const result = await verifyMainTreeReuse(
+    { ...baseEnv, workflowFile: 'kilo-app-ci.yml' },
+    {
+      localTreeSha: () => TREE,
+      localCommitTreeSha: () => '',
+      fetchImpl: async url => {
+        urls.push(url);
+        if (url.includes('/runs?')) {
+          return new Response(JSON.stringify({ workflow_runs: [makeRun({ id: 54321 })] }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith(`/git/commits/${HEAD_SHA}`)) {
+          return new Response(JSON.stringify({ tree: { sha: TREE } }), { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      },
+    }
+  );
+  assert.equal(result.reused, true);
+  assert.equal(result.event, 'merge_group');
+  assert.equal(result.runId, '54321');
+  assert.equal(result.treeSha, TREE);
+  assert.ok(
+    urls[0].includes('/actions/workflows/kilo-app-ci.yml/runs?event=merge_group'),
+    'the query names the configured workflow and merge_group event'
+  );
+});
+
 test('fails closed on non-main push, pull_request, fork repo, or missing token', async () => {
   for (const overrides of [
     { eventName: 'pull_request' },
@@ -67,6 +98,22 @@ test('fails closed on non-main push, pull_request, fork repo, or missing token',
       }
     );
     assert.equal(result.reused, false);
+  }
+});
+
+test('fails closed on unsupported reuse events including pull_request and push', async () => {
+  for (const events of [['push'], ['pull_request']]) {
+    const result = await verifyMainTreeReuse(
+      { ...baseEnv, events },
+      {
+        localTreeSha: () => TREE,
+        fetchImpl: async () => {
+          throw new Error('must not fetch');
+        },
+      }
+    );
+    assert.equal(result.reused, false);
+    assert.equal(result.reason, 'unsupported-reuse-event');
   }
 });
 

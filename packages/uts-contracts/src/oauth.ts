@@ -109,7 +109,7 @@ const AI_ATTRIBUTION_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEV
  *   Kilo MCP is the one path-bearing entry: its resource is the exact URL
  *   `https://mcp.kiloapps.io/mcp` (RFC 9728 resource of the MCP endpoint), matched exactly like
  *   every other entry, so no other path, prefix or trailing slash of that origin names it.
- *   `pages-dev` is the Pages deployment that authenticates against the production web app.
+ *   `pages` and `pages-dev` are the Pages deployments that authenticate against the production web app.
  * - Development: loopback only: the local web app on its default port (`PORT` unset), the local
  *   AI gateway on its `dev:start` port (`KILO_PORT_OFFSET` unset), the local issuer, each Worker on
  *   its local development port (Session Ingest uses 8821),
@@ -141,6 +141,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://git-token-service.kilosessions.ai': 'git-token-service',
     [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
+    'https://pages.kiloapps.io': 'pages',
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
     'https://sts.kilo-sts.dev': 'sts',

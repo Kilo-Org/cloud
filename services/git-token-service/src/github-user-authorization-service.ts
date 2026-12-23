@@ -97,6 +97,8 @@ export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
+const DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES = 1000;
+const DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS = 60_000;
 const RepositoryAccessSchema = z.object({
   full_name: z.string().min(1),
   permissions: z.object({ push: z.boolean() }),
@@ -113,11 +115,74 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
   );
 }
 
+export type GitHubRepoPushPermissionCache = {
+  get(key: string): boolean;
+  set(key: string, authorizationId: string): void;
+  invalidateAuthorization(authorizationId: string): void;
+  clear(): void;
+};
+
+export function createGitHubRepoPushPermissionCache(
+  options: { maxEntries?: number; ttlMs?: number } = {}
+): GitHubRepoPushPermissionCache {
+  const maxEntries = Math.max(
+    1,
+    Math.floor(options.maxEntries ?? DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES)
+  );
+  const ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS);
+  const entries = new Map<string, { authorizationId: string; expiresAt: number }>();
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return false;
+      if (Date.now() >= entry.expiresAt) {
+        entries.delete(key);
+        return false;
+      }
+      // Refresh recency without extending the insertion-based expiry.
+      entries.delete(key);
+      entries.set(key, entry);
+      return true;
+    },
+    set(key, authorizationId) {
+      entries.delete(key);
+      entries.set(key, { authorizationId, expiresAt: Date.now() + ttlMs });
+      while (entries.size > maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    invalidateAuthorization(authorizationId) {
+      for (const [key, entry] of entries) {
+        if (entry.authorizationId === authorizationId) entries.delete(key);
+      }
+    },
+    clear() {
+      entries.clear();
+    },
+  };
+}
+
+const defaultGitHubRepoPushPermissionCache = createGitHubRepoPushPermissionCache();
+
+export function invalidateGitHubRepoPushPermissionCacheForAuthorization(
+  authorizationId: string
+): void {
+  defaultGitHubRepoPushPermissionCache.invalidateAuthorization(authorizationId);
+}
+
+export function clearGitHubRepoPushPermissionCache(): void {
+  defaultGitHubRepoPushPermissionCache.clear();
+}
+
 export type GitHubUserAuthorizationDependencies = {
   /** Test seam: a simulated KMS commit signer. */
   kmsCommitSigner?: KmsCommitSigner;
   /** Test seam: override the shared KMS deadline budget (defaults to 10 seconds). */
   kmsSignBudgetMs?: number;
+  /** Test seam: override the shared repository push-permission cache. */
+  repoPushPermissionCache?: GitHubRepoPushPermissionCache;
 };
 
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
@@ -163,6 +228,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       authorization.revoked_at ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
+      this.invalidateRepoPushPermissionCache(authorization.id);
       return { selected: false, reason: 'revoked' };
     }
 
@@ -191,6 +257,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           )
           .limit(1);
         if (!reloaded || reloaded.revoked_at) {
+          this.invalidateRepoPushPermissionCache(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };
         }
         authorization = reloaded;
@@ -206,52 +273,65 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       const apiBaseUrl = (
         this.env.GITHUB_API_BASE_URL?.trim() || DEFAULT_GITHUB_API_BASE_URL
       ).replace(/\/+$/, '');
-      const endpoint = `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-      let response: Response;
-      try {
-        response = await fetch(endpoint, {
-          redirect: 'manual',
-          signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Bearer ${token}`,
-            'User-Agent': 'Kilo-Git-Token-Service',
-          },
-        });
-      } catch {
-        return { selected: false, reason: 'insufficient_user_access' };
-      }
-      if (response.status === 401) {
-        await this.revokeCurrentGeneration(db, authorization, 'github_token_rejected');
+      const pushPermissionCache = this.repoPushPermissionCache();
+      const pushPermissionCacheKey = JSON.stringify([
+        apiBaseUrl,
+        authorization.id,
+        authorization.credential_version,
+        authorization.connection_generation ?? '',
+        authorization.credential_source,
+        authorization.github_user_id,
+        `${owner}/${repo}`.toLowerCase(),
+      ]);
+      if (!pushPermissionCache.get(pushPermissionCacheKey)) {
+        const endpoint = `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+        let response: Response;
         try {
-          await response.body?.cancel();
+          response = await fetch(endpoint, {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
+            headers: {
+              Accept: 'application/vnd.github+json',
+              Authorization: `Bearer ${token}`,
+              'User-Agent': 'Kilo-Git-Token-Service',
+            },
+          });
         } catch {
-          // A failed body cancellation must not change the revocation outcome.
+          return { selected: false, reason: 'insufficient_user_access' };
         }
-        return { selected: false, reason: 'revoked' };
-      }
-      if (response.status !== 200) {
-        try {
-          await response.body?.cancel();
-        } catch {
-          // A failed body cancellation still fails closed.
+        if (response.status === 401) {
+          await this.revokeCurrentGeneration(db, authorization, 'github_token_rejected');
+          try {
+            await response.body?.cancel();
+          } catch {
+            // A failed body cancellation must not change the revocation outcome.
+          }
+          return { selected: false, reason: 'revoked' };
         }
-        return { selected: false, reason: 'insufficient_user_access' };
-      }
+        if (response.status !== 200) {
+          try {
+            await response.body?.cancel();
+          } catch {
+            // A failed body cancellation still fails closed.
+          }
+          return { selected: false, reason: 'insufficient_user_access' };
+        }
 
-      let repositoryBody: unknown;
-      try {
-        repositoryBody = response.body && (await readBoundedJsonBody(response.body, 64 * 1024));
-      } catch {
-        return { selected: false, reason: 'insufficient_user_access' };
-      }
-      const repositoryAccess = RepositoryAccessSchema.safeParse(repositoryBody);
-      if (
-        !repositoryAccess.success ||
-        !repositoryAccess.data.permissions.push ||
-        repositoryAccess.data.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase()
-      ) {
-        return { selected: false, reason: 'insufficient_user_access' };
+        let repositoryBody: unknown;
+        try {
+          repositoryBody = response.body && (await readBoundedJsonBody(response.body, 64 * 1024));
+        } catch {
+          return { selected: false, reason: 'insufficient_user_access' };
+        }
+        const repositoryAccess = RepositoryAccessSchema.safeParse(repositoryBody);
+        if (
+          !repositoryAccess.success ||
+          !repositoryAccess.data.permissions.push ||
+          repositoryAccess.data.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase()
+        ) {
+          return { selected: false, reason: 'insufficient_user_access' };
+        }
+        pushPermissionCache.set(pushPermissionCacheKey, authorization.id);
       }
 
       await db
@@ -296,6 +376,14 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       }
       throw error;
     }
+  }
+
+  protected override invalidateRepoPushPermissionCache(authorizationId: string): void {
+    this.repoPushPermissionCache().invalidateAuthorization(authorizationId);
+  }
+
+  private repoPushPermissionCache(): GitHubRepoPushPermissionCache {
+    return this.dependencies?.repoPushPermissionCache ?? defaultGitHubRepoPushPermissionCache;
   }
 
   /**
@@ -349,6 +437,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       authorization.revoked_at !== null ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
+      this.invalidateRepoPushPermissionCache(authorization.id);
       return deny('not_connected');
     }
     const hasLegacyKey = authorization.signing_key_encrypted !== null;
@@ -505,6 +594,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       authorization.revoked_at ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
+      this.invalidateRepoPushPermissionCache(authorization.id);
       return { connected: false, reason: 'revoked' };
     }
 
@@ -560,8 +650,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           )
         )
         .limit(1);
-      if (!reloaded && grantId !== undefined) return 'grant_not_bound';
+      if (!reloaded && grantId !== undefined) {
+        this.invalidateRepoPushPermissionCache(authorization.id);
+        return 'grant_not_bound';
+      }
       if (!reloaded || reloaded.revoked_at) {
+        this.invalidateRepoPushPermissionCache(authorization.id);
         return { connected: false, reason: 'not_connected' };
       }
       if (grantId === undefined && reloaded.connection_generation !== null) {

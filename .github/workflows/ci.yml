@@ -25,8 +25,10 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       main_reused: ${{ steps.main_reuse.outputs.reused }}
+      kwf_reused: ${{ steps.kwf_receipt.outputs.reused }}
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
@@ -86,13 +88,37 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      # On PRs opened by the pinned KWF publisher app, verify the GPG-signed
+      # KWF receipt trailer on the PR head commit via the GitHub API. Fails
+      # closed to full CI on any mismatch or API error; merge_group and push
+      # runs never take this path and always run full CI.
+      - name: Verify KWF GPG-signed verification receipt on PR
+        id: kwf_receipt
+        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^2 > /dev/null 2>&1 ||
+            ! changed=$(git diff --name-only HEAD^1 HEAD -- scripts/ci/ scripts/affected-workspaces.mjs .github/workflows/ci.yml) ||
+            [ -n "$changed" ]; then
+            echo '{"reused":false,"reason":"verifier-or-workflow-changed"}'
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          res=$(node scripts/ci/verify-kwf-receipt.mjs)
+          echo "$res"
+          echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
+
       # Resolve the exact diff base SHA once for both path filters and the
       # affected-workspace detector: HEAD^1 on PR merge commits (preventing
       # stale base.sha drift), merge_group.base_sha on merge_group, and
       # event.before on main push.
       - name: Resolve diff base SHA
         id: base
-        if: steps.main_reuse.outputs.reused != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && steps.kwf_receipt.outputs.reused != 'true'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -122,6 +148,7 @@ jobs:
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
         run: node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
 
       # Only dependency-input diffs call scripts/changed-dependencies.mjs
@@ -139,10 +166,10 @@ jobs:
         id: affected
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
-          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
         run: |
-          if [ "$MAIN_REUSED" = "true" ]; then
+          if [ "$SKIP_HEAVY" = "true" ]; then
             empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
             {
               echo "affected=$empty"
@@ -186,12 +213,12 @@ jobs:
         id: workspaces
         env:
           AFFECTED: ${{ steps.affected.outputs.affected }}
-          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk }}
           RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
           RUNNER_MEDIUM: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
         run: |
-          if [ "$MAIN_REUSED" = "true" ]; then
+          if [ "$SKIP_HEAVY" = "true" ]; then
             echo "matrix=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -361,6 +388,7 @@ jobs:
           scripts/ci/mcp-catalog-token.test.mjs
           scripts/ci/resolve-base-sha.test.mjs
           scripts/ci/verify-main-tree-reuse.test.mjs
+          scripts/ci/verify-kwf-receipt.test.mjs
           scripts/ci/match-path-filters.test.mjs
           scripts/pnpm-store-node-cache.test.mjs
           scripts/ci/check-cache-key.test.mjs
@@ -381,10 +409,13 @@ jobs:
   # workspace source must belong to a phase 4 surface of design section 9.6 or
   # carry an exact exception (scripts/verifier-inventory.test.mjs). All of them
   # read product files rather than the workflows, so a path filter that gates
-  # them would have to name those product paths. This job therefore runs on
-  # every run alongside path detection. It installs nothing, and the required
-  # `test` job needs it, so a drift still blocks the merge.
+  # them would have to name those product paths. This job therefore runs
+  # alongside path detection, except on a main push whose tree already passed
+  # the merge queue. It installs nothing, and the required `test` job needs it,
+  # so a drift still blocks the merge.
   plugin-contract:
+    needs: changes
+    if: needs.changes.outputs.main_reused != 'true'
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     # Allow for a cold checkout and inventory scan.
     timeout-minutes: 10
@@ -416,7 +447,9 @@ jobs:
   # every manifest rule exists and is active in Vercel Firewall before merge.
   # Pinned to @main so PR branches can never modify the OIDC-holding verifier.
   vercel-firewall-rules:
+    needs: changes
     if: >-
+      needs.changes.outputs.main_reused != 'true' &&
       github.repository == 'Kilo-Org/cloud' &&
       vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' &&
       (
@@ -435,6 +468,8 @@ jobs:
 
   # Check actual browser table privileges after all shared migrations.
   browser-acl:
+    needs: changes
+    if: needs.changes.outputs.main_reused != 'true'
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -445,8 +480,11 @@ jobs:
       - name: Check browser table privileges
         run: bash services/sts/sql/browser-acl/check-browser-acl.sh
 
-  # Dependency-free NSA PP-26-4956 crypto regression guard: runs on every PR and merge-group.
+  # Dependency-free NSA PP-26-4956 crypto regression guard: runs on every PR and
+  # merge-group, and on a main push unless the merge queue already proved the tree.
   pqc-crypto-guard:
+    needs: changes
+    if: needs.changes.outputs.main_reused != 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
@@ -903,11 +941,14 @@ jobs:
             exit 1
           fi
 
-  # Required check on its own: the repo-wide formatter gate runs on every pull
-  # request, merge-queue entry and main push (extension-ci.yml and
-  # kilo-app-ci.yml add no formatter job of their own). It reads no output of
-  # `changes`, so it starts with the run and reports an independent result.
+  # Required check: the repo-wide formatter gate runs on every pull request,
+  # merge-queue entry and main push, unless the main push's exact tree already
+  # passed the merge queue (extension-ci.yml and kilo-app-ci.yml add no
+  # formatter job of their own). It depends only on `main_reused`, so it still
+  # starts with the run on every PR and merge-queue entry.
   format-check:
+    needs: changes
+    if: needs.changes.outputs.main_reused != 'true'
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -971,7 +1012,10 @@ jobs:
   # or shared-input changes, fans out across 6 parallel shards.
   web-test:
     needs: changes
-    if: needs.changes.outputs.kilocode_backend == 'true' || contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
+    if: >-
+      needs.changes.outputs.kilocode_backend == 'true' ||
+      contains(fromJSON(needs.changes.outputs.affected).packages, 'web') ||
+      contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
     name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/6)', matrix.shard) }}
     strategy:
       fail-fast: false
@@ -1191,7 +1235,9 @@ jobs:
   # In its own job, madge runs beside the script tests instead of before them.
   dependency-cycle-check:
     needs: changes
-    if: needs.changes.outputs.kilocode_backend == 'true'
+    if: >-
+      needs.changes.outputs.kilocode_backend == 'true' ||
+      contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -1256,17 +1302,20 @@ jobs:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          MAIN_REUSED: ${{ needs.changes.outputs.main_reused }}
           BROWSER_ACL_RESULT: ${{ needs.browser-acl.result }}
           PQC_CRYPTO_GUARD_RESULT: ${{ needs.pqc-crypto-guard.result }}
         run: |
           echo "$RESULTS"
-          [[ "$BROWSER_ACL_RESULT" == success ]] &&
-            [[ "$PQC_CRYPTO_GUARD_RESULT" == success ]] &&
+          [[ "$BROWSER_ACL_RESULT" == success || ( "$MAIN_REUSED" == true && "$BROWSER_ACL_RESULT" == skipped ) ]] &&
+            [[ "$PQC_CRYPTO_GUARD_RESULT" == success || ( "$MAIN_REUSED" == true && "$PQC_CRYPTO_GUARD_RESULT" == skipped ) ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:
     needs: changes
-    if: needs.changes.outputs.kilocode_backend == 'true'
+    if: >-
+      needs.changes.outputs.kilocode_backend == 'true' ||
+      contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     steps:
@@ -1338,7 +1387,11 @@ jobs:
 
   build-ai-gateway:
     needs: changes
-    if: needs.changes.outputs.ai_gateway == 'true' && (fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, 'ai-gateway'))
+    # The affected detector owns dependency changes through the lockfile; the
+    # path filter only narrows direct inputs and the detector decides the rest.
+    if: >-
+      fromJSON(needs.changes.outputs.affected).full ||
+      contains(fromJSON(needs.changes.outputs.affected).packages, 'ai-gateway')
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
@@ -1430,14 +1483,12 @@ jobs:
 
   cloud-agent-next:
     needs: changes
-    # On a pull request, also run when a dependency of cloud-agent-next
-    # changed (for example packages/db), or only the parts that hold a test
-    # reading changed data (cloud_agent_next_parts). Main pushes and the merge
-    # queue keep the path filter alone.
+    # Dependency changes reach cloud-agent-next through the affected detector's
+    # cloud_agent_next_parts (all parts when the service or its dependency
+    # closure is affected; selected test parts for a data-only PR change).
     if: >-
       needs.changes.outputs.cloud_agent_next == 'true' ||
-      (github.event_name == 'pull_request' &&
-      needs.changes.outputs.cloud_agent_next_parts != '[]')
+      needs.changes.outputs.cloud_agent_next_parts != '[]'
     # The suite fans out into parallel parts; test:all chains the same suites.
     strategy:
       fail-fast: false
@@ -2299,6 +2350,10 @@ jobs:
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter @kilocode/github-egress test:aws-templates
+
+      - name: Run kilo-mcp official MCP conformance
+        if: matrix.workspace.name == 'kilo-mcp' && steps.check_cache.outputs.cache-hit != 'true'
+        run: pnpm --filter kilo-mcp conformance
 
       - name: Run STS mint tests
         if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint' && steps.check_cache.outputs.cache-hit != 'true'

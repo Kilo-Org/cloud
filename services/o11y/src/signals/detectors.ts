@@ -36,8 +36,11 @@ import {
   servedKey,
   type SignalEventRow,
 } from './noise-filters';
+import type { RefusalSourceId } from './state-types';
 
 export const MIN_DISTINCT_ACTORS = 3;
+/** Structured `(event, reason)` refusals are specific enough to fire on two events. */
+export const MIN_STRUCTURED_REFUSAL_EVENTS = 2;
 export const MAX_FINDINGS_PER_DETECTOR = 50;
 export const NEW_REFUSAL_WINDOW_MS = 60 * 60 * 1000;
 export const REPETITION_WINDOW_MS = 10 * 60 * 1000;
@@ -63,6 +66,8 @@ export type SignalFinding = {
   mechanism: string;
   failure: string;
   flowId?: FlowId;
+  /** Internal provenance for per-source baseline/availability gating; never on the wire. */
+  source?: RefusalSourceId;
   evidence: SignalEvidence;
 };
 
@@ -142,6 +147,7 @@ function finding(args: {
   failure: string;
   route?: string;
   event?: string;
+  source?: RefusalSourceId;
   evidence: SignalEvidence;
 }): SignalFinding {
   const flow = resolveFlow(args);
@@ -159,6 +165,7 @@ function finding(args: {
     mechanism,
     failure: args.failure,
     ...(flow === undefined ? {} : { flowId: flow.id }),
+    ...(args.source === undefined ? {} : { source: args.source }),
     evidence: boundEvidence(args.evidence),
   };
 }
@@ -347,6 +354,15 @@ export const MAX_REFUSAL_SLUG_CHARS = 64;
 const REFUSAL_SLUG_PATTERN = /^[a-z0-9_.:-]+$/;
 
 /**
+ * Lowercase a raw Axiom refusal reason and join words with `_` before slug
+ * validation, so multi-word reasons (`fresh sign-in required`) keep a
+ * readable, stable key instead of collapsing to `other`.
+ */
+export function normalizeReasonSlug(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, '_');
+}
+
+/**
  * Reduce a raw refusal component (event, reason, or code) to a bounded slug
  * safe for a wire payload: lowercase `[a-z0-9_.:-]`, at most 64 chars. A
  * value that is email-like, UUID-like, an opaque token, too long, or carries
@@ -383,7 +399,9 @@ type RefusalKeyInput = Pick<SignalEventRow, 'route' | 'status' | 'event' | 'reas
 /** Canonical refusal key: `(event, reason)` when an event is present, else `(route, status, code)`. */
 export function refusalKey(input: RefusalKeyInput): string {
   if (input.event !== undefined && input.event !== '') {
-    return `event:${boundedRefusalSlug(input.event)}|reason:${boundedRefusalSlug(input.reason)}`;
+    return `event:${boundedRefusalSlug(input.event)}|reason:${boundedRefusalSlug(
+      input.reason === undefined ? undefined : normalizeReasonSlug(input.reason)
+    )}`;
   }
   return `route:${normalizeRoute(input.route)}|status:${input.status}|code:${boundedRefusalSlug(input.code)}`;
 }
@@ -391,6 +409,8 @@ export function refusalKey(input: RefusalKeyInput): string {
 /** Failing requests of one refusal identity inside the detector window. */
 export type RefusalAggregate = RefusalKeyInput & {
   surface?: Surface;
+  /** Telemetry source of this aggregate, used for per-source baseline/availability gating. */
+  source?: RefusalSourceId;
   failCount: number;
   distinctActors: number;
   /** The most distinct actors inside any one `NEW_REFUSAL_WINDOW_MS` window. */
@@ -400,12 +420,21 @@ export type RefusalAggregate = RefusalKeyInput & {
 export const NEW_REFUSAL_FAILURE = 'refusal_reason_absent_prior_14d';
 
 /**
- * A refusal's identity: its key scoped to the surface it was refused on, as the new-refusal
- * fingerprint is. Prior history, merging and active-episode matching all use it, so one
- * surface's sightings never age another surface's refusal into the prior set.
+ * A refusal's identity: its key scoped to the surface it was refused on (and, for non-default
+ * sources, the source itself), as the new-refusal fingerprint is. Prior history, merging and
+ * active-episode matching all use it, so one surface's or source's sightings never age another's
+ * refusal into the prior set.
  */
-export function refusalIdentity(surface: Surface, key: string): string {
-  return `${surface}\u001f${key}`;
+export function refusalIdentity(surface: Surface, key: string, source?: RefusalSourceId): string {
+  const sourceScope = source !== undefined && source !== 'vercel' ? `${source}\u001f` : '';
+  return `${surface}\u001f${sourceScope}${key}`;
+}
+
+/** Source-scoped mechanism for extra sources; `vercel` keeps the legacy `new_refusal:<key>` form. */
+function newRefusalMechanism(source: RefusalSourceId | undefined, key: string): string {
+  return source !== undefined && source !== 'vercel'
+    ? `new_refusal:${source}:${key}`
+    : `new_refusal:${key}`;
 }
 
 /**
@@ -413,8 +442,12 @@ export function refusalIdentity(surface: Surface, key: string): string {
  * an active-refusal lookup and a withheld history sighting all share. It depends on nothing a
  * merge can reorder (no sample route, no evidence).
  */
-export function newRefusalFingerprint(surface: Surface, key: string): string {
-  const mechanism = boundMechanism(surface, `new_refusal:${key}`, NEW_REFUSAL_FAILURE);
+export function newRefusalFingerprint(
+  surface: Surface,
+  key: string,
+  source?: RefusalSourceId
+): string {
+  const mechanism = boundMechanism(surface, newRefusalMechanism(source, key), NEW_REFUSAL_FAILURE);
   return computeSignalFingerprint({ surface, mechanism, failure: NEW_REFUSAL_FAILURE });
 }
 
@@ -446,7 +479,7 @@ export function evaluateNewRefusalReason(
       aggregate =>
         isFailureStatus(aggregate.status) && !isNotFoundOrMethodNotAllowed(aggregate.status)
     ),
-    aggregate => refusalIdentity(surfaceOf(aggregate), refusalKey(aggregate)),
+    aggregate => refusalIdentity(surfaceOf(aggregate), refusalKey(aggregate), aggregate.source),
     (into, next) => ({
       ...into,
       failCount: into.failCount + next.failCount,
@@ -457,16 +490,22 @@ export function evaluateNewRefusalReason(
   const findings: SignalFinding[] = [];
 
   for (const aggregate of merged.values()) {
-    if (aggregate.peakWindowActors < MIN_DISTINCT_ACTORS) continue;
+    const structured = aggregate.event !== undefined && aggregate.event !== '';
+    if (structured) {
+      if (aggregate.failCount < MIN_STRUCTURED_REFUSAL_EVENTS) continue;
+    } else if (aggregate.peakWindowActors < MIN_DISTINCT_ACTORS) {
+      continue;
+    }
     const key = refusalKey(aggregate);
     const surface = surfaceOf(aggregate);
     const candidate = finding({
       detectorId: 'new_refusal_reason',
       surface,
-      mechanism: `new_refusal:${key}`,
+      mechanism: newRefusalMechanism(aggregate.source, key),
       failure: NEW_REFUSAL_FAILURE,
       route: aggregate.route,
       ...(aggregate.event === undefined ? {} : { event: aggregate.event }),
+      ...(aggregate.source === undefined ? {} : { source: aggregate.source }),
       evidence: {
         distinctActors: aggregate.distinctActors,
         okCount: 0,
@@ -476,7 +515,7 @@ export function evaluateNewRefusalReason(
       },
     });
     if (
-      context.priorRefusalKeys.has(refusalIdentity(surface, key)) &&
+      context.priorRefusalKeys.has(refusalIdentity(surface, key, aggregate.source)) &&
       context.activeFingerprints?.has(candidate.fingerprint) !== true
     ) {
       continue;

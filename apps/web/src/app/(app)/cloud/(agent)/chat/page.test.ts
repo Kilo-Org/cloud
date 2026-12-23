@@ -67,7 +67,7 @@ beforeEach(() => {
 });
 
 describe('PersonalCloudChatPage', () => {
-  it('authenticates once and passes the built context and loaded session row to prefetch', async () => {
+  it('authenticates once and passes the built context and session loader to prefetch', async () => {
     const requestHeaders = await mockHeaders();
     const auth = { user };
     const context = { user };

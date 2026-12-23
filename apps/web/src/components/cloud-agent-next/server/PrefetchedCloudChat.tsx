@@ -18,6 +18,7 @@ import {
   loadAuthorizedCliSession,
   readCliSessionMessagesPageForSession,
   readCliSessionRuntimeState,
+  type AuthorizedCliSessionLoader,
   type AuthorizedCliSessionRow,
 } from '@/routers/cli-sessions-v2-router';
 import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
@@ -59,10 +60,10 @@ export async function PrefetchedCloudChat({
   /** Authentication context the page already built; avoids authenticating again. */
   trpcContext?: TRPCContext;
   /**
-   * The page's scope-checked session row; null when the page knows the session
-   * is missing; undefined when the page did not prefetch it.
+   * Lazy loader for the page's scope-checked session row; null when the page
+   * knows the session is missing; undefined when the page did not prefetch it.
    */
-  prefetchedSession?: AuthorizedCliSessionRow | null;
+  prefetchedSession?: AuthorizedCliSessionLoader | null;
   children: ReactNode;
 }) {
   const queryClient = new QueryClient();
@@ -194,17 +195,14 @@ async function seedCachedTranscript(
   organizationId: string | null,
   signal: AbortSignal,
   trpcContext?: TRPCContext,
-  prefetchedSession?: AuthorizedCliSessionRow | null
+  prefetchedSession?: AuthorizedCliSessionLoader | null
 ): Promise<void> {
   if (signal.aborted || prefetchedSession === null) return;
   const context = trpcContext ?? (await createTRPCContext());
   if (signal.aborted) return;
-  const loaded = await loadAuthorizedCliSession(
-    context,
-    sessionId,
-    organizationId,
-    prefetchedSession
-  );
+  const preloaded = prefetchedSession ? await prefetchedSession() : undefined;
+  if (signal.aborted || preloaded === null) return;
+  const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId, preloaded);
   if (signal.aborted || !loaded) return;
 
   let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;

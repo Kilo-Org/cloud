@@ -166,13 +166,16 @@ describe('chat server prefetch', () => {
 
   it('reuses the page-loaded auth context and session row without another lookup', async () => {
     const prefetched = loaded();
+    const loadPrefetched = jest.fn(async () => prefetched);
     const context = { user: { id: 'oauth/test' } } as Parameters<
       typeof PrefetchedCloudChat
     >[0]['trpcContext'];
+    mockLoadAuthorizedCliSession.mockResolvedValue(prefetched);
 
-    const page = await seededPage(null, prefetched, context);
+    const page = await seededPage(null, loadPrefetched, context);
 
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(loadPrefetched).toHaveBeenCalledTimes(1);
     expect(mockLoadAuthorizedCliSession).toHaveBeenCalledWith(
       context,
       kiloSessionId,
@@ -180,6 +183,31 @@ describe('chat server prefetch', () => {
       prefetched
     );
     expect(page?.messages).toHaveLength(1);
+  });
+
+  it('bounds a stalled page-loaded session lookup by the prefetch deadline', async () => {
+    const stalled = Promise.withResolvers<AuthorizedCliSessionRow | null>();
+    jest.useFakeTimers();
+    try {
+      const pending = seededPage(null, () => stalled.promise);
+      await flushTicks();
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+      expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1_500);
+      expect(await pending).toBeUndefined();
+      expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
+
+      stalled.resolve(loaded());
+      await flushTicks();
+      expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
+      expect(mockReadRuntimeState).not.toHaveBeenCalled();
+      expect(mockReadPersonalPage).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      stalled.resolve(null);
+      jest.useRealTimers();
+    }
   });
 
   it('skips session loading when the page already knows the session is missing', async () => {

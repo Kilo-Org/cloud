@@ -719,6 +719,18 @@ async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenan
 
 type RuntimeSessionState = z.infer<typeof baseGetSessionNextOutputSchema> | null;
 
+export async function loadCliSessionScope(sessionId: string, userId: string) {
+  const [scope] = await db
+    .select({
+      session_id: cli_sessions_v2.session_id,
+      organization_id: cli_sessions_v2.organization_id,
+    })
+    .from(cli_sessions_v2)
+    .where(and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId)))
+    .limit(1);
+  return scope;
+}
+
 export async function loadCliSessionWithMetadata(sessionId: string, userId: string) {
   const [row] = await db
     .select({
@@ -736,6 +748,8 @@ export async function loadCliSessionWithMetadata(sessionId: string, userId: stri
 export type AuthorizedCliSessionRow = NonNullable<
   Awaited<ReturnType<typeof loadCliSessionWithMetadata>>
 >;
+
+export type AuthorizedCliSessionLoader = () => Promise<AuthorizedCliSessionRow | null>;
 
 function isReusablePreloadedSession(
   preloadedRow: AuthorizedCliSessionRow | null | undefined,

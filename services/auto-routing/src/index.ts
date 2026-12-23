@@ -1,5 +1,8 @@
 import { Hono } from 'hono';
 import {
+  AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH,
+  AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
+  AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
   CUSTOM_ROUTER_DECIDE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -42,11 +45,11 @@ app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing' }));
 // The guard governs the internal routes only; `/health` and the custom-router paths are public.
 app.use('*', authMiddleware);
 
-app.get('/admin/classifier-model', getClassifierModelHandler);
-app.put('/admin/classifier-model', putClassifierModelHandler);
-app.get('/admin/routing-mode', getRoutingModeHandler);
-app.put('/admin/routing-mode', putRoutingModeHandler);
-app.get('/admin/classifier-analytics', classifierAnalyticsHandler);
+app.get(AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, getClassifierModelHandler);
+app.put(AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, putClassifierModelHandler);
+app.get(AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, getRoutingModeHandler);
+app.put(AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, putRoutingModeHandler);
+app.get(AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH, classifierAnalyticsHandler);
 
 app.post('/decide', decideHandler);
 app.post('/classify', classifyOnlyHandler);

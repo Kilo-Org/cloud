@@ -10,8 +10,19 @@ import {
   BenchmarkRunsResponseSchema,
   BenchmarkRunSummariesResponseSchema,
   BenchmarkRunCancelResponseSchema,
+  BENCHMARK_ADMIN_CONFIG_PATH,
+  BENCHMARK_ADMIN_PROFILES_REGISTER_PATH,
+  BENCHMARK_ADMIN_REGISTRY_PATH,
+  BENCHMARK_ADMIN_REGISTRY_READMIT_PATH,
+  BENCHMARK_ADMIN_REGISTRY_REFRESH_PATH,
+  BENCHMARK_ADMIN_REGISTRY_REQUEUE_IMMEDIATE_PATH,
+  BENCHMARK_ADMIN_REGISTRY_REQUEUE_PATH,
+  BENCHMARK_ADMIN_RUNS_PATH,
+  BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH,
   BENCHMARK_ALIAS_PROMOTION_PATH,
   BENCHMARK_ROUTING_TABLE_PATH,
+  benchmarkAdminRunCancelPath,
+  benchmarkAdminRunSummariesPath,
   AliasPromotionAcquireResponseSchema,
   AliasPromotionReleaseResponseSchema,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
@@ -82,7 +93,7 @@ const fetchBenchmarkAdmin = createWorkerAdminFetch({
 export function getBenchmarkConfig(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/config?router=${router}`,
+    `${BENCHMARK_ADMIN_CONFIG_PATH}?router=${router}`,
     { method: 'GET' },
     BenchmarkConfigResponseSchema
   );
@@ -91,7 +102,7 @@ export function getBenchmarkConfig(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
 export function updateBenchmarkConfig(config: BenchmarkConfig, updatedByEmail: string) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/config?router=${config.router}`,
+    `${BENCHMARK_ADMIN_CONFIG_PATH}?router=${config.router}`,
     {
       method: 'PUT',
       headers: {
@@ -107,7 +118,7 @@ export function updateBenchmarkConfig(config: BenchmarkConfig, updatedByEmail: s
 export function getBenchmarkSchedulerConfig() {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    '/admin/scheduler-config',
+    BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH,
     { method: 'GET' },
     BenchmarkSchedulerConfigResponseSchema
   );
@@ -119,7 +130,7 @@ export function updateBenchmarkSchedulerConfig(
 ) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    '/admin/scheduler-config',
+    BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH,
     {
       method: 'PUT',
       headers: {
@@ -141,7 +152,7 @@ export function listBenchmarkRuns(
   const suffix = query.size > 0 ? `?${query.toString()}` : '';
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/runs${suffix}`,
+    `${BENCHMARK_ADMIN_RUNS_PATH}${suffix}`,
     { method: 'GET' },
     BenchmarkRunsResponseSchema
   );
@@ -150,7 +161,7 @@ export function listBenchmarkRuns(
 export function getBenchmarkRunSummaries(runId: string, router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/runs/${encodeURIComponent(runId)}/summaries?router=${router}`,
+    `${benchmarkAdminRunSummariesPath(runId)}?router=${router}`,
     { method: 'GET' },
     BenchmarkRunSummariesResponseSchema
   );
@@ -164,7 +175,7 @@ export function startBenchmarkRun(
 ) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/runs?router=${router}`,
+    `${BENCHMARK_ADMIN_RUNS_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -177,7 +188,7 @@ export function startBenchmarkRun(
 export function getBenchmarkRegistry(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/registry?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_PATH}?router=${router}`,
     { method: 'GET' },
     BenchmarkRegistryResponseSchema
   );
@@ -191,7 +202,7 @@ export function requeueBenchmarkRegistry(
   if (options?.ignoreBackoff) {
     return fetchBenchmarkAdmin(
       'benchmarkAdminWrite',
-      `/admin/registry/requeue-immediate?router=${router}`,
+      `${BENCHMARK_ADMIN_REGISTRY_REQUEUE_IMMEDIATE_PATH}?router=${router}`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -202,7 +213,7 @@ export function requeueBenchmarkRegistry(
   }
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/registry/requeue?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_REQUEUE_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -224,7 +235,7 @@ export async function readmitBenchmarkProfile(
 ) {
   const result = await fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/registry/readmit?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_READMIT_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -235,7 +246,7 @@ export async function readmitBenchmarkProfile(
   if (result.status !== 404) return result;
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/registry/refresh?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_REFRESH_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -273,7 +284,7 @@ export async function registerOwnerBenchmarkProfiles(
 ): Promise<RegisterOwnerBenchmarkProfilesResult> {
   const endpoint = parseInternalServiceEndpoint(
     AUTO_ROUTING_BENCHMARK_WORKER_URL,
-    `/admin/profiles/register?router=${request.router}`
+    `${BENCHMARK_ADMIN_PROFILES_REGISTER_PATH}?router=${request.router}`
   );
   const credential = endpoint
     ? await workerAdminCredential(endpoint, 'benchmarkAdminWrite', signal)
@@ -560,7 +571,7 @@ export function getPlatformMeasurements(baseRouter: AutoRouter) {
 export function cancelBenchmarkRun(runId: string, router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/runs/${encodeURIComponent(runId)}/cancel?router=${router}`,
+    `${benchmarkAdminRunCancelPath(runId)}?router=${router}`,
     { method: 'POST' },
     BenchmarkRunCancelResponseSchema
   );

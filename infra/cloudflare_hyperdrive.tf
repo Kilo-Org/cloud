@@ -140,14 +140,6 @@ resource "cloudflare_hyperdrive_config" "all" {
     disabled = each.value.caching_disabled
   }
 
-  origin = {
-    database = "postgres"
-    host     = each.value.host
-    port     = each.value.port
-    scheme   = "postgres"
-    user     = each.value.user
-  }
-
   lifecycle {
     prevent_destroy = true
     ignore_changes  = [origin, mtls]

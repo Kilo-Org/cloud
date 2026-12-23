@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 
 import {
+  activeOrganizationAccessSql,
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -43,6 +48,50 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('service-account membership conditions', () => {
+  const dialect = new PgDialect();
+
+  function expectActiveServiceAccountCheck(
+    condition: ReturnType<typeof directOrganizationMembershipCondition>
+  ) {
+    const query = dialect.sqlToQuery(condition);
+    expect(query.sql).toContain('NOT EXISTS');
+    expect(query.sql).toContain(
+      'FROM "organization_service_accounts" AS "active_service_account_membership"'
+    );
+    expect(query.sql).toContain('"active_service_account_membership"."kilo_user_id" =');
+    expect(query.sql).toContain('"active_service_account_membership"."organization_id" =');
+    expect(query.sql).toContain(`"active_service_account_membership"."status" <> 'active'`);
+    expect(query.sql).toContain('"active_service_account_membership"."deleted_at" is not null');
+    return query;
+  }
+
+  it('applies the active service-account check to direct membership predicates', () => {
+    const query = expectActiveServiceAccountCheck(
+      directOrganizationMembershipCondition({
+        organizationId: 'org_1',
+        kiloUserId: 'usr_1',
+      })
+    );
+    expect(query.params).toEqual(['org_1', 'usr_1']);
+  });
+
+  it('applies the active service-account check to inherited parent membership conditions', () => {
+    const condition = inheritedParentMembershipJoinCondition(
+      organization_memberships,
+      organizations,
+      'usr_1'
+    );
+    const query = expectActiveServiceAccountCheck(condition);
+    expect(query.params).toEqual(['usr_1', 'owner', 'admin', 'billing_manager']);
+  });
+
+  it('applies the active service-account check in the EXISTS access SQL', () => {
+    const condition = activeOrganizationAccessSql(organizations.id, 'usr_1');
+    expectActiveServiceAccountCheck(condition);
   });
 });
 

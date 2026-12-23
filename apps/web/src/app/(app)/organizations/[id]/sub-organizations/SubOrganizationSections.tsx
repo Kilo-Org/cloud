@@ -41,11 +41,7 @@ type People = Outputs['organizations']['subOrganizations']['people'];
 type Credits = Outputs['organizations']['subOrganizations']['credits'];
 type ModelPolicy = Outputs['organizations']['subOrganizations']['modelPolicy'];
 type Permissions = Outputs['organizations']['subOrganizations']['permissions'];
-
-export type UsageByOrganization = Map<
-  string,
-  { costMicrodollars: number; requests: number; tokens: number }
->;
+type Usage = Outputs['organizations']['subOrganizations']['usage'];
 
 export type UsageDataStatus = 'loading' | 'available' | 'unavailable';
 
@@ -530,14 +526,12 @@ function usageDetailsHref(
 
 export function UsageSection({
   organizationId,
-  children,
-  usage,
+  data,
   period,
   granularity,
 }: {
   organizationId: string;
-  children: Overview['children'];
-  usage: UsageByOrganization;
+  data: Usage;
   period: PeriodOption;
   granularity: Granularity;
 }) {
@@ -561,19 +555,18 @@ export function UsageSection({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {children.map(child => {
-              const row = usage.get(child.id) ?? { costMicrodollars: 0, requests: 0, tokens: 0 };
+            {data.children.map(child => {
               return (
                 <TableRow key={child.id}>
                   <TableCell className="font-medium">{child.name}</TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatMicrodollars(row.costMicrodollars)}
+                    {formatMicrodollars(child.costMicrodollars)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatLargeNumber(row.requests)}
+                    {formatLargeNumber(child.requests)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatLargeNumber(row.tokens)}
+                    {formatLargeNumber(child.tokens)}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button asChild variant="ghost" size="sm">

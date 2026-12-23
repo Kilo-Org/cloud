@@ -5,6 +5,7 @@ import { gitTokenServiceWithAuth } from './git-token-rpc-auth.js';
 import { GitHubApiError, redactedRepoRef } from './log-redaction.js';
 import {
   fetchAllDependabotAlerts,
+  getOwnerConfig,
   isFindingEligibleForAutoAnalysis,
   selectRepositoriesForSync,
   syncAutoAnalysisQueueForFinding,
@@ -42,6 +43,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
   const repositories = options.repositories ?? ['acme/widgets'];
   const sets: Array<Record<string, unknown>> = [];
   const wheres: string[] = [];
+  const selectWheres: string[] = [];
   const inserts: Array<Record<string, unknown>> = [];
   let selectCount = 0;
   let updateCount = 0;
@@ -118,7 +120,10 @@ function createFakeDb(options: FakeDbOptions = {}) {
     select: () => ({
       from: () => ({
         leftJoin: () => ({
-          where: () => selection,
+          where: (condition: unknown) => {
+            selectWheres.push(sqlToText(condition));
+            return selection;
+          },
         }),
         where: () => selection,
       }),
@@ -154,7 +159,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
     transaction: async (callback: (transaction: unknown) => Promise<unknown>) => callback(db),
   };
 
-  return { db, sets, wheres, inserts, selectCount: () => selectCount };
+  return { db, sets, wheres, selectWheres, inserts, selectCount: () => selectCount };
 }
 
 function isProgressWrite(values: Record<string, unknown>): boolean {
@@ -315,6 +320,18 @@ function createDependabotAlert(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe('getOwnerConfig permission SQL', () => {
+  it('uses the canonical vulnerability_alerts read/write predicate for sync eligibility', async () => {
+    const { db, selectWheres } = createFakeDb();
+
+    await getOwnerConfig(db as never, { userId: 'user-1' });
+
+    expect(
+      selectWheres.some(text => text.includes("->>'vulnerability_alerts' IN ('read', 'write')"))
+    ).toBe(true);
+  });
+});
 
 describe('selectRepositoriesForSync', () => {
   it('allows a manual repository command to target an accessible repo outside configured sync selection', () => {

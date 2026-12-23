@@ -8,6 +8,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   THIRD_PARTY_CLIENTS,
   WORKLOAD_OIDC_CLIENT_ID,
+  isClientIdMetadataDocumentUrl,
   isServiceAccountUserId,
   type UtsEnvironment,
   type UtsScopeEntry,
@@ -92,27 +93,12 @@ export function misconfiguredResponse(reason: string): Response {
   return misconfigured(reason).response;
 }
 
-/** A Client ID Metadata Document URL: HTTPS with a path, no credentials, query or fragment. */
-function isMetadataDocumentClientId(clientId: string): boolean {
-  if (!URL.canParse(clientId)) return false;
-  const url = new URL(clientId);
-  return (
-    url.protocol === 'https:' &&
-    url.pathname !== '/' &&
-    url.username === '' &&
-    url.password === '' &&
-    url.search === '' &&
-    url.hash === '' &&
-    url.href === clientId
-  );
-}
-
 function clientAllowed(entry: UtsScopeEntry, clientId: string): boolean {
   if (clientId !== THIRD_PARTY_CLIENTS && entry.allowedClients.includes(clientId)) return true;
   return (
     entry.thirdPartySafe &&
     entry.allowedClients.includes(THIRD_PARTY_CLIENTS) &&
-    isMetadataDocumentClientId(clientId)
+    isClientIdMetadataDocumentUrl(clientId)
   );
 }
 

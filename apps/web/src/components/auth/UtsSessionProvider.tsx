@@ -20,6 +20,7 @@ import {
   isPeerSignOutNotice,
   retryAfterSeconds,
 } from '@/lib/auth/browser-sign-out';
+import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 import {
   BROWSER_SESSION_CHECK_HEADER,
   type BrowserSessionCheckReason,
@@ -240,6 +241,7 @@ export function UtsSessionProvider({
         // mark the sign-out snapshot stale so a later refresh or focus reads fresh identity.
         void queryClient.cancelQueries({ queryKey: ['user'], exact: true });
         queryClient.setQueryData(['user'], null, { updatedAt: 0 });
+        invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
         return;
       }
       // The SSR seed and bare ['user'] fallback must not survive a peer sign-out: retire the
@@ -247,6 +249,7 @@ export function UtsSessionProvider({
       retireSeededUser();
       lastViewerUserRef.current = null;
       setIdentityReset(reset => reset + 1);
+      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       // Clear the active viewer query as well; the refetched session check below decides whether
       // a viewer attempt exists again, and its new attempt key cannot accept the old reply.
       void queryClient.cancelQueries({ queryKey: ['user', 'browser-session'] });
@@ -289,6 +292,28 @@ export function UtsSessionProvider({
       ? retained.user
       : undefined;
   const viewerUser = resolvedViewerUser ?? retainedViewerUser;
+
+  const previouslySignedOutRef = useRef(false);
+  useEffect(() => {
+    if (!enabled) {
+      previouslySignedOutRef.current = false;
+      return;
+    }
+    const signedOut = check?.kind === 'signed_out';
+    if (signedOut && !previouslySignedOutRef.current) {
+      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+    }
+    previouslySignedOutRef.current = signedOut;
+  }, [enabled, check, queryClient]);
+
+  const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const previous = previousViewerSessionRef.current;
+    previousViewerSessionRef.current = viewerSession;
+    if (previous !== undefined && previous !== viewerSession) {
+      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+    }
+  }, [viewerSession, queryClient]);
 
   useEffect(() => {
     if (

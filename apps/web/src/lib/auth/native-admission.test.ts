@@ -38,6 +38,9 @@ import {
   MAX_ADMISSION_PAYLOAD_CHARS,
   ChallengeRateLimitError,
   KeyCollisionError,
+  ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE,
+  ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES,
+  cleanupExpiredAdmissionChallenges,
   type AdmissionPayload,
 } from './native-admission';
 import {
@@ -2364,14 +2367,56 @@ describe('dev sentinel', () => {
 // ── Cleanup ────────────────────────────────────────────────────────────────
 
 describe('cleanupExpiredAdmissionChallenges', () => {
-  test('deletes expired challenges', async () => {
-    const { cleanupExpiredAdmissionChallenges } = await import('./native-admission');
-    const whereMock = jest.fn().mockReturnValue({
-      returning: jest.fn().mockResolvedValue([{ challenge: 'ch1' }, { challenge: 'ch2' }]),
-    });
-    jest.mocked(db.delete).mockReturnValue({ where: whereMock } as any);
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  function lastExecutedQuery() {
+    const query = jest.mocked(db.execute).mock.calls.at(-1)?.[0] as unknown as SQL;
+    return new PgDialect().sqlToQuery(query);
+  }
+
+  test('deletes expired challenges in indexed bounded batches without RETURNING', async () => {
+    jest.mocked(db.execute).mockResolvedValueOnce({ rowCount: 2 } as never);
 
     const count = await cleanupExpiredAdmissionChallenges();
+
     expect(count).toBe(2);
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(db.delete).not.toHaveBeenCalled();
+    const { sql, params } = lastExecutedQuery();
+    expect(sql).toContain('DELETE FROM "native_admission_challenges"');
+    expect(sql).toContain('challenge = ANY (ARRAY(');
+    expect(sql).toContain('expires_at <');
+    expect(sql).toContain('ORDER BY expires_at ASC');
+    expect(sql).toContain('LIMIT');
+    expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(sql).not.toContain('RETURNING');
+    expect(params).toContain(ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE);
+  });
+
+  test('accumulates rowCount and stops after a partial batch', async () => {
+    jest
+      .mocked(db.execute)
+      .mockResolvedValueOnce({ rowCount: ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE } as never)
+      .mockResolvedValueOnce({ rowCount: 1 } as never);
+
+    const count = await cleanupExpiredAdmissionChallenges();
+
+    expect(count).toBe(ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE + 1);
+    expect(db.execute).toHaveBeenCalledTimes(2);
+  });
+
+  test('stops at the maximum batch count when batches stay full', async () => {
+    jest
+      .mocked(db.execute)
+      .mockResolvedValue({ rowCount: ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE } as never);
+
+    const count = await cleanupExpiredAdmissionChallenges();
+
+    expect(count).toBe(
+      ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE * ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES
+    );
+    expect(db.execute).toHaveBeenCalledTimes(ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES);
   });
 });

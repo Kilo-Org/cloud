@@ -719,6 +719,117 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     expect(revisionCount).toEqual([{ value: 3 }]);
   });
 
+  it('fingerprints explicit workflow clears separately from omitted workflow fields for edits', async () => {
+    const { store, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const created = await createFactoryConfiguration(db, store, {
+      ownerId,
+      idempotencyKey: `create-${randomUUID()}`,
+      workflow: maximumSafeParallelWorkflow,
+    });
+    if (created.status !== 'applied') throw new Error('Expected applied create');
+    expect(puts()).toBe(1);
+
+    const revisionCount = async () =>
+      (
+        await db
+          .select({ value: count() })
+          .from(configurationRevisions)
+          .where(eq(configurationRevisions.configurationId, created.response.id))
+      )[0]?.value;
+    const storedWorkflows = async () =>
+      (
+        await db
+          .select({ workflow: configurationRevisions.workflow })
+          .from(configurationRevisions)
+          .where(eq(configurationRevisions.configurationId, created.response.id))
+          .orderBy(asc(configurationRevisions.version))
+      ).map(row => row.workflow === null);
+
+    const preserveKey = `revise-preserve-${randomUUID()}`;
+    const preservePayload = {
+      ownerId,
+      configurationId: created.response.id,
+      idempotencyKey: preserveKey,
+      expectedVersion: 1,
+      prompt: 'Omitted workflow prompt',
+    };
+    const preserved = await reviseFactoryConfiguration(db, store, preservePayload);
+    if (preserved.status !== 'applied') throw new Error('Expected applied revise');
+    expect(puts()).toBe(2);
+    expect(
+      (
+        await readRevisionOrThrow(
+          db,
+          store,
+          ownerId,
+          created.response.id,
+          preserved.response.currentRevisionId
+        )
+      ).workflow
+    ).toEqual(maximumSafeParallelWorkflow);
+
+    const replayedPreserved = await reviseFactoryConfiguration(db, store, preservePayload);
+    expect(replayedPreserved).toEqual({ status: 'replayed', response: preserved.response });
+    expect(puts()).toBe(2);
+
+    const preserveAsClear = await reviseFactoryConfiguration(db, store, {
+      ...preservePayload,
+      workflow: null,
+    });
+    expect(preserveAsClear).toEqual({ status: 'conflict' });
+    expect(puts()).toBe(2);
+    expect(await getFactoryConfiguration(db, ownerId, created.response.id)).toMatchObject({
+      version: 2,
+      currentRevisionId: preserved.response.currentRevisionId,
+    });
+    expect(await revisionCount()).toBe(2);
+
+    const clearKey = `revise-clear-${randomUUID()}`;
+    const clearPayload = {
+      ownerId,
+      configurationId: created.response.id,
+      idempotencyKey: clearKey,
+      expectedVersion: 2,
+      prompt: 'Explicit clear prompt',
+      workflow: null,
+    };
+    const cleared = await reviseFactoryConfiguration(db, store, clearPayload);
+    if (cleared.status !== 'applied') throw new Error('Expected applied revise');
+    expect(puts()).toBe(3);
+    expect(
+      (
+        await readRevisionOrThrow(
+          db,
+          store,
+          ownerId,
+          created.response.id,
+          cleared.response.currentRevisionId
+        )
+      ).workflow
+    ).toEqual(DEFAULT_FACTORY_WORKFLOW_DEFINITION);
+
+    const replayedClear = await reviseFactoryConfiguration(db, store, clearPayload);
+    expect(replayedClear).toEqual({ status: 'replayed', response: cleared.response });
+    expect(puts()).toBe(3);
+
+    const clearAsPreserve = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId: created.response.id,
+      idempotencyKey: clearKey,
+      expectedVersion: 2,
+      prompt: 'Explicit clear prompt',
+    });
+    expect(clearAsPreserve).toEqual({ status: 'conflict' });
+    expect(puts()).toBe(3);
+    expect(await getFactoryConfiguration(db, ownerId, created.response.id)).toMatchObject({
+      version: 3,
+      currentRevisionId: cleared.response.currentRevisionId,
+    });
+    expect(await revisionCount()).toBe(3);
+    expect(await storedWorkflows()).toEqual([false, false, true]);
+  });
+
   it('keeps the prior workflow readable after a failed upload and discards staged workflow edits', async () => {
     const failedText = 'workflow failure skill';
     const { store, objects } = memoryStore({ failPutText: failedText });
@@ -847,6 +958,110 @@ describe('Factory personal configurations with real PostgreSQL', () => {
         })
       ).rejects.toBeInstanceOf(ZodError);
       expect(await snapshot()).toEqual(before);
+    }
+  });
+
+  it('rejects invalid runtime workflow payloads before idempotency lookups or blob staging', async () => {
+    const { store, objects, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const createKey = `create-${randomUUID()}`;
+    const created = await appliedCreate(db, store, ownerId, createKey);
+    const editKey = `revise-${randomUUID()}`;
+    const revised = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey: editKey,
+      expectedVersion: 1,
+      prompt: 'Updated prompt',
+    });
+    if (revised.status !== 'applied') throw new Error('Expected applied revise');
+    const initialPuts = puts();
+    const initialBlobs = objects.size;
+
+    const snapshot = async () => ({
+      configurations: await db
+        .select({ value: count() })
+        .from(configurations)
+        .where(eq(configurations.ownerId, ownerId)),
+      revisions: await db
+        .select({ value: count() })
+        .from(configurationRevisions)
+        .innerJoin(configurations, eq(configurations.id, configurationRevisions.configurationId))
+        .where(eq(configurations.ownerId, ownerId)),
+      contentVersions: await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, ownerId)),
+      journal: await db
+        .select({ value: count() })
+        .from(factoryJournal)
+        .where(eq(factoryJournal.ownerId, ownerId)),
+      idempotency: await db
+        .select({ value: count() })
+        .from(idempotencyRecords)
+        .where(eq(idempotencyRecords.ownerId, ownerId)),
+    });
+
+    const trackDatabase = () => {
+      const calls: string[] = [];
+      const trackedMethods = new Set(['select', 'insert', 'update', 'delete', 'transaction']);
+      const tracked = new Proxy(db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (
+            typeof property === 'string' &&
+            trackedMethods.has(property) &&
+            typeof value === 'function'
+          ) {
+            return (...args: unknown[]) => {
+              calls.push(property);
+              return value.apply(target, args);
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as FactoryDatabase;
+      return { db: tracked, calls };
+    };
+
+    const malformedWorkflows = [
+      { ...quickFixWorkflow, schemaVersion: 2 },
+      { ...quickFixWorkflow, documentRoles: 'not-an-array' },
+      { ...quickFixWorkflow, permissions: { admin: true } },
+      { ...quickFixWorkflow, documentRoles: ['duplicate-role', 'duplicate-role'] },
+    ] as unknown as FactoryWorkflowDefinition[];
+
+    for (const malformedWorkflow of malformedWorkflows) {
+      const before = await snapshot();
+      for (const idempotencyKey of [createKey, `fresh-create-${randomUUID()}`]) {
+        const tracked = trackDatabase();
+        await expect(
+          createFactoryConfiguration(tracked.db, store, {
+            ownerId,
+            idempotencyKey,
+            workflow: malformedWorkflow,
+          })
+        ).rejects.toBeInstanceOf(ZodError);
+        expect(tracked.calls).toEqual([]);
+      }
+      for (const idempotencyKey of [editKey, `fresh-edit-${randomUUID()}`]) {
+        const tracked = trackDatabase();
+        await expect(
+          reviseFactoryConfiguration(tracked.db, store, {
+            ownerId,
+            configurationId: created.id,
+            idempotencyKey,
+            expectedVersion: 2,
+            prompt: 'Valid prompt update',
+            skills: [{ name: 'valid-skill', text: 'Valid skill update' }],
+            workflow: malformedWorkflow,
+          })
+        ).rejects.toBeInstanceOf(ZodError);
+        expect(tracked.calls).toEqual([]);
+      }
+      expect(await snapshot()).toEqual(before);
+      expect(puts()).toBe(initialPuts);
+      expect(objects.size).toBe(initialBlobs);
     }
   });
 

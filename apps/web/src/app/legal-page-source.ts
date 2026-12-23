@@ -156,6 +156,62 @@ export function extractLegalMainHtml(options: ExtractLegalMainHtmlOptions): stri
 /** Revalidate the fetched legal source once an hour, as the rendered pages do. */
 export const LEGAL_SOURCE_REVALIDATE_SECONDS = 3600;
 
+export const LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES = 16;
+const LEGAL_MAIN_HTML_CACHE_TTL_MS = LEGAL_SOURCE_REVALIDATE_SECONDS * 1000;
+
+type LegalMainHtmlCacheEntry = {
+  sourceUrl: string;
+  value: string;
+  expiresAt: number;
+};
+
+type LegalMainHtmlInFlight = {
+  sourceUrl: string;
+  promise: Promise<string>;
+};
+
+const mainHtmlCache = new Map<string, LegalMainHtmlCacheEntry>();
+const mainHtmlInFlight = new Map<string, LegalMainHtmlInFlight>();
+const extractIds = new WeakMap<(html: string) => string, number>();
+const sourceGenerations = new Map<string, number>();
+let nextExtractId = 1;
+let cacheEpoch = 0;
+
+function cacheKey(sourceUrl: string, extract: (html: string) => string): string {
+  let extractId = extractIds.get(extract);
+  if (extractId === undefined) {
+    extractId = nextExtractId++;
+    extractIds.set(extract, extractId);
+  }
+  return `${extractId}:${sourceUrl}`;
+}
+
+/**
+ * Drop cached sanitized HTML for one source URL, or every source when omitted.
+ * Bumping the generation also stops in-flight fetches started before the
+ * invalidation from repopulating the cache.
+ */
+export function invalidateLegalMainHtmlCache(sourceUrl?: string): void {
+  if (sourceUrl === undefined) {
+    mainHtmlCache.clear();
+    mainHtmlInFlight.clear();
+    cacheEpoch += 1;
+    return;
+  }
+
+  sourceGenerations.set(sourceUrl, (sourceGenerations.get(sourceUrl) ?? 0) + 1);
+  for (const [key, entry] of mainHtmlCache) {
+    if (entry.sourceUrl === sourceUrl) {
+      mainHtmlCache.delete(key);
+    }
+  }
+  for (const [key, entry] of mainHtmlInFlight) {
+    if (entry.sourceUrl === sourceUrl) {
+      mainHtmlInFlight.delete(key);
+    }
+  }
+}
+
 /**
  * Load one legal document's sanitized body. Throws when the source is
  * unreachable or the document has no main content, which lets the app route
@@ -166,13 +222,67 @@ export async function loadLegalMainHtml(options: {
   sourceUrl: string;
   extract: (html: string) => string;
 }): Promise<string> {
-  const response = await fetch(options.sourceUrl, {
-    next: { revalidate: LEGAL_SOURCE_REVALIDATE_SECONDS },
-  });
+  const key = cacheKey(options.sourceUrl, options.extract);
 
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${options.sourceUrl}: ${response.status}`);
+  const cached = mainHtmlCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      // Re-insert to move the entry to the most-recently-used end.
+      mainHtmlCache.delete(key);
+      mainHtmlCache.set(key, cached);
+      return cached.value;
+    }
+    mainHtmlCache.delete(key);
   }
 
-  return options.extract(await response.text());
+  const inFlight = mainHtmlInFlight.get(key);
+  if (inFlight) {
+    return inFlight.promise;
+  }
+
+  const sourceGeneration = sourceGenerations.get(options.sourceUrl) ?? 0;
+  const epoch = cacheEpoch;
+
+  const promise = (async () => {
+    const response = await fetch(options.sourceUrl, {
+      next: { revalidate: LEGAL_SOURCE_REVALIDATE_SECONDS },
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch ${options.sourceUrl}: ${response.status}`);
+    }
+
+    const html = options.extract(await response.text());
+
+    if (
+      cacheEpoch === epoch &&
+      (sourceGenerations.get(options.sourceUrl) ?? 0) === sourceGeneration
+    ) {
+      mainHtmlCache.delete(key);
+      while (mainHtmlCache.size >= LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES) {
+        const oldestKey = mainHtmlCache.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        mainHtmlCache.delete(oldestKey);
+      }
+      mainHtmlCache.set(key, {
+        sourceUrl: options.sourceUrl,
+        value: html,
+        expiresAt: Date.now() + LEGAL_MAIN_HTML_CACHE_TTL_MS,
+      });
+    }
+
+    return html;
+  })();
+
+  mainHtmlInFlight.set(key, { sourceUrl: options.sourceUrl, promise });
+  const clearInFlight = () => {
+    if (mainHtmlInFlight.get(key)?.promise === promise) {
+      mainHtmlInFlight.delete(key);
+    }
+  };
+  promise.then(clearInFlight, clearInFlight);
+
+  return promise;
 }

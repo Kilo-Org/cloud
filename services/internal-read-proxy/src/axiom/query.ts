@@ -27,19 +27,30 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const decoder = new TextDecoder();
 const REDACT_MEMO_MAX_ENTRIES = 2048;
-const REDACT_MEMO_MAX_CHARS = 256;
+const REDACT_MEMO_MAX_TOTAL_CHARS = 512 * 1024;
 const MAX_REDACT_DEPTH = 32;
 
-function redactSensitiveMemoized(text: string, memo: Map<string, string>): string {
-  if (text.length > REDACT_MEMO_MAX_CHARS) return redactSensitive(text);
-  const hit = memo.get(text);
+type RedactMemo = {
+  entries: Map<string, string>;
+  totalChars: number;
+};
+
+function redactSensitiveMemoized(text: string, memo: RedactMemo): string {
+  const hit = memo.entries.get(text);
   if (hit !== undefined) return hit;
   const redacted = redactSensitive(text);
-  if (memo.size < REDACT_MEMO_MAX_ENTRIES) memo.set(text, redacted);
+  const chars = text.length + redacted.length;
+  if (
+    memo.entries.size < REDACT_MEMO_MAX_ENTRIES &&
+    memo.totalChars + chars <= REDACT_MEMO_MAX_TOTAL_CHARS
+  ) {
+    memo.entries.set(text, redacted);
+    memo.totalChars += chars;
+  }
   return redacted;
 }
 
-function redactCellDeep(value: unknown, memo: Map<string, string>, depth = 0): unknown {
+function redactCellDeep(value: unknown, memo: RedactMemo, depth = 0): unknown {
   if (typeof value === 'string') return redactSensitiveMemoized(value, memo);
   if (value === null || typeof value !== 'object') return value;
   if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
@@ -240,7 +251,7 @@ async function executeAxiomAplWithSignal(
   }
   const rowCount = Math.min(sourceRowCount, maxRows);
   const rows: unknown[][] = [];
-  const redactMemo = new Map<string, string>();
+  const redactMemo: RedactMemo = { entries: new Map(), totalChars: 0 };
   // The token's allowlisted dataset scope is the primary boundary; redaction is defense in depth.
   if (sourceColumns != null) {
     const sensitiveCols = fields.map(field => isSensitiveFieldKey(field.name));

@@ -3,6 +3,7 @@ import {
   FEED_LISTS_MAX_TOTAL_BYTES,
   FeedListHashesSchema,
   UTS_FEED_LIST_BODY_LIMIT,
+  utsRpcAuthBucketEndMs,
   type FeedHeadOptions,
   type FeedPublicKeys,
   type FeedReadsHead,
@@ -133,10 +134,9 @@ type Phase =
 
 type Settled = Exclude<Phase, { status: 'unloaded' }>;
 
-const AUTH_BUCKET_MS = 30_000;
 const VERIFIED_TOKEN_CACHE_MAX_ENTRIES = 32;
 
-/** Per-instance bounded LRU of verified tokens, each scoped to its 30-second bucket. */
+/** Per-instance bounded LRU of verified tokens, each scoped to its acceptance bucket. */
 class VerifiedTokenCache {
   readonly #entries = new Map<string, number>();
 
@@ -261,8 +261,7 @@ export class UtsFeedDO extends DurableObject<Env> {
       this.#authCacheGeneration === generation &&
       this.#phase === phase
     ) {
-      const expiresAt = (Math.floor(startedAt / AUTH_BUCKET_MS) + 1) * AUTH_BUCKET_MS;
-      this.#verifiedTokens.set(cacheKey, expiresAt);
+      this.#verifiedTokens.set(cacheKey, utsRpcAuthBucketEndMs(startedAt));
     }
     return result;
   }

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 import {
+  kilocode_users,
   organization_membership_removals,
   organization_memberships,
   organization_sso_domains,
@@ -12,6 +13,7 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  defineTestUserInsert,
   insertTestUser,
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1309,10 +1311,23 @@ describe('scopes', () => {
     const own = await signed.resolveOrgUsers({ organizationIds: [orgA.id], userIds: [user.id] });
     expect(own.users).toEqual([expect.objectContaining({ id: user.id })]);
 
+    const preload = await signed.resolveOrgUsers({ organizationIds: [orgA.id] });
+    expect(preload.users).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: user.id }),
+        expect.objectContaining({ id: other.id }),
+      ])
+    );
+    expect(preload.users).toHaveLength(2);
+
     for (const organizationIds of [[orgB.id], [orgA.id, orgB.id]]) {
       await expect(
         signed.resolveOrgUsers({ organizationIds, userIds: [user.id] })
       ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      await expect(signed.resolveOrgUsers({ organizationIds })).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: 'Organization does not match the credential',
       });
@@ -1361,13 +1376,14 @@ describe('scopes', () => {
         [orgA.id, orgA.id.toUpperCase()],
         [orgB.id, orgA.id],
       ]) {
-        const labels = { organizationIds, userIds: [user.id] };
-        await expect(withoutSso.resolveOrgUsers(labels)).rejects.toMatchObject({
-          code: 'FORBIDDEN',
-        });
-        await expect(withSso.resolveOrgUsers(labels)).resolves.toMatchObject({
-          users: [{ id: user.id }],
-        });
+        for (const labels of [{ organizationIds, userIds: [user.id] }, { organizationIds }]) {
+          await expect(withoutSso.resolveOrgUsers(labels)).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(withSso.resolveOrgUsers(labels)).resolves.toEqual({
+            users: expect.arrayContaining([expect.objectContaining({ id: user.id })]),
+          });
+        }
       }
       await expect(
         utsCallerFor(user, { utsInteractiveSso: { amr: undefined } }).getSummary({
@@ -1694,6 +1710,108 @@ describe('resolveOrgUsers', () => {
     await expect(
       callerFor(viewer).resolveOrgUsers({ organizationIds: [child.id], userIds: [viewer.id] })
     ).resolves.toEqual({ users: [] });
+  });
+
+  test.each(['owner', 'billing_manager'] as const)(
+    'preloads visible members when userIds is omitted for %s callers',
+    async role => {
+      const parent = await createTestOrganization('Preload parent', user.id, 0);
+      const child = await createChildOrganization('Preload child', parent.id);
+      if (role === 'billing_manager') {
+        await db
+          .update(organization_memberships)
+          .set({ role })
+          .where(
+            and(
+              eq(organization_memberships.organization_id, child.id),
+              eq(organization_memberships.kilo_user_id, user.id)
+            )
+          );
+      }
+      const currentMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Current' });
+      const formerMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Former' });
+      const unrelated = await insertTestUserAndGoogleAuth({ google_user_name: 'Unrelated' });
+      await db.insert(organization_memberships).values([
+        { organization_id: child.id, kilo_user_id: currentMember.id, role: 'member' },
+        { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+      ]);
+      await db.insert(organization_membership_removals).values({
+        organization_id: child.id,
+        kilo_user_id: formerMember.id,
+        previous_role: 'member',
+      });
+
+      const result = await callerFor().resolveOrgUsers({ organizationIds: [child.id] });
+
+      expect(result.users).toEqual(
+        expect.arrayContaining([
+          resolvedUser(user),
+          resolvedUser(currentMember),
+          resolvedUser(formerMember),
+        ])
+      );
+      expect(result.users).toHaveLength(3);
+      expect(result.users.map(member => member.id)).not.toContain(unrelated.id);
+    }
+  );
+
+  test.each(['admin', 'member'] as const)(
+    'preloads only the caller when userIds is omitted for %s callers',
+    async role => {
+      const org = await createTestOrganization('Preload self org', other.id, 0);
+      await db.insert(organization_memberships).values({
+        organization_id: org.id,
+        kilo_user_id: user.id,
+        role,
+      });
+
+      await expect(callerFor().resolveOrgUsers({ organizationIds: [org.id] })).resolves.toEqual({
+        users: [resolvedUser(user)],
+      });
+    }
+  );
+
+  test('preload does not return legacy alias ids when userIds is omitted', async () => {
+    const org = await createTestOrganization('Preload alias org', user.id, 0);
+    const member = await insertTestUserAndGoogleAuth();
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+
+    const result = await callerFor().resolveOrgUsers({ organizationIds: [org.id] });
+
+    expect(result.users).toEqual(
+      expect.arrayContaining([resolvedUser(user), resolvedUser(member)])
+    );
+    expect(result.users).toHaveLength(2);
+    expect(result.users.map(entry => entry.id)).not.toContain(legacyId(member));
+  });
+
+  test('caps an omitted-userIds preload at the lookup limit', async () => {
+    const org = await createTestOrganization('Preload cap org', user.id, 0);
+    const members = Array.from({ length: 1_000 }, (_, index) => ({
+      id: `preload-cap-user-${index}`,
+      google_user_email: `preload-cap-user-${index}@example.test`,
+      google_user_name: `Cap user ${index}`,
+    }));
+    for (let index = 0; index < members.length; index += 250) {
+      await db
+        .insert(kilocode_users)
+        .values(members.slice(index, index + 250).map(member => defineTestUserInsert(member)));
+    }
+    await db.insert(organization_memberships).values(
+      members.map(member => ({
+        organization_id: org.id,
+        kilo_user_id: member.id,
+        role: 'member' as const,
+      }))
+    );
+
+    const result = await callerFor().resolveOrgUsers({ organizationIds: [org.id] });
+
+    expect(result.users).toHaveLength(1_000);
   });
 });
 

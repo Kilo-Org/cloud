@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Circle, Loader2 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 
@@ -17,6 +17,7 @@ import {
 } from '@/app/(app)/claw/components/billing/billing-types';
 
 const POLL_INTERVAL_MS = 1000;
+const MAX_POLL_INTERVAL_MS = 10_000;
 const TIMEOUT_MS = 90_000;
 const REDIRECT_SECONDS = 5;
 
@@ -40,6 +41,126 @@ function stepStatus(step: ActivationStep, current: ActivationStep): 'done' | 'ac
   if (stepIndex < currentIndex) return 'done';
   if (stepIndex === currentIndex) return 'active';
   return 'pending';
+}
+
+type CheckoutReturnPollQuery = {
+  state: {
+    data?: { creditsAwarded?: boolean } | null;
+    status: string;
+    dataUpdateCount?: number;
+  };
+};
+
+type PollTimeoutControllerOptions = {
+  timeoutMs: number;
+  onTimeout: () => void;
+  isHidden: () => boolean;
+  subscribeVisibilityChange: (listener: () => void) => () => void;
+  now?: () => number;
+  setTimer?: (callback: () => void, delayMs: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+};
+
+export function startPollTimeoutController({
+  timeoutMs,
+  onTimeout,
+  isHidden,
+  subscribeVisibilityChange,
+  now = Date.now,
+  setTimer = (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimer = timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+}: PollTimeoutControllerOptions): () => void {
+  let remainingMs = timeoutMs;
+  let visibleSince: number | null = null;
+  let scheduledTimer: unknown = null;
+  let stopped = false;
+
+  function clearScheduledTimer() {
+    if (scheduledTimer !== null) {
+      clearTimer(scheduledTimer);
+      scheduledTimer = null;
+    }
+  }
+
+  function expire() {
+    clearScheduledTimer();
+    visibleSince = null;
+    remainingMs = 0;
+    stopped = true;
+    onTimeout();
+  }
+
+  function pause() {
+    if (visibleSince !== null) {
+      remainingMs = Math.max(0, remainingMs - (now() - visibleSince));
+      visibleSince = null;
+    }
+    clearScheduledTimer();
+  }
+
+  function schedule() {
+    if (stopped || visibleSince === null || scheduledTimer !== null) return;
+    scheduledTimer = setTimer(() => {
+      scheduledTimer = null;
+      if (stopped || visibleSince === null) return;
+      if (isHidden()) {
+        pause();
+        return;
+      }
+      remainingMs = Math.max(0, remainingMs - (now() - visibleSince));
+      visibleSince = null;
+      if (remainingMs <= 0) {
+        expire();
+      } else {
+        resume();
+      }
+    }, remainingMs);
+  }
+
+  function resume() {
+    if (stopped || visibleSince !== null) return;
+    if (remainingMs <= 0) {
+      expire();
+      return;
+    }
+    visibleSince = now();
+    schedule();
+  }
+
+  function handleVisibilityChange() {
+    if (stopped) return;
+    if (isHidden()) {
+      pause();
+    } else {
+      resume();
+    }
+  }
+
+  if (isHidden()) {
+    pause();
+  } else {
+    resume();
+  }
+  const unsubscribe = subscribeVisibilityChange(handleVisibilityChange);
+
+  return () => {
+    stopped = true;
+    clearScheduledTimer();
+    unsubscribe();
+  };
+}
+
+export function getCheckoutReturnPollInterval(
+  query: CheckoutReturnPollQuery,
+  didTimeout: boolean
+): number | false {
+  if (didTimeout) return false;
+  if (query.state.data?.creditsAwarded === true) return false;
+  if (query.state.status === 'error') return false;
+  const updateCount = query.state.dataUpdateCount ?? 0;
+  if (updateCount <= 0) return POLL_INTERVAL_MS;
+  if (updateCount >= 4) return MAX_POLL_INTERVAL_MS;
+  return POLL_INTERVAL_MS * (1 << updateCount);
 }
 
 function WelcomePromoIneligibleNotice() {
@@ -91,25 +212,27 @@ export function KiloPassAwardingCreditsClient() {
   const enrollmentTriggered = useRef(false);
 
   useEffect(() => {
-    const timerId = setTimeout(() => {
-      setDidTimeout(true);
-    }, TIMEOUT_MS);
-
-    return () => {
-      clearTimeout(timerId);
-    };
+    return startPollTimeoutController({
+      timeoutMs: TIMEOUT_MS,
+      onTimeout: () => setDidTimeout(true),
+      isHidden: () => document.visibilityState === 'hidden',
+      subscribeVisibilityChange: listener => {
+        document.addEventListener('visibilitychange', listener);
+        return () => document.removeEventListener('visibilitychange', listener);
+      },
+    });
   }, []);
 
-  const { data: checkoutState, isError: checkoutStateIsError } = useQuery({
+  const {
+    data: checkoutState,
+    isError: checkoutStateIsError,
+    isFetching: checkoutStateIsFetching,
+    refetch: refetchCheckoutState,
+  } = useQuery({
     ...trpc.kiloPass.getCheckoutReturnState.queryOptions({ sessionId: checkoutSessionId }),
     enabled: checkoutSessionId.length > 0,
-    refetchInterval: query => {
-      const data = query.state.data;
-      if (didTimeout) return false;
-      if (data?.creditsAwarded === true) return false;
-      return POLL_INTERVAL_MS;
-    },
-    refetchIntervalInBackground: true,
+    refetchInterval: query => getCheckoutReturnPollInterval(query, didTimeout),
+    refetchIntervalInBackground: false,
     retry: false,
   });
 
@@ -210,6 +333,15 @@ export function KiloPassAwardingCreditsClient() {
               </div>
 
               <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  disabled={checkoutStateIsFetching}
+                  onClick={() => {
+                    void refetchCheckoutState();
+                  }}
+                >
+                  {checkoutStateIsFetching ? 'Retrying…' : 'Try again'}
+                </Button>
                 <Button
                   type="button"
                   variant="outline"

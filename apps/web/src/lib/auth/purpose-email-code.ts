@@ -109,6 +109,43 @@ export type PurposeEmailCodeStore<Binding> = {
 
 const SEND_WINDOW = sql.raw(`interval '1 hour'`);
 
+/**
+ * How long expired magic link rows are retained past `expires_at`. This must
+ * exceed both the hourly send window and the longest account lockout window,
+ * because active rate-limit, cooldown, and lockout state read expired rows.
+ */
+export const MAGIC_LINK_TOKEN_CLEANUP_GRACE_MS = 2 * 60 * 60 * 1000;
+/** Rows one expired-token delete statement removes at most. */
+export const MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+export const MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES = 10;
+
+/**
+ * Delete expired `magic_link_tokens` rows across every account and purpose in
+ * bounded batches. Uses the existing `expires_at` index and keeps rows for a
+ * grace window so rate-limit and lockout state stays readable while active.
+ */
+export async function cleanupExpiredMagicLinkTokens(): Promise<number> {
+  const cutoff = new Date(Date.now() - MAGIC_LINK_TOKEN_CLEANUP_GRACE_MS).toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${magic_link_tokens}
+      WHERE token_hash = ANY (ARRAY(
+        SELECT token_hash FROM ${magic_link_tokens}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
+}
+
 function codeHashesMatch(storedHash: string, candidateHash: string): boolean {
   const stored = Buffer.from(storedHash, 'hex');
   const candidate = Buffer.from(candidateHash, 'hex');

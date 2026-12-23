@@ -45,6 +45,7 @@ function mockFetch(response: Response) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('classifyWithSystemOne', () => {
@@ -172,6 +173,41 @@ describe('classifyWithSystemOne', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result.cost).toBe(0.0003);
     expect(result.classification.subtaskType).toBe('repo_exploration');
+  });
+
+  it('skips the retry when maxTotalMs leaves less than a viable second attempt', async () => {
+    const fetchMock = mockFetch(new Response('busy', { status: 429 }));
+
+    await expect(
+      classifyWithSystemOne(client, input, 'typesafe/jev-1.13', undefined, { maxTotalMs: 500 })
+    ).rejects.toMatchObject({ failureStage: 'http_429', cost: null });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps the retry timeout to the remaining maxTotalMs budget', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('busy', { status: 429 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          id: 'gen-6',
+          model: 'typesafe/jev-1.13',
+          answers: answers({ 'investigation/repo_exploration': 1 }),
+          usage: { input_tokens: 10, output_tokens: 0, cost: 0.0001 },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await classifyWithSystemOne(client, input, 'typesafe/jev-1.13', undefined, {
+      maxTotalMs: 1_000,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(timeoutSpy.mock.calls[0][0]).toBe(1_000);
+    const retryTimeoutMs = timeoutSpy.mock.calls[1][0];
+    expect(retryTimeoutMs).toBeGreaterThanOrEqual(500);
+    expect(retryTimeoutMs).toBeLessThan(1_000);
   });
 
   it('reports the billed cost when a successful response lacks a classifier answer', async () => {

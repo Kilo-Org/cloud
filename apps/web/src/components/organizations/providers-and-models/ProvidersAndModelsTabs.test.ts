@@ -7,21 +7,32 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ModelsTab as ModelsTabComponent } from './ModelsTab';
 import type { ProvidersTab as ProvidersTabComponent } from './ProvidersTab';
 import type { ModelAccessPolicyEditor as ModelAccessPolicyEditorComponent } from '../groups/policies/model-access/ModelAccessPolicyEditor';
+import { buildProviderRows } from './providerRows';
 import type { ModelRow, ProviderRow } from './providersAndModels.types';
 
 jest.mock('@/components/organizations/LockableContainer', () => ({
   LockableContainer: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/models/CollapsibleFilterSection', () => ({
-  CollapsibleFilterSection: ({ children }: { children: React.ReactNode }) => children,
+jest.mock('@/components/ui/popover', () => ({
+  Popover: ({ children }: { children: React.ReactNode }) => children,
+  PopoverContent: ({ children }: { children: React.ReactNode }) => children,
+  PopoverTrigger: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/ui/select', () => ({
-  Select: ({ children }: { children: React.ReactNode }) => children,
-  SelectContent: ({ children }: { children: React.ReactNode }) => children,
-  SelectItem: ({ children }: { children: React.ReactNode }) => children,
-  SelectTrigger: ({ children }: { children: React.ReactNode }) => children,
-  SelectValue: () => null,
-}));
+jest.mock('@/components/ui/select', () => {
+  const { createContext, createElement, useContext } = jest.requireActual<typeof React>('react');
+  const Change = createContext<(value: string) => void>(() => undefined);
+  return {
+    Select: (props: { children: React.ReactNode; onValueChange: (value: string) => void }) =>
+      createElement(Change.Provider, { value: props.onValueChange }, props.children),
+    SelectContent: ({ children }: { children: React.ReactNode }) => children,
+    SelectItem: function SelectItem(props: { children: React.ReactNode; value: string }) {
+      const change = useContext(Change);
+      return createElement('button', { onClick: () => change(props.value) }, props.children);
+    },
+    SelectTrigger: ({ children }: { children: React.ReactNode }) => children,
+    SelectValue: () => null,
+  };
+});
 jest.mock('@/components/ui/tabs', () => ({
   Tabs: ({ children }: { children: React.ReactNode }) => children,
   TabsContent: ({ children }: { children: React.ReactNode }) => children,
@@ -29,10 +40,14 @@ jest.mock('@/components/ui/tabs', () => ({
   TabsTrigger: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({
+  useQuery: ({ query }: { query: string }) => ({
     isLoading: false,
     isError: false,
-    data: { policyType: 'model_access', catalog: { providers: mockProviders } },
+    data: {
+      editor: { policyType: 'model_access', catalog: { providers: mockProviders } },
+      gateway: { available: true },
+      byokRules: { rules: mockByokRules },
+    }[query],
   }),
 }));
 
@@ -45,9 +60,16 @@ const defaultProviders = [
   },
 ];
 let mockProviders = defaultProviders;
+let mockByokRules: unknown[] = [];
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    organizations: { groups: { getPolicyEditorData: { queryOptions: () => ({}) } } },
+    organizations: {
+      groups: { getPolicyEditorData: { queryOptions: () => ({ query: 'editor' }) } },
+      settings: {
+        getGatewaySettings: { queryOptions: () => ({ query: 'gateway' }) },
+        getKiloByokOnlyProviderRules: { queryOptions: () => ({ query: 'byokRules' }) },
+      },
+    },
   }),
 }));
 
@@ -197,6 +219,7 @@ describe('providers and models tabs', () => {
     cleanup?.();
     cleanup = undefined;
     mockProviders = defaultProviders;
+    mockByokRules = [];
   });
 
   function mount(node: React.ReactNode) {
@@ -263,8 +286,238 @@ describe('providers and models tabs', () => {
     expect(labels.map(label => label.textContent)).toEqual(
       expect.arrayContaining(['Global', 'Unknown'])
     );
-    click(china);
+    const checkbox = china.querySelector('input');
+    if (!checkbox) throw new Error('China checkbox missing');
+    // linkedom does not toggle a clicked checkbox.
+    checkbox.setAttribute('checked', '');
+    click(checkbox);
     expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith(['CN']);
+  });
+
+  const headers = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('th')).map(item => item.textContent);
+
+  it('labels each model checkbox and warns when no enabled provider offers it', () => {
+    const container = mount(
+      createElement(
+        ModelsTab,
+        modelProps({
+          showDetails: true,
+          showOpenRouterRequired: true,
+          enabledProviderSlugs: new Set(['one']),
+          allowedModelIds: new Set(['vendor/enable', 'vendor/enabled']),
+          filteredModelRows: [modelRows[0], { ...modelRows[1], providerSlugs: ['disabled'] }],
+          routePolicyByModelId: new Map([
+            [
+              'vendor/enable',
+              {
+                trains: false,
+                retainsPrompts: true,
+                safetyRetention: true,
+                openRouterRequired: true,
+              },
+            ],
+          ]),
+        })
+      )
+    );
+    expect(headers(container)).toEqual([
+      'Allowed',
+      'Model',
+      'No training',
+      'ZDR',
+      'Providers',
+      'Enabled',
+      'Details',
+    ]);
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    for (const row of rows) {
+      expect(row.querySelector('label')?.getAttribute('for')).toBe(
+        row.querySelector('input')?.getAttribute('id')
+      );
+    }
+    const privacy = (row: Element) =>
+      Array.from(row.querySelectorAll('td'))
+        .slice(2, 4)
+        .map(cell => cell.textContent);
+    expect(privacy(rows[0])).toEqual(['Reported', 'Not guaranteed—']);
+    expect(privacy(rows[1])).toEqual(['Not guaranteed—', 'Not guaranteed—']);
+    expect(rows[0].querySelector('[aria-label="OpenRouter required"]')).not.toBeNull();
+    expect(rows[1].querySelector('[aria-label="OpenRouter required"]')).toBeNull();
+    expect(rows[0].textContent).not.toContain('no enabled provider offers this model');
+    expect(rows[1].textContent).toContain('no enabled provider offers this model');
+  });
+
+  it('clears every provider filter, and offers it only while one is active', () => {
+    const props = providerProps({ providerLocationsFilter: ['CN'] });
+    const container = mount(createElement(ProvidersTab, props));
+    click(button(container, 'Clear filters'));
+    expect(props.onProviderTrainsFilterChange).toHaveBeenCalledWith('all');
+    expect(props.onProviderRetainsPromptsFilterChange).toHaveBeenCalledWith('all');
+    expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith([]);
+    act(() => root?.render(createElement(ProvidersTab, providerProps())));
+    expect(container.textContent).not.toContain('Clear filters');
+  });
+
+  it('shows the OpenRouter requirement in the group policy provider list', () => {
+    const model = defaultProviders[0].models[0];
+    mockProviders = [
+      {
+        ...defaultProviders[0],
+        models: [{ ...model, endpoint: { openrouter_required: true } }],
+      },
+    ];
+    const container = mount(
+      createElement(ModelAccessPolicyEditor, {
+        organizationId: 'organization',
+        policy: {
+          type: 'model_access',
+          data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
+        },
+        onSave: jest.fn(),
+        onCancel: jest.fn(),
+      })
+    );
+    expect(
+      container.querySelectorAll('[aria-label="Providers"] [aria-label="OpenRouter required"]')
+    ).toHaveLength(1);
+    expect(
+      container.querySelector('[aria-label="Models"] [aria-label="OpenRouter required"]')
+    ).toBeNull();
+  });
+
+  it('matches catalog provider slugs by their canonical form in group policies', () => {
+    mockProviders = [{ ...defaultProviders[0], slug: 'Shown-Provider' }];
+    mockByokRules = [{ includes: ['vendor/'], providers: ['shown-provider'] }];
+    const onSave = jest.fn();
+    const container = mount(
+      createElement(ModelAccessPolicyEditor, {
+        organizationId: 'organization',
+        policy: {
+          type: 'model_access',
+          data: { mode: 'selected', model_allow_list: [], provider_allow_list: ['shown-provider'] },
+        },
+        onSave,
+        onCancel: jest.fn(),
+      })
+    );
+    const row = container.querySelector('[aria-label="Providers"] tbody tr');
+    expect(row?.querySelector('[aria-label="BYOK required"]')).not.toBeNull();
+    // The granted provider covers its one model, which is not selected itself.
+    expect(row?.querySelector('td:last-child')?.textContent).toBe('1');
+    click(button(container, 'Disable all shown (1)'));
+    click(button(container, 'Apply'));
+    expect(onSave).toHaveBeenCalledWith({
+      type: 'model_access',
+      data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
+    });
+  });
+
+  it('reports no protections for routers that pick a provider per request', () => {
+    const [row] = buildProviderRows([
+      { ...defaultProviders[0], slug: 'virtual', displayName: 'Virtual' },
+    ] as never);
+    expect(row).toMatchObject({ trains: true, retainsPrompts: true, safetyRetention: false });
+  });
+
+  it('does not show safety-only retention as ZDR', () => {
+    const model = defaultProviders[0].models[0];
+    const [row] = buildProviderRows([
+      {
+        ...defaultProviders[0],
+        models: [model, { ...model, endpoint: { data_policy: { safetyRetention: true } } }],
+      },
+    ] as never);
+    const providers = mount(
+      createElement(ProvidersTab, providerProps({ filteredProviderRows: [row] }))
+    );
+    expect(providers.querySelectorAll('tbody td')[4].textContent).toBe('Safety only');
+    act(() =>
+      root?.render(
+        createElement(
+          ModelsTab,
+          modelProps({
+            filteredModelRows: [modelRows[0]],
+            routePolicyByModelId: new Map([
+              [
+                'vendor/enable',
+                {
+                  trains: false,
+                  retainsPrompts: false,
+                  safetyRetention: true,
+                  openRouterRequired: false,
+                },
+              ],
+            ]),
+          })
+        )
+      )
+    );
+    expect(providers.querySelectorAll('tbody td')[3].textContent).toBe('Safety only');
+  });
+
+  it('marks providers whose models all require OpenRouter or BYOK', () => {
+    const endpoint = (required: boolean) => (required ? { openrouter_required: true } : {});
+    const provider = (slug: string, required: boolean[]) => ({
+      ...defaultProviders[0],
+      slug,
+      displayName: slug,
+      models: required.map((value, index) => ({
+        slug: `vendor/model-${index}`,
+        name: `Model ${index}`,
+        endpoint: endpoint(value),
+      })),
+    });
+    const rows = buildProviderRows(
+      [
+        provider('all', [true, true]),
+        provider('byok', [false]),
+        provider('some', [true, false]),
+      ] as never,
+      undefined,
+      (modelId, slug) => slug === 'byok' || (slug === 'some' && modelId === 'vendor/model-0')
+    );
+    const container = mount(
+      createElement(
+        ProvidersTab,
+        providerProps({ filteredProviderRows: rows, showOpenRouterRequired: true })
+      )
+    );
+    const icons = Array.from(container.querySelectorAll('tbody tr')).map(row =>
+      Array.from(row.querySelectorAll('[role="img"]')).map(icon => icon.getAttribute('aria-label'))
+    );
+    expect(icons).toEqual([['OpenRouter required'], ['BYOK required'], []]);
+    act(() =>
+      root?.render(createElement(ProvidersTab, providerProps({ filteredProviderRows: rows })))
+    );
+    expect(container.querySelector('[aria-label="OpenRouter required"]')).toBeNull();
+  });
+
+  it('omits organization-only model columns in group scope', () => {
+    const container = mount(createElement(ModelsTab, modelProps({ scope: 'group' })));
+    expect(headers(container)).toEqual(['Allowed', 'Model', 'Providers']);
+  });
+
+  it('shows provider headquarters and shared protections in columns', () => {
+    const container = mount(
+      createElement(
+        ProvidersTab,
+        providerProps({
+          filteredProviderRows: [{ ...providerRows[0], headquarters: 'CN', retainsPrompts: true }],
+        })
+      )
+    );
+    expect(headers(container)).toEqual([
+      'Allowed',
+      'Provider',
+      'Headquarters',
+      'No training',
+      'ZDR',
+      'Models',
+      'Enabled',
+    ]);
+    const cells = Array.from(container.querySelectorAll('tbody td')).map(item => item.textContent);
+    expect(cells.slice(2)).toEqual(['🇨🇳 China', 'Reported', 'Not guaranteed—', '1', '0']);
   });
 
   for (const scope of ['organization', 'group'] as const) {

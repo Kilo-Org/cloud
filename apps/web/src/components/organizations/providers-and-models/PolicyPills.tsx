@@ -2,6 +2,7 @@ import { Check, KeyRound } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { TableCell } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import type { OfferingPricing, ProviderOffering, ProviderRow } from './providersAndModels.types';
 
 const PILL_BASE =
@@ -27,6 +28,27 @@ export function DataPrivacyLegend() {
   );
 }
 
+/** Explains the privacy columns of the Models and Providers lists. */
+export function ListPrivacyDescription({ list }: { list: 'models' | 'providers' }) {
+  return (
+    <>
+      <p>
+        <strong className="text-foreground font-medium">No training:</strong> the provider does not
+        use prompts or responses to train models.{' '}
+        <strong className="text-foreground font-medium">ZDR (zero data retention):</strong> the
+        provider does not routinely store them. “Safety only” means they may be kept for abuse
+        monitoring. Legal exceptions may apply.
+      </p>
+      <p>
+        {list === 'models'
+          ? '✓ or a badge means every enabled provider of the model reports the protection, so it applies whichever one serves a request. A dash or no badge means at least one enabled provider does not report it, none is enabled, or the model is a router that picks a provider per request.'
+          : '✓ or a badge means the protection is reported for every model the provider offers, including disabled models. A dash or no badge means it is not reported for at least one.'}{' '}
+        Based on public sources. Not verified by Anaconda.
+      </p>
+    </>
+  );
+}
+
 function PolicyStatus({ reported }: { reported: boolean }) {
   return (
     <>
@@ -42,23 +64,32 @@ function PolicyStatus({ reported }: { reported: boolean }) {
   );
 }
 
+function SafetyOnlyPill() {
+  return (
+    <span
+      className={`${PILL_BASE} border-status-warning-border bg-status-warning-surface text-status-warning whitespace-nowrap`}
+    >
+      Safety only
+    </span>
+  );
+}
+
 export function DataPrivacyCells({
   policy,
+  className,
 }: {
-  policy: Pick<ProviderOffering, 'trains' | 'retainsPrompts' | 'safetyRetention'>;
+  policy: Pick<ProviderOffering, 'trains' | 'retainsPrompts'> &
+    Partial<Pick<ProviderOffering, 'safetyRetention'>>;
+  className?: string;
 }) {
   return (
     <>
-      <TableCell className="text-center">
+      <TableCell className={cn('text-center', className)}>
         <PolicyStatus reported={!policy.trains} />
       </TableCell>
-      <TableCell className="text-center">
+      <TableCell className={cn('text-center', className)}>
         {!policy.retainsPrompts && policy.safetyRetention ? (
-          <span
-            className={`${PILL_BASE} border-status-warning-border bg-status-warning-surface text-status-warning whitespace-nowrap`}
-          >
-            Safety only
-          </span>
+          <SafetyOnlyPill />
         ) : (
           <PolicyStatus reported={!policy.retainsPrompts} />
         )}
@@ -71,7 +102,7 @@ export function ProviderPolicyTags({
   provider,
   showScope = false,
 }: {
-  provider: ProviderRow;
+  provider: Pick<ProviderRow, 'trains' | 'retainsPrompts' | 'safetyRetention'>;
   showScope?: boolean;
 }) {
   if (provider.trains && provider.retainsPrompts) return null;
@@ -80,11 +111,14 @@ export function ProviderPolicyTags({
     <>
       {showScope && <span className="text-muted-foreground text-xs">All models:</span>}
       {!provider.trains && <span className={tag}>No training</span>}
-      {!provider.retainsPrompts && (
-        <span className={tag} title={ZDR_DESCRIPTION}>
-          ZDR
-        </span>
-      )}
+      {!provider.retainsPrompts &&
+        (provider.safetyRetention ? (
+          <SafetyOnlyPill />
+        ) : (
+          <span className={tag} title={ZDR_DESCRIPTION}>
+            ZDR
+          </span>
+        ))}
     </>
   );
 }
@@ -111,7 +145,8 @@ function RequirementIcon({
           {children}
         </span>
       </TooltipTrigger>
-      <TooltipContent className="max-w-xs">
+      {/* Above the group policy drawer. */}
+      <TooltipContent className="z-[90] max-w-xs">
         {label}
         {description && `. ${description}`}
       </TooltipContent>

@@ -9,6 +9,14 @@ export type ModelRow = {
   unavailableReason?: string;
 };
 
+/** What holds for every enabled provider of a model. */
+export type ModelRoutePolicy = {
+  trains: boolean;
+  retainsPrompts: boolean;
+  safetyRetention: boolean;
+  openRouterRequired: boolean;
+};
+
 export type ProviderRow = {
   providerSlug: string;
   providerDisplayName: string;
@@ -16,11 +24,17 @@ export type ProviderRow = {
   modelCount: number;
   trains: boolean;
   retainsPrompts: boolean;
+  /** At least one model allows retention for abuse monitoring. */
+  safetyRetention?: boolean;
   headquarters?: string;
   datacenters?: string[];
   unavailableReason?: string;
   /** Kilo never routes to this provider; it only serves the organization's own keys. */
   byokOnly?: boolean;
+  /** Rules make each of the provider's models BYOK only (see `IsKiloByokOnlyOffering`). */
+  allModelsByokOnly?: boolean;
+  /** Every model of the provider requires OpenRouter. */
+  openRouterRequired?: boolean;
 };
 
 export type OfferingPricing = {

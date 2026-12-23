@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import * as Sentry from '@sentry/nextjs';
-import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { dehydrate, HydrationBoundary, isCancelledError, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
@@ -14,6 +14,8 @@ import { BYOKContent } from '@/components/organizations/BYOKContent';
 const BYOK_PAGE_PREFETCH_TIMEOUT_MS = 1500;
 
 function reportPrefetchError(error: unknown) {
+  // Timeout cancellations are expected; only genuine prefetch failures are useful.
+  if (isCancelledError(error)) return;
   // Auth refusals are expected for signed-out requests; the client handles its
   // own sign-in redirect.
   if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
@@ -33,12 +35,12 @@ async function OrganizationBYOKPageContent({
   // first render instead of flashing loading or error states. A failed or slow
   // prefetch is non-fatal: the client queries still fetch and retry.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const deadlineAt = Date.now() + BYOK_PAGE_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const prefetch = (async () => {
       const ctx = await createTRPCContext();
-      if (Date.now() >= deadlineAt) return;
+      if (timedOut) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const scopedInput = { organizationId };
       const queries: Promise<unknown>[] = [
@@ -55,8 +57,6 @@ async function OrganizationBYOKPageContent({
             })
           ),
           queryClient.query(trpc.byok.list.queryOptions(scopedInput)),
-          queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: false })),
-          queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: true })),
           queryClient.query(trpc.byok.privateProvidersEnabled.queryOptions(scopedInput))
         );
       }
@@ -65,12 +65,24 @@ async function OrganizationBYOKPageContent({
         if (result.status === 'rejected') reportPrefetchError(result.reason);
       }
     })();
+    // Once the race settles on timeout, a late rejection from this promise must
+    // not surface as an unhandled rejection.
+    void prefetch.catch(error => {
+      if (timedOut) reportPrefetchError(error);
+    });
     await Promise.race([
       prefetch,
-      new Promise(resolve => {
-        timeout = setTimeout(resolve, BYOK_PAGE_PREFETCH_TIMEOUT_MS);
+      new Promise<void>(resolve => {
+        timeout = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, BYOK_PAGE_PREFETCH_TIMEOUT_MS);
       }),
     ]);
+    if (timedOut) {
+      // Abort in-flight prefetches so they do not duplicate the client's refetches.
+      await queryClient.cancelQueries();
+    }
   } catch (error) {
     reportPrefetchError(error);
   } finally {

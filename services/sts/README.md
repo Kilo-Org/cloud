@@ -1023,6 +1023,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 | `ci-env-sync-github` | production | `production-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | none (`kilo-env-sync` `actions_variables: write` grant only) |
+| `ci-bouncer-env-sync-github` | production | `production-env-sync` (`Kilo-Org/bouncer`) | `Kilo-Org/cloud`'s `reconcile-env-vars.yml` (called by `Kilo-Org/bouncer`'s `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | none (`kilo-env-sync` `actions_variables: write` grant on `Kilo-Org/bouncer` only) |
 | `ci-eas-env-sync` | production | `production-eas-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `SENTRY_AUTH_TOKEN` (exported only in apply mode) |
 
 The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
@@ -1743,8 +1744,6 @@ Rules the loader enforces (`src/policy/schema.ts`):
   maintenance issues `CREATE TABLE … PARTITION OF`, `CREATE INDEX`, `DETACH PARTITION` and
   `DROP TABLE` as the runtime login from `app/api/cron/usage-partition-maintenance`,
   `app/api/cron/cleanup-webhook-events`, and `withWebhookEventPartitions` on the webhook write path.
-  Until retired, `app/api/cron/microdollar-usage-backfill` also builds and repairs leaf indexes
-  with `CREATE INDEX CONCURRENTLY` and `DROP INDEX CONCURRENTLY`.
   `app/api/cron/analyze-partitioned-tables` filters on `pg_has_role(c.relowner, 'USAGE')`, so after
   the strip it silently skips every parent; PG 15 has no `MAINTAIN`, so it needs owner credentials
   or a migration-time `ANALYZE`. Those paths must move first; until they do, the script refuses

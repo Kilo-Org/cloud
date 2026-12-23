@@ -22,6 +22,10 @@ import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platfor
 import type { Owner } from '@/lib/code-reviews/core';
 import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
 import {
+  parseGitLabManualRepositoryId,
+  parseLegacyGitLabProjectId,
+} from '@/lib/code-reviews/core/repository-selection';
+import {
   classifyCodeReviewActionRequiredFailure,
   isRepositoryCloneTimeoutMessage,
 } from '@kilocode/app-shared/code-review';
@@ -89,25 +93,6 @@ type PersistActionRequiredDisableArgs = {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * A GitLab project ID as stored in code-review selection config: a positive safe integer, or its
- * canonical decimal string. Other values name no project and are preserved untouched.
- */
-function parsePositiveProjectId(value: unknown): number | null {
-  const parsed =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
-        ? Number(value)
-        : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function manuallyAddedRepositoryProjectId(entry: unknown): number | null {
-  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
-  return parsePositiveProjectId(Reflect.get(entry, 'id'));
-}
-
 function removeProjectFromGitLabSelection(
   config: unknown,
   projectId: number
@@ -125,7 +110,7 @@ function removeProjectFromGitLabSelection(
   let removed = false;
 
   const nextSelected = selected?.filter(entry => {
-    const id = parsePositiveProjectId(entry);
+    const id = parseLegacyGitLabProjectId(entry);
     if (id === projectId) {
       removed = true;
       return false;
@@ -135,7 +120,7 @@ function removeProjectFromGitLabSelection(
   });
 
   const nextManuallyAdded = manuallyAdded?.filter(entry => {
-    const id = manuallyAddedRepositoryProjectId(entry);
+    const id = parseGitLabManualRepositoryId(entry);
     if (id === projectId) {
       removed = true;
       return false;
@@ -207,7 +192,7 @@ async function resolveGitLabProjectId(
   }
 
   if (args.platformProjectId !== undefined && args.platformProjectId !== null) {
-    return parsePositiveProjectId(args.platformProjectId);
+    return parseLegacyGitLabProjectId(args.platformProjectId);
   }
 
   const reviewId = args.reviewId;
@@ -219,7 +204,7 @@ async function resolveGitLabProjectId(
     .where(eq(cloud_agent_code_reviews.id, reviewId))
     .limit(1);
 
-  return parsePositiveProjectId(review?.platformProjectId);
+  return parseLegacyGitLabProjectId(review?.platformProjectId);
 }
 
 export function getCodeReviewActionRequiredState(

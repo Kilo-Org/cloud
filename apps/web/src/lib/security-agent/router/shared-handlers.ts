@@ -1051,7 +1051,10 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         reauthorizeUrl: hasEffectivePermissions
           ? null
           : integration.platform_installation_id
-            ? getReauthorizeUrl(integration.platform_installation_id)
+            ? getReauthorizeUrl(
+                integration.platform_installation_id,
+                integration.github_app_type || 'standard'
+              )
             : null,
         authInvalidAt: integration.auth_invalid_at,
         authInvalidReason: integration.auth_invalid_reason,
@@ -1690,17 +1693,26 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         const owner = deps.resolveOwner(ctx, input);
         const securityOwner = deps.resolveSecurityOwner(ctx, input);
 
-        const { findings, totalCount } = await listSecurityFindings({
-          owner: securityOwner,
-          repoFullName: input.repoFullName,
-          status: input.status,
-          severity: input.severity,
-          outcomeFilter: input.outcomeFilter,
-          overdue: input.overdue,
-          sortBy: input.sortBy,
-          limit: input.limit,
-          offset: input.offset,
-        });
+        const [findingsResult, concurrencyCheck, configWithStatus, integration] = await Promise.all(
+          [
+            listSecurityFindings({
+              owner: securityOwner,
+              repoFullName: input.repoFullName,
+              status: input.status,
+              severity: input.severity,
+              outcomeFilter: input.outcomeFilter,
+              overdue: input.overdue,
+              sortBy: input.sortBy,
+              limit: input.limit,
+              offset: input.offset,
+            }),
+            canStartAnalysis(securityOwner),
+            getSecurityAgentConfigWithStatus(owner),
+            deps.getIntegration(ctx, input),
+          ]
+        );
+
+        const { findings, totalCount } = findingsResult;
 
         const foreignFindingIds = findings
           .filter(finding => !deps.verifyFindingOwnership(finding, ctx, input))
@@ -1717,11 +1729,6 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           });
         }
 
-        const concurrencyCheck = await canStartAnalysis(securityOwner);
-        const [configWithStatus, integration] = await Promise.all([
-          getSecurityAgentConfigWithStatus(owner),
-          deps.getIntegration(ctx, input),
-        ]);
         const config = configWithStatus?.config ?? DEFAULT_SECURITY_AGENT_CONFIG;
         const decoratedFindings = await decorateFindingsWithRemediation({
           findings,

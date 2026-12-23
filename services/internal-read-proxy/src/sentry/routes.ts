@@ -16,15 +16,12 @@ import {
 import { z } from 'zod';
 import { encodeRouteOutput, type ProxyRoute, type ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import {
-  UPSTREAM_UNAVAILABLE,
-  hasCredentialPrefix,
-  redactSensitive,
-  utf8ByteLength,
-} from '../upstream';
+import { hasCredentialPrefix, redactSensitive, utf8ByteLength } from '../upstream';
 import {
   connectSentry,
   connectSentryArray,
+  lookupSentryJson,
+  prepareSentryRequests,
   SENTRY_FULL_UPSTREAM_MAX_BYTES,
   SENTRY_ORG,
   type SentryResponseMetadata,
@@ -343,84 +340,42 @@ export function sentryRoutes(
     [
       INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
       route('stats.get', SentryStatsGetRequestSchema, async (env, deps, body, waitUntil) => {
-        // Internal project-ID resolution: never return raw org projects to the caller, and do not
-        // suppress `nextCursor` on pages containing only non-allowlisted org projects.
+        // Internal project-ID resolution: resolve only the fixed allowlist via concurrent direct
+        // per-slug lookups; never page through every project in the organization.
         const projectLookupSchema = z.object({ id: z.string(), slug: z.string() });
-        const firstProjectsExecutor = await connectSentryArray(
+        const projectLookups = await prepareSentryRequests(
           env,
           deps,
           waitUntil,
-          {
-            segments: [...ORGANIZATION, 'projects'],
-            query: { collapse: ['latestDeploys', 'unusedFeatures'] },
-          },
-          projectLookupSchema,
-          'projects'
+          INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.map(slug => ({
+            segments: ['projects', SENTRY_ORG, slug],
+          }))
         );
-        if (typeof firstProjectsExecutor !== 'function') return firstProjectsExecutor;
-        const projectsPageSchema = z.object({
-          projects: z.array(projectLookupSchema),
-          nextCursor: z.string().nullable().optional(),
-        });
-        const maxProjectPages = 10;
+        if (!Array.isArray(projectLookups)) return projectLookups;
         return async ({ hardDeadlineMs }) => {
+          const startedAt = Date.now();
+          const resolved = await Promise.all(
+            projectLookups.map(prepared =>
+              lookupSentryJson(prepared, projectLookupSchema, hardDeadlineMs)
+            )
+          );
           const slugById = new Map<string, string>();
-          let cursor: string | undefined;
-          let lastDurationMs = 0;
-          let hitPageCapWithMore = false;
-          for (let page = 0; page < maxProjectPages; page += 1) {
-            const pageExecutor =
-              page === 0
-                ? firstProjectsExecutor
-                : await connectSentryArray(
-                    env,
-                    deps,
-                    waitUntil,
-                    {
-                      segments: [...ORGANIZATION, 'projects'],
-                      query: { collapse: ['latestDeploys', 'unusedFeatures'], cursor },
-                    },
-                    projectLookupSchema,
-                    'projects'
-                  );
-            if (typeof pageExecutor !== 'function') {
-              return encodeRouteOutput(pageExecutor);
+          for (const result of resolved) {
+            if (!result.ok) {
+              // An absent allowlisted project is skipped; every other failure fails closed.
+              if (result.refusal.status === 'not_found') continue;
+              return encodeRouteOutput(result.refusal);
             }
-            const projectsOutput = await pageExecutor({ hardDeadlineMs });
-            if (projectsOutput.status !== 'ok') return projectsOutput;
-            lastDurationMs = projectsOutput.durationMs;
-            const decodedProjects: unknown = JSON.parse(
-              new TextDecoder().decode(projectsOutput.encodedBody)
-            );
-            const parsedProjects = projectsPageSchema.safeParse(decodedProjects);
-            if (!parsedProjects.success) {
-              return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+            if (isAllowedSentryProjectSlug(result.data.slug)) {
+              slugById.set(result.data.id, result.data.slug);
             }
-            for (const project of parsedProjects.data.projects) {
-              if (isAllowedSentryProjectSlug(project.slug)) {
-                slugById.set(project.id, project.slug);
-              }
-            }
-            if (
-              slugById.size >= INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.length ||
-              !parsedProjects.data.nextCursor
-            ) {
-              break;
-            }
-            if (page === maxProjectPages - 1) {
-              hitPageCapWithMore = true;
-              break;
-            }
-            cursor = parsedProjects.data.nextCursor;
           }
-          if (hitPageCapWithMore) {
-            return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
-          }
+
           const projectIds = [...slugById.keys()];
           if (projectIds.length === 0) {
             return encodeRouteOutput({
               status: 'ok',
-              durationMs: lastDurationMs,
+              durationMs: Date.now() - startedAt,
               rowCount: 0,
               stats: [],
             });

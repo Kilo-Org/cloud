@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { UTS_SIGN_IN_PROVIDERS } from '@kilocode/uts-contracts';
 import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/signin/flows';
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
 import { EMAIL_CODE_DIGITS, newCode } from '../../src/signin/email/codes';
@@ -946,7 +947,11 @@ describe('last used badge', () => {
     const request = (cookie: string) =>
       new Request('https://uts.test/', { headers: { Cookie: cookie } });
     expect(lastMethodOf(request(`a=1; ${LAST_METHOD_COOKIE}=linkedin`))).toBe('linkedin');
-    expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=workos`))).toBe('workos');
+    // Every provider the shared sign-in contract admits, plus passkey, must round-trip the cookie:
+    // the parser cannot drift when the contract adds or moves a provider.
+    for (const method of [...UTS_SIGN_IN_PROVIDERS, 'passkey'] as const) {
+      expect(lastMethodOf(request(lastMethodCookie(method)))).toBe(method);
+    }
     expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=evil`))).toBeNull();
     expect(
       lastMethodOf(request(`${LAST_METHOD_COOKIE}=google; ${LAST_METHOD_COOKIE}=github`))
@@ -955,6 +960,27 @@ describe('last used badge', () => {
     expect(lastMethodCookie('passkey')).toBe(
       `${LAST_METHOD_COOKIE}=passkey; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax`
     );
+  });
+
+  it('derives the accepted methods from the shared sign-in provider contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+      return {
+        ...actual,
+        UTS_SIGN_IN_PROVIDERS: [...actual.UTS_SIGN_IN_PROVIDERS, 'synthetic-provider'],
+      };
+    });
+    try {
+      const lastMethod = await import('../../src/signin/last-method');
+      const request = new Request('https://uts.test/', {
+        headers: { Cookie: `${lastMethod.LAST_METHOD_COOKIE}=synthetic-provider` },
+      });
+      expect(lastMethod.lastMethodOf(request)).toBe('synthetic-provider');
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('badges the last provider and starts on Other when the provider sits in it', async () => {

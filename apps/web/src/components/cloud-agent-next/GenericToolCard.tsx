@@ -39,19 +39,88 @@ function getArgumentSummary(args: Record<string, unknown> | undefined): string |
   );
 }
 
+export const MAX_FORMAT_JSON_CACHE_ENTRIES = 100;
+export const MAX_FORMAT_JSON_CACHE_CHARS = 256 * 1024;
+export const FORMAT_JSON_CACHE_TTL_MS = 60_000;
+
+const JSON_NUMBER_TOKEN = /"(?:\\.|[^"\\])*"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+
+type FormatJsonCacheEntry = {
+  value: string | undefined;
+  expiresAt: number;
+  chars: number;
+};
+
+const formatJsonCache = new Map<string, FormatJsonCacheEntry>();
+let formatJsonCacheChars = 0;
+
+export function clearFormatJsonCache(): void {
+  formatJsonCache.clear();
+  formatJsonCacheChars = 0;
+}
+
+function deleteFormatJsonCacheEntry(key: string): void {
+  const entry = formatJsonCache.get(key);
+  if (!entry) return;
+  formatJsonCache.delete(key);
+  formatJsonCacheChars -= entry.chars;
+}
+
+function readFormatJsonCache(key: string): { hit: boolean; value: string | undefined } {
+  const entry = formatJsonCache.get(key);
+  if (!entry) return { hit: false, value: undefined };
+  if (Date.now() >= entry.expiresAt) {
+    deleteFormatJsonCacheEntry(key);
+    return { hit: false, value: undefined };
+  }
+  // Refresh LRU position on read.
+  formatJsonCache.delete(key);
+  formatJsonCache.set(key, entry);
+  return { hit: true, value: entry.value };
+}
+
+function writeFormatJsonCache(key: string, value: string | undefined): void {
+  const chars = key.length + (value?.length ?? 0);
+  if (chars > MAX_FORMAT_JSON_CACHE_CHARS) return;
+  deleteFormatJsonCacheEntry(key);
+  while (
+    formatJsonCache.size >= MAX_FORMAT_JSON_CACHE_ENTRIES ||
+    formatJsonCacheChars + chars > MAX_FORMAT_JSON_CACHE_CHARS
+  ) {
+    const oldestKey = formatJsonCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteFormatJsonCacheEntry(oldestKey);
+  }
+  formatJsonCache.set(key, {
+    value,
+    expiresAt: Date.now() + FORMAT_JSON_CACHE_TTL_MS,
+    chars,
+  });
+  formatJsonCacheChars += chars;
+}
+
 function formatJson(output: string): string | undefined {
+  const cached = readFormatJsonCache(output);
+  if (cached.hit) return cached.value;
+
+  let result: string | undefined;
   try {
     const parsed: unknown = JSON.parse(output);
-    for (const token of output.matchAll(/"(?:\\.|[^"\\])*"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g)) {
+    for (const token of output.matchAll(JSON_NUMBER_TOKEN)) {
       const numberLiteral = token[1];
       if (numberLiteral !== undefined && JSON.stringify(Number(numberLiteral)) !== numberLiteral) {
-        return output;
+        result = output;
+        break;
       }
     }
-    return JSON.stringify(parsed, null, 2);
+    if (result === undefined) {
+      result = JSON.stringify(parsed, null, 2);
+    }
   } catch {
-    return undefined;
+    result = undefined;
   }
+  writeFormatJsonCache(output, result);
+  return result;
 }
 
 function getDuration(state: ToolPart['state']): number | undefined {
@@ -66,7 +135,8 @@ export function GenericToolCard({ toolPart }: GenericToolCardProps) {
   const state = toolPart.state;
   const args = getToolArguments(toolPart);
   const output = state.status === 'completed' ? state.output : '';
-  const formattedOutput = output.trim() ? formatJson(output) : undefined;
+  const hasOutput = /\S/.test(output);
+  const formattedOutput = hasOutput ? formatJson(output) : undefined;
   const duration = getDuration(state);
   const attachments = state.status === 'completed' ? state.attachments : undefined;
 
@@ -87,7 +157,7 @@ export function GenericToolCard({ toolPart }: GenericToolCardProps) {
       )}
       {formattedOutput !== undefined ? (
         <ToolCodeBlock content={formattedOutput} label="Output" />
-      ) : output.trim() ? (
+      ) : hasOutput ? (
         <div className="min-w-0 space-y-1">
           <div className="text-muted-foreground text-xs">Output</div>
           <ToolMarkdown content={output} />
@@ -127,7 +197,7 @@ export function GenericToolCard({ toolPart }: GenericToolCardProps) {
           </div>
         </div>
       )}
-      {state.status === 'completed' && !output.trim() && !attachments?.length && (
+      {state.status === 'completed' && !hasOutput && !attachments?.length && (
         <div className="text-muted-foreground text-xs">No output.</div>
       )}
       {state.status === 'error' && (

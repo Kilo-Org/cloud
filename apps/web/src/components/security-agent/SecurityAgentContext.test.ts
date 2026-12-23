@@ -3,9 +3,11 @@ import {
   canViewSecurityAgentAuditReport,
   getSecurityAgentActiveCommandState,
   getSecurityAgentCommandGitHubError,
+  getSecurityAgentCommandStatusBatches,
   getUnprocessedTerminalSecurityAgentCommands,
   mergeSecurityAgentActiveCommands,
   refetchConfigOnConflictError,
+  shouldPollSecurityAgentCommandStatuses,
   shouldRunSecurityAgentCommandSuccessCallback,
   type SecurityAgentCommand,
 } from './SecurityAgentContext';
@@ -173,6 +175,41 @@ describe('Security Agent audit report role gating', () => {
 });
 
 describe('SecurityAgentContext command helpers', () => {
+  it('batches, deduplicates, and sorts polled command ids', () => {
+    expect(getSecurityAgentCommandStatusBatches([])).toEqual([]);
+    expect(getSecurityAgentCommandStatusBatches(['b', 'a', 'b'])).toEqual([['a', 'b']]);
+
+    const ids = Array.from(
+      { length: 250 },
+      (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+    );
+    const batches = getSecurityAgentCommandStatusBatches([...ids].reverse());
+    expect(batches).toHaveLength(3);
+    expect(batches.map(batch => batch.length)).toEqual([100, 100, 50]);
+    expect(batches.flat()).toEqual(ids);
+    expect(new Set(batches.flat()).size).toBe(250);
+  });
+
+  it('continues polling a batch while any command is active', () => {
+    expect(shouldPollSecurityAgentCommandStatuses(undefined)).toBe(false);
+    expect(shouldPollSecurityAgentCommandStatuses([])).toBe(false);
+    expect(
+      shouldPollSecurityAgentCommandStatuses([
+        command({ id: 'succeeded', status: 'succeeded' }),
+        command({ id: 'no-op', status: 'no_op' }),
+      ])
+    ).toBe(false);
+    expect(
+      shouldPollSecurityAgentCommandStatuses([
+        command({ id: 'succeeded', status: 'succeeded' }),
+        command({ id: 'accepted', status: 'accepted' }),
+      ])
+    ).toBe(true);
+    expect(
+      shouldPollSecurityAgentCommandStatuses([command({ id: 'running', status: 'running' })])
+    ).toBe(true);
+  });
+
   it('recovers active commands after reload and dedupes polled state', () => {
     const recovered = command({
       id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',

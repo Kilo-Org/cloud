@@ -8,7 +8,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 
@@ -30,10 +29,7 @@ export async function buildPublicCustomLlmSnapshotModels(
 ): Promise<SnapshotExtraModel[]> {
   const perModel = await Promise.all(
     customLlms.map(async ({ public_id, definition }): Promise<SnapshotExtraModel[]> => {
-      if (
-        !isPublicCustomLlm(definition) ||
-        isModelInUnavailableSet(unavailableModelIds, public_id)
-      ) {
+      if (!isPublicCustomLlm(definition) || unavailableModelIds.has(public_id.toLowerCase())) {
         return [];
       }
       const shortRequestPricing = definition.pricing?.[0];

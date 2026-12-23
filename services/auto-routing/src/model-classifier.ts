@@ -18,8 +18,9 @@ export async function classifyNormalizedInput(
   input: NormalizedClassifierInput,
   classifierModel: string,
   ctx: SecretsExecutionContext,
-  provider?: AutoRoutingPreviewRequest['classifierProvider']
+  provider?: AutoRoutingPreviewRequest['classifierProvider'],
+  maxTotalMs?: number
 ): Promise<ClassifierRunResult> {
   const client = await createSystemOneClient(env, ctx);
-  return classifyWithSystemOne(client, input, classifierModel, provider);
+  return classifyWithSystemOne(client, input, classifierModel, provider, { maxTotalMs });
 }

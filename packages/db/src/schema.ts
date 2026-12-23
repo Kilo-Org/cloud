@@ -3326,6 +3326,8 @@ export const microdollar_usage_v2_backfill = pgTable(
     scanned: bigint({ mode: 'number' }).notNull().default(0),
     inserted: bigint({ mode: 'number' }).notNull().default(0),
     last_started_at: timestamp({ withTimezone: true, mode: 'string' }),
+    batch_rows: integer().notNull().default(500),
+    interval_ms: integer().notNull().default(5_000),
   },
   table => [
     check('usage_backfill_singleton', sql`${table.singleton}`),

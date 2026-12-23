@@ -166,7 +166,7 @@ const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
 
 const UserListInputSchema = z.object({
   organizationIds: z.array(z.uuid()).min(1).max(MAX_SCOPE_ORGANIZATION_IDS),
-  userIds: z.array(z.string()).max(MAX_USER_LABEL_LOOKUP_IDS),
+  userIds: z.array(z.string()).max(MAX_USER_LABEL_LOOKUP_IDS).optional(),
 });
 
 const UserListOutputSchema = z.object({
@@ -178,6 +178,35 @@ const UserListOutputSchema = z.object({
     })
   ),
 });
+
+// Member ids visible for user labels, driven from the membership side so the
+// unfiltered preload joins by those ids instead of scanning `kilocode_users`
+// with a correlated visibility predicate per row.
+function orgUserLabelVisibleMemberIds(organizationIds: string[]) {
+  const currentMembers = readDb
+    .select({ id: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .where(inArray(organization_memberships.organization_id, organizationIds));
+
+  const formerChildMembers = readDb
+    .select({ id: organization_membership_removals.kilo_user_id })
+    .from(organization_membership_removals)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_membership_removals.organization_id)
+    )
+    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .innerJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        organizationIdColumn: parentOrganizationsTable.id,
+        kiloUserId: organization_membership_removals.kilo_user_id,
+      })
+    )
+    .where(inArray(organization_membership_removals.organization_id, organizationIds));
+
+  return currentMembers.union(formerChildMembers);
+}
 
 function orgUserLabelVisibility(organizationIds: string[]) {
   const currentMembership = readDb
@@ -739,21 +768,39 @@ export const usageAnalyticsRouter = createTRPCRouter({
         const role = accessByOrg.get(orgId);
         return role === 'owner' || role === 'billing_manager';
       });
-      const allowedIds = canSeeAllMembers
-        ? input.userIds
-        : input.userIds.filter(id => id === ctx.user.id);
-
-      if (allowedIds.length === 0) return { users: [] };
-
       const visibility = orgUserLabelVisibility(organizationIds);
-      const rows = await readDb
-        .select({
-          id: kilocode_users.id,
-          name: kilocode_users.google_user_name,
-          email: kilocode_users.google_user_email,
-        })
-        .from(kilocode_users)
-        .where(and(inArray(kilocode_users.id, allowedIds), visibility));
+
+      // Omitting `userIds` asks for an initial bounded preload of every visible
+      // member. Non-admin callers still only learn about themselves.
+      const allowedIds: string[] | undefined = canSeeAllMembers
+        ? input.userIds
+        : input.userIds === undefined
+          ? [ctx.user.id]
+          : input.userIds.filter(id => id === ctx.user.id);
+
+      if (allowedIds !== undefined && allowedIds.length === 0) return { users: [] };
+
+      const columns = {
+        id: kilocode_users.id,
+        name: kilocode_users.google_user_name,
+        email: kilocode_users.google_user_email,
+      };
+      let rows: { id: string; name: string; email: string }[];
+      if (allowedIds === undefined) {
+        const visibleMembers =
+          orgUserLabelVisibleMemberIds(organizationIds).as('visible_org_members');
+        rows = await readDb
+          .select(columns)
+          .from(visibleMembers)
+          .innerJoin(kilocode_users, eq(kilocode_users.id, visibleMembers.id))
+          .limit(MAX_USER_LABEL_LOOKUP_IDS);
+      } else {
+        rows = await readDb
+          .select(columns)
+          .from(kilocode_users)
+          .where(and(inArray(kilocode_users.id, allowedIds), visibility))
+          .limit(MAX_USER_LABEL_LOOKUP_IDS);
+      }
 
       const usersById = new Map(
         rows.map(r => [
@@ -767,7 +814,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       );
 
       // An alias can map to a different account. Self-only lookups must use the canonical ID.
-      const legacyLookups = allowedIds
+      const legacyLookups = (allowedIds ?? [])
         .filter(id => canSeeAllMembers && !usersById.has(id))
         .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
         .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
@@ -815,6 +862,9 @@ export const usageAnalyticsRouter = createTRPCRouter({
         }
       }
 
+      if (allowedIds === undefined) {
+        return { users: Array.from(usersById.values()) };
+      }
       return {
         users: allowedIds.flatMap(id => {
           const user = usersById.get(id);

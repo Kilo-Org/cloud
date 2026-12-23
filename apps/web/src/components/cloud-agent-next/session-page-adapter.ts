@@ -40,6 +40,12 @@ const historyUserMessageSchema = z.union([
     .transform(m => m.message.id),
 ]);
 
+const textEncoder = new TextEncoder();
+
+function pageByteLength(page: unknown): number {
+  return textEncoder.encode(JSON.stringify(page)).byteLength;
+}
+
 async function loadRecentUserTurns<
   Page extends { messages: unknown[]; nextCursor: string | null; omittedItemCount: number },
 >(
@@ -47,17 +53,22 @@ async function loadRecentUserTurns<
   load: (cursor: string) => Promise<Page | null>,
   signal?: AbortSignal
 ): Promise<Page> {
-  let page = first;
-  let bytes = new TextEncoder().encode(JSON.stringify(first)).byteLength;
+  if (signal?.aborted || !first.nextCursor) return first;
   const users = new Set<string>();
   const cursors = new Set<string>();
   const countUsers = (messages: unknown[]) => {
-    for (const message of messages) {
-      const user = historyUserMessageSchema.safeParse(message);
+    for (let index = 0; index < messages.length; index++) {
+      if (users.size >= INITIAL_HISTORY_USER_TURNS) break;
+      const user = historyUserMessageSchema.safeParse(messages[index]);
       if (user.success) users.add(user.data);
     }
   };
   countUsers(first.messages);
+  if (users.size >= INITIAL_HISTORY_USER_TURNS) return first;
+
+  let page = first;
+  let bytes = pageByteLength(first);
+  if (bytes >= MAX_INITIAL_HISTORY_BYTES) return first;
 
   for (let count = 1; count < MAX_INITIAL_HISTORY_PAGES; count++) {
     if (signal?.aborted) break;
@@ -79,7 +90,7 @@ async function loadRecentUserTurns<
     if (!older || (older.nextCursor && cursors.has(older.nextCursor))) break;
     // The SDK never trims the initial page, so it must fit the retained window.
     if (page.messages.length + older.messages.length > RETAINED_MESSAGE_WINDOW) break;
-    const olderBytes = new TextEncoder().encode(JSON.stringify(older)).byteLength;
+    const olderBytes = pageByteLength(older);
     if (bytes + olderBytes > MAX_INITIAL_HISTORY_BYTES) break;
     bytes += olderBytes;
     countUsers(older.messages);

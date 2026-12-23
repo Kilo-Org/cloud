@@ -10,7 +10,7 @@ import {
   type ProbeGatewayEndpoint,
 } from '../cli-runner';
 import { catalogUsageCostUsd, type CatalogModel } from '../platform-models';
-import { probeFamily, type ProbeEndpoint } from './family';
+import { probeEndpointGatewayApi, probeFamily } from './family';
 import { parseProbeStream, type ProbeReply } from './reply';
 import { probeRequestBody, probeTemplate, type ProbeTemplate } from './request';
 import dynamicHeaders from '../../scripts/probe-dynamic-headers.json';
@@ -218,15 +218,6 @@ export async function runProbeCaseViaGateway(request: ProbeRunRequest): Promise<
 
 type ProbeTransport = (endpoint: ProbeGatewayEndpoint, init: RequestInit) => Promise<Response>;
 
-const PROBE_ENDPOINT_ROUTES: Record<
-  ProbeEndpoint,
-  { gatewayEndpoint: ProbeGatewayEndpoint; gatewayPath: string }
-> = {
-  chat: { gatewayEndpoint: 'chat/completions', gatewayPath: '/api/gateway/v1/chat/completions' },
-  responses: { gatewayEndpoint: 'responses', gatewayPath: '/api/gateway/v1/responses' },
-  anthropic: { gatewayEndpoint: 'messages', gatewayPath: '/api/gateway/v1/messages' },
-};
-
 async function runProbe(
   request: ProbeRequestFields,
   kiloToken: string | null,
@@ -249,15 +240,15 @@ async function runProbe(
     cutAfterStep: request.benchCase.probe.cutAfterStep,
     today: new Date(startedAt).toDateString(),
   });
-  const route = PROBE_ENDPOINT_ROUTES[template.endpoint];
-  const url = `${request.kiloApiUrl.replace(/\/+$/, '')}${route.gatewayPath}`;
+  const gatewayApi = probeEndpointGatewayApi(template.endpoint);
+  const url = `${request.kiloApiUrl.replace(/\/+$/, '')}/api/gateway/v1/${gatewayApi}`;
   const fetchImpl = request.fetchImpl ?? fetch;
   const send: ProbeTransport = transport ?? ((_endpoint, init) => fetchImpl(url, init));
 
   let response: Response;
   const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
   try {
-    response = await send(route.gatewayEndpoint, {
+    response = await send(gatewayApi, {
       method: 'POST',
       headers: {
         ...probeHeaders(template, {

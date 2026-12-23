@@ -85,6 +85,7 @@ import { CodeReviewComputeField } from './CodeReviewComputeField';
 import { parseGuidelineSourceRepositories } from './guideline-source-repositories';
 import { GlobalSkipBranchesEditor } from './BranchExclusions';
 import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
+import { parseLegacyGitLabProjectId } from '@/lib/code-reviews/core/repository-selection';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -224,20 +225,6 @@ function comparableGuidelineSources(input: string): string[] {
         .split('\n')
         .map(value => value.trim())
         .filter(Boolean);
-}
-
-/**
- * Mirrors the server's legacy GitLab project ID admission rule: a positive safe
- * integer, or its canonical decimal string.
- */
-function parseLegacyGitLabProjectId(value: unknown): number | null {
-  const parsed =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
-        ? Number(value)
-        : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 export type ReviewCoverageState =
@@ -1200,18 +1187,21 @@ export function ReviewConfigForm({
   const councilAvailableForOwner =
     Boolean(organizationId) && councilUiEnabled && capabilities.council;
 
-  const handleAddOverrideRepository = (repository: { id: RepositoryId; full_name: string }) => {
-    const repositoryId = repository.id;
-    if (typeof repositoryId !== 'number') return;
-    setDraftRepositories(prev =>
-      new Map(prev).set(repositoryIdKey(repositoryId), {
-        id: repositoryId,
-        full_name: repository.full_name,
-      })
-    );
-  };
+  const handleAddOverrideRepository = useCallback(
+    (repository: { id: RepositoryId; full_name: string }) => {
+      const repositoryId = repository.id;
+      if (typeof repositoryId !== 'number') return;
+      setDraftRepositories(prev =>
+        new Map(prev).set(repositoryIdKey(repositoryId), {
+          id: repositoryId,
+          full_name: repository.full_name,
+        })
+      );
+    },
+    []
+  );
 
-  const handleRemoveOverrideRepository = (repositoryId: RepositoryId) => {
+  const handleRemoveOverrideRepository = useCallback((repositoryId: RepositoryId) => {
     if (typeof repositoryId !== 'number') return;
     setRepositoryModelOverrides(prev => {
       const next = new Map(prev);
@@ -1231,35 +1221,34 @@ export function ReviewConfigForm({
       next.delete(repositoryIdKey(repositoryId));
       return next;
     });
-  };
+  }, []);
 
-  const handleOverrideChange = (
-    repositoryId: RepositoryId,
-    value: RepositoryModelOverrideValue | null
-  ) => {
-    if (typeof repositoryId !== 'number') return;
-    setRepositoryModelOverrides(prev => {
-      const next = new Map(prev);
-      if (value) next.set(repositoryId, value);
-      else next.delete(repositoryId);
-      return next;
-    });
-  };
+  const handleOverrideChange = useCallback(
+    (repositoryId: RepositoryId, value: RepositoryModelOverrideValue | null) => {
+      if (typeof repositoryId !== 'number') return;
+      setRepositoryModelOverrides(prev => {
+        const next = new Map(prev);
+        if (value) next.set(repositoryId, value);
+        else next.delete(repositoryId);
+        return next;
+      });
+    },
+    []
+  );
 
-  const handleRepositoryBranchesChange = (
-    repositoryId: RepositoryId,
-    repoFullName: string,
-    branches: string[]
-  ) => {
-    if (typeof repositoryId !== 'number') return;
-    setRepositoryExcludedBaseBranches(prev => {
-      const key = repositoryIdKey(repositoryId);
-      const rest = prev.filter(entry => repositoryIdKey(entry.repositoryId) !== key);
-      return branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }];
-    });
-  };
+  const handleRepositoryBranchesChange = useCallback(
+    (repositoryId: RepositoryId, repoFullName: string, branches: string[]) => {
+      if (typeof repositoryId !== 'number') return;
+      setRepositoryExcludedBaseBranches(prev => {
+        const key = repositoryIdKey(repositoryId);
+        const rest = prev.filter(entry => repositoryIdKey(entry.repositoryId) !== key);
+        return branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }];
+      });
+    },
+    []
+  );
 
-  const handleCouncilRepoToggle = (repositoryId: RepositoryId, enabled: boolean) => {
+  const handleCouncilRepoToggle = useCallback((repositoryId: RepositoryId, enabled: boolean) => {
     if (typeof repositoryId !== 'number') return;
     setCouncilEnabledRepositoryIds(prev => {
       const next = new Set(prev);
@@ -1267,7 +1256,7 @@ export function ReviewConfigForm({
       else next.delete(repositoryId);
       return next;
     });
-  };
+  }, []);
 
   const buildSavePatch = () => {
     let guidelineSources: string[] | null = null;

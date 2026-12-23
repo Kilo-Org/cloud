@@ -565,9 +565,6 @@ const ENV = {
   GITHUB_TOKEN: 'gh',
   GITHUB_REPOSITORY: 'Kilo-Org/cloud',
   GITHUB_RUN_ID: '9',
-  // Enabled by default in these tests so the routes/Custom Domains checks run; the disabled
-  // gate has its own test below.
-  STS_WATCH_ROUTES_DOMAINS_ENABLED: 'true',
 };
 
 const GH = { api: 'https://api.github.com/repos/Kilo-Org/cloud', headers: {} };
@@ -1939,38 +1936,12 @@ test('malformed result_info fails closed in the domains and account-tokens pagin
   }
 });
 
-test('routes and Custom Domains checks are off unless STS_WATCH_ROUTES_DOMAINS_ENABLED is true', async () => {
-  for (const value of [undefined, 'false', '']) {
-    const env = { ...ENV };
-    if (value === undefined) delete env.STS_WATCH_ROUTES_DOMAINS_ENABLED;
-    else env.STS_WATCH_ROUTES_DOMAINS_ENABLED = value;
-    const stub = stubFetch({
-      routes: [{ id: 'r-evil', pattern: 'sts.kilo-sts.dev/*', script: 'evil-worker' }],
-      domains: [],
-      integrityStatus: { routes: 403, domains: 500 },
-    });
-    const outputs = await watch({ env, fetch: stub.fetchImpl, now: NOW });
-    // No route/domain finding (a missing domain is not a finding while gated off) and no
-    // read failure: neither endpoint is read at all.
-    assert.equal(outputs.integrity, '0');
-    assert.equal(outputs.payload, undefined);
-    assert.ok(!stub.calls.some(url => url.endsWith('/workers/routes')));
-    assert.ok(!stub.calls.some(url => url.includes('/workers/domains')));
-    // The script-tag check always runs.
-    assert.ok(stub.calls.some(url => url.endsWith('/workers/scripts')));
-  }
-
-  // Direct findings with null routes/domains produce no route or domain findings.
-  const findings = integrityFindings({
-    routes: null,
-    domains: null,
-    scriptTag: PINNED_STS_SCRIPT_TAG,
-    expectedTag: PINNED_STS_SCRIPT_TAG,
-    tokens: null,
-    allowedTokenIds: [],
-    now: NOW,
+test('routes and Custom Domains checks always run unconditionally and fail closed on read error', async () => {
+  const stub = stubFetch({
+    integrityStatus: { routes: 403 },
   });
-  assert.deepEqual(findings, []);
+  await assert.rejects(watch({ env: ENV, fetch: stub.fetchImpl, now: NOW }));
+  assert.ok(stub.calls.some(url => url.endsWith('/workers/routes')));
 });
 
 test('a handled integrity finding is acknowledged in the ledger and not re-paged', async () => {
@@ -2182,10 +2153,7 @@ test('zero DNS records for the dedicated hostname pages through watch', async ()
 
 test('the watch workflow wires the integrity env vars', () => {
   const check = watchWorkflow.jobs.watch.steps.find(item => item.id === 'watch');
-  assert.equal(
-    check.env.STS_WATCH_ROUTES_DOMAINS_ENABLED,
-    '${{ vars.STS_WATCH_ROUTES_DOMAINS_ENABLED }}'
-  );
+  assert.equal(check.env.STS_WATCH_ROUTES_DOMAINS_ENABLED, undefined);
   assert.equal(check.env.STS_WATCH_ALLOWED_TOKEN_IDS, '${{ vars.STS_WATCH_ALLOWED_TOKEN_IDS }}');
   assert.equal(check.env.STS_WATCH_ZONE_ID, '${{ vars.STS_WATCH_ZONE_ID }}');
   assert.equal(

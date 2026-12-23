@@ -109,6 +109,9 @@ function mint(
         stepUp: true,
         orgId: null,
         ...(codeHash === undefined ? {} : { confirmationCodeHash: codeHash }),
+        ...(scope === UTS_KEYS_REVOKE_KID_SCOPE
+          ? { revokeKid: `uts-token-07-${'A'.repeat(43)}` }
+          : {}),
         staff: { accountIds: new Set([accountId]) },
       },
       null

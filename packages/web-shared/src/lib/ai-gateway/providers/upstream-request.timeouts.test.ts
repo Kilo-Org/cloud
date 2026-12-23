@@ -1,3 +1,4 @@
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from './definitions/openrouter';
 import type { OpenRouterChatCompletionRequest } from './openrouter/types';
@@ -27,8 +28,15 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 const mockErrorExceptInTest = jest.mocked(errorExceptInTest);
 const originalFetch = global.fetch;
 const encoder = new TextEncoder();
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACESTATE = 'congo=t61rcWkgMzE,rojo=00f067aa0ba902b7';
 
-function request(stream: boolean, durationBudgetMs = UPSTREAM_DURATION_BUDGET_MS) {
+function request(
+  stream: boolean,
+  durationBudgetMs = UPSTREAM_DURATION_BUDGET_MS,
+  traceContext?: ReturnType<typeof parseTraceContext>
+) {
   const body: OpenRouterChatCompletionRequest = {
     model: 'test-model',
     messages: [{ role: 'user', content: 'test' }],
@@ -41,6 +49,7 @@ function request(stream: boolean, durationBudgetMs = UPSTREAM_DURATION_BUDGET_MS
     extraHeaders: {},
     provider: OPENROUTER,
     vercelRequestId: 'iad1::request-id',
+    ...(traceContext ? { traceContext } : {}),
     reasoningEffort: null,
     durationBudgetMs,
   });
@@ -128,6 +137,65 @@ describe('upstreamRequest duration budget', () => {
       message:
         'The upstream provider did not send response headers before the gateway timeout. (request id: iad1::request-id)',
     });
+  });
+
+  it('logs traceId when the header budget runs out with a trace context', async () => {
+    const traceContext = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: TRACESTATE })
+    );
+    const upstream = headersNeverArrive();
+
+    const pending = request(false, UPSTREAM_DURATION_BUDGET_MS, traceContext);
+    await upstream.fetchStarted;
+    budgetTimer.abort();
+    const result = await pending;
+
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      '[upstreamRequest] gateway timeout after 1600000ms waiting for upstream response headers',
+      { vercelRequestId: 'iad1::request-id', phase: 'headers', traceId: TRACE_ID }
+    );
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      'AI gateway upstream fetch failed',
+      expect.objectContaining({
+        failureFamily: 'request_timeout',
+        errorName: 'Error',
+        traceId: TRACE_ID,
+      })
+    );
+    const logged = JSON.stringify(mockErrorExceptInTest.mock.calls);
+    expect(logged).not.toContain(TRACESTATE);
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+  });
+
+  it('logs the stream message with traceId when a traced stream outlives the budget', async () => {
+    const traceContext = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: TRACESTATE })
+    );
+    const upstream = streamingUpstream();
+    // The request starts at 1s and its headers arrive at 6s.
+    jest.spyOn(performance, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(6_000);
+
+    const result = await request(true, UPSTREAM_DURATION_BUDGET_MS, traceContext);
+    if (result.type !== 'success') throw new Error('expected a streaming response');
+    const reader = result.response.body?.getReader();
+    if (!reader) throw new Error('expected a response body');
+
+    upstream.push('data: {"choices":[]}\n\n');
+    await expect(reader.read()).resolves.toMatchObject({ done: false });
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
+
+    budgetTimer.abort();
+    const readError = await reader.read().catch((error: unknown) => error);
+
+    expect(readError).toBeInstanceOf(UpstreamTimeoutError);
+    expect(mockErrorExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      '[upstreamRequest] upstream stream exceeded the gateway duration budget after 1600s (headers at 5s)',
+      { vercelRequestId: 'iad1::request-id', phase: 'stream', traceId: TRACE_ID }
+    );
+    const logged = JSON.stringify(mockErrorExceptInTest.mock.calls);
+    expect(logged).not.toContain(TRACESTATE);
   });
 
   it('logs the stream message when a stream outlives the budget after its headers arrived', async () => {

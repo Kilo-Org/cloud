@@ -3303,7 +3303,7 @@ describe('client vs server UTS access-token claim schemas', () => {
     ).toBe(false);
   });
 
-  it('accepts a revoke_kid decision binding only on the revoke-kid scope with its exact target kid', () => {
+  it('requires a revoke_kid decision binding on the revoke-kid scope with its exact target kid', () => {
     const revoke = {
       ...baseClaims,
       aud: 'uts',
@@ -3312,8 +3312,8 @@ describe('client vs server UTS access-token claim schemas', () => {
     };
     const kid = `uts-token-07-${'A'.repeat(43)}`;
     const binding = { action: 'revoke_kid', kid };
-    expect(UtsAccessTokenClaimsSchema.safeParse(revoke).success).toBe(true);
     for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(revoke).success).toBe(false);
       expect(schema.safeParse({ ...revoke, decision_binding: binding }).success).toBe(true);
       for (const decision_binding of [
         { action: 'revoke_kid', kid: '' },

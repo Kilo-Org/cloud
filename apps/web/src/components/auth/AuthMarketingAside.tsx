@@ -1,9 +1,32 @@
 'use client';
 
 import LogosSection from '@/components/LogosSection';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { Check } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
-import { Dithering } from '@paper-design/shaders-react';
+import dynamic from 'next/dynamic';
+import { useEffect, useState } from 'react';
+
+const Dithering = dynamic(
+  () => import('@paper-design/shaders-react').then(module => module.Dithering),
+  { ssr: false }
+);
+
+const DESKTOP_QUERY = '(min-width: 1280px)';
+
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState(false);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia(DESKTOP_QUERY);
+    const update = () => setIsDesktop(mediaQuery.matches);
+    update();
+    mediaQuery.addEventListener('change', update);
+    return () => mediaQuery.removeEventListener('change', update);
+  }, []);
+
+  return isDesktop;
+}
 
 type Bullet = {
   lead: string;
@@ -31,21 +54,38 @@ const bullets: Bullet[] = [
 
 export function AuthMarketingAside() {
   const reduceMotion = useReducedMotion();
+  const isDesktop = useIsDesktop();
+  const documentVisible = useDocumentVisible();
+  const [shaderActivated, setShaderActivated] = useState(false);
+
+  useEffect(() => {
+    if (!isDesktop) {
+      setShaderActivated(false);
+      return;
+    }
+    if (documentVisible) setShaderActivated(true);
+  }, [isDesktop, documentVisible]);
 
   return (
     <aside className="relative isolate hidden min-h-screen w-2/5 shrink-0 flex-col items-center justify-center overflow-hidden px-16 xl:flex">
       {/* Dithered shader background — the one visual effect on this column */}
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-        <Dithering
-          width="100%"
-          height="100%"
-          colorBack="#0a0a0a"
-          colorFront="#3d3d3d"
-          shape="warp"
-          type="4x4"
-          size={2.5}
-          speed={reduceMotion === true ? 0 : 0.12}
-        />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 -z-10"
+        style={{ backgroundColor: '#0a0a0a' }}
+      >
+        {isDesktop && shaderActivated && (
+          <Dithering
+            width="100%"
+            height="100%"
+            colorBack="#0a0a0a"
+            colorFront="#3d3d3d"
+            shape="warp"
+            type="4x4"
+            size={2.5}
+            speed={reduceMotion === true || !documentVisible ? 0 : 0.12}
+          />
+        )}
       </div>
 
       <div className="relative w-full max-w-md">

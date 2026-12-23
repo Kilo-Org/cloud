@@ -7,9 +7,11 @@ import {
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVE_PATH,
+  STS_SECRET_CRUD_DEV_LIST_PATH,
   STS_SECRET_CRUD_DEV_WRITE_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+  STS_SECRET_CRUD_LIST_METADATA_PATH,
   STS_SECRET_CRUD_LIST_REQUESTS_PATH,
   STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
 } from '@kilocode/sts-contracts';
@@ -290,6 +292,72 @@ function delayedFetchResponse(
     }, delayMs);
     signal?.addEventListener('abort', abort, { once: true });
   });
+}
+
+/**
+ * A local delayed manager stub for metadata listing: the recursive read overflows the metadata
+ * byte ceiling, folder enumeration consumes most of the route budget before the second wave, and
+ * each later folder list is deliberately slower than the remaining budget but faster than the
+ * per-request timeout. It records whether the wave was aborted and whether any per-folder reads
+ * were issued after the deadline.
+ */
+function slowMetadataManagerFetch(
+  clock: { value: number },
+  base: number
+): { folderLists: string[]; folderReads: string[]; abortedRequests: number } {
+  const observed = { folderLists: [] as string[], folderReads: [] as string[], abortedRequests: 0 };
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+      return Response.json({ accessToken: 'synthetic-crud-token', expiresIn: 600 });
+    }
+    if (url.pathname === '/api/v4/secrets') {
+      if (url.searchParams.get('recursive') === 'true') {
+        // A body above the 4 MiB metadata ceiling forces the bounded folder-enumeration fallback.
+        return new Response(new Uint8Array(4 * 1024 * 1024 + 1), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const folder = url.searchParams.get('secretPath') ?? '/';
+      observed.folderReads.push(folder);
+      return Response.json({
+        secrets: [
+          {
+            id: `synthetic-secret-${folder}`,
+            secretKey: 'SLOW_LIST_KEY',
+            secretPath: folder,
+            version: 1,
+            type: 'shared',
+            secretValueHidden: false,
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+    }
+    if (url.pathname === '/api/v1/folders') {
+      const path = url.searchParams.get('path') ?? '/';
+      observed.folderLists.push(path);
+      if (path === '/') {
+        // Root listing spends 14.8 s of the 15 s route budget; the next wave has ~200 ms left.
+        clock.value = base + 14_800;
+        return Response.json({ folders: [{ name: 'a' }, { name: 'b' }] });
+      }
+      if (path === '/a' || path === '/b' || path === '/a/a1') {
+        return await delayedFetchResponse(
+          init?.signal,
+          400,
+          () => Response.json({ folders: path === '/a' ? [{ name: 'a1' }] : [] }),
+          () => {
+            observed.abortedRequests += 1;
+          }
+        );
+      }
+      return Response.json({ folders: [] });
+    }
+    return new Response(null, { status: 502 });
+  });
+  return observed;
 }
 
 type TestSigner = { kid: string; privateKey: CryptoKey; jwk: JWK };
@@ -2634,4 +2702,53 @@ describe('secret-crud distributed resilience', () => {
       )
     ).toBe(true);
   });
+
+  const metadataRoutes = [
+    {
+      name: 'production metadata listing',
+      path: STS_SECRET_CRUD_LIST_METADATA_PATH,
+      body: { environment: 'production' as const },
+      clientKey: 'client' as const,
+    },
+    {
+      name: 'dev metadata listing',
+      path: STS_SECRET_CRUD_DEV_LIST_PATH,
+      body: { environment: 'dev' as const },
+      clientKey: 'devClient' as const,
+    },
+  ] as const;
+
+  it.each(metadataRoutes)(
+    'bounds slow $name folder enumeration by the route deadline',
+    async ({ path, body, clientKey }) => {
+      const real = getSecretCrudStub(env, config);
+      const base = Date.now();
+      const clock = { value: base };
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock.value);
+      const observed = slowMetadataManagerFetch(clock, base);
+      const d = deps({ now: () => clock.value });
+      d.ledger = ledgerWith(real, { authorizeDev: async () => ({ ok: true }) });
+      const manager = d.crud;
+      if (manager === null) throw new Error('missing CRUD manager config');
+      const client = new InfisicalClient(manager, async () => 'login-jwt', {
+        sharePendingLogin: false,
+      });
+      if (clientKey === 'client') d.client = client;
+      else d.devClient = client;
+
+      try {
+        await expect(serveSecretCrud(path, body, staff('requester-serve'), d)).resolves.toEqual({
+          status: 'unavailable',
+          retryAfterSeconds: 30,
+        });
+        expect(observed.abortedRequests).toBe(2);
+        expect([...observed.folderLists].sort()).toEqual(['/', '/a', '/b']);
+        expect(observed.folderLists).not.toContain('/a/a1');
+        expect(observed.folderReads).toEqual([]);
+      } finally {
+        nowSpy.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 });

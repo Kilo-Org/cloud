@@ -5,7 +5,6 @@ import { headers } from 'next/headers';
 import { decodeJwt } from 'jose';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import {
   agent_configs,
   kilocode_users,
@@ -29,10 +28,18 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import {
   gitLabReviewProjectSelected,
+  lockAgentConfigForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import { RetryableWorkGrantEnrollmentError } from '@/lib/agent-config/db/unattended-work-grants';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
+import {
+  configAllowsGitLabProject,
+  configSelectedGitLabProjectIds,
+  gitLabSelectionEntries,
+  parseGitLabManualRepositoryId,
+  parseLegacyGitLabProjectId,
+} from '@/lib/code-reviews/core/repository-selection';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import {
   createGitForgeGrant,
@@ -152,18 +159,15 @@ function resolveGitLabProjectFullName(
       }
     }
   }
-  const parsed = selectionSchema.safeParse(config);
-  if (parsed.success && Array.isArray(parsed.data.manually_added_repositories)) {
-    for (const entry of parsed.data.manually_added_repositories) {
-      if (typeof entry !== 'object' || entry === null) continue;
-      const record = entry as Record<string, unknown>;
-      if (parseLegacyGitLabProjectId(record.id) !== projectId) continue;
-      if (typeof record.full_name === 'string' && record.full_name.length > 0) {
-        return record.full_name;
-      }
-      if (typeof record.name === 'string' && record.name.length > 0) {
-        return record.name;
-      }
+  for (const entry of gitLabSelectionEntries(config).manuallyAdded) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    if (parseGitLabManualRepositoryId(entry) !== projectId) continue;
+    if (typeof record.full_name === 'string' && record.full_name.length > 0) {
+      return record.full_name;
+    }
+    if (typeof record.name === 'string' && record.name.length > 0) {
+      return record.name;
     }
   }
   return `Project ${projectId}`;
@@ -181,61 +185,7 @@ export type GitLabCredentialActor = {
   organizationId?: string;
 };
 
-const selectionSchema = z.looseObject({
-  selected_repository_ids: z.array(z.unknown()).optional(),
-  manually_added_repositories: z.array(z.unknown()).optional(),
-});
-
-/**
- * The project id a stored selection entry names, under the one admission rule the runtime and the
- * enrolment share: a positive safe integer, or its canonical decimal string. Any other value —
- * an empty string, a negative number, a fraction, a non-decimal string, an object — names no
- * project, and one invalid entry never drops its valid siblings.
- */
-export function parseLegacyGitLabProjectId(value: unknown): number | null {
-  const parsed =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
-        ? Number(value)
-        : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-/** The manually added repository entry's own `id`, or null when the entry names none. */
-function manualRepositoryId(entry: unknown): number | null {
-  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
-  return parseLegacyGitLabProjectId(Reflect.get(entry, 'id'));
-}
-
-/**
- * Every project id the stored config's allowlist names, deduplicated. The union of selected and
- * manually added repositories is the same set the GitLab webhook and the runtime admission use;
- * the legacy `repository_selection_mode: 'all'` adds no wildcard, because there is no allowlist.
- */
-export function configSelectedGitLabProjectIds(config: unknown): number[] {
-  const selection = selectionSchema.safeParse(config);
-  if (!selection.success) return [];
-  const ids = [
-    ...(selection.data.selected_repository_ids ?? []).map(parseLegacyGitLabProjectId),
-    ...(selection.data.manually_added_repositories ?? []).map(manualRepositoryId),
-  ].filter((projectId): projectId is number => projectId !== null);
-  return [...new Set(ids)];
-}
-
-/**
- * Whether the stored config lists `projectId`, with the same admission rule as the GitLab webhook
- * (`gitLabReviewProjectSelected`): the union of selected and manually added repositories. A
- * project the caller already selected outside the allowlist is admitted. The legacy
- * `repository_selection_mode: 'all'` never authorizes an unlisted project.
- */
-export function configAllowsGitLabProject(
-  config: unknown,
-  projectSelected: boolean,
-  projectId: number
-): boolean {
-  return projectSelected || configSelectedGitLabProjectIds(config).includes(projectId);
-}
+export { configAllowsGitLabProject, configSelectedGitLabProjectIds, parseLegacyGitLabProjectId };
 
 /**
  * The metadata patch that retires an integration's binding when its credential is replaced or the
@@ -772,9 +722,7 @@ export async function enrollGitLabForgeGrant(
       db.transaction(async (tx): Promise<'stored' | 'already_bound' | 'refused'> => {
         // Lock in the same order as the agent-config writers — advisory config lock before any
         // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
-        );
+        await lockAgentConfigForOwner(tx, owner, 'code_review', 'gitlab');
         const [live] = await tx
           .select({
             version: sql<string>`${platform_integrations}.xmin::text`,

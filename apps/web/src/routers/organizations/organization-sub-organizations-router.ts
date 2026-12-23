@@ -37,6 +37,14 @@ import {
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { organizationBillingProcedure } from '@kilocode/web-shared/routers/organizations/utils';
+import { dimensionColumn, groupedUsageSql } from '@/lib/usage-analytics/query';
+import {
+  authorizeAndPlan,
+  queryUsage,
+  stringValue,
+  toSafeNumber,
+} from '@/lib/usage-analytics/read';
+import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 
 const SeatCountSchema = z.object({
   used: z.number().int().nonnegative(),
@@ -70,6 +78,30 @@ const SubOrganizationOverviewOutputSchema = z.object({
       pendingInvitationCount: z.number().int().nonnegative(),
       seatCount: SeatCountSchema,
       balanceMicrodollars: z.number(),
+    })
+  ),
+});
+
+const SubOrganizationUsageInputSchema = z
+  .object({
+    organizationId: z.uuid(),
+    startDate: z.iso.datetime(),
+    endDate: z.iso.datetime(),
+    granularity: z.enum(['hour', 'day', 'week', 'month']),
+  })
+  .refine(input => new Date(input.startDate).getTime() <= new Date(input.endDate).getTime(), {
+    message: 'Start date must not be after end date',
+    path: ['endDate'],
+  });
+
+const SubOrganizationUsageOutputSchema = z.object({
+  children: z.array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      costMicrodollars: z.number(),
+      requests: z.number(),
+      tokens: z.number(),
     })
   ),
 });
@@ -517,6 +549,76 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
               total: child.seatTotal,
             },
             balanceMicrodollars: acquired - microdollarsUsed,
+          };
+        }),
+      };
+    }),
+
+  usage: subOrganizationManagementProcedure
+    .input(SubOrganizationUsageInputSchema)
+    .output(SubOrganizationUsageOutputSchema)
+    .query(async ({ input, ctx }) => {
+      const children = await db
+        .select({ id: organizations.id, name: organizations.name })
+        .from(organizations)
+        .where(
+          and(
+            eq(organizations.parent_organization_id, input.organizationId),
+            isNull(organizations.deleted_at)
+          )
+        )
+        .orderBy(asc(organizations.name), asc(organizations.id));
+      if (children.length === 0) return { children: [] };
+
+      const filters: UsageAnalyticsFilters = {
+        startDate: input.startDate,
+        endDate: input.endDate,
+        granularity: input.granularity,
+        costSource: 'cost',
+        organizationIds: children.map(child => child.id),
+        personalScope: 'personal-only',
+        viewAs: 'self',
+      };
+      const route = 'organizations.subOrganizations.usage';
+      const plan = await authorizeAndPlan(ctx, filters, route);
+      const rows = plan
+        ? await queryUsage(
+            {
+              ctx,
+              filters,
+              plan,
+              route,
+              queryLabel: 'sub_organizations_usage',
+              groupsByHour: false,
+            },
+            source =>
+              groupedUsageSql({
+                source,
+                costSource: filters.costSource,
+                granularity: null,
+                dimensions: ['organization'],
+                select: sql`
+                  COALESCE(SUM(agg.cost), 0)::float8 AS cost,
+                  COALESCE(SUM(agg.request_count), 0)::float8 AS requests,
+                  COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0)::float8 AS tokens
+                `,
+                orderBy: sql`1`,
+              })
+          )
+        : [];
+
+      const rowsByOrganization = new Map(
+        rows.map(row => [stringValue(row[dimensionColumn('organization')]), row])
+      );
+      return {
+        children: children.map(child => {
+          const row = rowsByOrganization.get(child.id);
+          return {
+            id: child.id,
+            name: child.name,
+            costMicrodollars: toSafeNumber(row?.cost),
+            requests: toSafeNumber(row?.requests),
+            tokens: toSafeNumber(row?.tokens),
           };
         }),
       };

@@ -23,6 +23,7 @@ import {
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, asc, eq, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
 import type { SecurityDismissMessage } from './index.js';
+import { hasSecurityReviewDismissPermissionSql } from './github-permissions.js';
 
 type FindingDismissalResult = {
   dismissed: boolean;
@@ -333,7 +334,9 @@ export async function processSecurityFindingDismissal(params: {
               )
             )
           )`,
-          hasWritePermission: sql<boolean>`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions}) ->> 'vulnerability_alerts' = 'write'`,
+          hasWritePermission: hasSecurityReviewDismissPermissionSql(
+            sql`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions})`
+          ),
         })
         .from(platform_integrations)
         .leftJoin(

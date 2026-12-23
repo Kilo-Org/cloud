@@ -34,7 +34,10 @@ import type { KiloPassSubscription } from '@/components/profile/kilo-pass/kiloPa
 import { invalidateKiloPassSubscriptionCache } from '@/components/profile/kilo-pass/kiloPassSubscriptionCache';
 import { KiloPassSubscriptionSettingsModal } from '@/components/profile/kilo-pass/KiloPassSubscriptionSettingsModal';
 import { KiloPassBonusRampDialog } from '@/components/profile/kilo-pass/KiloPassBonusRampDialog';
-import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KiloPassCadence,
+  type KiloPassPaymentProvider,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   computeUsageProgressModel,
   computeRenewInfoRowModel,
@@ -60,7 +63,11 @@ import type {
   KiloPassProviderManagementModel,
 } from './KiloPassDetail.logic';
 
-export function KiloPassDetail() {
+export function KiloPassDetail({
+  initialPaymentProvider,
+}: {
+  initialPaymentProvider?: KiloPassPaymentProvider;
+} = {}) {
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
@@ -68,8 +75,9 @@ export function KiloPassDetail() {
 
   const stateQuery = useQuery(trpc.kiloPass.getState.queryOptions());
   const subscription = stateQuery.data?.subscription ?? null;
-  const providerManagement = subscription
-    ? getKiloPassProviderManagementModel(subscription.paymentProvider)
+  const effectivePaymentProvider = subscription?.paymentProvider ?? initialPaymentProvider ?? null;
+  const providerManagement = effectivePaymentProvider
+    ? getKiloPassProviderManagementModel(effectivePaymentProvider)
     : null;
   const scheduledChangeQuery = useQuery({
     ...trpc.kiloPass.getScheduledChange.queryOptions(),
@@ -104,7 +112,7 @@ export function KiloPassDetail() {
   async function handleCancelScheduledChange() {
     await trpcClient.kiloPass.cancelScheduledChange.mutate();
     toast.success('Scheduled change canceled');
-    await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
+    await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
   }
 
   if (stateQuery.isLoading) {

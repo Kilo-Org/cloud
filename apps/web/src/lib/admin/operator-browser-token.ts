@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   decodeBrowserSessionCookie,
@@ -86,9 +87,11 @@ export async function mintOperatorBrowserToken(
   if (mint.kind === 'issued') {
     const binding = mint.claims.decision_binding;
     if (
-      params.revokeKid !== undefined &&
-      binding !== undefined &&
-      (binding.action !== 'revoke_kid' || binding.kid !== params.revokeKid)
+      (params.scope === UTS_KEYS_REVOKE_KID_SCOPE || params.revokeKid !== undefined) &&
+      (params.revokeKid === undefined ||
+        binding === undefined ||
+        binding.action !== 'revoke_kid' ||
+        binding.kid !== params.revokeKid)
     ) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
     }

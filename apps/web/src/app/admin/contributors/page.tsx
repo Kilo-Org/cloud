@@ -53,6 +53,7 @@ import {
 import { toast } from 'sonner';
 import { ContributorChampionTier } from '@kilocode/db/schema-types';
 import { TIER_CREDIT_USD } from '@/lib/contributor-champions/constants';
+import { partitionContributorLeaderboard } from '@/lib/contributor-champions/leaderboard';
 
 const contributorTiers = Object.values(ContributorChampionTier);
 type ContributorTier = ContributorChampionTier;
@@ -141,6 +142,7 @@ type LeaderboardRow = {
   linkedUserName: string | null;
   contributionsAllTime: number;
   contributions30d: number;
+  contributions90d: number;
   suggestedTier: ContributorTier | null;
   selectedTier: ContributorTier | null;
   enrolledTier: ContributorTier | null;
@@ -384,8 +386,7 @@ export default function ContributorChampionsAdminPage() {
     name: string | null;
   } | null>(null);
 
-  const reviewQuery = useQuery(trpc.admin.contributorChampions.reviewQueue.queryOptions());
-  const enrolledQuery = useQuery(trpc.admin.contributorChampions.enrolledList.queryOptions());
+  const leaderboardQuery = useQuery(trpc.admin.contributorChampions.leaderboard.queryOptions());
 
   const drillInQuery = useQuery({
     ...trpc.admin.contributorChampions.contributionDrillIn.queryOptions({
@@ -421,10 +422,7 @@ export default function ContributorChampionsAdminPage() {
 
   const refreshContributorQueries = () => {
     void queryClient.invalidateQueries({
-      queryKey: trpc.admin.contributorChampions.reviewQueue.queryKey(),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: trpc.admin.contributorChampions.enrolledList.queryKey(),
+      queryKey: trpc.admin.contributorChampions.leaderboard.queryKey(),
     });
   };
 
@@ -484,10 +482,15 @@ export default function ContributorChampionsAdminPage() {
     })
   );
 
-  const isLoadingTables = reviewQuery.isLoading || enrolledQuery.isLoading;
+  const isLoadingTables = leaderboardQuery.isLoading;
+
+  const { enrolled: enrolledRows, reviewQueue: reviewRows } = useMemo(
+    () => partitionContributorLeaderboard(leaderboardQuery.data ?? []),
+    [leaderboardQuery.data]
+  );
 
   const enrolledFiltered = useMemo(() => {
-    const rows: LeaderboardRow[] = enrolledQuery.data ?? [];
+    const rows: LeaderboardRow[] = enrolledRows;
     return rows.filter(
       row =>
         matchesFilter(row.githubLogin, enrolledFilters.githubLogin) &&
@@ -496,7 +499,7 @@ export default function ContributorChampionsAdminPage() {
           row.enrolledTier === enrolledFilters.enrolledTier) &&
         matchesKiloAccount(row.linkedUserId, enrolledFilters.hasKiloAccount)
     );
-  }, [enrolledQuery.data, enrolledFilters]);
+  }, [enrolledRows, enrolledFilters]);
 
   const enrolledSorted = useMemo(
     () =>
@@ -532,7 +535,7 @@ export default function ContributorChampionsAdminPage() {
   }, [enrolledFilters, enrolledSort.sortConfig]);
 
   const reviewFiltered = useMemo(() => {
-    const rows: LeaderboardRow[] = reviewQuery.data ?? [];
+    const rows: LeaderboardRow[] = reviewRows;
     return rows.filter(row => {
       const effectiveTier = row.selectedTier ?? row.suggestedTier;
       return (
@@ -542,7 +545,7 @@ export default function ContributorChampionsAdminPage() {
         matchesKiloAccount(row.linkedUserId, reviewFilters.hasKiloAccount)
       );
     });
-  }, [reviewQuery.data, reviewFilters]);
+  }, [reviewRows, reviewFilters]);
 
   const reviewSorted = useMemo(
     () =>
@@ -1285,7 +1288,7 @@ export default function ContributorChampionsAdminPage() {
                 {enrollmentState.tier !== 'contributor' ? ', renewing every 30 days' : ''}
               </p>
               {(() => {
-                const matchedRow = (reviewQuery.data ?? []).find(
+                const matchedRow = reviewRows.find(
                   r => r.contributorId === enrollmentState.contributorId
                 );
                 if (
@@ -1374,7 +1377,7 @@ export default function ContributorChampionsAdminPage() {
                 renewal.
               </p>
               {(() => {
-                const matchedRow = (enrolledQuery.data ?? []).find(
+                const matchedRow = enrolledRows.find(
                   r => r.contributorId === upgradeState.contributorId
                 );
                 if (!matchedRow?.linkedUserId) {

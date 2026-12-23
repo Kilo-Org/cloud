@@ -649,6 +649,42 @@ const SharedSessionMetadataResponseSchema = z
   })
   .strict();
 
+const SharedSessionWithMetadataResponseSchema = z
+  .object({
+    metadata: SharedSessionMetadataResponseSchema,
+    snapshot: SessionSnapshotSchema,
+  })
+  .strict();
+
+const SharedSessionTranscriptUnavailableResponseSchema = z
+  .object({
+    success: z.literal(false),
+    error: z.literal('transcript_unavailable'),
+    reason: z.string(),
+    metadata: SharedSessionMetadataResponseSchema,
+  })
+  .strict();
+
+const LegacySharedSessionTranscriptUnavailableResponseSchema = z
+  .object({
+    success: z.literal(false),
+    error: z.literal('transcript_unavailable'),
+    reason: z.string(),
+  })
+  .strict();
+
+function toSharedSessionMetadata(
+  metadata: z.infer<typeof SharedSessionMetadataResponseSchema>
+): SharedSessionMetadata {
+  return {
+    title: metadata.title,
+    ownerName: metadata.owner_name,
+    gitUrl: metadata.git_url ?? null,
+    gitBranch: metadata.git_branch ?? null,
+    createdAt: metadata.created_at ?? null,
+  };
+}
+
 export class SessionShareTooLargeError extends Error {
   constructor() {
     super('Session details are too large to share. Existing links are unchanged.');
@@ -760,14 +796,15 @@ export type SharedSessionMetadata = {
  * or Sentry context.
  */
 export async function fetchSharedSessionMetadata(
-  shareToken: string
+  shareToken: string,
+  budgetMs?: number
 ): Promise<SharedSessionMetadata | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}/metadata`;
-  const response = await fetchSessionIngest(url, { cache: 'no-store' });
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, budgetMs);
 
   if (response.status === 404) {
     return null;
@@ -796,13 +833,7 @@ export async function fetchSharedSessionMetadata(
     throw error;
   }
 
-  return {
-    title: parsed.data.title,
-    ownerName: parsed.data.owner_name,
-    gitUrl: parsed.data.git_url ?? null,
-    gitBranch: parsed.data.git_branch ?? null,
-    createdAt: parsed.data.created_at ?? null,
-  };
+  return toSharedSessionMetadata(parsed.data);
 }
 
 /**
@@ -847,6 +878,151 @@ export async function fetchSharedSessionSnapshot(
   return parsed.data;
 }
 
+export type SharedSessionWithMetadata = {
+  metadata: SharedSessionMetadata;
+  snapshot: SessionSnapshot | null;
+  transcriptUnavailable: boolean;
+};
+
+/**
+ * Resolve a share's identity without its transcript when a transcript read
+ * failed, so the viewer still renders the session with the transcript marked
+ * unavailable. `budgetMs` is what is left of the caller's one upstream budget.
+ */
+async function resolveSharedSessionMetadataFallback(
+  shareToken: string,
+  budgetMs: number
+): Promise<SharedSessionWithMetadata | null> {
+  const metadata = await fetchSharedSessionMetadata(shareToken, budgetMs);
+  if (!metadata) return null;
+  return { metadata, snapshot: null, transcriptUnavailable: true };
+}
+
+/**
+ * Read a public share's metadata and snapshot in one worker request.
+ *
+ * Returns null when the token names no live share. A valid share whose
+ * transcript cannot be read still resolves with its metadata and
+ * `transcriptUnavailable: true`. Older workers ignore `include_metadata=1`
+ * and answer with the raw snapshot, so the metadata is then read separately.
+ * The token is intentionally never included in errors or Sentry context.
+ */
+export async function fetchSharedSessionWithMetadata(
+  shareToken: string
+): Promise<SharedSessionWithMetadata | null> {
+  if (!SESSION_INGEST_WORKER_URL) {
+    throw new Error('SESSION_INGEST_WORKER_URL is not configured');
+  }
+
+  // One upstream budget covers the combined read and any fallback /metadata
+  // read it needs, so a rolling-deploy fallback never spends two full budgets
+  // and trips the control-plane procedure deadline.
+  const startedAt = Date.now();
+  const remainingBudgetMs = (): number =>
+    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt));
+  const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}?include_metadata=1`;
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, remainingBudgetMs());
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    if (response.status === 503) {
+      let body: unknown;
+      try {
+        body = await readJsonWithinBudget(
+          response,
+          remainingBudgetMs(),
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS
+        );
+      } catch (error) {
+        if (error instanceof ServiceFetchTimeoutError) throw error;
+        body = undefined;
+      }
+      const unavailable = SharedSessionTranscriptUnavailableResponseSchema.safeParse(body);
+      if (unavailable.success) {
+        return {
+          metadata: toSharedSessionMetadata(unavailable.data.metadata),
+          snapshot: null,
+          transcriptUnavailable: true,
+        };
+      }
+      const legacyUnavailable =
+        LegacySharedSessionTranscriptUnavailableResponseSchema.safeParse(body);
+      if (legacyUnavailable.success) {
+        // An older worker answers 503 for a transcript read failure without
+        // metadata; fall back to resolving the share's identity separately so
+        // the viewer can still render it. Other 503s (such as a failed share
+        // lookup) report without a second request.
+        return await resolveSharedSessionMetadataFallback(shareToken, remainingBudgetMs());
+      }
+    }
+    const error = new Error(
+      `Session ingest shared session failed: ${response.status} ${response.statusText}`
+    );
+    captureException(error, {
+      tags: { source: 'session-ingest-client', endpoint: 'shared-session' },
+      extra: { status: response.status },
+    });
+    throw error;
+  }
+
+  let body: unknown;
+  try {
+    body = await readJsonWithinBudget(
+      response,
+      remainingBudgetMs(),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    );
+  } catch (error) {
+    // A stalled body must not hold the shared-session read past the one
+    // upstream budget, so the timeout propagates as the retryable upstream
+    // failure instead of falling back to a second request.
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    // On the pre-cutover DO path the worker sends 200 as soon as the transcript
+    // stream exists, so a mid-stream read failure rejects the body after the
+    // headers. Resolve the share's identity separately so a valid capability
+    // still renders with the transcript marked unavailable.
+    return await resolveSharedSessionMetadataFallback(shareToken, remainingBudgetMs());
+  }
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    Object.prototype.hasOwnProperty.call(body, 'metadata')
+  ) {
+    const parsed = SharedSessionWithMetadataResponseSchema.safeParse(body);
+    if (!parsed.success) {
+      const error = new Error('Session ingest shared session response was malformed');
+      captureException(error, {
+        tags: { source: 'session-ingest-client', endpoint: 'shared-session' },
+        extra: { status: response.status, issues: parsed.error.issues },
+      });
+      throw error;
+    }
+    return {
+      metadata: toSharedSessionMetadata(parsed.data.metadata),
+      snapshot: parsed.data.snapshot,
+      transcriptUnavailable: false,
+    };
+  }
+
+  // Rolling-deploy fallback: an older worker ignored `include_metadata=1` and
+  // returned the raw snapshot.
+  const parsedSnapshot = SessionSnapshotSchema.safeParse(body);
+  if (!parsedSnapshot.success) {
+    const error = new Error('Session ingest snapshot response was malformed');
+    captureException(error, {
+      tags: { source: 'session-ingest-client', endpoint: 'shared-snapshot' },
+      extra: { status: response.status, issues: parsedSnapshot.error.issues },
+    });
+    throw error;
+  }
+  const metadata = await fetchSharedSessionMetadata(shareToken, remainingBudgetMs());
+  if (!metadata) return null;
+  return { metadata, snapshot: parsedSnapshot.data, transcriptUnavailable: false };
+}
+
 /** A public share as the read-only viewer needs it: who shared it, and what it says. */
 export type SharedSessionRead = {
   metadata: SharedSessionMetadata;
@@ -871,32 +1047,21 @@ export type SharedSessionRead = {
  * token is intentionally never included in errors or Sentry context.
  */
 export async function fetchSharedSession(shareToken: string): Promise<SharedSessionRead | null> {
-  // Both reads are capped by the same upstream budget, and the control-plane
-  // procedure budget is only slightly larger, so issuing them in sequence can
-  // fail a link that is valid. The public page reads them together too. A
-  // snapshot rejection is folded into a settled result so a dead link still
-  // answers null below rather than surfacing the snapshot's error.
-  const [metadata, snapshotRead] = await Promise.all([
-    fetchSharedSessionMetadata(shareToken),
-    fetchSharedSessionSnapshot(shareToken).then(
-      snapshot => ({ ok: true as const, snapshot }),
-      () => ({ ok: false as const, snapshot: null })
-    ),
-  ]);
-  if (!metadata) {
+  const shared = await fetchSharedSessionWithMetadata(shareToken);
+  if (!shared) {
     return null;
   }
 
-  if (!snapshotRead.ok || snapshotRead.snapshot === null) {
+  if (shared.transcriptUnavailable || shared.snapshot === null) {
     // A valid capability whose snapshot read failed is not a dead link: the
     // metadata above resolved, so the viewer keeps the session and reports the
     // transcript as unavailable rather than claiming the link expired.
-    return { metadata, messages: [], transcriptUnavailable: true };
+    return { metadata: shared.metadata, messages: [], transcriptUnavailable: true };
   }
 
   return {
-    metadata,
-    messages: toSharedTranscriptMessages(snapshotRead.snapshot.messages),
+    metadata: shared.metadata,
+    messages: toSharedTranscriptMessages(shared.snapshot.messages),
     transcriptUnavailable: false,
   };
 }

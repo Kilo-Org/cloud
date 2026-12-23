@@ -1,0 +1,2 @@
+ALTER TABLE "microdollar_usage_v2_backfill" ADD COLUMN "batch_rows" integer DEFAULT 500 NOT NULL;--> statement-breakpoint
+ALTER TABLE "microdollar_usage_v2_backfill" ADD COLUMN "interval_ms" integer DEFAULT 5000 NOT NULL;

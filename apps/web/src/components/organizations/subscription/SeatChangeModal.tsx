@@ -48,7 +48,7 @@ export function SeatChangeModal({
   organizationId: string;
   price: number;
 }) {
-  const policyReady = usePaidCreditPolicyReady();
+  const policyReady = usePaidCreditPolicyReady({ enabled: isOpen });
   const [newSeatCount, setNewSeatCount] = useState(currentSeatCount);
   const [inputValue, setInputValue] = useState(currentSeatCount.toString());
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -60,7 +60,7 @@ export function SeatChangeModal({
   const invalidateAllOrgData = useInvalidateAllOrganizationData();
 
   // Get the current active seat usage (members + invites)
-  const seatUsageQuery = useOrganizationSeatUsage(organizationId);
+  const seatUsageQuery = useOrganizationSeatUsage(organizationId, { enabled: isOpen });
   const activeSeatCount = seatUsageQuery.data?.usedSeats ?? currentSeatCount;
 
   // Reset state when modal opens

@@ -11,6 +11,7 @@ import {
 const database = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   grantRows: [] as Array<Record<string, unknown>>,
+  forgeGrantSelects: 0,
   updates: [] as Array<Record<string, unknown>>,
   updatedRow: undefined as Record<string, unknown> | undefined,
   // Test seam: lets a test store a newer credential generation, so a
@@ -53,37 +54,68 @@ vi.mock('@kilocode/db/client', () => ({
         )
           database.lockExecutions += 1;
       },
-      select: () => ({
-        from: (table: unknown) => ({
-          where: (condition?: unknown) => {
+      select: (selection?: unknown) => ({
+        from: (table: unknown) => {
+          let joinedTable: unknown;
+          const selectRows = () => {
+            if (
+              database.accountBlocked &&
+              table !== kilocode_users &&
+              database.accountConditions.some(entry => database.hasBlockedColumn(entry))
+            ) {
+              return [];
+            }
+            let rows: Array<Record<string, unknown>>;
+            if (table === kilocode_users) {
+              rows = [{ blockedReason: null, deletionRequestedAt: null }];
+            } else if (table === user_github_forge_grants) {
+              database.forgeGrantSelects += 1;
+              rows = database.grantRows;
+            } else if (database.selectSequence && database.selectSequence.length > 0) {
+              rows = [database.selectSequence.shift()].filter(Boolean) as Array<
+                Record<string, unknown>
+              >;
+            } else if (database.deleted && !database.deleteWinsRace) {
+              rows = [database.rowAfterDelete].filter(Boolean) as Array<Record<string, unknown>>;
+            } else {
+              rows = [database.rows[0]].filter(Boolean) as Array<Record<string, unknown>>;
+            }
+            if (joinedTable !== user_github_forge_grants || !selection) return rows;
+            const projection = selection as Record<string, { name?: string; table?: unknown }>;
+            return rows.map(row => {
+              const grant = database.grantRows.find(
+                candidate =>
+                  (candidate.authorization_id === undefined ||
+                    candidate.authorization_id === row.id) &&
+                  (candidate.connection_generation === undefined ||
+                    candidate.connection_generation === row.connection_generation)
+              );
+              const projected = { ...row };
+              for (const [key, column] of Object.entries(projection)) {
+                if (column?.name === 'grant_id') {
+                  projected[key] = grant?.grant_id ?? null;
+                }
+              }
+              return projected;
+            });
+          };
+          const where = (condition?: unknown) => {
             if (table === kilocode_users && condition !== undefined) {
               database.accountConditions.push(condition);
             }
-            const selectRows = () => {
-              if (
-                database.accountBlocked &&
-                table !== kilocode_users &&
-                database.accountConditions.some(entry => database.hasBlockedColumn(entry))
-              ) {
-                return [];
-              }
-              if (table === kilocode_users)
-                return [{ blockedReason: null, deletionRequestedAt: null }];
-              if (table === user_github_forge_grants) return database.grantRows;
-              if (database.selectSequence && database.selectSequence.length > 0) {
-                return [database.selectSequence.shift()].filter(Boolean);
-              }
-              if (database.deleted && !database.deleteWinsRace) {
-                return [database.rowAfterDelete].filter(Boolean);
-              }
-              return [database.rows[0]].filter(Boolean);
-            };
             return {
               limit: async () => selectRows(),
               for: async () => selectRows(),
             };
-          },
-        }),
+          };
+          return {
+            where,
+            leftJoin: (table: unknown) => {
+              joinedTable = table;
+              return { where };
+            },
+          };
+        },
       }),
       update: () => ({
         set: (values: Record<string, unknown>) => {
@@ -1103,6 +1135,7 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
   beforeEach(() => {
     database.rows = [makeRow()];
     database.grantRows = [];
+    database.forgeGrantSelects = 0;
     database.updates = [];
     database.updatedRow = undefined;
     database.deleted = false;
@@ -1185,13 +1218,87 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
   it('refuses the STS release when the live generation carries a grant row', async () => {
     vi.stubGlobal('fetch', vi.fn());
     database.rows = [{ ...makeRow(), connection_generation: 'generation_1' }];
-    database.grantRows = [{ id: 'grant_1' }];
+    database.grantRows = [
+      {
+        grant_id: 'grant_1',
+        authorization_id: 'authorization_1',
+        connection_generation: 'generation_1',
+      },
+    ];
 
     const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
 
     expect(result).toBe('grant_not_bound');
     expect(fetch).not.toHaveBeenCalled();
     expect(database.updates).toHaveLength(0);
+    expect(database.forgeGrantSelects).toBe(0);
+  });
+
+  it('releases the STS token when the live generation has no grant row', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    database.rows = [{ ...makeRow(), connection_generation: 'generation_1' }];
+
+    await expect(
+      makeService().getUserAccessToken('user_1', { op: 'fetch' })
+    ).resolves.toMatchObject({ connected: true, token: 'access-token' });
+    expect(database.forgeGrantSelects).toBe(0);
+  });
+
+  it('releases the STS token when connection generation is null', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    database.rows = [makeRow()];
+    database.grantRows = [
+      {
+        grant_id: 'grant_1',
+        authorization_id: 'authorization_1',
+        connection_generation: 'generation_1',
+      },
+    ];
+
+    await expect(
+      makeService().getUserAccessToken('user_1', { op: 'fetch' })
+    ).resolves.toMatchObject({ connected: true, token: 'access-token' });
+    expect(database.forgeGrantSelects).toBe(0);
+  });
+
+  it('releases the STS token for a retired grant bound to another generation', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    database.rows = [{ ...makeRow(), connection_generation: 'generation_2' }];
+    database.grantRows = [
+      {
+        grant_id: 'grant_1',
+        authorization_id: 'authorization_1',
+        connection_generation: 'generation_1',
+      },
+    ];
+
+    await expect(
+      makeService().getUserAccessToken('user_1', { op: 'fetch' })
+    ).resolves.toMatchObject({ connected: true, token: 'access-token' });
+    expect(database.forgeGrantSelects).toBe(0);
+  });
+
+  it('refuses a live bound grant before checking revocation', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    database.rows = [
+      {
+        ...makeRow(),
+        connection_generation: 'generation_1',
+        revoked_at: new Date().toISOString(),
+      },
+    ];
+    database.grantRows = [
+      {
+        grant_id: 'grant_1',
+        authorization_id: 'authorization_1',
+        connection_generation: 'generation_1',
+      },
+    ];
+
+    await expect(makeService().getUserAccessToken('user_1', { op: 'fetch' })).resolves.toBe(
+      'grant_not_bound'
+    );
+    expect(database.forgeGrantSelects).toBe(0);
   });
 
   it('refuses the STS release when a reconnect binds a grant during the refresh', async () => {
@@ -1213,7 +1320,13 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
       'fetch',
       vi.fn(async () => {
         // A reconnect commits while the provider exchange is in flight.
-        database.grantRows = [{ id: 'grant_during_refresh' }];
+        database.grantRows = [
+          {
+            grant_id: 'grant_during_refresh',
+            authorization_id: 'authorization_1',
+            connection_generation: 'generation_refresh',
+          },
+        ];
         return Response.json({
           access_token: 'refreshed-access',
           expires_in: 3600,
@@ -1226,6 +1339,50 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
 
     expect(result).toBe('grant_not_bound');
+    expect(database.forgeGrantSelects).toBe(0);
+  });
+
+  it('invalidates the cache and returns not_connected for a revoked post-refresh row before grant binding', async () => {
+    const repoPushPermissionCache = createGitHubRepoPushPermissionCache();
+    repoPushPermissionCache.set('revoked-probe', 'authorization_1');
+    const row = { ...makeRow(), connection_generation: 'generation_refresh' };
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      connection_generation: 'generation_refresh',
+      credential_version: 2,
+      revoked_at: new Date().toISOString(),
+    };
+    database.selectSequence = [row, row, row, row];
+    database.updatedRow = refreshedRow;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        // A reconnect binds a grant while the provider exchange is in flight.
+        database.grantRows = [
+          {
+            grant_id: 'grant_1',
+            authorization_id: 'authorization_1',
+            connection_generation: 'generation_refresh',
+          },
+        ];
+        return Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        });
+      })
+    );
+
+    await expect(
+      makeService({}, { repoPushPermissionCache }).getUserAccessToken('user_1', { op: 'fetch' })
+    ).resolves.toEqual({ connected: false, reason: 'not_connected' });
+    expect(repoPushPermissionCache.get('revoked-probe')).toBe(false);
+    expect(database.forgeGrantSelects).toBe(0);
   });
 
   it('returns revoked when the existing row is already revoked', async () => {
@@ -2009,6 +2166,7 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     clearGitHubRepoPushPermissionCache();
     database.rows = [makeRow()];
     database.grantRows = [];
+    database.forgeGrantSelects = 0;
     database.updates = [];
     database.updatedRow = undefined;
     database.deleted = false;

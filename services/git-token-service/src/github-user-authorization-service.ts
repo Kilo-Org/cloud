@@ -12,7 +12,7 @@ import {
   lockGitHubGrant,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-import { and, eq, exists } from 'drizzle-orm';
+import { and, eq, exists, getTableColumns } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
@@ -599,31 +599,37 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
               )
           )
     );
-    const [authorization] = await db
-      .select()
-      .from(user_github_app_tokens)
-      .where(connection)
-      .limit(1);
+    const [authorization] = await (grantId === undefined
+      ? db
+          .select({
+            ...getTableColumns(user_github_app_tokens),
+            liveGrantId: user_github_forge_grants.grant_id,
+          })
+          .from(user_github_app_tokens)
+          .leftJoin(
+            user_github_forge_grants,
+            and(
+              eq(user_github_forge_grants.authorization_id, user_github_app_tokens.id),
+              eq(
+                user_github_forge_grants.connection_generation,
+                user_github_app_tokens.connection_generation
+              )
+            )
+          )
+          .where(connection)
+          .limit(1)
+      : db.select().from(user_github_app_tokens).where(connection).limit(1));
     if (!authorization) {
       return grantId === undefined
         ? { connected: false, reason: 'not_connected' }
         : 'grant_not_bound';
     }
-    if (grantId === undefined && authorization.connection_generation !== null) {
-      // STS fallback: the credential is released only while the connection carries no grant
-      // binding for its live generation. An enrollment, reconnect or replacement that lands
-      // between the Web read and this dispatch closes the fallback here.
-      const [bound] = await db
-        .select({ id: user_github_forge_grants.grant_id })
-        .from(user_github_forge_grants)
-        .where(
-          and(
-            eq(user_github_forge_grants.authorization_id, authorization.id),
-            eq(user_github_forge_grants.connection_generation, authorization.connection_generation)
-          )
-        )
-        .limit(1);
-      if (bound) return 'grant_not_bound';
+    if (
+      grantId === undefined &&
+      'liveGrantId' in authorization &&
+      authorization.liveGrantId !== null
+    ) {
+      return 'grant_not_bound';
     }
     if (
       authorization.revoked_at ||
@@ -675,16 +681,35 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (refreshResult === 'transient_failure') {
         throw new Error('temporarily_unavailable');
       }
-      const [reloaded] = await db
-        .select()
-        .from(user_github_app_tokens)
-        .where(
-          and(
-            eq(user_github_app_tokens.id, authorization.id),
-            grantId === undefined ? availableKiloAccount(db, kiloUserId) : connection
-          )
-        )
-        .limit(1);
+      const [reloaded] = await (grantId === undefined
+        ? db
+            .select({
+              ...getTableColumns(user_github_app_tokens),
+              liveGrantId: user_github_forge_grants.grant_id,
+            })
+            .from(user_github_app_tokens)
+            .leftJoin(
+              user_github_forge_grants,
+              and(
+                eq(user_github_forge_grants.authorization_id, user_github_app_tokens.id),
+                eq(
+                  user_github_forge_grants.connection_generation,
+                  user_github_app_tokens.connection_generation
+                )
+              )
+            )
+            .where(
+              and(
+                eq(user_github_app_tokens.id, authorization.id),
+                availableKiloAccount(db, kiloUserId)
+              )
+            )
+            .limit(1)
+        : db
+            .select()
+            .from(user_github_app_tokens)
+            .where(and(eq(user_github_app_tokens.id, authorization.id), connection))
+            .limit(1));
       if (!reloaded && grantId !== undefined) {
         this.invalidateRepoPushPermissionCache(authorization.id);
         return 'grant_not_bound';
@@ -693,20 +718,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         this.invalidateRepoPushPermissionCache(authorization.id);
         return { connected: false, reason: 'not_connected' };
       }
-      if (grantId === undefined && reloaded.connection_generation !== null) {
-        // A reconnect may commit while the refresh is in flight. Recheck the reloaded generation
-        // so an enrollment that bounded it meanwhile refuses instead of releasing its token.
-        const [boundAfterRefresh] = await db
-          .select({ id: user_github_forge_grants.grant_id })
-          .from(user_github_forge_grants)
-          .where(
-            and(
-              eq(user_github_forge_grants.authorization_id, reloaded.id),
-              eq(user_github_forge_grants.connection_generation, reloaded.connection_generation)
-            )
-          )
-          .limit(1);
-        if (boundAfterRefresh) return 'grant_not_bound';
+      if (grantId === undefined && 'liveGrantId' in reloaded && reloaded.liveGrantId !== null) {
+        return 'grant_not_bound';
       }
       return this.toConnectedResult(reloaded);
     }

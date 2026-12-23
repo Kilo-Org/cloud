@@ -17,7 +17,21 @@ import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
+import type * as UpstreamModule from '../../src/upstream';
 import { fakeAuthDeps } from './fake-auth';
+
+const redactSensitiveSpy = vi.hoisted(() => vi.fn<(text: string) => void>());
+
+vi.mock('../../src/upstream', async () => {
+  const actual = await vi.importActual<typeof UpstreamModule>('../../src/upstream');
+  return {
+    ...actual,
+    redactSensitive(text: string) {
+      redactSensitiveSpy(text);
+      return actual.redactSensitive(text);
+    },
+  };
+});
 
 const APL_PATH = INTERNAL_READ_PROXY_PATHS.axiomApl;
 const TEST_TOKEN = ['xaat', '-fixture'].join('');
@@ -122,6 +136,110 @@ async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
 }
 
 describe('Axiom APL query route', () => {
+  it('memoizes repeated long strings within a request with identical redaction', async () => {
+    redactSensitiveSpy.mockClear();
+    const longMessage = `contact user@example.com with token ${TEST_TOKEN} ${'payload '.repeat(40)}`;
+    const expected = `contact [email] with token [secret] ${'payload '.repeat(40)}`;
+    expect(longMessage.length).toBeGreaterThan(256);
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [Array.from({ length: 5 }, () => longMessage)],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: Array.from({ length: 5 }, () => [expected]),
+    });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === longMessage)).toHaveLength(1);
+  });
+
+  it('bounds the request memo by entry count without dropping redaction', async () => {
+    redactSensitiveSpy.mockClear();
+    const overflow = 'overflow value';
+    const fields = ['a', 'b', 'c'].map(name => ({ name, type: 'string' }));
+    const columns = [0, 1, 2].map(columnIndex =>
+      Array.from({ length: 1000 }, (_, rowIndex) => {
+        const index = rowIndex * 3 + columnIndex;
+        return index < 2048 ? `unique-${index}` : overflow;
+      })
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [{ sources: [{ name: 'vercel' }], fields, columns }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rowCount: 1000 });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === overflow)).toHaveLength(952);
+  });
+
+  it('bounds the request memo by total cached characters', async () => {
+    redactSensitiveSpy.mockClear();
+    const values = Array.from(
+      { length: 290 },
+      (_, index) => `unique-${index}-${'x'.repeat(1_200)}`
+    );
+    const first = values[0]!;
+    const last = values.at(-1)!;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [[...values, first, last]],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rowCount: 292 });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === first)).toHaveLength(1);
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === last)).toHaveLength(2);
+  });
+
+  it('redacts oversized single strings accurately without caching them', async () => {
+    redactSensitiveSpy.mockClear();
+    const oversized = `contact user@example.com ${'x'.repeat(600_000)}`;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [[oversized, oversized]],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows[0]?.[0]).toBe(`contact [email] ${'x'.repeat(600_000)}`);
+    expect(result.rows[1]?.[0]).toBe(result.rows[0]?.[0]);
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === oversized)).toHaveLength(2);
+  });
+
   it('redacts top-level sensitive columns including numeric cells while preserving counts', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({

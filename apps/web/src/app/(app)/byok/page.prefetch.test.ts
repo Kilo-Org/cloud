@@ -137,10 +137,10 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
     expect(hydratedQueryData(page, ['byok', 'list', {}])).toEqual(LIST_DATA);
-    expect(hydratedQueryData(page, ['byok', 'supported-models'])).toEqual(SUPPORTED_MODELS_DATA);
-    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toEqual(
-      CATALOG_MODELS_DATA
-    );
+    expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
+    expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, ['byok', 'supported-models'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
     expect(hydratedQueryData(page, ['byok', 'private-providers-enabled', {}])).toBe(
       PRIVATE_PROVIDERS_ENABLED_DATA
     );

@@ -21,16 +21,16 @@ import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/defini
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import {
+  LATEST_ALIAS_PREFIX,
+  isLatestAliasId,
+} from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 
 export type GatewayModelWithEndpoints = GatewayModel & { endpoints: Endpoint[] };
 
 export type GatewayModelMap = Record<string, GatewayModelWithEndpoints>;
 
-export const LATEST_ALIAS_PREFIX = '~';
-
-export function isLatestAliasId(modelId: string): boolean {
-  return modelId.startsWith(LATEST_ALIAS_PREFIX);
-}
+export { LATEST_ALIAS_PREFIX, isLatestAliasId };
 
 /** The model a `~` latest alias resolves to, or `undefined` for a non-alias or unresolvable id. */
 export function getOpenRouterAliasTarget(

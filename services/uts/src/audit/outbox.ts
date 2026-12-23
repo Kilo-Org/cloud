@@ -166,13 +166,14 @@ export const UNRELAYED_AGE = `SELECT watermark.shard,
 const MAINTAIN_AUDIT_PARTITIONS =
   'SELECT action, partition_name FROM uts.maintain_audit_partitions()';
 
-/** How many of the partitions for today and the next 7 UTC days exist. */
+// Days beyond today the runway counts. Migration 0002 fixes maintain_audit_partitions() to the
+// same 7-day lead; `test/db/audit-relay.test.ts` pins both together so a change here cannot leave
+// the alert ahead of the partitions the database creates.
+export const PARTITION_LEAD_DAYS = 7;
 const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
-  FROM generate_series(0, 7) AS ahead
-  WHERE to_regclass(format(
-    'uts.%I',
-    'audit_events_' || to_char((now() AT TIME ZONE 'UTC')::date + ahead, 'YYYYMMDD')
-  )) IS NOT NULL`;
+  FROM generate_series(0, ${PARTITION_LEAD_DAYS}) AS ahead
+  WHERE to_regclass(format('uts.%I', 'audit_events_' || to_char(
+    (now() AT TIME ZONE 'UTC')::date + ahead, 'YYYYMMDD'))) IS NOT NULL`;
 
 /**
  * The row-maintenance functions the minute cron calls, each of which deletes at most a batch of

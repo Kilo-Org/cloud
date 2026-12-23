@@ -22,7 +22,6 @@ import {
   pickerModelPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
-import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getVercelPricingMetadata } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-endpoint-pricing';
 import {
@@ -53,6 +52,7 @@ import {
   briefingContexts,
   briefingContextSettings,
   assertBriefingSourcesAccessible,
+  type BriefingContextSetting,
   type BriefingReportRow,
 } from './store';
 
@@ -251,7 +251,7 @@ async function briefingPriceRates(
   const unavailable = await getUnavailableModelIds();
   const hasEndpointsMetadata = Object.keys(endpointsMetadata).length > 0;
   if (
-    isModelInUnavailableSet(unavailable, model) ||
+    unavailable.has(model) ||
     model.endsWith(':batch') ||
     (!extra && hasEndpointsMetadata && endpointsMetadata[model] === undefined)
   )
@@ -365,9 +365,11 @@ export async function estimateBriefingSummary(
     model?: string;
     maxSpendMicrodollars?: number;
     maxDurationSeconds?: number;
-  }
+  },
+  options?: { setting?: BriefingContextSetting }
 ): Promise<BriefingEstimate> {
-  const setting = await briefingContextSettings(user.id, input.organizationId);
+  const setting =
+    options?.setting ?? (await briefingContextSettings(user.id, input.organizationId));
   const model = input.model ?? setting.model;
   const maxSpendMicrodollars = input.maxSpendMicrodollars ?? setting.maxSpendMicrodollars;
   const maxDurationSeconds = input.maxDurationSeconds ?? setting.maxDurationSeconds;
@@ -682,14 +684,6 @@ export async function reconcileBriefingCharges(
   }
   return updated;
 }
-
-/** The context settings the authorization match reads, as live settings report them. */
-type BriefingContextSetting = {
-  enabled: boolean;
-  model: string;
-  maxSpendMicrodollars: number;
-  maxDurationSeconds: number;
-};
 
 const briefingAuthorizationSchema = z.object({
   model: z.string(),

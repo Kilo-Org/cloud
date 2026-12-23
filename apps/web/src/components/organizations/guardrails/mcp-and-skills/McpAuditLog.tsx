@@ -38,6 +38,24 @@ const ALL = 'all';
 
 type DecisionFilter = OrganizationMcpConnectDecision | typeof ALL;
 
+export function mcpConnectionsInfiniteQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  organizationId: string,
+  filters: { decision?: OrganizationMcpConnectDecision; client?: string } = {}
+) {
+  const input =
+    filters.decision === undefined && filters.client === undefined
+      ? { organizationId }
+      : {
+          organizationId,
+          ...(filters.decision !== undefined ? { decision: filters.decision } : {}),
+          ...(filters.client !== undefined ? { client: filters.client } : {}),
+        };
+  return trpc.organizations.mcpGuardrails.listConnections.infiniteQueryOptions(input, {
+    getNextPageParam: page => page.nextCursor ?? undefined,
+  });
+}
+
 function UserCount({ count }: { count: number }) {
   return count === 0 ? (
     <span className="text-muted-foreground">–</span>
@@ -61,10 +79,7 @@ export function McpAuditLog({ organizationId }: { organizationId: string }) {
   };
 
   const connectionsQuery = useInfiniteQuery(
-    trpc.organizations.mcpGuardrails.listConnections.infiniteQueryOptions(
-      { organizationId, ...filters },
-      { getNextPageParam: page => page.nextCursor ?? undefined }
-    )
+    mcpConnectionsInfiniteQueryOptions(trpc, organizationId, filters)
   );
   const connections = connectionsQuery.data?.pages.flatMap(page => page.connections) ?? [];
   const details = connections.find(connection => connection.identityKey === detailsKey) ?? null;

@@ -34,26 +34,35 @@ async function OrganizationCustomModesPageContent({
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const deadlineAt = Date.now() + CUSTOM_MODES_PAGE_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const prefetch = (async () => {
       const ctx = await createTRPCContext();
-      if (Date.now() >= deadlineAt) return;
+      if (timedOut || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.organizations.modes.list.queryOptions({ organizationId })),
       ]);
       for (const result of results) {
-        if (result.status === 'rejected') reportPrefetchError(result.reason);
+        if (result.status === 'rejected' && !timedOut) reportPrefetchError(result.reason);
       }
     })();
     await Promise.race([
       prefetch,
-      new Promise(resolve => {
-        timeout = setTimeout(resolve, CUSTOM_MODES_PAGE_PREFETCH_TIMEOUT_MS);
+      new Promise<void>(resolve => {
+        timeout = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, CUSTOM_MODES_PAGE_PREFETCH_TIMEOUT_MS);
       }),
     ]);
+    if (timedOut) {
+      // Abort in-flight work so the query does not keep running server-side
+      // after dehydration while the client issues its own fetch.
+      await queryClient.cancelQueries();
+    }
   } catch (error) {
-    reportPrefetchError(error);
+    if (!timedOut) reportPrefetchError(error);
   } finally {
     clearTimeout(timeout);
   }

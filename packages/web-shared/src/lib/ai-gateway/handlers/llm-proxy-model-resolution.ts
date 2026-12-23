@@ -55,7 +55,6 @@ import {
   getConfiguredUnavailableModelIdSet,
   isConfiguredUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
-import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { byokOnlyIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/byok-only-candidates';
 import {
@@ -312,18 +311,12 @@ async function autoRoutingDenials(
       fromRoutes(memo),
       getConfiguredUnavailableModelIdSet(),
     ]);
-  // The routing table is only read when there is a configured entry to match.
-  const deniedByUnavailable =
-    configuredUnavailable.size === 0
-      ? []
-      : (await candidateIds()).filter(id => isModelInUnavailableSet(configuredUnavailable, id));
   return [
     ...new Set([
       ...deniedFromPolicy,
       ...deniedFromPrivacy,
       ...deniedFromGatewaySettings,
       ...configuredUnavailable,
-      ...deniedByUnavailable,
     ]),
   ];
 }

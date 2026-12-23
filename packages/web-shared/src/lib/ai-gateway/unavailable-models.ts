@@ -3,11 +3,11 @@ import { ai_gateway_config } from '@kilocode/db/schema';
 import { GatewayModelListConfigSchema } from '@kilocode/db/schema-types';
 import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
-import {
-  isModelInUnavailableSet,
-  parseUnavailableModelIdParts,
-} from '@kilocode/worker-utils/unavailable-model-id';
+
+// Entries deliberately match exact IDs: a bare ID does not block variants such as `:free` or
+// `:online`. To block every variant, list each one.
 
 /** Throws on an invalid stored list, so the cached getter keeps its last valid value. */
 export async function readUnavailableModelIds(): Promise<string[]> {
@@ -41,7 +41,7 @@ export async function getConfiguredUnavailableModelIdSet(): Promise<ReadonlySet<
 }
 
 export async function isConfiguredUnavailableModel(modelId: string): Promise<boolean> {
-  return isModelInUnavailableSet(await getConfiguredUnavailableModelIdSet(), modelId);
+  return (await getConfiguredUnavailableModelIdSet()).has(modelId);
 }
 
 export async function getUnavailableModelIds(): Promise<ReadonlySet<string>> {
@@ -55,15 +55,18 @@ export async function getUnavailableModelIds(): Promise<ReadonlySet<string>> {
 }
 
 export async function isUnavailableModel(modelId: string): Promise<boolean> {
-  return isModelInUnavailableSet(await getUnavailableModelIds(), modelId);
+  return (await getUnavailableModelIds()).has(modelId);
 }
 
-// A family's free endpoint is gated when the unavailable matcher blocks that
-// family's `:free` variant, whether from a bare or free-specific entry.
+// Only free-model families gate free endpoints; non-free unavailable models
+// (e.g. region-restricted) must not suppress a family's free endpoints.
 export function familyHasUnavailableFreeModel(
   unavailableModelIds: ReadonlySet<string>,
   modelId: string
 ): boolean {
-  const { base } = parseUnavailableModelIdParts(modelId);
-  return isModelInUnavailableSet(unavailableModelIds, `${base}:free`);
+  const family = normalizeModelId(modelId);
+  return [...unavailableModelIds].some(
+    unavailableModelId =>
+      unavailableModelId.endsWith(':free') && normalizeModelId(unavailableModelId) === family
+  );
 }

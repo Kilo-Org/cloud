@@ -66,7 +66,8 @@ export function useSessionProfileLayers({
     ? (combinedData?.effectiveDefaultId ?? null)
     : (personalProfilesData?.find(p => p.isDefault)?.id ?? null);
 
-  const { data: repoBindings } = useRepoBindings({ organizationId });
+  const canApplyBindings = binds && Boolean(repoFullName);
+  const { data: repoBindings } = useRepoBindings({ organizationId, enabled: canApplyBindings });
 
   const repoBindingProfileId = useMemo(() => {
     if (!binds || !repoFullName || !repoBindings) return null;

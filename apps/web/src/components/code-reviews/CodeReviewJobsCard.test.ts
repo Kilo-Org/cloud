@@ -53,6 +53,10 @@ const REVIEW: Review = {
 
 const mockListState: ListState = { isLoading: false, data: undefined };
 const mockInvalidateQueries = jest.fn<(...args: unknown[]) => Promise<void>>();
+const mockQueryClient = {
+  invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args),
+};
+const mockStreamState: { onComplete?: () => void } = {};
 
 const mockTrpc = {
   codeReviews: {
@@ -98,9 +102,7 @@ jest.mock('@tanstack/react-query', () => ({
     isPending: false,
     mutate: jest.fn(),
   }),
-  useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args),
-  }),
+  useQueryClient: () => mockQueryClient,
 }));
 
 jest.mock('next/navigation', () => ({
@@ -123,7 +125,16 @@ jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
-jest.mock('./CodeReviewStreamView', () => ({ CodeReviewStreamView: () => null }));
+jest.mock('./CodeReviewStreamView', () => ({
+  CodeReviewStreamView: ({ onComplete }: { reviewId: string; onComplete: () => void }) => {
+    mockStreamState.onComplete = onComplete;
+    return createElement('button', {
+      type: 'button',
+      'data-testid': 'stream-complete',
+      onClick: onComplete,
+    });
+  },
+}));
 jest.mock('./CouncilSpecialistPicker', () => ({ CouncilSpecialistPicker: () => null }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({
@@ -298,6 +309,7 @@ describe('CodeReviewJobsCard', () => {
   beforeEach(async () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    mockStreamState.onComplete = undefined;
     dom = installDom();
     ({ createRoot } = await import('react-dom/client'));
     ({ CodeReviewJobsCard: Component } = await import('./CodeReviewJobsCard'));
@@ -441,4 +453,121 @@ describe('CodeReviewJobsCard', () => {
       expect(dialog?.textContent).toContain(urlLabel);
     }
   );
+
+  it('invalidates the personal list query on stream completion without reloading the page', async () => {
+    const reload = jest.fn();
+    Object.defineProperty(dom.window.location, 'reload', {
+      configurable: true,
+      value: reload,
+    });
+    await render('github', {
+      isLoading: false,
+      data: {
+        success: true,
+        reviews: [{ ...REVIEW, platform: 'github', status: 'running' }],
+        total: 1,
+        hasMore: false,
+      },
+    });
+
+    const viewProgress = findButton(dom.container, 'View Progress');
+    expect(viewProgress).toBeDefined();
+    await act(async () => {
+      viewProgress?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    const onComplete = mockStreamState.onComplete;
+    expect(onComplete).toBeDefined();
+    await act(async () => {
+      onComplete?.();
+    });
+    await flush();
+
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['codeReviews.listForUser', { limit: 10, offset: 0, platform: 'github' }],
+    });
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the organization list query for the current page and keeps pagination/UI state', async () => {
+    const reload = jest.fn();
+    Object.defineProperty(dom.window.location, 'reload', {
+      configurable: true,
+      value: reload,
+    });
+    await render(
+      'github',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [{ ...REVIEW, platform: 'github', status: 'running' }],
+          total: 25,
+          hasMore: true,
+        },
+      },
+      'org-1'
+    );
+
+    const nextButton = findButton(dom.container, 'Next');
+    expect(nextButton).toBeDefined();
+    await act(async () => {
+      nextButton?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(dom.container.textContent).toContain('Page 2 of 3');
+
+    const viewProgress = findButton(dom.container, 'View Progress');
+    await act(async () => {
+      viewProgress?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    const onComplete = mockStreamState.onComplete;
+    expect(onComplete).toBeDefined();
+    await act(async () => {
+      onComplete?.();
+    });
+    await flush();
+
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        'codeReviews.listForOrganization',
+        { organizationId: 'org-1', limit: 10, offset: 10, platform: 'github' },
+      ],
+    });
+    expect(dom.container.textContent).toContain('Page 2 of 3');
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stream completion callback identity stable across unrelated re-renders', async () => {
+    await render('github', {
+      isLoading: false,
+      data: {
+        success: true,
+        reviews: [{ ...REVIEW, platform: 'github', status: 'running' }],
+        total: 1,
+        hasMore: false,
+      },
+    });
+
+    const viewProgress = findButton(dom.container, 'View Progress');
+    await act(async () => {
+      viewProgress?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+    const firstOnComplete = mockStreamState.onComplete;
+
+    const newJobButton = findButton(dom.container, 'New job');
+    expect(newJobButton).toBeDefined();
+    await act(async () => {
+      newJobButton?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockStreamState.onComplete).toBe(firstOnComplete);
+  });
 });

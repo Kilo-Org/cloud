@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ComponentProps, type MouseEvent } from 'react';
+import { useMemo, useState, type ComponentProps, type MouseEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Archive, CloudOff, Download, FileText, RefreshCw, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -30,6 +30,8 @@ function artifactCountLabel(count: number) {
   return `${count} ${count === 1 ? 'artifact' : 'artifacts'}`;
 }
 
+const EMPTY_ENTRIES: readonly WorkspaceArtifactEntry[] = [];
+
 export function WorkspaceArtifactsButton({
   userId,
   cloudAgentSessionId,
@@ -49,14 +51,15 @@ export function WorkspaceArtifactsButton({
     userId,
     cloudAgentSessionId,
     organizationId,
-    enabled: true,
+    enabled: false,
     sandboxStatusEnabled: false,
   });
-  const entries = list.data?.entries ?? [];
-  const totalBytes = entries.reduce((total, entry) => total + entry.sizeBytes, 0);
-  const summary = entries.length
-    ? `${artifactCountLabel(entries.length)}, ${formatWorkspaceArtifactSize(totalBytes)} saved`
-    : 'Saved artifacts';
+  const entries = list.data?.entries ?? EMPTY_ENTRIES;
+  const summary = useMemo(() => {
+    if (entries.length === 0) return 'Saved artifacts';
+    const totalBytes = entries.reduce((total, entry) => total + entry.sizeBytes, 0);
+    return `${artifactCountLabel(entries.length)}, ${formatWorkspaceArtifactSize(totalBytes)} saved`;
+  }, [entries]);
 
   return (
     <Button
@@ -110,13 +113,8 @@ export function WorkspaceArtifactsView({
   const sandbox = useSandboxStatus(sandboxScopeId ?? cloudAgentSessionId);
   const [pendingDelete, setPendingDelete] = useState<WorkspaceArtifactEntry | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const entries = list.data?.entries ?? [];
-  const groups = groupWorkspaceArtifactsByFolder(entries);
-
-  useEffect(() => {
-    if (!open) return;
-    void list.refetch();
-  }, [open, list.refetch]);
+  const entries = list.data?.entries ?? EMPTY_ENTRIES;
+  const groups = useMemo(() => groupWorkspaceArtifactsByFolder(entries), [entries]);
 
   const download = useMutation({
     mutationFn: (entry: WorkspaceArtifactEntry) =>

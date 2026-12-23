@@ -39,10 +39,12 @@ jest.mock('./OrganizationPageHeader', () => ({ OrganizationPageHeader: () => nul
 jest.mock('./OrganizationInfoCard', () => ({ OrganizationInfoCard: () => null }));
 jest.mock('./OrganizationMembersCard', () => ({ OrganizationAdminMembers: () => null }));
 jest.mock('./OrganizationDataCollectionCard', () => ({
-  OrganizationDataCollectionCard: () => null,
+  OrganizationDataCollectionCard: () => createElement('output', { 'data-card': 'data-collection' }),
 }));
 jest.mock('./SeatUsageCard', () => ({ SeatUsageCard: () => null }));
-jest.mock('./KiloPassUsageCard', () => ({ KiloPassUsageCard: () => null }));
+jest.mock('./KiloPassUsageCard', () => ({
+  KiloPassUsageCard: () => createElement('output', { 'data-card': 'kilopass' }),
+}));
 jest.mock('./SSOSignupCard', () => ({ SSOSignupCard: () => null }));
 jest.mock('./OrganizationWelcomeHeader', () => ({ OrganizationWelcomeHeader: () => null }));
 jest.mock('./NewOrganizationWelcomeHeader', () => ({
@@ -52,7 +54,8 @@ jest.mock('./OrganizationTopupSuccessHeader', () => ({
   OrganizationTopupSuccessHeader: () => null,
 }));
 jest.mock('./OrganizationChildOrganizationsCard', () => ({
-  OrganizationChildOrganizationsCard: () => null,
+  OrganizationChildOrganizationsCard: () =>
+    createElement('output', { 'data-card': 'child-organizations' }),
 }));
 jest.mock('./OrgActiveKiloclawsCard', () => ({ OrgActiveKiloclawsCard: () => null }));
 jest.mock('./LockableContainer', () => ({
@@ -134,7 +137,10 @@ beforeEach(() => {
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
 
-function renderDashboard(role: OrganizationRole = 'member') {
+function renderDashboard(
+  role: OrganizationRole = 'member',
+  props: { plan?: 'enterprise' | 'teams'; parentOrganizationId?: string | null } = {}
+) {
   return renderToStaticMarkup(
     createElement(OrganizationDashboard, {
       organizationId: 'org_123',
@@ -142,6 +148,7 @@ function renderDashboard(role: OrganizationRole = 'member') {
       topupAmount: 0,
       isGuardrailsEnabled: true,
       showLocalSessionSync: true,
+      ...props,
     })
   );
 }
@@ -180,5 +187,60 @@ describe('OrganizationDashboard effective role gates', () => {
     expect(html).toContain('data-card="local-sync" data-readonly="false"');
     expect(html).toContain('data-card="guardrails"');
     expect(html).toContain('data-card="email-preferences"');
+  });
+});
+
+describe('OrganizationDashboard server-provided organization metadata', () => {
+  it('mounts query-owning cards while organization data is pending', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    const html = renderDashboard('owner', {
+      plan: 'enterprise',
+      parentOrganizationId: null,
+    });
+
+    expect(html).toContain('data-card="child-organizations"');
+    expect(html).toContain('data-card="providers" data-readonly="false"');
+    expect(html).toContain('data-card="kilopass"');
+  });
+
+  it('does not mount child or kilopass cards for sub-organizations while pending', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    const html = renderDashboard('owner', {
+      plan: 'enterprise',
+      parentOrganizationId: 'org_parent',
+    });
+
+    expect(html).not.toContain('data-card="child-organizations"');
+    expect(html).not.toContain('data-card="kilopass"');
+    expect(html).toContain('data-card="providers" data-readonly="false"');
+  });
+
+  it('renders the data collection card for teams plans while pending', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    const html = renderDashboard('owner', {
+      plan: 'teams',
+      parentOrganizationId: null,
+    });
+
+    expect(html).toContain('data-card="data-collection"');
+    expect(html).not.toContain('data-card="providers"');
+  });
+
+  it('falls back to organization data gating when metadata props are omitted', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    const pendingHtml = renderDashboard('owner');
+    expect(pendingHtml).not.toContain('data-card="child-organizations"');
+    expect(pendingHtml).not.toContain('data-card="providers"');
+    expect(pendingHtml).not.toContain('data-card="kilopass"');
+
+    mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
+    const loadedHtml = renderDashboard('owner');
+    expect(loadedHtml).toContain('data-card="child-organizations"');
+    expect(loadedHtml).toContain('data-card="providers" data-readonly="false"');
+    expect(loadedHtml).toContain('data-card="kilopass"');
   });
 });

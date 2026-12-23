@@ -274,7 +274,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
         return binding === undefined || binding.action === 'recovery_clear';
       }
       if (claims.scope === UTS_KEYS_REVOKE_KID_SCOPE) {
-        return binding === undefined || binding.action === 'revoke_kid';
+        return binding !== undefined && binding.action === 'revoke_kid';
       }
       return binding === undefined;
     }, 'a decision binding belongs exactly to its own decision scope')

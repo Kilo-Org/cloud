@@ -1,4 +1,8 @@
 import type { Organization } from '@kilocode/db/schema';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 
@@ -19,8 +23,8 @@ export function useStripeSessionStatus({
         sessionId,
       },
       {
-        retry: 10,
-        retryDelay: 1000,
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
       }
     )
   );

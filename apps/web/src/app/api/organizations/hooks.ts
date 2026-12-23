@@ -46,12 +46,15 @@ export function useOrganizationChildren(id: string) {
   );
 }
 
-export function useSubOrganizationOverview(id: string) {
+export { useSubOrganizationUsage } from '@/components/usage-analytics/hooks';
+
+export function useSubOrganizationOverview(id: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.subOrganizations.overview.queryOptions(
       { organizationId: id },
       {
+        ...options,
         trpc: {
           context: {
             skipBatch: true,
@@ -536,12 +539,13 @@ export function useCreateChildOrganization() {
   );
 }
 
-export function useOrganizationSeatUsage(organizationId: string) {
+export function useOrganizationSeatUsage(organizationId: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.seats.queryOptions(
       { organizationId },
       {
+        enabled: options?.enabled ?? true,
         trpc: {
           context: {
             skipBatch: true,

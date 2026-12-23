@@ -76,6 +76,199 @@ describe('Factory workflow definitions', () => {
     expect(JSON.stringify(canonical)).toBe(JSON.stringify(workflow));
   });
 
+  it('canonicalizes nested keys, clones defensively and preserves authored order', () => {
+    const authored: FactoryWorkflowDefinition = {
+      schemaVersion: 1,
+      decompositionStrategy: 'parallel_branches',
+      consumerChangePolicy: 'revalidate',
+      documentRoles: ['role-b', 'role-a'],
+      contextSelectors: [
+        { selector: 'document_role', role: 'role-b' },
+        { selector: 'handoff_kind', kind: 'final' },
+        { selector: 'document_role', role: 'role-a' },
+        { selector: 'unread_messages' },
+        { selector: 'prerequisite_handoff_summary' },
+      ],
+      taskMachine: {
+        name: 'ordering-task',
+        version: 1,
+        states: ['z-open', 'a-mid', 'm-done'],
+        initial: 'z-open',
+        terminal: ['m-done'],
+        conditions: [
+          { id: 'z-assertion', implementation: 'manual:assertion', bindings: {} },
+          {
+            id: 'a-role',
+            implementation: 'builtin:document_role',
+            bindings: { role: 'role-b' },
+          },
+          {
+            id: 'm-handoff',
+            implementation: 'builtin:handoff_present',
+            bindings: { kind: 'final' },
+          },
+          {
+            id: 'y-artifact',
+            implementation: 'builtin:artifact_accepted',
+            bindings: { role: 'role-a' },
+          },
+          {
+            id: 'b-state',
+            implementation: 'builtin:work_item_state',
+            bindings: { state: 'm-unit' },
+          },
+        ],
+        transitions: [
+          {
+            id: 'z-plan',
+            from: 'z-open',
+            to: 'a-mid',
+            conditions: ['y-artifact', 'b-state', 'z-assertion'],
+            priority: 2,
+          },
+          {
+            id: 'a-finish',
+            from: 'a-mid',
+            to: 'm-done',
+            conditions: ['m-handoff', 'a-role'],
+            priority: 1,
+          },
+        ],
+      },
+      unitMachine: {
+        name: 'ordering-unit',
+        version: 1,
+        states: ['z-unit', 'a-unit', 'm-unit'],
+        initial: 'z-unit',
+        terminal: ['m-unit', 'a-unit'],
+        conditions: [{ id: 'z-unit-ready', implementation: 'manual:assertion', bindings: {} }],
+        transitions: [
+          {
+            id: 'z-unit-start',
+            from: 'z-unit',
+            to: 'a-unit',
+            conditions: ['z-unit-ready'],
+            priority: 1,
+          },
+          { id: 'a-unit-finish', from: 'a-unit', to: 'm-unit', conditions: [], priority: 1 },
+        ],
+      },
+    };
+
+    const reverseKeys = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(reverseKeys);
+      if (value !== null && typeof value === 'object') {
+        const result: Record<string, unknown> = {};
+        for (const key of Object.keys(value).reverse()) {
+          result[key] = reverseKeys((value as Record<string, unknown>)[key]);
+        }
+        return result;
+      }
+      return value;
+    };
+
+    const expected = JSON.stringify(authored);
+    const canonical = canonicalizeFactoryWorkflowDefinition(authored);
+    const canonicalFromReversedKeys = canonicalizeFactoryWorkflowDefinition(
+      reverseKeys(authored) as FactoryWorkflowDefinition
+    );
+    expect(JSON.stringify(canonical)).toBe(expected);
+    expect(JSON.stringify(canonicalFromReversedKeys)).toBe(expected);
+    expect(Object.keys(canonical)).toEqual([
+      'schemaVersion',
+      'decompositionStrategy',
+      'consumerChangePolicy',
+      'documentRoles',
+      'contextSelectors',
+      'taskMachine',
+      'unitMachine',
+    ]);
+    expect(Object.keys(canonical.taskMachine)).toEqual([
+      'name',
+      'version',
+      'states',
+      'initial',
+      'terminal',
+      'conditions',
+      'transitions',
+    ]);
+    expect(JSON.stringify(canonical.contextSelectors[0])).toBe(
+      '{"selector":"document_role","role":"role-b"}'
+    );
+    expect(JSON.stringify(canonical.contextSelectors[1])).toBe(
+      '{"selector":"handoff_kind","kind":"final"}'
+    );
+    expect(JSON.stringify(canonical.taskMachine.conditions[1])).toBe(
+      '{"id":"a-role","implementation":"builtin:document_role","bindings":{"role":"role-b"}}'
+    );
+    expect(JSON.stringify(canonical.taskMachine.transitions[0])).toBe(
+      '{"id":"z-plan","from":"z-open","to":"a-mid","conditions":["y-artifact","b-state","z-assertion"],"priority":2}'
+    );
+
+    expect(canonical.documentRoles).toEqual(['role-b', 'role-a']);
+    expect(canonical.contextSelectors).toEqual(authored.contextSelectors);
+    expect(canonical.taskMachine.states).toEqual(['z-open', 'a-mid', 'm-done']);
+    expect(canonical.taskMachine.terminal).toEqual(['m-done']);
+    expect(canonical.taskMachine.conditions.map(condition => condition.id)).toEqual([
+      'z-assertion',
+      'a-role',
+      'm-handoff',
+      'y-artifact',
+      'b-state',
+    ]);
+    expect(canonical.taskMachine.transitions.map(transition => transition.id)).toEqual([
+      'z-plan',
+      'a-finish',
+    ]);
+    expect(canonical.taskMachine.transitions.map(transition => transition.conditions)).toEqual([
+      ['y-artifact', 'b-state', 'z-assertion'],
+      ['m-handoff', 'a-role'],
+    ]);
+    expect(canonical.unitMachine.states).toEqual(['z-unit', 'a-unit', 'm-unit']);
+    expect(canonical.unitMachine.terminal).toEqual(['m-unit', 'a-unit']);
+
+    const mutateWorkflow = (workflow: FactoryWorkflowDefinition) => {
+      workflow.documentRoles.push('extra-role');
+      workflow.contextSelectors.push({ selector: 'unread_messages' });
+      const selector = workflow.contextSelectors[0];
+      if (selector.selector === 'document_role') selector.role = 'mutated-role';
+      workflow.taskMachine.states.push('extra-state');
+      workflow.taskMachine.terminal.push('extra-terminal');
+      workflow.taskMachine.conditions.push({
+        id: 'extra-condition',
+        implementation: 'manual:assertion',
+        bindings: {},
+      });
+      const roleCondition = workflow.taskMachine.conditions.find(
+        condition => condition.implementation === 'builtin:document_role'
+      );
+      if (roleCondition && roleCondition.implementation === 'builtin:document_role') {
+        roleCondition.bindings.role = 'mutated-role';
+      }
+      workflow.taskMachine.transitions[0].conditions.push('extra-condition');
+      workflow.taskMachine.transitions.push({
+        id: 'extra-transition',
+        from: 'z-open',
+        to: 'm-done',
+        conditions: [],
+        priority: 3,
+      });
+      workflow.unitMachine.conditions[0].id = 'mutated-unit-condition';
+      workflow.unitMachine.transitions[0].conditions.push('extra-condition');
+    };
+
+    const input = cloneWorkflow(authored);
+    const cloned = canonicalizeFactoryWorkflowDefinition(input);
+    mutateWorkflow(input);
+    expect(JSON.stringify(cloned)).toBe(expected);
+
+    const outputInput = cloneWorkflow(authored);
+    const inputSnapshot = JSON.stringify(outputInput);
+    const output = canonicalizeFactoryWorkflowDefinition(outputInput);
+    mutateWorkflow(output);
+    expect(JSON.stringify(outputInput)).toBe(inputSnapshot);
+  });
+
   it('rejects invalid workflow, machine, state, condition and role names', () => {
     const invalidNames = [
       '',
@@ -277,6 +470,35 @@ describe('Factory workflow definitions', () => {
       priority: 2,
     });
     expect(parse(duplicateTransitionBinding).success).toBe(false);
+
+    const reorderedDuplicateTransitionBinding = cloneWorkflow(prdDrivenWorkflow);
+    reorderedDuplicateTransitionBinding.unitMachine.transitions.push({
+      id: 'validate-reordered',
+      from: 'implementing',
+      to: 'validating',
+      conditions: ['handoff-ready', 'contract-accepted'],
+      priority: 2,
+    });
+    expectIssuePaths(reorderedDuplicateTransitionBinding, ['unitMachine.transitions.3']);
+
+    const distinctConditionBindings = cloneWorkflow(prdDrivenWorkflow);
+    distinctConditionBindings.unitMachine.transitions.push(
+      {
+        id: 'validate-contract-only',
+        from: 'implementing',
+        to: 'validating',
+        conditions: ['contract-accepted'],
+        priority: 2,
+      },
+      {
+        id: 'validate-handoff-only',
+        from: 'implementing',
+        to: 'validating',
+        conditions: ['handoff-ready'],
+        priority: 3,
+      }
+    );
+    expect(parse(distinctConditionBindings).success).toBe(true);
 
     const undeclaredUnitState = cloneWorkflow(prdDrivenWorkflow);
     undeclaredUnitState.taskMachine.conditions[1] = {

@@ -1,0 +1,356 @@
+import { createRequire } from 'node:module';
+import React, { act, createElement, type ComponentProps } from 'react';
+import type { Root } from 'react-dom/client';
+import type { ModelStatsTable as ModelStatsTableComponent } from './ModelStatsTable';
+
+const mockPush = jest.fn<void, [string]>();
+let mockSearchParams = new URLSearchParams();
+const mockUseModelStatsList = jest.fn();
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush }),
+  useSearchParams: () => mockSearchParams,
+}));
+
+jest.mock('@/app/admin/api/model-stats/hooks', () => ({
+  useModelStatsList: (params: unknown) => mockUseModelStatsList(params),
+  useUpdateModel: () => ({ mutateAsync: jest.fn() }),
+  useCreateModel: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useTriggerStatsUpdate: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useBustModelStatsCache: () => ({ mutateAsync: jest.fn(), isPending: false }),
+}));
+
+jest.mock('sonner', () => ({
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+
+jest.mock('@/app/admin/components/AdminPage', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    __esModule: true,
+    default: ({ children }: { children?: React.ReactNode }) =>
+      ReactActual.createElement('div', null, children),
+  };
+});
+
+jest.mock('@/components/ui/breadcrumb', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  const PassThrough = ({ children }: { children?: React.ReactNode }) =>
+    ReactActual.createElement('span', null, children);
+  return { BreadcrumbItem: PassThrough, BreadcrumbPage: PassThrough };
+});
+
+jest.mock('@/components/ui/dialog', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  const PassThrough = ({ children }: { children?: React.ReactNode }) =>
+    ReactActual.createElement(ReactActual.Fragment, null, children);
+  return {
+    Dialog: () => null,
+    DialogContent: PassThrough,
+    DialogHeader: PassThrough,
+    DialogTitle: PassThrough,
+    DialogTrigger: PassThrough,
+  };
+});
+
+// Linkedom dispatches input events but does not emulate the browser change-event plugin.
+jest.mock('@/components/ui/input', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    Input: ({ onChange, ...props }: ComponentProps<'input'>) =>
+      ReactActual.createElement('input', { ...props, onInput: onChange }),
+  };
+});
+
+const SEARCH_PLACEHOLDER = 'Search by name, OpenRouter ID, or slug...';
+const DEBOUNCE_MS = 500;
+
+const emptyModelsResponse = {
+  data: {
+    models: [],
+    pagination: { page: 1, totalPages: 1, total: 0 },
+    lastUpdated: null,
+  },
+  isLoading: false,
+};
+
+let container: HTMLElement;
+let root: Root;
+let mounted = true;
+let cleanup: () => void;
+let ModelStatsTable: typeof ModelStatsTableComponent;
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  jest.useFakeTimers();
+  mockSearchParams = new URLSearchParams();
+  mounted = true;
+  mockUseModelStatsList.mockReturnValue(emptyModelsResponse);
+
+  const { parseHTML } = createRequire(__filename)('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  document.oninput = null;
+  const globals = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    HTMLInputElement: window.HTMLInputElement,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(
+    Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  );
+  Object.assign(globalThis, globals);
+  cleanup = () => {
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  };
+
+  const element = document.getElementById('root');
+  if (!element) throw new Error('Test root missing');
+  container = element;
+  const { createRoot } = await import('react-dom/client');
+  ({ ModelStatsTable } = await import('./ModelStatsTable'));
+  root = createRoot(container);
+  await act(async () => {
+    root.render(createElement(ModelStatsTable));
+  });
+});
+
+afterEach(async () => {
+  if (mounted) {
+    await act(async () => {
+      root?.unmount();
+    });
+  }
+  jest.useRealTimers();
+  cleanup?.();
+});
+
+function searchInput(): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(
+    `input[placeholder="${SEARCH_PLACEHOLDER}"]`
+  );
+  if (!input) throw new Error('Search input missing');
+  return input;
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function pressEscape(input: HTMLInputElement) {
+  const event = new Event('keydown', { bubbles: true });
+  Object.defineProperty(event, 'key', { value: 'Escape' });
+  input.dispatchEvent(event);
+}
+
+function clearButton(): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]');
+  if (!button) throw new Error('Clear search button missing');
+  return button;
+}
+
+async function advanceTimers(ms: number) {
+  await act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
+}
+
+async function rerenderWithSearchParams(params: URLSearchParams) {
+  mockSearchParams = params;
+  await act(async () => {
+    root.render(createElement(ModelStatsTable));
+  });
+}
+
+function parsedPushUrl(index = 0): URL {
+  const call = mockPush.mock.calls[index];
+  if (!call) throw new Error(`Missing router.push call at index ${index}`);
+  return new URL(call[0], 'https://example.com');
+}
+
+it('debounces rapid typing into one navigation and one settled list query', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('limit=50&page=3&isActive=true'));
+  const input = searchInput();
+  const listCallsBeforeTyping = mockUseModelStatsList.mock.calls.length;
+
+  await act(async () => {
+    setInputValue(input, 'g');
+    setInputValue(input, 'gp');
+    setInputValue(input, 'gpt');
+  });
+  expect(input.value).toBe('gpt');
+  expect(mockPush).not.toHaveBeenCalled();
+  expect(mockUseModelStatsList).toHaveBeenCalledTimes(listCallsBeforeTyping);
+  expect(mockUseModelStatsList.mock.calls.some(([params]) => params.search === 'gpt')).toBe(false);
+
+  await advanceTimers(DEBOUNCE_MS - 1);
+  expect(mockPush).not.toHaveBeenCalled();
+
+  await advanceTimers(1);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+  const pushed = parsedPushUrl();
+  expect(pushed.pathname).toBe('/admin/model-stats');
+  expect(pushed.searchParams.get('search')).toBe('gpt');
+  expect(pushed.searchParams.get('page')).toBe('1');
+  expect(pushed.searchParams.get('limit')).toBe('50');
+  expect(pushed.searchParams.get('isActive')).toBe('true');
+
+  await rerenderWithSearchParams(pushed.searchParams);
+  const settledCalls = mockUseModelStatsList.mock.calls.filter(
+    ([params]) => params.search === 'gpt'
+  );
+  expect(settledCalls).toHaveLength(1);
+
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+});
+
+it('does not navigate when typing is reverted before the debounce expires', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('search=existing'));
+  const input = searchInput();
+  expect(input.value).toBe('existing');
+
+  await act(async () => {
+    setInputValue(input, 'existing-next');
+    setInputValue(input, 'existing');
+  });
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('synchronizes external URL search changes without scheduling navigation', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('search=alpha'));
+  expect(searchInput().value).toBe('alpha');
+
+  await rerenderWithSearchParams(new URLSearchParams('search=beta&page=2'));
+  expect(searchInput().value).toBe('beta');
+
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('clears a non-empty search via the Clear button and resets to page 1', async () => {
+  await rerenderWithSearchParams(
+    new URLSearchParams('search=claude&page=3&limit=50&isActive=true')
+  );
+
+  await act(async () => {
+    clearButton().click();
+  });
+
+  expect(mockPush).toHaveBeenCalledTimes(1);
+  const pushed = parsedPushUrl();
+  expect(pushed.searchParams.has('search')).toBe(false);
+  expect(pushed.searchParams.get('page')).toBe('1');
+  expect(pushed.searchParams.get('limit')).toBe('50');
+  expect(pushed.searchParams.get('isActive')).toBe('true');
+});
+
+it('clears a non-empty search via Escape and skips navigation when already empty', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('search=claude&page=3'));
+  expect(searchInput().value).toBe('claude');
+
+  await act(async () => {
+    pressEscape(searchInput());
+  });
+  expect(mockPush).toHaveBeenCalledTimes(1);
+  const pushed = parsedPushUrl();
+  expect(pushed.searchParams.has('search')).toBe(false);
+  expect(pushed.searchParams.get('page')).toBe('1');
+
+  await rerenderWithSearchParams(pushed.searchParams);
+  expect(searchInput().value).toBe('');
+
+  await act(async () => {
+    pressEscape(searchInput());
+  });
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+});
+
+it('preserves keystrokes typed after a debounced push before navigation settles', async () => {
+  const input = searchInput();
+  await act(async () => {
+    setInputValue(input, 'gpt');
+  });
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    setInputValue(input, 'gpt-5');
+  });
+  expect(searchInput().value).toBe('gpt-5');
+
+  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  expect(searchInput().value).toBe('gpt-5');
+
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(2);
+  expect(parsedPushUrl(1).searchParams.get('search')).toBe('gpt-5');
+});
+
+it('reconciles a clear issued while a typed push is still settling', async () => {
+  const input = searchInput();
+  await act(async () => {
+    setInputValue(input, 'abc');
+  });
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(parsedPushUrl().searchParams.get('search')).toBe('abc');
+
+  await act(async () => {
+    clearButton().click();
+  });
+  expect(searchInput().value).toBe('');
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  expect(searchInput().value).toBe('');
+
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(2);
+  expect(parsedPushUrl(1).searchParams.has('search')).toBe(false);
+});
+
+it('does not reschedule a duplicate clear before navigation settles', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('search=claude&page=3'));
+
+  await act(async () => {
+    clearButton().click();
+  });
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  expect(searchInput().value).toBe('');
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+});
+
+it('cancels a pending debounce when unmounted', async () => {
+  const input = searchInput();
+  await act(async () => {
+    setInputValue(input, 'pending');
+  });
+  await advanceTimers(DEBOUNCE_MS - 100);
+
+  await act(async () => {
+    root.unmount();
+  });
+  mounted = false;
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).not.toHaveBeenCalled();
+});

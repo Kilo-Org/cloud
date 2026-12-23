@@ -46,16 +46,21 @@ export type PolicySnapshotEntry = {
   audiences?: string[];
   scopes?: string[];
   /**
-   * One `<grant>:<maxTtlSeconds>:<defaultTtlSeconds>:<maxActive>` per lease grant, and one
-   * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
-   * with each group's id, scope and name sorted by id, then the sorted zone ids, then the sorted
-   * `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
-   * grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
-   * `scriptTags`, and `:groupsByScript:<json>` (`[worker, group-id]` pairs sorted by worker,
-   * each list sorted) when it narrows groups per script. Every field that changes what the
-   * policy grants or reviews moves the hash.
+   * One key per dynamic grant:
+   * - `db-migration-lease:<target>:<ttlSeconds>:run<maxPerRun>:hour<maxPerHour>`, followed by
+   *   `:defaultTimeout<ms>` and `:maxTimeout<ms>` when the grant sets them;
+   * - `github-app-token:<installation>:<maxPerHour>:<repositories>:<permissions>`, with
+   *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
+   *   followed by `:run<maxPerRun>` when the grant sets it;
+   * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
+   *   with each group's id, scope and name sorted by id, then the sorted zone ids, then the sorted
+   *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
+   *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+   *   `scriptTags`, `:allScripts` when it allows all scripts, then
+   *   `:routesByScript:<json>` and `:groupsByScript:<json>` when those narrow routes or groups per
+   *   script. Every field that changes what the policy grants or reviews moves the hash.
    * Absent when the policy has none, so the snapshot and its hash stay what a reader without
-   * leases expects (a rollback to it then parses the stored snapshot).
+   * dynamic grants expects (a rollback to it then parses the stored snapshot).
    */
   dynamic?: string[];
 };
@@ -761,8 +766,8 @@ export function loadPolicyDocuments(
     const view = viewOf(environment);
     if (view.entries === undefined) {
       // Sorted by workload so the environment policy hash never depends on source file order.
-      view.entries = ensureAll()
-        .map(policy => snapshotEntry(effectivePolicy(policy, environment)))
+      view.entries = servedOf(environment)
+        .map(snapshotEntry)
         .sort((a, b) => (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : 0));
     }
     return view.entries;

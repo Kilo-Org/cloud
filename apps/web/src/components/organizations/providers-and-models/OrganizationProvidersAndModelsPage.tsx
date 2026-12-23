@@ -25,6 +25,7 @@ import { ProvidersTab } from '@/components/organizations/providers-and-models/Pr
 import { ModelDetailsDialog } from '@/components/organizations/providers-and-models/ModelDetailsDialog';
 import { ProviderDetailsDialog } from '@/components/organizations/providers-and-models/ProviderDetailsDialog';
 import type {
+  ModelRoutePolicy,
   ModelRow,
   ProviderModelRow,
   ProviderOffering,
@@ -38,10 +39,7 @@ import { modelSelectionFromSettings } from '@kilocode/app-shared/organizations/m
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
-import {
-  modelRetainsPrompts,
-  modelTrains,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import { getOfferingDataPolicy } from '@/components/organizations/providers-and-models/offeringDataPolicy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -343,9 +341,7 @@ function EnterpriseModelAccess({
         providerSlug,
         providerDisplayName: provider.displayName,
         providerIcon: provider.icon,
-        trains: modelTrains(model, provider.dataPolicy.training),
-        retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
-        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
+        ...getOfferingDataPolicy(provider, model),
         byokOnly: provider.byokOnly || kiloByokOnly,
         openRouterRequired: model.endpoint.openrouter_required === true,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
@@ -375,6 +371,27 @@ function EnterpriseModelAccess({
     return map;
   }, [allowedModelIds, openRouterProviders]);
 
+  const routePolicyByModelId = useMemo(() => {
+    const map = new Map<string, ModelRoutePolicy>();
+    for (const provider of openRouterProviders) {
+      if (!enabledProviderSlugs.has(normalizeInferenceProviderId(provider.slug))) continue;
+      for (const model of provider.models) {
+        if (!model.endpoint) continue;
+        const modelId = normalizeModelId(model.slug);
+        const current = map.get(modelId);
+        const policy = getOfferingDataPolicy(provider, model);
+        map.set(modelId, {
+          trains: current?.trains || policy.trains,
+          retainsPrompts: current?.retainsPrompts || policy.retainsPrompts,
+          safetyRetention: current?.safetyRetention || policy.safetyRetention,
+          openRouterRequired:
+            (current?.openRouterRequired ?? true) && model.endpoint.openrouter_required === true,
+        });
+      }
+    }
+    return map;
+  }, [enabledProviderSlugs, openRouterProviders]);
+
   const byokOnlyProviderSlugs = useMemo(
     () =>
       new Set(
@@ -386,8 +403,9 @@ function EnterpriseModelAccess({
   );
 
   const providerRows = useMemo(
-    () => buildProviderRows(openRouterProviders, normalizeInferenceProviderId),
-    [openRouterProviders]
+    () =>
+      buildProviderRows(openRouterProviders, normalizeInferenceProviderId, isKiloByokOnlyOffering),
+    [isKiloByokOnlyOffering, openRouterProviders]
   );
 
   const providerLocationOptions = useMemo(
@@ -475,9 +493,7 @@ function EnterpriseModelAccess({
         openRouterRequired: model.endpoint.openrouter_required === true,
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
-        trains: modelTrains(model, provider.dataPolicy.training),
-        retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
-        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
+        ...getOfferingDataPolicy(provider, model),
       });
     }
 
@@ -531,6 +547,8 @@ function EnterpriseModelAccess({
               byokOnlyProviderSlugs={byokOnlyProviderSlugs}
               isKiloByokOnlyOffering={isKiloByokOnlyOffering}
               filteredModelRows={filteredModelRows}
+              routePolicyByModelId={routePolicyByModelId}
+              showOpenRouterRequired={showGatewayAvailability}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
               onOpenModelDetails={actions.setInfoModelId}
@@ -542,6 +560,7 @@ function EnterpriseModelAccess({
         <TabsContent value="providers" className="mt-6">
           {catalogUnavailable ?? (
             <ProvidersTab
+              showOpenRouterRequired={showGatewayAvailability}
               isLoading={isProvidersLoading}
               canEdit={canEdit}
               isSaving={updateOrganizationSettings.isPending}

@@ -93,7 +93,7 @@ const mockGetSecurityAgentCommandStatus = jest.fn<(...args: unknown[]) => Promis
 const mockGetSecurityAgentCommandStatuses = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockMarkApplyAutoRemediationCommandAdmissionFailed =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
-const mockGetReauthorizeUrl = jest.fn<(installationId: string) => string>();
+const mockGetReauthorizeUrl = jest.fn<(installationId: string, appType?: string) => string>();
 const mockHasSecurityReviewPermissions = jest.fn<(...args: unknown[]) => boolean>(() => true);
 const mockFetchGitHubRepositories =
   jest.fn<(installationId: string, appType: string, integrationId: string) => Promise<unknown[]>>();
@@ -280,7 +280,9 @@ function createHandlers() {
   });
 }
 
-function createHandlersWithUnhealthyStatusIntegration() {
+function createHandlersWithUnhealthyStatusIntegration(
+  githubAppType: 'standard' | 'lite' | null = null
+) {
   return createSecurityAgentHandlers({
     resolveOwner: () => ({
       type: 'org',
@@ -297,6 +299,7 @@ function createHandlersWithUnhealthyStatusIntegration() {
         integration_status: 'active',
         platform_installation_id: 'installation-123',
         permissions: { dependabot_alerts: 'read' },
+        github_app_type: githubAppType,
         auth_invalid_at: '2026-06-25 18:00:00+00',
         auth_invalid_reason: 'installation_token_auth_failed',
       }) as never,
@@ -367,7 +370,16 @@ describe('getPermissionStatus', () => {
       authInvalidAt: '2026-06-25 18:00:00+00',
       authInvalidReason: 'installation_token_auth_failed',
     });
-    expect(mockGetReauthorizeUrl).toHaveBeenCalledWith('installation-123');
+    expect(mockGetReauthorizeUrl).toHaveBeenCalledWith('installation-123', 'standard');
+  });
+
+  it('passes the integration lite app type into reauthorization URL generation', async () => {
+    await createHandlersWithUnhealthyStatusIntegration('lite').getPermissionStatus({
+      ctx: context,
+      input: {},
+    });
+
+    expect(mockGetReauthorizeUrl).toHaveBeenCalledWith('installation-123', 'lite');
   });
 });
 
@@ -3031,6 +3043,76 @@ describe('findings list DTO narrowing', () => {
       expect.objectContaining({ foreignFindingIds: ['foreign-finding-id'] })
     );
     consoleError.mockRestore();
+  });
+
+  it('starts all independent list reads before any of them resolves', async () => {
+    const decoratedFinding = makeFullDecoratedFinding();
+    const started: string[] = [];
+    const pendingResolvers: Array<() => void> = [];
+    let released = false;
+
+    function deferred<T>(name: string, value: T): Promise<T> {
+      started.push(name);
+      return new Promise<T>(resolve => {
+        const go = () => resolve(value);
+        if (released) {
+          go();
+        } else {
+          pendingResolvers.push(go);
+        }
+      });
+    }
+
+    mockListSecurityFindings.mockImplementation(() =>
+      deferred('listSecurityFindings', { findings: [decoratedFinding], totalCount: 1 })
+    );
+    mockCanStartAnalysis.mockImplementation(() =>
+      deferred('canStartAnalysis', { allowed: true, currentCount: 0, limit: 3 })
+    );
+    mockGetSecurityAgentConfigWithStatus.mockImplementation(() =>
+      deferred('getSecurityAgentConfigWithStatus', null)
+    );
+    mockDecorateFindingsWithRemediation.mockResolvedValue([decoratedFinding]);
+
+    const handlers = createSecurityAgentHandlers({
+      resolveOwner: () => ({
+        type: 'org',
+        id: '00000000-0000-0000-0000-000000000000',
+        userId: 'user-123',
+      }),
+      resolveSecurityOwner: () => ({ organizationId: '00000000-0000-0000-0000-000000000000' }),
+      resolveResourceId: () => '00000000-0000-0000-0000-000000000000',
+      verifyFindingOwnership: () => true,
+      getIntegration: () =>
+        deferred('getIntegration', {
+          id: 'integration-123',
+          integration_status: 'active',
+          platform_installation_id: 'installation-123',
+          repositories: [],
+        } as never),
+      trackingExtras: () => ({}),
+    });
+
+    const pending = handlers.listFindings.handler({
+      ctx: context,
+      input: { sortBy: 'severity_desc', limit: 10, offset: 0 },
+    });
+
+    try {
+      expect([...started].sort()).toEqual([
+        'canStartAnalysis',
+        'getIntegration',
+        'getSecurityAgentConfigWithStatus',
+        'listSecurityFindings',
+      ]);
+    } finally {
+      released = true;
+      pendingResolvers.forEach(resolve => resolve());
+    }
+
+    const result = await pending;
+    expect(result.findings).toHaveLength(1);
+    expect(mockDecorateFindingsWithRemediation).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the heavy fields on the detail getFinding response', async () => {

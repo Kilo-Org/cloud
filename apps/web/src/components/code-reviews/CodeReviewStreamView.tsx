@@ -21,7 +21,7 @@ import {
 } from '@/lib/cloud-agent-next/websocket-manager';
 import type { CloudAgentEvent, StreamError } from '@/lib/cloud-agent-next/event-types';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
-import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
+import { isInFlightReviewStatus, isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
 import { getCodeReviewDisplayBehavior } from './code-review-stream-behavior';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
@@ -33,6 +33,7 @@ import {
 type CodeReviewStreamViewProps = {
   reviewId: string;
   onComplete?: () => void;
+  onStatusChange?: (status: string) => void;
   attempts?: CodeReviewAttemptSummary[];
 };
 
@@ -89,6 +90,7 @@ function formatAttemptLabel(attempt: CodeReviewAttemptSummary): string {
 export function CodeReviewStreamView({
   reviewId,
   onComplete,
+  onStatusChange,
   attempts = [],
 }: CodeReviewStreamViewProps) {
   const trpc = useTRPC();
@@ -110,6 +112,7 @@ export function CodeReviewStreamView({
   const wsManagerRef = useRef<ReturnType<typeof createWebSocketManager> | null>(null);
   const wasRunningRef = useRef(false);
   const reconcileUntilRef = useRef(0);
+  const previousStatusRef = useRef<string | null>(null);
 
   const orderedAttempts = [...attempts].sort((a, b) => a.attempt_number - b.attempt_number);
   const attemptIds = orderedAttempts.map(attempt => attempt.id).join('|');
@@ -158,6 +161,7 @@ export function CodeReviewStreamView({
     setAutoScroll(true);
     wasRunningRef.current = false;
     reconcileUntilRef.current = 0;
+    previousStatusRef.current = null;
     wsManagerRef.current?.disconnect();
     wsManagerRef.current = null;
   }, [reviewId, effectiveAttemptId]);
@@ -182,6 +186,24 @@ export function CodeReviewStreamView({
     enabled: !!reviewId && !accessDenied,
   });
 
+  const shouldTrackLatestAttemptStatus =
+    !isSelectedLatestAttempt && !!latestAttempt && isInFlightReviewStatus(latestAttempt.status);
+  const { data: latestStreamInfo } = useQuery({
+    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({
+      reviewId,
+      attemptId: latestAttempt?.id,
+    }),
+    refetchInterval: query => {
+      if (isAccessDeniedError(query.state.error)) return false;
+      const data = query.state.data;
+      if (!data?.success) return 2000;
+
+      return getCodeReviewDisplayBehavior(data).shouldPollStatus ? 2000 : false;
+    },
+    retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
+    enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied,
+  });
+
   const cloudAgentSessionId = streamInfo?.success ? streamInfo.cloudAgentSessionId : null;
   const organizationId = streamInfo?.success ? streamInfo.organizationId : undefined;
   const reviewStatus = streamInfo?.success ? streamInfo.status : undefined;
@@ -192,12 +214,22 @@ export function CodeReviewStreamView({
   const shouldPollMessages = displayBehavior?.shouldPollMessages ?? false;
   const useWebSocket =
     !!displayBehavior && !shouldLoadMessages && isSelectedLatestAttempt && !accessDenied;
+  const reportedStatus = isSelectedLatestAttempt
+    ? reviewStatus
+    : latestStreamInfo?.success
+      ? latestStreamInfo.status
+      : undefined;
 
   useEffect(() => {
-    if (reviewStatus === 'completed') {
+    if (!reportedStatus) return;
+    const previousStatus = previousStatusRef.current;
+    previousStatusRef.current = reportedStatus;
+    if (previousStatus === reportedStatus) return;
+    onStatusChange?.(reportedStatus);
+    if (previousStatus !== null && isTerminalReviewStatus(reportedStatus)) {
       onComplete?.();
     }
-  }, [reviewStatus, onComplete]);
+  }, [reportedStatus, onComplete, onStatusChange]);
 
   const getTicket = useCallback(
     async (

@@ -26,6 +26,7 @@ import {
   fetchSharedSession,
   fetchSharedSessionMetadata,
   fetchSharedSessionSnapshot,
+  fetchSharedSessionWithMetadata,
 } from './session-ingest-client';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -941,6 +942,203 @@ describe('fetchSharedSessionSnapshot', () => {
   });
 });
 
+describe('fetchSharedSessionWithMetadata', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+  });
+
+  const metadata = {
+    success: true,
+    title: 'Fix the redirect',
+    owner_name: 'Sam',
+    git_url: 'https://github.com/kilo/cloud.git',
+    git_branch: 'main',
+    created_at: '2026-11-01T10:00:00.000Z',
+  };
+
+  const transcriptMessage = {
+    info: {
+      id: 'msg_1',
+      sessionID: 'ses_test',
+      role: 'user',
+      time: { created: 1_700_000_000_000 },
+      agent: 'build',
+      model: { providerID: 'anthropic', modelID: 'claude' },
+    },
+    parts: [
+      {
+        id: 'prt_1',
+        sessionID: 'ses_test',
+        messageID: 'msg_1',
+        type: 'text',
+        text: 'hello',
+      },
+    ],
+  };
+
+  it('resolves metadata and snapshot with a single worker request', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          metadata,
+          snapshot: {
+            info: {},
+            messages: [transcriptMessage, { info: { id: 'msg_2' }, parts: [] }],
+          },
+        }),
+    });
+
+    const shared = await fetchSharedSessionWithMetadata('share.jwt.token');
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/session/share.jwt.token?include_metadata=1',
+      expect.objectContaining({ cache: 'no-store' })
+    );
+    expect(shared).toEqual({
+      metadata: {
+        title: 'Fix the redirect',
+        ownerName: 'Sam',
+        gitUrl: 'https://github.com/kilo/cloud.git',
+        gitBranch: 'main',
+        createdAt: '2026-11-01T10:00:00.000Z',
+      },
+      snapshot: {
+        info: {},
+        messages: [transcriptMessage, { info: { id: 'msg_2' }, parts: [] }],
+      },
+      transcriptUnavailable: false,
+    });
+  });
+
+  it('returns null when the token names no live share', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
+
+    await expect(fetchSharedSessionWithMetadata('expired.jwt.token')).resolves.toBeNull();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps metadata when the transcript is unavailable', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      json: () =>
+        Promise.resolve({
+          success: false,
+          error: 'transcript_unavailable',
+          reason: 'read_failed',
+          metadata,
+        }),
+    });
+
+    const shared = await fetchSharedSessionWithMetadata('share.jwt.token');
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(shared?.metadata.ownerName).toBe('Sam');
+    expect(shared?.snapshot).toBeNull();
+    expect(shared?.transcriptUnavailable).toBe(true);
+  });
+
+  it('falls back to metadata and a raw snapshot from an older worker', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('include_metadata=1')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ info: {}, messages: [transcriptMessage] }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(metadata) });
+    });
+
+    const shared = await fetchSharedSessionWithMetadata('share.jwt.token');
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(shared?.metadata.ownerName).toBe('Sam');
+    expect(shared?.snapshot?.messages[0]?.info.id).toBe('msg_1');
+  });
+
+  it('reports a failed share lookup 503 without a second worker request', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      json: () => Promise.resolve({ success: false, error: 'share_lookup_unavailable' }),
+    });
+
+    await expect(fetchSharedSessionWithMetadata('secret.share.jwt.token')).rejects.toThrow(
+      'Session ingest shared session failed: 503 Service Unavailable'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain('secret.share.jwt.token');
+  });
+
+  it('falls back to metadata when the combined response fails mid-stream', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('include_metadata=1')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.reject(new SyntaxError('Unexpected end of JSON input')),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(metadata) });
+    });
+
+    const shared = await fetchSharedSessionWithMetadata('share.jwt.token');
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(shared?.metadata.ownerName).toBe('Sam');
+    expect(shared?.snapshot).toBeNull();
+    expect(shared?.transcriptUnavailable).toBe(true);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('falls back for an older worker transcript-unavailable 503 without metadata', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('include_metadata=1')) {
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          statusText: 'Service Unavailable',
+          json: () =>
+            Promise.resolve({
+              success: false,
+              error: 'transcript_unavailable',
+              reason: 'read_failed',
+            }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(metadata) });
+    });
+
+    const shared = await fetchSharedSessionWithMetadata('share.jwt.token');
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(shared?.metadata.ownerName).toBe('Sam');
+    expect(shared?.snapshot).toBeNull();
+    expect(shared?.transcriptUnavailable).toBe(true);
+  });
+
+  it('redacts the share token from captured errors', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 500,
+      statusText: 'Internal Server Error',
+    });
+
+    await expect(fetchSharedSessionWithMetadata('secret.share.jwt.token')).rejects.toThrow(
+      'Session ingest shared session failed: 500 Internal Server Error'
+    );
+    expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain('secret.share.jwt.token');
+  });
+});
+
 describe('fetchSharedSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
@@ -976,28 +1174,23 @@ describe('fetchSharedSession', () => {
     ],
   };
 
-  function respondPerRoute(snapshotResponse: unknown) {
-    mockFetch.mockImplementation((url: string) => {
-      if (url.endsWith('/metadata')) {
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(metadata) });
-      }
-      return Promise.resolve(snapshotResponse);
-    });
-  }
-
-  it('returns the metadata and the renderable transcript', async () => {
-    respondPerRoute({
+  it('returns the metadata and the renderable transcript from one request', async () => {
+    mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
       json: () =>
         Promise.resolve({
-          info: {},
-          messages: [transcriptMessage, { info: { id: 'msg_2' }, parts: [] }],
+          metadata,
+          snapshot: {
+            info: {},
+            messages: [transcriptMessage, { info: { id: 'msg_2' }, parts: [] }],
+          },
         }),
     });
 
     const shared = await fetchSharedSession('share.jwt.token');
 
+    expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(shared?.metadata).toEqual({
       title: 'Fix the redirect',
       ownerName: 'Sam',
@@ -1016,43 +1209,19 @@ describe('fetchSharedSession', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it('reads the metadata and the snapshot together, not one after the other', async () => {
-    const metadataGate = Promise.withResolvers<unknown>();
-    const snapshotGate = Promise.withResolvers<unknown>();
-    mockFetch.mockImplementation((url: string) =>
-      url.endsWith('/metadata') ? metadataGate.promise : snapshotGate.promise
-    );
-
-    const outcome = fetchSharedSession('share.jwt.token');
-    await Promise.resolve();
-
-    // Both requests are in flight before either answer exists. A sequential
-    // read would not have issued the snapshot request yet.
-    expect(mockFetch).toHaveBeenCalledTimes(2);
-
-    snapshotGate.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ info: {}, messages: [transcriptMessage] }),
-    });
-    metadataGate.resolve({ ok: true, status: 200, json: () => Promise.resolve(metadata) });
-
-    const shared = await outcome;
-    expect(shared?.messages.map(message => message.info.id)).toEqual(['msg_1']);
-  });
-
-  it('answers null for a dead link even when the snapshot read failed', async () => {
-    mockFetch.mockImplementation((url: string) =>
-      url.endsWith('/metadata')
-        ? Promise.resolve({ ok: false, status: 404, statusText: 'Not Found' })
-        : Promise.resolve({ ok: false, status: 500, statusText: 'Internal Server Error' })
-    );
-
-    await expect(fetchSharedSession('expired.jwt.token')).resolves.toBeNull();
-  });
-
   it('keeps the session and flags the transcript when the snapshot read fails', async () => {
-    respondPerRoute({ ok: false, status: 503, statusText: 'Service Unavailable' });
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      json: () =>
+        Promise.resolve({
+          success: false,
+          error: 'transcript_unavailable',
+          reason: 'read_failed',
+          metadata,
+        }),
+    });
 
     const shared = await fetchSharedSession('share.jwt.token');
 
@@ -1729,6 +1898,69 @@ describe('bounded upstream budget', () => {
       )
     );
   });
+
+  it('shares one upstream budget across a sequential metadata fallback', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('include_metadata=1')) {
+        return new Promise(resolve => {
+          setTimeout(() => {
+            resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.resolve({ info: {}, messages: [] }),
+            } as Response);
+          }, 5_000);
+        });
+      }
+      return new Promise<Response>(() => {});
+    });
+
+    const outcome = fetchSharedSessionWithMetadata('share.jwt.token').then(
+      () => null,
+      (error: unknown) => error
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 5_000 - 1);
+    expect(settled).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 503])(
+    'bounds a %i shared-session response body by the remaining budget',
+    async status => {
+      const stalled = new ReadableStream<Uint8Array>({ start() {} }, { highWaterMark: 0 });
+      mockFetch.mockResolvedValueOnce(new Response(stalled, { status }));
+
+      const outcome = fetchSharedSessionWithMetadata('share.jwt.token').then(
+        () => null,
+        (error: unknown) => error
+      );
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1);
+      expect(settled).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+
+      const error = await outcome;
+      expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+      expect((error as ServiceFetchTimeoutError).stage).toBe('response_body');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
 
   it('bounds signing a page credential before starting the fetch', async () => {
     mockGenerateBoundedInternalServiceToken.mockImplementationOnce(() => new Promise(() => {}));

@@ -1,19 +1,13 @@
 import * as z from 'zod';
-import type { ProbeEndpoint } from './family';
+import { probeEndpointGatewayApi, type ProbeEndpoint } from './family';
 import { PROBE_EFFORT_PLACEHOLDER, anthropicProviderOptions } from './request';
 
 // Encrypted reasoning lets a later turn carry the model's reasoning; the pinned CLI asks
 // for it on every Responses request (gateway pilot, CLI 7.8.27).
 const RESPONSES_INCLUDE = ['reasoning.encrypted_content'];
 
-const ENDPOINT_SUFFIX = {
-  chat: '/chat/completions',
-  responses: '/responses',
-  anthropic: '/messages',
-} as const satisfies Record<ProbeEndpoint, string>;
-
 export function captureEndpointSuffix(endpoint: ProbeEndpoint) {
-  return ENDPOINT_SUFFIX[endpoint];
+  return `/${probeEndpointGatewayApi(endpoint)}`;
 }
 
 // Only whole-token values are replaced: the model id and the request day anywhere, the
@@ -88,7 +82,7 @@ export function captureRequestShape(input: {
 }): CaptureShape {
   const { endpoint, effort, body } = input;
   const shape: CaptureShape = {
-    suffix: ENDPOINT_SUFFIX[endpoint],
+    suffix: captureEndpointSuffix(endpoint),
     systemItem: undefined,
     systemRole: undefined,
     body,

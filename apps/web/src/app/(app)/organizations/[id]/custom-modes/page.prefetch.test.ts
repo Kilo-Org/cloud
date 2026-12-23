@@ -9,7 +9,11 @@ const MODES_DATA = { modes: [{ id: 'mode-1', name: 'Review' }] };
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockCustomModesLayout = jest.fn((_props: { organizationId: string; role: string }) => null);
-const mockModesListQueryOptions = jest.fn((input: unknown) => ({
+type QueryOptions = {
+  queryKey: unknown[];
+  queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
+};
+const mockModesListQueryOptions = jest.fn((input: unknown): QueryOptions => ({
   queryKey: ['organizations', 'modes', 'list', input],
   queryFn: () => Promise.resolve(MODES_DATA),
 }));
@@ -175,6 +179,77 @@ describe('OrganizationCustomModesPage prefetch', () => {
       ).toBeUndefined();
     }
   );
+
+  it('cancels an in-flight prefetch query before dehydration when the timeout elapses', async () => {
+    jest.useFakeTimers();
+    try {
+      let querySignal: AbortSignal | undefined;
+      let aborted = false;
+      mockModesListQueryOptions.mockReturnValueOnce({
+        queryKey: ['organizations', 'modes', 'list', { organizationId: ORG_ID }],
+        queryFn: ({ signal }) => {
+          querySignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(new Error('aborted'));
+            });
+          });
+        },
+      });
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(querySignal).toBeDefined();
+      expect(querySignal?.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      expect(aborted).toBe(true);
+      expect(querySignal?.aborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
+        true
+      );
+      expect(
+        hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
+      ).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores a late context rejection after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (reason: unknown) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      rejectContext(new Error('late context failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
+        true
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     jest.useFakeTimers();

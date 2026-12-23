@@ -1757,7 +1757,6 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   const unprovisionedWorkflowVars = new Set([
     'STS_WATCH_ALLOWED_TOKEN_IDS',
     'STS_WATCH_EXPECTED_SCRIPT_TAG',
-    'STS_WATCH_ROUTES_DOMAINS_ENABLED',
     'STS_WATCH_ZONE_ID',
     'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
   ]);

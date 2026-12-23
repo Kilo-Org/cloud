@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import type * as nextServerModule from 'next/server';
 import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
 import type * as recordPublicationOutcomeModule from '@/lib/code-reviews/summary/record-publication-outcome';
+import type * as codeReviewLedgerModule from '@/lib/code-reviews/code-review-ledger';
 import type * as publicationStatusModule from '@/lib/code-reviews/summary/publication-status';
 import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publication-marker';
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
@@ -158,6 +159,8 @@ const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
 const mockClassifyCodeReviewPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockSettleCodeReviewLedgerRow = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockGetCodeReviewAttemptPublicationStatus = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -335,6 +338,16 @@ jest.mock('@/lib/code-reviews/summary/record-publication-outcome', () => ({
   recordCodeReviewPublicationOutcome: (...args: unknown[]) =>
     mockRecordCodeReviewPublicationOutcome(...args),
 }));
+
+jest.mock('@/lib/code-reviews/code-review-ledger', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/code-reviews/code-review-ledger'
+  );
+  return {
+    ...actual,
+    settleCodeReviewLedgerRow: (...args: unknown[]) => mockSettleCodeReviewLedgerRow(...args),
+  };
+});
 
 jest.mock('@/lib/code-reviews/summary/bitbucket-publication', () => ({
   verifyBitbucketReviewSummaryForCompletion: (...args: unknown[]) =>
@@ -651,6 +664,13 @@ beforeEach(async () => {
     result: 'recorded',
     observation: { kind: 'not_read' },
   });
+  const actualCodeReviewLedger = jest.requireActual<typeof codeReviewLedgerModule>(
+    '@/lib/code-reviews/code-review-ledger'
+  );
+  mockSettleCodeReviewLedgerRow.mockImplementation(
+    (params: Parameters<typeof codeReviewLedgerModule.settleCodeReviewLedgerRow>[0]) =>
+      actualCodeReviewLedger.settleCodeReviewLedgerRow(params)
+  );
   mockGetCodeReviewAttemptPublicationStatus.mockResolvedValue(null);
   mockClaimCodeReviewAttemptPublicationOutcome.mockResolvedValue('recorded');
   mockClassifyCodeReviewPublication.mockImplementation((observation: { kind: string }) => {
@@ -8514,6 +8534,245 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.stringContaining(missingMarker),
         'https://gitlab.com'
       );
+    });
+  });
+
+  describe('request fan-out concurrency', () => {
+    const flushImmediates = () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setImmediate(resolve);
+      return promise;
+    };
+
+    it('starts the latest attempt read before the review read resolves', async () => {
+      const reviewLookup = Promise.withResolvers<CloudAgentCodeReview | null>();
+      const latestAttemptLookup = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
+      const reviewLookupStarted = Promise.withResolvers<void>();
+      mockGetCodeReviewById.mockImplementation(() => {
+        reviewLookupStarted.resolve();
+        return reviewLookup.promise;
+      });
+      mockGetLatestCodeReviewAttempt.mockImplementation(() => latestAttemptLookup.promise);
+
+      const responsePromise = POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      try {
+        await reviewLookupStarted.promise;
+        // getCodeReviewById is still pending; the attempt read depends only on
+        // the review id and must already have started instead of queueing behind it.
+        expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledTimes(1);
+      } finally {
+        reviewLookup.resolve(makeReview());
+        latestAttemptLookup.resolve(makeAttempt());
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+
+    it('starts independent post-publication work while the gate check is pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          cli_session_id: 'ses_overlap',
+          model: 'openai/gpt-5',
+          total_tokens_in: 10,
+          total_tokens_out: 5,
+        })
+      );
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'recorded',
+        observation: { kind: 'found', commentId: 99, body: 'observed summary' },
+      });
+      const gateCheckStarted = Promise.withResolvers<void>();
+      const gateCheckRelease = Promise.withResolvers<void>();
+      mockUpdateCheckRun.mockImplementation(async () => {
+        gateCheckStarted.resolve();
+        await gateCheckRelease.promise;
+      });
+      mockReadKiloReviewCommentIfFresh.mockResolvedValue({
+        commentId: 99,
+        body: 'observed summary',
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await gateCheckStarted.promise;
+        // While updateCheckRun (the gate check) is still pending, the reaction,
+        // usage aggregate and observed-comment read must already have started.
+        expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+        expect(mockGetSessionUsageFromBilling).toHaveBeenCalledTimes(1);
+        expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledTimes(1);
+      } finally {
+        gateCheckRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+
+    it('waits for ledger settlement before returning 500 when the integration lookup rejects', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const settleStarted = Promise.withResolvers<void>();
+      const settleRelease = Promise.withResolvers<void>();
+      mockSettleCodeReviewLedgerRow.mockImplementation(async () => {
+        settleStarted.resolve();
+        await settleRelease.promise;
+      });
+      mockGetIntegrationById.mockRejectedValue(new Error('integration lookup failed'));
+
+      let responseSettled = false;
+      const responsePromise = POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID)).then(
+        response => {
+          responseSettled = true;
+          return response;
+        }
+      );
+      try {
+        await settleStarted.promise;
+        await flushImmediates();
+        expect(responseSettled).toBe(false);
+      } finally {
+        settleRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(500);
+      expect(mockSettleCodeReviewLedgerRow).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for sibling effects before returning when the reaction rejects', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          cli_session_id: 'ses_pending_usage',
+          model: 'openai/gpt-5',
+          total_tokens_in: 10,
+          total_tokens_out: 5,
+        })
+      );
+      mockAddReactionToPR.mockRejectedValue(new Error('reaction failed'));
+      const usageStarted = Promise.withResolvers<void>();
+      const usageRelease = Promise.withResolvers<void>();
+      mockGetSessionUsageFromBilling.mockImplementation(async () => {
+        usageStarted.resolve();
+        await usageRelease.promise;
+        return null;
+      });
+
+      let responseSettled = false;
+      const responsePromise = POST(
+        makeRequest({ status: 'completed' }),
+        makeParams(REVIEW_ID)
+      ).then(response => {
+        responseSettled = true;
+        return response;
+      });
+      try {
+        await usageStarted.promise;
+        await flushImmediates();
+        expect(responseSettled).toBe(false);
+      } finally {
+        usageRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts terminal dispatch while post-completion effects are still pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const reactionStarted = Promise.withResolvers<void>();
+      const reactionRelease = Promise.withResolvers<void>();
+      mockAddReactionToPR.mockImplementation(async () => {
+        reactionStarted.resolve();
+        await reactionRelease.promise;
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await reactionStarted.promise;
+        await flushImmediates();
+        // Dispatch starts once the gate check settles, without waiting for the
+        // remaining provider completion effects.
+        expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+      } finally {
+        reactionRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+
+    it('waits for the gate check before running failed GitHub completion effects', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const gateCheckStarted = Promise.withResolvers<void>();
+      const gateCheckRelease = Promise.withResolvers<void>();
+      mockUpdateCheckRun.mockImplementation(async () => {
+        gateCheckStarted.resolve();
+        await gateCheckRelease.promise;
+      });
+
+      const responsePromise = POST(
+        makeRequest({
+          status: 'failed',
+          terminalReason: 'billing',
+          errorMessage: 'Insufficient credits',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      try {
+        await gateCheckStarted.promise;
+        await flushImmediates();
+        // The failed GitHub scope is cold: completion effects run only after
+        // the gate check settles and can evict a failed token mint.
+        expect(mockAddReactionToPR).not.toHaveBeenCalled();
+        expect(mockHasPRCommentWithMarker).not.toHaveBeenCalled();
+      } finally {
+        gateCheckRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+      expect(mockHasPRCommentWithMarker).toHaveBeenCalledTimes(1);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    });
+
+    it('shares one terminal owner lookup between thread resolution and dispatch', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          owned_by_organization_id: 'org-1',
+          owned_by_user_id: null,
+        })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ analytics_enabled_at_dispatch: true })
+      );
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({ owned_by_organization_id: 'org-1', owned_by_user_id: null })
+      );
+      const botUserStarted = Promise.withResolvers<void>();
+      const botUserRelease = Promise.withResolvers<string | null>();
+      mockGetBotUserId.mockImplementation(async () => {
+        botUserStarted.resolve();
+        return botUserRelease.promise;
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await botUserStarted.promise;
+        await flushImmediates();
+        // Thread resolution and terminal dispatch both resolve the owner while
+        // the first getBotUserId lookup is still pending; they share one call.
+        expect(mockGetBotUserId).toHaveBeenCalledTimes(1);
+      } finally {
+        botUserRelease.resolve('bot-user-1');
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockGetBotUserId).toHaveBeenCalledTimes(1);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
     });
   });
 });

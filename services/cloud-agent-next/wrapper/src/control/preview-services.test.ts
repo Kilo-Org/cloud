@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { readFile as fsReadFile, readdir as fsReaddir, readlink as fsReadlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { PreviewServiceScanTimeoutError, scanPreviewServices } from './preview-services';
+import {
+  PreviewServiceScanTimeoutError,
+  scanPreviewServices,
+  type PreviewServiceScanOptions,
+} from './preview-services';
 
 const temporaryDirectories: string[] = [];
 
@@ -60,6 +65,88 @@ function makeProcRoot(processes: FakeProcess[]): string {
 function writeTcp(root: string, tcp: string[], tcp6: string[] = []): void {
   writeFileSync(join(root, 'net', 'tcp'), tcp.join('\n'));
   writeFileSync(join(root, 'net', 'tcp6'), tcp6.join('\n'));
+}
+
+function makeScanFixture(): string {
+  const root = makeProcRoot([
+    { pid: 200, argv: ['node', 'next'], cwd: 'web-app', socketInodes: [40] },
+  ]);
+  writeTcp(root, [tcpLine(5000, 40)]);
+  return root;
+}
+
+function hang<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
+function captureOutcome(promise: Promise<unknown>, fallbackMs = 400): Promise<unknown> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve('hung'), fallbackMs);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        resolve(error);
+      }
+    );
+  });
+}
+
+type StallScenario = {
+  name: string;
+  prepare?: (root: string) => void;
+  options: (root: string) => Partial<PreviewServiceScanOptions>;
+};
+
+function stallScenarios(): StallScenario[] {
+  return [
+    {
+      name: 'listener table read',
+      prepare: root => rmSync(join(root, 'net'), { recursive: true, force: true }),
+      options: () => ({ readFile: () => hang<string>() }),
+    },
+    {
+      name: 'process table directory read',
+      options: root => ({
+        readdir: path => (path === root ? hang<string[]>() : fsReaddir(path)),
+      }),
+    },
+    {
+      name: 'process table file read',
+      options: root => ({
+        readFile: path =>
+          path === join(root, '200', 'stat') ? hang<string>() : fsReadFile(path, 'utf8'),
+      }),
+    },
+    {
+      name: 'process table executable read',
+      options: root => ({
+        readlink: path => (path === join(root, '200', 'exe') ? hang<string>() : fsReadlink(path)),
+      }),
+    },
+    {
+      name: 'fd directory read',
+      options: root => ({
+        readdir: path => (path === join(root, '200', 'fd') ? hang<string[]>() : fsReaddir(path)),
+      }),
+    },
+    {
+      name: 'fd link read',
+      options: root => ({
+        readlink: path =>
+          path === join(root, '200', 'fd', '3') ? hang<string>() : fsReadlink(path),
+      }),
+    },
+    {
+      name: 'cwd link read',
+      options: root => ({
+        readlink: path => (path === join(root, '200', 'cwd') ? hang<string>() : fsReadlink(path)),
+      }),
+    },
+  ];
 }
 
 describe('preview service discovery scanner', () => {
@@ -217,6 +304,164 @@ describe('preview service discovery scanner', () => {
     expect(error).toBeInstanceOf(PreviewServiceScanTimeoutError);
   });
 
+  it('races stalled listener, ownership and directory reads against the deadline', async () => {
+    for (const scenario of stallScenarios()) {
+      const root = makeScanFixture();
+      scenario.prepare?.(root);
+      const outcome = await captureOutcome(
+        scanPreviewServices({
+          procRoot: root,
+          deadlineMs: 15,
+          ...scenario.options(root),
+        })
+      );
+      if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+        throw new Error(
+          `${scenario.name}: expected PreviewServiceScanTimeoutError, got ${
+            outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+          }`
+        );
+      }
+    }
+  });
+
+  it('races stalled listener, ownership and directory reads against AbortSignal', async () => {
+    for (const scenario of stallScenarios()) {
+      const root = makeScanFixture();
+      scenario.prepare?.(root);
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 10);
+      const outcome = await captureOutcome(
+        scanPreviewServices({
+          procRoot: root,
+          signal: controller.signal,
+          ...scenario.options(root),
+        })
+      );
+      clearTimeout(abortTimer);
+      if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+        throw new Error(
+          `${scenario.name}: expected PreviewServiceScanTimeoutError, got ${
+            outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+          }`
+        );
+      }
+    }
+  });
+
+  it('stops dispatching procfs reads after cancellation when in-flight reads settle', async () => {
+    const root = makeScanFixture();
+    const reads: string[] = [];
+    let resolveFirst!: (text: string) => void;
+    const outcome = await captureOutcome(
+      scanPreviewServices({
+        procRoot: root,
+        deadlineMs: 15,
+        readFile: path => {
+          reads.push(path);
+          if (reads.length === 1) {
+            return new Promise<string>(resolve => {
+              resolveFirst = resolve;
+            });
+          }
+          return hang<string>();
+        },
+      })
+    );
+    if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+      throw new Error(
+        `expected PreviewServiceScanTimeoutError, got ${
+          outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+        }`
+      );
+    }
+    expect(reads).toHaveLength(1);
+    resolveFirst(tcpLine(5000, 40));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(reads).toHaveLength(1);
+  });
+
+  it('stops process table reads after cancellation once the root read settles', async () => {
+    const root = makeScanFixture();
+    const controller = new AbortController();
+    const directoryReads: string[] = [];
+    const fileReads: string[] = [];
+    let releaseRoot!: (names: string[]) => void;
+    let rootStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      rootStarted = resolve;
+    });
+    const scan = scanPreviewServices({
+      procRoot: root,
+      signal: controller.signal,
+      readdir: path => {
+        directoryReads.push(path);
+        if (path !== root) return fsReaddir(path);
+        return new Promise<string[]>(resolve => {
+          releaseRoot = resolve;
+          rootStarted();
+        });
+      },
+      readFile: path => {
+        fileReads.push(path);
+        return fsReadFile(path, 'utf8');
+      },
+    });
+    await started;
+    controller.abort();
+    const rootError = await scan.then(
+      () => undefined,
+      reason => reason
+    );
+    expect(rootError).toBeInstanceOf(PreviewServiceScanTimeoutError);
+    const readsBeforeRelease = fileReads.length;
+    releaseRoot(['200']);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(directoryReads).toEqual([root]);
+    expect(fileReads).toHaveLength(readsBeforeRelease);
+    expect(fileReads.some(path => path.startsWith(join(root, '200')))).toBe(false);
+  });
+
+  it('stops process table reads after cancellation once the stat read settles', async () => {
+    const root = makeScanFixture();
+    const controller = new AbortController();
+    const fileReads: string[] = [];
+    let releaseStat!: (text: string) => void;
+    let statStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      statStarted = resolve;
+    });
+    const statPath = join(root, '200', 'stat');
+    const scan = scanPreviewServices({
+      procRoot: root,
+      signal: controller.signal,
+      readFile: path => {
+        fileReads.push(path);
+        if (path !== statPath) return fsReadFile(path, 'utf8');
+        return new Promise<string>(resolve => {
+          releaseStat = resolve;
+          statStarted();
+        });
+      },
+    });
+    await started;
+    controller.abort();
+    const statError = await scan.then(
+      () => undefined,
+      reason => reason
+    );
+    expect(statError).toBeInstanceOf(PreviewServiceScanTimeoutError);
+    const readsBeforeRelease = fileReads.length;
+    releaseStat('200 (node) S 1 1 1 0');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(fileReads.filter(path => path === statPath)).toHaveLength(1);
+    expect(fileReads).toHaveLength(readsBeforeRelease);
+    expect(fileReads.some(path => path.endsWith('/cmdline'))).toBe(false);
+  });
+
   it('removes the deadline abort listener when the scan finishes', async () => {
     const root = makeProcRoot([{ pid: 200, argv: ['node', 'next'], socketInodes: [40] }]);
     writeTcp(root, [tcpLine(5000, 40)]);
@@ -282,6 +527,7 @@ describe('preview service discovery scanner', () => {
     const scan = scanPreviewServices({
       procRoot: root,
       readdir: path => {
+        if (path === root) return fsReaddir(path);
         activeReaddir += 1;
         peakReaddir = Math.max(peakReaddir, activeReaddir);
         return new Promise<string[]>(resolve => {
@@ -293,6 +539,7 @@ describe('preview service discovery scanner', () => {
         });
       },
       readlink: path => {
+        if (!path.includes('/fd/')) return Promise.resolve('/');
         activeReadlink += 1;
         peakReadlink = Math.max(peakReadlink, activeReadlink);
         return new Promise<string>(resolve => {
@@ -350,7 +597,8 @@ describe('preview service discovery scanner', () => {
 
     const scan = scanPreviewServices({
       procRoot: root,
-      readdir: () => {
+      readdir: path => {
+        if (path === root) return fsReaddir(path);
         activeReaddir += 1;
         peakReaddir = Math.max(peakReaddir, activeReaddir);
         return new Promise<string[]>(resolve => {

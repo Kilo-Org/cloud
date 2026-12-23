@@ -35,6 +35,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('sweeps auth token tables every fifteen minutes', () => {
+    expect(vercelConfig.schedules['cleanup-auth-tokens']).toEqual({
+      schedule: '*/15 * * * *',
+      path: '/api/cron/cleanup-auth-tokens',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules each path once', () => {
     const paths = schedules.map(schedule => schedule.path);
 

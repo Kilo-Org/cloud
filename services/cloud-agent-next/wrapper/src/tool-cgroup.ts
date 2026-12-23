@@ -34,6 +34,9 @@ export type ProcessReadOptions = {
   concurrency?: number;
   readFile?: (path: string) => Promise<string>;
   readLink?: (path: string) => Promise<string>;
+  readDirectory?: (path: string) => Promise<string[]>;
+  /** Throws to cancel the read; cancellation is never swallowed as an exited process. */
+  check?: () => void;
 };
 
 const defaultReadFile = (path: string) => readFile(path, 'utf8');
@@ -46,8 +49,11 @@ async function readProcessEntry(
 ): Promise<ProcessEntry | undefined> {
   const read = options.readFile ?? defaultReadFile;
   const readLink = options.readLink ?? defaultReadLink;
+  const check = options.check;
+  check?.();
   try {
     const stat = await read(join(procRoot, String(pid), 'stat'));
+    check?.();
     // Format: `pid (comm) state ppid ...` — comm may contain spaces/parens.
     const afterComm = stat.slice(stat.lastIndexOf(')') + 2);
     const fields = afterComm.trim().split(/\s+/);
@@ -55,10 +61,13 @@ async function readProcessEntry(
     if (isNaN(ppid)) return undefined;
     const startTime = fields[19];
     const cmdline = await read(join(procRoot, String(pid), 'cmdline'));
+    check?.();
     let exe: string | undefined;
     try {
       exe = await readLink(join(procRoot, String(pid), 'exe'));
+      check?.();
     } catch {
+      check?.();
       exe = undefined;
     }
     return {
@@ -69,6 +78,7 @@ async function readProcessEntry(
       ...(startTime !== undefined && /^\d+$/.test(startTime) ? { startTime } : {}),
     };
   } catch {
+    check?.();
     return undefined; // process exited mid-read
   }
 }
@@ -87,8 +97,10 @@ export async function readProcessEntries(
   let next = 0;
   const worker = async (): Promise<void> => {
     while (next < uniquePids.length) {
+      options.check?.();
       const pid = uniquePids[next++];
       const entry = await readProcessEntry(procRoot, pid, options);
+      options.check?.();
       if (entry) table.set(entry.pid, entry);
     }
   };
@@ -102,12 +114,16 @@ export async function readProcessTable(
   procRoot: string,
   options: ProcessReadOptions = {}
 ): Promise<Map<number, ProcessEntry>> {
+  const readDirectory = options.readDirectory ?? (path => readdir(path));
   let names: string[];
+  options.check?.();
   try {
-    names = await readdir(procRoot);
+    names = await readDirectory(procRoot);
   } catch {
+    options.check?.();
     return new Map();
   }
+  options.check?.();
   const pids = names.filter(name => /^\d+$/.test(name)).map(name => parseInt(name, 10));
   return readProcessEntries(procRoot, pids, options);
 }

@@ -20,6 +20,7 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
 }));
 
 let mockCanManage = false;
+let mockCanManageEnabled: boolean | undefined;
 let mockEnvironment: EnvironmentResponse;
 let mockEnvironments: EnvironmentSummary[];
 let mockDetailError = false;
@@ -93,13 +94,61 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
   useEnvironmentRepositoryChoices: () => [],
+  useEnvironmentRepositoryChoicesState: () => ({
+    choices: [],
+    isLoading: false,
+    isError: false,
+  }),
 }));
 
 jest.mock('@/components/ui/popover', () => {
   const react = jest.requireActual<typeof React>('react');
-  const content = ({ children }: { children?: ReactNode }) =>
-    react.createElement(react.Fragment, null, children);
-  return { Popover: content, PopoverTrigger: content, PopoverContent: content };
+  type PopoverContextValue = { open: boolean; onOpenChange?: (open: boolean) => void };
+  const PopoverContext = react.createContext<PopoverContextValue>({ open: false });
+
+  const Popover = ({
+    open: controlledOpen,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+  }) => {
+    const [uncontrolledOpen, setUncontrolledOpen] = react.useState(false);
+    const open = controlledOpen ?? uncontrolledOpen;
+    return react.createElement(
+      PopoverContext.Provider,
+      {
+        value: {
+          open,
+          onOpenChange: next => {
+            if (controlledOpen === undefined) setUncontrolledOpen(next);
+            onOpenChange?.(next);
+          },
+        },
+      },
+      children
+    );
+  };
+
+  const PopoverTrigger = ({
+    children,
+  }: {
+    children: React.ReactElement<{ onClick?: () => void }>;
+  }) => {
+    const context = react.useContext(PopoverContext);
+    return react.cloneElement(children, {
+      onClick: () => context.onOpenChange?.(!context.open),
+    });
+  };
+
+  const PopoverContent = ({ children }: { children?: ReactNode }) => {
+    const context = react.useContext(PopoverContext);
+    return context.open ? react.createElement('div', null, children) : null;
+  };
+
+  return { Popover, PopoverTrigger, PopoverContent };
 });
 
 jest.mock('@/components/ui/command', () => {
@@ -125,7 +174,10 @@ jest.mock('@/hooks/useEnvironmentProfiles', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
-  useCloudAgentSettingsCanManage: () => ({ data: { canManage: mockCanManage } }),
+  useCloudAgentSettingsCanManage: (options: { enabled?: boolean } = {}) => {
+    mockCanManageEnabled = options.enabled;
+    return { data: { canManage: mockCanManage } };
+  },
 }));
 
 jest.mock('@/lib/trpc/utils', () => {
@@ -246,6 +298,7 @@ const environmentDetail: EnvironmentResponse = {
 
 beforeEach(() => {
   mockCanManage = false;
+  mockCanManageEnabled = undefined;
   mockEnvironment = environmentDetail;
   mockEnvironments = [environment];
   mockDetailError = false;
@@ -395,10 +448,51 @@ function chipElement(): React.ReactElement {
 }
 
 describe('environment access for members and managers', () => {
+  test('hidden mounts do not enable the management-permission query', () => {
+    const Chip = RepositoryEnvironmentChip as unknown as React.ComponentType<
+      Record<string, unknown>
+    >;
+    const baseProps = {
+      repository: { platform: 'github' as const, fullName: environment.repoFullName },
+      repositoryLabel: environment.repoFullName,
+      environment,
+      environments: [environment],
+      onChooseEnvironment: () => {},
+    };
+
+    const withoutEnvironments = mount(
+      React.createElement(Chip, { ...baseProps, environments: undefined })
+    );
+    try {
+      expect(withoutEnvironments.container.innerHTML).toBe('');
+      expect(mockCanManageEnabled).toBe(false);
+    } finally {
+      withoutEnvironments.cleanup();
+    }
+
+    const withoutRepository = mount(
+      React.createElement(Chip, { ...baseProps, repository: undefined })
+    );
+    try {
+      expect(withoutRepository.container.innerHTML).toBe('');
+      expect(mockCanManageEnabled).toBe(false);
+    } finally {
+      withoutRepository.cleanup();
+    }
+
+    const renderable = mount(chipElement());
+    try {
+      expect(mockCanManageEnabled).toBe(true);
+    } finally {
+      renderable.cleanup();
+    }
+  });
+
   test('a member opens a read-only dialog, navigates its editors, and closes it', () => {
     mockCanManage = false;
     const mounted = mount(chipElement());
     try {
+      click(mounted.container.querySelector('[aria-label="Choose environment"]'));
       const trigger = findButton(mounted.container, 'View environment');
       expect(trigger).toBeDefined();
       expect(dialogContent(mounted.container)).toBeNull();
@@ -451,6 +545,7 @@ describe('environment access for members and managers', () => {
     mockCanManage = true;
     const mounted = mount(chipElement());
     try {
+      click(mounted.container.querySelector('[aria-label="Choose environment"]'));
       const trigger = findButton(mounted.container, 'Edit environment');
       expect(trigger).toBeDefined();
 
@@ -512,6 +607,7 @@ test.each([false, true])('V2 membership is editable only for managers: canManage
   };
   const mounted = mount(chipElement());
   try {
+    click(mounted.container.querySelector('[aria-label="Choose environment"]'));
     click(findButton(mounted.container, canManage ? 'Edit environment' : 'View environment'));
     const remove = mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]');
     expect(remove).not.toBeNull();

@@ -58,7 +58,11 @@ describe('staff admission step-up purpose wiring', () => {
     kid = tokenKid(0, await calculateJwkThumbprint(jwk, 'sha256'));
   });
 
-  async function accessToken(scope: string, sid: string): Promise<string> {
+  async function accessToken(
+    scope: string,
+    sid: string,
+    decisionBinding?: { action: 'revoke_kid'; kid: string }
+  ): Promise<string> {
     return await new SignJWT({
       iss: config.endpoints.issuer,
       aud: UTS_ACCOUNT_AUDIENCE,
@@ -70,6 +74,7 @@ describe('staff admission step-up purpose wiring', () => {
       sid,
       scope,
       env: config.environment,
+      ...(decisionBinding === undefined ? {} : { decision_binding: decisionBinding }),
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
       .sign(privateKey);
@@ -121,7 +126,12 @@ describe('staff admission step-up purpose wiring', () => {
       scope: UTS_KEYS_REVOKE_KID_SCOPE,
       sso,
     });
-    const token = await accessToken(UTS_KEYS_REVOKE_KID_SCOPE, sessionId);
+    const unbound = await accessToken(UTS_KEYS_REVOKE_KID_SCOPE, sessionId);
+    await expect(admit(`Bearer ${unbound}`)).resolves.toEqual({ status: 'invalid' });
+    expect(readStaffSession).not.toHaveBeenCalled();
+
+    const binding = { action: 'revoke_kid' as const, kid };
+    const token = await accessToken(UTS_KEYS_REVOKE_KID_SCOPE, sessionId, binding);
 
     await expect(admit(`Bearer ${token}`)).resolves.toEqual({ status: 'step_up_required' });
     expect(readStaffSession).toHaveBeenCalledWith(
@@ -137,6 +147,7 @@ describe('staff admission step-up purpose wiring', () => {
       status: 'ok',
       accountId: ACCOUNT,
       sessionId,
+      decisionBinding: binding,
     });
     expect(readStaffSession).toHaveBeenLastCalledWith(
       expect.anything(),

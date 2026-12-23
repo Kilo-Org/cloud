@@ -48,7 +48,7 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
-import { waitFor } from './wait-for.js';
+import { INTEGRATION_WAIT_TIMEOUT_MS, waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import {
   allocation as allocationTable,
@@ -2165,6 +2165,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       });
       const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      let mintCalls = 0;
       await runInDurableObject(sandbox, instance => {
         const peerFor = instance.sessionPeerFor.bind(instance);
         instance.sessionPeerFor = (ownerId, id) => {
@@ -2174,11 +2175,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
             onRoute: update => peer.onRoute(update),
             onEvents: notification => peer.onEvents(notification),
             onOutcome: outcome => peer.onOutcome(outcome),
-            issueRuntimeCredentialProxyGrant: fence => peer.issueRuntimeCredentialProxyGrant(fence),
+            issueRuntimeCredentialProxyGrant: async fence => {
+              mintCalls += 1;
+              // The optional MCP bound must not also bound the mandatory handle mint.
+              if (mintCalls >= 2) await new Promise(resolve => setTimeout(resolve, 150));
+              return peer.issueRuntimeCredentialProxyGrant(fence);
+            },
           };
         };
         instance.cloudAgentMcpGrantFor = issueMcpGrant;
-        setTimers(instance, { grantIssueMs: 100 });
+        setTimers(instance, { mcpGrantIssueMs: 100 });
       });
       const session = await createSession({
         sessionId,
@@ -2191,7 +2197,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       const { credential, allocationId } = launchIdentity(provider);
       const wrapper = await FakeWrapper.connect({ sandboxId, credential });
       await wrapper.hello({ wrapperId: 'wr_optional_mcp', allocationId });
-      const frame = await wrapper.next();
+      const frame = await wrapper.next(INTEGRATION_WAIT_TIMEOUT_MS);
       if (frame?.type !== 'session.prepare' || frame.credentials === undefined)
         throw new Error('expected session.prepare credentials');
       expect(frame.credentials.cloudAgentMcp).toBeUndefined();
@@ -2218,7 +2224,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       failIssuance = false;
       const reconnected = await FakeWrapper.connect({ sandboxId, credential });
       await reconnected.hello({ wrapperId: 'wr_optional_mcp', allocationId });
-      const recovered = await reconnected.next();
+      const recovered = await reconnected.next(INTEGRATION_WAIT_TIMEOUT_MS);
       if (recovered?.type !== 'session.prepare' || recovered.credentials === undefined)
         throw new Error('expected recovered session.prepare credentials');
       expect(recovered.credentials.cloudAgentMcp).toEqual(mcpGrant);

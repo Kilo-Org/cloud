@@ -2,9 +2,15 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { normalizeTerminalOutput } from './normalize-terminal-output';
 
-jest.mock('react-markdown', () =>
-  process.getBuiltinModule('module').createRequire(__filename)('react-markdown')
-);
+jest.mock('react-markdown', () => {
+  const actual = process.getBuiltinModule('module').createRequire(__filename)('react-markdown');
+  const Markdown = (props: Record<string, unknown>) => {
+    const globals = globalThis as { __toolMarkdownRenderCount?: number };
+    globals.__toolMarkdownRenderCount = (globals.__toolMarkdownRenderCount ?? 0) + 1;
+    return actual.default(props);
+  };
+  return { ...actual, __esModule: true, default: Markdown };
+});
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
@@ -168,5 +174,31 @@ describe('ToolMarkdown', () => {
     expect(html).toContain('Local image');
     expect(html).not.toContain('href="file:');
     expect(html).not.toContain('<img');
+  });
+
+  it('defers markdown parsing while streaming and parses once on completion', () => {
+    const globals = globalThis as { __toolMarkdownRenderCount?: number };
+    globals.__toolMarkdownRenderCount = 0;
+    const content = '**bold**\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<script>alert(1)</script>';
+    const streamingHtml = renderToStaticMarkup(
+      React.createElement(ToolMarkdown, { content, streaming: true })
+    );
+
+    expect(globals.__toolMarkdownRenderCount).toBe(0);
+    expect(streamingHtml).toContain('aria-busy="true"');
+    expect(streamingHtml).toContain('**bold**');
+    expect(streamingHtml).toContain('&lt;script&gt;');
+    expect(streamingHtml).not.toContain('<strong>');
+    expect(streamingHtml).not.toContain('<table>');
+    expect(streamingHtml).not.toContain('<script>');
+
+    const completeHtml = renderToStaticMarkup(React.createElement(ToolMarkdown, { content }));
+
+    expect(globals.__toolMarkdownRenderCount).toBe(1);
+    expect(completeHtml).not.toContain('aria-busy=');
+    expect(completeHtml).toContain('<strong>bold</strong>');
+    expect(completeHtml).toContain('<table>');
+    expect(completeHtml).toContain('&lt;script&gt;');
+    expect(completeHtml).not.toContain('<script>');
   });
 });

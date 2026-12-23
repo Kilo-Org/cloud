@@ -1035,6 +1035,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: ${environment}
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main]
   callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main]
   events: [push, schedule, workflow_dispatch]
@@ -1053,6 +1054,56 @@ ${permissions}
         envSyncPolicy('production-env-sync', '[Kilo-Org/cloud]', '      actions_variables: write')
       )
     ).toEqual([]);
+    const bouncerEnvSyncPolicy = (
+      overrides: {
+        environments?: string;
+        secrets?: string;
+        dynamic?: string;
+      } = {}
+    ) =>
+      envSyncPolicy(
+        'production-env-sync',
+        '[Kilo-Org/bouncer]',
+        '      actions_variables: write',
+        overrides.secrets ?? '[]'
+      )
+        .replace('workload: ci-env-sync-github', 'workload: ci-bouncer-env-sync-github')
+        .replace(
+          'environments: [production]',
+          `environments: ${overrides.environments ?? '[production]'}`
+        )
+        .replace('repository: Kilo-Org/cloud', 'repository: Kilo-Org/bouncer')
+        .replace("repositoryId: '1145038391'", "repositoryId: '1395255492'")
+        .replace(
+          'callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main]',
+          'callerWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/sync-env-vars.yml@refs/heads/main]'
+        )
+        .replace(
+          /dynamic:[\s\S]*$/,
+          overrides.dynamic ??
+            `dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      actions_variables: write
+    maxPerHour: 12
+    maxPerRun: 2
+`
+        );
+    expect(problems(bouncerEnvSyncPolicy())).toEqual([]);
+    expect(problems(bouncerEnvSyncPolicy({ secrets: '[SOME_SECRET]' }))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(problems(bouncerEnvSyncPolicy({ dynamic: 'dynamic: []\n' }))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(problems(bouncerEnvSyncPolicy({ environments: '[production, development]' }))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(problems(bouncerEnvSyncPolicy().replace('  requireRefProtected: true\n', ''))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
     expect(
       problems(envSyncPolicy('production', '[Kilo-Org/cloud]', '      actions_variables: write'))
     ).toContain(

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import {
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   readlink,
@@ -11,7 +12,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -52,6 +53,21 @@ export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => 
 });
 
 export const releaseKeySetSchema = z.record(keyIdSchema, z.string().min(1));
+
+const pendingActivationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('release'),
+    version: z.string().min(1),
+    sha256: z.string().min(1),
+    target: z.string().min(1),
+    rollbackTarget: z.string().min(1).nullable(),
+  }),
+  z.object({
+    kind: z.literal('baked'),
+    rollbackTarget: z.string().min(1).nullable(),
+  }),
+]);
+type PendingActivation = z.infer<typeof pendingActivationSchema>;
 
 export type ProxyUpdateResult =
   | { status: 'baked' }
@@ -98,6 +114,51 @@ async function atomicSymlink(linkPath: string, target: string) {
   await rename(tmp, linkPath);
 }
 
+async function syncDirectory(directory: string) {
+  const dirHandle = await open(directory, 'r').catch(() => undefined);
+  if (dirHandle) {
+    await dirHandle.sync().catch(() => {});
+    await dirHandle.close().catch(() => {});
+  }
+}
+
+async function atomicWriteFile(path: string, contents: string, mode = 0o644) {
+  const directory = dirname(path);
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  const handle = await open(tmp, 'w', mode);
+  try {
+    await handle.writeFile(contents, 'utf8');
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+  try {
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+  await syncDirectory(directory);
+}
+
+async function readPendingActivation(path: string): Promise<PendingActivation | undefined> {
+  let raw: string;
+  try {
+    raw = (await readFile(path, 'utf8')).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  try {
+    return pendingActivationSchema.parse(JSON.parse(raw));
+  } catch {
+    throw new Error('Invalid pending proxy activation journal');
+  }
+}
+
 async function waitForReady(input: {
   readyFile: string;
   hasReadyMarker: (path: string) => Promise<boolean>;
@@ -141,8 +202,40 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const previousLink = join(deps.stateDir, 'previous');
   const failedFile = join(deps.stateDir, 'failed-sha256');
   const releasesDir = join(deps.stateDir, 'releases');
+  const pendingFile = join(deps.stateDir, 'pending-activation.json');
 
   await mkdir(releasesDir, { recursive: true, mode: 0o755 });
+  const writePendingActivation = async (pending: PendingActivation) => {
+    await atomicWriteFile(pendingFile, `${JSON.stringify(pending)}\n`);
+  };
+  const removePendingActivation = async () => {
+    await rm(pendingFile, { force: true });
+    await syncDirectory(deps.stateDir);
+  };
+  const rollbackToTarget = async (rollbackTarget: string | null) => {
+    if (rollbackTarget) {
+      await atomicSymlink(currentLink, rollbackTarget);
+    } else {
+      await rm(currentLink, { force: true });
+    }
+  };
+
+  // Complete any activation that was interrupted before readiness or rollback finished.
+  const pending = await readPendingActivation(pendingFile);
+  if (pending) {
+    await rollbackToTarget(pending.rollbackTarget);
+    if (pending.kind === 'release') {
+      await atomicWriteFile(failedFile, `${pending.sha256}\n`);
+    }
+    await rm(deps.readyFile, { force: true });
+    await deps.restartProxy();
+    await removePendingActivation();
+    if (pending.kind === 'baked') {
+      throw new Error('Baked proxy did not become ready; restored previous release');
+    }
+    return { status: 'rolled_back', version: pending.version, sha256: pending.sha256 };
+  }
+
   const raw = (await deps.readReleaseParameter())?.trim();
 
   const restartAndConfirmReady = async () => {
@@ -165,14 +258,20 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   if (!raw || raw === 'baked') {
     const existingTarget = await readSymlinkTarget(currentLink);
     if (!existingTarget) return { status: 'baked' };
+    await writePendingActivation({ kind: 'baked', rollbackTarget: existingTarget });
     await rm(currentLink, { force: true });
     if (await restartAndConfirmReady()) {
+      // Retire the journal as soon as readiness is confirmed so a crash during
+      // best-effort cleanup cannot roll back a healthy baked proxy.
+      await removePendingActivation();
       await rm(failedFile, { force: true });
+      await rm(previousLink, { force: true });
       return { status: 'reverted_to_baked' };
     }
     await atomicSymlink(currentLink, existingTarget);
     await rm(deps.readyFile, { force: true });
     await deps.restartProxy();
+    await removePendingActivation();
     throw new Error('Baked proxy did not become ready; restored previous release');
   }
 
@@ -212,8 +311,15 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const releaseDir = join(releasesDir, manifest.sha256);
   const releaseRelative = `releases/${manifest.sha256}`;
   const repairing = currentTarget === releaseRelative;
-  const previous = repairing ? await readSymlinkTarget(previousLink) : currentTarget;
-  const rollbackTarget = previous === releaseRelative ? undefined : previous;
+  const previousTarget = repairing ? await readSymlinkTarget(previousLink) : currentTarget;
+  const rollbackTarget = previousTarget === releaseRelative ? undefined : previousTarget;
+  const pendingForRelease: PendingActivation = {
+    kind: 'release',
+    version: manifest.version,
+    sha256: manifest.sha256,
+    target: releaseRelative,
+    rollbackTarget: rollbackTarget ?? null,
+  };
   await rm(stagingDir, { recursive: true, force: true });
   await mkdir(stagingDir, { recursive: true, mode: 0o755 });
   try {
@@ -222,17 +328,25 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await writeFile(join(stagingDir, 'version.txt'), `${manifest.version}\n`, { mode: 0o644 });
     await writeFile(join(stagingDir, 'sha256.txt'), `${manifest.sha256}\n`, { mode: 0o644 });
     await deps.checkSyntax(scriptPath);
-    if (repairing && existsSync(releaseDir)) {
-      // Never unlink the directory that current points at, even briefly.
-      await rename(join(stagingDir, 'version.txt'), join(releaseDir, 'version.txt'));
-      await rename(join(stagingDir, 'sha256.txt'), join(releaseDir, 'sha256.txt'));
-      await rename(scriptPath, join(releaseDir, 'stack-proxy.mjs'));
-      await rm(stagingDir, { recursive: true, force: true });
+    if (repairing) {
+      // The live release is about to be overwritten in place; persist the rollback plan first.
+      await writePendingActivation(pendingForRelease);
+      if (existsSync(releaseDir)) {
+        // Never unlink the directory that current points at, even briefly.
+        await rename(join(stagingDir, 'version.txt'), join(releaseDir, 'version.txt'));
+        await rename(join(stagingDir, 'sha256.txt'), join(releaseDir, 'sha256.txt'));
+        await rename(scriptPath, join(releaseDir, 'stack-proxy.mjs'));
+        await rm(stagingDir, { recursive: true, force: true });
+      } else {
+        await rename(stagingDir, releaseDir);
+      }
     } else {
       if (existsSync(releaseDir)) {
         await rm(releaseDir, { recursive: true, force: true });
       }
       await rename(stagingDir, releaseDir);
+      // Persist the rollback plan before swapping the live current symlink.
+      await writePendingActivation(pendingForRelease);
     }
   } catch (error) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
@@ -241,25 +355,31 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
 
   // Live update: swap current, restart only kilo-proxy.service and verify readiness.
   if (!repairing) {
-    if (currentTarget) await atomicSymlink(previousLink, currentTarget);
     await atomicSymlink(currentLink, releaseRelative);
   }
   const becameReady = await restartAndConfirmReady();
   if (becameReady) {
+    // Retire the journal as soon as readiness is confirmed so a crash during
+    // best-effort cleanup cannot roll back and blacklist the healthy release.
+    await removePendingActivation();
     await rm(failedFile, { force: true });
+    if (repairing) {
+      if (previousTarget === releaseRelative) await rm(previousLink, { force: true });
+    } else if (currentTarget) {
+      await atomicSymlink(previousLink, currentTarget);
+    } else {
+      await rm(previousLink, { force: true });
+    }
     await pruneOldReleases(deps.stateDir, [releaseRelative, rollbackTarget]);
     return { status: 'updated', version: manifest.version, sha256: manifest.sha256 };
   }
 
   // Automatic rollback to previous release (or baked image if there was no previous override).
-  await writeFile(failedFile, `${manifest.sha256}\n`, { mode: 0o644 });
-  if (rollbackTarget) {
-    await atomicSymlink(currentLink, rollbackTarget);
-  } else {
-    await rm(currentLink, { force: true });
-  }
+  await rollbackToTarget(rollbackTarget ?? null);
+  await atomicWriteFile(failedFile, `${manifest.sha256}\n`);
   await rm(deps.readyFile, { force: true });
   await deps.restartProxy();
+  await removePendingActivation();
   return { status: 'rolled_back', version: manifest.version, sha256: manifest.sha256 };
 }
 

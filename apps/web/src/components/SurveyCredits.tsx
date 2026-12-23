@@ -17,23 +17,25 @@ type SurveyCreditsProps = {
 
 export const SurveyCredits = async (props: SurveyCreditsProps) => {
   const { user } = props;
-  const isFlagEnabled = await isFeatureFlagEnabled('show-feedback-form', user.id);
 
-  if (!isFlagEnabled) return null;
   if (!has_used1usd_andHoldOrPayment(props).success) return null;
 
-  // Check if user has already completed the survey by checking credit_transactions
-  const existingSurveyCredit = await db
-    .select({ id: credit_transactions.id })
-    .from(credit_transactions)
-    .where(
-      and(
-        eq(credit_transactions.kilo_user_id, user.id),
-        eq(credit_transactions.credit_category, SURVEY_PROMOTIONAL_KEY)
+  const [isFlagEnabled, existingSurveyCredit] = await Promise.all([
+    isFeatureFlagEnabled('show-feedback-form', user.id),
+    // Check if user has already completed the survey by checking credit_transactions
+    db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, user.id),
+          eq(credit_transactions.credit_category, SURVEY_PROMOTIONAL_KEY)
+        )
       )
-    )
-    .limit(1);
+      .limit(1),
+  ]);
 
+  if (!isFlagEnabled) return null;
   if (existingSurveyCredit.length > 0) return null; //already completed the survey
 
   return (

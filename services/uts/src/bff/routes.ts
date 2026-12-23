@@ -256,10 +256,7 @@ async function mintSessionToken(
   }
   let revokeKid: string | undefined;
   const revokeKidParam = params.one(UTS_BROWSER_REVOKE_KID_PARAM);
-  if (revokeKidParam.status !== 'absent') {
-    if (scope.data !== UTS_KEYS_REVOKE_KID_SCOPE) {
-      return oauthError('invalid_request', 400, 'revoke_kid names no other scope');
-    }
+  if (scope.data === UTS_KEYS_REVOKE_KID_SCOPE) {
     if (revokeKidParam.status !== 'present' || typeof revokeKidParam.value !== 'string') {
       return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
     }
@@ -268,6 +265,8 @@ async function mintSessionToken(
       return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
     }
     revokeKid = parsedKid.data;
+  } else if (revokeKidParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'revoke_kid names no other scope');
   }
   const result = await deps.sessions(sessions =>
     sessions.mint({

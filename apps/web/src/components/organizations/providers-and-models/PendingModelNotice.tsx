@@ -16,11 +16,7 @@ export function PendingModelNotice({
           size="sm"
           variant="outline"
           disabled={isSaving}
-          onClick={event => {
-            // In the Models tab the notice sits inside the checkbox label.
-            event.preventDefault();
-            onKeepDisabled();
-          }}
+          onClick={onKeepDisabled}
         >
           Keep disabled
         </Button>

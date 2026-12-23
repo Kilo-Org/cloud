@@ -139,10 +139,13 @@ and [consumer operations](../../services/usage-ingest/README.md).
 
 Keep requested IDs, resolved targets and served models distinct. Only the
 requested ID grants free access; `resolveAdmissionModel` rejects a free alias
-with a known paid target. A bare unavailable ID blocks all variants, including
-`:free`; a suffixed entry matches variants containing those suffixes. Use the
-shared matcher in `@kilocode/worker-utils/unavailable-model-id`, not string
-equality or unconditional suffix removal.
+with a known paid target.
+
+**Deliberate decision: unavailable model entries match exact IDs.** A bare ID does
+not block its variants (`:free`, `:online`, etc.), and a suffixed entry blocks only
+that exact ID. This lets admins block a paid model while keeping its free variant,
+or the reverse. To block every variant, list each one. Do not strip suffixes or
+treat a bare entry as a wildcard.
 
 `disable_openrouter` and `data_region` govern Kilo-paid answer routes for
 enterprise organizations. BYOK, ChatGPT and Claude billing are exempt. Disabling

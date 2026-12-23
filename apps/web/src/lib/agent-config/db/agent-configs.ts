@@ -3,6 +3,7 @@ import { agent_configs } from '@kilocode/db/schema';
 import { eq, and, getTableColumns, sql, type SQLWrapper } from 'drizzle-orm';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import type { BranchExclusionConfig } from '@/lib/code-reviews/core/branch-exclusions';
+import { parseLegacyGitLabProjectId } from '@/lib/code-reviews/core/repository-selection';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureException } from '@sentry/nextjs';
@@ -898,16 +899,6 @@ export async function setAgentEnabledForOwner(
   };
 }
 
-function parseGitLabConfigProjectId(value: unknown): number | null {
-  const parsed =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
-        ? Number(value)
-        : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
 function removeGitLabProjectsFromConfig(
   config: unknown,
   removedProjectIds: readonly number[]
@@ -919,14 +910,14 @@ function removeGitLabProjectsFromConfig(
   const record = { ...(config as Record<string, unknown>) };
   if (Array.isArray(record.selected_repository_ids)) {
     record.selected_repository_ids = record.selected_repository_ids.filter(entry => {
-      const id = parseGitLabConfigProjectId(entry);
+      const id = parseLegacyGitLabProjectId(entry);
       return id === null || !removed.has(id);
     });
   }
   if (Array.isArray(record.manually_added_repositories)) {
     record.manually_added_repositories = record.manually_added_repositories.filter(entry => {
       if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return true;
-      const id = parseGitLabConfigProjectId((entry as Record<string, unknown>).id);
+      const id = parseLegacyGitLabProjectId((entry as Record<string, unknown>).id);
       return id === null || !removed.has(id);
     });
   }

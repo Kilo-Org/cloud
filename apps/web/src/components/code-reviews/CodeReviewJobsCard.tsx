@@ -1,6 +1,6 @@
 'use client';
 
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -354,7 +354,7 @@ export function CodeReviewJobsCard({
     }
   }
 
-  async function invalidateJobsList() {
+  const invalidateJobsList = useCallback(async () => {
     await queryClient.invalidateQueries({
       queryKey: organizationId
         ? trpc.codeReviews.listForOrganization.queryKey({
@@ -365,7 +365,11 @@ export function CodeReviewJobsCard({
           })
         : trpc.codeReviews.listForUser.queryKey({ limit: PAGE_SIZE, offset, platform }),
     });
-  }
+  }, [queryClient, organizationId, trpc, offset, platform]);
+
+  const handleStreamComplete = useCallback(() => {
+    void invalidateJobsList();
+  }, [invalidateJobsList]);
 
   async function handleManualJobCreated(data: {
     reviewId: string;
@@ -1039,13 +1043,7 @@ export function CodeReviewJobsCard({
 
                   {/* Streaming View (Expanded) */}
                   {isExpanded && canShowStream && (
-                    <CodeReviewStreamView
-                      reviewId={review.id}
-                      onComplete={() => {
-                        // Refetch reviews when complete
-                        window.location.reload();
-                      }}
-                    />
+                    <CodeReviewStreamView reviewId={review.id} onComplete={handleStreamComplete} />
                   )}
                 </div>
               );

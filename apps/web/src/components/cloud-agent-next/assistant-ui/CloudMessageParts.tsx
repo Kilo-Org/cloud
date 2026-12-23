@@ -18,9 +18,6 @@ import {
 } from '../part-content';
 import { MessageErrorBoundary } from '../MessageErrorBoundary';
 import { isPartStreaming, type Part } from '../types';
-import { getToolActivity } from '../toolCardUtils';
-import { getVisibleAssistantParts } from '../message-presentation';
-import { summarizeAgentWork } from '../shared-transcript-presentation';
 import { AgentWorkGroup } from './AgentWorkGroup';
 import { CloudToolRenderer } from './CloudToolRenderer';
 import {
@@ -105,31 +102,18 @@ export function CloudMessageParts({ collapseTools = false }: { collapseTools?: b
   const presentation = useCloudMessagePresentation();
   if (!collapseTools) return <MessagePrimitive.Parts>{renderCloudPart}</MessagePrimitive.Parts>;
 
-  const parts = getVisibleAssistantParts(presentation.parts.map(part => part.source));
-  const indices = new Map(parts.map((part, index) => [part, index]));
   return presentation.segments.map(segment => {
-    const content = segment.parts.map(part => {
-      const index = indices.get(part);
-      return index === undefined ? null : <CloudMessagePartByIndex key={part.id} index={index} />;
-    });
+    const content = segment.parts.map((part, partPosition) => (
+      <CloudMessagePartByIndex key={part.id} index={segment.partIndices[partPosition]} />
+    ));
     if (segment.type === 'chat') return <React.Fragment key={segment.id}>{content}</React.Fragment>;
-    const activePart = presentation.isStreaming
-      ? segment.parts.findLast(isPartStreaming)
-      : undefined;
-    const working = activePart !== undefined;
     return (
       <div key={segment.id} className="py-1">
         <AgentWorkGroup
-          scrollAnchorIds={segment.parts.map(part => part.id)}
-          summary={summarizeAgentWork(segment.parts, working)}
-          working={working}
-          activity={
-            activePart?.type === 'tool'
-              ? getToolActivity(activePart)
-              : working
-                ? 'Thinking'
-                : undefined
-          }
+          scrollAnchorIds={segment.scrollAnchorIds}
+          summary={segment.summary}
+          working={segment.working}
+          activity={segment.activity}
         >
           {content}
         </AgentWorkGroup>

@@ -1,4 +1,4 @@
-import { UTS_OAUTH_PROVIDERS } from '@kilocode/uts-contracts';
+import { UTS_SIGN_IN_PROVIDERS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { uniqueCookie } from './cookies';
 
@@ -11,7 +11,7 @@ import { uniqueCookie } from './cookies';
  */
 export const LAST_METHOD_COOKIE = '__Host-uts_last_method';
 
-const LastMethodSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email', 'passkey']);
+const LastMethodSchema = z.enum([...UTS_SIGN_IN_PROVIDERS, 'passkey']);
 export type LastMethod = z.infer<typeof LastMethodSchema>;
 
 const ONE_YEAR_SECONDS = 365 * 24 * 60 * 60;

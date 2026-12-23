@@ -1,23 +1,18 @@
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import templatesJson from '../datasets/probe-templates.json';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { promptText } from '../decider-prompt';
-import type { ProbeFamily } from './family';
+import { ProbeEndpointSchema, type ProbeFamily } from './family';
+
+export { ProbeEndpointSchema };
 
 const ProbeToolSchema = z.record(z.string(), z.unknown());
 
-export const ProbeEffortSchema = z.enum([
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+export const ProbeEffortSchema = z.enum(REASONING_EFFORTS);
 
 const ProbeTemplateSchema = z.object({
-  endpoint: z.enum(['chat', 'responses', 'anthropic']),
+  endpoint: ProbeEndpointSchema,
   // Exactly the schemas the CLI sent for this family at the captured CLI version.
   tools: z.array(ProbeToolSchema).min(1),
   systemRole: z.enum(['system', 'developer']),

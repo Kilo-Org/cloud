@@ -1269,14 +1269,7 @@ describe('read and token', () => {
       orgId: null,
       staff: { accountIds: new Set([accountId]) },
     });
-    expect(unbound).toMatchObject({
-      outcome: 'issued',
-      authTime: proofAuthTime,
-      amr: ['oauth', 'passkey'],
-    });
-    if (unbound.outcome === 'issued') {
-      expect(unbound.decisionBinding).toBeUndefined();
-    }
+    expect(unbound).toEqual({ outcome: 'step_up_required' });
 
     await owner.query(
       `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff:sts:secret-crud.manage'

@@ -3,15 +3,15 @@ import { admin_action_audit_logs, microdollar_usage_v2_backfill } from '@kilocod
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, sql } from 'drizzle-orm';
-import { buildMicrodollarUsageOrganizationIndexDefinition } from '@/lib/usage-partitions';
-import {
-  getUsageOrganizationIndexProgress,
-  prepareUsageOrganizationIndex,
-} from '@/lib/usage-v2-organization-indexes';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 
 const checkpoint = microdollar_usage_v2_backfill;
 const singleton = eq(checkpoint.singleton, true);
+const pacingChange = {
+  expected: { batchRows: 500, intervalMs: 5_000 },
+  expectedEnabled: false,
+  pacing: { batchRows: 2_125, intervalMs: 625 },
+} as const;
 
 async function adminCaller() {
   const user = await insertTestUser({ is_admin: true });
@@ -34,16 +34,10 @@ describe('admin.usageBackfill', () => {
       cursorAt: null,
       endAt: null,
       lastStartedAt: null,
-      indexesReady: expect.any(Number),
-      indexesTotal: expect.any(Number),
-      indexConflict: false,
       batchRows: 500,
       intervalMs: 5_000,
       maxBatches: 10,
     });
-    expect(initial.indexesTotal).toBeGreaterThan(0);
-    expect(initial.indexesReady).toBeLessThanOrEqual(initial.indexesTotal);
-
     await caller.setEnabled({ enabled: false, expectedState: 'unconfigured' });
     expect(await db.select().from(checkpoint)).toEqual([]);
 
@@ -59,180 +53,133 @@ describe('admin.usageBackfill', () => {
     });
   });
 
-  test('reports index preparation before settle delay and running once settled', async () => {
+  test('reports waiting until the cutoff is one hour old, then running', async () => {
     const caller = await adminCaller();
-    await db.insert(checkpoint).values({ end_at: sql`now() + interval '1 hour'` });
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2097_09 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2097-09-01 00:00:00+00') TO ('2097-10-01 00:00:00+00')`);
-    try {
-      const preparing = await caller.get();
-      expect(preparing.state).toBe('indexing');
-      expect(preparing.indexesReady).toBeLessThan(preparing.indexesTotal);
-      for (let n = preparing.indexesReady; n < preparing.indexesTotal; n++) {
-        expect(await prepareUsageOrganizationIndex(db)).toMatchObject({ action: 'create' });
-      }
-    } finally {
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2097_09`);
-    }
+    await db.insert(checkpoint).values({ end_at: sql`now() - interval '59 minutes'` });
     await expect(caller.get()).resolves.toMatchObject({ state: 'unsettled', enabled: true });
 
     await db
       .update(checkpoint)
-      .set({ end_at: sql`now() - interval '25 hours'` })
+      .set({ end_at: sql`now() - interval '1 hour'` })
       .where(singleton);
     await expect(caller.get()).resolves.toMatchObject({ state: 'running', enabled: true });
-  }, 30_000);
-
-  test('counts only compatible usable indexes on attached partitions', async () => {
-    const partition = 'microdollar_usage_v2_2099_03';
-    const index = buildMicrodollarUsageOrganizationIndexDefinition(partition, false);
-    const rollback = new Error('Roll back catalog test fixtures');
-    await expect(
-      db.transaction(async tx => {
-        const initial = await getUsageOrganizationIndexProgress(tx);
-        await tx.execute(sql`
-          CREATE TABLE ${sql.identifier(partition)} PARTITION OF microdollar_usage_v2
-          FOR VALUES FROM ('2099-03-01 00:00:00+00') TO ('2099-04-01 00:00:00+00')
-        `);
-        await tx.execute(sql`
-          CREATE INDEX ${sql.identifier(index.name)} ON ${sql.identifier(partition)} (created_at)
-        `);
-        await expect(getUsageOrganizationIndexProgress(tx)).resolves.toEqual({
-          indexesReady: initial.indexesReady,
-          indexesTotal: initial.indexesTotal + 1,
-          indexConflict: true,
-        });
-
-        await tx.execute(sql`DROP INDEX ${sql.identifier(index.name)}`);
-        await tx.execute(sql.raw(index.statement));
-        await expect(getUsageOrganizationIndexProgress(tx)).resolves.toEqual({
-          indexesReady: initial.indexesReady + 1,
-          indexesTotal: initial.indexesTotal + 1,
-          indexConflict: false,
-        });
-        throw rollback;
-      })
-    ).rejects.toBe(rollback);
   });
 
-  test('excludes invalid compatible indexes from readiness without reporting a conflict', async () => {
-    const partition = 'microdollar_usage_v2_2099_05';
-    const index = buildMicrodollarUsageOrganizationIndexDefinition(partition, false);
-    const rollback = new Error('Roll back invalid index catalog fixture');
-    await expect(
-      db.transaction(async tx => {
-        const initial = await getUsageOrganizationIndexProgress(tx);
-        await tx.execute(sql`
-          CREATE TABLE ${sql.identifier(partition)} PARTITION OF microdollar_usage_v2
-          FOR VALUES FROM ('2099-05-01 00:00:00+00') TO ('2099-06-01 00:00:00+00')
-        `);
-        await tx.execute(sql.raw(index.statement));
-        await tx.execute(sql`
-          UPDATE pg_catalog.pg_index
-          SET indisvalid = false
-          WHERE indexrelid = to_regclass(${`public.${index.name}`})
-        `);
-        await expect(getUsageOrganizationIndexProgress(tx)).resolves.toEqual({
-          indexesReady: initial.indexesReady,
-          indexesTotal: initial.indexesTotal + 1,
-          indexConflict: false,
-        });
-        throw rollback;
-      })
-    ).rejects.toBe(rollback);
-  });
-
-  test('reports indexing while an invalid compatible index awaits cleanup', async () => {
+  test('changes only pacing, preserves a manual pause and audits stale edits', async () => {
     const caller = await adminCaller();
-    await db.insert(checkpoint).values({ end_at: sql`now() - interval '25 hours'` });
-    const partition = 'microdollar_usage_v2_2099_06';
-    const index = buildMicrodollarUsageOrganizationIndexDefinition(partition, false);
-    try {
-      await db.execute(sql`
-        CREATE TABLE ${sql.identifier(partition)} PARTITION OF microdollar_usage_v2
-        FOR VALUES FROM ('2099-06-01 00:00:00+00') TO ('2099-07-01 00:00:00+00')
-      `);
-      await db.execute(sql.raw(index.statement));
-      await db.execute(sql`
-        UPDATE pg_catalog.pg_index
-        SET indisvalid = false
-        WHERE indexrelid = to_regclass(${`public.${index.name}`})
-      `);
-      await expect(caller.get()).resolves.toMatchObject({
-        state: 'indexing',
+    const [initial] = await db
+      .insert(checkpoint)
+      .values({
+        paused: true,
+        cursor_id: crypto.randomUUID(),
+        scanned: 800,
+        inserted: 750,
+        last_started_at: sql`now()`,
+      })
+      .returning();
+    await caller.setPacing(pacingChange);
+    await expect(caller.get()).resolves.toMatchObject({
+      ...pacingChange.pacing,
+      maxBatches: 80,
+      state: 'paused',
+      enabled: false,
+    });
+    await expect(
+      caller.setPacing({ ...pacingChange, pacing: { batchRows: 250, intervalMs: 10_000 } })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await db.select().from(checkpoint)).toEqual([
+      { ...initial, batch_rows: 2_125, interval_ms: 625 },
+    ]);
+    await expect(
+      caller.setEnabled({
         enabled: true,
-        indexConflict: false,
-      });
-    } finally {
-      await db.execute(sql`DROP TABLE IF EXISTS ${sql.identifier(partition)}`);
-    }
-  }, 30_000);
-
-  test('surfaces hard index conflicts and permits pausing but not resuming through them', async () => {
-    const caller = await adminCaller();
-    await db.insert(checkpoint).values({});
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2099_04 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2099-04-01 00:00:00+00') TO ('2099-05-01 00:00:00+00')`);
-    try {
-      await db.execute(
-        sql`CREATE INDEX microdollar_usage_v2_2099_04_org_numeric_created_at_idx ON microdollar_usage_v2_2099_04(cost)`
-      );
-      await expect(caller.get()).resolves.toMatchObject({ state: 'blocked', enabled: true });
-      await caller.setEnabled({ enabled: false, expectedState: 'blocked' });
-      await expect(caller.get()).resolves.toMatchObject({ state: 'blocked', enabled: false });
-      await expect(
-        caller.setEnabled({ enabled: true, expectedState: 'blocked' })
-      ).rejects.toMatchObject({ code: 'CONFLICT' });
-    } finally {
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2099_04`);
-    }
+        expectedState: 'paused',
+        expectedPacing: pacingChange.expected,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await caller.setEnabled({
+      enabled: true,
+      expectedState: 'paused',
+      expectedPacing: pacingChange.pacing,
+    });
+    await expect(caller.get()).resolves.toMatchObject({ ...pacingChange.pacing, enabled: true });
+    const audit = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.action, 'usage_backfill.set_pacing'));
+    expect(audit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          outcome: 'success',
+          metadata: expect.objectContaining(pacingChange),
+        }),
+        expect.objectContaining({
+          outcome: 'failure',
+          metadata: expect.objectContaining({ errorCode: 'CONFLICT' }),
+        }),
+      ])
+    );
   });
 
-  test('blocks first-time activation from unconfigured while an index conflict exists', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const { admin: adminApi } = await createSessionCallerForUser(admin.id);
-    const caller = adminApi.usageBackfill;
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2099_05 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2099-05-01 00:00:00+00') TO ('2099-06-01 00:00:00+00')`);
-    try {
-      await db.execute(
-        sql`CREATE INDEX microdollar_usage_v2_2099_05_org_numeric_created_at_idx ON microdollar_usage_v2_2099_05(cost)`
-      );
-      await expect(caller.get()).resolves.toMatchObject({
-        state: 'blocked',
-        enabled: false,
-        indexConflict: true,
-      });
+  test('rejects a paused edit after resume but allows a pause after a live pace change', async () => {
+    const caller = await adminCaller();
+    await db.insert(checkpoint).values({ paused: true, end_at: '2025-03-02T00:00:00Z' });
+    await caller.setEnabled({
+      enabled: true,
+      expectedState: 'paused',
+      expectedPacing: pacingChange.expected,
+    });
+    await expect(caller.setPacing(pacingChange)).rejects.toMatchObject({ code: 'CONFLICT' });
+    await caller.setPacing({ ...pacingChange, expectedEnabled: true });
+    await caller.setEnabled({
+      enabled: false,
+      expectedState: 'running',
+      expectedPacing: pacingChange.expected,
+    });
+    await expect(caller.get()).resolves.toMatchObject({ ...pacingChange.pacing, enabled: false });
+  });
+
+  test('does not configure or restart a backfill by saving pacing', async () => {
+    const caller = await adminCaller();
+    await expect(caller.setPacing(pacingChange)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await db.select().from(checkpoint)).toEqual([]);
+    const end = '2025-03-02T00:00:00Z';
+    const [complete] = await db
+      .insert(checkpoint)
+      .values({ cursor_at: end, end_at: end })
+      .returning();
+    await expect(caller.setPacing(pacingChange)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await db.select().from(checkpoint)).toEqual([complete]);
+  });
+
+  test('rejects invalid pacing on the server', async () => {
+    const caller = await adminCaller();
+    const [initial] = await db.insert(checkpoint).values({}).returning();
+    for (const pacing of [
+      { batchRows: 5_001, intervalMs: 1_000 },
+      { batchRows: 99, intervalMs: 1_000 },
+      { batchRows: 500.5, intervalMs: 1_000 },
+      { batchRows: 500, intervalMs: 499 },
+      { batchRows: 500, intervalMs: 10_001 },
+      { batchRows: 500, intervalMs: 500.5 },
+    ]) {
       await expect(
-        caller.setEnabled({ enabled: true, expectedState: 'unconfigured' })
-      ).rejects.toMatchObject({ code: 'CONFLICT' });
-      await expect(
-        caller.setEnabled({ enabled: true, expectedState: 'blocked' })
-      ).rejects.toMatchObject({ code: 'CONFLICT' });
-      expect(await db.select().from(checkpoint)).toEqual([]);
-      await caller.setEnabled({ enabled: false, expectedState: 'blocked' });
-      expect(await db.select().from(checkpoint)).toEqual([]);
-      const audit = await db
-        .select()
-        .from(admin_action_audit_logs)
-        .where(eq(admin_action_audit_logs.action, 'usage_backfill.set_enabled'));
-      expect(audit).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            actor_id: admin.id,
-            outcome: 'failure',
-            target_id: null,
-            metadata: expect.objectContaining({
-              enabled: true,
-              expectedState: 'unconfigured',
-              errorCode: 'CONFLICT',
-            }),
-          }),
-        ])
-      );
-    } finally {
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2099_05`);
+        caller.setPacing({ ...pacingChange, expectedEnabled: true, pacing })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     }
+    expect(await db.select().from(checkpoint)).toEqual([initial]);
+  });
+
+  test('allows correction but not resumption at a previously stored out-of-range pace', async () => {
+    const caller = await adminCaller();
+    await db.insert(checkpoint).values({ paused: true, interval_ms: 250 });
+    const expected = { batchRows: 500, intervalMs: 250 };
+    await expect(caller.get()).resolves.toMatchObject({ ...expected, maxBatches: null });
+    await expect(
+      caller.setEnabled({ enabled: true, expectedState: 'paused', expectedPacing: expected })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await caller.setPacing({ ...pacingChange, expected });
+    await expect(caller.get()).resolves.toMatchObject({ ...pacingChange.pacing, enabled: false });
   });
 
   test('preserves the checkpoint across pause and resume and returns only ISO progress fields', async () => {
@@ -262,11 +209,15 @@ describe('admin.usageBackfill', () => {
       lastStartedAt: '2025-03-01T23:02:03.456Z',
     });
 
-    await caller.setEnabled({ enabled: true, expectedState: 'paused' });
+    await caller.setEnabled({
+      enabled: true,
+      expectedState: 'paused',
+      expectedPacing: pacingChange.expected,
+    });
     expect(await db.select().from(checkpoint)).toEqual([initial]);
   });
 
-  test('rejects stale activation and active requests after a safety pause and audits both outcomes', async () => {
+  test('rejects stale activation and active requests after a manual pause and audits both outcomes', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const { admin: adminApi } = await createSessionCallerForUser(admin.id);
     const caller = adminApi.usageBackfill;
@@ -319,8 +270,8 @@ describe('admin.usageBackfill', () => {
       if (expectedState === 'paused') await db.insert(checkpoint).values({ paused: true });
       const caller = await adminCaller();
       const results = await Promise.allSettled([
-        caller.setEnabled({ enabled: true, expectedState }),
-        caller.setEnabled({ enabled: true, expectedState }),
+        caller.setEnabled({ enabled: true, expectedState, expectedPacing: pacingChange.expected }),
+        caller.setEnabled({ enabled: true, expectedState, expectedPacing: pacingChange.expected }),
       ]);
       expect(results).toEqual(
         expect.arrayContaining([
@@ -364,10 +315,35 @@ describe('admin.usageBackfill', () => {
     expect(await db.select().from(checkpoint)).toEqual([complete]);
   });
 
+  test('leaves an unpaused completed checkpoint disabled and terminal', async () => {
+    const caller = await adminCaller();
+    const end = '2025-03-02T00:00:00.000Z';
+    const [complete] = await db
+      .insert(checkpoint)
+      .values({ cursor_at: end, end_at: end, paused: false, scanned: 12, inserted: 11 })
+      .returning();
+    await expect(caller.get()).resolves.toMatchObject({
+      state: 'complete',
+      enabled: false,
+      cursorAt: end,
+      endAt: end,
+    });
+    await expect(
+      caller.setEnabled({ enabled: true, expectedState: 'complete' })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    await caller.setEnabled({ enabled: false, expectedState: 'complete' });
+    expect(await db.select().from(checkpoint)).toEqual([complete]);
+  });
+
   test('rejects non-admin reads and writes without creating a checkpoint', async () => {
     const user = await insertTestUser({ is_admin: false });
     const { admin } = await createSessionCallerForUser(user.id);
     await expect(admin.usageBackfill.get()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(admin.usageBackfill.setPacing(pacingChange)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
     await expect(
       admin.usageBackfill.setEnabled({ enabled: true, expectedState: 'unconfigured' })
     ).rejects.toMatchObject({

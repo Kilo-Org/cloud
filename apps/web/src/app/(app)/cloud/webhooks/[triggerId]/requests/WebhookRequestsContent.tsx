@@ -58,6 +58,23 @@ type WebhookRequestsContentProps = {
 
 type RequestStatus = 'captured' | 'inprogress' | 'success' | 'failed';
 
+const REQUESTS_POLL_INTERVAL_MS = 10_000;
+
+function getRequestsRefetchInterval(query: {
+  state: {
+    data?: readonly { processStatus: RequestStatus }[];
+    error: unknown;
+  };
+}): number | false {
+  if (query.state.error) return false;
+  const requests = query.state.data;
+  if (!requests || requests.length === 0) return false;
+  const hasActiveRequest = requests.some(
+    request => request.processStatus === 'captured' || request.processStatus === 'inprogress'
+  );
+  return hasActiveRequest ? REQUESTS_POLL_INTERVAL_MS : false;
+}
+
 /** Status badge configuration */
 const STATUS_CONFIG: Record<
   RequestStatus,
@@ -190,8 +207,9 @@ export function WebhookRequestsContent({
         })
   );
 
-  // Fetch requests with auto-refresh every 10 seconds. The admin query returns
-  // the server-side projection; the owner query returns raw captured requests.
+  // Fetch requests, refreshing every 10 seconds only while at least one request
+  // is still being processed. The admin query returns the server-side projection;
+  // the owner query returns raw captured requests.
   const {
     data: adminRequests,
     isLoading: isLoadingAdminRequests,
@@ -206,7 +224,7 @@ export function WebhookRequestsContent({
       { enabled: !!adminScope }
     ),
     refetchOnMount: 'always', // Always fetch fresh data on navigation
-    refetchInterval: 10000, // Auto-refresh every 10 seconds
+    refetchInterval: getRequestsRefetchInterval,
   });
   const {
     data: ownerRequests,
@@ -225,7 +243,7 @@ export function WebhookRequestsContent({
       { enabled: !adminScope }
     ),
     refetchOnMount: 'always', // Always fetch fresh data on navigation
-    refetchInterval: 10000, // Auto-refresh every 10 seconds
+    refetchInterval: getRequestsRefetchInterval,
   });
 
   const adminQueryActive = !!adminScope;

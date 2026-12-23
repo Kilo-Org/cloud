@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
-import { Plus, Search, Check, X, RefreshCw } from 'lucide-react';
+import { Plus, Check, X, RefreshCw } from 'lucide-react';
 import {
   useModelStatsList,
   useUpdateModel,
@@ -23,6 +23,7 @@ import {
   useBustModelStatsCache,
 } from '@/app/admin/api/model-stats/hooks';
 import AdminPage from '@/app/admin/components/AdminPage';
+import { UserSearchInput } from './UserSearchInput';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import {
   Dialog,
@@ -82,13 +83,14 @@ export function ModelStatsTable() {
 
   const handleSearchChange = useCallback(
     (searchTerm: string) => {
+      if (searchTerm === currentSearch) return;
       updateUrl({
         search: searchTerm,
         page: '1',
         limit: currentPageSize.toString(),
       });
     },
-    [currentPageSize, updateUrl]
+    [currentPageSize, currentSearch, updateUrl]
   );
 
   const handlePageChange = useCallback(
@@ -292,13 +294,12 @@ export function ModelStatsTable() {
           </div>
         )}
         <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <Search className="text-muted-foreground absolute top-2.5 left-2 h-4 w-4" />
-            <Input
+          <div className="flex-1">
+            <UserSearchInput
               placeholder="Search by name, OpenRouter ID, or slug..."
               value={currentSearch}
-              onChange={e => handleSearchChange(e.target.value)}
-              className="pl-8"
+              onChange={handleSearchChange}
+              isLoading={isLoading}
             />
           </div>
         </div>

@@ -1,16 +1,19 @@
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { ServiceAccountsManager } from '@/components/organizations/ServiceAccountsManager';
-import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
+import type { AuthorizedOrgData } from '@/lib/organizations/organization-auth';
 
-async function ServiceAccountsWithSession({ organizationId }: { organizationId: string }) {
-  const access = await getAuthorizedOrgContext(organizationId, ['owner', 'admin'], {
-    membershipOnly: true,
-    surface: 'server-component',
-  });
-  const sessionRef = access.success
-    ? await getCredentialCardReference(access.data.user.id, access.data)
-    : null;
+async function ServiceAccountsWithSession({
+  organizationId,
+  auth,
+}: {
+  organizationId: string;
+  auth: AuthorizedOrgData;
+}) {
+  const sessionRef =
+    auth.access.kind === 'member' && (auth.access.role === 'owner' || auth.access.role === 'admin')
+      ? await getCredentialCardReference(auth.user.id, auth)
+      : null;
   return <ServiceAccountsManager organizationId={organizationId} sessionRef={sessionRef} />;
 }
 
@@ -22,9 +25,9 @@ export default async function OrganizationServiceAccountsPage({
   return (
     <OrganizationByPageLayout
       params={params}
-      render={({ role, organization }) =>
+      render={({ role, organization, auth }) =>
         role === 'owner' || role === 'admin' ? (
-          <ServiceAccountsWithSession organizationId={organization.id} />
+          <ServiceAccountsWithSession organizationId={organization.id} auth={auth} />
         ) : (
           <div className="rounded-md border p-6 text-sm text-muted-foreground">
             Only organization owners and admins can manage service accounts.

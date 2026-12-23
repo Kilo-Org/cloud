@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
+import type { toast as SonnerToast } from 'sonner';
 import {
   getSandboxAllocationRequest,
   type SandboxAllocation,
@@ -503,9 +504,11 @@ function expectSubmittedSandboxAllocationToBeOmitted(
 }
 
 let TriggerForm!: typeof TriggerFormComponent;
+let toast!: typeof SonnerToast;
 
 beforeAll(async () => {
   ({ TriggerForm } = await import('./TriggerForm'));
+  ({ toast } = await import('sonner'));
 });
 
 describe('TriggerForm variants', () => {
@@ -1637,5 +1640,42 @@ describe('TriggerForm save and invoke', () => {
     act(() => root?.unmount());
     const create = render({ mode: 'create', initialData: initialData('high', 'scheduled') });
     expect(create.container.textContent).not.toContain('Save and invoke now');
+  });
+
+  it('flushes a pending body schema edit and submits the latest valid schema', () => {
+    const updatedSchema = {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+      additionalProperties: false,
+    };
+    const mounted = render({
+      initialData: { ...initialData('high', 'webhook'), bodySchema: { type: 'object' } },
+    });
+    const bodySchema = mounted.container.querySelector('#bodySchema');
+    if (bodySchema?.tagName !== 'TEXTAREA') throw new Error('body schema field missing');
+
+    changeValue(bodySchema as HTMLTextAreaElement, JSON.stringify(updatedSchema));
+    submit(mounted.container);
+
+    expect(mounted.onSubmit).toHaveBeenCalledTimes(1);
+    expect(mounted.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ bodySchema: updatedSchema })
+    );
+  });
+
+  it('blocks submission when a pending body schema edit is invalid', () => {
+    jest.mocked(toast.error).mockClear();
+    const mounted = render({
+      initialData: { ...initialData('high', 'webhook'), bodySchema: { type: 'object' } },
+    });
+    const bodySchema = mounted.container.querySelector('#bodySchema');
+    if (bodySchema?.tagName !== 'TEXTAREA') throw new Error('body schema field missing');
+
+    changeValue(bodySchema as HTMLTextAreaElement, '{ invalid');
+    submit(mounted.container);
+
+    expect(mounted.onSubmit).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
   });
 });

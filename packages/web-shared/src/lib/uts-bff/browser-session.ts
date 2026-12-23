@@ -9,6 +9,7 @@ import {
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
   firstPartyClient,
@@ -476,9 +477,10 @@ async function mintSessionToken(
   ) {
     rejectedClaim = 'cloud_session';
   } else if (
-    input.target.revokeKid !== undefined &&
-    claims.decision_binding !== undefined &&
-    (claims.decision_binding.action !== 'revoke_kid' ||
+    (input.target.scope === UTS_KEYS_REVOKE_KID_SCOPE || input.target.revokeKid !== undefined) &&
+    (input.target.revokeKid === undefined ||
+      claims.decision_binding === undefined ||
+      claims.decision_binding.action !== 'revoke_kid' ||
       claims.decision_binding.kid !== input.target.revokeKid)
   ) {
     rejectedClaim = 'decision_binding';

@@ -873,38 +873,6 @@ describe('public custom router decide', () => {
     expect(decision.entry).toEqual({ kind: 'gateway', model: altModel });
   });
 
-  it('filters variant-suffixed candidates covered by a bare unavailable entry', async () => {
-    const variantModel = 'openai/gpt-5-mini:free';
-    capabilityRows.set(variantModel, {
-      inputModalities: new Set(['text']),
-      contextLength: 128_000,
-      isActive: true,
-    });
-    findCustomRouter.mockResolvedValue(
-      customRouter({
-        entries: [sonnet, { kind: 'gateway', model: variantModel }],
-      })
-    );
-    customTable = table({
-      [ROUTE]: [
-        { model: SONNET, accuracy: 0.9, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
-        {
-          model: variantModel,
-          accuracy: 0.95,
-          avgCostUsd: 0.01,
-          meetsThreshold: true,
-          variant: null,
-        },
-      ],
-    });
-    findConfiguredUnavailableModelIds.mockResolvedValue(['openai/gpt-5-mini']);
-    const { decision } = await decisionOf(
-      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
-    );
-    expect(decision.model).toBe(SONNET);
-    expect(decision.entry).toEqual({ kind: 'gateway', model: SONNET });
-  });
-
   it('serves the live alias with the fallback marker when the pinned target retired', async () => {
     findServingCustomRouter.mockResolvedValue(servingSnapshot());
     retiredPin();

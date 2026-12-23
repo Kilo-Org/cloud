@@ -294,6 +294,81 @@ describe('commitsByMessageAnchor', () => {
       [second],
     ]);
   });
+
+  function countMessageInfoReads(messages: StoredMessage[]): () => number {
+    let reads = 0;
+    for (const message of messages) {
+      const info = message.info;
+      Object.defineProperty(message, 'info', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads++;
+          return info;
+        },
+      });
+    }
+    return () => reads;
+  }
+
+  it('returns a fresh empty map without reading messages when there are no commits', () => {
+    const unreadable = {} as StoredMessage;
+    Object.defineProperty(unreadable, 'info', {
+      get() {
+        throw new Error('messages should not be scanned for an empty commit list');
+      },
+    });
+    const messages = Object.freeze([unreadable]);
+
+    const first = commitsByMessageAnchor(messages, []);
+    const second = commitsByMessageAnchor(messages, []);
+
+    expect(first).toEqual(new Map());
+    expect(second).toEqual(new Map());
+    expect(first).not.toBe(second);
+  });
+
+  it('parses each commit timestamp once before sorting', () => {
+    const originalParse = Date.parse;
+    let parseCount = 0;
+    const parseSpy = jest.spyOn(Date, 'parse').mockImplementation((value: string) => {
+      parseCount++;
+      return originalParse(value);
+    });
+    const commits = Array.from({ length: 5 }, (_, index) => ({
+      ...commit,
+      commitHash: index.toString(16).padStart(40, '0'),
+      committedAt: `2026-09-0${5 - index}T10:00:00Z`,
+    }));
+
+    try {
+      const anchors = commitsByMessageAnchor([assistantMessage(commit.messageId)], commits);
+      expect(anchors.get(commit.messageId)).toHaveLength(commits.length);
+      expect(parseCount).toBe(commits.length);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('bounds message reads when resolving many user-anchored commits', () => {
+    const messages: StoredMessage[] = [user];
+    for (let index = 0; index < 200; index++) {
+      messages.push(assistantMessage(`other-${index}`, { parentID: 'other-user' }));
+    }
+    const commits = Array.from({ length: 40 }, (_, index) => ({
+      ...commit,
+      commitHash: index.toString(16).padStart(40, '0'),
+      messageId: user.info.id,
+      userMessageId: user.info.id,
+      committedAt: `2026-09-01T10:00:${String(index).padStart(2, '0')}Z`,
+    }));
+    const reads = countMessageInfoReads(messages);
+
+    const anchors = commitsByMessageAnchor(messages, commits);
+
+    expect(anchors.get(user.info.id)).toHaveLength(commits.length);
+    expect(reads()).toBeLessThanOrEqual(messages.length * 2 + commits.length * 8);
+  });
 });
 
 describe('commit summary suppression', () => {

@@ -9,7 +9,12 @@ import {
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_USER_CUSTOM_ROUTER_SLUG,
 } from '@kilocode/app-shared/organizations/model-access';
-import { isVirtualAutoModelId } from './virtual-auto-model';
+import {
+  ALIAS_MODEL_PREFIX,
+  CLIENT_CANDIDATE_PREFIX,
+  isConcreteModelId,
+  isVirtualAutoModelId,
+} from './virtual-auto-model';
 import { BenchmarkProfileFailureClassSchema, BenchmarkProfileFailureSchema } from './benchmark';
 
 // ADR 0005: docs/adr/0005-custom-auto-routers.md
@@ -81,7 +86,7 @@ function addReservedSlugIssue(scope: OwnerType, slug: string, ctx: z.RefinementC
 }
 
 const ModelIdSchema = z.string().trim().min(1);
-export const CLIENT_CANDIDATE_PREFIX = 'client:';
+export { ALIAS_MODEL_PREFIX, CLIENT_CANDIDATE_PREFIX } from './virtual-auto-model';
 // Provider IDs must not contain '/': the entry key splits at the first '/'.
 const ClientProviderIdSchema = z
   .string()
@@ -365,18 +370,12 @@ function stripServingPin(entry: CustomRouterEntry): CustomRouterEntry {
 
 /**
  * An alias is a `~` model id whose target moves. A stored target is concrete: it is neither
- * another alias nor a reserved `kilo-auto/` model. `storedAliasTarget` in the gateway and the
- * benchmark's catalog resolution apply the same rule, so both sides of a dispatch agree on when a
- * target is unproven.
+ * another alias, a client candidate, nor a reserved `kilo-auto/` model. `storedAliasTarget` in the
+ * gateway and the benchmark's catalog resolution apply the same rule, so both sides of a dispatch
+ * agree on when a target is unproven.
  */
-export const ALIAS_MODEL_PREFIX = '~';
-
 export function isConcreteAliasTarget(target: string): boolean {
-  return (
-    !target.startsWith(ALIAS_MODEL_PREFIX) &&
-    !target.startsWith(CLIENT_CANDIDATE_PREFIX) &&
-    !isVirtualAutoModelId(target)
-  );
+  return isConcreteModelId(target);
 }
 
 /**

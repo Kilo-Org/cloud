@@ -229,18 +229,95 @@ describe('delegated exchange statements', () => {
     expect(queries.some(query => /for update of "client"/.test(query.text))).toBe(false);
   });
 
-  it('skips the shared subject lock when the caller already holds it', async () => {
+  it('skips the shared subject lock and inline authority fence probes when both flags are set', async () => {
+    const { db, queries } = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(
+      exchangeDelegated(db, input, authority, undefined, undefined, {
+        subjectLocked: true,
+        authorityFenceChecked: true,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(queries).toHaveLength(3);
+    expect(queries.some(isLock)).toBe(false);
+    expect(isGrantSelect(queries[0])).toBe(true);
+    expect(queries[0].text).not.toContain('uts.authority_holds');
+    expect(queries[0].text).not.toContain('uts.subject_operations');
+    expect(isRevocations(queries[1])).toBe(true);
+    expect(isAudit(queries[2])).toBe(true);
+  });
+
+  it('keeps the subject lock and authority fence probes when authorityFenceChecked is set without subjectLocked', async () => {
+    const { db, queries } = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(
+      exchangeDelegated(db, input, authority, undefined, undefined, {
+        authorityFenceChecked: true,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(queries).toHaveLength(4);
+    expect(isLock(queries[0])).toBe(true);
+    expect(isGrantSelect(queries[1])).toBe(true);
+    expect(queries[1].text).toContain('uts.authority_holds');
+    expect(queries[1].text).toContain('uts.subject_operations');
+  });
+
+  it('reacquires the subject lock and authority fence probes when subjectLocked is set without authorityFenceChecked', async () => {
     const { db, queries } = database(query =>
       isGrantSelect(query) ? grantRows(liveGrant) : undefined
     );
     await expect(
       exchangeDelegated(db, input, authority, undefined, undefined, { subjectLocked: true })
     ).resolves.toMatchObject({ outcome: 'issued' });
-    expect(queries).toHaveLength(3);
-    expect(queries.some(isLock)).toBe(false);
+    expect(queries).toHaveLength(4);
+    expect(isLock(queries[0])).toBe(true);
+    expect(isGrantSelect(queries[1])).toBe(true);
+    expect(queries[1].text).toContain('uts.authority_holds');
+    expect(queries[1].text).toContain('uts.subject_operations');
+  });
+
+  it('runs a custom isRevoked check after the grant row lock instead of querying revocations', async () => {
+    let grantLocked = false;
+    const { db, queries } = database(query => {
+      if (isGrantSelect(query)) {
+        grantLocked = true;
+        return grantRows(liveGrant);
+      }
+      return undefined;
+    });
+    let sawGrantLock = false;
+    await expect(
+      exchangeDelegated(db, input, authority, undefined, undefined, {
+        subjectLocked: true,
+        authorityFenceChecked: true,
+        isRevoked: async () => {
+          sawGrantLock = grantLocked;
+          return false;
+        },
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(sawGrantLock).toBe(true);
+    expect(queries.some(isRevocations)).toBe(false);
+    expect(queries).toHaveLength(2);
     expect(isGrantSelect(queries[0])).toBe(true);
-    expect(isRevocations(queries[1])).toBe(true);
-    expect(isAudit(queries[2])).toBe(true);
+    expect(isAudit(queries[1])).toBe(true);
+  });
+
+  it('refuses when the custom isRevoked check reports a revocation', async () => {
+    const { db, queries } = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(
+      exchangeDelegated(db, input, authority, undefined, undefined, {
+        subjectLocked: true,
+        authorityFenceChecked: true,
+        isRevoked: async () => true,
+      })
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+    expect(queries.some(isRevocations)).toBe(false);
+    expect(queries.some(isClaim)).toBe(true);
   });
 
   it('does not probe organization fences on a personal exchange', async () => {

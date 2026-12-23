@@ -25,6 +25,10 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
+import {
+  ENDED_KILO_PASS_STREAK_MONTHS,
+  getEndedKiloPassStreakFields,
+} from '@/lib/kilo-pass/subscription-accounting';
 
 const MAX_RECONCILIATION_ATTEMPTS = 5;
 const RECONCILIATION_RETRY_BASE_DELAY_MS = 25;
@@ -146,10 +150,8 @@ export async function handleKiloPassSubscriptionEvent(params: {
         });
         const wasDuplicateDelivery = priorAudit !== undefined;
 
-        const wasEnded = existing ? isStripeSubscriptionEnded(existing.status) : false;
         const isNowEnded =
           isStripeSubscriptionEnded(stripeStatus) || currentSubscription.ended_at != null;
-        const transitionedToEnded = !wasEnded && isNowEnded;
         const hasProviderEndedAt =
           currentSubscription.ended_at != null || currentSubscription.canceled_at != null;
         // The column reads back in PostgreSQL text form, so normalize before comparing.
@@ -181,6 +183,7 @@ export async function handleKiloPassSubscriptionEvent(params: {
           existing.status === stripeStatus &&
           existing.cancel_at_period_end === currentSubscription.cancel_at_period_end &&
           existingEndedAtIso === endedAt &&
+          (!isNowEnded || existing.current_streak_months === ENDED_KILO_PASS_STREAK_MONTHS) &&
           existing.payment_provider === KiloPassPaymentProvider.Stripe &&
           existing.provider_subscription_id === eventSubscription.id;
 
@@ -204,7 +207,7 @@ export async function handleKiloPassSubscriptionEvent(params: {
               set: {
                 ...baseValues,
                 ended_at: endedAt,
-                ...(transitionedToEnded ? { current_streak_months: 0 } : {}),
+                ...(isNowEnded ? getEndedKiloPassStreakFields() : {}),
                 payment_provider: KiloPassPaymentProvider.Stripe,
                 provider_subscription_id: eventSubscription.id,
               },

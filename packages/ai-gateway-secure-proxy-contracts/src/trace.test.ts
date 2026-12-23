@@ -40,8 +40,17 @@ describe('validateTracestate', () => {
     ['a single entry', 'congo=t61rcWkgMzE'],
     ['multiple entries', 'congo=t61rcWkgMzE,rojo=00f067aa0ba902b7'],
     ['512 printable ASCII bytes', 'a'.repeat(512)],
+    ['space (0x20)', 'vendor=a b'],
+    ['tilde (0x7e)', 'vendor=~'],
   ])('accepts %s', (_description, value) => {
     expect(validateTracestate(value)).toBe(value);
+  });
+
+  it('enforces the exact printable-ASCII boundaries', () => {
+    expect(validateTracestate('vendor=a b')).toBe('vendor=a b');
+    expect(validateTracestate('vendor=~')).toBe('vendor=~');
+    expect(validateTracestate('vendor=a\u001fb')).toBeUndefined();
+    expect(validateTracestate('vendor=a\u007fb')).toBeUndefined();
   });
 
   it.each([
@@ -53,6 +62,8 @@ describe('validateTracestate', () => {
     ['control character', 'evil=1\u0000'],
     ['non-ASCII', 'vendor=值的'],
     ['tab', 'vendor=\t1'],
+    ['unit separator (0x1f)', 'vendor=a\u001fb'],
+    ['DEL (0x7f)', 'vendor=a\u007fb'],
   ] as const)('rejects %s', (_description, value) => {
     expect(validateTracestate(value)).toBeUndefined();
   });

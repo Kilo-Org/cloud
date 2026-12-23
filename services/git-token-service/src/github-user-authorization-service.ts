@@ -436,8 +436,10 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
 
   /**
    * Re-reads the authorization row and signs untouched commit bytes only when
-   * every sealed value still matches. The capability is the sole source of the
-   * identity tuple: the caller supplies no user, authorization, or revision.
+   * every supplied identity value still matches. The caller passes the identity
+   * tuple (kilo user, GitHub user, authorization, connection generation, and signing key version);
+   * `GitCommitSigningRPCEntrypoint` decodes the sealed capability and derives
+   * that tuple before calling this method.
    */
   async signCommitForUser(params: {
     kiloUserId: string;

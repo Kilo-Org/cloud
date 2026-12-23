@@ -185,7 +185,7 @@ changes. Do not use v2 as a read fallback.
 - Use **Gateway → Monitoring → Usage backfill** (`/admin/gateway?tab=usage-backfill`)
   to enable, pause or resume the cron. First enable creates the checkpoint on
   the primary. The cron copies from March 1,
-  2025 up to **but not including December 23, 2026 UTC**, once the cutoff is 24 hours old.
+  2025 up to **but not including December 23, 2026 UTC**, once the cutoff is one hour old.
 - Only an operator changes `paused`. Unhealthy or missing replica probes,
   ≥5 s replay lag, ≥32 MiB replay backlog or ≥1.5M inserts since vacuum on any
   v2 leaf end the current run. A replica disabled for reads still receives WAL, so

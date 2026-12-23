@@ -13,7 +13,7 @@ import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-bac
 // Change only by review after observing freeze cycles. See packages/db/AGENTS.md.
 export const BATCH_ROWS = 500;
 export const MIN_START_INTERVAL_MS = 5_000;
-export const SETTLE_INTERVAL = sql`interval '24 hours'`;
+export const SETTLE_INTERVAL = sql`interval '1 hour'`;
 const RUN_BUDGET_MS = 50_000;
 export const MAX_BATCHES = Math.ceil(RUN_BUDGET_MS / MIN_START_INTERVAL_MS);
 

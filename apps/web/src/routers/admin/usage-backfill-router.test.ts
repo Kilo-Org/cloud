@@ -48,14 +48,14 @@ describe('admin.usageBackfill', () => {
     });
   });
 
-  test('reports the settle delay and running once settled', async () => {
+  test('reports waiting until the cutoff is one hour old, then running', async () => {
     const caller = await adminCaller();
-    await db.insert(checkpoint).values({ end_at: sql`now() + interval '1 hour'` });
+    await db.insert(checkpoint).values({ end_at: sql`now() - interval '59 minutes'` });
     await expect(caller.get()).resolves.toMatchObject({ state: 'unsettled', enabled: true });
 
     await db
       .update(checkpoint)
-      .set({ end_at: sql`now() - interval '25 hours'` })
+      .set({ end_at: sql`now() - interval '1 hour'` })
       .where(singleton);
     await expect(caller.get()).resolves.toMatchObject({ state: 'running', enabled: true });
   });

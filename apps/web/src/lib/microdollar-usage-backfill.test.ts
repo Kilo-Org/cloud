@@ -487,15 +487,25 @@ describe('backfillUsageBatch', () => {
     expect(rows[0].mismatches).toBe(0);
   });
 
-  test('honors the shared pace, a concurrent checkpoint lock and the settle delay', async () => {
+  test('honors the shared pace and a concurrent checkpoint lock', async () => {
     await db.transaction(async tx => {
       await tx.execute(sql`SELECT FROM microdollar_usage_v2_backfill FOR UPDATE`);
       expect(await backfillUsageBatch(db)).toEqual({ status: 'busy' });
     });
     await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = now()`);
     expect(await backfillUsageBatch(db)).toMatchObject({ status: 'throttled' });
-    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET end_at = now()`);
+  });
+
+  test('waits until the cutoff is one hour old before copying historical rows', async () => {
+    await db.insert(microdollar_usage).values(usage());
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET end_at = now() - interval '59 minutes'`
+    );
     expect(await backfillUsageBatch(db)).toEqual({ status: 'unsettled' });
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET end_at = now() - interval '1 hour'`
+    );
+    await runFinalBatch(1);
   });
 
   test('a completed checkpoint is terminal even if it was also paused', async () => {

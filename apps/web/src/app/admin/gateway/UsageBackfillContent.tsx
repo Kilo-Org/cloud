@@ -31,7 +31,7 @@ const states = {
   unsettled: {
     label: 'Waiting',
     variant: 'secondary',
-    help: 'Copying starts 24 hours after the exclusive cutoff to allow late records to arrive.',
+    help: 'Copying starts one hour after the exclusive cutoff to allow late records to arrive.',
   },
   running: {
     label: 'Enabled',

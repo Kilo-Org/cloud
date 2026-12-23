@@ -95,7 +95,7 @@ describe('issueRuntimeHandle sandbox session key validation', () => {
 });
 
 const REQUEST_TIME = '2026-12-23T00:00:00.000Z';
-const GRANT_EXPIRY = '2027-01-15T08:00:00.000Z';
+const GRANT_EXPIRY = '2027-01-15T09:00:00.000Z';
 const GRANT_EXPIRY_EPOCH = 1_800_003_600;
 
 function normalized(query: Query) {

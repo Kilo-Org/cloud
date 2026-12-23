@@ -49,6 +49,7 @@ export const MONITORED_JOBS: readonly MonitoredJob[] = [
   { jobName: 'web.cleanup_api_request_log', maxGapMinutes: HOURLY },
   { jobName: 'web.cleanup_auth_audit_logs', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_bot_requests', maxGapMinutes: DAILY },
+  { jobName: 'web.cleanup_code_indexing_search', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_device_auth', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_environment_setup_runs', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_mcp_connect_events', maxGapMinutes: DAILY },

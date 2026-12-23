@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
+  LATENCY_INGEST_AUDIENCE,
+  LATENCY_INGEST_DEVELOPMENT_ORIGIN,
+  LATENCY_INGEST_PRODUCTION_ORIGIN,
+} from './latency-ingest';
+import {
   AI_ATTRIBUTION_AUDIENCE,
   AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
@@ -134,7 +139,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
     [EVENT_SERVICE_PRODUCTION_ORIGIN]: 'event-service',
-    'https://latency.kiloapps.io': 'latency-ingest',
+    [LATENCY_INGEST_PRODUCTION_ORIGIN]: LATENCY_INGEST_AUDIENCE,
     'https://chat.kiloapps.io': 'kilo-chat',
     'https://ingest.kilosessions.ai': 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
@@ -156,7 +161,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',
     'http://localhost:8809': 'event-service',
-    'http://localhost:8816': 'latency-ingest',
+    [LATENCY_INGEST_DEVELOPMENT_ORIGIN]: LATENCY_INGEST_AUDIENCE,
     'http://localhost:8808': 'kilo-chat',
     'http://localhost:8821': 'session-ingest',
     'http://localhost:8818': 'user-data-export',

@@ -8,6 +8,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
   resourceOfAudience,
   resourceOriginOf,
   SESSION_INGEST_DIFF_SCOPE,
@@ -35,7 +36,7 @@ export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
  * The client latency telemetry write: the ingest Worker verifies it, so the app sends a token
  * issued for the latency resource rather than a Kilo API identity bearer.
  */
-export const LATENCY_INGEST_SCOPE = 'latency-ingest:telemetry.write';
+export const LATENCY_INGEST_SCOPE = LATENCY_INGEST_TELEMETRY_WRITE_SCOPE;
 /**
  * The native sync client exchanges this scope at the Session Sync origin
  * (`POST /v1/auth/exchange`). The token is personal: the organization-bound exchange needs a

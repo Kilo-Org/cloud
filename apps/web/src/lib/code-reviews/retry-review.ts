@@ -11,7 +11,10 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
-import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
+import {
+  isLocalKiloManualCodeReview,
+  type CodeReviewTerminalReason,
+} from '@kilocode/db/schema-types';
 import { getAgentConfigForOwner, type AgentConfigRow } from '@/lib/agent-config/db/agent-configs';
 import {
   getCodeReviewActionRequiredCopy,
@@ -230,7 +233,7 @@ async function getRetryRefusal(
   if (review.terminal_reason === 'superseded') return 'superseded';
 
   const manualConfig = getManualCodeReviewConfig(review);
-  if (manualConfig?.outputMode === 'kilo' && !isLocalCodeReviewDevelopmentEnabled()) {
+  if (isLocalKiloManualCodeReview(manualConfig) && !isLocalCodeReviewDevelopmentEnabled()) {
     return 'local_development_only';
   }
   if (manualConfig) return null;

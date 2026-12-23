@@ -9,6 +9,7 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organizat
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
@@ -341,7 +342,10 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       },
     });
     const tenant: HostedTenant = { organizationId: org ?? null };
-    if (!stream) return { userId, token: control.token, tenant, bindStream: undefined };
+    if (!stream) {
+      observeUserAuth('cloud-agent-next', 'hosted_cli', 'uts');
+      return { userId, token: control.token, tenant, bindStream: undefined };
+    }
     const liveAccess = throttledLiveAccess(async () => {
       try {
         const [liveAccount, orgAccess] = await Promise.all([
@@ -365,6 +369,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       issuedAt: decision.claims.iat,
       kid,
     };
+    observeUserAuth('cloud-agent-next', 'hosted_cli', 'uts');
     return {
       userId,
       token: control.token,

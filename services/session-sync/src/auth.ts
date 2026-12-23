@@ -24,6 +24,7 @@ import {
   admitsInteractiveOrganizationCredentialFromRow,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -748,6 +749,7 @@ async function exchangeRequest(
       .setExpirationTime(exp)
       .sign(new TextEncoder().encode(grantSecret));
 
+    observeUserAuth('session-sync', 'grants.exchange', credential.kind);
     return jsonResponse(
       {
         version: 1,
@@ -877,6 +879,7 @@ export async function verifyUtsCredential(
       localWrite
     );
     if (denied) return denied;
+    observeUserAuth('session-sync', 'sessions.authorize', 'uts');
     return { principal: principal.data, expiresAt: decision.claims.exp };
   } catch (error) {
     return unavailable('authorize', error);

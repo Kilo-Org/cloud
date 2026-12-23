@@ -3,6 +3,7 @@ import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   hasInteractiveBrowserSignIn,
@@ -90,6 +91,7 @@ export async function admitPersonalRuntimeControl(
   if (!account || account.blocked) {
     return buildTrpcErrorResponse(401, 'Invalid or expired token', operation);
   }
+  observeUserAuth('cloud-agent-next', 'personal_runtime', 'uts');
   return { operation, userId: caller.userId, cloudSession: cloudSession.data, bearer };
 }
 

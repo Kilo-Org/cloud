@@ -7,6 +7,10 @@ import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
+import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -2842,5 +2846,67 @@ describe('UTS concurrent auth lookups', () => {
 
     expect(response.status).toBe(200);
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('observes verified UTS and legacy user bearers and emits nothing for invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: false,
+        error: 'Invalid or expired token',
+      });
+      const invalidLegacy = await request('invalid-legacy-bearer', { path: '/trpc/getSession' });
+      expect(invalidLegacy.status).toBe(401);
+      expect(observed()).toEqual([]);
+
+      const utsToken = await mint({
+        aud: 'cloud-agent-next',
+        scope: 'cloud-agent-next:sessions.read',
+        sub: 'current-app-user',
+        client_id: 'kilo-web',
+      });
+      expect((await request(utsToken, { path: '/trpc/getSession' })).status).toBe(200);
+
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: true,
+        userId: 'legacy-user',
+        token: 'legacy-bearer',
+      });
+      expect((await request('legacy-bearer', { path: '/trpc/getSession' })).status).toBe(200);
+
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'cloud-agent-next',
+          route: 'sessions.read',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'cloud-agent-next',
+          route: 'sessions.read',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

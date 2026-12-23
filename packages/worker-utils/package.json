@@ -25,6 +25,7 @@
     "./kilo-token": "./src/kilo-token.ts",
     "./kilo-token-policy": "./src/kilo-token-policy.ts",
     "./internal-auth-observation": "./src/internal-auth-observation.ts",
+    "./user-auth-observation": "./src/user-auth-observation.ts",
     "./kilo-token-pepper": "./src/kilo-token-pepper.ts",
     "./cloud-agent-authority": "./src/cloud-agent-authority.ts",
     "./cloud-agent-attachments": "./src/cloud-agent-attachments.ts",

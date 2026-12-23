@@ -7,6 +7,7 @@ import { extractBearerToken } from '@kilocode/worker-utils';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -540,6 +541,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       procedureName === 'prepareSession' ||
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
+    let legacyRoute = 'generic';
     try {
       const hosted = await hostedCliAuth(c, url);
       if (hosted instanceof Response)
@@ -643,6 +645,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         // The verified account, its pepper and the proved organization travel only as this
         // in-process admission. No bearer exists for another procedure to accept, and the handler
         // seals the destination runtime authority from the admission directly.
+        observeUserAuth('cloud-agent-next', worktreeChatRoute, 'uts');
         c.set('userId', userId);
         c.set(
           'worktreeChatAdmission',
@@ -727,6 +730,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           // exchanged MCP delegation keeps its grant-based admission.
           const ssoRefused = ssoLookup === null ? null : await ssoLookup();
           if (ssoRefused !== null) return ssoRefused;
+          observeUserAuth('cloud-agent-next', 'pending_interactions', 'uts');
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
           c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
@@ -869,6 +873,27 @@ export const authMiddleware = createMiddleware<HonoContext>(
           personalDelete !== null &&
           token !== null &&
           readRoutingClaims(token)?.audienceHint === 'kilo-api';
+        const utsRoute: string =
+          personalDelete !== null
+            ? personalDelete
+            : kiloApiRoute !== null
+              ? kiloApiRoute
+              : scopedDelete
+                ? 'deleteWorktree'
+                : messageResultRead
+                  ? 'getMessageResult.org'
+                  : personalRoute !== null
+                    ? personalRoute
+                    : offersRead
+                      ? 'getSandboxSelectionOptions'
+                      : readRoute !== null
+                        ? readRoute.route
+                        : previewOptionsReadRoute
+                          ? 'getPreviewOptions'
+                          : environmentBuildRead !== undefined
+                            ? environmentBuildRead
+                            : 'getPendingInteractions';
+        legacyRoute = utsRoute;
         const decision =
           personalDelete !== null
             ? personalDeleteForKiloApi
@@ -1016,6 +1041,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
               c.set('utsWriteBearer', token);
             }
           }
+          observeUserAuth('cloud-agent-next', utsRoute, 'uts');
           return withInteractiveSessionSso(
             interactiveSessionSso(
               decision.claims,
@@ -1094,6 +1120,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       }
     }
 
+    observeUserAuth('cloud-agent-next', legacyRoute, 'legacy');
     c.set('userId', result.userId);
     c.set('authToken', result.token);
     if (result.organizationId !== undefined) {

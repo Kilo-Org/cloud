@@ -24,6 +24,10 @@ import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 
 import {
   kiloJwtAuthMiddleware,
@@ -2197,5 +2201,73 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(
       (await request(deletion, { path: '/api/session/ses_abc', method: 'DELETE' }).response).status
     ).toBe(401);
+  });
+
+  it('observes verified UTS and legacy user bearers only, never internal assertions or invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const fixture = await (connectFixture ??= createUtsFixture('production'));
+      const env: TestEnv = {
+        ...makeEnv(TEST_JWT_SECRET),
+        WORKER_ENV: 'production',
+        UTS_FEED: fixture.feed,
+      };
+      userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+
+      const invalidLegacy = await signUserToken('pepper-stale');
+      expect((await request(invalidLegacy, { env }).response).status).toBe(401);
+      const internalAssertion = await signModernInternalToken(SESSION_INGEST_AUDIENCE);
+      expect((await request(internalAssertion, { env }).response).status).toBe(200);
+      const legacyInternalAssertion = await signInternalToken();
+      expect((await request(legacyInternalAssertion, { env }).response).status).toBe(200);
+      expect(observed()).toEqual([]);
+
+      const utsToken = await fixture.mint({
+        aud: SESSION_INGEST_AUDIENCE,
+        sub: 'usr_123',
+        scope: 'session-ingest:sessions.diff',
+        client_id: 'kilo-mobile',
+      });
+      expect(
+        (await request(utsToken, { env, path: '/api/session/ses_abc/diff' }).response).status
+      ).toBe(200);
+
+      const legacyUser = await signUserToken('pepper-current');
+      expect((await request(legacyUser, { env }).response).status).toBe(200);
+
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'session-ingest',
+          route: 'diff',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'session-ingest',
+          route: 'read',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

@@ -77,6 +77,11 @@ export const USAGE_BREAKDOWN_LIMITS = {
   table: USAGE_TABLE_DISPLAY_ROWS + 1,
 } as const;
 
+/** The API's account type for a filter; undefined when it covers all accounts. */
+export function accountTypeOf(filter: AccountFilter | undefined) {
+  return filter === undefined || filter === 'all' ? undefined : filter;
+}
+
 function pickFiltersInput(filters: UsageFilters) {
   const nonEmpty = (arr: string[]) => (arr.length > 0 ? arr : undefined);
   return {
@@ -114,10 +119,7 @@ export function commonFilters(args: UsageQueryCommonArgs) {
     organizationIds,
     personalScope: args.personalScope ?? 'personal-only',
     viewAs: args.viewAs ?? 'self',
-    accountType:
-      args.accountFilter === undefined || args.accountFilter === 'all'
-        ? undefined
-        : args.accountFilter,
+    accountType: accountTypeOf(args.accountFilter),
     allowPartialHistory: args.allowPartialHistory,
     ...pickFiltersInput(args.filters),
   };

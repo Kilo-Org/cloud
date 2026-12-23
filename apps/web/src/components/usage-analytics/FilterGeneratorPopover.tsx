@@ -21,7 +21,14 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { DIMENSION_LABELS, type CostSource, type Dimension, type FilterDirection } from './types';
+import { accountTypeOf } from './usage-query-inputs';
+import {
+  DIMENSION_LABELS,
+  type AccountFilter,
+  type CostSource,
+  type Dimension,
+  type FilterDirection,
+} from './types';
 import { useResolveOrgUsers, type DateRange, type PersonalScope, type UsageFilters } from './hooks';
 import type { Granularity } from './types';
 
@@ -38,6 +45,8 @@ type FilterGeneratorPopoverProps = {
    * with owner/billing_manager role viewing the entire org).
    */
   canFilterByUser: boolean;
+  /** Accounts the report covers, so suggestions only name values it can show. */
+  accountFilter: AccountFilter;
   /**
    * Scope applied to the breakdown query that populates the value suggestions.
    * When `'self'`, the server will restrict suggestions to the caller's own
@@ -65,6 +74,7 @@ export function FilterGeneratorPopover({
   dateRange,
   personalScope,
   canFilterByUser,
+  accountFilter,
   viewAs,
   activeFilters,
   onAdd,
@@ -94,6 +104,7 @@ export function FilterGeneratorPopover({
       organizationIds: scopeOrganizationIds,
       personalScope,
       viewAs,
+      accountType: accountTypeOf(accountFilter),
       // The dashboard flags missing history itself (UsageHistoryNotice).
       allowPartialHistory: true,
       dimension,

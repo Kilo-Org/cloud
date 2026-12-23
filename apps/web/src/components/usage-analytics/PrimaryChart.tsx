@@ -205,7 +205,8 @@ export function PrimaryChart({
           </ResponsiveContainer>
         )}
       </div>
-      {hasSplit && !loading && chartData.length > 0 && (
+      {/* A series filter can leave one series, whose legend item clears the filter. */}
+      {(hasSplit || splitByLabel) && !loading && chartData.length > 0 && (
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
           {seriesKeys.map((key, i) => (
             <li key={key}>

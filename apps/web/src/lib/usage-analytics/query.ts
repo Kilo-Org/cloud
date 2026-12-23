@@ -517,8 +517,10 @@ export async function resolveNumericIds(
 
 /**
  * The numeric ids of the bot accounts that can have usage in the organizations.
- * Former members, deleted service accounts and product bots are included, so
- * their past usage still counts as bot usage.
+ * Removed members, deleted service accounts and product bots are included, so
+ * their past usage still counts as bot usage. Retired internal bots are not:
+ * retiring one deletes its membership without a record, and finding them would
+ * scan every blocked account. They only have usage in the Kilo organization.
  */
 export async function resolveBotNumericIds(
   db: Pick<DrizzleDatabase, 'execute'>,

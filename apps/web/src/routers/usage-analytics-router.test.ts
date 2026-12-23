@@ -5,6 +5,7 @@ import {
   kilocode_users,
   organization_membership_removals,
   organization_memberships,
+  organization_service_accounts,
   organization_sso_domains,
   organizations,
   usage_hourly_hours,
@@ -1097,6 +1098,30 @@ describe('scopes', () => {
     await expect(
       summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'people' })
     ).resolves.toBe(2 + 4 + 8);
+  });
+
+  test('account type counts removed bots and service accounts as bots', async () => {
+    const removedBot = await insertTestUser({ is_bot: true });
+    const serviceAccount = await insertTestUser({ is_bot: true });
+    await db.insert(organization_membership_removals).values({
+      organization_id: orgA.id,
+      kilo_user_id: removedBot.id,
+      removed_at: NOW,
+      removed_by: user.id,
+      previous_role: 'member',
+    });
+    await db.insert(organization_service_accounts).values({
+      organization_id: orgA.id,
+      kilo_user_id: serviceAccount.id,
+      name: 'CI',
+      deleted_at: NOW,
+    });
+    await orgUsage(removedBot, orgA, 256);
+    await orgUsage(serviceAccount, orgA, 512);
+
+    const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
+    await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(256 + 512);
+    await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(2 + 8);
   });
 
   test('account type matches nothing or everything in an organization without bots', async () => {

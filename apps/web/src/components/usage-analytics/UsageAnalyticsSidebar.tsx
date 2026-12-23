@@ -354,6 +354,7 @@ export function UsageAnalyticsSidebar({
                   personalScope={personalScope}
                   viewAs={viewAs}
                   canFilterByUser={isOrgWideView}
+                  accountFilter={accountFilter}
                   activeFilters={filters}
                   onAdd={onAddFilter}
                   labelForDimensionValue={labelForDimensionValue}

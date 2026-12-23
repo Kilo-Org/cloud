@@ -760,7 +760,9 @@ function redactBareSecretFields(text: string): string {
     }
 
     const ch = text[valueStart];
-    let { valueEnd, openedQuote } = scanMaybeQuotedValue(text, valueStart, 0);
+    const parsed = scanMaybeQuotedValue(text, valueStart, 0);
+    let { valueEnd } = parsed;
+    const { openedQuote } = parsed;
     if ((ch === '{' || ch === '[') && valueEnd < text.length && !isRawFieldDelimiter(text, valueEnd)) {
       let ws = valueEnd;
       while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;

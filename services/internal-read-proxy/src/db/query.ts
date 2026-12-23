@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import {
   INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS,
   INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS,
@@ -40,9 +41,6 @@ const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(
 const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
 const MAX_EXPLAIN_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB EXPLAIN socket cap
 const ENCODER = new TextEncoder();
-const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
-  i.toString(16).padStart(2, '0')
-);
 
 type PgStreamLike = {
   on?: (event: string, listener: (chunk: Uint8Array) => void) => void;
@@ -336,17 +334,16 @@ async function withReadOnlyClient<R>(options: {
   }
 }
 
-function serializeCell(value: unknown): unknown {
+function bytesToHex(bytes: Uint8Array): string {
+  if (Buffer.isBuffer(bytes)) return bytes.toString('hex');
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex');
+}
+
+export function serializeCell(value: unknown): unknown {
   if (value === null || value === undefined) return null;
   if (typeof value === 'bigint') return value.toString();
   if (value instanceof Date) return value.toISOString();
-  if (value instanceof Uint8Array) {
-    let hex = '\\x';
-    for (let i = 0; i < value.length; i += 1) {
-      hex += HEX_TABLE[value[i]];
-    }
-    return hex;
-  }
+  if (value instanceof Uint8Array) return `\\x${bytesToHex(value)}`;
   return value;
 }
 
@@ -424,8 +421,7 @@ async function executeReadOnlyQueryInternal(
       // truncation semantics. Random unguessable aliases prevent shadowing by any user column.
       const randBytes = new Uint8Array(8);
       crypto.getRandomValues(randBytes);
-      let randHex = '';
-      for (let i = 0; i < randBytes.length; i += 1) randHex += HEX_TABLE[randBytes[i]];
+      const randHex = bytesToHex(randBytes);
       const src = `_irp_s_${randHex}`;
       const inner = `_irp_i_${randHex}`;
       const sized = `_irp_z_${randHex}`;

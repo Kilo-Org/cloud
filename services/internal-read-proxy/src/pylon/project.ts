@@ -12,10 +12,13 @@ import { projectText } from '../sentry/project';
 
 // Pylon issues and messages are customer-authored support text, so the proxy is the PII
 // boundary: every structured identity field (requester, assignee, account, team, email headers,
-// links, attachment URLs, portal titles, free-form custom fields) is dropped by construction,
-// and every forwarded free-text field is HTML-stripped, scrubbed, and length-capped. Every scan
-// below is linear in its (already capped) input: no nested quantifiers, bounded repetitions,
-// and indexOf-driven loops only.
+// links, attachment URLs, portal titles) is dropped by construction, free-form custom fields are
+// dropped except for the allowlisted keys in PYLON_ALLOWED_CUSTOM_FIELD_KEYS, and title, body,
+// and message HTML are HTML-stripped, scrubbed, and length-capped via projectPylonHtml. Short
+// metadata (state, source, type, tags, allowlisted custom fields) is entity-decoded,
+// format-character-stripped, scrubbed, and length-capped via projectMeta without HTML stripping.
+// Every scan below is linear in its (already capped) input: no nested quantifiers, bounded
+// repetitions, and indexOf-driven loops only.
 
 /** Raw free text is capped before any scan; projections keep at most 4,000 chars of it. */
 const RAW_TEXT_MAX_CHARS = 64 * 1024;

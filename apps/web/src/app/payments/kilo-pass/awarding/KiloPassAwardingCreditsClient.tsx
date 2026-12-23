@@ -51,6 +51,105 @@ type CheckoutReturnPollQuery = {
   };
 };
 
+type PollTimeoutControllerOptions = {
+  timeoutMs: number;
+  onTimeout: () => void;
+  isHidden: () => boolean;
+  subscribeVisibilityChange: (listener: () => void) => () => void;
+  now?: () => number;
+  setTimer?: (callback: () => void, delayMs: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+};
+
+export function startPollTimeoutController({
+  timeoutMs,
+  onTimeout,
+  isHidden,
+  subscribeVisibilityChange,
+  now = Date.now,
+  setTimer = (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimer = timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+}: PollTimeoutControllerOptions): () => void {
+  let remainingMs = timeoutMs;
+  let visibleSince: number | null = null;
+  let scheduledTimer: unknown = null;
+  let stopped = false;
+
+  function clearScheduledTimer() {
+    if (scheduledTimer !== null) {
+      clearTimer(scheduledTimer);
+      scheduledTimer = null;
+    }
+  }
+
+  function expire() {
+    clearScheduledTimer();
+    visibleSince = null;
+    remainingMs = 0;
+    stopped = true;
+    onTimeout();
+  }
+
+  function pause() {
+    if (visibleSince !== null) {
+      remainingMs = Math.max(0, remainingMs - (now() - visibleSince));
+      visibleSince = null;
+    }
+    clearScheduledTimer();
+  }
+
+  function schedule() {
+    if (stopped || visibleSince === null || scheduledTimer !== null) return;
+    scheduledTimer = setTimer(() => {
+      scheduledTimer = null;
+      if (stopped || visibleSince === null) return;
+      if (isHidden()) {
+        pause();
+        return;
+      }
+      remainingMs = Math.max(0, remainingMs - (now() - visibleSince));
+      visibleSince = null;
+      if (remainingMs <= 0) {
+        expire();
+      } else {
+        resume();
+      }
+    }, remainingMs);
+  }
+
+  function resume() {
+    if (stopped || visibleSince !== null) return;
+    if (remainingMs <= 0) {
+      expire();
+      return;
+    }
+    visibleSince = now();
+    schedule();
+  }
+
+  function handleVisibilityChange() {
+    if (stopped) return;
+    if (isHidden()) {
+      pause();
+    } else {
+      resume();
+    }
+  }
+
+  if (isHidden()) {
+    pause();
+  } else {
+    resume();
+  }
+  const unsubscribe = subscribeVisibilityChange(handleVisibilityChange);
+
+  return () => {
+    stopped = true;
+    clearScheduledTimer();
+    unsubscribe();
+  };
+}
+
 export function getCheckoutReturnPollInterval(
   query: CheckoutReturnPollQuery,
   didTimeout: boolean
@@ -113,16 +212,23 @@ export function KiloPassAwardingCreditsClient() {
   const enrollmentTriggered = useRef(false);
 
   useEffect(() => {
-    const timerId = setTimeout(() => {
-      setDidTimeout(true);
-    }, TIMEOUT_MS);
-
-    return () => {
-      clearTimeout(timerId);
-    };
+    return startPollTimeoutController({
+      timeoutMs: TIMEOUT_MS,
+      onTimeout: () => setDidTimeout(true),
+      isHidden: () => document.visibilityState === 'hidden',
+      subscribeVisibilityChange: listener => {
+        document.addEventListener('visibilitychange', listener);
+        return () => document.removeEventListener('visibilitychange', listener);
+      },
+    });
   }, []);
 
-  const { data: checkoutState, isError: checkoutStateIsError } = useQuery({
+  const {
+    data: checkoutState,
+    isError: checkoutStateIsError,
+    isFetching: checkoutStateIsFetching,
+    refetch: refetchCheckoutState,
+  } = useQuery({
     ...trpc.kiloPass.getCheckoutReturnState.queryOptions({ sessionId: checkoutSessionId }),
     enabled: checkoutSessionId.length > 0,
     refetchInterval: query => getCheckoutReturnPollInterval(query, didTimeout),
@@ -227,6 +333,15 @@ export function KiloPassAwardingCreditsClient() {
               </div>
 
               <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  disabled={checkoutStateIsFetching}
+                  onClick={() => {
+                    void refetchCheckoutState();
+                  }}
+                >
+                  {checkoutStateIsFetching ? 'Retrying…' : 'Try again'}
+                </Button>
                 <Button
                   type="button"
                   variant="outline"

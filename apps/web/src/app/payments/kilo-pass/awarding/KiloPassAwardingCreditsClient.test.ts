@@ -1,4 +1,5 @@
-import { createElement } from 'react';
+import { createRequire } from 'node:module';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const mockUseQuery = jest.fn();
@@ -56,10 +57,23 @@ function makeQuery(overrides: Partial<PollQuery['state']> = {}): PollQuery {
 describe('KiloPassAwardingCreditsClient polling', () => {
   async function loadClient() {
     const clientModule = await import('./KiloPassAwardingCreditsClient');
-    const { KiloPassAwardingCreditsClient, getCheckoutReturnPollInterval } = clientModule;
+    const {
+      KiloPassAwardingCreditsClient,
+      getCheckoutReturnPollInterval,
+      startPollTimeoutController,
+    } = clientModule;
     mockUseMutation.mockReturnValue({ mutate: jest.fn(), isPending: false });
-    mockUseQuery.mockReturnValue({ data: undefined, isError: false });
-    return { KiloPassAwardingCreditsClient, getCheckoutReturnPollInterval };
+    mockUseQuery.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isFetching: false,
+      refetch: jest.fn(),
+    });
+    return {
+      KiloPassAwardingCreditsClient,
+      getCheckoutReturnPollInterval,
+      startPollTimeoutController,
+    };
   }
 
   it('disables background-tab polling on the checkout status query', async () => {
@@ -114,5 +128,128 @@ describe('KiloPassAwardingCreditsClient polling', () => {
 
     expect(polls).toBeLessThanOrEqual(11);
     expect(polls).toBeGreaterThan(0);
+  });
+
+  it('pauses the foreground timeout while hidden and resumes with the remaining time', async () => {
+    const { startPollTimeoutController } = await loadClient();
+    let visible = true;
+    let now = 0;
+    const visibilityListeners: (() => void)[] = [];
+    const notifyVisibilityChange = () => {
+      for (const listener of [...visibilityListeners]) listener();
+    };
+    let nextTimerId = 1;
+    const timers = new Map<number, { callback: () => void; dueAt: number }>();
+    const onTimeout = jest.fn();
+
+    const stop = startPollTimeoutController({
+      timeoutMs: 90_000,
+      onTimeout,
+      isHidden: () => !visible,
+      subscribeVisibilityChange: listener => {
+        visibilityListeners.push(listener);
+        return () => {
+          const index = visibilityListeners.indexOf(listener);
+          if (index !== -1) visibilityListeners.splice(index, 1);
+        };
+      },
+      now: () => now,
+      setTimer: (callback, delayMs) => {
+        const timerId = nextTimerId++;
+        timers.set(timerId, { callback, dueAt: now + delayMs });
+        return timerId;
+      },
+      clearTimer: handle => {
+        timers.delete(handle as number);
+      },
+    });
+
+    expect([...timers.values()].map(timer => timer.dueAt)).toEqual([90_000]);
+
+    now = 10_000;
+    visible = false;
+    notifyVisibilityChange();
+    expect(timers.size).toBe(0);
+
+    // Long background time must not consume the foreground timeout.
+    now = 300_000;
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    visible = true;
+    notifyVisibilityChange();
+    expect([...timers.values()].map(timer => timer.dueAt)).toEqual([380_000]);
+
+    now = 380_000;
+    for (const [timerId, timer] of [...timers]) {
+      timers.delete(timerId);
+      timer.callback();
+    }
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+
+    stop();
+  });
+
+  it('offers a retry action that refetches after a query error', async () => {
+    const { KiloPassAwardingCreditsClient } = await loadClient();
+    const refetch = jest.fn();
+    mockUseQuery.mockReturnValue({
+      data: undefined,
+      isError: true,
+      isFetching: false,
+      refetch,
+    });
+
+    const requireHere = createRequire(__filename);
+    const requireNext = createRequire(requireHere.resolve('next/package.json'));
+    const { parseHTML } = requireNext('linkedom') as {
+      parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+    };
+    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+
+    const globals = {
+      window,
+      document,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map<string, PropertyDescriptor | undefined>();
+    for (const [name, value] of Object.entries(globals)) {
+      previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    }
+
+    try {
+      const { createRoot } = await import('react-dom/client');
+      const container = document.getElementById('root');
+      if (!container) throw new Error('Missing root');
+
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(createElement(KiloPassAwardingCreditsClient));
+        });
+        const button = Array.from(container.querySelectorAll('button')).find(candidate =>
+          candidate.textContent?.includes('Try again')
+        );
+        if (!button) throw new Error('Try again button missing');
+
+        await act(async () => {
+          (button as HTMLButtonElement).click();
+          await Promise.resolve();
+        });
+      } finally {
+        await act(async () => root.unmount());
+      }
+    } finally {
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

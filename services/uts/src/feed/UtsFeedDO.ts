@@ -91,6 +91,17 @@ export const HEAD_BACKFILL_WAIT_MS = 600;
  */
 export const PUBLISH_BACKFILL_WAIT_MS = 1000;
 
+/** Initial and maximum interval at which a waiter rechecks the ledger's plain backfill state. */
+const BACKFILL_WAIT_INITIAL_MS = 5;
+const BACKFILL_WAIT_MAX_MS = 250;
+
+/** Waits `ms` in the caller's own event context, never sharing another event's timer. */
+function waitFor(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, ms);
+  });
+}
+
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
   | { status: 'refused'; reason: 'unauthorized' }
@@ -110,13 +121,17 @@ export type FeedPublishResult =
 
 type Loaded = { feed: number; state: SignerState; signingKey: CryptoKey };
 
-/** Loading runs once per start, before any call; a refused object never creates keys. */
+/**
+ * Loading runs once per start, before any call; a refused object never creates keys. A transient
+ * storage error leaves the object unloaded so a later call or alarm retries the load, while a
+ * permanent refusal (a wrong object, a foreign stored state or corrupt persisted keys) latches.
+ */
 type Phase =
-  | { status: 'loading' }
+  | { status: 'unloaded' }
   | { status: 'refused'; reason: string }
   | ({ status: 'ready' } & Loaded);
 
-type Settled = Exclude<Phase, { status: 'loading' }>;
+type Settled = Exclude<Phase, { status: 'unloaded' }>;
 
 const AUTH_BUCKET_MS = 30_000;
 const VERIFIED_TOKEN_CACHE_MAX_ENTRIES = 32;
@@ -186,42 +201,45 @@ export class UtsFeedDO extends DurableObject<Env> {
   /* oxlint-enable typescript/unbound-method */
 
   readonly #config: UtsConfig;
-  #phase: Phase = { status: 'loading' };
+  #phase: Phase = { status: 'unloaded' };
   readonly #ledger = new FeedLedger();
   readonly #verifiedTokens = new VerifiedTokenCache();
   #authCacheGeneration = 0;
   #unboundLogged = false;
-  /** The first backfill started on load; a cold head or publish may wait for it, within budget. */
-  #initialBackfill: Promise<void> | null = null;
+  /** Whether a load attempt is in flight and the waiters coalesced into that one attempt. */
+  #loading = false;
+  #loadWaiters: Array<() => void> = [];
+  /**
+   * When the backfill started on load began, or null before any load. Plain data, not a shared
+   * promise: workerd ties promises and timers to the event that created them, so a waiter polls
+   * the ledger state with its own timer instead.
+   */
+  #startupBackfillStartedAt: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
-    // A load that throws (a storage failure, or a stored state that does not parse) leaves the
-    // object refusing every call with `misconfigured`. The catch stays inside the block because
-    // workerd resets an object whose block callback rejects, and a reset object would only load
-    // into the same failure; this instance keeps answering until the runtime evicts or restarts it,
-    // which loads again.
+    // The catch inside #tryLoad stays inside this block because workerd resets an object whose
+    // block callback rejects, and a reset object would only load into the same failure. A
+    // transient storage failure leaves the object unloaded and answering `unavailable`, so the
+    // next call or alarm retries; a permanent refusal latches `misconfigured`.
     void ctx.blockConcurrencyWhile(async () => {
-      try {
-        await this.#load();
-      } catch (error) {
-        console.error(JSON.stringify({ event: 'uts.feed.load_failed', error: String(error) }));
-        this.#phase = { status: 'refused', reason: 'load failed' };
-      }
+      await this.#ensureLoaded();
     });
   }
 
   /**
    * The caller-auth gate of every RPC method, before any state mutation (src/dos/rpc-auth.ts): a
-   * refused object stays `misconfigured` as before; a ready one verifies the token against its
-   * own pinned feed identity.
+   * permanently refused object answers `misconfigured`, an unloaded one retries its load and
+   * answers `unavailable` while a transient storage error persists, and a ready one verifies the
+   * token against its own pinned feed identity.
    */
   async #checkAuth(
     method: string,
     auth?: string
   ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
-    const phase = this.#settled();
+    const phase = await this.#ensureLoaded();
+    if (phase.status === 'unloaded') return { mode: 'unavailable' };
     if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
     const startedAt = Date.now();
     const cacheKey = typeof auth === 'string' ? JSON.stringify([method, auth]) : null;
@@ -375,13 +393,30 @@ export class UtsFeedDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    const phase = this.#settled();
+    const wasUnloaded = this.#phase.status === 'unloaded';
+    const phase = await this.#ensureLoaded();
+    if (phase.status === 'unloaded') {
+      // A transient load failure must not stop the backfill loop: arm the next alarm and let the
+      // runtime retry. A setAlarm failure rejects, so the runtime retries this alarm too.
+      const now = Date.now();
+      await this.ctx.storage.setAlarm(now + feedAlarmIntervalMs(identityStoreBinding(this.env)));
+      return;
+    }
     if (phase.status === 'refused') return;
     const now = Date.now();
     // Set first, so a failure below still leaves the next run in place.
     await this.ctx.storage.setAlarm(now + feedAlarmIntervalMs(identityStoreBinding(this.env)));
     await this.#rotateKeys(phase, now);
-    await this.#backfill(now);
+    // A recovery load already started the first backfill; wait for its plain ledger state with
+    // this alarm's own timer instead of awaiting a promise created in the load's event, so the
+    // wait stays bounded even if that event was cancelled. The ledger's stall rule keeps the next
+    // alarm from issuing a second concurrent query.
+    if (wasUnloaded && this.#startupBackfillStartedAt !== null) {
+      const startedAt = this.#startupBackfillStartedAt;
+      await this.#waitForStartupBackfill(startedAt + FEED_BACKFILL_DEADLINE_MS);
+    } else {
+      await this.#backfill(now);
+    }
     this.#ledger.expire(Date.now());
     const size = this.#ledger.sizeReport(Date.now());
     if (size !== null) {
@@ -399,8 +434,45 @@ export class UtsFeedDO extends DurableObject<Env> {
   }
 
   #settled(): Settled {
-    if (this.#phase.status === 'loading') throw new Error('feed state is not loaded');
+    if (this.#phase.status === 'unloaded') throw new Error('feed state is not loaded');
     return this.#phase;
+  }
+
+  /**
+   * Coalesces concurrent callers into one load attempt and gives each waiter its own resolver, so
+   * no request awaits an I/O promise created in another request. A transient failure resolves the
+   * waiters with the phase still unloaded; the next wave retries instead of amplifying retries now.
+   */
+  async #ensureLoaded(): Promise<Phase> {
+    if (this.#phase.status !== 'unloaded') return this.#phase;
+    if (this.#loading) {
+      const waiter = Promise.withResolvers<void>();
+      this.#loadWaiters.push(waiter.resolve);
+      await waiter.promise;
+      return this.#phase;
+    }
+    this.#loading = true;
+    try {
+      await this.#tryLoad();
+    } finally {
+      this.#loading = false;
+      const waiters = this.#loadWaiters;
+      this.#loadWaiters = [];
+      for (const resolve of waiters) resolve();
+    }
+    return this.#phase;
+  }
+
+  /**
+   * One load attempt. A transient storage error leaves the object unloaded for the next call or
+   * alarm; permanent corrupt state and ownership refusals latch inside #load.
+   */
+  async #tryLoad(): Promise<void> {
+    try {
+      await this.#load();
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'uts.feed.load_failed', error: String(error) }));
+    }
   }
 
   /**
@@ -441,20 +513,32 @@ export class UtsFeedDO extends DurableObject<Env> {
    * after `startedAt`. `timed_out`: the budget ran out and the object still does not vouch.
    */
   async #awaitStartupBackfill(startedAt: number, budgetMs: number): Promise<'done' | 'timed_out'> {
-    const initial = this.#initialBackfill;
-    if (this.#ledger.vouches(Date.now()) || initial === null) return 'done';
-    const remainingMs = budgetMs - (Date.now() - startedAt);
-    let timedOut = remainingMs <= 0;
-    if (!timedOut) {
-      const waited = Promise.withResolvers<'timeout'>();
-      const timer = setTimeout(() => waited.resolve('timeout'), remainingMs);
-      try {
-        timedOut = (await Promise.race([initial, waited.promise])) === 'timeout';
-      } finally {
-        clearTimeout(timer);
+    return (await this.#waitForStartupBackfill(startedAt + budgetMs)) ? 'done' : 'timed_out';
+  }
+
+  /**
+   * Waits on the ledger's plain backfill state, with the waiter's own timer, until the backfill
+   * started on load is no longer reading or the ledger vouches, or `deadlineAt` passes. Returns
+   * whether it settled before the deadline. Never awaits a promise or timer created by another
+   * event, which workerd may cancel with that event.
+   */
+  async #waitForStartupBackfill(deadlineAt: number): Promise<boolean> {
+    let waitMs = BACKFILL_WAIT_INITIAL_MS;
+    for (;;) {
+      const now = Date.now();
+      const readingSince = this.#ledger.backfillStartedAt();
+      if (
+        readingSince === null ||
+        readingSince !== this.#startupBackfillStartedAt ||
+        this.#ledger.vouches(now)
+      ) {
+        return true;
       }
+      const remainingMs = deadlineAt - now;
+      if (remainingMs <= 0) return false;
+      await waitFor(Math.min(waitMs, remainingMs));
+      waitMs = Math.min(waitMs * 2, BACKFILL_WAIT_MAX_MS);
     }
-    return timedOut && !this.#ledger.vouches(Date.now()) ? 'timed_out' : 'done';
   }
 
   /** The entries and `rev` of one backfill read, or null when it failed or found more than the cap. */
@@ -492,24 +576,34 @@ export class UtsFeedDO extends DurableObject<Env> {
   async #load(): Promise<void> {
     const now = Date.now();
     const stored: unknown = await this.ctx.storage.get(KEY_STATE);
+    let loaded: Loaded;
     if (stored !== undefined) {
       // A stored object needs no name: an alarm or a raw id opens it without one.
-      const persisted = SignerStateSchema.parse(stored);
-      const forgotten = ForgottenKidsSchema.parse(
-        (await this.ctx.storage.get(FORGOTTEN_KIDS_KEY)) ?? []
-      );
-      const state: SignerState = { ...persisted, forgotten };
+      const persisted = SignerStateSchema.safeParse(stored);
+      if (!persisted.success) {
+        this.#loadFailed(persisted.error);
+        return;
+      }
+      const forgottenStored = await this.ctx.storage.get(FORGOTTEN_KIDS_KEY);
+      const forgotten = ForgottenKidsSchema.safeParse(forgottenStored ?? []);
+      if (!forgotten.success) {
+        this.#loadFailed(forgotten.error);
+        return;
+      }
+      const state: SignerState = { ...persisted.data, forgotten: forgotten.data };
       const owner = storedFeedCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
         this.#refuse(owner);
         return;
       }
-      this.#phase = {
-        status: 'ready',
-        feed: owner.index,
-        state,
-        signingKey: await importSigningKey(state.current.privateJwk),
-      };
+      let signingKey: CryptoKey;
+      try {
+        signingKey = await importSigningKey(state.current.privateJwk);
+      } catch (error) {
+        this.#loadFailed(error);
+        return;
+      }
+      loaded = { feed: owner.index, state, signingKey };
     } else {
       const id = feedOfObjectId(this.#config, this.ctx.id);
       if (id.status === 'refused') {
@@ -517,22 +611,26 @@ export class UtsFeedDO extends DurableObject<Env> {
         return;
       }
       const state = await bootstrapState(id.index, now, () => generateFeedKey(id.index));
-      await this.#commit(id.index, state);
+      loaded = await this.#persist(id.index, state);
       this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
-    // Start the first backfill outside the load gate: a restarted object holds no ledger, and
-    // relying on a due alarm to backfill first lets an incoming head answer unavailable while
-    // both feed objects restart together on a deploy. The backfill runs in the background so
-    // publicKeys and list reads stay available; head waits for it only within
-    // HEAD_BACKFILL_WAIT_MS and publish within PUBLISH_BACKFILL_WAIT_MS. An alarm set an hour
-    // out while the store was unbound also moves into the regular interval, so the deploy that
-    // binds the store does not wait for it.
+    // An alarm set an hour out while the store was unbound also moves into the regular interval,
+    // so the deploy that binds the store does not wait for it. A transient error here leaves the
+    // object unloaded, and the next attempt reads the persisted state instead of making new keys.
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarm = await this.ctx.storage.getAlarm();
     if (shouldReplaceAlarm(alarm, now + interval, now)) {
       await this.ctx.storage.setAlarm(now + interval);
     }
-    this.#initialBackfill = this.#backfill(Date.now()).catch(error => {
+    this.#phase = { status: 'ready', ...loaded };
+    // Start the first backfill outside the load gate: a restarted object holds no ledger, and
+    // relying on a due alarm to backfill first lets an incoming head answer unavailable while
+    // both feed objects restart together on a deploy. The backfill runs in the background so
+    // publicKeys and list reads stay available; head waits for its ledger state only within
+    // HEAD_BACKFILL_WAIT_MS and publish within PUBLISH_BACKFILL_WAIT_MS.
+    const backfillAt = Date.now();
+    this.#startupBackfillStartedAt = backfillAt;
+    void this.#backfill(backfillAt).catch(error => {
       console.error(
         JSON.stringify({ event: 'uts.feed.backfill_failed', read: 'all', error: String(error) })
       );
@@ -558,8 +656,17 @@ export class UtsFeedDO extends DurableObject<Env> {
     this.#phase = refused;
   }
 
-  /** Persist first, cache second: memory never holds a key state storage does not. */
-  async #commit(feed: number, state: SignerState): Promise<void> {
+  /** Persisted state that cannot parse or whose signing key cannot import is permanently refused. */
+  #loadFailed(error: unknown): void {
+    console.error(JSON.stringify({ event: 'uts.feed.load_failed', error: String(error) }));
+    this.#refuse({ status: 'refused', reason: 'load failed' });
+  }
+
+  /**
+   * Persists the state and imports its signing key without caching a ready phase, so bootstrap
+   * persistence followed by a transient alarm failure still loads the persisted keys on retry.
+   */
+  async #persist(feed: number, state: SignerState): Promise<Loaded> {
     const previous = this.#phase;
     const signingKey =
       previous.status === 'ready' && previous.state.current.kid === state.current.kid
@@ -572,6 +679,12 @@ export class UtsFeedDO extends DurableObject<Env> {
     });
     this.#authCacheGeneration += 1;
     this.#verifiedTokens.invalidate();
-    this.#phase = { status: 'ready', feed, state, signingKey };
+    return { feed, state, signingKey };
+  }
+
+  /** Persist first, cache second: memory never holds a key state storage does not. */
+  async #commit(feed: number, state: SignerState): Promise<void> {
+    const loaded = await this.#persist(feed, state);
+    this.#phase = { status: 'ready', ...loaded };
   }
 }

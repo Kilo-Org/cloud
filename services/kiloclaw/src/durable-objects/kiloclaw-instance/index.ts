@@ -98,7 +98,13 @@ import type {
 } from '../gateway-controller-types';
 
 // Domain modules
-import type { InstanceMutableState, InstanceStatus, DestroyResult } from './types';
+import { timingSafeEqual } from '@kilocode/encryption';
+import type {
+  InstanceMutableState,
+  InstanceStatus,
+  DestroyResult,
+  AuthorizeCheckinResult,
+} from './types';
 import { getAppKey, getFlyConfig } from './types';
 import {
   applyProviderState,
@@ -253,6 +259,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     // these three return that state (plus the provider adapter's static
     // capabilities) without writing storage or calling a provider.
     // getStatus/getDebugState stay unmarked: they dispatch a live Fly check.
+    // authorizeCheckin stays unmarked: it claims instanceReadyEmailClaimUntil
+    // and can persist instanceReadyEmailSent when checkReady is true.
     retryable(
       this.prototype.getProviderMetadata,
       this.prototype.getGmailOidcEmail,
@@ -3144,6 +3152,28 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     };
   }
 
+  private async claimInstanceReady(): Promise<boolean> {
+    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailClaimUntil > Date.now()) {
+      return false;
+    }
+
+    // If the instance was provisioned more than 6 hours ago, don't notify.
+    if (this.s.provisionedAt && this.s.provisionedAt < Date.now() - 1000 * 60 * 60 * 6) {
+      const previous = this.s.instanceReadyEmailSent;
+      this.s.instanceReadyEmailSent = true;
+      try {
+        await this.persist({ instanceReadyEmailSent: true });
+      } catch (error) {
+        this.s.instanceReadyEmailSent = previous;
+        throw error;
+      }
+      return false;
+    }
+
+    this.instanceReadyEmailClaimUntil = Date.now() + CLAIM_TTL_MS;
+    return true;
+  }
+
   /**
    * Atomically claim the one-time instance ready notification. Returns
    * shouldNotify: true on the first call per provision lifecycle, false on all
@@ -3155,19 +3185,44 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     userId: string | null;
   }> {
     await this.loadState();
-    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailClaimUntil > Date.now()) {
-      return { shouldNotify: false, userId: this.s.userId };
-    }
+    const shouldNotify = await this.claimInstanceReady();
+    return { shouldNotify, userId: this.s.userId };
+  }
 
-    // If the instance was provisioned more than 6 hours ago, don't notify.
-    if (this.s.provisionedAt && this.s.provisionedAt < Date.now() - 1000 * 60 * 60 * 6) {
-      this.s.instanceReadyEmailSent = true;
-      await this.persist({ instanceReadyEmailSent: true });
-      return { shouldNotify: false, userId: this.s.userId };
+  /**
+   * Authenticate a controller checkin and, when requested, claim the
+   * one-time instance ready notification in the same DO RPC.
+   */
+  async authorizeCheckin(input: {
+    apiKey: string;
+    checkReady: boolean;
+  }): Promise<AuthorizeCheckinResult> {
+    await this.loadState();
+    if (!this.s.kilocodeApiKey || !timingSafeEqual(input.apiKey, this.s.kilocodeApiKey)) {
+      return { authorized: false };
     }
-
-    this.instanceReadyEmailClaimUntil = Date.now() + CLAIM_TTL_MS;
-    return { shouldNotify: true, userId: this.s.userId };
+    if (!input.checkReady) {
+      return {
+        authorized: true,
+        userId: this.s.userId,
+        readiness: { status: 'skipped' },
+      };
+    }
+    try {
+      const shouldNotify = await this.claimInstanceReady();
+      return {
+        authorized: true,
+        userId: this.s.userId,
+        readiness: { status: 'ok', shouldNotify },
+      };
+    } catch (err) {
+      doError(this.s, 'instance-ready claim failed during checkin', { error: toLoggable(err) });
+      return {
+        authorized: true,
+        userId: this.s.userId,
+        readiness: { status: 'failed' },
+      };
+    }
   }
 
   /**

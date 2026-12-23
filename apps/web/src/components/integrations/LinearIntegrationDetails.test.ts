@@ -10,6 +10,7 @@ globalThis.React = React;
 let mockInstallationData: unknown;
 const mockComboboxProps: Array<{ disabled?: boolean }> = [];
 const mockButtons: Array<{ children?: React.ReactNode }> = [];
+const mockModelSelectorCalls: Array<{ organizationId?: string; enabled?: boolean }> = [];
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -27,7 +28,10 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false }),
+  useModelSelectorList: (organizationId: string | undefined, enabled?: boolean) => {
+    mockModelSelectorCalls.push({ organizationId, enabled });
+    return { data: { data: [] }, isLoading: false };
+  },
 }));
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -85,6 +89,7 @@ const notConnectedInstallation = { installed: false, installation: null };
 function renderCard(props: React.ComponentProps<typeof LinearIntegrationDetails>) {
   mockComboboxProps.length = 0;
   mockButtons.length = 0;
+  mockModelSelectorCalls.length = 0;
   return renderToStaticMarkup(React.createElement(LinearIntegrationDetails, props));
 }
 
@@ -185,5 +190,31 @@ describe('LinearIntegrationDetails organization authority', () => {
 
     expect(markup).not.toContain(readOnlyNote);
     expect(rendersButtonLabel('Connect Linear')).toBe(true);
+  });
+});
+
+describe('LinearIntegrationDetails model catalog query gating', () => {
+  test('enables the catalog when an installation renders the model picker', () => {
+    mockInstallationData = activeInstallation;
+    renderCard({ organizationId: 'organization-id' });
+
+    expect(mockModelSelectorCalls).toEqual([{ organizationId: 'organization-id', enabled: true }]);
+  });
+
+  test('enables the catalog for a suspended installation that still renders the picker', () => {
+    mockInstallationData = suspendedInstallation;
+    renderCard({ organizationId: 'organization-id' });
+
+    expect(mockModelSelectorCalls).toEqual([{ organizationId: 'organization-id', enabled: true }]);
+  });
+
+  test('skips the catalog while installation status is loading or disconnected', () => {
+    mockInstallationData = undefined;
+    renderCard({ organizationId: 'organization-id' });
+    expect(mockModelSelectorCalls.at(-1)?.enabled).toBe(false);
+
+    mockInstallationData = notConnectedInstallation;
+    renderCard({ organizationId: 'organization-id' });
+    expect(mockModelSelectorCalls.at(-1)?.enabled).toBe(false);
   });
 });

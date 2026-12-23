@@ -78,6 +78,10 @@ describe('GitHub installation management input', () => {
 
 const mockMint = jest.fn();
 const mockButtons: Array<{ children?: React.ReactNode; onClick?: () => Promise<void> }> = [];
+let mockInstallationData: unknown;
+let mockPendingCheck: unknown;
+const mockModelSelectorCalls: Array<{ organizationId?: string; enabled?: boolean }> = [];
+const mockQueryEnabledCalls: Array<{ name?: string; enabled?: boolean }> = [];
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -94,23 +98,46 @@ jest.mock('@/lib/trpc/utils', () => ({
         'refreshInstallation',
         'updateModel',
         'mintInstallState',
-      ].map(name => [name, { queryOptions: () => ({}), mutationOptions: () => ({}) }])
+      ].map(name => [
+        name,
+        {
+          queryOptions: () => ({ __queryName: name }),
+          mutationOptions: () => ({}),
+          queryKey: () => [],
+        },
+      ])
     ),
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
   ...jest.requireActual('@tanstack/react-query'),
-  useQuery: () => ({ data: undefined, isLoading: false, refetch: jest.fn() }),
+  useQuery: (options?: { __queryName?: string; enabled?: boolean }) => {
+    mockQueryEnabledCalls.push({ name: options?.__queryName, enabled: options?.enabled });
+    const data =
+      options?.__queryName === 'getInstallation'
+        ? mockInstallationData
+        : options?.__queryName === 'checkUserPendingInstallation'
+          ? mockPendingCheck
+          : undefined;
+    return { data, isLoading: false, refetch: jest.fn() };
+  },
   useMutation: () => ({ mutateAsync: mockMint, isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
 jest.mock('@/app/api/organizations/hooks', () => ({ useOrganizationWithMembers: () => ({}) }));
-jest.mock('@/lib/hooks/use-openrouter-models', () => ({ useModelSelectorList: () => ({}) }));
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useModelSelectorList: (organizationId: string | undefined, enabled?: boolean) => {
+    mockModelSelectorCalls.push({ organizationId, enabled });
+    return {};
+  },
+}));
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('./DevAddGitHubInstallationCard', () => ({ DevAddGitHubInstallationCard: () => null }));
 jest.mock('./OrganizationGitHubInstallations', () => ({
   OrganizationGitHubInstallations: () => null,
 }));
+jest.mock('./GitHubIdentityCard', () => ({ GitHubIdentityCard: () => null }));
+jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
 jest.mock('@/components/ui/button', () => ({
   Button: (props: { children?: React.ReactNode; onClick?: () => Promise<void> }) => {
     mockButtons.push(props);
@@ -234,6 +261,113 @@ describe('GitHubIntegrationDetails installation setup recovery', () => {
     expect(html).toContain('/cloud/sessions?error=installation_unavailable');
     expect(html).not.toContain('another Kilo account');
     expect(html).not.toContain('Try again');
+  });
+});
+
+const activeInstallation = {
+  installed: true,
+  installation: {
+    id: 'synthetic-integration',
+    status: 'active',
+    accountLogin: 'synthetic-account',
+    accountType: 'Organization',
+    repositorySelection: 'all',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    installationId: 1,
+  },
+};
+
+const pendingApprovalInstallation = {
+  installed: false,
+  installation: { ...activeInstallation.installation, status: 'awaiting_installation' },
+};
+
+const notInstalled = { installed: false, installation: null };
+
+function renderGated(props: React.ComponentProps<typeof GitHubIntegrationDetails>) {
+  mockModelSelectorCalls.length = 0;
+  mockQueryEnabledCalls.length = 0;
+  return renderToStaticMarkup(React.createElement(GitHubIntegrationDetails, props));
+}
+
+function latestModelSelectorEnabled() {
+  return mockModelSelectorCalls.at(-1)?.enabled;
+}
+
+function mockQueryEnabled(name: string) {
+  return mockQueryEnabledCalls.filter(call => call.name === name).at(-1)?.enabled;
+}
+
+describe('GitHubIntegrationDetails query gating', () => {
+  beforeEach(() => {
+    mockInstallationData = undefined;
+    mockPendingCheck = undefined;
+  });
+
+  test('enables the model catalog only for the installed management card', () => {
+    mockInstallationData = activeInstallation;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(true);
+
+    mockInstallationData = pendingApprovalInstallation;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = notInstalled;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = undefined;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = activeInstallation;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(true);
+
+    mockInstallationData = notInstalled;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = pendingApprovalInstallation;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+  });
+
+  test('skips the model catalog on mismatch and fromApp outcome landings', () => {
+    mockInstallationData = activeInstallation;
+    renderGated({ error: 'install_state_user_mismatch' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+  });
+
+  test('enables the pending-installation check only for a loaded not-installed state', () => {
+    mockInstallationData = notInstalled;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(true);
+
+    mockInstallationData = activeInstallation;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    mockInstallationData = pendingApprovalInstallation;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    mockInstallationData = undefined;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+  });
+
+  test('skips the pending-installation check on mismatch and fromApp outcome landings', () => {
+    mockInstallationData = notInstalled;
+    renderGated({ error: 'install_state_user_mismatch' });
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
   });
 });
 

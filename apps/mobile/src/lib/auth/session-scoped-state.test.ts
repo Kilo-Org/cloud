@@ -142,7 +142,7 @@ import {
   setKeyAccessUnlocked,
 } from '@/lib/ssh/session/biometric-state';
 import { clearIdleNotify, setIdleNotify } from '@/lib/ssh/session/idle-notify';
-import { live, type LiveSession } from '@/lib/ssh/session/live';
+import { live, type LiveSession, openingNativeSessionIds } from '@/lib/ssh/session/live';
 import { clearSshSessionOwner, recordSshSessionOwner } from '@/lib/ssh/session/owner';
 import {
   clearSessions,
@@ -357,6 +357,7 @@ beforeEach(async () => {
   sshNativeMock.upload.mockResolvedValue(0);
   sshNativeMock.download.mockResolvedValue(0);
   live.clear();
+  openingNativeSessionIds.clear();
   clearSessions();
   await clearAllSessionForwards();
   clearIdleNotify();
@@ -1089,6 +1090,21 @@ describe('clearSessionScopedState', () => {
     expect(sshNativeMock.closeSftp).toHaveBeenCalledWith('sftp-retry');
     expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-ok');
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+  });
+
+  it('disconnects in-flight opening native sessions in reverse insertion order', async () => {
+    const priorEpoch = currentAuthEpoch() - 1;
+    openingNativeSessionIds.set('opening-hop-1', { appSessionId: 'app-1', authEpoch: priorEpoch });
+    openingNativeSessionIds.set('opening-hop-2', { appSessionId: 'app-1', authEpoch: priorEpoch });
+
+    clearSessionScopedState();
+
+    expect(openingNativeSessionIds.size).toBe(0);
+    await waitForSshClear();
+    expect(sshNativeMock.disconnect.mock.calls).toEqual([
+      ['opening-hop-2'],
+      ['opening-hop-1'],
+    ]);
   });
 
   it('drains in-flight native connect attempts before sweeping the registry', async () => {

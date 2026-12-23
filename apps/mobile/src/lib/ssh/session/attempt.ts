@@ -98,7 +98,10 @@ async function openChain(
     );
     entry.connectAttemptId = null;
     opened.push(nativeSessionId);
-    openingNativeSessionIds.add(nativeSessionId);
+    openingNativeSessionIds.set(nativeSessionId, {
+      appSessionId: entry.id,
+      authEpoch: entry.authEpoch,
+    });
     if (!canProceedWithSessionWork(entry)) {
       await abandonOpened(entry, opened);
       failIfInterrupted(entry);

@@ -15,6 +15,7 @@ import {
   clearTimer,
   live,
   type LiveSession,
+  openingNativeSessionIds,
   setPhase,
   stillOpen,
 } from './live';
@@ -86,8 +87,24 @@ export function openSession(host: SshHost): string {
 
 /** Ends a session and releases its native connection and shell. */
 export async function closeSession(id: string): Promise<void> {
+  const openingIds = [...openingNativeSessionIds.entries()]
+    .filter(([, opening]) => opening.appSessionId === id)
+    .map(([nativeId]) => nativeId)
+    .toReversed();
+  for (const nativeId of openingIds) {
+    openingNativeSessionIds.delete(nativeId);
+  }
   const entry = live.get(id);
   if (entry === undefined) {
+    if (openingIds.length === 0) {
+      return;
+    }
+    try {
+      const ssh = await sshPackage();
+      await disconnectSequentially(ssh, openingIds);
+    } catch {
+      // The connection already went away, or this build carries no module.
+    }
     return;
   }
   const hostKeyRequestId = entry.hostKey?.requestId ?? null;
@@ -128,6 +145,7 @@ export async function closeSession(id: string): Promise<void> {
       await disconnectQuietly(ssh, nativeSessionId);
     }
     await disconnectSequentially(ssh, jumps.toReversed());
+    await disconnectSequentially(ssh, openingIds);
   } catch {
     // The connection already went away, or this build carries no module: no
     // native resource is left to release.

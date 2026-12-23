@@ -38,8 +38,13 @@ export type LiveSession = {
 /** The sessions with a screen somewhere in the app, by the id that screen holds. */
 export const live = new Map<string, LiveSession>();
 
+type OpeningNativeSession = Readonly<{
+  readonly appSessionId: string;
+  readonly authEpoch: number;
+}>;
+
 /** Native ids connected by in-flight `openChain` hops before assignment to an entry. */
-export const openingNativeSessionIds = new Set<string>();
+export const openingNativeSessionIds = new Map<string, OpeningNativeSession>();
 
 /**
  * Whether the session still belongs to the active auth epoch and has a screen.

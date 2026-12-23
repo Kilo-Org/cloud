@@ -152,8 +152,16 @@ async function adoptRegistrySessions(
   }
 
   if (registry.sessions.length === 0 && registry.forwards.length === 0) {
-    await markPreRuntimeSshOwnerVerified();
-    return NOTHING;
+    const stale = planStale([...live.values()], new Set<string>());
+    for (const id of stale) {
+      closeStale(id);
+    }
+    const hasCurrentEpochLive = [...live.values()].some(entry => entry.authEpoch === authEpoch);
+    await (hasCurrentEpochLive ? markPreRuntimeSshOwnerVerified() : clearSshSessionOwner());
+    if (!isRehydrationCurrent(authEpoch)) {
+      return null;
+    }
+    return { adopted: 0, closed: stale.length, orphans: 0, unmatched: 0 };
   }
 
   const currentEpochNativeIds = new Set<string>();
@@ -172,13 +180,13 @@ async function adoptRegistrySessions(
   const untrackedSessions = registry.sessions.filter(
     session =>
       !currentEpochNativeIds.has(session.sessionId) &&
-      !openingNativeSessionIds.has(session.sessionId) &&
+      openingNativeSessionIds.get(session.sessionId)?.authEpoch !== authEpoch &&
       (session.appSessionId === '' || !currentEpochAppIds.has(session.appSessionId))
   );
   const untrackedForwards = registry.forwards.filter(
     forward =>
       !currentEpochNativeIds.has(forward.sessionId) &&
-      !openingNativeSessionIds.has(forward.sessionId)
+      openingNativeSessionIds.get(forward.sessionId)?.authEpoch !== authEpoch
   );
 
   if (untrackedSessions.length > 0 || untrackedForwards.length > 0) {
@@ -243,7 +251,12 @@ async function adoptRegistrySessions(
     return null;
   }
   const hosts = listHosts(db);
-  const tracked = new Set<string>(openingNativeSessionIds);
+  const tracked = new Set<string>();
+  for (const [nativeId, opening] of openingNativeSessionIds) {
+    if (opening.authEpoch === authEpoch) {
+      tracked.add(nativeId);
+    }
+  }
   for (const entry of live.values()) {
     if (entry.nativeSessionId !== null) {
       tracked.add(entry.nativeSessionId);

@@ -117,7 +117,10 @@ beforeEach(() => {
   });
   state.closeShell.mockImplementation(() => undefined);
   state.closeSftp.mockResolvedValue(undefined);
-  state.stopForwardById.mockResolvedValue(undefined);
+  state.stopForwardById.mockImplementation(forwardId => {
+    state.forwards = state.forwards.filter(forward => forward.forwardId !== forwardId);
+    return Promise.resolve();
+  });
 });
 
 describe('rehydrating after a reload', () => {

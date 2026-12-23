@@ -7,7 +7,7 @@ import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
 import { resetKeyAccess } from './biometric-state';
 import { clearIdleNotify } from './idle-notify';
-import { clearTimer, live } from './live';
+import { clearTimer, live, openingNativeSessionIds } from './live';
 import {
   cancelPromptsQuietlySync,
   closeShellQuietlySync,
@@ -63,6 +63,8 @@ export function clearSshSessions(): Promise<void> {
     }
     tracked.push({ shellId, hostKeyRequestId, promptsRequestId, nativeChain });
   }
+  const openingIds = [...openingNativeSessionIds.keys()].toReversed();
+  openingNativeSessionIds.clear();
   live.clear();
 
   clearSessions();
@@ -75,7 +77,11 @@ export function clearSshSessions(): Promise<void> {
   const ownerTeardown = clearSshSessionOwner();
 
   return enqueueSshClear(async () => {
-    await Promise.all([forwardsTeardown, ownerTeardown, disconnectTrackedAndRegistry(tracked)]);
+    await Promise.all([
+      forwardsTeardown,
+      ownerTeardown,
+      disconnectTrackedAndRegistry(tracked, openingIds),
+    ]);
   });
 }
 
@@ -98,7 +104,8 @@ async function loadSshPackage(): Promise<typeof SshPackage | null> {
 }
 
 async function disconnectTrackedAndRegistry(
-  tracked: readonly TrackedSessionHandles[]
+  tracked: readonly TrackedSessionHandles[],
+  openingIds: readonly string[]
 ): Promise<void> {
   const ssh = await loadSshPackage();
   if (ssh === null) {
@@ -119,8 +126,12 @@ async function disconnectTrackedAndRegistry(
 
   const seen = new Set<string>();
   const disconnected = new Set<string>();
-  await Promise.all(
-    tracked.map(async item => {
+  const openingChain = openingIds.filter(nativeId => !seen.has(nativeId));
+  for (const nativeId of openingChain) {
+    seen.add(nativeId);
+  }
+  await Promise.all([
+    ...tracked.map(async item => {
       const uniqueChain: string[] = [];
       for (const nativeId of item.nativeChain) {
         if (!seen.has(nativeId)) {
@@ -129,8 +140,9 @@ async function disconnectTrackedAndRegistry(
         }
       }
       await disconnectSequentially(ssh, uniqueChain, disconnected);
-    })
-  );
+    }),
+    disconnectSequentially(ssh, openingChain, disconnected),
+  ]);
 
   await drainInFlightConnects();
 

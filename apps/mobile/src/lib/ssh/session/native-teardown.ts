@@ -193,11 +193,13 @@ async function closeSftpQuietly(ssh: SshModule, sftpId: string): Promise<void> {
   }
 }
 
-async function stopForwardQuietly(ssh: SshModule, forwardId: string): Promise<void> {
+async function stopForwardQuietly(ssh: SshModule, forwardId: string): Promise<boolean> {
   try {
     await ssh.stopForwardById(forwardId);
+    return true;
   } catch {
     // Forward listener already gone or native method unavailable.
+    return false;
   }
 }
 
@@ -228,25 +230,43 @@ export async function disconnectNativeSessions(
     }
   }
 
+  const forwardResults: boolean[] = [];
   await Promise.all([
-    ...[...forwardIds].map(forwardId => stopForwardQuietly(ssh, forwardId)),
+    ...[...forwardIds].map(async forwardId => {
+      forwardResults.push(await stopForwardQuietly(ssh, forwardId));
+    }),
     ...[...sftpIds].map(sftpId => closeSftpQuietly(ssh, sftpId)),
   ]);
+  const forwardsStopped = forwardResults.every(stopped => stopped);
 
-  if (sessionIds.size === 0) {
-    return true;
+  let forwardsVerified = false;
+  if (forwardIds.size === 0) {
+    forwardsVerified = true;
+  } else if (forwardsStopped) {
+    try {
+      const remainingForwards = await ssh.listForwards();
+      forwardsVerified = !remainingForwards.some(forward => forwardIds.has(forward.forwardId));
+    } catch {
+      forwardsVerified = false;
+    }
   }
 
-  const succeeded = new Set<string>();
-  const ordered = orderSessionsForDisconnect(sessions);
-  await disconnectSequentially(ssh, ordered, succeeded);
-  if (ordered.some(sessionId => !succeeded.has(sessionId))) {
-    return false;
+  let sessionsVerified = true;
+  if (sessionIds.size > 0) {
+    const succeeded = new Set<string>();
+    const ordered = orderSessionsForDisconnect(sessions);
+    await disconnectSequentially(ssh, ordered, succeeded);
+    if (ordered.some(sessionId => !succeeded.has(sessionId))) {
+      sessionsVerified = false;
+    } else {
+      try {
+        const remaining = await ssh.listSessions();
+        sessionsVerified = !remaining.some(session => sessionIds.has(session.sessionId));
+      } catch {
+        sessionsVerified = false;
+      }
+    }
   }
-  try {
-    const remaining = await ssh.listSessions();
-    return !remaining.some(session => sessionIds.has(session.sessionId));
-  } catch {
-    return false;
-  }
+
+  return forwardsStopped && forwardsVerified && sessionsVerified;
 }

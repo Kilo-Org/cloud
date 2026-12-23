@@ -188,4 +188,125 @@ describe('SSH rehydration ownership teardown invariants', () => {
     expect(store.sessionList()).toEqual([]);
     expect(store.sessionsRehydrated()).toBe(false);
   });
+
+  it('does not exempt a prior-epoch opening session from foreign-session teardown', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'prior-opening', appSessionId: '' })];
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { openingNativeSessionIds } = await import('./live');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    const epoch = currentAuthEpoch();
+    openingNativeSessionIds.set('prior-opening', {
+      appSessionId: 'prior-app',
+      authEpoch: epoch - 1,
+    });
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b', authEpoch: epoch });
+
+    expect(result.closed).toBe(1);
+    expect(state.disconnect).toHaveBeenCalledWith('prior-opening');
+    expect(store.sessionsRehydrated()).toBe(true);
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+  });
+
+  it('closes stale live entries and clears a stale owner on an empty native registry', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { live } = await import('./live');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    const epoch = currentAuthEpoch();
+    live.set('stale-app', {
+      id: 'stale-app',
+      authEpoch: epoch - 1,
+      host: HOST,
+      nativeSessionId: 'stale-native',
+      attempt: 1,
+      reconnecting: false,
+      timer: null,
+      hostKey: null,
+      prompts: null,
+      passwords: new Map(),
+      authHostId: null,
+      jumpSessionIds: [],
+      passphrase: null,
+      connecting: false,
+      attemptAbort: null,
+      connectAttemptId: null,
+    });
+    store.writeSession({
+      id: 'stale-app',
+      hostId: HOST.id,
+      label: HOST.label,
+      target: 'user@172.19.0.4:2222',
+      startedAt: 1,
+      phase: { kind: 'connected' },
+      shellId: 'stale-shell',
+      nativeSessionId: 'stale-native',
+      pendingCommand: null,
+    });
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b', authEpoch: epoch });
+
+    expect(result).toEqual({ adopted: 0, closed: 1, orphans: 0, unmatched: 0 });
+    expect(live.get('stale-app')?.nativeSessionId).toBeNull();
+    expect(store.sessionById('stale-app')?.phase).toEqual({
+      kind: 'closed',
+      reason: 'disconnected',
+      retryable: false,
+    });
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+    expect(store.sessionsRehydrated()).toBe(true);
+  });
+
+  it('fails closed when stopping a foreign forward rejects', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.forwards = [
+      {
+        forwardId: 'foreign-fwd',
+        sessionId: 'foreign-session',
+        direction: 'local',
+        bindHost: '127.0.0.1',
+        bindPort: 8080,
+        port: 8080,
+      },
+    ];
+    state.stopForwardById.mockRejectedValueOnce(new Error('stop failed'));
+    const { recordSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    await recordSshSessionOwner('user-b');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
+
+    expect(result.adopted).toBe(0);
+    expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    expect(state.stopForwardById).toHaveBeenCalledWith('foreign-fwd');
+  });
+
+  it('fails closed when a stopped foreign forward remains in listForwards', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.forwards = [
+      {
+        forwardId: 'surviving-fwd',
+        sessionId: 'foreign-session',
+        direction: 'local',
+        bindHost: '127.0.0.1',
+        bindPort: 8080,
+        port: 8080,
+      },
+    ];
+    const { recordSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    await recordSshSessionOwner('user-b');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
+
+    expect(result.adopted).toBe(0);
+    expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
 });

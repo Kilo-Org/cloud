@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   attempt: vi.fn(),
   fail: vi.fn(),
   stillOpen: vi.fn(),
+  openingNativeSessionIds: new Map<string, { appSessionId: string; authEpoch: number }>(),
   answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
   answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
@@ -60,6 +61,7 @@ vi.mock('./live', () => ({
   setPhase: vi.fn(),
   stillOpen: state.stillOpen,
   canProceedWithSessionWork: state.stillOpen,
+  openingNativeSessionIds: state.openingNativeSessionIds,
 }));
 
 const HOST: SshHost = {
@@ -88,6 +90,7 @@ beforeEach(async () => {
   state.secureStore.clear();
   state.live.clear();
   clearSessions();
+  state.openingNativeSessionIds.clear();
   state.stillOpen.mockReturnValue(true);
   state.answerHostKey.mockReturnValue(true);
   state.answerPrompts.mockReturnValue(true);
@@ -221,6 +224,23 @@ describe('account boundary guards in SSH session manager', () => {
     await vi.waitFor(() => {
       expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     });
+  });
+
+  it('disconnects in-flight opening hop ids for the closed session in reverse order', async () => {
+    state.openingNativeSessionIds.set('opening-hop-1', { appSessionId: 'session', authEpoch: 0 });
+    state.openingNativeSessionIds.set('opening-hop-2', { appSessionId: 'session', authEpoch: 0 });
+    state.openingNativeSessionIds.set('other-hop', { appSessionId: 'other', authEpoch: 0 });
+
+    await closeSession('session');
+
+    expect(state.openingNativeSessionIds.has('opening-hop-1')).toBe(false);
+    expect(state.openingNativeSessionIds.has('opening-hop-2')).toBe(false);
+    expect(state.openingNativeSessionIds.has('other-hop')).toBe(true);
+    expect(state.disconnect.mock.calls).toEqual([
+      ['native'],
+      ['opening-hop-2'],
+      ['opening-hop-1'],
+    ]);
   });
 
   it('does not resume reconnecting sessions during sign-out or after epoch change', () => {

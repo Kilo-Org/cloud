@@ -4025,6 +4025,31 @@
     ],
     "searchBlob": "autoRouting.deleteCustomRouter Delete a custom router pool by scope and slug, pausing any live benchmark before removing it. autorouting deletecustomrouter organizationid scope slug organizationId scope slug"
   },
+  "autoRouting.getClassifierBlock": {
+    "path": "autoRouting.getClassifierBlock",
+    "kind": "query",
+    "summary": "Read why an organization's default settings block the Auto routing classifier (inference region, OpenRouter turned off, or model access), or null when they allow it.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "getclassifierblock",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.getClassifierBlock Read why an organization's default settings block the Auto routing classifier (inference region, OpenRouter turned off, or model access), or null when they allow it. autorouting getclassifierblock organizationid organizationId"
+  },
   "autoRouting.getCustomRouter": {
     "path": "autoRouting.getCustomRouter",
     "kind": "query",

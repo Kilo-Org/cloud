@@ -1,6 +1,5 @@
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifier';
 import { AUTO_ROUTING_CLASSIFIER_METRICS_DATASET } from '@kilocode/sts-contracts';
-import { isPolicyDenial } from './classifier-policy';
 import { ClassifierRunError } from './model-classifier';
 
 // The v2 dataset starts at the 2026-06-11 slim-mirror cutover (PR #3975).
@@ -91,11 +90,7 @@ export type ClassifierAnalyticsSource =
 // NULL both stay counted.
 export const CLASSIFIER_ANALYTICS_DECISION_ROWS_PREDICATE = `if(${CLASSIFIER_ANALYTICS_BLOBS.source} = '${CLASSIFIER_ANALYTICS_SOURCE.classifyOnly}', 0, 1) = 1`;
 
-export function classifierErrorStatus(
-  error: unknown
-): `classifier_error:${string}` | typeof CLASSIFIER_ANALYTICS_STATUS.policyDenied {
-  // Working as configured, so it must not count as a classifier error.
-  if (isPolicyDenial(error)) return CLASSIFIER_ANALYTICS_STATUS.policyDenied;
+export function classifierErrorStatus(error: unknown): `classifier_error:${string}` {
   if (error instanceof ClassifierRunError) {
     return `${CLASSIFIER_ANALYTICS_STATUS.errorPrefix}${error.failureStage}`;
   }

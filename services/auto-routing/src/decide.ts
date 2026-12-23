@@ -1,6 +1,7 @@
 import {
   ClassifierOutputSchema,
   AutoRoutingPreviewRequestSchema,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
   benchmarkPairKey,
   isVirtualAutoModelId,
   MirrorPayloadSchema,
@@ -64,7 +65,7 @@ import {
   type DecisionSelection,
   type ShadowDecision,
 } from './decision-engine';
-import { classifyUnderPolicy, isPolicyDenial } from './classifier-policy';
+import { classifyUnderPolicy } from './classifier-policy';
 import { ClassifierRunError } from './model-classifier';
 import type { ClassifierRunResult } from './model-classifier';
 import { requestContext } from './secrets';
@@ -211,6 +212,7 @@ type DecisionContext = {
 
 type ClassifierOutcome =
   | { kind: 'model'; classifier: ClassifierRunResult }
+  | { kind: 'policy_denied'; classifierModel: string }
   | { kind: 'error'; error: unknown };
 
 type ClassificationRun = {
@@ -223,9 +225,14 @@ type DecisionOutcome =
   | ClassifierOutcome;
 
 function classifierOutcomeCost(outcome: ClassifierOutcome): number {
-  return outcome.kind === 'model'
-    ? (outcome.classifier.cost ?? 0)
-    : (getClassifierFailureMetadata(outcome.error).cost ?? 0);
+  switch (outcome.kind) {
+    case 'model':
+      return outcome.classifier.cost ?? 0;
+    case 'policy_denied':
+      return 0;
+    case 'error':
+      return getClassifierFailureMetadata(outcome.error).cost ?? 0;
+  }
 }
 
 type DecisionSummary = {
@@ -260,6 +267,15 @@ function summarizeOutcome(outcome: DecisionOutcome): DecisionSummary {
         details: {},
       };
     }
+    case 'policy_denied':
+      // Working as configured, so it must not count as a classifier error.
+      return {
+        status: 'policy_denied',
+        classifierModel: outcome.classifierModel,
+        cost: null,
+        cacheHit: false,
+        details: {},
+      };
     case 'error': {
       const metadata = getClassifierFailureMetadata(outcome.error);
       return {
@@ -479,7 +495,7 @@ async function classifyAndRecordUsage(
   identity: ClassifierUsageIdentity,
   usageCreatedAt: string,
   maxTotalMs?: number
-): Promise<ClassifierRunResult> {
+): Promise<ClassifierRunResult | null> {
   try {
     const classifier = await classifyUnderPolicy(
       c.env,
@@ -489,6 +505,7 @@ async function classifyAndRecordUsage(
       payload,
       maxTotalMs
     );
+    if (!classifier) return null;
     c.executionCtx.waitUntil(
       recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
     );
@@ -533,7 +550,7 @@ export async function runDecision(
     ctx: DecisionContext,
     classifierModel: string,
     kind: ClassifierCallKind
-  ): Promise<ClassifierRunResult> => {
+  ): Promise<ClassifierRunResult | null> => {
     const identity = {
       scope,
       conversationKey: ctx.conversationKey,
@@ -591,7 +608,9 @@ export async function runDecision(
       const classifierStartedAt = performance.now();
       try {
         const classifier = await classifyAndBill(ctx, classifierModel, kind);
-        return { kind: 'model', classifier };
+        return classifier
+          ? { kind: 'model', classifier }
+          : { kind: 'policy_denied', classifierModel };
       } catch (error) {
         return { kind: 'error', error };
       } finally {
@@ -778,10 +797,27 @@ export async function runDecision(
         try {
           const speculativeOutcome = speculative ? await speculative.promise : null;
           if (speculativeOutcome?.kind === 'error') throw speculativeOutcome.error;
-          const classifier =
-            speculativeOutcome?.kind === 'model'
+          const classifier = speculativeOutcome
+            ? speculativeOutcome.kind === 'model'
               ? speculativeOutcome.classifier
-              : await classifyAndBill(ctx, outcome.classifierModel, 'background');
+              : null
+            : await classifyAndBill(ctx, outcome.classifierModel, 'background');
+          if (!classifier) {
+            backgroundCtx.timings.classifierMs = timings.classifierMs;
+            recordDecision(
+              c.env,
+              backgroundCtx,
+              responseDurationMs,
+              { kind: 'policy_denied', classifierModel: outcome.classifierModel },
+              routingMode,
+              outcome.decision,
+              sticky,
+              'background',
+              false,
+              0
+            );
+            return;
+          }
           backgroundCtx.timings.classifierMs = speculative
             ? timings.classifierMs
             : performance.now() - classifierStartedAt;
@@ -833,8 +869,7 @@ export async function runDecision(
                 )
           );
         } catch (error) {
-          const policyDenied = isPolicyDenial(error);
-          if (speculative || policyDenied) {
+          if (speculative) {
             backgroundCtx.timings.classifierMs = timings.classifierMs;
             recordDecision(
               c.env,
@@ -849,7 +884,6 @@ export async function runDecision(
               getClassifierFailureMetadata(error).cost ?? 0
             );
           }
-          if (policyDenied) return;
           console.warn(
             JSON.stringify({
               event: 'auto_routing_background_classify_failed',
@@ -944,6 +978,19 @@ export async function runDecision(
     };
   }
 
+  if (outcome.kind === 'policy_denied') {
+    recordDecision(
+      c.env,
+      ctx,
+      performance.now() - startedAt,
+      outcome,
+      routingMode,
+      null,
+      sticky,
+      speculative ? 'speculative' : 'sync'
+    );
+    return { response: emptyDecisionResponse(), routingTable, capabilities, constraints };
+  }
   try {
     if (outcome.kind === 'error') throw outcome.error;
     const classifier = outcome.classifier;
@@ -1232,7 +1279,9 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
         () => undefined
       )
     );
-    const { classification } = await classificationWork;
+    const classifier = await classificationWork;
+    if (!classifier) return c.json({ error: CLASSIFIER_NOT_ALLOWED_ERROR }, 403);
+    const { classification } = classifier;
     const { taskType, subtaskType, confidence, ...classifierAttributes } = classification;
     let eligibleCandidates: BenchmarkPair[] = [];
     let predictedVariant: string | null = null;

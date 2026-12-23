@@ -47,6 +47,7 @@ import { useProvidersAndModelsAllowListsState } from '@/components/organizations
 import { modelSelectionFromSettings } from '@kilocode/app-shared/organizations/model-access';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
+import { ClassifierBlockNotice } from '@/components/auto-routing/ClassifierBlockNotice';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { getOfferingDataPolicy } from '@/components/organizations/providers-and-models/offeringDataPolicy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
@@ -71,10 +72,17 @@ type Props = {
 
 const NO_ROUTE_POLICIES: ReadonlyMap<string, ModelRoutePolicy> = new Map();
 
-function OrganizationAutoRouting({ organizationId }: { organizationId: string }) {
+function OrganizationAutoRouting({
+  organizationId,
+  visible = true,
+}: {
+  organizationId: string;
+  visible?: boolean;
+}) {
   const readonly = !canManageOrganizationBilling(useUserOrganizationRole());
   return (
     <div className="space-y-6">
+      {visible && <ClassifierBlockNotice organizationId={organizationId} />}
       <AutoRoutingModeCard organizationId={organizationId} readonly={readonly} />
       <CustomRoutersCard organizationId={organizationId} readonly={readonly} />
     </div>
@@ -122,6 +130,7 @@ function EnterpriseModelAccess({
   // the initial render, but keep it mounted afterward so in-progress drafts in
   // AutoRoutingModeCard survive tab switches.
   const [autoRoutingTabMounted, setAutoRoutingTabMounted] = useState(false);
+  const [activeTab, setActiveTab] = useState('models');
   const canEditLists = canEdit && !updateOrganizationSettings.isPending;
 
   const trpc = useTRPC();
@@ -562,6 +571,7 @@ function EnterpriseModelAccess({
       <Tabs
         defaultValue="models"
         onValueChange={value => {
+          setActiveTab(value);
           if (value === 'auto-routing') setAutoRoutingTabMounted(true);
         }}
       >
@@ -634,7 +644,10 @@ function EnterpriseModelAccess({
           forceMount={autoRoutingTabMounted ? true : undefined}
           className="mt-6 data-[state=inactive]:hidden"
         >
-          <OrganizationAutoRouting organizationId={organizationId} />
+          <OrganizationAutoRouting
+            organizationId={organizationId}
+            visible={activeTab === 'auto-routing'}
+          />
         </TabsContent>
 
         {gatewaySettings && (

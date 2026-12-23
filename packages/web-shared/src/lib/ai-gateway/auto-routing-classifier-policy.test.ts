@@ -3,13 +3,17 @@ import {
   getOpenRouterSystemOneModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { getProviderSlugsForModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import {
+  getModelIdToProviderSlugsIndex,
+  getProviderSlugsForModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   autoRoutingPolicyForMember,
   getAllowedClassifiers,
+  getOrganizationClassifierBlock,
 } from './auto-routing-classifier-policy';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
@@ -25,6 +29,7 @@ jest.mock(
     ...jest.requireActual<object>(
       '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
     ),
+    getModelIdToProviderSlugsIndex: jest.fn(),
     getProviderSlugsForModels: jest.fn(),
   })
 );
@@ -47,6 +52,11 @@ function policy(
 }
 
 beforeEach(() => {
+  delete getOpenRouterSystemOneModelIdsFromDatabase.getWithSource;
+  jest
+    .mocked(getModelIdToProviderSlugsIndex)
+    .mockReset()
+    .mockResolvedValue(new Map([[JEV, new Set(['typesafe'])]]));
   jest
     .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
     .mockReset()
@@ -210,5 +220,63 @@ describe('autoRoutingPolicyForMember', () => {
       allowedClassifiers: { [JEV]: { model: JEV } },
       classifierProvider: { data_collection: 'deny' },
     });
+  });
+});
+
+describe('getOrganizationClassifierBlock', () => {
+  async function blockWith(settings: object, classifier = JEV) {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`block-${user.id}`, user.id, 0, settings);
+    return getOrganizationClassifierBlock(organization.id, classifier);
+  }
+
+  it.each([
+    [{}, null],
+    [{ provider_allow_list: ['typesafe'] }, null],
+    [{ data_region: 'eu' }, { reason: 'inference_region' }],
+    [{ disable_openrouter: true }, { reason: 'openrouter_disabled' }],
+    [{ provider_allow_list: ['cloudflare'] }, { reason: 'model_access', model: JEV }],
+    [{ model_deny_list: [JEV] }, { reason: 'model_access', model: JEV }],
+  ])('explains %j as %j', async (settings, expected) => {
+    await expect(blockWith(settings)).resolves.toEqual(expected);
+  });
+
+  it('names the concrete model behind a blocked alias', async () => {
+    await expect(blockWith({ model_deny_list: [JEV] }, JEV_LATEST)).resolves.toEqual({
+      reason: 'model_access',
+      model: JEV,
+    });
+  });
+
+  it('fails instead of reporting a block when the evaluation fails', async () => {
+    jest.mocked(getProviderSlugsForModels).mockRejectedValue(new Error('replica unavailable'));
+    await expect(blockWith({})).rejects.toThrow('replica unavailable');
+  });
+
+  it('fails instead of reporting a block while the catalog is empty', async () => {
+    jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set());
+    await expect(blockWith({})).rejects.toThrow('Classifier catalog unavailable');
+  });
+
+  it('fails instead of reporting a block while the provider snapshot is unreadable', async () => {
+    jest.mocked(getModelIdToProviderSlugsIndex).mockResolvedValue(new Map());
+    jest.mocked(getProviderSlugsForModels).mockResolvedValue(new Map([[JEV, new Set()]]));
+    await expect(blockWith({})).rejects.toThrow('Classifier catalog unavailable');
+  });
+
+  it('fails instead of reporting a block for an alias without a stored target', async () => {
+    jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async id => id);
+    await expect(blockWith({}, JEV_LATEST)).rejects.toThrow('Classifier catalog unavailable');
+    await expect(blockWith({}, JEV)).resolves.toBeNull();
+  });
+
+  it('fails instead of reporting a block while alias targets are unavailable', async () => {
+    getOpenRouterSystemOneModelIdsFromDatabase.getWithSource = async () => ({
+      value: new Set([JEV, JEV_LATEST]),
+      coldDefault: true,
+    });
+    await expect(blockWith({ model_deny_list: [JEV] })).rejects.toThrow(
+      'Classifier catalog unavailable'
+    );
   });
 });

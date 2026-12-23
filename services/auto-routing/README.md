@@ -81,7 +81,9 @@ minute across profiles and organizations. The quota fails closed if Redis is una
 Each classifier call is billed to the resolved payer even if the draft is never submitted.
 The classifier uses Kilo's OpenRouter connection. Organization settings that disallow this
 transport return a refusal before the draft reaches the worker.
-The [classifier policy](#classifier-policy) applies; a blocked classifier makes the preview unavailable.
+The [classifier policy](#classifier-policy) applies. When it blocks the classifier, the worker answers
+403 `classifier_not_allowed` and the gateway a 404 that names the organization's settings, so clients
+can tell it from an outage (503).
 The gateway applies its existing account flood limit and Bouncer admission before dispatch.
 The classifier's usage record carries the durable Bouncer event when spend watch is active.
 

@@ -519,7 +519,8 @@ describe('auto routing worker', () => {
         allowedClassifiers: {},
       });
 
-      expect(response.status).toBe(503);
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'classifier_not_allowed' });
       expect(classifyNormalizedInput).not.toHaveBeenCalled();
     });
 

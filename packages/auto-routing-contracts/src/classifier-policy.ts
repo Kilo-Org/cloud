@@ -21,6 +21,9 @@ export const AllowedClassifiersSchema = z.record(
 );
 export type AllowedClassifiers = z.infer<typeof AllowedClassifiersSchema>;
 
+/** The worker's `/preview` error code when `ClassifierPolicy` forbids its configured classifier. */
+export const CLASSIFIER_NOT_ALLOWED_ERROR = 'classifier_not_allowed';
+
 export type ClassifierPolicy = {
   classifierProvider?: ClassifierProvider;
   /** Absent when no policy restricts the classifier model. */

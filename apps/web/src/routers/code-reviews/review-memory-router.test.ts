@@ -1,9 +1,21 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { code_review_memory_proposals, kilocode_users } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  code_review_memory_proposals,
+  kilocode_users,
+  organizations,
+  type User,
+} from '@kilocode/db/schema';
 
+import { reviewMemoryRouter } from '@/routers/code-reviews/review-memory-router';
+import { rootRouter } from '@/routers/root-router';
 import { createCallerForUser } from '@/routers/test-utils';
+
+const createRootCaller = createCallerFactory(rootRouter);
 
 // Keyset pagination contract for `listProposalsPage`: the cursor encodes the last
 // row's `(updated_at, id)` and the list orders by `updated_at` desc with `id`
@@ -201,5 +213,145 @@ describe('review memory updateProposal input limits', () => {
         proposedMarkdown: 'm'.repeat(4_000),
       })
     ).rejects.not.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+describe('review memory tenant scope', () => {
+  let user: User;
+  let signedOrgId: string;
+  let otherOrgId: string;
+
+  beforeEach(async () => {
+    user = await insertTestUser();
+    const signedOrg = await createOrganization('Review Memory Signed Org', user.id);
+    const otherOrg = await createOrganization('Review Memory Other Org', user.id);
+    signedOrgId = signedOrg.id;
+    otherOrgId = otherOrg.id;
+  });
+
+  afterEach(async () => {
+    await db.delete(code_review_memory_proposals);
+    await db.delete(agent_configs);
+    await db.delete(organizations);
+    await db.delete(kilocode_users);
+  });
+
+  const dummyProposalId = '00000000-0000-4000-8000-000000000000';
+  const personalProcedureCalls = (scope: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+  }) => {
+    const caller = createRootCaller({ user, ...scope });
+    return [
+      {
+        name: 'getDashboardSummary',
+        call: () => caller.reviewMemory.getDashboardSummary({ platform: 'github' }),
+      },
+      {
+        name: 'listProposals',
+        call: () => caller.reviewMemory.listProposals({ platform: 'github' }),
+      },
+      {
+        name: 'listProposalsPage',
+        call: () => caller.reviewMemory.listProposalsPage({ platform: 'github' }),
+      },
+      {
+        name: 'setEnabled',
+        call: () => caller.reviewMemory.setEnabled({ platform: 'github', enabled: true }),
+      },
+      {
+        name: 'triggerAnalysis',
+        call: () =>
+          caller.reviewMemory.triggerAnalysis({ platform: 'github', repoFullName: 'acme/repo' }),
+      },
+      {
+        name: 'updateProposal',
+        call: () =>
+          caller.reviewMemory.updateProposal({
+            platform: 'github',
+            proposalId: dummyProposalId,
+            title: 'Title',
+            rationale: 'Rationale',
+            proposedMarkdown: 'Body',
+          }),
+      },
+      {
+        name: 'rejectProposal',
+        call: () =>
+          caller.reviewMemory.rejectProposal({ platform: 'github', proposalId: dummyProposalId }),
+      },
+      {
+        name: 'approveAndOpenChangeRequest',
+        call: () =>
+          caller.reviewMemory.approveAndOpenChangeRequest({
+            platform: 'github',
+            proposalId: dummyProposalId,
+          }),
+      },
+    ] as const;
+  };
+
+  it('covers every procedure on reviewMemoryRouter', () => {
+    expect(
+      personalProcedureCalls({})
+        .map(procedure => procedure.name)
+        .sort()
+    ).toEqual(Object.keys(reviewMemoryRouter._def.procedures).sort());
+  });
+
+  it.each([
+    ['signedOrganizationId', () => ({ signedOrganizationId: signedOrgId })],
+    ['utsSignedOrganizationId', () => ({ utsSignedOrganizationId: signedOrgId })],
+  ] as const)(
+    'rejects personal procedures for an org-bound %s credential',
+    async (_field, makeScope) => {
+      for (const procedure of personalProcedureCalls(makeScope())) {
+        await expect(procedure.call()).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+    }
+  );
+
+  it.each([
+    ['signedOrganizationId', () => ({ signedOrganizationId: signedOrgId })],
+    ['utsSignedOrganizationId', () => ({ utsSignedOrganizationId: signedOrgId })],
+  ] as const)(
+    'allows the bound organization and rejects another organization for %s credentials',
+    async (_field, makeScope) => {
+      const caller = createRootCaller({ user, ...makeScope() });
+
+      await expect(
+        caller.reviewMemory.listProposals({ platform: 'github', organizationId: signedOrgId })
+      ).resolves.toEqual([]);
+      await expect(
+        caller.reviewMemory.listProposals({ platform: 'github', organizationId: otherOrgId })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+  );
+
+  it('keeps personal procedures accessible to personal and utsPersonalScopeOnly credentials', async () => {
+    const personalCaller = createRootCaller({ user });
+    const personalOnlyCaller = createRootCaller({ user, utsPersonalScopeOnly: true });
+
+    await expect(
+      personalCaller.reviewMemory.listProposals({ platform: 'github' })
+    ).resolves.toEqual([]);
+    await expect(
+      personalOnlyCaller.reviewMemory.listProposals({ platform: 'github' })
+    ).resolves.toEqual([]);
+    await expect(
+      personalOnlyCaller.reviewMemory.listProposals({
+        platform: 'github',
+        organizationId: signedOrgId,
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
   });
 });

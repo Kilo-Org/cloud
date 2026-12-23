@@ -8,6 +8,7 @@ on:
     workflows:
       - CI
       - extension CI
+      - GCP Spot Runner Canary
       - kilo-app CI
       - kilo-app Release
       - Kilo MCP catalog

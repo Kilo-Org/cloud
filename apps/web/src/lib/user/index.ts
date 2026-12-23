@@ -10,6 +10,10 @@ import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  codingPlanTerminationValues,
+  revokeCodingPlanCredentials,
+} from '@/lib/coding-plans/subscription-lifecycle';
+import {
   advanceUserAuthorityVersion,
   captureDeletedUserAuthority,
   enqueueUserAuthority,
@@ -2856,34 +2860,30 @@ export async function anonymizeCloudUserData(
         )
       );
   }
-  await tx.execute(sql`
-     UPDATE coding_plan_key_inventory
-     SET status = 'revocation_pending',
-         encrypted_api_key_envelope = NULL,
-         assigned_to_user_id = NULL,
-         revocation_requested_at = now(),
-        last_revocation_error = NULL,
-        updated_at = now()
-    WHERE id IN (
-      SELECT key_inventory_id
-      FROM coding_plan_subscriptions
-      WHERE user_id = ${userId}
-        AND status IN ('active', 'past_due')
-        AND key_inventory_id IS NOT NULL
-    )
-  `);
+  const liveCodingPlanSubscriptions = await tx
+    .select({
+      key_inventory_id: coding_plan_subscriptions.key_inventory_id,
+      installed_byok_key_id: coding_plan_subscriptions.installed_byok_key_id,
+    })
+    .from(coding_plan_subscriptions)
+    .where(
+      and(
+        eq(coding_plan_subscriptions.user_id, userId),
+        inArray(coding_plan_subscriptions.status, ['active', 'past_due'])
+      )
+    );
+  await revokeCodingPlanCredentials(tx, {
+    installedByokKeyIds: liveCodingPlanSubscriptions.flatMap(row =>
+      row.installed_byok_key_id ? [row.installed_byok_key_id] : []
+    ),
+    inventoryIds: liveCodingPlanSubscriptions.flatMap(row =>
+      row.key_inventory_id ? [row.key_inventory_id] : []
+    ),
+    clearAssignedToUserId: true,
+  });
   await tx
     .update(coding_plan_subscriptions)
-    .set({
-      status: 'canceled',
-      canceled_at: sql`now()`,
-      cancellation_reason: 'account_deleted',
-      installed_byok_key_id: null,
-      cancel_at_period_end: false,
-      past_due_started_at: null,
-      payment_grace_expires_at: null,
-      auto_top_up_attempted_for_due: null,
-    })
+    .set(codingPlanTerminationValues('account_deleted'))
     .where(
       and(
         eq(coding_plan_subscriptions.user_id, userId),

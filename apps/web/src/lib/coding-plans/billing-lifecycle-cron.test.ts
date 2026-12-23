@@ -1096,4 +1096,101 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(remainingKeys).toHaveLength(1);
     expect(remainingKeys[0].management_source).toBe('user');
   });
+
+  it('clears stale revocation errors and lifecycle fields when the batch sweep cancels', async () => {
+    const { subscriptionId } = await createSubscription(COST_MICRODOLLARS);
+    const [subscription] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_subscriptions)
+      .set({
+        cancel_at_period_end: true,
+        past_due_started_at: dueAt,
+        payment_grace_expires_at: dueAt,
+        auto_top_up_attempted_for_due: dueAt,
+      })
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ last_revocation_error: 'stale revocation error' })
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+
+    await runCodingPlanBillingLifecycleCron(db);
+
+    const [canceled] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    const [credential] = await db
+      .select()
+      .from(coding_plan_key_inventory)
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+    expect(canceled).toMatchObject({
+      status: 'canceled',
+      cancellation_reason: 'user_canceled',
+      cancel_at_period_end: false,
+      installed_byok_key_id: null,
+      past_due_started_at: null,
+      payment_grace_expires_at: null,
+      auto_top_up_attempted_for_due: null,
+    });
+    expect(credential.status).toBe('revocation_pending');
+    expect(credential.last_revocation_error).toBeNull();
+  });
+
+  it('clears a stale revocation error when single-record cancellation runs', async () => {
+    const { subscriptionId } = await createSubscription(COST_MICRODOLLARS);
+    const [subscription] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_subscriptions)
+      .set({ cancel_at_period_end: true })
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ last_revocation_error: 'stale revocation error' })
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+
+    await expect(
+      processCodingPlanCancellationAtPeriodEnd(db, subscriptionId, new Date().toISOString())
+    ).resolves.toBe(true);
+
+    const [credential] = await db
+      .select()
+      .from(coding_plan_key_inventory)
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+    expect(credential.status).toBe('revocation_pending');
+    expect(credential.last_revocation_error).toBeNull();
+  });
+
+  it('clears a stale revocation error when unfunded renewal terminates access', async () => {
+    const { subscriptionId } = await createSubscription();
+    const [subscription] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ last_revocation_error: 'stale revocation error' })
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+
+    const summary = await runCodingPlanBillingLifecycleCron(db);
+
+    const [canceled] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    const [credential] = await db
+      .select()
+      .from(coding_plan_key_inventory)
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+    expect(summary.canceled_insufficient_balance).toBe(1);
+    expect(canceled.cancellation_reason).toBe('insufficient_credits');
+    expect(credential.status).toBe('revocation_pending');
+    expect(credential.last_revocation_error).toBeNull();
+  });
 });

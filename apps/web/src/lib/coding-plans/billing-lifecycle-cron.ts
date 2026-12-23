@@ -10,13 +10,14 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/db/credit-expiration';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
-import { CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL } from '@/lib/coding-plans/inventory-credential-encryption';
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
-import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
-  byok_api_keys,
-  coding_plan_key_inventory,
+  codingPlanTerminationValues,
+  evaluateCodingPlanUsageBonus,
+  revokeCodingPlanCredentials,
+} from '@/lib/coding-plans/subscription-lifecycle';
+import {
   coding_plan_subscriptions,
   coding_plan_terms,
   credit_transactions,
@@ -101,58 +102,34 @@ async function cancelDueSubscriptionsChunk(
   excludedIds: ReadonlySet<string>
 ): Promise<CanceledSubscriptionRow[]> {
   const { rows } = await tx.execute<CanceledSubscriptionRow>(sql`
-    WITH claimed AS MATERIALIZED (
-      SELECT id, installed_byok_key_id, key_inventory_id
-      FROM coding_plan_subscriptions
-      WHERE status = 'active'
-        AND cancel_at_period_end = true
-        AND current_period_end <= ${nowIso}
-        ${idExclusionCondition(excludedIds)}
-      ORDER BY current_period_end ASC, id ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )
-    UPDATE coding_plan_subscriptions AS subscription
-    SET status = 'canceled',
-        canceled_at = ${nowIso},
-        cancellation_reason = 'user_canceled',
-        cancel_at_period_end = false,
-        installed_byok_key_id = NULL,
-        updated_at = now()
-    FROM claimed
-    WHERE subscription.id = claimed.id
-    RETURNING
-      subscription.id AS id,
-      claimed.installed_byok_key_id AS installed_byok_key_id,
-      claimed.key_inventory_id AS key_inventory_id
+    SELECT id, installed_byok_key_id, key_inventory_id
+    FROM coding_plan_subscriptions
+    WHERE status = 'active'
+      AND cancel_at_period_end = true
+      AND current_period_end <= ${nowIso}
+      ${idExclusionCondition(excludedIds)}
+    ORDER BY current_period_end ASC, id ASC
+    LIMIT ${limit}
+    FOR UPDATE SKIP LOCKED
   `);
   if (rows.length === 0) return [];
 
-  const installedByokKeyIds = rows.flatMap(row =>
-    row.installed_byok_key_id ? [row.installed_byok_key_id] : []
-  );
-  if (installedByokKeyIds.length > 0) {
-    await tx
-      .delete(byok_api_keys)
-      .where(
-        and(
-          inArray(byok_api_keys.id, installedByokKeyIds),
-          eq(byok_api_keys.management_source, 'coding_plan')
-        )
-      );
-  }
-
-  const inventoryIds = rows.flatMap(row => (row.key_inventory_id ? [row.key_inventory_id] : []));
-  if (inventoryIds.length > 0) {
-    await tx
-      .update(coding_plan_key_inventory)
-      .set({
-        status: 'revocation_pending',
-        ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
-        revocation_requested_at: nowIso,
-      })
-      .where(inArray(coding_plan_key_inventory.id, inventoryIds));
-  }
+  await tx
+    .update(coding_plan_subscriptions)
+    .set(codingPlanTerminationValues('user_canceled', nowIso))
+    .where(
+      inArray(
+        coding_plan_subscriptions.id,
+        rows.map(row => row.id)
+      )
+    );
+  await revokeCodingPlanCredentials(tx, {
+    installedByokKeyIds: rows.flatMap(row =>
+      row.installed_byok_key_id ? [row.installed_byok_key_id] : []
+    ),
+    inventoryIds: rows.flatMap(row => (row.key_inventory_id ? [row.key_inventory_id] : [])),
+    revokedAt: nowIso,
+  });
 
   return rows;
 }
@@ -262,13 +239,7 @@ async function processCodingPlanCancellationAtPeriodEndInTransaction(
 
   const result = await tx
     .update(coding_plan_subscriptions)
-    .set({
-      status: 'canceled',
-      canceled_at: nowIso,
-      cancellation_reason: 'user_canceled',
-      cancel_at_period_end: false,
-      installed_byok_key_id: null,
-    })
+    .set(codingPlanTerminationValues('user_canceled', nowIso))
     .where(
       and(
         eq(coding_plan_subscriptions.id, subscriptionId),
@@ -279,26 +250,11 @@ async function processCodingPlanCancellationAtPeriodEndInTransaction(
     );
   if ((result.rowCount ?? 0) === 0) return false;
 
-  if (locked.installed_byok_key_id) {
-    await tx
-      .delete(byok_api_keys)
-      .where(
-        and(
-          eq(byok_api_keys.id, locked.installed_byok_key_id),
-          eq(byok_api_keys.management_source, 'coding_plan')
-        )
-      );
-  }
-  if (locked.key_inventory_id) {
-    await tx
-      .update(coding_plan_key_inventory)
-      .set({
-        status: 'revocation_pending',
-        ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
-        revocation_requested_at: nowIso,
-      })
-      .where(eq(coding_plan_key_inventory.id, locked.key_inventory_id));
-  }
+  await revokeCodingPlanCredentials(tx, {
+    installedByokKeyIds: locked.installed_byok_key_id ? [locked.installed_byok_key_id] : [],
+    inventoryIds: locked.key_inventory_id ? [locked.key_inventory_id] : [],
+    revokedAt: nowIso,
+  });
   return true;
 }
 
@@ -601,48 +557,24 @@ async function processRenewalChunk(
   }
 
   if (terminations.length > 0) {
-    const updates = terminations.map(row => ({ id: row.id }));
-    await tx.execute(sql`
-      UPDATE coding_plan_subscriptions AS subscription
-      SET status = 'canceled',
-          canceled_at = ${nowIso},
-          cancellation_reason = 'insufficient_credits',
-          installed_byok_key_id = NULL,
-          past_due_started_at = NULL,
-          payment_grace_expires_at = NULL,
-          auto_top_up_attempted_for_due = NULL,
-          updated_at = now()
-      FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(id uuid)
-      WHERE subscription.id = update_values.id
-    `);
-
-    const installedByokKeyIds = terminations.flatMap(row =>
-      row.installed_byok_key_id ? [row.installed_byok_key_id] : []
-    );
-    if (installedByokKeyIds.length > 0) {
-      await tx
-        .delete(byok_api_keys)
-        .where(
-          and(
-            inArray(byok_api_keys.id, installedByokKeyIds),
-            eq(byok_api_keys.management_source, 'coding_plan')
-          )
-        );
-    }
-
-    const inventoryIds = terminations.flatMap(row =>
-      row.key_inventory_id ? [row.key_inventory_id] : []
-    );
-    if (inventoryIds.length > 0) {
-      await tx
-        .update(coding_plan_key_inventory)
-        .set({
-          status: 'revocation_pending',
-          ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
-          revocation_requested_at: nowIso,
-        })
-        .where(inArray(coding_plan_key_inventory.id, inventoryIds));
-    }
+    await tx
+      .update(coding_plan_subscriptions)
+      .set(codingPlanTerminationValues('insufficient_credits', nowIso))
+      .where(
+        inArray(
+          coding_plan_subscriptions.id,
+          terminations.map(row => row.id)
+        )
+      );
+    await revokeCodingPlanCredentials(tx, {
+      installedByokKeyIds: terminations.flatMap(row =>
+        row.installed_byok_key_id ? [row.installed_byok_key_id] : []
+      ),
+      inventoryIds: terminations.flatMap(row =>
+        row.key_inventory_id ? [row.key_inventory_id] : []
+      ),
+      revokedAt: nowIso,
+    });
   }
 
   return result;
@@ -775,17 +707,7 @@ async function sweepRenewals(
     summary.canceled_insufficient_balance += chunkResult.terminated;
 
     for (const kiloUserId of new Set(chunkResult.bonusUserIds)) {
-      try {
-        await maybeIssueKiloPassBonusFromUsageThreshold({
-          kiloUserId,
-          nowIso,
-        });
-      } catch (error) {
-        logError('Kilo Pass bonus evaluation failed after coding plan renewal', {
-          user_id: kiloUserId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      await evaluateCodingPlanUsageBonus(kiloUserId, nowIso);
     }
 
     if (chunkResult.pastDueOutcomes.length > 0) {

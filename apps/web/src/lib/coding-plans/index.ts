@@ -37,7 +37,12 @@ import {
   type CodingPlanId,
 } from '@/lib/coding-plans/pricing';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
+import {
+  codingPlanTerminationValues,
+  evaluateCodingPlanUsageBonus,
+  revokeCodingPlanCredentials,
+  type CodingPlanCancellationReason,
+} from '@/lib/coding-plans/subscription-lifecycle';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -52,6 +57,13 @@ import {
 const logInfo = sentryLogger('coding-plans', 'info');
 const logError = sentryLogger('coding-plans', 'error');
 const logWarning = sentryLogger('coding-plans', 'warning');
+
+export {
+  codingPlanTerminationValues,
+  evaluateCodingPlanUsageBonus,
+  revokeCodingPlanCredentials,
+  type CodingPlanCancellationReason,
+} from '@/lib/coding-plans/subscription-lifecycle';
 
 export class CodingPlanInventoryUploadError extends Error {
   constructor(message: string) {
@@ -283,12 +295,6 @@ async function openClaimedInventoryCredential(
   return await openCodingPlanInventoryCredential(claimed);
 }
 
-type CancellationReason =
-  | 'user_canceled'
-  | 'insufficient_credits'
-  | 'account_deleted'
-  | 'administrative_termination';
-
 type SubscriptionOutcome = {
   subscriptionId: string;
   charged: boolean;
@@ -363,20 +369,6 @@ export async function getAssignedCodingPlanApiKey(input: {
 
 function idempotencyFingerprint(idempotencyKey: string): string {
   return createHash('sha256').update(idempotencyKey).digest('hex');
-}
-
-async function evaluateUsageBonus(userId: string): Promise<void> {
-  try {
-    await maybeIssueKiloPassBonusFromUsageThreshold({
-      kiloUserId: userId,
-      nowIso: new Date().toISOString(),
-    });
-  } catch (error) {
-    logError('Kilo Pass bonus evaluation failed after coding plan charge', {
-      user_id: userId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
 }
 
 export async function subscribeToCodingPlan(
@@ -590,7 +582,7 @@ export async function subscribeToCodingPlan(
   });
 
   if (outcome.charged) {
-    await evaluateUsageBonus(userId);
+    await evaluateCodingPlanUsageBonus(userId);
   }
   logInfo('Coding plan purchase processed', {
     user_id: userId,
@@ -623,7 +615,7 @@ export async function cancelCodingPlanSubscription(
 
 export async function terminateCodingPlanImmediately(
   subscriptionId: string,
-  reason: CancellationReason = 'administrative_termination'
+  reason: CodingPlanCancellationReason = 'administrative_termination'
 ): Promise<void> {
   await db.transaction(async tx => {
     // Lock the subscription row before reading it so this can't act on a
@@ -645,38 +637,14 @@ export async function terminateCodingPlanImmediately(
 
     await tx
       .update(coding_plan_subscriptions)
-      .set({
-        status: 'canceled',
-        canceled_at: sql`now()`,
-        cancellation_reason: reason,
-        installed_byok_key_id: null,
-        cancel_at_period_end: false,
-        past_due_started_at: null,
-        payment_grace_expires_at: null,
-        auto_top_up_attempted_for_due: null,
-      })
+      .set(codingPlanTerminationValues(reason))
       .where(eq(coding_plan_subscriptions.id, subscription.id));
-    if (subscription.installed_byok_key_id) {
-      await tx
-        .delete(byok_api_keys)
-        .where(
-          and(
-            eq(byok_api_keys.id, subscription.installed_byok_key_id),
-            eq(byok_api_keys.management_source, 'coding_plan')
-          )
-        );
-    }
-    if (subscription.key_inventory_id) {
-      await tx
-        .update(coding_plan_key_inventory)
-        .set({
-          status: 'revocation_pending',
-          ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
-          revocation_requested_at: sql`now()`,
-          last_revocation_error: null,
-        })
-        .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id));
-    }
+    await revokeCodingPlanCredentials(tx, {
+      installedByokKeyIds: subscription.installed_byok_key_id
+        ? [subscription.installed_byok_key_id]
+        : [],
+      inventoryIds: subscription.key_inventory_id ? [subscription.key_inventory_id] : [],
+    });
   });
 
   logInfo('Coding plan local access terminated; credential revocation pending', {

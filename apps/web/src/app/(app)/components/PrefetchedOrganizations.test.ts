@@ -1,9 +1,18 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  HydrationBoundary,
+  QueryClient,
+  QueryClientProvider,
+  hydrate,
+} from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { PrefetchedOrganizations } from './PrefetchedOrganizations';
+import * as Sentry from '@sentry/nextjs';
+import {
+  ORGANIZATIONS_PREFETCH_TIMEOUT_MS,
+  PrefetchedOrganizations,
+} from './PrefetchedOrganizations';
 
 // The component relies on the automatic JSX runtime; jest's classic transform
 // emits `React.createElement`, so expose React globally as the sibling
@@ -20,6 +29,24 @@ jest.mock('@trpc/tanstack-react-query', () => ({
     },
   })),
 }));
+
+type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
+type TestElement = React.ReactElement<TestElementProps>;
+
+function collectElements(node: React.ReactNode): TestElement[] {
+  if (!React.isValidElement<TestElementProps>(node)) return [];
+  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
+}
+
+function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
+  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
+  if (!boundary) throw new Error('missing HydrationBoundary');
+  const client = new QueryClient();
+  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
+  const data = client.getQueryData(key);
+  client.clear();
+  return data;
+}
 
 describe('PrefetchedOrganizations user seed', () => {
   it.each(['signed-in', 'signed-out', 'context-failed', 'org-prefetch-failed'] as const)(
@@ -59,4 +86,89 @@ describe('PrefetchedOrganizations user seed', () => {
       queryClient.clear();
     }
   );
+});
+
+describe('PrefetchedOrganizations prefetch bounds', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('renders without organizations data once the deadline elapses', async () => {
+    jest.useFakeTimers();
+    let rejectContext!: (error: Error) => void;
+    jest.mocked(createTRPCContext).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectContext = reject;
+      }) as ReturnType<typeof createTRPCContext>
+    );
+
+    const prefetch = PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+    await jest.advanceTimersByTimeAsync(ORGANIZATIONS_PREFETCH_TIMEOUT_MS);
+    const tree = await prefetch;
+    const queryClient = new QueryClient();
+    const html = renderToStaticMarkup(
+      React.createElement(QueryClientProvider, { client: queryClient }, tree)
+    );
+
+    expect(html).toContain('app shell');
+    expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(hydratedQueryData(tree, ['organizations'])).toBeUndefined();
+
+    // A rejection arriving after the deadline must be handled by the component.
+    rejectContext(new Error('Late context failure'));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error));
+    queryClient.clear();
+  });
+
+  it('skips proxies and queries when context resolves after the deadline', async () => {
+    jest.useFakeTimers();
+    let resolveContext!: (context: Awaited<ReturnType<typeof createTRPCContext>>) => void;
+    jest.mocked(createTRPCContext).mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveContext = resolve;
+      }) as ReturnType<typeof createTRPCContext>
+    );
+
+    const prefetch = PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+    await jest.advanceTimersByTimeAsync(ORGANIZATIONS_PREFETCH_TIMEOUT_MS);
+    await prefetch;
+    expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
+
+    // Context resolving after the deadline must not trigger an orphaned query.
+    resolveContext({ user: { id: 'user-1' } } as Awaited<ReturnType<typeof createTRPCContext>>);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  it('queries organizations at most once when the prefetch fails', async () => {
+    jest.useFakeTimers();
+    jest.mocked(createTRPCContext).mockResolvedValueOnce({
+      user: { id: 'user-1' },
+    } as Awaited<ReturnType<typeof createTRPCContext>>);
+    const attempts = jest.fn().mockRejectedValue(new Error('Organization query failed'));
+    jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+      organizations: {
+        list: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: attempts }) },
+      },
+    } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+
+    const prefetch = PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(2000);
+    await prefetch;
+
+    expect(attempts).toHaveBeenCalledTimes(1);
+  });
 });

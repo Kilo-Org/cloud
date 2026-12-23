@@ -301,6 +301,36 @@ describe('capability verdicts', () => {
       await mintDoCapability(configured, ...args, now);
       expect(sign).toHaveBeenCalledTimes(2);
     });
+
+    it('applies key rotation and malformed key configs immediately after a cached config', async () => {
+      const token = await mintDoCapability(configured, ...args, now);
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      const rotated = {
+        STS_DO_CAPABILITY_KEY: 'rotated-key-that-is-long-enough-0123456789abcd',
+      };
+      const rotatedToken = await mintDoCapability(rotated, ...args, now);
+      expect(rotatedToken).not.toBe(token);
+      await expect(verifyDoCapability(rotated, ...args, token, now)).resolves.toEqual({
+        mode: 'refused',
+      });
+      await expect(verifyDoCapability(rotated, ...args, rotatedToken, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      const malformed = {
+        ...configured,
+        STS_DO_CAPABILITY_KEY_PREVIOUS: 'short',
+      };
+      await expect(mintDoCapability(malformed, ...args, now)).rejects.toThrow('malformed');
+      await expect(verifyDoCapability(malformed, ...args, token, now)).resolves.toEqual({
+        mode: 'refused',
+      });
+      clearDoCapabilityCache();
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+    });
   });
 });
 

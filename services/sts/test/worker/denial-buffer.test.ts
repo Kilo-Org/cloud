@@ -1116,7 +1116,7 @@ describe('isolate denial buffer', () => {
     });
     const subject = new DenialBuffer(() => clock);
 
-    subject.add(send, replayed('refs/heads/main'));
+    void subject.add(send, replayed('refs/heads/main'));
     clock = Date.parse('2026-11-25T12:01:05.000Z');
     await subject.add(send, replayed('refs/heads/next'));
 
@@ -1230,7 +1230,7 @@ describe('isolate denial buffer', () => {
         replayed('refs/heads/main')
       );
       expect(hop).toBeDefined();
-      await hop;
+      await hop!;
       expect(record).toHaveBeenCalledTimes(2);
       expect(calls[1]).toEqual([
         { denial: replayed('refs/heads/main'), count: 2, overflow: false, minute: FIRST },

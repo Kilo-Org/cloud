@@ -150,25 +150,26 @@ export async function serveMint(
     const started = performance.now();
     // Bind the digest of the exact policy that admitted this caller; the signer refuses absent
     // or mismatched digests.
-    const identityDigest = await policyIdentityDigest(policy);
-    const outcome = await callWithDeadline(
-      async () =>
-        await getTokenSignerStub(env, config, shard).mint(
-          {
-            environment: config.environment,
-            workload: caller.workload,
-            identity: caller.identity,
-            attestationExp: caller.attestationExp,
-            request: {
-              tokens: allowed.map(({ audience, scope }) => ({ audience, scope })),
-              ...(parsed.data.dpopJkt !== undefined ? { dpopJkt: parsed.data.dpopJkt } : {}),
-            },
-            policyIdentityDigest: identityDigest,
+    const outcome = await callWithDeadline(async () => {
+      const [identityDigest, capability] = await Promise.all([
+        policyIdentityDigest(policy),
+        mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard)),
+      ]);
+      return await getTokenSignerStub(env, config, shard).mint(
+        {
+          environment: config.environment,
+          workload: caller.workload,
+          identity: caller.identity,
+          attestationExp: caller.attestationExp,
+          request: {
+            tokens: allowed.map(({ audience, scope }) => ({ audience, scope })),
+            ...(parsed.data.dpopJkt !== undefined ? { dpopJkt: parsed.data.dpopJkt } : {}),
           },
-          await mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard))
-        ),
-      TOKEN_SIGNER_DEADLINE_MS
-    );
+          policyIdentityDigest: identityDigest,
+        },
+        capability
+      );
+    }, TOKEN_SIGNER_DEADLINE_MS);
     signerElapsedMs = Math.round(performance.now() - started);
     const signerOutcome = outcome.status === 'answered' ? outcome.value.status : outcome.status;
     if (signerElapsedMs >= TOKEN_SIGNER_SLOW_MS) {

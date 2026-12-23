@@ -2119,9 +2119,12 @@ export async function linkAccountToExistingUser(
  * Error thrown when soft-delete preconditions are not met.
  */
 export class SoftDeletePreconditionError extends Error {
-  constructor(message: string) {
+  readonly subscriptionKind?: LiveSoftDeleteSubscription['kind'];
+
+  constructor(message: string, subscriptionKind?: LiveSoftDeleteSubscription['kind']) {
     super(message);
     this.name = 'SoftDeletePreconditionError';
+    this.subscriptionKind = subscriptionKind;
   }
 }
 
@@ -2208,12 +2211,14 @@ export async function assertNoLiveSubscriptionsForSoftDelete(
 
   if (blocker.kind === 'kilo_pass') {
     throw new SoftDeletePreconditionError(
-      `User ${userId} has an active Kilo Pass subscription. Cancel the subscription before deleting the account.`
+      `User ${userId} has an active Kilo Pass subscription. Cancel the subscription before deleting the account.`,
+      'kilo_pass'
     );
   }
 
   throw new SoftDeletePreconditionError(
-    `User ${userId} has a live KiloClaw subscription (${blocker.status}). Cancel the subscription before deleting the account.`
+    `User ${userId} has a live KiloClaw subscription (${blocker.status}). Cancel the subscription before deleting the account.`,
+    'kiloclaw'
   );
 }
 

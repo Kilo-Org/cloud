@@ -653,6 +653,46 @@ export function resolveNamedPolicyClientContext(rows: readonly ClientProfileSnap
   return { enrollment, lockedOrganizationIds };
 }
 
+type NamedPolicyMetadata = Pick<
+  StoredPolicy,
+  | 'id'
+  | 'organization_id'
+  | 'kind'
+  | 'name'
+  | 'schema_version'
+  | 'restrict_to_organization'
+  | 'created_at'
+  | 'updated_at'
+>;
+
+type NamedPolicyDetail =
+  | (NamedPolicyMetadata & { compatible: false })
+  | (NamedPolicyMetadata & {
+      schema_version: typeof NAMED_POLICY_V2_SCHEMA_VERSION;
+      compatible: true;
+      document: NamedPolicyV2Document['document'];
+    });
+
+type NamedPolicyGetResult = {
+  managed: boolean;
+  writesEnabled: boolean;
+  organizationLocksEnabled: boolean;
+  activeSchemaVersion: typeof NAMED_POLICY_V2_SCHEMA_VERSION;
+  policyRevision: number;
+  policy: NamedPolicyDetail | null;
+};
+
+const policyMetadataColumns = {
+  id: organization_named_policies.id,
+  organization_id: organization_named_policies.organization_id,
+  kind: organization_named_policies.kind,
+  name: organization_named_policies.name,
+  schema_version: organization_named_policies.schema_version,
+  restrict_to_organization: organization_named_policies.restrict_to_organization,
+  created_at: organization_named_policies.created_at,
+  updated_at: organization_named_policies.updated_at,
+};
+
 export async function listNamedOrganizationPolicies(access: AdminAccess) {
   return await db.transaction(async tx => {
     const { organizationId } = access;
@@ -670,7 +710,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       };
     const attachments = await readAttachments(tx, organizationId);
     const rows = await tx
-      .select()
+      .select(policyMetadataColumns)
       .from(organization_named_policies)
       .where(eq(organization_named_policies.organization_id, organizationId))
       .orderBy(asc(organization_named_policies.name), asc(organization_named_policies.id));
@@ -686,21 +726,57 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       organizationLocksEnabled: true,
       activeSchemaVersion: 2 as const,
       policyRevision,
-      policies: rows.map(row => {
-        const attachments = scopes.get(row.id) ?? [];
-        const parsed = parseActiveStoredPolicy(row);
-        if (parsed) {
-          return {
-            ...row,
-            ...parsed.policy,
-            schema_version: 2 as const,
-            compatible: true as const,
-            attachments,
-          };
-        }
-        const { document: _document, ...metadata } = row;
-        return { ...metadata, compatible: false as const, attachments };
-      }),
+      policies: rows.map(row => ({
+        ...row,
+        compatible: row.schema_version === NAMED_POLICY_V2_SCHEMA_VERSION,
+        attachments: scopes.get(row.id) ?? [],
+      })),
+    };
+  }, snapshot);
+}
+
+export async function getNamedOrganizationPolicy(
+  access: AdminAccess,
+  policyId: string
+): Promise<NamedPolicyGetResult> {
+  return await db.transaction(async tx => {
+    const { organizationId } = access;
+    const role = await assertAdmin(tx, access, false);
+    const managed = await isOrganizationPermissionPolicyEnabled(organizationId, tx);
+    const policyRevision = await getRevision(tx, organizationId);
+    const base = {
+      managed,
+      writesEnabled: managed && canManageOrganization(role),
+      organizationLocksEnabled: managed,
+      activeSchemaVersion: 2 as const,
+      policyRevision,
+    };
+    if (!managed) return { ...base, policy: null };
+    const [row] = await tx
+      .select({ ...policyMetadataColumns, document: organization_named_policies.document })
+      .from(organization_named_policies)
+      .where(
+        and(
+          eq(organization_named_policies.organization_id, organizationId),
+          eq(organization_named_policies.id, policyId)
+        )
+      );
+    if (!row) return { ...base, policy: null };
+    const { document, ...metadata } = row;
+    const parsed = parseActiveStoredPolicy({
+      kind: metadata.kind,
+      document,
+      schema_version: metadata.schema_version,
+    });
+    if (!parsed) return { ...base, policy: { ...metadata, compatible: false as const } };
+    return {
+      ...base,
+      policy: {
+        ...metadata,
+        ...parsed.policy,
+        schema_version: 2 as const,
+        compatible: true as const,
+      },
     };
   }, snapshot);
 }

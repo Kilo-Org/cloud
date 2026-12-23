@@ -27,6 +27,7 @@ import {
   assertNamedPolicyMembersCompatible,
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
+  getNamedOrganizationPolicy,
   getNamedPolicyDiagnostics,
   getNamedPolicyV2MemberSnapshot,
   listNamedOrganizationPolicies,
@@ -479,8 +480,15 @@ describe('named organization policy storage', () => {
     const before = await listNamedOrganizationPolicies(access);
     const audit = await namedAudit(organizationId);
     expect(before.policies).toEqual([
-      expect.objectContaining({ id: policy.id, schema_version: 2, compatible: false }),
+      expect.objectContaining({ id: policy.id, schema_version: 2, compatible: true }),
     ]);
+    expect(before.policies[0]).not.toHaveProperty('document');
+    const fetched = await getNamedOrganizationPolicy(access, policy.id);
+    expect(fetched).toMatchObject({
+      managed: true,
+      policy: { id: policy.id, schema_version: 2, compatible: false },
+    });
+    expect(fetched.policy).not.toHaveProperty('document');
 
     await expect(
       updateNamedOrganizationPolicy(access, policy.id, { name: 'Renamed invalid document' })
@@ -498,6 +506,56 @@ describe('named organization policy storage', () => {
     });
     expect(await listNamedOrganizationPolicies(access)).toEqual(before);
     expect(await namedAudit(organizationId)).toEqual(audit);
+  });
+
+  it('lists policy metadata without documents and loads one document on demand', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    const { result: policy } = await createNamedOrganizationPolicy(access, {
+      ...agentPermissions,
+      name: 'Metadata only list',
+    });
+
+    const listed = await listNamedOrganizationPolicies(access);
+    expect(listed.policies).toEqual([
+      expect.objectContaining({
+        id: policy.id,
+        organization_id: organizationId,
+        kind: 'agent_permissions',
+        name: 'Metadata only list',
+        schema_version: 2,
+        compatible: true,
+        attachments: [],
+      }),
+    ]);
+    expect(listed.policies[0]).not.toHaveProperty('document');
+
+    await expect(getNamedOrganizationPolicy(access, policy.id)).resolves.toMatchObject({
+      managed: true,
+      writesEnabled: true,
+      organizationLocksEnabled: true,
+      activeSchemaVersion: 2,
+      policy: {
+        id: policy.id,
+        kind: 'agent_permissions',
+        name: 'Metadata only list',
+        schema_version: 2,
+        compatible: true,
+        document: agentPermissions.document,
+      },
+    });
+    await expect(
+      getNamedOrganizationPolicy(access, '00000000-0000-0000-0000-000000000000')
+    ).resolves.toMatchObject({ policy: null });
+
+    await enableFor();
+    await expect(getNamedOrganizationPolicy(access, policy.id)).resolves.toMatchObject({
+      managed: false,
+      writesEnabled: false,
+      organizationLocksEnabled: false,
+      policy: null,
+    });
   });
 
   it('enforces scope cardinality, tenant and kind constraints, and required FK deletion semantics in PostgreSQL', async () => {

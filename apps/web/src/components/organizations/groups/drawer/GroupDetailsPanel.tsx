@@ -211,14 +211,20 @@ export function GroupDetailsPanel({
     selectNamedPolicy(kind, id);
   }
 
-  function openNamedPolicyEditor(policy: NamedPolicyEditorValue & { id: string }) {
+  function openNamedPolicyEditor(policyId: string) {
+    const localDraft = policyDrafts.find(draft => draft.id === policyId);
+    const savedPolicy = namedPolicies.find(policy => policy.id === policyId);
     helpers.push({
       type: 'named-policy-draft',
-      policy,
+      policyId,
+      policy: localDraft,
+      storedOrganizationLock: savedPolicy?.restrict_to_organization === true,
+      organizationLocksEnabled: namedPoliciesQuery.data?.organizationLocksEnabled === true,
+      writesEnabled: namedPoliciesQuery.data?.writesEnabled === true,
       onApply: edited =>
         setPolicyDrafts(current => {
-          const previous = current.find(draft => draft.id === policy.id);
-          const draft = { ...edited, id: policy.id, isNew: previous?.isNew ?? false };
+          const previous = current.find(draft => draft.id === policyId);
+          const draft = { ...edited, id: policyId, isNew: previous?.isNew ?? false };
           return previous
             ? current.map(item => (item.id === draft.id ? draft : item))
             : [...current, draft];
@@ -487,7 +493,7 @@ export function GroupDetailsPanel({
                           (atDraftLimit &&
                             !policyDrafts.some(draft => draft.id === editableSelected.id))
                         }
-                        onClick={() => openNamedPolicyEditor(editableSelected)}
+                        onClick={() => openNamedPolicyEditor(editableSelected.id)}
                       >
                         Configure
                       </Button>

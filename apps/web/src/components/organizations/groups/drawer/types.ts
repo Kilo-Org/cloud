@@ -20,7 +20,11 @@ export type OrganizationGroupsDrawerRef =
     }
   | {
       type: 'named-policy-draft';
-      policy: NamedPolicyEditorValue & { id: string };
+      policyId: string;
+      policy?: NamedPolicyEditorValue;
+      storedOrganizationLock: boolean;
+      organizationLocksEnabled: boolean;
+      writesEnabled: boolean;
       onApply: (policy: NamedPolicyEditorValue) => void;
     }
   | { type: 'permission-policy-diagnostics' };

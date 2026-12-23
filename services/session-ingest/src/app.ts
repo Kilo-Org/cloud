@@ -321,6 +321,55 @@ async function resolveSharedSessionForRequest(
   }
 }
 
+function sharedSessionMetadataPayload(
+  sharedSession: NonNullable<Awaited<ReturnType<typeof resolveSessionShareToken>>>
+) {
+  return {
+    success: true as const,
+    title: sharedSession.title,
+    owner_name: sharedSession.ownerName,
+    git_url: sharedSession.gitUrl,
+    git_branch: sharedSession.gitBranch,
+    created_at: new Date(sharedSession.createdAt).toISOString(),
+  };
+}
+
+/**
+ * Prefix a JSON snapshot stream with shared session metadata without buffering it.
+ * The resulting body is `{"metadata":<metadata>,"snapshot":<streamed snapshot>}`.
+ */
+function withMetadataStream(
+  stream: ReadableStream<Uint8Array>,
+  metadata: ReturnType<typeof sharedSessionMetadataPayload>
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const prefix = encoder.encode(`{"metadata":${JSON.stringify(metadata)},"snapshot":`);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let prefixed = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!prefixed) {
+        prefixed = true;
+        controller.enqueue(prefix);
+        return;
+      }
+      reader ??= stream.getReader();
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.enqueue(encoder.encode('}'));
+        controller.close();
+        return;
+      }
+      if (value !== undefined) {
+        controller.enqueue(value);
+      }
+    },
+    async cancel(reason) {
+      await (reader ?? stream).cancel(reason);
+    },
+  });
+}
+
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.
 app.get('/session/:shareToken', async c => {
@@ -331,6 +380,9 @@ app.get('/session/:shareToken', async c => {
       'cache-control': 'no-store',
     });
   }
+
+  const includeMetadata = c.req.query('include_metadata') === '1';
+  const metadata = includeMetadata ? sharedSessionMetadataPayload(sharedSession) : undefined;
 
   // A native hosted publication lives in Session Sync and only there, so an unavailable read fails
   // closed. A pre-cutover link has no native marker: its live stream or frozen snapshot stays in
@@ -353,13 +405,21 @@ app.get('/session/:shareToken', async c => {
       c.req.raw.signal
     );
     if (transcript.kind === 'snapshot') {
-      return c.body(transcript.body, 200, {
+      const body = metadata
+        ? `{"metadata":${JSON.stringify(metadata)},"snapshot":${transcript.body}}`
+        : transcript.body;
+      return c.body(body, 200, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
       });
     }
     return c.json(
-      { success: false, error: 'transcript_unavailable', reason: transcript.reason },
+      {
+        success: false,
+        error: 'transcript_unavailable',
+        reason: transcript.reason,
+        ...(metadata ? { metadata } : {}),
+      },
       503,
       { 'cache-control': 'no-store' }
     );
@@ -369,15 +429,34 @@ app.get('/session/:shareToken', async c => {
     kiloUserId: sharedSession.kiloUserId,
     sessionId: sharedSession.sessionId,
   });
-  const stream =
-    sharedSession.contentCutoffMs === null
-      ? await session.getLiveSharedSessionStream()
-      : await session.getSharedSessionStream({
-          publicId: sharedSession.publicId,
-          ingestedBeforeMs: sharedSession.contentCutoffMs,
-        });
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    stream =
+      sharedSession.contentCutoffMs === null
+        ? await session.getLiveSharedSessionStream()
+        : await session.getSharedSessionStream({
+            publicId: sharedSession.publicId,
+            ingestedBeforeMs: sharedSession.contentCutoffMs,
+          });
+  } catch (error) {
+    if (c.req.raw.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw error;
+    }
+    if (!metadata) throw error;
+    return c.json(
+      {
+        success: false,
+        error: 'transcript_unavailable',
+        reason: 'read_failed',
+        metadata,
+      },
+      503,
+      { 'cache-control': 'no-store' }
+    );
+  }
 
-  return c.body(stream, 200, {
+  const body = metadata ? withMetadataStream(stream, metadata) : stream;
+  return c.body(body, 200, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
   });
@@ -392,18 +471,9 @@ app.get('/session/:shareToken/metadata', async c => {
     });
   }
 
-  return c.json(
-    {
-      success: true,
-      title: sharedSession.title,
-      owner_name: sharedSession.ownerName,
-      git_url: sharedSession.gitUrl,
-      git_branch: sharedSession.gitBranch,
-      created_at: new Date(sharedSession.createdAt).toISOString(),
-    },
-    200,
-    { 'cache-control': 'no-store' }
-  );
+  return c.json(sharedSessionMetadataPayload(sharedSession), 200, {
+    'cache-control': 'no-store',
+  });
 });
 
 const deviceSessionCloseRoute = sessionIngestRoute({

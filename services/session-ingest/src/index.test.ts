@@ -422,6 +422,104 @@ describe('public session route', () => {
     }
   });
 
+  it('returns shared metadata with a streamed snapshot from one lookup when requested', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    selectResult.mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        title: 'Shared title',
+        ownerName: 'Shared owner',
+        gitUrl: 'https://github.com/owner/repo',
+        gitBranch: 'main',
+        createdAt: '2026-08-19T17:00:00.000Z',
+      },
+    ]);
+    const stub = {
+      getSharedSessionStream: vi.fn(
+        async () => new Response('{"info":{"id":"ses_1"},"messages":[]}').body!
+      ),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      defaultEnv
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      metadata: {
+        success: true,
+        title: 'Shared title',
+        owner_name: 'Shared owner',
+        git_url: 'https://github.com/owner/repo',
+        git_branch: 'main',
+        created_at: '2026-08-19T17:00:00.000Z',
+      },
+      snapshot: { info: { id: 'ses_1' }, messages: [] },
+    });
+    expect(selectResult).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps metadata when reading a pre-cutover snapshot stream fails', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    selectResult.mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        title: 'Shared title',
+        ownerName: 'Shared owner',
+        gitUrl: 'https://github.com/owner/repo',
+        gitBranch: 'main',
+        createdAt: '2026-08-19T17:00:00.000Z',
+      },
+    ]);
+    const stub = {
+      getSharedSessionStream: vi.fn(async () => {
+        throw new Error('DO stream unavailable');
+      }),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      defaultEnv
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'transcript_unavailable',
+      reason: 'read_failed',
+      metadata: {
+        success: true,
+        title: 'Shared title',
+        owner_name: 'Shared owner',
+        git_url: 'https://github.com/owner/repo',
+        git_branch: 'main',
+        created_at: '2026-08-19T17:00:00.000Z',
+      },
+    });
+    expect(selectResult).toHaveBeenCalledTimes(1);
+  });
+
   it('returns 404 for a superseded capability and serves the current generation', async () => {
     const { db, selectResult, selectCondition } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
@@ -1012,6 +1110,55 @@ describe('public session route', () => {
       success: false,
       error: 'transcript_unavailable',
       reason: 'read_failed',
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('returns shared metadata alongside an unavailable hosted transcript when requested', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId: 'workspace_test_hosted_share',
+        ownerName: 'Shared owner',
+        createdAt: '2026-08-19T09:00:00.000Z',
+      },
+    ]);
+    const binding = {
+      fetch: async () => Response.json({ error: { code: 'unavailable' } }, { status: 500 }),
+    } as unknown as Fetcher;
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+      include_new_messages: false,
+      syncRevision: 4,
+      nativePublication: true,
+      frozenTitle: 'Published title',
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      { ...defaultEnv, SESSION_SYNC: binding }
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'transcript_unavailable',
+      reason: 'read_failed',
+      metadata: {
+        success: true,
+        title: 'Published title',
+        owner_name: 'Shared owner',
+        git_url: null,
+        git_branch: null,
+        created_at: '2026-08-19T09:00:00.000Z',
+      },
     });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });

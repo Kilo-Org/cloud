@@ -1837,7 +1837,60 @@ type RemediationPresentationSummary = {
   blockedReason: string | null;
 };
 
-function getRemediationPresentation({
+const GITHUB_PULL_REQUEST_PATH_PATTERN =
+  /^\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/pull\/([1-9][0-9]*)$/;
+
+export function getVerifiedRemediationPrUrl(
+  status: string | null | undefined,
+  prUrl: string | null | undefined
+): string | null {
+  if (status !== 'pr_opened' || typeof prUrl !== 'string' || prUrl.length === 0) return null;
+  if (prUrl.trim() !== prUrl || /\s/.test(prUrl)) return null;
+  if (!prUrl.startsWith('https://github.com/')) return null;
+
+  const path = prUrl.slice('https://github.com'.length);
+  if (path.includes('?') || path.includes('#') || path.includes('\\')) return null;
+
+  const match = GITHUB_PULL_REQUEST_PATH_PATTERN.exec(path);
+  if (!match) return null;
+  const [, owner, repo] = match;
+  if (
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    owner.includes('..') ||
+    repo.includes('..')
+  ) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(prUrl);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.hostname !== 'github.com') return null;
+    if (parsed.port !== '' || parsed.username !== '' || parsed.password !== '') return null;
+    if (parsed.search !== '' || parsed.hash !== '') return null;
+    if (parsed.pathname !== path) return null;
+  } catch {
+    return null;
+  }
+
+  return prUrl;
+}
+
+export function getEffectiveRemediationPrUrl(
+  summary: { status?: string | null; prUrl?: string | null } | null | undefined,
+  latestAttempt: { status?: string | null; prUrl?: string | null } | null | undefined
+): string | null {
+  const status = latestAttempt?.status ?? summary?.status ?? null;
+  return (
+    getVerifiedRemediationPrUrl(status, summary?.prUrl) ??
+    getVerifiedRemediationPrUrl(status, latestAttempt?.prUrl)
+  );
+}
+
+export function getRemediationPresentation({
   status,
   finding,
   latestAttempt,
@@ -1858,7 +1911,9 @@ function getRemediationPresentation({
 }): RemediationPresentation {
   const cancellationRequested = Boolean(latestAttempt?.cancellationRequestedAt);
   const requester = latestAttempt?.origin === 'manual' ? 'User request' : 'Security Agent';
-  const prUrl = latestAttempt?.prUrl ?? summary.prUrl;
+  const prUrl =
+    getVerifiedRemediationPrUrl(status, latestAttempt?.prUrl) ??
+    getVerifiedRemediationPrUrl(status, summary.prUrl);
   const prNumber = latestAttempt?.prNumber ?? summary.prNumber;
   const prDraft = latestAttempt?.prDraft ?? summary.prDraft;
   const failureCode = latestAttempt?.failureCode ?? summary.failureCode;
@@ -2797,11 +2852,12 @@ function getAttemptTone(attempt: RemediationAttempt): Tone {
   return 'neutral';
 }
 
-function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
+export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
   const tone = getAttemptTone(attempt);
   const requestedBy = attempt.origin === 'manual' ? 'Kilo user' : 'Security Agent';
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
   const validation = attempt.validationEvidence?.map(formatValidationEvidence) ?? [];
+  const verifiedPrUrl = getVerifiedRemediationPrUrl(attempt.status, attempt.prUrl);
 
   return (
     <section className="border-border bg-surface-inset rounded-lg border p-4">
@@ -2878,9 +2934,9 @@ function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
         </div>
       )}
 
-      {attempt.prUrl && (
+      {verifiedPrUrl && (
         <Button variant="link" size="sm" className="h-control-default mt-2 px-0" asChild>
-          <a href={attempt.prUrl} target="_blank" rel="noopener noreferrer">
+          <a href={verifiedPrUrl} target="_blank" rel="noopener noreferrer">
             Open {attempt.prDraft ? 'draft ' : ''}pull request
             {attempt.prNumber ? ` #${attempt.prNumber}` : ''}
             <ExternalLink className="size-3" aria-hidden="true" />
@@ -3069,8 +3125,10 @@ export function FindingDetailDialog({
   const effectiveRemediationStatus =
     latestHistoryAttempt?.status ?? remediationSummary?.status ?? null;
   const isEffectiveRemediationActive = isActiveRemediationStatus(effectiveRemediationStatus);
-  const effectiveRemediationPrUrl =
-    remediationSummary?.prUrl ?? latestHistoryAttempt?.prUrl ?? null;
+  const effectiveRemediationPrUrl = getEffectiveRemediationPrUrl(
+    remediationSummary,
+    latestHistoryAttempt
+  );
   const effectiveRemediationOutcomeSummary = isEffectiveRemediationActive
     ? null
     : (remediationSummary?.outcomeSummary ?? null);

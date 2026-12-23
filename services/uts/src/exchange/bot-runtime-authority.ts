@@ -14,8 +14,8 @@ import {
 } from '../db/schema';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  assertMembershipAuthorityFence,
   authorityForBoundRow,
-  membershipAuthorityFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
   originalConnectionLive,
@@ -137,7 +137,7 @@ async function authorizeBotRuntimeSource(
     source.organizationId === null || authority === null || authority.kind === 'unavailable'
       ? undefined
       : authority.authorityVersion;
-  if (await membershipAuthorityFenced(tx, source.subject, authorityVersion)) return null;
+  await assertMembershipAuthorityFence(tx, source.subject, authorityVersion);
   return authorized;
 }
 

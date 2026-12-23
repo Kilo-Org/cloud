@@ -28,96 +28,14 @@ import {
 } from '@/lib/user/deletion-queue/handlers/common';
 import {
   normalizePylonTicket,
+  parsePylonIssue,
+  parsePylonMessagesPage,
   pylonConfig,
   pylonData,
   pylonJson,
   pylonRequest,
+  type PylonMessage,
 } from '@/lib/user/deletion-queue/handlers/pylon-client';
-
-type PylonIssue = {
-  id: string;
-  requesterEmail: string | null;
-};
-
-type PylonMessage = {
-  id: string;
-  isPrivate: boolean;
-  html: string | null;
-  timestamp: string | null;
-  threadId: string | null;
-  authorUserId: string | null;
-  authorUserEmail: string | null;
-  toEmails: string[];
-  ccEmails: string[];
-  bccEmails: string[];
-  contactEmail: string | null;
-  fromEmail: string | null;
-};
-
-function parseIssue(payload: unknown): PylonIssue | null {
-  const data = pylonData(payload);
-  if (!isRecord(data)) return null;
-  const id = asNonEmptyString(data.id);
-  if (!id) return null;
-  const requester = isRecord(data.requester) ? data.requester : null;
-  return {
-    id,
-    requesterEmail: requester ? asNonEmptyString(requester.email) : null,
-  };
-}
-
-function emailList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const emails: string[] = [];
-  for (const entry of value) {
-    const email = asNonEmptyString(entry);
-    if (email) emails.push(email);
-  }
-  return emails;
-}
-
-function parseMessage(entry: unknown): PylonMessage | null {
-  if (!isRecord(entry)) return null;
-  const id = asNonEmptyString(entry.id);
-  if (!id) return null;
-  const author = isRecord(entry.author) ? entry.author : null;
-  const authorUser = author && isRecord(author.user) ? author.user : null;
-  const authorContact = author && isRecord(author.contact) ? author.contact : null;
-  const emailInfo = isRecord(entry.email_info) ? entry.email_info : null;
-  return {
-    id,
-    isPrivate: entry.is_private === true,
-    html: typeof entry.message_html === 'string' ? entry.message_html : null,
-    timestamp: asNonEmptyString(entry.timestamp),
-    threadId: asNonEmptyString(entry.thread_id),
-    authorUserId: authorUser ? asNonEmptyString(authorUser.id) : null,
-    authorUserEmail: authorUser ? asNonEmptyString(authorUser.email) : null,
-    toEmails: emailInfo ? emailList(emailInfo.to_emails) : [],
-    ccEmails: emailInfo ? emailList(emailInfo.cc_emails) : [],
-    bccEmails: emailInfo ? emailList(emailInfo.bcc_emails) : [],
-    contactEmail: authorContact ? asNonEmptyString(authorContact.email) : null,
-    fromEmail: emailInfo ? asNonEmptyString(emailInfo.from_email) : null,
-  };
-}
-
-function parseMessagesPage(
-  payload: unknown
-): { messages: PylonMessage[]; nextCursor: string | undefined } | null {
-  const data = pylonData(payload);
-  if (!Array.isArray(data)) return null;
-  const messages: PylonMessage[] = [];
-  for (const entry of data) {
-    const message = parseMessage(entry);
-    if (!message) return null;
-    messages.push(message);
-  }
-  const pagination = isRecord(payload) && isRecord(payload.pagination) ? payload.pagination : null;
-  const nextCursor =
-    pagination?.has_next_page === true
-      ? (asNonEmptyString(pagination.cursor) ?? undefined)
-      : undefined;
-  return { messages, nextCursor };
-}
 
 function normalizeMessageHtml(html: string): string {
   return html.replace(/\s+/g, '').toLowerCase();
@@ -310,7 +228,7 @@ async function fetchAllMessages(
     if ('outcome' in result) return result;
     const json = await pylonJson(result.response);
     if ('outcome' in json) return json;
-    const page = parseMessagesPage(json.payload);
+    const page = parsePylonMessagesPage(json.payload);
     if (!page) {
       return { outcome: { kind: 'needs_attention', errorCode: 'pylon_messages_unparsed' } };
     }
@@ -352,7 +270,7 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
   if ('outcome' in issueResult) return issueResult.outcome;
   const issueJson = await pylonJson(issueResult.response);
   if ('outcome' in issueJson) return issueJson.outcome;
-  const issue = parseIssue(issueJson.payload);
+  const issue = parsePylonIssue(issueJson.payload, issueId);
   if (!issue) {
     return { kind: 'needs_attention', errorCode: 'pylon_issue_unparsed' };
   }

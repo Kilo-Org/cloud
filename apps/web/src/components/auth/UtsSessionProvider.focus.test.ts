@@ -603,6 +603,29 @@ describe('UtsSessionProvider revalidation', () => {
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
   });
 
+  test('a peer sign-out invalidates cached sidebar access queries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(signedInAnswer, endedAnswer);
+    await mount();
+    const keys = [
+      ['userExports', 'uiAccess', 'u1', 'person@example.com'],
+      ['factory', 'uiAccess', 'u1', 'person@example.com'],
+    ] as const;
+    for (const key of keys) {
+      client?.setQueryData(key, { enabled: true, email: 'person@example.com' });
+    }
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
+
+    for (const key of keys) {
+      expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+  });
+
   test('a peer sign-out checks at once even before the first answer', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();

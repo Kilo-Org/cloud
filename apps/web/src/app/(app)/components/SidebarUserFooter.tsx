@@ -22,8 +22,15 @@ import {
 } from 'lucide-react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useRouter } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useContext, useEffect, useRef } from 'react';
+import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
+import {
+  invalidateSidebarAccessQueries,
+  pruneSidebarAccessCache,
+  SIDEBAR_ACCESS_QUERY_OPTIONS,
+  sidebarAccessQueryKey,
+} from '@/lib/sidebar-access-queries';
 
 type User = {
   id: string;
@@ -53,13 +60,25 @@ export default function SidebarUserFooter({
   factoryAvailable = false,
 }: SidebarUserFooterProps) {
   const trpcClient = useRawTRPCClient();
+  const queryClient = useContext(QueryClientContext);
+  const hadUserRef = useRef(Boolean(user));
+
+  useEffect(() => {
+    if (hadUserRef.current && user == null) {
+      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+    }
+    hadUserRef.current = Boolean(user);
+  }, [user, queryClient]);
+
   const { data: exportUIAccess, isSuccess } = useQuery({
-    queryKey: ['userExports', 'uiAccess', user?.id, user?.google_user_email],
-    queryFn: ({ signal }) => trpcClient.userExports.uiAccess.query(undefined, { signal }),
+    queryKey: sidebarAccessQueryKey('userExports', user),
+    queryFn: async ({ signal }) => {
+      const result = await trpcClient.userExports.uiAccess.query(undefined, { signal });
+      if (queryClient) pruneSidebarAccessCache(queryClient, 'userExports');
+      return result;
+    },
     enabled: !isLoading && !!user,
-    staleTime: 30_000,
-    gcTime: 60_000,
-    refetchOnMount: true,
+    ...SIDEBAR_ACCESS_QUERY_OPTIONS,
   });
   const showDataExport =
     isSuccess &&
@@ -67,13 +86,14 @@ export default function SidebarUserFooter({
     exportUIAccess.email === user?.google_user_email;
 
   const factoryAccess = useQuery({
-    queryKey: ['factory', 'uiAccess', user?.id],
-    queryFn: ({ signal }) =>
-      trpcClient.factory.uiAccess.query(undefined, { signal, context: { skipBatch: true } }),
+    queryKey: sidebarAccessQueryKey('factory', user),
+    queryFn: async ({ signal }) => {
+      const result = await trpcClient.factory.uiAccess.query(undefined, { signal });
+      if (queryClient) pruneSidebarAccessCache(queryClient, 'factory');
+      return result;
+    },
     enabled: factoryAvailable && !isLoading && !!user,
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnMount: 'always',
+    ...SIDEBAR_ACCESS_QUERY_OPTIONS,
     retry: false,
   });
   const showFactory =
@@ -101,16 +121,20 @@ export function SidebarUserFooterView({
   factoryEnabled = false,
 }: SidebarUserFooterProps & { dataExportEnabled?: boolean; factoryEnabled?: boolean }) {
   const router = useRouter();
+  const queryClient = useContext(QueryClientContext);
   const signOutBrowser = useBrowserSignOut();
 
   const handleLogout = async () => {
-    await signOutBrowser({
+    const confirmed = await signOutBrowser({
       callbackUrl: '/',
       revokeAllBrowsers: true,
       // The rendered account, so another tab's newer sign-in is refused with `session_changed`
       // instead of being revoked.
       ...(user ? { expectedUserId: user.id } : {}),
     });
+    if (confirmed) {
+      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+    }
   };
 
   return (

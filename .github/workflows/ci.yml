@@ -2092,6 +2092,7 @@ jobs:
     env:
       DB_MIGRATION_LEASE_PG15_URL: postgresql://supabase_admin:postgres@127.0.0.1:55415/postgres
       DB_MIGRATION_LEASE_PG17_URL: postgresql://supabase_admin:postgres@127.0.0.1:55417/postgres
+      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

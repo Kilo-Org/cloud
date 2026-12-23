@@ -40,7 +40,6 @@ export default defineConfig({
                 '../../scripts/prod-operator/**',
                 '../../services/github-egress/deploy/aws/template.egress.json',
                 '../../services/github-egress/deploy/aws/verify-bundle.mjs',
-                '../../services/internal-read-proxy/sql/**',
                 '../../services/usage-ingest/README.md',
                 '../../services/uts/migrations/**',
               ],

@@ -12,7 +12,7 @@ export default defineConfig({
           dependencies: {
             // Globs resolve from this config root; map repo-root pnpm patches
             // and fs-read fixtures that runtime import tracking cannot see.
-            '**': ['../../patches/**', 'src/fixtures/**'],
+            '**': ['../../patches/**', 'src/fixtures/**', 'wrangler*.jsonc'],
           },
         }),
       ]

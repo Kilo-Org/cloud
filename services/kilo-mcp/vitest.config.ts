@@ -53,8 +53,6 @@ export default defineConfig({
                 'server.json',
                 'wrangler.jsonc',
                 'drizzle/**',
-                'src/**/*.md',
-                'src/**/*.sql',
                 '../../.kilo/skills/**',
               ],
             },

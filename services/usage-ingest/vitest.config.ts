@@ -14,6 +14,13 @@ export default defineConfig({
             // and fs-read wrangler config and sibling o11y alert source.
             '**': [
               '../../patches/**',
+              '../../packages/encryption/src/**',
+              '../../packages/service-token-client/src/**',
+              '../../packages/sts-contracts/src/**',
+              '../../packages/usage-contracts/src/**',
+              '../../packages/verify/src/**',
+              '../../packages/worker-utils/src/**',
+              'src/**',
               'wrangler.jsonc',
               '../o11y/src/alerting/dead-letter-queue.ts',
             ],

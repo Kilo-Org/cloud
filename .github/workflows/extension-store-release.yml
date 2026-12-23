@@ -107,6 +107,8 @@ jobs:
           fi
 
       - name: Verify (typecheck, lint, unit tests)
+        env:
+          BLACKSMITH_TEST_SELECTION: '0'
         run: pnpm --filter kilo-extension verify
 
       # Each build records the modules it read, which the SBOM below turns into

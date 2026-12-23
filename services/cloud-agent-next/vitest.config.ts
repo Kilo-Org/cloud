@@ -66,8 +66,17 @@ export default defineConfig({
               // package tracking cannot detect. Globs resolve from this config root.
               '**': [
                 '../../patches/**',
-                'Dockerfile.containers.runtime-free',
                 '../../.github/workflows/ci.yml',
+                '../../.github/workflows/cloud-agent-runtime-publish.yml',
+                '../../packages/session-ingest-contracts/src/cloud-agent-billing.ts',
+                'Dockerfile.containers.runtime-free',
+                'deploy/aws/ec2-image/kilo-role',
+                'deploy/aws/template.ec2.json',
+                'runtime-targets.json',
+                'scripts/dev.sh',
+                'test/e2e/wrangler.fake-llm.jsonc',
+                'wrapper/**',
+                'wrangler.jsonc',
               ],
             },
           }),

@@ -13,7 +13,7 @@ export default defineConfig({
           dependencies: {
             // Globs resolve from this config root; map repo-root pnpm patches
             // and fs-read SQLite migrations that runtime import tracking cannot see.
-            '**': ['../../patches/**', 'drizzle/**'],
+            '**': ['../../patches/**', 'drizzle/**', 'wrangler.jsonc'],
           },
         }),
       ]

@@ -15,7 +15,15 @@ export default defineConfig({
           dependencies: {
             // pnpm patches modify packages at unchanged versions, which runtime
             // package tracking cannot detect. Globs resolve from this config root.
-            '**': ['../../patches/**', '../../pnpm-workspace.yaml'],
+            '**': [
+              '../../patches/**',
+              '../../pnpm-workspace.yaml',
+              'drizzle/**',
+              'modules/**',
+              'plugins/**',
+              'src/global.css',
+              'targets/**',
+            ],
           },
         }),
       ]

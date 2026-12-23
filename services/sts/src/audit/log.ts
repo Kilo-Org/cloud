@@ -13,6 +13,7 @@ import {
   readAuditPruneAt,
   readAuditWatermark,
   recordAuditPrune,
+  replaceAlarmAt,
   scheduleAlarmAt as armAlarmAt,
   selectAuditEventRelayRows,
   selectLatestAuditSeq,
@@ -155,6 +156,8 @@ export type DeliveryTail = {
 export class AlarmTracker {
   #known = false;
   #alarmAt: number | null = null;
+  #generation = 0;
+  #queue: Promise<void> = Promise.resolve();
   readonly #storage: DurableObjectStorage;
 
   constructor(storage: DurableObjectStorage) {
@@ -162,38 +165,59 @@ export class AlarmTracker {
   }
 
   clear(): void {
+    this.#generation += 1;
     this.#known = false;
     this.#alarmAt = null;
   }
 
-  async scheduleAt(at: number): Promise<void> {
-    if (
-      this.#known &&
-      this.#alarmAt !== null &&
-      this.#alarmAt <= at &&
-      this.#alarmAt > Date.now()
-    ) {
-      return;
-    }
-    try {
-      const armed = await scheduleAlarmAt(this.#storage, at);
-      this.#known = true;
-      this.#alarmAt = armed;
-    } catch (error) {
-      this.clear();
-      throw error;
-    }
+  #serialize(operation: () => Promise<void>): Promise<void> {
+    const result = this.#queue.then(operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    this.#queue = tail;
+    return result;
   }
 
-  async replaceAt(at: number): Promise<void> {
-    try {
-      await this.#storage.setAlarm(at);
-      this.#known = true;
-      this.#alarmAt = at;
-    } catch (error) {
-      this.clear();
-      throw error;
-    }
+  scheduleAt(at: number): Promise<void> {
+    return this.#serialize(async () => {
+      const generation = this.#generation;
+      if (
+        this.#known &&
+        this.#alarmAt !== null &&
+        this.#alarmAt <= at &&
+        this.#alarmAt > Date.now()
+      ) {
+        return;
+      }
+      try {
+        const armed = await scheduleAlarmAt(this.#storage, at);
+        if (this.#generation === generation) {
+          this.#known = true;
+          this.#alarmAt = armed;
+        }
+      } catch (error) {
+        this.clear();
+        throw error;
+      }
+    });
+  }
+
+  replaceAt(at: number): Promise<void> {
+    return this.#serialize(async () => {
+      const generation = this.#generation;
+      try {
+        await replaceAlarmAt(this.#storage, at);
+        if (this.#generation === generation) {
+          this.#known = true;
+          this.#alarmAt = at;
+        }
+      } catch (error) {
+        this.clear();
+        throw error;
+      }
+    });
   }
 }
 

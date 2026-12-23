@@ -1,21 +1,131 @@
-import React from 'react';
+import { parseHTML } from 'linkedom';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MarkdownProse } from './MarkdownProse';
 
-jest.mock('react-markdown', () =>
-  process.getBuiltinModule('module').createRequire(__filename)('react-markdown')
-);
+type CapturedMarkdownProps = {
+  remarkPlugins?: unknown;
+};
+
+jest.mock('react-markdown', () => {
+  const requireFromHere = process.getBuiltinModule('module').createRequire(__filename);
+  const actual = requireFromHere('react-markdown');
+  const React = requireFromHere('react');
+  const ActualReactMarkdown = actual.default ?? actual;
+  const calls: CapturedMarkdownProps[] = [];
+  function ReactMarkdownMock(props: Record<string, unknown>) {
+    calls.push(props);
+    return React.createElement(ActualReactMarkdown, props);
+  }
+  return {
+    __esModule: true,
+    default: ReactMarkdownMock,
+    __calls: calls,
+  };
+});
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
 
 Object.assign(globalThis, { React });
 
+const mockedReactMarkdown = jest.requireMock<{ __calls: CapturedMarkdownProps[] }>(
+  'react-markdown'
+);
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const { window, document } = parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const installed: Record<string, unknown> = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.entries(installed).map(([name, value]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, {
+      value,
+      configurable: true,
+      writable: true,
+    });
+    return [name, descriptor] as const;
+  });
+
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
 function render(markdown: string) {
   return renderToStaticMarkup(React.createElement(MarkdownProse, { markdown }));
 }
 
 describe('MarkdownProse', () => {
+  it('skips reparsing unchanged markdown and hoists remark plugins', () => {
+    mockedReactMarkdown.__calls.length = 0;
+    const { container, cleanup } = installDom();
+    let root: Root | undefined;
+    try {
+      act(() => {
+        root = createRoot(container);
+        root.render(createElement(MarkdownProse, { markdown: 'hello', className: 'first' }));
+      });
+      expect(mockedReactMarkdown.__calls).toHaveLength(1);
+      expect(container.textContent).toContain('hello');
+      expect(container.querySelector('div')?.className).toContain('first');
+      const firstRemarkPlugins = mockedReactMarkdown.__calls[0].remarkPlugins;
+      expect(firstRemarkPlugins).toBeDefined();
+
+      act(() => {
+        root?.render(createElement(MarkdownProse, { markdown: 'hello', className: 'first' }));
+      });
+      expect(mockedReactMarkdown.__calls).toHaveLength(1);
+
+      act(() => {
+        root?.render(createElement(MarkdownProse, { markdown: 'hello', className: 'second' }));
+      });
+      expect(mockedReactMarkdown.__calls).toHaveLength(2);
+      expect(mockedReactMarkdown.__calls[1].remarkPlugins).toBe(firstRemarkPlugins);
+      expect(container.querySelector('div')?.className).toContain('second');
+
+      act(() => {
+        root?.render(
+          createElement(MarkdownProse, { markdown: 'updated **bold**', className: 'second' })
+        );
+      });
+      expect(mockedReactMarkdown.__calls).toHaveLength(3);
+      expect(container.innerHTML).toContain('updated');
+      expect(container.innerHTML).toContain('<strong>bold</strong>');
+    } finally {
+      if (root) act(() => root?.unmount());
+      cleanup();
+    }
+  });
+
   it('renders markdown images as plain alt text instead of img elements', () => {
     const html = render('![secret token](https://evil.example/leak.png)');
     expect(html).not.toContain('<img');

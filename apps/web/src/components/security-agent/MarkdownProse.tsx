@@ -2,7 +2,7 @@
 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { cn } from '@/lib/utils';
 
@@ -25,9 +25,16 @@ function ImageRenderer({ alt }: { alt?: string }) {
   return <>{alt || 'Image'}</>;
 }
 
+const remarkPlugins = [remarkGfm];
 const components = { a: LinkRenderer, img: ImageRenderer };
 
-export function MarkdownProse({ markdown, className }: { markdown: string; className?: string }) {
+export const MarkdownProse = memo(function MarkdownProse({
+  markdown,
+  className,
+}: {
+  markdown: string;
+  className?: string;
+}) {
   return (
     <div
       className={cn(
@@ -36,7 +43,7 @@ export function MarkdownProse({ markdown, className }: { markdown: string; class
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={remarkPlugins}
         components={components}
         urlTransform={toSafeHttpUrl}
       >
@@ -44,4 +51,4 @@ export function MarkdownProse({ markdown, className }: { markdown: string; class
       </ReactMarkdown>
     </div>
   );
-}
+});

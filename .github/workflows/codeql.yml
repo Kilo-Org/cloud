@@ -19,7 +19,8 @@ jobs:
     # and CodeQL would run against the fork's own code with the fork's
     # security-events scope. Only the canonical repo needs this analysis.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Manual-only analysis runs off the blocking path on the cheaper ARM64 flex fleet.
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm-flex
     timeout-minutes: 30
     strategy:
       fail-fast: false

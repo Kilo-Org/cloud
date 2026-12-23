@@ -1,0 +1,105 @@
+import { describe, expect, it, jest } from '@jest/globals';
+
+import { installLoopbackFetchGuard, isAllowedFetchHostname } from './domGlobals';
+
+function makeTarget() {
+  const calls: Array<{ input: unknown; init: unknown; self: unknown }> = [];
+  const original = function (
+    this: unknown,
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> {
+    calls.push({ input, init, self: this });
+    return Promise.resolve(new Response('ok', { status: 200 }));
+  } as typeof fetch;
+  return { target: { fetch: original }, original, calls };
+}
+
+describe('loopback-only fetch guard', () => {
+  it.each([
+    'localhost',
+    'LOCALHOST.',
+    '127.0.0.1',
+    '::1',
+    '[::1]',
+    'api.test',
+    'anything.invalid',
+    'service.example.test',
+  ])('allows loopback and reserved test host %s', host => {
+    expect(isAllowedFetchHostname(host)).toBe(true);
+  });
+
+  it.each([
+    'api.anthropic.com',
+    'example.com',
+    'attacker.com',
+    'api.test.attacker.com',
+    'notlocalhost',
+    '127.0.0.2',
+  ])('rejects public host %s', host => {
+    expect(isAllowedFetchHostname(host)).toBe(false);
+  });
+
+  it('wraps fetch under CI=true and throws synchronously for non-loopback hosts', () => {
+    const { target, original, calls } = makeTarget();
+    installLoopbackFetchGuard(target, { CI: 'true' });
+
+    expect(target.fetch).not.toBe(original);
+    expect(() => target.fetch!('https://api.anthropic.com/v1/messages')).toThrow(
+      /Blocked external fetch to https:\/\/api\.anthropic\.com\/v1\/messages.*KILO_ALLOW_EXTERNAL_EGRESS=1/
+    );
+    expect(() => target.fetch!(new Request('https://example.com/path'))).toThrow(
+      /Blocked external fetch/
+    );
+    expect(() => target.fetch!(new URL('https://api.openai.com/v1'))).toThrow(
+      /Blocked external fetch/
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it('delegates allowed loopback, reserved test, relative, and Request inputs', async () => {
+    const { target, calls } = makeTarget();
+    installLoopbackFetchGuard(target, { CI: 'true' });
+
+    const init = { method: 'POST' };
+    await target.fetch!('http://127.0.0.1:8080/health', init);
+    await target.fetch!('http://localhost:3000/api');
+    await target.fetch!('http://[::1]:3000/api');
+    await target.fetch!('https://kms.test/decrypt');
+    await target.fetch!('https://service.invalid/usage');
+    await target.fetch!('/api/auth/step-up');
+    await target.fetch!(new Request('https://kms.test/decrypt'));
+
+    expect(calls).toHaveLength(7);
+    expect(calls[0]).toEqual({ input: 'http://127.0.0.1:8080/health', init, self: target });
+    expect(calls[1].input).toBe('http://localhost:3000/api');
+    expect(calls[2].input).toBe('http://[::1]:3000/api');
+    expect(calls[3].input).toBe('https://kms.test/decrypt');
+    expect(calls[4].input).toBe('https://service.invalid/usage');
+    expect(calls[5].input).toBe('/api/auth/step-up');
+    expect((calls[6].input as Request).url).toBe('https://kms.test/decrypt');
+  });
+
+  it('does nothing outside CI or when KILO_ALLOW_EXTERNAL_EGRESS=1', () => {
+    for (const env of [{}, { CI: 'false' }, { CI: 'true', KILO_ALLOW_EXTERNAL_EGRESS: '1' }]) {
+      const { target, original } = makeTarget();
+      installLoopbackFetchGuard(target, env);
+      expect(target.fetch).toBe(original);
+    }
+  });
+
+  it('is idempotent and preserves later jest.spyOn and reassignment', () => {
+    const { target } = makeTarget();
+    installLoopbackFetchGuard(target, { CI: 'true' });
+    const wrapped = target.fetch;
+    installLoopbackFetchGuard(target, { CI: 'true' });
+    expect(target.fetch).toBe(wrapped);
+
+    const mock = jest.fn(async () => new Response('mocked', { status: 200 }));
+    target.fetch = mock as unknown as typeof fetch;
+    expect(target.fetch).toBe(mock);
+    return expect(target.fetch('https://api.anthropic.com/v1/messages')).resolves.toBeInstanceOf(
+      Response
+    );
+  });
+});

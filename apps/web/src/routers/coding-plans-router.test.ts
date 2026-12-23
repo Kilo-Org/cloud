@@ -114,16 +114,30 @@ function mockKms() {
   const originalUrl = process.env.BYOK_KMS_SERVICE_URL;
   const originalToken = process.env.BYOK_KMS_SERVICE_TOKEN;
   const originalFetch = global.fetch;
-  const dataKeys: string[] = [];
+  const dataKeys = new Map<string, string>();
   const probe: { onRequest?: () => Promise<void> } = {};
+  // The production paths issue concurrent KMS requests. Each probe runs a
+  // `FOR UPDATE NOWAIT` check, so overlapping probes would block each other
+  // and report a false positive. Run them one at a time.
+  let probeQueue = Promise.resolve();
   process.env.BYOK_KMS_SERVICE_URL = 'http://kms.test';
   process.env.BYOK_KMS_SERVICE_TOKEN = 'token';
-  const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
-    await probe.onRequest?.();
+  const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const requestBody = JSON.parse(String(init?.body ?? '{}')) as { key_id?: unknown };
+    const keyId = typeof requestBody.key_id === 'string' ? requestBody.key_id : undefined;
+    if (probe.onRequest) {
+      const onRequest = probe.onRequest;
+      const check = probeQueue.then(() => onRequest());
+      probeQueue = check.then(
+        () => undefined,
+        () => undefined
+      );
+      await check;
+    }
     // Inventory rows are sealed with the fake service's key, so reading one needs it back.
     if (String(input).endsWith('/decrypt')) return Response.json({ data_key: TEST_BYOK_DATA_KEY });
     const data_key = randomBytes(32).toString('base64');
-    dataKeys.push(data_key);
+    if (keyId) dataKeys.set(keyId, data_key);
     return Response.json({
       data_key,
       wrapped_dek: 'wrapped',
@@ -134,7 +148,11 @@ function mockKms() {
   global.fetch = fetchMock as unknown as typeof fetch;
   return {
     fetchMock,
-    dataKeys,
+    dataKeyFor(keyId: string) {
+      const key = dataKeys.get(keyId);
+      if (!key) throw new Error(`No KMS data key was issued for ${keyId}`);
+      return key;
+    },
     probe,
     restore() {
       if (originalUrl === undefined) delete process.env.BYOK_KMS_SERVICE_URL;
@@ -1906,7 +1924,10 @@ describe('coding plans router', () => {
         kms_key_id: 'alias/test',
       });
       expect(
-        decryptApiKey(replacedByok.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[1])
+        decryptApiKey(
+          replacedByok.encrypted_api_key_envelope!.encrypted_data,
+          kms.dataKeyFor(installedByok.id)
+        )
       ).toBe('assigned-replacement-key');
       expect(kms.fetchMock).toHaveBeenCalledTimes(2);
       const requestBodies = kms.fetchMock.mock.calls.map(call => {
@@ -1934,7 +1955,10 @@ describe('coding plans router', () => {
         .from(coding_plan_key_inventory)
         .where(eq(coding_plan_key_inventory.id, assigned.id));
       expect(
-        decryptApiKey(replacedInventory.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[0])
+        decryptApiKey(
+          replacedInventory.encrypted_api_key_envelope!.encrypted_data,
+          kms.dataKeyFor(assigned.id)
+        )
       ).toBe('assigned-replacement-key');
     } finally {
       kms.restore();
@@ -2002,7 +2026,10 @@ describe('coding plans router', () => {
         kms_key_id: 'alias/test',
       });
       expect(
-        decryptApiKey(reassignedByok.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[0])
+        decryptApiKey(
+          reassignedByok.encrypted_api_key_envelope!.encrypted_data,
+          kms.dataKeyFor(installedByok.id)
+        )
       ).toBe('pooled-secret');
       const dataKeyCalls = kms.fetchMock.mock.calls.filter(call =>
         String(call[0]).endsWith('/data-key')

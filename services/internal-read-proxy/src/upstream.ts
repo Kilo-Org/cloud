@@ -740,7 +740,10 @@ function redactBareSecretFields(text: string): string {
     const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(text);
     if (schemeMatch !== null) {
       const schemeEnd = valueStart + schemeMatch[0].length;
-      if (schemeEnd < text.length && !isClosingDelimiterQuote(text, parity, match.index, schemeEnd)) {
+      if (
+        schemeEnd < text.length &&
+        !isClosingDelimiterQuote(text, parity, match.index, schemeEnd)
+      ) {
         const { valueEnd, openedQuote } = scanMaybeQuotedValue(text, schemeEnd, 0);
         if (valueEnd > schemeEnd) {
           out += text.slice(cursor, valueStart) + schemeMatch[1] + ' ' + SECRET;
@@ -763,7 +766,11 @@ function redactBareSecretFields(text: string): string {
     const parsed = scanMaybeQuotedValue(text, valueStart, 0);
     let { valueEnd } = parsed;
     const { openedQuote } = parsed;
-    if ((ch === '{' || ch === '[') && valueEnd < text.length && !isRawFieldDelimiter(text, valueEnd)) {
+    if (
+      (ch === '{' || ch === '[') &&
+      valueEnd < text.length &&
+      !isRawFieldDelimiter(text, valueEnd)
+    ) {
       let ws = valueEnd;
       while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
       if (!isRawFieldDelimiter(text, ws)) {

@@ -259,7 +259,10 @@ function redactBareSecrets(text: string): string {
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
     const valueStart = key.lastIndex;
-    if (valueStart < text.length && isClosingDelimiterQuote(text, parity, match.index, valueStart)) {
+    if (
+      valueStart < text.length &&
+      isClosingDelimiterQuote(text, parity, match.index, valueStart)
+    ) {
       key.lastIndex = valueStart;
       continue;
     }

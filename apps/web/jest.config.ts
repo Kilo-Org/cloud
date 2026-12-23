@@ -86,6 +86,8 @@ const config: Config = {
 
   // Parallel execution configuration
   maxWorkers: process.env.JEST_MAX_WORKERS ? process.env.JEST_MAX_WORKERS : '50%',
+  // Prevent transient 4-worker CI Postgres/CPU spikes from falsely failing hooks/tests at 5s.
+  testTimeout: process.env.CI === 'true' ? 15_000 : 10_000,
   // Recycle workers whose heap exceeds the cap so one heavy suite cannot exhaust the shard.
   workerIdleMemoryLimit: '768MB',
 

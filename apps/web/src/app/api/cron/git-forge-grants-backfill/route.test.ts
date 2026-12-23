@@ -1,5 +1,6 @@
 import { GET, maxDuration } from './route';
 import { drainBitbucketAutoEnrollOrphans } from '@/lib/integrations/platforms/bitbucket/auto-enroll-orphans';
+import { backfillGitLabForgeGrants } from '@/lib/integrations/platforms/gitlab/forge-grant-backfill';
 import { captureException } from '@sentry/nextjs';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -13,12 +14,24 @@ jest.mock('@/lib/integrations/platforms/bitbucket/auto-enroll-orphans', () => ({
   drainBitbucketAutoEnrollOrphans: jest.fn(),
 }));
 
+jest.mock('@/lib/integrations/platforms/gitlab/forge-grant-backfill', () => ({
+  backfillGitLabForgeGrants: jest.fn(),
+}));
+
 const validAuthorization = ['Bearer', 'synthetic-cron-secret'].join(' ');
 
 const summary = {
   scanned: 1,
   retired: 1,
   skipped: 0,
+};
+
+const gitlabDisabledSummary = {
+  enabled: false,
+  scanned: 0,
+  enrolled: 0,
+  skipped: 0,
+  unavailable: 0,
 };
 
 const request = (authorization?: string) =>
@@ -34,6 +47,7 @@ const emittedEvent = (spy: jest.SpyInstance) => {
 beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(drainBitbucketAutoEnrollOrphans).mockResolvedValue(summary);
+  jest.mocked(backfillGitLabForgeGrants).mockResolvedValue(gitlabDisabledSummary);
 });
 
 it('runs the orphan drain under the route duration limit', () => {
@@ -51,29 +65,39 @@ it.each([undefined, 'Bearer wrong', 'synthetic-cron-secret'])(
     expect(response.status).toBe(401);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(drainBitbucketAutoEnrollOrphans).not.toHaveBeenCalled();
+    expect(backfillGitLabForgeGrants).not.toHaveBeenCalled();
     expect(infoSpy).not.toHaveBeenCalled();
     expect(errorSpy).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
   }
 );
 
-it('drains Bitbucket auto-enroll orphans and returns its summary', async () => {
+it('drains Bitbucket auto-enroll orphans and runs GitLab forge grant backfill', async () => {
   const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
 
   const response = await GET(request(validAuthorization));
 
   expect(response.status).toBe(200);
   expect(response.headers.get('Cache-Control')).toBe('no-store');
-  expect(await response.json()).toEqual(summary);
+  expect(await response.json()).toEqual({ ...summary, gitlab: gitlabDisabledSummary });
   expect(drainBitbucketAutoEnrollOrphans).toHaveBeenCalledTimes(1);
+  expect(backfillGitLabForgeGrants).toHaveBeenCalledTimes(1);
   const deadline = jest.mocked(drainBitbucketAutoEnrollOrphans).mock.calls[0]?.[0];
   expect(deadline).toBeGreaterThan(Date.now());
   expect(deadline).toBeLessThanOrEqual(Date.now() + 30_000);
+  const gitlabDeadline = jest.mocked(backfillGitLabForgeGrants).mock.calls[0]?.[0];
+  expect(gitlabDeadline).toBeGreaterThan(Date.now());
+  expect(gitlabDeadline).toBeLessThanOrEqual(Date.now() + 60_000);
   expect(emittedEvent(infoSpy)).toMatchObject({
     event_name: 'scheduled_job.completed',
     job_name: 'web.git_forge_grants_backfill',
     outcome: 'succeeded',
     ...summary,
+    gitlab_enabled: false,
+    gitlab_scanned: 0,
+    gitlab_enrolled: 0,
+    gitlab_skipped: 0,
+    gitlab_unavailable: 0,
   });
 });
 

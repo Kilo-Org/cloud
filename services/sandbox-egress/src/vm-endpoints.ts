@@ -179,8 +179,10 @@ export type UnprivilegedVmEndpointEvent = {
 };
 
 /**
- * Plain HTTP endpoints for sandbox VMs on AWS_STACK_PROXY_VM_PORT, reached before they trust the CA. The VM has no credential, so the source address selects its
- * grant. AWS source/destination checks stop a VM from using another VM's address.
+ * Plain HTTP endpoints for sandbox VMs on AWS_STACK_PROXY_VM_PORT, reached before they trust the
+ * CA. The source address selects the VM's grant; POST /git-sign additionally requires the runtime
+ * credential proxy bearer handle in the Authorization header. AWS source/destination checks stop
+ * a VM from using another VM's address.
  */
 export function createVmEndpointServer(input: {
   /** Clock for rate-limit refill; injectable for deterministic tests. Defaults to a monotonic clock. */

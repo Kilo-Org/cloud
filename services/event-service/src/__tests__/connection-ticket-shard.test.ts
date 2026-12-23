@@ -277,7 +277,7 @@ describe('event-service shard connection ticket Durable Object', () => {
     const key = await ticketStorageKey(live.secret);
     await runInDurableObject(stub, async (_instance, state) => {
       await state.storage.put(key, live);
-      await state.storage.setAlarm(Date.now() + 1_000);
+      await state.storage.setAlarm(live.expiresAt);
       expect(await state.storage.get('_shard')).toBeUndefined();
     });
 
@@ -459,18 +459,26 @@ describe('event-service shard connection ticket Durable Object', () => {
       expiresAt: now + 120_000,
     };
     await stub.mint(first, { sharded: true });
-    const recentlyDue = await runInDurableObject(stub, async (_instance, state) => {
-      await state.storage.setAlarm(Date.now() - 1_000);
-      return state.storage.getAlarm();
-    });
-    expect(recentlyDue).toBeTypeOf('number');
+    const armed = await sweepAlarm(stub);
+    expect(armed).toBeTypeOf('number');
+
     const second: TicketMintRequest = {
       userId: 'shard-alarm-recent-second',
       secret: crypto.randomUUID(),
       expiresAt: now + 300_000,
     };
-    await stub.mint(second, { sharded: true });
-    expect(await sweepAlarm(stub)).toBe(recentlyDue);
+    await runInDurableObject(stub, async (instance, state) => {
+      const getAlarm = vi.spyOn(state.storage, 'getAlarm').mockResolvedValue(Date.now() - 1_000);
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+      try {
+        await instance.mint(second, { sharded: true });
+        expect(setAlarm).not.toHaveBeenCalled();
+      } finally {
+        setAlarm.mockRestore();
+        getAlarm.mockRestore();
+      }
+    });
+    expect(await sweepAlarm(stub)).toBe(armed);
   });
 });
 

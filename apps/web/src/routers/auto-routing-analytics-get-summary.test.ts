@@ -254,16 +254,21 @@ describe('selection split', () => {
     expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
   });
 
-  test('classifies the same way when the hour reads the routing rollup', async () => {
+  test('reads the general rollup even when the hour has a routing rollup build', async () => {
     await recordRoutingHourComparison(HOUR_10, 7);
-    // Routing rows replace the routed general rows, so a change there shows.
+    // The summary does not use task labels, so it reads the general rollup.
     await db.execute(sql`
       UPDATE usage_hourly SET request_count = request_count * 1000
       WHERE auto_model_id IS NOT NULL
         OR model_id = (SELECT usage_model_id FROM usage_model WHERE usage_model = ${ROUTING_CLASSIFIER_MODEL})
     `);
     const summary = await summaryOf();
-    expect(splitOf(summary)).toEqual(split);
+    expect(splitOf(summary)).toEqual({
+      auto: [5000, 800, 1],
+      manual: [1004, 100, 1],
+      unknown: [11000, 110, 2],
+      classifier: [15000, 15, 0],
+    });
     expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
   });
 
@@ -676,6 +681,21 @@ describe('row sources', () => {
     await rebuildUsageDailyDay('2026-12-14', { db });
     const summary = await expectReconciles({ ...today, startDate: '2026-12-14T00:00:00.000Z' });
     expect(splitOf(summary)).toEqual(expectedSplit(1000, 10, 100));
+  });
+
+  test('serves a complete day from usage_daily without scanning hourly rows', async () => {
+    for (const call of selectionCalls('2026-12-14T09:15:00.000Z', 1000)) await insertRawUsage(call);
+    await buildHour('2026-12-14T09:00:00.000Z');
+    await rebuildUsageDailyDay('2026-12-14', { db });
+    await db.execute(sql`DELETE FROM usage_hourly`);
+    await db.execute(sql`DELETE FROM auto_routing_usage_hourly`);
+    const summary = await summaryOf({
+      ...today,
+      startDate: '2026-12-14T00:00:00.000Z',
+      endDate: '2026-12-15T00:00:00.000Z',
+    });
+    expect(splitOf(summary)).toEqual(expectedSplit(1000));
+    expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
   });
 
   test('never counts another organization live or from the rollups', async () => {

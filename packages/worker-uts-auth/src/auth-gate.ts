@@ -20,10 +20,13 @@ import {
 import {
   BOT_KEY_PREFIX,
   MAX_AUTHORIZATION_LENGTH,
+  NO_STORE,
   PAT_PREFIX,
+  bearerChallenge,
   createVerifier,
   failureResponse,
   inspectBearerScope,
+  missingCredentialChallenge,
   type PatLookup,
   type PatRecord,
   type RecordCheckResult,
@@ -31,12 +34,12 @@ import {
   type UtsTokenRecord,
   type Verifier,
   type VerifyFailure,
+  type FailureBody,
   type WaitUntil,
 } from '@kilocode/verify';
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 import {
   RESOURCE_METADATA_PATH,
-  bearerChallenge,
   userBearerFamily,
   utsEnvironmentOf,
   type UserBearerEnv,
@@ -44,7 +47,6 @@ import {
   type UtsFeedBinding,
 } from './shared';
 
-const NO_STORE = { 'cache-control': 'no-store' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_AUTHORITY_PARTITIONS = 16;
 
@@ -240,15 +242,19 @@ function refused(
   reason: string,
   extraHeaders: Record<string, string> = {},
   retryAfterSeconds?: number,
-  body: Record<string, string> = { error: code }
+  body: Record<string, string> | FailureBody | null = { error: code }
 ): Extract<UtsAuthDecision, { kind: 'refused' }> {
+  const headers = { ...NO_STORE, ...extraHeaders };
   return {
     kind: 'refused',
     status,
     code,
     reason,
     ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-    response: Response.json(body, { status, headers: { ...NO_STORE, ...extraHeaders } }),
+    response:
+      body === null
+        ? new Response(null, { status, headers })
+        : Response.json(body, { status, headers }),
   };
 }
 
@@ -259,6 +265,14 @@ function challenged(
 ): Extract<UtsAuthDecision, { kind: 'refused' }> {
   const { status, code, header, body } = bearerChallenge(metadataUrl, insufficientScope);
   return refused(status, code, reason, { 'www-authenticate': header }, undefined, body);
+}
+
+function missingCredential(
+  reason: string,
+  metadataUrl: string | null
+): Extract<UtsAuthDecision, { kind: 'refused' }> {
+  const { status, header } = missingCredentialChallenge(metadataUrl);
+  return refused(status, 'invalid_token', reason, { 'www-authenticate': header }, undefined, null);
 }
 
 function refusalFromFailure(failure: VerifyFailure): Extract<UtsAuthDecision, { kind: 'refused' }> {
@@ -479,7 +493,7 @@ export function createUtsAuthGate<
 
       const rawAuth = input.authorization;
       if (rawAuth === null || rawAuth.trim() === '') {
-        return challenged('missing_authorization', metadataUrl);
+        return missingCredential('missing_authorization', metadataUrl);
       }
       if (rawAuth.length > MAX_AUTHORIZATION_LENGTH) {
         return challenged('oversized', metadataUrl);

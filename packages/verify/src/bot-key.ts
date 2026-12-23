@@ -1,7 +1,11 @@
-import { BotKeyRecordSchema, type BotKeyRecord } from '@kilocode/sts-contracts';
-import type { CredentialLookupResult } from './pat';
+import {
+  BotKeyLookupResultSchema,
+  BotKeyRecordSchema,
+  type BotKeyLookupResult,
+  type BotKeyRecord,
+} from '@kilocode/sts-contracts';
 
-export { BotKeyRecordSchema, type BotKeyRecord };
+export { BotKeyLookupResultSchema, BotKeyRecordSchema, type BotKeyLookupResult, type BotKeyRecord };
 
 /**
  * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
@@ -14,8 +18,6 @@ export { BotKeyRecordSchema, type BotKeyRecord };
  * shared cache), and a "no such bot key" answer kept as long as a PAT's. The UTS revocation feed
  * overrides the positive cache on every request and calls `forget()` to evict revoked keys.
  */
-export type BotKeyLookupResult = CredentialLookupResult<BotKeyRecord>;
-
 /** The UTS lookup by the full SHA-256 hash, lowercase hex. The port parses the wire answer. */
 export type BotKeyLookup = (hash: string, signal: AbortSignal) => Promise<BotKeyLookupResult>;
 

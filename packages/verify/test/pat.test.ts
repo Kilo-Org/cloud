@@ -1,6 +1,14 @@
-import { PatRecordSchema as CanonicalPatRecordSchema } from '@kilocode/sts-contracts';
+import {
+  BotKeyLookupResultSchema as CanonicalBotKeyLookupResultSchema,
+  KeySetAgesSchema as CanonicalKeySetAgesSchema,
+  PatLookupResultSchema as CanonicalPatLookupResultSchema,
+  PatRecordSchema as CanonicalPatRecordSchema,
+  patRecordScopes as canonicalPatRecordScopes,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BotKeyLookupResultSchema,
+  KeySetAgesSchema,
   MAX_PENDING_LOOKUPS,
   PAT_LENGTH,
   PAT_LOOKUPS_PER_SECOND_PER_ADDRESS,
@@ -10,11 +18,13 @@ import {
   PAT_POSITIVE_TTL_MS,
   PAT_PREFIX,
   PAT_SHARED_CACHE_TIMEOUT_MS,
+  PatLookupResultSchema,
   PatRecordSchema,
   createPatString,
   createVerifier,
   hashPat,
   parsePat,
+  patRecordScopes,
   patReference,
   type PatCacheKey,
   type PatCacheKeys,
@@ -789,6 +799,10 @@ describe('merging and the per-address limit', () => {
 describe('canonical PAT record schema', () => {
   it('aliases the sts-contracts schema by reference', () => {
     expect(PatRecordSchema).toBe(CanonicalPatRecordSchema);
+    expect(PatLookupResultSchema).toBe(CanonicalPatLookupResultSchema);
+    expect(patRecordScopes).toBe(canonicalPatRecordScopes);
+    expect(BotKeyLookupResultSchema).toBe(CanonicalBotKeyLookupResultSchema);
+    expect(KeySetAgesSchema).toBe(CanonicalKeySetAgesSchema);
   });
 
   it('rejects malformed audience values accepted by the looser STS audience schema', () => {

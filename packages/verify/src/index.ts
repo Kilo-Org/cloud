@@ -23,7 +23,11 @@ export {
   type VerifySuccess,
 } from './verifier';
 export {
+  NO_STORE,
+  bearerChallenge,
   failureResponse,
+  missingCredentialChallenge,
+  type BearerChallenge,
   type FailureBody,
   type FailureError,
   type FailureReason,
@@ -56,6 +60,7 @@ export {
   JWKS_TTL_MS,
   KEY_SET_OLDEST_AGE_HEADER,
   KEY_SET_OLDEST_READ_AT_HEADER,
+  KeySetAgesSchema,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
   UTS_FEED_KID_PREFIX,
   UTS_TOKEN_KID_PREFIX,
@@ -78,6 +83,7 @@ export {
   FeedHeadPayloadSchema,
   RevocationListWireSchema,
   type FeedHead,
+  type RevocationFeedHeadAnswer,
   type RevocationFeedSource,
   type RevocationList,
   type RevocationListWire,
@@ -97,6 +103,7 @@ export {
   PAT_POSITIVE_TTL_MS,
   PAT_RETRY_MS,
   PAT_SHARED_CACHE_TIMEOUT_MS,
+  PatLookupResultSchema,
   PatRecordSchema,
   patRecordScopes,
   type PatCacheKey,
@@ -131,6 +138,7 @@ export {
   secretReference,
 } from './pat-format';
 export {
+  BotKeyLookupResultSchema,
   BotKeyRecordSchema,
   type BotKeyConfig,
   type BotKeyLookup,

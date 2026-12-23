@@ -68,6 +68,12 @@ describe('classifyBearerFamily', () => {
 
   it('routes a compact EdDSA at+jwt bearer to the UTS verifier and others to legacy', () => {
     expect(classifyBearerFamily(`${UTS_HEADER_SEGMENT}.e30.c2ln`)).toBe('uts');
+    expect(classifyBearerFamily(`${encode({ alg: 'ML-DSA-87', typ: 'at+jwt' })}.e30.c2ln`)).toBe(
+      'uts'
+    );
+    expect(
+      classifyBearerFamily(`${encode({ alg: 'ML-DSA-87', typ: 'application/at+jwt' })}.e30.c2ln`)
+    ).toBe('uts');
     expect(classifyBearerFamily(`${encode(LEGACY_HEADER)}.e30.c2ln`)).toBe('legacy');
     expect(classifyBearerFamily(`${encode({ alg: 'EdDSA', typ: 'JWT' })}.e30.c2ln`)).toBe('legacy');
     expect(classifyBearerFamily(`${encode({ alg: 'EdDSA', typ: 'text/at+jwt' })}.e30.c2ln`)).toBe(

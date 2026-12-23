@@ -1,9 +1,15 @@
 import {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
+  KeySetAgesSchema,
   parseIncompleteSignersHeader,
   STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
+  type JwksSource,
+  type RevocationFeedHeadAnswer,
+  type RevocationFeedSource,
+  type UtsBootstrapAnswer,
+  type UtsBootstrapSource,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { type UtsEnvironment } from './environment';
@@ -15,6 +21,8 @@ export {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
+  KeySetAgesSchema,
+  type KeySetAges,
 } from '@kilocode/sts-contracts/service-names';
 
 /**
@@ -91,21 +99,6 @@ export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly 
 
 /** Whole seconds since the served head's `iat`, on every HTTPS head and bootstrap answer. */
 export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
-
-/**
- * The two ages of a UTS key set in whole seconds, measured at the feed Worker when it answers:
- * `newest` is its `Age` (since the newest signer keys were read), `oldest` its
- * `Kilo-Key-Set-Oldest-Age` (since the oldest held keys were read). A verifier counts the
- * 5-minute lifetime from `newest` and the 24-hour last-good limit from `oldest`, so a bootstrap
- * never restarts a held key's age (coordination with phases 2 and 4).
- */
-export const KeySetAgesSchema = z
-  .strictObject({
-    newest: z.number().int().nonnegative(),
-    oldest: z.number().int().nonnegative(),
-  })
-  .refine(ages => ages.newest <= ages.oldest, 'newest age above oldest age');
-export type KeySetAges = z.infer<typeof KeySetAgesSchema>;
 
 /**
  * The HTTPS bootstrap body: the UTS key set as served at `jwks_uri`, its ages, the current head,
@@ -408,59 +401,20 @@ export type FeedReaderBinding = {
   ): Promise<unknown>;
 };
 
-/**
- * `@kilocode/verify`'s `JwksSource` for a UTS set, declared here with the same shape: the key-set
- * body, `age` (the set's `Age`, `keyAges.newest`) and `oldestAge` (`Kilo-Key-Set-Oldest-Age`,
- * `keyAges.oldest`), whole seconds. The library allows null ages only for an STS set; this source
- * never answers them. Any rejection is a failed fetch.
- */
-export type JwksSourcePort = (signal: AbortSignal) => Promise<{
-  body: unknown;
-  age: number;
-  oldestAge: number;
-  /** The signers this set carries no fresh answer for, per the response header. */
-  incompleteSigners?: readonly number[] | null;
-}>;
+/** The canonical `@kilocode/verify` `JwksSource` port, aliased by reference. */
+export type JwksSourcePort = JwksSource;
 
-/**
- * `@kilocode/verify`'s `RevocationFeedSource`, declared here with the same shape so UTS can
- * implement it without depending on the library. Any rejection is a failed fetch.
- *
- * One `RevocationFeedSourcePort.head` answer: the compact JWS head alone, as every earlier
- * source answers, or the head with the list it covers beside it when the source holds that
- * list locally and the caller's held hash differs from the head's. The library verifies the
- * head first and the inline list against the head's hash exactly as a fetched list.
- */
-export type RevocationFeedHeadAnswerPort =
-  | string
-  | { head: string; list?: Uint8Array<ArrayBuffer> };
+/** The canonical changed-list head answer union, aliased by reference. */
+export type RevocationFeedHeadAnswerPort = RevocationFeedHeadAnswer;
 
-export type RevocationFeedSourcePort = {
-  /** The head alone, as every earlier source answers it. */
-  head(signal: AbortSignal): Promise<string>;
-  /** The head, with the changed list beside it when this source holds it locally. */
-  head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswerPort>;
-  list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
-  /** The list bytes for each hash in `listHashes`, in the same order, in one batched read. */
-  lists(
-    listHashes: readonly string[],
-    signal: AbortSignal
-  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
-};
+/** The canonical `@kilocode/verify` `RevocationFeedSource` port, aliased by reference. */
+export type RevocationFeedSourcePort = RevocationFeedSource;
 
-/**
- * `@kilocode/verify`'s `UtsBootstrapAnswer` and `UtsBootstrapSource`, with the same shapes. A
- * bootstrap without valid `keyAges` is refused (fail closed).
- */
-export type UtsBootstrapAnswerPort = {
-  jwks: unknown;
-  keyAges: KeySetAges;
-  head: string;
-  list: Uint8Array<ArrayBuffer>;
-  /** The signers this set carries no fresh answer for; absent when every signer answered. */
-  incompleteSigners?: readonly number[] | null;
-};
-export type UtsBootstrapSourcePort = (signal: AbortSignal) => Promise<UtsBootstrapAnswerPort>;
+/** The canonical `@kilocode/verify` `UtsBootstrapAnswer` port, aliased by reference. */
+export type UtsBootstrapAnswerPort = UtsBootstrapAnswer;
+
+/** The canonical `@kilocode/verify` `UtsBootstrapSource` port, aliased by reference. */
+export type UtsBootstrapSourcePort = UtsBootstrapSource;
 
 export type UtsFeedSources = {
   feed: RevocationFeedSourcePort;
@@ -704,7 +658,16 @@ function supportsLists(binding: FeedReaderBinding): binding is FeedReaderBinding
  * `createVerifier` shares one UTS trust cache instead of one per call site. A binding is a
  * Worker's own service binding, stable for the isolate's lifetime.
  */
-type ReaderSources = UtsFeedSources & { jwks: JwksSourcePort };
+type HeldListFeedSource = Omit<RevocationFeedSource, 'head'> & {
+  /** The head alone, as every earlier source answers it. */
+  head(signal: AbortSignal): Promise<string>;
+  /** The head, with the changed list beside it when this source holds it locally. */
+  head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswer>;
+};
+type ReaderSources = Omit<UtsFeedSources, 'feed'> & {
+  feed: HeldListFeedSource;
+  jwks: JwksSourcePort;
+};
 const readerSources = new WeakMap<FeedReaderBinding, WeakMap<object, ReaderSources>>();
 const readerSourcesNoAuth = new WeakMap<FeedReaderBinding, ReaderSources>();
 
@@ -944,7 +907,10 @@ const BATCH_RESPONSE_LIMIT = FEED_LISTS_MAX_TOTAL_BYTES + FEED_SHARD_COUNT * 5;
  * head again, so an unchanged head costs no body. Only an answer to a later request replaces the
  * held head, so a late answer never brings back an older one.
  */
-export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFeedSources {
+export function httpsFeedSources(
+  feedOrigin: string,
+  fetcher: FeedFetch
+): Omit<UtsFeedSources, 'feed'> & { feed: HeldListFeedSource } {
   const origin = feedOrigin.replace(/\/+$/, '');
   let held: { etag: string; head: string; request: number } | null = null;
   let requests = 0;

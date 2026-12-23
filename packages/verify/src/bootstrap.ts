@@ -9,13 +9,8 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
-import {
-  JWKS_MAX_STALE_MS,
-  importKeySet,
-  parseKeySetAges,
-  type KeySetAges,
-  type KeySetCache,
-} from './jwks';
+import type { UtsBootstrapAnswer, UtsBootstrapSource } from '@kilocode/sts-contracts';
+import { JWKS_MAX_STALE_MS, importKeySet, parseKeySetAges, type KeySetCache } from './jwks';
 import { decodeJws } from './jws';
 import {
   FeedHeadPayloadSchema,
@@ -25,36 +20,12 @@ import {
 } from './revocation';
 import { withTimeoutSignal } from './timeout';
 
+export type { UtsBootstrapAnswer, UtsBootstrapSource };
+
 /** A bootstrap call that has not answered by then counts as a failure. */
 export const BOOTSTRAP_FETCH_TIMEOUT_MS = 5_000;
 /** Default retry wait after a failed bootstrap call; cold requests meanwhile get 503. */
 export const BOOTSTRAP_RETRY_MS = 5_000;
-
-/**
- * One UTS bootstrap answer (design 7, cold start): the UTS key set with its ages, a signed feed
- * head and its list.
- */
-export type UtsBootstrapAnswer = {
-  /** The UTS key-set body, as `JwksSource` returns it. */
-  jwks: unknown;
-  /**
-   * The key set's ages when the feed Worker answered, as `JwksSource` returns them. Required: an
-   * answer without valid ages is a failed call, so a bootstrap never restarts a key's age.
-   */
-  keyAges: KeySetAges;
-  /** The current head: a compact JWS, as `RevocationFeedSource.head` returns it. */
-  head: string;
-  /** The list bytes that head covers, as `RevocationFeedSource.list` returns them. */
-  list: Uint8Array<ArrayBuffer>;
-  /**
-   * The signers whose keys this set carries no fresh answer for. Optional: an endpoint of an
-   * earlier release omits it, which means every signer answered.
-   */
-  incompleteSigners?: readonly number[] | null;
-};
-
-/** The UTS bootstrap endpoint (phase 3 implements the call). Any rejection is a failed call. */
-export type UtsBootstrapSource = (signal: AbortSignal) => Promise<UtsBootstrapAnswer>;
 
 export type BootstrapRead =
   | { status: 'ready' }

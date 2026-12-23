@@ -5,6 +5,7 @@ import {
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
   UTS_FEED_KID_PREFIX,
+  type RevocationFeedSource,
 } from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 import { z } from 'zod';
@@ -28,6 +29,8 @@ export {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
+  type RevocationFeedHeadAnswer,
+  type RevocationFeedSource,
 } from '@kilocode/sts-contracts';
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
@@ -114,36 +117,6 @@ export type RevocationList = {
   revokedKids: ReadonlySet<string>;
   revokedPatIds: ReadonlySet<string>;
   blockedAccounts: ReadonlySet<string>;
-};
-
-/**
- * The UTS revocation feed (phase 3 implements the transport: a service binding on Workers, HTTPS
- * on Vercel and Fly). It returns raw bytes; the library verifies them. Any rejection is a failed
- * fetch.
- */
-export type RevocationFeedSource = {
-  /**
-   * The current head: a compact JWS, `typ` `FEED_HEAD_TYPE`, signed under a feed `kid`.
-   * `heldListHash`, when given, is the hash of the list already held verified: a source that
-   * already holds the changed list locally may answer `{ head, list }` with that list beside
-   * the head, and the library verifies it against the head's hash exactly as a fetched list.
-   * A source that cannot answers the head alone, as every earlier source does.
-   */
-  head(
-    signal: AbortSignal,
-    heldListHash?: string
-  ): Promise<string | { head: string; list?: Uint8Array<ArrayBuffer> }>;
-  /** The list bytes whose SHA-256 is `listHash` (cacheable by that hash). */
-  list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
-  /**
-   * The list bytes for every hash in `listHashes`, in the same order, from one batched read:
-   * a sharded refresh fetches all changed shard lists in one feed-object call. The library
-   * verifies every returned list against its hash exactly as a single `list` read.
-   */
-  lists(
-    listHashes: readonly string[],
-    signal: AbortSignal
-  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
 };
 
 /** Looks up a feed key of the UTS key set by `kid`; null when the set holds none under it. */

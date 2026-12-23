@@ -16,6 +16,8 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   MAX_AUTHORIZATION_LENGTH,
+  NO_STORE,
+  bearerChallenge,
   createVerifier,
   failureResponse,
   type BrowserSessionCheckContext,
@@ -28,7 +30,6 @@ import {
 } from '@kilocode/verify';
 import {
   RESOURCE_METADATA_PATH,
-  bearerChallenge,
   userBearerFamily,
   utsEnvironmentOf,
   type UserBearerEnv,
@@ -238,8 +239,6 @@ function unionPresent<T>(
   if (first === undefined && second === undefined) return undefined;
   return [...new Set([...(first ?? []), ...(second ?? [])])];
 }
-
-const NO_STORE = { 'cache-control': 'no-store' };
 
 /** A refusal without a challenge: the organization refusals and the configuration errors. */
 function refused(status: number, error: string, reason: string): UserBearerDecision {

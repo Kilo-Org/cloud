@@ -1,6 +1,7 @@
 import {
   Ed25519PublicJwkSchema,
   JWKS_PATH,
+  KeySetAgesSchema,
   MlDsa87PublicJwkSchema,
   parseIncompleteSignersHeader,
   signerOfTokenKid,
@@ -9,6 +10,8 @@ import {
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_TOKEN_KID_PREFIX,
+  type JwksSource,
+  type KeySetAges,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
@@ -25,12 +28,15 @@ import {
 import { withTimeoutSignal } from './timeout';
 
 export {
+  KeySetAgesSchema,
   UTS_FEED_KID_PREFIX,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PREFIX,
+  type JwksSource,
+  type KeySetAges,
 } from '@kilocode/sts-contracts';
 
 /**
@@ -97,47 +103,11 @@ export const KEY_SET_INCOMPLETE_SIGNERS_HEADER =
 export const JWKS_MAX_BODY_BYTES = 1024 * 1024;
 export const JWKS_MAX_KEYS = 1024;
 
-/**
- * The ages of a UTS key set when the feed Worker answered, in whole seconds (design 5.7, Q55):
- * `newest` since its newest signer keys were read (the `Age` header), `oldest` since its oldest
- * ones were (`Kilo-Key-Set-Oldest-Age`), `0 <= newest <= oldest`.
- */
-export type KeySetAges = { newest: number; oldest: number };
-
-const KeySetAgesSchema = z
-  .object({ newest: z.int().min(0), oldest: z.int().min(0) })
-  .refine(ages => ages.oldest >= ages.newest);
-
 /** `value` as valid key-set ages, or null. */
 export function parseKeySetAges(value: unknown): KeySetAges | null {
   const parsed = KeySetAgesSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
-
-/**
- * Fetches an issuer's key set: the parsed JSON body and the response's ages in whole seconds,
- * null when absent: `age` (the `Age` header) and `oldestAge` (`Kilo-Key-Set-Oldest-Age`). Any
- * rejection is a fetch failure. The cache validates all three, so a source never needs to. A UTS
- * set needs both ages, `age <= oldestAge`; an STS set counts a missing `age` as 0 (STS sends
- * none, but a proxy may add one) and ignores `oldestAge`. Invalid ages are a failed refresh.
- */
-export type JwksSource = (signal: AbortSignal) => Promise<{
-  body: unknown;
-  age: number | null;
-  oldestAge: number | null;
-  /**
-   * When the set's oldest keys were read, in epoch seconds (`Kilo-Key-Set-Oldest-Read-At`).
-   * Absent or null from a source that cannot name it; the 24-hour limit then counts from
-   * `oldestAge` alone.
-   */
-  oldestReadAtSeconds?: number | null;
-  /**
-   * The signers whose keys this set carries no fresh answer for, from the UTS response header.
-   * Absent or null from a source that cannot name them. A `kid` of one is unavailable, not
-   * unknown.
-   */
-  incompleteSigners?: readonly number[] | null;
-}>;
 
 /**
  * The subset of `fetch` a key-set source uses; a Worker service binding's `fetch` fits it. It must

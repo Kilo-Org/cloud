@@ -25,12 +25,16 @@ import {
 } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
 import {
+  BotKeyLookupResultSchema as CanonicalBotKeyLookupResultSchema,
   BotKeyRecordSchema,
+  KeySetAgesSchema as CanonicalKeySetAgesSchema,
+  PatLookupResultSchema as CanonicalPatLookupResultSchema,
   PatRecordSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   UTS_SCOPE_PATTERN,
   UTS_SERVICE_NAME_PATTERN,
+  patRecordScopes as canonicalPatRecordScopes,
 } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
@@ -167,6 +171,7 @@ import {
   incompleteSignersHeader,
   plainRpcCopy,
   plainRpcResult,
+  KeySetAgesSchema,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
@@ -3332,6 +3337,8 @@ describe('client vs server UTS access-token claim schemas', () => {
 describe('the canonical PAT lookup record', () => {
   it('aliases the sts-contracts schema by reference', () => {
     expect(UtsPatRecordSchema).toBe(PatRecordSchema);
+    expect(UtsPatLookupResultSchema).toBe(CanonicalPatLookupResultSchema);
+    expect(utsPatRecordScopes).toBe(canonicalPatRecordScopes);
   });
 
   it('validates lookup results with the canonical strict record shape', () => {
@@ -3356,6 +3363,7 @@ describe('the canonical PAT lookup record', () => {
 describe('the canonical org bot-key lookup record', () => {
   it('aliases the sts-contracts schema by reference', () => {
     expect(UtsBotKeyRecordSchema).toBe(BotKeyRecordSchema);
+    expect(UtsBotKeyLookupResultSchema).toBe(CanonicalBotKeyLookupResultSchema);
   });
 
   it('reuses the sts-contracts audience and scope patterns', () => {
@@ -3382,6 +3390,10 @@ describe('the canonical org bot-key lookup record', () => {
 });
 
 describe('the canonical UTS verification contract', () => {
+  it('aliases the canonical key-set ages schema by reference', () => {
+    expect(KeySetAgesSchema).toBe(CanonicalKeySetAgesSchema);
+  });
+
   it('derives the UTS access-token type and environment schema from sts-contracts', () => {
     expect(UTS_ACCESS_TOKEN_TYPE).toBe(CanonicalAccessTokenType);
     expect(UtsEnvironmentSchema).toBe(CanonicalStsEnvironmentSchema);

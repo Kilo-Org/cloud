@@ -141,6 +141,85 @@ export const PatRecordSchema = z
   );
 export type PatRecord = z.infer<typeof PatRecordSchema>;
 
+/** Effective scopes carried by a PAT record, returning a fresh copy so callers cannot mutate cached entries. */
+export function patRecordScopes(record: {
+  readonly scope: string;
+  readonly scopes?: readonly string[];
+}): readonly string[] {
+  return record.scopes === undefined ? [record.scope] : [...record.scopes];
+}
+
+/** The two lookup failures that carry a retry wait. */
+const RateLimitedLookupSchema = z.strictObject({
+  status: z.literal('rate_limited'),
+  retryAfterSeconds: z.number().int().positive(),
+});
+const UnavailableLookupSchema = z.strictObject({
+  status: z.literal('unavailable'),
+  retryAfterSeconds: z.number().int().positive(),
+});
+
+/** The canonical UTS wire answer to a PAT lookup by full hash. */
+export const PatLookupResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('found'), record: PatRecordSchema }),
+  z.strictObject({ status: z.literal('not_found') }),
+  RateLimitedLookupSchema,
+  UnavailableLookupSchema,
+]);
+export type PatLookupResult = z.infer<typeof PatLookupResultSchema>;
+
+/** The canonical UTS wire answer to an org bot-key lookup by full hash. */
+export const BotKeyLookupResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('found'), record: BotKeyRecordSchema }),
+  z.strictObject({ status: z.literal('not_found') }),
+  RateLimitedLookupSchema,
+  UnavailableLookupSchema,
+]);
+export type BotKeyLookupResult = z.infer<typeof BotKeyLookupResultSchema>;
+
+/** The two ages of a UTS key set in whole seconds, with `newest <= oldest`. */
+export const KeySetAgesSchema = z
+  .strictObject({
+    newest: z.number().int().nonnegative(),
+    oldest: z.number().int().nonnegative(),
+  })
+  .refine(ages => ages.newest <= ages.oldest, 'newest age above oldest age');
+export type KeySetAges = z.infer<typeof KeySetAgesSchema>;
+
+/** The canonical key-set source port shared by `@kilocode/verify` and `@kilocode/uts-contracts`. */
+export type JwksSource = (signal: AbortSignal) => Promise<{
+  body: unknown;
+  age: number | null;
+  oldestAge: number | null;
+  oldestReadAtSeconds?: number | null;
+  incompleteSigners?: readonly number[] | null;
+}>;
+
+/** One revocation-feed head answer: the compact JWS alone, or with the changed list beside it. */
+export type RevocationFeedHeadAnswer = string | { head: string; list?: Uint8Array<ArrayBuffer> };
+
+/** The canonical revocation feed source port shared by verify and UTS. */
+export type RevocationFeedSource = {
+  head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswer>;
+  list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+  lists(
+    listHashes: readonly string[],
+    signal: AbortSignal
+  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
+};
+
+/** The canonical UTS bootstrap answer port shared by verify and UTS. */
+export type UtsBootstrapAnswer = {
+  jwks: unknown;
+  keyAges: KeySetAges;
+  head: string;
+  list: Uint8Array<ArrayBuffer>;
+  incompleteSigners?: readonly number[] | null;
+};
+
+/** The canonical UTS bootstrap source port shared by verify and UTS. */
+export type UtsBootstrapSource = (signal: AbortSignal) => Promise<UtsBootstrapAnswer>;
+
 export function stsScope<A extends string, S extends string>(
   audience: A,
   name: S

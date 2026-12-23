@@ -100,31 +100,69 @@ export type Failures = {
   invalidRequest(reason: FailureReason): VerifyFailure;
 };
 
-const NO_STORE = { 'cache-control': 'no-store' };
+export const NO_STORE = { 'cache-control': 'no-store' } as const;
+
+export type BearerChallenge = {
+  status: 401 | 403;
+  code: 'invalid_token' | 'insufficient_scope';
+  header: string;
+  body: FailureBody;
+};
+
+/** Shared RFC 6750 challenge: `resource_metadata` is named only when metadata is served. */
+export function bearerChallenge(
+  resourceMetadataUrl?: string | null,
+  insufficientScope?: string
+): BearerChallenge {
+  const code = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';
+  const scope = insufficientScope === undefined ? '' : `, scope="${insufficientScope}"`;
+  const metadata =
+    resourceMetadataUrl == null ? '' : `, resource_metadata="${resourceMetadataUrl}"`;
+  const body: FailureBody =
+    insufficientScope === undefined ? { error: code } : { error: code, scope: insufficientScope };
+  return {
+    status: insufficientScope === undefined ? 401 : 403,
+    code,
+    header: `Bearer error="${code}"${scope}${metadata}`,
+    body,
+  };
+}
+
+/** Bare RFC 9728 challenge for a request with no credential: no error and no body. */
+export function missingCredentialChallenge(resourceMetadataUrl?: string | null): {
+  status: 401;
+  header: string;
+} {
+  const metadata = resourceMetadataUrl == null ? '' : ` resource_metadata="${resourceMetadataUrl}"`;
+  return { status: 401, header: `Bearer${metadata}` };
+}
 
 export function createFailures(resourceMetadataUrl?: string): Failures {
-  /* The bare challenge needs only a space; the parameterized ones follow another parameter. */
-  const bare =
-    resourceMetadataUrl === undefined ? '' : ` resource_metadata="${resourceMetadataUrl}"`;
   const metadata =
     resourceMetadataUrl === undefined ? '' : `, resource_metadata="${resourceMetadataUrl}"`;
   return {
-    missingCredential: () => ({
-      ok: false,
-      status: 401,
-      error: null,
-      reason: 'missing_credential',
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer${bare}` },
-      body: null,
-    }),
-    invalidToken: reason => ({
-      ok: false,
-      status: 401,
-      error: 'invalid_token',
-      reason,
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_token"${metadata}` },
-      body: { error: 'invalid_token' },
-    }),
+    missingCredential: () => {
+      const challenge = missingCredentialChallenge(resourceMetadataUrl);
+      return {
+        ok: false,
+        status: challenge.status,
+        error: null,
+        reason: 'missing_credential',
+        headers: { ...NO_STORE, 'www-authenticate': challenge.header },
+        body: null,
+      };
+    },
+    invalidToken: reason => {
+      const challenge = bearerChallenge(resourceMetadataUrl);
+      return {
+        ok: false,
+        status: challenge.status,
+        error: 'invalid_token',
+        reason,
+        headers: { ...NO_STORE, 'www-authenticate': challenge.header },
+        body: challenge.body,
+      };
+    },
     invalidDpopToken: reason => ({
       ok: false,
       status: 401,
@@ -136,17 +174,17 @@ export function createFailures(resourceMetadataUrl?: string): Failures {
       },
       body: { error: 'invalid_token' },
     }),
-    insufficientScope: (reason, requiredScope) => ({
-      ok: false,
-      status: 403,
-      error: 'insufficient_scope',
-      reason,
-      headers: {
-        ...NO_STORE,
-        'www-authenticate': `Bearer error="insufficient_scope", scope="${requiredScope}"${metadata}`,
-      },
-      body: { error: 'insufficient_scope', scope: requiredScope },
-    }),
+    insufficientScope: (reason, requiredScope) => {
+      const challenge = bearerChallenge(resourceMetadataUrl, requiredScope);
+      return {
+        ok: false,
+        status: challenge.status,
+        error: 'insufficient_scope',
+        reason,
+        headers: { ...NO_STORE, 'www-authenticate': challenge.header },
+        body: challenge.body,
+      };
+    },
     orgMismatch: () => ({
       ok: false,
       status: 403,

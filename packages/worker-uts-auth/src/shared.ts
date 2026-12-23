@@ -29,21 +29,6 @@ export type UserBearerEnv = {
 /** RFC 9728 metadata path; the challenge of every UTS 401 names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
-/** Shared RFC 6750 challenge: `resource_metadata` is named only when metadata is served. */
-export function bearerChallenge(metadataUrl: string | null, insufficientScope?: string) {
-  const code = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';
-  const scope = insufficientScope === undefined ? '' : `, scope="${insufficientScope}"`;
-  const metadata = metadataUrl === null ? '' : `, resource_metadata="${metadataUrl}"`;
-  const body: Record<string, string> =
-    insufficientScope === undefined ? { error: code } : { error: code, scope: insufficientScope };
-  return {
-    status: insufficientScope === undefined ? 401 : 403,
-    code,
-    header: `Bearer error="${code}"${scope}${metadata}`,
-    body,
-  };
-}
-
 /**
  * The family a bearer belongs to, read from its shape before any verification, so each credential
  * reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a compact JWS

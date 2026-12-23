@@ -585,6 +585,22 @@ describe('createUtsAuthGate', () => {
     });
   });
 
+  it('answers a missing credential with the bare RFC 9728 challenge and no body', async () => {
+    const { gate, env, waitUntil } = await setup();
+    const result = await gate.decide({ authorization: null }, 'create', env, waitUntil);
+    expect(result).toMatchObject({
+      kind: 'refused',
+      status: 401,
+      reason: 'missing_authorization',
+    });
+    if (result.kind !== 'refused') throw new Error('expected refusal');
+    expect(result.response.headers.get('www-authenticate')).toBe(
+      'Bearer resource_metadata="https://cloud-agent.kilosessions.ai/.well-known/oauth-protected-resource"'
+    );
+    expect(result.response.headers.get('cache-control')).toBe('no-store');
+    expect(await result.response.text()).toBe('');
+  });
+
   it('refuses bot keys, legacy tokens, invalid org headers, and PATs on JWT-only routes', async () => {
     const { gate, env, registerPat, waitUntil } = await setup();
     const pat = await registerPat();

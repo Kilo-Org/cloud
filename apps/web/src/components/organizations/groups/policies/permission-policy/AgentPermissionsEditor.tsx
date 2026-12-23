@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Upload } from 'lucide-react';
 import { MAX_AUTHORED_POLICY_JSON_BYTES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import { Button } from '@/components/ui/button';
@@ -28,6 +28,13 @@ import {
 
 const editorTabClassName =
   'border border-transparent transition-none data-[state=active]:border-border';
+
+const VisualTabPane = memo(
+  function VisualTabPane({ children }: { active: boolean; children: ReactNode }) {
+    return <>{children}</>;
+  },
+  (previous, next) => !previous.active && !next.active
+);
 
 const sampleAgentPermissions = {
   unrestricted_mode: 'deny',
@@ -388,30 +395,34 @@ export function AgentPermissionsEditor({
         </TabsList>
       </div>
       {draft.view === 'rules' && <PermissionPolicyGuidance />}
-      <TabsContent value="builtin" forceMount className="mt-4 data-[state=inactive]:hidden">
-        <PermissionRulesEditor
-          document={draft.document}
-          disabled={busy}
-          toolbarAction={
-            <KiloPermissionsImport
-              busy={busy}
-              currentDocument={currentDocument}
-              apply={applyKiloPermissionsV2}
-              onApply={applyImport}
-              onRawError={setJsonError}
-              shellDescription="Bash patterns become one shared command list with Ask for unmatched commands. Bash, PowerShell, and zsh start enabled."
-            />
-          }
-          onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}
-        />
-      </TabsContent>
-      <TabsContent value="mcp" forceMount className="mt-4 data-[state=inactive]:hidden">
-        <McpCustomToolsEditor
-          document={draft.document}
-          disabled={busy}
-          onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}
-        />
-      </TabsContent>
+      <VisualTabPane active={activeTab === 'builtin'}>
+        <TabsContent value="builtin" forceMount className="mt-4 data-[state=inactive]:hidden">
+          <PermissionRulesEditor
+            document={draft.document}
+            disabled={busy}
+            toolbarAction={
+              <KiloPermissionsImport
+                busy={busy}
+                currentDocument={currentDocument}
+                apply={applyKiloPermissionsV2}
+                onApply={applyImport}
+                onRawError={setJsonError}
+                shellDescription="Bash patterns become one shared command list with Ask for unmatched commands. Bash, PowerShell, and zsh start enabled."
+              />
+            }
+            onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}
+          />
+        </TabsContent>
+      </VisualTabPane>
+      <VisualTabPane active={activeTab === 'mcp'}>
+        <TabsContent value="mcp" forceMount className="mt-4 data-[state=inactive]:hidden">
+          <McpCustomToolsEditor
+            document={draft.document}
+            disabled={busy}
+            onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}
+          />
+        </TabsContent>
+      </VisualTabPane>
       <TabsContent value="json" className="mt-4 flex-1 flex-col gap-1.5 data-[state=active]:flex">
         {draft.view === 'json' && (
           <>

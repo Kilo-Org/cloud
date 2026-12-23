@@ -834,6 +834,14 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     rationale:
       'Standalone stateful Pages application exposing its own dedicated MCP server (POST /mcp), tool endpoint, and browser sign-in.',
   },
+  'pages-prod/app-and-mcp': {
+    service: 'pages-prod',
+    routes: ['POST /mcp', 'POST /api/tools', 'GET /*'],
+    status: 'excluded',
+    reason: 'internal_or_infra',
+    rationale:
+      'Production deployment of the standalone stateful Pages application exposing its own dedicated MCP server (POST /mcp), tool endpoint, and browser sign-in.',
+  },
   'session-ingest/sessions': {
     service: 'session-ingest',
     routes: [

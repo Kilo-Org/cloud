@@ -397,6 +397,9 @@ describe('shouldRouteToVercel', () => {
         : {};
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
+      ...jest.requireActual<typeof RoutingConfigModule>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
+      ),
       getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
         vercelOptOutModels: new Set(optOut ? [model] : []),
       })),
@@ -405,6 +408,10 @@ describe('shouldRouteToVercel', () => {
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => vercelEndpoints),
+      getCachedVercelModelEndpointsForModelWithSource: jest.fn(async () => ({
+        value: vercelEndpoints,
+        coldDefault: false,
+      })),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => openRouterModels),
       // Like the real check, an unavailable OpenRouter model list counts every id as served.
       isValidOpenRouterModelId: jest.fn(

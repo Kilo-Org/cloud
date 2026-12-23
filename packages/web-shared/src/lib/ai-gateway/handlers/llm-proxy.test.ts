@@ -9268,6 +9268,10 @@ describe('auto routing with organization gateway settings', () => {
       useActualResolution();
       // The gateway's cached table is empty or stale, so the pick is not among the denials.
       mockedGetCachedRoutingTable.mockResolvedValue(null);
+      const allowed = new Set([inRegionModel, fallbackTargets.efficient, fallbackTargets.frontier]);
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
+      );
     });
 
     it.each(['efficient', 'frontier'] as const)(
@@ -9392,6 +9396,7 @@ describe('auto routing with organization gateway settings', () => {
       mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
         candidateIds.filter(modelId => !allowed.has(modelId))
       );
+      jest.mocked(getCachedVercelInferenceProviderIdsForModel).mockResolvedValueOnce(['openai']);
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
@@ -9426,6 +9431,7 @@ describe('auto routing with organization gateway settings', () => {
       mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
         candidateIds.filter(modelId => !allowed.has(modelId))
       );
+      jest.mocked(getCachedVercelInferenceProviderIdsForModel).mockResolvedValueOnce(['openai']);
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/small')));
 

@@ -1,10 +1,7 @@
 import { stsBrokerProof, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
 import * as z from 'zod';
 import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
-import {
+  BENCHMARK_BOT,
   BotTokenResponseSchema,
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
@@ -114,10 +111,10 @@ const BotTokenBinding = z.object({
   aud: z.string(),
   scope: z.string(),
   bot_user: z.literal(true),
-  sub: z.literal(DEFAULT_BENCHMARK_USER_ID),
-  org: z.literal(DEFAULT_BENCHMARK_ORG_ID),
-  client_id: z.literal('auto-routing-benchmark'),
-  req: z.literal('auto-routing-benchmark'),
+  sub: z.literal(BENCHMARK_BOT.userId),
+  org: z.literal(BENCHMARK_BOT.organizationId),
+  client_id: z.literal(BENCHMARK_BOT.workload),
+  req: z.literal(BENCHMARK_BOT.workload),
 });
 
 const BOT_TOKEN_CACHE_MAX_ENTRIES = 16;
@@ -181,7 +178,7 @@ async function mintBotToken(
   fetchImpl: typeof fetch,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (userId !== DEFAULT_BENCHMARK_USER_ID || organizationId !== DEFAULT_BENCHMARK_ORG_ID) {
+  if (userId !== BENCHMARK_BOT.userId || organizationId !== BENCHMARK_BOT.organizationId) {
     throw new Error('Benchmark UTS bot identity does not match');
   }
   const issuer = utsIssuerForDestination(env.KILO_CLI_API_URL);

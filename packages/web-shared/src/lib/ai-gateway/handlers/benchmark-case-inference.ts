@@ -12,6 +12,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
+import { BENCHMARK_BOT } from '@kilocode/uts-contracts';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import type { BenchmarkCaseContext } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
@@ -118,7 +119,7 @@ async function authenticateCaseInference(
     );
   const metadata = `resource_metadata="${metadataUrl}"`;
   const result = await route.authenticate(request, {
-    workload: 'auto-routing-benchmark',
+    workload: BENCHMARK_BOT.workload,
     legacy: async (authorization, mode) => {
       if (authorization?.includes(',')) return refused();
       try {

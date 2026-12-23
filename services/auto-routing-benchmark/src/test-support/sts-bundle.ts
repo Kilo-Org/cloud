@@ -1,3 +1,4 @@
+import { BENCHMARK_BOT } from '@kilocode/uts-contracts';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import { stsBinding as createStsBinding } from '@kilocode/sts-contracts/testing';
@@ -14,7 +15,7 @@ type ServiceTokenBinding = NonNullable<WebInternalAuthEnv['STS']>;
  */
 export function stsBinding(
   secrets: Record<string, string | undefined>,
-  workload = 'auto-routing-benchmark'
+  workload = BENCHMARK_BOT.workload
 ): BundleBinding & ServiceTokenBinding {
   return createStsBinding({
     secrets,

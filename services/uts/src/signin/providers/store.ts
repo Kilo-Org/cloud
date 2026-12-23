@@ -5,12 +5,11 @@ import { and, eq } from 'drizzle-orm';
 import { lockReplacedSession } from '../../bff/session-end';
 import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
 import {
+  createIdentityStoreSession,
   type IdentityStore,
-  type IdentityStoreRun,
   type IdentityStoreSession,
   type UtsDb,
   type WaitUntil,
-  withIdentityStore,
 } from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import type { ReplacedSession } from '../session';
@@ -41,6 +40,7 @@ import { sessionAuthorityTarget } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
   type SsoDecision,
+  signInAccount,
   ssoDecisionForAccount,
   ssoRequiredForDomain,
   ssoRequiredForSignIn,
@@ -313,6 +313,11 @@ export type ResolvedEmailSignIn = Pick<
   provenAuthTime?: Date;
   /** The account a recovery proof or Web resolution expects; omitted to settle the local owner. */
   expectedAccount?: string;
+  /**
+   * The local email method's account facts, read by the caller before its transaction; present
+   * when that read hit and no `resolve` step could have changed the row since.
+   */
+  prefetchedMethod?: { id: string; email: string | null; importedAt: string | null };
   recoveryObservedAt?: string;
 };
 
@@ -564,11 +569,20 @@ export function providerSignInAccess(
   ports: ProviderSignInPorts = {},
   session?: IdentityStoreSession
 ): ProviderSignInAccess {
-  const run: IdentityStoreRun =
-    session === undefined
-      ? work => withIdentityStore(connectionString, context, work)
-      : session.access;
-  return work => run(store => work(identityStoreProviderSignIn(store, sso, ports)));
+  return async work => {
+    const scopedSession = session ?? createIdentityStoreSession(connectionString, context);
+    const store = {
+      drizzle: <Result>(statement: (db: UtsDb) => PromiseLike<Result>) =>
+        scopedSession.access(inner => inner.drizzle(statement)),
+      transaction: <Result>(
+        statement: (tx: UtsDb) => PromiseLike<Result>,
+        options?: Parameters<IdentityStore['transaction']>[1]
+      ) => scopedSession.access(inner => inner.transaction(statement, options)),
+    } as unknown as IdentityStore;
+    return await scopedSession.scope(() =>
+      work(identityStoreProviderSignIn(store, sso, ports, () => scopedSession.release()))
+    );
+  };
 }
 
 /**
@@ -661,7 +675,8 @@ const REDEEM_ONLY: SsoDecision = { checkedAccountId: null, checkedDomain: '', re
 export function identityStoreProviderSignIn(
   store: IdentityStore,
   sso: SsoAuthority | null,
-  ports: ProviderSignInPorts = {}
+  ports: ProviderSignInPorts = {},
+  release?: () => void
 ): ProviderSignInStore {
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.orgs ?? null;
@@ -733,6 +748,12 @@ export function identityStoreProviderSignIn(
               freshSso !== null
             ? ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
             : Promise.resolve(null);
+      // Observe the authority rejection before awaiting the prefetch below, so a failing outbound
+      // authority check cannot surface as an unhandled rejection while the prefetch is pending.
+      const authorityResult = authorityPromise.then(
+        authority => ({ ok: true as const, authority }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
       const cliSessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? null;
       const needsSession = freshSso !== null && cliSessionTokenHash !== null;
       const needsLinkSession =
@@ -775,24 +796,30 @@ export function identityStoreProviderSignIn(
                 : null;
               return { method, session, linkConnection };
             });
-      const ssoDecisionPromise = prefetch.then(({ method }) =>
-        ssoDecisionForAccount(freshSso, method)
-      );
-      const membershipPromise = Promise.all([authorityPromise, prefetch]).then(
-        async ([authority, { method }]) =>
-          input.provider === 'workos' && authority?.kind === 'ok'
-            ? await importedMembership(method, orgs, signInOrgAdmission, authority)
-            : null
-      );
-      const cliAuthorityPromise = prefetch.then(({ session }) => {
+      // Release any held connection after the pre-transaction reads and before the outbound
+      // authority checks below; the settlement transaction reacquires one lazily when it runs.
+      const { method, session, linkConnection } = await prefetch;
+      release?.();
+      const ssoDecisionPromise = ssoDecisionForAccount(freshSso, method);
+      const membershipPromise =
+        input.provider === 'workos'
+          ? authorityResult.then(async settled =>
+              !settled.ok
+                ? null
+                : settled.authority?.kind === 'ok'
+                  ? await importedMembership(method, orgs, signInOrgAdmission, settled.authority)
+                  : null
+            )
+          : Promise.resolve(null);
+      const cliAuthorityPromise = (async () => {
         const binding = input.cliOrgSso;
         if (binding === undefined || cliSessionTokenHash === null) return null;
         if (orgs === null || freshSso === null) return null;
         return session === null
           ? null
           : resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, session.accountId, binding.orgId);
-      });
-      const sessionSsoPromise = prefetch.then(({ session, linkConnection }) => {
+      })();
+      const sessionSsoPromise = (async () => {
         if (freshSso === null) return undefined;
         if (input.sessionSso !== undefined) return input.sessionSso;
         if (cliSessionTokenHash !== null) {
@@ -801,18 +828,19 @@ export function identityStoreProviderSignIn(
         }
         if (input.cliOrgSso !== undefined) return null;
         return linkConnection === null ? null : ssoAuthorityForConnection(freshSso, linkConnection);
-      });
+      })();
       const [authority, ssoDecision, membership, cliAuthority, sessionSso] = await Promise.all([
-        authorityPromise,
+        authorityResult,
         ssoDecisionPromise,
         membershipPromise,
         cliAuthorityPromise,
         sessionSsoPromise,
       ]);
+      if (!authority.ok) throw authority.error;
       return store.transaction(tx =>
         completeFlow(
           tx,
-          { ...input, authority, sso: ssoDecision, membership, sessionSso },
+          { ...input, authority: authority.authority, sso: ssoDecision, membership, sessionSso },
           cliAuthority
         )
       );
@@ -843,6 +871,9 @@ export function identityStoreProviderSignIn(
       }),
 
     startEmail: async input => {
+      // Release any held connection before the outbound SSO domain read; when the domain
+      // requires SSO the start returns without ever checking one out.
+      release?.();
       if (await ssoRequiredForDomain(freshSso, input.email)) return { outcome: 'sso_required' };
       return await store.transaction(tx => startEmail(tx, input));
     },
@@ -875,13 +906,20 @@ export function identityStoreProviderSignIn(
     finishResolvedEmail: async input => {
       if (input.proof.mailboxRecovery !== undefined && input.recoveryObservedAt === undefined)
         return { outcome: 'link_required', returnTo: input.proof.returnTo };
-      const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, freshSso, {
-          kind: 'method',
-          provider: 'email',
-          subject: input.proof.email,
-        })
-      );
+      const account =
+        input.prefetchedMethod !== undefined
+          ? input.prefetchedMethod
+          : await store.drizzle(db =>
+              signInAccount(db, {
+                kind: 'method',
+                provider: 'email',
+                subject: input.proof.email,
+              })
+            );
+      // Release any held connection before the outbound SSO authority read; the settlement
+      // transaction reacquires one lazily when it runs.
+      release?.();
+      const decision = await ssoDecisionForAccount(freshSso, account);
       // Without a local email method and no expected account, the caller resolves Web's account
       // first: nothing can be settled, so skip opening a write transaction.
       if (input.expectedAccount === undefined && decision.checkedAccountId === null)

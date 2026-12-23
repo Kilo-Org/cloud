@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { exportJWK, generateKeyPair } from 'jose';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -92,6 +92,15 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
     consumeFlow: recorded('consumeFlow', calls, implementation.consumeFlow),
     completeFlow: recorded('completeFlow', calls, implementation.completeFlow),
     localSignInOwner: recorded('localSignInOwner', calls, implementation.localSignInOwner),
+    ...(implementation.localSignInOwnerAccount === undefined
+      ? {}
+      : {
+          localSignInOwnerAccount: recorded(
+            'localSignInOwnerAccount',
+            calls,
+            implementation.localSignInOwnerAccount
+          ),
+        }),
     startEmail: recorded('startEmail', calls, implementation.startEmail),
     verifyEmailCode: recorded('verifyEmailCode', calls, implementation.verifyEmailCode),
     readRecoveryDeadline: recorded(
@@ -1277,6 +1286,159 @@ describe('native email start attestation', () => {
 });
 
 describe('native sign-in token', () => {
+  it('prefetches the local email method once and forwards it to finishResolvedEmail', async () => {
+    const method = { id: 'account-1', email: EMAIL, importedAt: null };
+    const provider = fakeProviderStore({
+      localSignInOwnerAccount: async () => method,
+      localSignInOwner: async () => 'unexpected-local-owner',
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+      finishResolvedEmail: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date(),
+          amr: ['email_code'] as const,
+        },
+      }),
+    });
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['email_code'],
+      }),
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const result = await call(
+      nativeDeps({ grants, signIn, providerStore: provider.store, email: EMAIL_METHOD }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result.status).toBe(200);
+    expect(provider.calls.map(entry => entry.method)).not.toContain('localSignInOwner');
+    expect(provider.calls.filter(entry => entry.method === 'localSignInOwnerAccount')).toHaveLength(
+      1
+    );
+    expect(
+      provider.calls.find(entry => entry.method === 'finishResolvedEmail')?.input[0]
+    ).toMatchObject({
+      expectedAccount: 'account-1',
+      prefetchedMethod: method,
+    });
+  });
+
+  it('forwards the prefetched method and null session SSO to completeFlow for native OIDC', async () => {
+    const origin = 'http://127.0.0.1:9011';
+    const challenge = 'J'.repeat(43);
+    const settings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_DEV_ENDPOINTS: JSON.stringify({
+          oidc: {
+            google: {
+              issuers: [origin],
+              authorization: `${origin}/authorize`,
+              token: `${origin}/token`,
+              jwks: `${origin}/native-prefetch-jwks`,
+            },
+          },
+        }),
+      }),
+      config
+    );
+    const flow = {
+      intent: 'sign_in' as const,
+      returnTo: '/signin/done',
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+    };
+    const method = { id: 'account-1', email: EMAIL, importedAt: null };
+    const provider = fakeProviderStore({
+      readFlow: async () => flow,
+      localSignInOwnerAccount: async () => method,
+      localSignInOwner: async () => 'unexpected-local-owner',
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date('2026-02-02T00:00:00Z'),
+          amr: ['native'] as const,
+        },
+      }),
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['native'],
+      }),
+    });
+    const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true });
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'k-prefetch', alg: 'RS256', use: 'sig' };
+    const nonce = Buffer.from(await sha256(`${UTS_NATIVE_NONCE_LABEL}${challenge}`)).toString(
+      'base64url'
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await new SignJWT({
+      iss: origin,
+      aud: 'google-client',
+      sub: 'user-1',
+      nonce,
+      iat: now,
+      exp: now + 300,
+      email: EMAIL,
+      email_verified: true,
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: 'k-prefetch', typ: 'JWT' })
+      .sign(privateKey);
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ keys: [jwk] }));
+    try {
+      const result = await call(
+        nativeDeps({ grants, signIn, providerStore: provider.store, settings }),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: idToken,
+          challenge_id: 'K'.repeat(43),
+          challenge,
+        })
+      );
+      expect(result.status).toBe(200);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(provider.calls.map(entry => entry.method)).not.toContain('localSignInOwner');
+    expect(provider.calls.filter(entry => entry.method === 'localSignInOwnerAccount')).toHaveLength(
+      1
+    );
+    expect(provider.calls.find(entry => entry.method === 'completeFlow')?.input[0]).toMatchObject({
+      expectedAccount: 'account-1',
+      prefetchedMethod: method,
+      sessionSso: null,
+    });
+  });
+
   it('issues the authorization code the /token exchange needs', async () => {
     const provider = fakeProviderStore({
       localSignInOwner: async () => 'account-1',

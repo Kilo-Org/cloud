@@ -140,7 +140,6 @@ it('shows retention and OpenRouter requirements per provider in model details', 
         modelName: 'Model 0',
         providerSlugs: policies.map((_, index) => `provider-${index}`),
         preferredIndex: undefined,
-        sourceIndex: 0,
       },
       infoBaseModel: null,
       offerings: policies.map((policy, index) => ({
@@ -193,7 +192,6 @@ it.each([
           openRouterRequired: index === 1,
           inferenceRegions: index === 0 ? ['us', 'eu'] : [],
           preferredIndex: undefined,
-          sourceIndex: index,
         })),
         isKiloByokOnlyOffering: id => id === 'vendor/model-1',
         onSetModelsAllowed: jest.fn(),
@@ -211,8 +209,8 @@ it.each([
     expect(
       document.querySelector('tbody tr:nth-child(2) [aria-label="BYOK required"]')
     ).not.toBeNull();
-    expect(document.body.textContent).toContain('All models:No training');
-    expect(document.body.textContent).not.toContain('All models:No trainingZDR');
+    expect(document.body.textContent).toContain('Enabled models:No training');
+    expect(document.body.textContent).not.toContain('Enabled models:No trainingZDR');
     const headers = [...document.querySelectorAll('thead th')].map(cell => cell.textContent);
     expect(headers.includes('Regions')).toBe(showGatewayAvailability);
     const regions = [...document.querySelectorAll('tbody tr td:last-child')];

@@ -32,7 +32,7 @@ import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { ProviderCountry, sortedCountries } from './ProviderCountry';
 import { ProviderLogo } from './ProviderLogo';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
@@ -51,6 +51,7 @@ export function ProviderDetailsDialog({
   onToggleModelAllowed,
   onSetModelsAllowed,
   onClose,
+  footer,
 }: {
   open: boolean;
   showGatewayAvailability: boolean;
@@ -65,6 +66,7 @@ export function ProviderDetailsDialog({
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
   onClose: () => void;
+  footer?: ReactNode;
 }) {
   const isProviderEnabled = infoProvider
     ? enabledProviderSlugs.has(infoProvider.providerSlug)
@@ -107,7 +109,7 @@ export function ProviderDetailsDialog({
         <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
           {infoProvider ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-h-5 flex-wrap items-center gap-2">
                 <RouteRequirements byok={infoProvider.byokOnly} />
                 <ProviderPolicyTags provider={infoProvider} showScope />
               </div>
@@ -237,6 +239,7 @@ export function ProviderDetailsDialog({
             </Table>
           </div>
         </div>
+        {footer}
       </DialogContent>
     </Dialog>
   );

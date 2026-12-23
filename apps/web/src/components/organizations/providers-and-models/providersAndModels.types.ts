@@ -5,16 +5,18 @@ export type ModelRow = {
   modelName: string;
   providerSlugs: string[];
   preferredIndex: number | undefined;
-  sourceIndex: number;
   unavailableReason?: string;
 };
 
-/** What holds for every enabled provider of a model. */
+/** What holds for a model across its enabled providers (see `buildModelRoutePolicies`). */
 export type ModelRoutePolicy = {
   trains: boolean;
   retainsPrompts: boolean;
   safetyRetention: boolean;
   openRouterRequired: boolean;
+  /** Every enabled provider only serves the organization's own keys. */
+  byokRequired: boolean;
+  byokDescription?: string;
 };
 
 export type ProviderRow = {
@@ -63,7 +65,6 @@ export type ProviderModelRow = OfferingPricing & {
   modelId: string;
   modelName: string;
   preferredIndex: number | undefined;
-  sourceIndex: number;
   trains: boolean;
   retainsPrompts: boolean;
   safetyRetention: boolean;

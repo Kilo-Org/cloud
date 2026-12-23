@@ -8,6 +8,7 @@ import type { ModelsTab as ModelsTabComponent } from './ModelsTab';
 import type { ProvidersTab as ProvidersTabComponent } from './ProvidersTab';
 import type { ModelAccessPolicyEditor as ModelAccessPolicyEditorComponent } from '../groups/policies/model-access/ModelAccessPolicyEditor';
 import { buildProviderRows } from './providerRows';
+import { NO_POLICY_FILTERS } from './policyFilters';
 import type { ModelRow, ProviderRow } from './providersAndModels.types';
 
 jest.mock('@/components/organizations/LockableContainer', () => ({
@@ -138,21 +139,18 @@ const modelRows: ModelRow[] = [
     modelName: 'Enable model',
     providerSlugs: ['one'],
     preferredIndex: undefined,
-    sourceIndex: 0,
   },
   {
     modelId: 'vendor/enabled',
     modelName: 'Enabled model',
     providerSlugs: ['one'],
     preferredIndex: undefined,
-    sourceIndex: 1,
   },
   {
     modelId: 'vendor/unavailable',
     modelName: 'Unavailable model',
     providerSlugs: ['one'],
     preferredIndex: undefined,
-    sourceIndex: 2,
     unavailableReason: 'Unavailable',
   },
   {
@@ -160,7 +158,6 @@ const modelRows: ModelRow[] = [
     modelName: 'Enabled unavailable model',
     providerSlugs: ['one'],
     preferredIndex: undefined,
-    sourceIndex: 3,
     unavailableReason: 'Unavailable',
   },
 ];
@@ -256,8 +253,7 @@ describe('providers and models tabs', () => {
       canEdit: true,
       search: '',
       enabledOnly: false,
-      providerTrainsFilter: 'all' as const,
-      providerRetainsPromptsFilter: 'all' as const,
+      filters: NO_POLICY_FILTERS,
       providerLocationsFilter: [],
       providerLocationOptions: [],
       filteredProviderRows: providerRows,
@@ -265,8 +261,7 @@ describe('providers and models tabs', () => {
       enabledModelCountByProviderSlug: new Map<string, number>(),
       onSearchChange: jest.fn(),
       onEnabledOnlyChange: jest.fn(),
-      onProviderTrainsFilterChange: jest.fn(),
-      onProviderRetainsPromptsFilterChange: jest.fn(),
+      onFiltersChange: jest.fn(),
       onProviderLocationsFilterChange: jest.fn(),
       onToggleProviderEnabled: jest.fn(),
       onSetProvidersEnabled: jest.fn(),
@@ -315,6 +310,7 @@ describe('providers and models tabs', () => {
                 retainsPrompts: true,
                 safetyRetention: true,
                 openRouterRequired: true,
+                byokRequired: false,
               },
             ],
           ]),
@@ -352,8 +348,7 @@ describe('providers and models tabs', () => {
     const props = providerProps({ providerLocationsFilter: ['CN'] });
     const container = mount(createElement(ProvidersTab, props));
     click(button(container, 'Clear filters'));
-    expect(props.onProviderTrainsFilterChange).toHaveBeenCalledWith('all');
-    expect(props.onProviderRetainsPromptsFilterChange).toHaveBeenCalledWith('all');
+    expect(props.onFiltersChange).toHaveBeenCalledWith(NO_POLICY_FILTERS);
     expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith([]);
     act(() => root?.render(createElement(ProvidersTab, providerProps())));
     expect(container.textContent).not.toContain('Clear filters');
@@ -440,6 +435,49 @@ describe('providers and models tabs', () => {
     expect(row).toMatchObject({ trains: true, retainsPrompts: true, safetyRetention: false });
   });
 
+  it('limits provider protections to enabled models when they are given', () => {
+    const model = defaultProviders[0].models[0];
+    const providers = [
+      {
+        ...defaultProviders[0],
+        models: [
+          model,
+          {
+            ...model,
+            slug: 'vendor/contributor:free',
+            endpoint: { data_policy: { training: true, retainsPrompts: true } },
+          },
+        ],
+      },
+    ] as never;
+    const policy = (enabled?: string[]) => {
+      const [row] = buildProviderRows(providers, undefined, undefined, enabled && new Set(enabled));
+      return [row.trains, row.retainsPrompts, row.modelCount];
+    };
+    expect(policy()).toEqual([true, true, 2]);
+    expect(policy(['vendor/shown-model'])).toEqual([false, false, 2]);
+    expect(policy(['vendor/shown-model', 'vendor/contributor'])).toEqual([true, true, 2]);
+    // Nothing enabled is not a protection.
+    expect(policy([])).toEqual([true, true, 2]);
+  });
+
+  it('offers the OpenRouter requirement filter only where the requirement is shown', () => {
+    const props = modelProps({
+      filters: NO_POLICY_FILTERS,
+      onFiltersChange: jest.fn(),
+      showOpenRouterRequired: true,
+    });
+    const container = mount(createElement(ModelsTab, props));
+    click(button(container, 'OpenRouter'));
+    expect(props.onFiltersChange).toHaveBeenCalledWith({
+      ...NO_POLICY_FILTERS,
+      requirement: 'openrouter',
+    });
+    act(() => root?.render(createElement(ModelsTab, { ...props, showOpenRouterRequired: false })));
+    expect(() => button(container, 'OpenRouter')).toThrow();
+    expect(button(container, 'BYOK')).toBeTruthy();
+  });
+
   it('does not show safety-only retention as ZDR', () => {
     const model = defaultProviders[0].models[0];
     const [row] = buildProviderRows([
@@ -466,6 +504,7 @@ describe('providers and models tabs', () => {
                   retainsPrompts: false,
                   safetyRetention: true,
                   openRouterRequired: false,
+                  byokRequired: false,
                 },
               ],
             ]),

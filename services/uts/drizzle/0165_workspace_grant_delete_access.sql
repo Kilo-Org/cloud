@@ -56,15 +56,15 @@ BEGIN
       RAISE EXCEPTION 'workspace sidebar grant update requires an active browser session of the same account'
         USING ERRCODE = '23514';
     END IF;
-    IF NEW.expires_at < OLD.expires_at THEN
+    IF NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
       IF jsonb_typeof(OLD.parent_binding -> 'deadline') = 'number' THEN
         parent_deadline := to_timestamp((OLD.parent_binding ->> 'deadline')::double precision);
-        IF NEW.expires_at < least(parent_deadline, date_trunc('second', session_expires_at)) THEN
-          RAISE EXCEPTION 'workspace sidebar grant expiry cannot be backdated below its active session deadline'
+        IF NEW.expires_at IS DISTINCT FROM least(parent_deadline, date_trunc('second', session_expires_at)) THEN
+          RAISE EXCEPTION 'workspace sidebar grant expiry must match its active session and parent deadline bound'
             USING ERRCODE = '23514';
         END IF;
       ELSE
-        RAISE EXCEPTION 'workspace sidebar grant expiry cannot be shortened without a numeric parent deadline'
+        RAISE EXCEPTION 'workspace sidebar grant expiry cannot be changed without a numeric parent deadline'
           USING ERRCODE = '23514';
       END IF;
     END IF;

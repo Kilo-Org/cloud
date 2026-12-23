@@ -156,6 +156,14 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
         )
       )
     ).toBe(CHECK_VIOLATION);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          "UPDATE uts.workspace_sidebar_grants SET expires_at = now() + interval '30 days' WHERE id = $1",
+          [liveSidebar]
+        )
+      )
+    ).toBe(CHECK_VIOLATION);
 
     const expiredSession = await insertBrowserSession(owner, account);
     await owner.query(

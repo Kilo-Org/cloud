@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Abandone revizyon sa a?",
       "discardReviewMessage": "Kòmantè ou yo ap pèdi.",
       "readOnlyReason": "Sesyon sa a pa gen Cloud Agent, kidonk kòmantè revizyon yo dezaktive.",
-      "noAgentModelReason": "Sesyon sa a pa gen agent ak modèl pou resevwa yon revizyon."
+      "noAgentModelReason": "Sesyon sa a pa gen agent ak modèl pou resevwa yon revizyon.",
+      "verifyingComments": "N ap tcheke kòmantè yo ak dènye chanjman yo…",
+      "verifyingComment": "N ap tcheke kòmantè sa a…",
+      "unappliedSummary": "Kèk kòmantè pa koresponn ankò ak dènye chanjman yo. Retire yo anvan ou voye.",
+      "unappliedComment": "Pa koresponn ankò ak dènye chanjman yo.",
+      "unverifiedSummary": "Nou pa t ka tcheke kèk kòmantè ak dènye chanjman yo.",
+      "unverifiedComment": "Nou pa t ka tcheke kòmantè sa a."
     },
     "autoApprove": {
       "title": "Apwobasyon otomatik",

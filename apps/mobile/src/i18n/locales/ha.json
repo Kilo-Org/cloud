@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Watsar da wannan bita?",
       "discardReviewMessage": "Sharhinka za su ɓace.",
       "readOnlyReason": "Wannan zama ba shi da Cloud Agent, don haka an kashe sharhin bita.",
-      "noAgentModelReason": "Wannan zama ba shi da agent da model da za su karɓi bita."
+      "noAgentModelReason": "Wannan zama ba shi da agent da model da za su karɓi bita.",
+      "verifyingComments": "Ana duba sharhi da sabbin canje-canje…",
+      "verifyingComment": "Ana duba wannan sharhi…",
+      "unappliedSummary": "Wasu sharhi ba su ƙara dacewa da sabbin canje-canje ba. Cire su kafin aika.",
+      "unappliedComment": "Ba ya ƙara dacewa da sabbin canje-canje.",
+      "unverifiedSummary": "Ba a iya duba wasu sharhi da sabbin canje-canje ba.",
+      "unverifiedComment": "An kasa duba wannan sharhi."
     },
     "autoApprove": {
       "title": "Amincewa ta atomatik",

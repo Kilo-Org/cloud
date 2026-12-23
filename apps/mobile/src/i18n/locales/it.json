@@ -2470,7 +2470,13 @@
       "discardReviewTitle": "Annullare questa revisione?",
       "discardReviewMessage": "I tuoi commenti andranno persi.",
       "readOnlyReason": "Questa sessione non ha un Cloud Agent, quindi i commenti di revisione sono disattivati.",
-      "noAgentModelReason": "Questa sessione non ha un agent e un modello a cui inviare una revisione."
+      "noAgentModelReason": "Questa sessione non ha un agent e un modello a cui inviare una revisione.",
+      "verifyingComments": "Verifica dei commenti rispetto alle ultime modifiche…",
+      "verifyingComment": "Verifica di questo commento…",
+      "unappliedSummary": "Alcuni commenti non corrispondono più alle ultime modifiche. Rimuovili prima di inviare.",
+      "unappliedComment": "Non corrisponde più alle ultime modifiche.",
+      "unverifiedSummary": "Non è stato possibile verificare alcuni commenti rispetto alle ultime modifiche.",
+      "unverifiedComment": "Non è stato possibile verificare questo commento."
     },
     "autoApprove": {
       "title": "Approvazione automatica",

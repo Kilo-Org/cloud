@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Ungependa kutupa review hii?",
       "discardReviewMessage": "Maoni yako yatapotea.",
       "readOnlyReason": "Kipindi hiki hakina Cloud Agent, kwa hivyo maoni ya review yamezimwa.",
-      "noAgentModelReason": "Kipindi hiki hakina agent na modeli ya kupokea review."
+      "noAgentModelReason": "Kipindi hiki hakina agent na modeli ya kupokea review.",
+      "verifyingComments": "Inakagua maoni kuhusiana na mabadiliko ya hivi karibuni…",
+      "verifyingComment": "Inakagua maoni haya…",
+      "unappliedSummary": "Baadhi ya maoni hayalingani tena na mabadiliko ya hivi karibuni. Yaondoe kabla ya kutuma.",
+      "unappliedComment": "Hayalingani tena na mabadiliko ya hivi karibuni.",
+      "unverifiedSummary": "Baadhi ya maoni hayakuweza kukaguliwa kuhusiana na mabadiliko ya hivi karibuni.",
+      "unverifiedComment": "Imeshindikana kukagua maoni haya."
     },
     "autoApprove": {
       "title": "Kuidhinisha kiotomatiki",

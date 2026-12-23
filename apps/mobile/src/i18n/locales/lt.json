@@ -3152,7 +3152,13 @@
       "discardReviewTitle": "Atmesti šį review?",
       "discardReviewMessage": "Jūsų komentarai bus prarasti.",
       "readOnlyReason": "Šioje sesijoje nėra Cloud Agent, todėl review komentarai išjungti.",
-      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review."
+      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review.",
+      "verifyingComments": "Tikrinami komentarai pagal naujausius pakeitimus…",
+      "verifyingComment": "Tikrinamas šis komentaras…",
+      "unappliedSummary": "Kai kurie komentarai nebeatitinka naujausių pakeitimų. Pašalinkite juos prieš siųsdami.",
+      "unappliedComment": "Nebeatitinka naujausių pakeitimų.",
+      "unverifiedSummary": "Kai kurių komentarų nepavyko patikrinti pagal naujausius pakeitimus.",
+      "unverifiedComment": "Nepavyko patikrinti šio komentaro."
     },
     "autoApprove": {
       "title": "Automatinis tvirtinimas",

@@ -30,7 +30,6 @@ import {
   EMPTY_SESSION_CHANGES_DRAFT,
   type SessionChangesDraft,
   type SessionChangesFile,
-  sessionChangesStaleCommentIds,
 } from '@/lib/session-changes-review';
 
 export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
@@ -50,25 +49,6 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     worktreeId: data.cloudSession?.worktreeId,
     draft,
   });
-  const staleCommentIds = useMemo(
-    () =>
-      sessionChangesStaleCommentIds({
-        draft,
-        snapshot: data.snapshot,
-        userId: data.cloudSession?.userId,
-        organizationId: data.organizationId,
-        cloudAgentSessionId: data.cloudAgentSessionId,
-        worktreeId: data.cloudSession?.worktreeId,
-      }),
-    [
-      draft,
-      data.snapshot,
-      data.cloudSession?.userId,
-      data.cloudSession?.worktreeId,
-      data.organizationId,
-      data.cloudAgentSessionId,
-    ]
-  );
   const review = useSessionChangesReview({
     draft,
     setDraft,
@@ -81,7 +61,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     patchState: file.patchState,
     capture: file.capture,
     commentsForFile: file.commentsForFile,
-    staleCommentIds,
+    snapshot: data.snapshot,
+    userId: data.cloudSession?.userId,
+    worktreeId: data.cloudSession?.worktreeId,
   });
 
   const {
@@ -123,6 +105,10 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     sendReview,
     discardReview,
     removeComment,
+    verifyingCommentIds,
+    unappliedCommentIds,
+    unverifiedCommentIds,
+    retryVerification,
   } = review;
 
   let commentsDisabledReason: string | undefined = undefined;
@@ -303,7 +289,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
       <SessionChangesReviewSheet
         visible={reviewOpen}
         draft={draft}
-        staleCommentIds={staleCommentIds}
+        verifyingCommentIds={verifyingCommentIds}
+        unappliedCommentIds={unappliedCommentIds}
+        unverifiedCommentIds={unverifiedCommentIds}
         block={reviewBlock}
         error={sendError}
         sending={sending}
@@ -314,6 +302,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
         onSend={sendReview}
         onDiscard={discardReview}
         onRemoveComment={removeComment}
+        onRetryVerification={retryVerification}
       />
       {dialog}
     </View>

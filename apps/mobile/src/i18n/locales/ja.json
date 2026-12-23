@@ -2438,7 +2438,13 @@
       "discardReviewTitle": "このレビューを破棄しますか？",
       "discardReviewMessage": "コメントは失われます。",
       "readOnlyReason": "このセッションには Cloud Agent がないため、レビューコメントは無効です。",
-      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。"
+      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。",
+      "verifyingComments": "コメントを最新の変更と照合しています…",
+      "verifyingComment": "このコメントを確認しています…",
+      "unappliedSummary": "一部のコメントは最新の変更と一致しなくなりました。送信する前に削除してください。",
+      "unappliedComment": "最新の変更と一致しなくなりました。",
+      "unverifiedSummary": "一部のコメントを最新の変更と照合できませんでした。",
+      "unverifiedComment": "このコメントを確認できませんでした。"
     },
     "autoApprove": {
       "title": "自動承認",

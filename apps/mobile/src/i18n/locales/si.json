@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "මෙම සමාලෝචනය ඉවත දමන්නද?",
       "discardReviewMessage": "ඔබගේ අදහස් අහිමි වනු ඇත.",
       "readOnlyReason": "මෙම සැසියට Cloud Agent නොමැති බැවින්, සමාලෝචන අදහස් අක්‍රියයි.",
-      "noAgentModelReason": "සමාලෝචනයක් ලැබීමට මෙම සැසියට agent සහ ආකෘතියක් නොමැත."
+      "noAgentModelReason": "සමාලෝචනයක් ලැබීමට මෙම සැසියට agent සහ ආකෘතියක් නොමැත.",
+      "verifyingComments": "නවතම වෙනස්කම් සමඟ සටහන් පරීක්ෂා කරමින්…",
+      "verifyingComment": "මෙම සටහන පරීක්ෂා කරමින්…",
+      "unappliedSummary": "සමහර සටහන් තවදුරටත් නවතම වෙනස්කම් සමඟ නොගැලපේ. යැවීමට පෙර ඒවා ඉවත් කරන්න.",
+      "unappliedComment": "තවදුරටත් නවතම වෙනස්කම් සමඟ නොගැලපේ.",
+      "unverifiedSummary": "සමහර සටහන් නවතම වෙනස්කම් සමඟ පරීක්ෂා කළ නොහැකි විය.",
+      "unverifiedComment": "මෙම සටහන පරීක්ෂා කළ නොහැකි විය."
     },
     "autoApprove": {
       "title": "ස්වයංක්‍රීය අනුමැතිය",

@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Lahla lokhu kubuyekeza?",
       "discardReviewMessage": "Amazwana akho azolahleka.",
       "readOnlyReason": "Le seshini ayinayo i-Cloud Agent, ngakho-ke amazwana okubuyekeza avaliwe.",
-      "noAgentModelReason": "Le seshini ayinayo i-agent nemodeli yokwamukela ukubuyekeza."
+      "noAgentModelReason": "Le seshini ayinayo i-agent nemodeli yokwamukela ukubuyekeza.",
+      "verifyingComments": "Kubhekwa amaphawulo ngokumelene nezinguquko zakamuva…",
+      "verifyingComment": "Kubhekwa leli phawulo…",
+      "unappliedSummary": "Amanye amaphawulo awasahambelani nezinguquko zakamuva. Wasuse ngaphambi kokuthumela.",
+      "unappliedComment": "Alisahambelani nezinguquko zakamuva.",
+      "unverifiedSummary": "Amanye amaphawulo awakwazanga ukuhlolwa ngokumelene nezinguquko zakamuva.",
+      "unverifiedComment": "Asikwazanga ukuhlola leli phawulo."
     },
     "autoApprove": {
       "title": "Ukuvumela okuzenzakalelayo",

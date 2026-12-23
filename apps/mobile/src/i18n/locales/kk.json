@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Бұл review-ден бас тарту керек пе?",
       "discardReviewMessage": "Пікірлеріңіз жоғалады.",
       "readOnlyReason": "Бұл сессияда Cloud Agent жоқ, сондықтан review пікірлері өшірулі.",
-      "noAgentModelReason": "Бұл сессияда review қабылдайтын agent пен модель жоқ."
+      "noAgentModelReason": "Бұл сессияда review қабылдайтын agent пен модель жоқ.",
+      "verifyingComments": "Пікірлердің соңғы өзгерістерге сәйкестігі тексерілуде…",
+      "verifyingComment": "Бұл пікір тексерілуде…",
+      "unappliedSummary": "Кейбір пікірлер енді соңғы өзгерістерге сәйкес келмейді. Жібермес бұрын оларды жойыңыз.",
+      "unappliedComment": "Енді соңғы өзгерістерге сәйкес келмейді.",
+      "unverifiedSummary": "Кейбір пікірлерді соңғы өзгерістермен салыстырып тексеру мүмкін болмады.",
+      "unverifiedComment": "Бұл пікірді тексеру мүмкін болмады."
     },
     "autoApprove": {
       "title": "Автоматты мақұлдау",

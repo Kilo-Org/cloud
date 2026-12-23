@@ -346,6 +346,15 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only Session Changes review verification states
+    // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
+    const sessionChangesReviewFixture =
+      /(?:^|\/)dev\/session-changes-review-fixture\/(happy|verifying|unapplied|unverified)\/?$/.exec(
+        path
+      );
+    if (sessionChangesReviewFixture) {
+      return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

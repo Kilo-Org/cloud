@@ -2984,7 +2984,13 @@
       "discardReviewTitle": "Pa àyẹ̀wò yìí tì?",
       "discardReviewMessage": "Àwọn àsọyé rẹ yóò sọnù.",
       "readOnlyReason": "Ìjíròrò yìí kò ní Cloud Agent, nítorí náà àsọyé àyẹ̀wò kò ṣiṣẹ́.",
-      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò."
+      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò.",
+      "verifyingComments": "Ń ṣàyẹ̀wò àwọn àkíyèsí pẹ̀lú àwọn ìyípadà tuntun…",
+      "verifyingComment": "Ń ṣàyẹ̀wò àkíyèsí yìí…",
+      "unappliedSummary": "Àwọn àkíyèsí kan kò bá àwọn ìyípadà tuntun mu mọ́. Yọ wọ́n kúrò kí o tó fi ránṣẹ́.",
+      "unappliedComment": "Kò bá àwọn ìyípadà tuntun mu mọ́.",
+      "unverifiedSummary": "A kò lè ṣàyẹ̀wò àwọn àkíyèsí kan pẹ̀lú àwọn ìyípadà tuntun.",
+      "unverifiedComment": "A kò lè ṣàyẹ̀wò àkíyèsí yìí."
     },
     "autoApprove": {
       "title": "Ìfọwọ́sí aládàáṣiṣẹ́",

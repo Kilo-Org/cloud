@@ -3092,7 +3092,13 @@
       "discardReviewTitle": "Atmest šo pārskatu?",
       "discardReviewMessage": "Jūsu komentāri tiks zaudēti.",
       "readOnlyReason": "Šai sesijai nav Cloud Agent, tāpēc pārskata komentāri ir izslēgti.",
-      "noAgentModelReason": "Šai sesijai nav aģenta un modeļa, kas varētu saņemt pārskatu."
+      "noAgentModelReason": "Šai sesijai nav aģenta un modeļa, kas varētu saņemt pārskatu.",
+      "verifyingComments": "Pārbauda komentārus pret jaunākajām izmaiņām…",
+      "verifyingComment": "Pārbauda šo komentāru…",
+      "unappliedSummary": "Daži komentāri vairs neatbilst jaunākajām izmaiņām. Noņem tos pirms nosūtīšanas.",
+      "unappliedComment": "Vairs neatbilst jaunākajām izmaiņām.",
+      "unverifiedSummary": "Dažus komentārus nevarēja pārbaudīt pret jaunākajām izmaiņām.",
+      "unverifiedComment": "Neizdevās pārbaudīt šo komentāru."
     },
     "autoApprove": {
       "title": "Automātiska apstiprināšana",

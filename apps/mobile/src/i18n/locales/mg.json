@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Hariana ve ity fanamarinana ity?",
       "discardReviewMessage": "Ho very ny hevitrao.",
       "readOnlyReason": "Tsy manana Cloud Agent ity fotoam-piasana ity, ka tsy azo atao ny maneho hevitra amin'ny fanamarinana.",
-      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity."
+      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity.",
+      "verifyingComments": "Manamarina ny fanehoan-kevitra amin'ny fiovana farany…",
+      "verifyingComment": "Manamarina ity fanehoan-kevitra ity…",
+      "unappliedSummary": "Tsy mifanaraka intsony amin'ny fiovana farany ny fanehoan-kevitra sasany. Esory izy ireo alohan'ny handefasana.",
+      "unappliedComment": "Tsy mifanaraka intsony amin'ny fiovana farany.",
+      "unverifiedSummary": "Tsy azo nojerena raha mifanaraka amin'ny fiovana farany ny fanehoan-kevitra sasany.",
+      "unverifiedComment": "Tsy azo nojerena ity fanehoan-kevitra ity."
     },
     "autoApprove": {
       "title": "Fankatoavana ho azy",

@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Bu sharh bekor qilinsinmi?",
       "discardReviewMessage": "Izohlaringiz yo'qoladi.",
       "readOnlyReason": "Bu seansda Cloud Agent yo'q, shuning uchun sharh izohlari o'chirilgan.",
-      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q."
+      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q.",
+      "verifyingComments": "Izohlar so'nggi o'zgarishlarga mosligi tekshirilmoqda…",
+      "verifyingComment": "Ushbu izoh tekshirilmoqda…",
+      "unappliedSummary": "Ba'zi izohlar endi so'nggi o'zgarishlarga mos kelmaydi. Yuborishdan oldin ularni olib tashlang.",
+      "unappliedComment": "Endi so'nggi o'zgarishlarga mos kelmaydi.",
+      "unverifiedSummary": "Ba'zi izohlarning so'nggi o'zgarishlarga mosligini tekshirib bo'lmadi.",
+      "unverifiedComment": "Ushbu izohni tekshirib bo'lmadi."
     },
     "autoApprove": {
       "title": "Avtomatik tasdiqlash",

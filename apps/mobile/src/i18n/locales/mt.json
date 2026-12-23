@@ -3212,7 +3212,13 @@
       "discardReviewTitle": "Tarmi din ir-review?",
       "discardReviewMessage": "Il-kummenti tiegħek jintilfu.",
       "readOnlyReason": "Din is-sessjoni m'għandhiex Cloud Agent, għalhekk il-kummenti tar-review huma mitfija.",
-      "noAgentModelReason": "Din is-sessjoni m'għandhiex agent u mudell biex jirċievu review."
+      "noAgentModelReason": "Din is-sessjoni m'għandhiex agent u mudell biex jirċievu review.",
+      "verifyingComments": "Qed jiġu ċċekkjati l-kummenti mal-aħħar tibdil…",
+      "verifyingComment": "Qed jiġi ċċekkjat dan il-kumment…",
+      "unappliedSummary": "Uħud mill-kummenti ma għadhomx jaqblu mal-aħħar tibdil. Neħħihom qabel ma tibgħat.",
+      "unappliedComment": "Ma għadux jaqbel mal-aħħar tibdil.",
+      "unverifiedSummary": "Xi kummenti ma setgħux jiġu ċċekkjati mal-aħħar tibdil.",
+      "unverifiedComment": "Ma setax jiġi ċċekkjat dan il-kumment."
     },
     "autoApprove": {
       "title": "Approvazzjoni awtomatika",

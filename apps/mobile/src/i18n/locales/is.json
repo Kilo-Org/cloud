@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Henda þessari yfirferð?",
       "discardReviewMessage": "Athugasemdirnar þínar glatast.",
       "readOnlyReason": "Þessi lota hefur engan Cloud Agent, svo athugasemdir við yfirferð eru óvirkar.",
-      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð."
+      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð.",
+      "verifyingComments": "Athuga athugasemdir við nýjustu breytingar…",
+      "verifyingComment": "Athuga þessa athugasemd…",
+      "unappliedSummary": "Sumar athugasemdir passa ekki lengur við nýjustu breytingar. Fjarlægðu þær áður en sent er.",
+      "unappliedComment": "Passar ekki lengur við nýjustu breytingar.",
+      "unverifiedSummary": "Ekki tókst að athuga sumar athugasemdir við nýjustu breytingar.",
+      "unverifiedComment": "Ekki tókst að athuga þessa athugasemd."
     },
     "autoApprove": {
       "title": "Sjálfvirk samþykkt",

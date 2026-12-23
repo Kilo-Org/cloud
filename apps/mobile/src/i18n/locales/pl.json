@@ -2538,7 +2538,13 @@
       "discardReviewTitle": "Odrzucić tę recenzję?",
       "discardReviewMessage": "Twoje komentarze zostaną utracone.",
       "readOnlyReason": "Ta sesja nie ma Cloud Agent, więc komentarze do recenzji są wyłączone.",
-      "noAgentModelReason": "Ta sesja nie ma agenta ani modelu, które mogłyby odebrać recenzję."
+      "noAgentModelReason": "Ta sesja nie ma agenta ani modelu, które mogłyby odebrać recenzję.",
+      "verifyingComments": "Sprawdzanie komentarzy względem najnowszych zmian…",
+      "verifyingComment": "Sprawdzanie tego komentarza…",
+      "unappliedSummary": "Niektóre komentarze nie pasują już do najnowszych zmian. Usuń je przed wysłaniem.",
+      "unappliedComment": "Nie pasuje już do najnowszych zmian.",
+      "unverifiedSummary": "Nie udało się sprawdzić niektórych komentarzy względem najnowszych zmian.",
+      "unverifiedComment": "Nie udało się sprawdzić tego komentarza."
     },
     "autoApprove": {
       "title": "Automatyczne zatwierdzanie",

@@ -2439,7 +2439,13 @@
       "discardReviewTitle": "要捨棄此審查嗎？",
       "discardReviewMessage": "你的留言將會遺失。",
       "readOnlyReason": "此工作階段沒有 Cloud Agent，因此無法留下審查留言。",
-      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。"
+      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。",
+      "verifyingComments": "正在比對註解與最新變更…",
+      "verifyingComment": "正在檢查這則註解…",
+      "unappliedSummary": "部分註解已與最新變更不符。傳送前請先移除。",
+      "unappliedComment": "已與最新變更不符。",
+      "unverifiedSummary": "部分註解無法與最新變更進行比對。",
+      "unverifiedComment": "無法檢查這則註解。"
     },
     "autoApprove": {
       "title": "自動核准",

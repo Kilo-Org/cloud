@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Berrikuspen hau baztertu?",
       "discardReviewMessage": "Zure iruzkinak galdu egingo dira.",
       "readOnlyReason": "Saio honek ez du Cloud Agent-ik; beraz, berrikuspen-iruzkinak desgaituta daude.",
-      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik."
+      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik.",
+      "verifyingComments": "Iruzkinak azken aldaketekin egiaztatzen…",
+      "verifyingComment": "Iruzkin hau egiaztatzen…",
+      "unappliedSummary": "Iruzkin batzuek jada ez datoz bat azken aldaketekin. Kendu itzazu bidali aurretik.",
+      "unappliedComment": "Jada ez dator bat azken aldaketekin.",
+      "unverifiedSummary": "Iruzkin batzuk ezin izan dira azken aldaketekin egiaztatu.",
+      "unverifiedComment": "Ezin izan da iruzkin hau egiaztatu."
     },
     "autoApprove": {
       "title": "Onespen automatikoa",

@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Bu rəy ləğv edilsin?",
       "discardReviewMessage": "Şərhləriniz itəcək.",
       "readOnlyReason": "Bu sessiyada Cloud Agent yoxdur, ona görə rəy şərhləri deaktivdir.",
-      "noAgentModelReason": "Bu sessiyada rəyi qəbul edəcək agent və model yoxdur."
+      "noAgentModelReason": "Bu sessiyada rəyi qəbul edəcək agent və model yoxdur.",
+      "verifyingComments": "Şərhlər ən son dəyişikliklərlə uyğunluq üçün yoxlanılır…",
+      "verifyingComment": "Bu şərh yoxlanılır…",
+      "unappliedSummary": "Bəzi şərhlər artıq ən son dəyişikliklərə uyğun gəlmir. Göndərməzdən əvvəl onları sil.",
+      "unappliedComment": "Artıq ən son dəyişikliklərə uyğun gəlmir.",
+      "unverifiedSummary": "Bəzi şərhləri ən son dəyişikliklərlə müqayisə etmək mümkün olmadı.",
+      "unverifiedComment": "Bu şərhi yoxlamaq mümkün olmadı."
     },
     "autoApprove": {
       "title": "Avtomatik təsdiq",

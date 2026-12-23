@@ -2981,7 +2981,13 @@
       "discardReviewTitle": "Tufuo nyocha a?",
       "discardReviewMessage": "Nkọwa gị ga-efu.",
       "readOnlyReason": "Nnọkọ a enweghị Cloud Agent, ya mere agbanyụrụ nkọwa nyocha.",
-      "noAgentModelReason": "Nnọkọ a enweghị agent na model ga-anata nyocha."
+      "noAgentModelReason": "Nnọkọ a enweghị agent na model ga-anata nyocha.",
+      "verifyingComments": "Na-enyocha ma nkọwa ndị ahụ dabara na mgbanwe ndị kacha ọhụrụ…",
+      "verifyingComment": "Na-enyocha nkọwa a…",
+      "unappliedSummary": "Ụfọdụ nkọwa adịghịzi adaba na mgbanwe ndị kacha ọhụrụ. Wepu ha tupu ezipu.",
+      "unappliedComment": "Ọdịghịzi adaba na mgbanwe ndị kacha ọhụrụ.",
+      "unverifiedSummary": "Enweghị ike inyocha ụfọdụ nkọwa ma ha dabara na mgbanwe ndị kacha ọhụrụ.",
+      "unverifiedComment": "Enweghị ike inyocha nkọwa a."
     },
     "autoApprove": {
       "title": "Nkwenye akpaka",

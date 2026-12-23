@@ -3092,7 +3092,13 @@
       "discardReviewTitle": "Renunți la această revizuire?",
       "discardReviewMessage": "Comentariile tale se vor pierde.",
       "readOnlyReason": "Această sesiune nu are Cloud Agent, deci comentariile de revizuire sunt dezactivate.",
-      "noAgentModelReason": "Această sesiune nu are un agent și un model care să primească o revizuire."
+      "noAgentModelReason": "Această sesiune nu are un agent și un model care să primească o revizuire.",
+      "verifyingComments": "Se verifică comentariile față de cele mai recente modificări…",
+      "verifyingComment": "Se verifică acest comentariu…",
+      "unappliedSummary": "Unele comentarii nu mai corespund celor mai recente modificări. Elimină-le înainte de trimitere.",
+      "unappliedComment": "Nu mai corespunde celor mai recente modificări.",
+      "unverifiedSummary": "Unele comentarii nu au putut fi verificate față de cele mai recente modificări.",
+      "unverifiedComment": "Nu s-a putut verifica acest comentariu."
     },
     "autoApprove": {
       "title": "Aprobare automată",

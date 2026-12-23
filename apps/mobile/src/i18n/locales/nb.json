@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Forkaste denne gjennomgangen?",
       "discardReviewMessage": "Kommentarene dine går tapt.",
       "readOnlyReason": "Denne økten har ingen Cloud Agent, så kommentarer i gjennomgangen er slått av.",
-      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang."
+      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang.",
+      "verifyingComments": "Kontrollerer kommentarer mot de nyeste endringene…",
+      "verifyingComment": "Kontrollerer denne kommentaren…",
+      "unappliedSummary": "Noen kommentarer samsvarer ikke lenger med de nyeste endringene. Fjern dem før du sender.",
+      "unappliedComment": "Samsvarer ikke lenger med de nyeste endringene.",
+      "unverifiedSummary": "Noen kommentarer kunne ikke kontrolleres mot de nyeste endringene.",
+      "unverifiedComment": "Kunne ikke kontrollere denne kommentaren."
     },
     "autoApprove": {
       "title": "Automatisk godkjenning",

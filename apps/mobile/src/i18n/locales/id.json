@@ -2439,7 +2439,13 @@
       "discardReviewTitle": "Buang review ini?",
       "discardReviewMessage": "Komentar Anda akan hilang.",
       "readOnlyReason": "Sesi ini tidak memiliki Cloud Agent, jadi komentar review dinonaktifkan.",
-      "noAgentModelReason": "Sesi ini tidak memiliki agent dan model untuk menerima review."
+      "noAgentModelReason": "Sesi ini tidak memiliki agent dan model untuk menerima review.",
+      "verifyingComments": "Memeriksa komentar terhadap perubahan terbaru…",
+      "verifyingComment": "Memeriksa komentar ini…",
+      "unappliedSummary": "Beberapa komentar tidak lagi cocok dengan perubahan terbaru. Hapus komentar tersebut sebelum mengirim.",
+      "unappliedComment": "Tidak lagi cocok dengan perubahan terbaru.",
+      "unverifiedSummary": "Beberapa komentar tidak dapat diperiksa terhadap perubahan terbaru.",
+      "unverifiedComment": "Tidak dapat memeriksa komentar ini."
     },
     "autoApprove": {
       "title": "Setujui otomatis",

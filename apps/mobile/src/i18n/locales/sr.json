@@ -3092,7 +3092,13 @@
       "discardReviewTitle": "Odbaciti ovaj pregled?",
       "discardReviewMessage": "Vaši komentari će biti izgubljeni.",
       "readOnlyReason": "Ova sesija nema Cloud Agent, pa su komentari pregleda isključeni.",
-      "noAgentModelReason": "Ova sesija nema agenta i model koji bi primili pregled."
+      "noAgentModelReason": "Ova sesija nema agenta i model koji bi primili pregled.",
+      "verifyingComments": "Provera komentara u odnosu na najnovije izmene…",
+      "verifyingComment": "Provera ovog komentara…",
+      "unappliedSummary": "Neki komentari više ne odgovaraju najnovijim izmenama. Ukloni ih pre slanja.",
+      "unappliedComment": "Više ne odgovara najnovijim izmenama.",
+      "unverifiedSummary": "Neke komentare nije bilo moguće proveriti u odnosu na najnovije izmene.",
+      "unverifiedComment": "Provera ovog komentara nije uspela."
     },
     "autoApprove": {
       "title": "Automatsko odobravanje",

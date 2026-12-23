@@ -594,6 +594,7 @@ type PatchRow = {
   kind: 'addition' | 'deletion' | 'context';
   lineNumber: number;
   text: string;
+  hunk: number;
 };
 
 const HUNK_HEADER_PATTERN = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
@@ -610,6 +611,7 @@ function collectPatchRows(patch: string): PatchRow[] {
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
+  let hunk = -1;
   // A patch string is normalized on `\n`; split keeps a trailing newline as a
   // final empty entry, which no hunk body line ever is.
   for (const rawLine of patch.split('\n')) {
@@ -618,6 +620,7 @@ function collectPatchRows(patch: string): PatchRow[] {
       oldLine = Number(header[1]);
       newLine = Number(header[2]);
       inHunk = true;
+      hunk += 1;
       continue;
     }
     if (!inHunk) continue;
@@ -632,17 +635,17 @@ function collectPatchRows(patch: string): PatchRow[] {
     if (marker === undefined || ![' ', '+', '-'].includes(marker)) continue;
     const text = `${rawLine.slice(1)}\n`;
     if (marker === ' ') {
-      rows.push({ kind: 'context', lineNumber: newLine, text });
+      rows.push({ kind: 'context', lineNumber: newLine, text, hunk });
       oldLine += 1;
       newLine += 1;
       continue;
     }
     if (marker === '+') {
-      rows.push({ kind: 'addition', lineNumber: newLine, text });
+      rows.push({ kind: 'addition', lineNumber: newLine, text, hunk });
       newLine += 1;
       continue;
     }
-    rows.push({ kind: 'deletion', lineNumber: oldLine, text });
+    rows.push({ kind: 'deletion', lineNumber: oldLine, text, hunk });
     oldLine += 1;
   }
   return rows;
@@ -697,4 +700,125 @@ export function createWorktreeReviewAnchorFromPatch({
   };
   const anchorError = getWorktreeReviewAnchorError(anchor);
   return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+}
+
+function normalizeWorktreeReviewQuoteText(text: string): string {
+  return text.replace(/\s+/g, '');
+}
+
+function buildWorktreeReviewQuotePrefix(pattern: readonly string[]): number[] {
+  const prefix = pattern.map(() => 0);
+  let matched = 0;
+  for (let index = 1; index < pattern.length; index += 1) {
+    while (matched > 0 && pattern[matched] !== pattern[index]) {
+      matched = prefix[matched - 1] ?? 0;
+    }
+    if (pattern[matched] === pattern[index]) matched += 1;
+    prefix[index] = matched;
+  }
+  return prefix;
+}
+
+/**
+ * The start of the only contiguous row run inside one hunk whose normalized
+ * text equals the saved quote, or null when it is absent or matches more than
+ * once. Normalization drops whitespace so indentation and line-ending changes
+ * do not detach a comment from the same code.
+ */
+function findUniqueWorktreeReviewQuoteMatch(
+  rows: readonly PatchRow[],
+  normalizedRows: readonly string[],
+  savedNormalized: readonly string[]
+): number | null {
+  const patternLength = savedNormalized.length;
+  if (patternLength === 0 || patternLength > rows.length) return null;
+  const prefix = buildWorktreeReviewQuotePrefix(savedNormalized);
+  let matched = 0;
+  let currentHunk: number | undefined;
+  let matchStart: number | null = null;
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const row = rows[rowIndex];
+    if (row === undefined) continue;
+    if (currentHunk !== row.hunk) {
+      currentHunk = row.hunk;
+      matched = 0;
+    }
+    const text = normalizedRows[rowIndex] ?? '';
+    while (matched > 0 && savedNormalized[matched] !== text) {
+      matched = prefix[matched - 1] ?? 0;
+    }
+    if (savedNormalized[matched] === text) matched += 1;
+    if (matched === patternLength) {
+      const start = rowIndex - patternLength + 1;
+      if (matchStart !== null) return null;
+      matchStart = start;
+      matched = prefix[matched - 1] ?? 0;
+    }
+  }
+  return matchStart;
+}
+
+/**
+ * Re-anchors review comments from a refreshed unified patch. A comment whose
+ * quoted lines still occur exactly once, contiguously inside one hunk, moves
+ * onto the new capture with updated line numbers, kinds, and range while its
+ * saved quote text is preserved. Comments whose quote no longer matches
+ * uniquely are left at their original anchor so the caller can flag them.
+ */
+export function rebaseWorktreeReviewCommentsFromPatch({
+  comments,
+  capture,
+  path,
+  patch,
+}: {
+  comments: readonly WorktreeReviewComment[];
+  capture: WorktreeReviewCapture;
+  path: string;
+  patch: string;
+}): WorktreeReviewComment[] {
+  const result = [...comments];
+  if (getWorktreeReviewCaptureError(capture) || !isValidWorktreeReviewPath(path)) {
+    return result;
+  }
+  const candidates: Array<{ index: number; comment: WorktreeReviewComment }> = [];
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index];
+    if (comment === undefined) continue;
+    if (comment.anchor.path !== path) continue;
+    if (comment.anchor.capture.scope !== capture.scope) continue;
+    if (comment.anchor.capture.sourceCloudAgentSessionId !== capture.sourceCloudAgentSessionId) {
+      continue;
+    }
+    if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) continue;
+    candidates.push({ index, comment });
+  }
+  if (candidates.length === 0) return result;
+  const rows = collectPatchRows(patch);
+  if (rows.length === 0) return result;
+  const normalizedRows = rows.map(row => normalizeWorktreeReviewQuoteText(row.text));
+  for (const { index, comment } of candidates) {
+    const savedLines = comment.anchor.quote.lines;
+    const savedNormalized = savedLines.map(line => normalizeWorktreeReviewQuoteText(line.text));
+    const matchStart = findUniqueWorktreeReviewQuoteMatch(rows, normalizedRows, savedNormalized);
+    if (matchStart === null) continue;
+    const matchedRows = rows.slice(matchStart, matchStart + savedLines.length);
+    const hunk = matchedRows[0]?.hunk;
+    if (hunk === undefined || matchedRows.some(row => row.hunk !== hunk)) continue;
+    const lines: WorktreeReviewQuoteLine[] = matchedRows.map((row, offset) => ({
+      lineNumber: row.lineNumber,
+      kind: row.kind,
+      text: savedLines[offset]?.text ?? '',
+    }));
+    const range = deriveWorktreeReviewRange(lines);
+    if (range === undefined) continue;
+    const anchor: WorktreeReviewAnchor = {
+      capture: cloneWorktreeReviewCapture(capture),
+      path,
+      range,
+      quote: { source: comment.anchor.quote.source, lines },
+    };
+    if (getWorktreeReviewAnchorError(anchor)) continue;
+    result[index] = { ...comment, anchor };
+  }
+  return result;
 }

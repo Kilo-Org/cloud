@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Ma tuuraysaa dib-u-eegistan?",
       "discardReviewMessage": "Faallooyinkaagu way lumi doonaan.",
       "readOnlyReason": "Fadhigani ma laha Cloud Agent, sidaas darteed faallooyinka dib-u-eegista waa la damiyay.",
-      "noAgentModelReason": "Fadhigani ma laha agent iyo model qaata dib-u-eegis."
+      "noAgentModelReason": "Fadhigani ma laha agent iyo model qaata dib-u-eegis.",
+      "verifyingComments": "Hubinta faallooyinka marka la barbar dhigo isbeddellada ugu dambeeyay…",
+      "verifyingComment": "Hubinta faalladan…",
+      "unappliedSummary": "Faallooyin qaar hadda kama waafaqsana isbeddellada ugu dambeeyay. Ka saar ka hor intaadan dirin.",
+      "unappliedComment": "Hadda kama waafaqsana isbeddellada ugu dambeeyay.",
+      "unverifiedSummary": "Faallooyin qaar lama hubin karin marka la barbar dhigo isbeddellada ugu dambeeyay.",
+      "unverifiedComment": "Faalladan lama hubin karin."
     },
     "autoApprove": {
       "title": "Oggolaansho otomaatig ah",

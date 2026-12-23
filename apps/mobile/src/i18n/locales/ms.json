@@ -2978,7 +2978,13 @@
       "discardReviewTitle": "Buang semakan ini?",
       "discardReviewMessage": "Ulasan anda akan hilang.",
       "readOnlyReason": "Sesi ini tiada Cloud Agent, jadi ulasan semakan dimatikan.",
-      "noAgentModelReason": "Sesi ini tiada agent dan model untuk menerima semakan."
+      "noAgentModelReason": "Sesi ini tiada agent dan model untuk menerima semakan.",
+      "verifyingComments": "Menyemak komen terhadap perubahan terkini…",
+      "verifyingComment": "Menyemak komen ini…",
+      "unappliedSummary": "Sesetengah komen tidak lagi sepadan dengan perubahan terkini. Alih keluar komen tersebut sebelum menghantar.",
+      "unappliedComment": "Tidak lagi sepadan dengan perubahan terkini.",
+      "unverifiedSummary": "Sesetengah komen tidak dapat disemak terhadap perubahan terkini.",
+      "unverifiedComment": "Tidak dapat menyemak komen ini."
     },
     "autoApprove": {
       "title": "Lulus automatik",

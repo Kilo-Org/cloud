@@ -3152,7 +3152,13 @@
       "discardReviewTitle": "Zahodiť túto revíziu?",
       "discardReviewMessage": "Vaše komentáre sa stratia.",
       "readOnlyReason": "Táto relácia nemá Cloud Agent, preto sú komentáre k revízii vypnuté.",
-      "noAgentModelReason": "Táto relácia nemá agenta ani model, ktorý by revíziu prijal."
+      "noAgentModelReason": "Táto relácia nemá agenta ani model, ktorý by revíziu prijal.",
+      "verifyingComments": "Kontrolujú sa komentáre voči najnovším zmenám…",
+      "verifyingComment": "Kontroluje sa tento komentár…",
+      "unappliedSummary": "Niektoré komentáre už nezodpovedajú najnovším zmenám. Pred odoslaním ich odstráň.",
+      "unappliedComment": "Už nezodpovedá najnovším zmenám.",
+      "unverifiedSummary": "Niektoré komentáre sa nepodarilo skontrolovať voči najnovším zmenám.",
+      "unverifiedComment": "Tento komentár sa nepodarilo skontrolovať."
     },
     "autoApprove": {
       "title": "Automatické schvaľovanie",

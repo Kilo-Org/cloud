@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- The review draft, verification, and file presentation suites share fixtures from one pure module. */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -9,12 +10,15 @@ import {
   sessionChangesAnchorForLine,
   sessionChangesCaptureForFile,
   sessionChangesCommentsForFile,
+  type SessionChangesCommentVerification,
   sessionChangesFileKey,
   sessionChangesFilePatch,
+  type SessionChangesFileResult,
   sessionChangesReviewSend,
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
   updateSessionChangesComment,
+  verifySessionChangesComments,
 } from '@/lib/session-changes-review';
 
 const PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
@@ -298,5 +302,210 @@ describe('session changes file presentation', () => {
     expect(sessionChangesFilePatch({ status: 'no_longer_listed', currentRevision: 6 })).toEqual({
       status: 'no-longer-listed',
     });
+  });
+});
+
+describe('verifySessionChangesComments', () => {
+  const NEXT_PATCH = ['@@ -1,2 +1,4 @@', '+zero', ' one', '-two', '+three', ' four', ''].join('\n');
+
+  const bumpedSnapshot: SessionChangesSnapshot = {
+    ...snapshot,
+    revision: 5,
+    capturedAt: '2026-11-12T11:00:00.000Z',
+    files: snapshot.files.map(listed => ({ ...listed, revision: 5 })),
+  };
+
+  function draftWith(comments: ReturnType<typeof anchor>[]): {
+    comments: {
+      id: string;
+      anchor: ReturnType<typeof anchor>;
+      text: string;
+    }[];
+  } {
+    return {
+      comments: comments.map((value, index) => ({
+        id: `comment-${index + 1}`,
+        anchor: value,
+        text: 'Keep this line.',
+      })),
+    };
+  }
+
+  function fileResult(
+    patch: string,
+    snapshotValue: SessionChangesSnapshot = bumpedSnapshot
+  ): SessionChangesFileResult {
+    return {
+      status: 'available',
+      file: {
+        schemaVersion: 1,
+        revision: 5,
+        path: 'src/app.ts',
+        diff: { status: 'available', patch },
+        content: { status: 'unavailable', reason: 'too_large' },
+      },
+      capturedAt: snapshotValue.capturedAt,
+      comparison: snapshotValue.comparison,
+    };
+  }
+
+  function verify(
+    comments: ReturnType<typeof draftWith>['comments'],
+    fetchFile: (input: {
+      path: string;
+      revision: number;
+      scope?: 'uncommitted' | 'against-base-branch';
+    }) => Promise<SessionChangesFileResult>,
+    snapshotValue: SessionChangesSnapshot = bumpedSnapshot
+  ): Promise<SessionChangesCommentVerification[]> {
+    return verifySessionChangesComments({
+      comments,
+      snapshot: snapshotValue,
+      userId: 'user-one',
+      organizationId: undefined,
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      fetchFile,
+    });
+  }
+
+  it('rebases a comment onto the refreshed file revision and keeps its quote text', async () => {
+    const [comment] = draftWith([anchor()]).comments;
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    let fetchCount = 0;
+    const results = await verify([comment], input => {
+      fetchCount += 1;
+      expect(input).toEqual({ path: 'src/app.ts', revision: 5 });
+      return Promise.resolve(fileResult(NEXT_PATCH));
+    });
+    expect(fetchCount).toBe(1);
+    expect(results[0]?.status).toBe('applied');
+    if (results[0]?.status !== 'applied') {
+      return;
+    }
+    expect(results[0].comment.anchor.capture.revision).toBe(5);
+    expect(results[0].comment.anchor.capture.capturedAt).toBe(bumpedSnapshot.capturedAt);
+    expect(results[0].comment.anchor.range).toEqual({
+      side: 'additions',
+      startLine: 3,
+      endLine: 3,
+    });
+    expect(results[0].comment.anchor.quote.lines).toEqual([
+      { lineNumber: 3, kind: 'addition', text: 'three\n' },
+    ]);
+  });
+
+  it('marks a comment unapplied when the quoted line no longer matches', async () => {
+    const [comment] = draftWith([anchor()]).comments;
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    const results = await verify([comment], () =>
+      Promise.resolve(
+        fileResult(['@@ -1,2 +1,3 @@', ' one', '-two', '+changed', ' four', ''].join('\n'))
+      )
+    );
+    expect(results[0]).toEqual({ status: 'unapplied' });
+  });
+
+  it('groups comments on the same file so the refreshed patch is fetched once', async () => {
+    const contextAnchor = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: PATCH,
+      line: { side: 'additions', lineNumber: 1 },
+    });
+    if (!contextAnchor.ok) {
+      throw new Error(contextAnchor.error);
+    }
+    const comments = draftWith([anchor(), contextAnchor.anchor]).comments;
+    let fetchCount = 0;
+    const results = await verify(comments, () => {
+      fetchCount += 1;
+      return Promise.resolve(fileResult(NEXT_PATCH));
+    });
+    expect(fetchCount).toBe(1);
+    expect(results.map(result => result.status)).toEqual(['applied', 'applied']);
+  });
+
+  it('marks a file removed from a newer non-truncated snapshot unapplied without fetching', async () => {
+    const [comment] = draftWith([anchor()]).comments;
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    const removed: SessionChangesSnapshot = { ...bumpedSnapshot, files: [] };
+    const results = await verify(
+      [comment],
+      () => Promise.reject(new Error('must not fetch a removed file')),
+      removed
+    );
+    expect(results[0]).toEqual({ status: 'unapplied' });
+  });
+
+  it('leaves an absent file unverified when the snapshot is truncated or older', async () => {
+    const [comment] = draftWith([anchor()]).comments;
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    const truncated: SessionChangesSnapshot = { ...bumpedSnapshot, files: [], truncated: true };
+    const older: SessionChangesSnapshot = { ...bumpedSnapshot, files: [], revision: 3 };
+    const noFetch = (): Promise<SessionChangesFileResult> =>
+      Promise.reject(new Error('must not fetch an ambiguous absence'));
+    const truncatedResults = await verify([comment], noFetch, truncated);
+    const olderResults = await verify([comment], noFetch, older);
+    expect(truncatedResults[0]).toEqual({ status: 'unverified' });
+    expect(olderResults[0]).toEqual({ status: 'unverified' });
+  });
+
+  it('leaves comments unverified when fetching fails or the response is stale', async () => {
+    const [comment] = draftWith([anchor()]).comments;
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    const failed = await verify([comment], () => Promise.reject(new Error('offline')));
+    expect(failed[0]).toEqual({ status: 'unverified' });
+    const stale = await verify([comment], () =>
+      Promise.resolve({ status: 'stale', currentRevision: 5 })
+    );
+    expect(stale[0]).toEqual({ status: 'unverified' });
+    const notCaptured = await verify([comment], () => Promise.resolve({ status: 'not_captured' }));
+    expect(notCaptured[0]).toEqual({ status: 'unverified' });
+  });
+
+  it('applies an unchanged capture without fetching', async () => {
+    const [comment] = draftWith([anchor()]).comments;
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    const results = await verify(
+      [comment],
+      () => Promise.reject(new Error('must not fetch an unchanged capture')),
+      snapshot
+    );
+    expect(results[0]).toEqual({ status: 'applied', comment });
+  });
+
+  it('moves the capture onto a refresh that only changed capturedAt without fetching', async () => {
+    const [comment] = draftWith([anchor()]).comments;
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    const moved: SessionChangesSnapshot = {
+      ...snapshot,
+      capturedAt: '2026-11-12T11:30:00.000Z',
+    };
+    const results = await verify(
+      [comment],
+      () => Promise.reject(new Error('must not fetch for a capture time change')),
+      moved
+    );
+    expect(results[0]?.status).toBe('applied');
+    if (results[0]?.status !== 'applied') {
+      return;
+    }
+    expect(results[0].comment.anchor.capture.capturedAt).toBe(moved.capturedAt);
+    expect(results[0].comment.anchor.range).toEqual(comment.anchor.range);
   });
 });

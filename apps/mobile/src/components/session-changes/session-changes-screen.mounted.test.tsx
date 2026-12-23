@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- One mounted harness pins the header eyebrow states and review-sheet wiring against the same mocked screen shell. */
 // The session changes header draws the capture time on its eyebrow line. This
 // suite pins where that line comes from: reserved with a placeholder bar while
 // a read is pending, reserved and blank after a read fails — the label can only
@@ -175,6 +176,10 @@ beforeEach(() => {
     sendReview: vi.fn(),
     discardReview: vi.fn(),
     removeComment: vi.fn(),
+    verifyingCommentIds: new Set(),
+    unappliedCommentIds: new Set(),
+    unverifiedCommentIds: new Set(),
+    retryVerification: vi.fn(),
   };
 });
 
@@ -322,5 +327,28 @@ describe('session changes header eyebrow', () => {
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
     renderer.unmount();
+  });
+
+  it('forwards verification states and retry to the review sheet', () => {
+    const retryVerification = vi.fn();
+    state.review = {
+      ...state.review,
+      verifyingCommentIds: new Set(['comment-verifying']),
+      unappliedCommentIds: new Set(['comment-unapplied']),
+      unverifiedCommentIds: new Set(['comment-unverified']),
+      retryVerification,
+    };
+    const renderer = renderScreen();
+    try {
+      const sheet = renderer.root.find(node => String(node.type) === 'SessionChangesReviewSheet');
+      expect(sheet.props.verifyingCommentIds).toEqual(new Set(['comment-verifying']));
+      expect(sheet.props.unappliedCommentIds).toEqual(new Set(['comment-unapplied']));
+      expect(sheet.props.unverifiedCommentIds).toEqual(new Set(['comment-unverified']));
+      const onRetryVerification = sheet.props.onRetryVerification as () => void;
+      onRetryVerification();
+      expect(retryVerification).toHaveBeenCalledTimes(1);
+    } finally {
+      renderer.unmount();
+    }
   });
 });

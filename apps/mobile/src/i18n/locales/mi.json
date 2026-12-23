@@ -3032,7 +3032,13 @@
       "discardReviewTitle": "Whakakorea tēnei arotake?",
       "discardReviewMessage": "Ka ngaro ō tākupu.",
       "readOnlyReason": "Kāore he Cloud Agent i tēnei wātū, nō reira kua whakawetohia ngā tākupu arotake.",
-      "noAgentModelReason": "Kāore he agent, he tauira rānei i tēnei wātū hei whiwhi i tētahi arotake."
+      "noAgentModelReason": "Kāore he agent, he tauira rānei i tēnei wātū hei whiwhi i tētahi arotake.",
+      "verifyingComments": "Kei te tirotiro i ngā tākupu ki ngā panonitanga hou rawa…",
+      "verifyingComment": "Kei te tirotiro i tēnei tākupu…",
+      "unappliedSummary": "Kua kore ētahi tākupu e hāngai ana ki ngā panonitanga hou rawa. Tangohia ērā i mua i te tuku.",
+      "unappliedComment": "Kua kore e hāngai ana ki ngā panonitanga hou rawa.",
+      "unverifiedSummary": "Kāore i taea ētahi tākupu te tirotiro ki ngā panonitanga hou rawa.",
+      "unverifiedComment": "Kāore i taea tēnei tākupu te tirotiro."
     },
     "autoApprove": {
       "title": "Whakaae aunoa",

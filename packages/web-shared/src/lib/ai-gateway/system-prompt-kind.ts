@@ -28,6 +28,7 @@ export const SYSTEM_PROMPT_KINDS = [
   'codebuff',
   'zcode',
   'roo_code',
+  'hackerai',
 ] as const;
 
 export type SystemPromptKind = (typeof SYSTEM_PROMPT_KINDS)[number];
@@ -209,6 +210,7 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
       'you are zcode,',
       'you are an interactive zcode agent',
       'you are an agent for zcode cli',
+      'you are zcode explore,',
     ],
     markers: [
       '# zcode desktop context',
@@ -219,6 +221,10 @@ const SIGNALS: Record<SystemPromptKind, SystemPromptSignals> = {
   roo_code: {
     identity: ['you are roo,'],
     markers: ['# rules from .roo directories', '.roo/rules', '.roorules'],
+  },
+  hackerai: {
+    identity: ['you are hackerai,', 'an ai penetration testing assistant developed by hackerai'],
+    markers: ['help.hackerai.co', 'hackerai desktop app', 'the selected hackerai model mode is'],
   },
 };
 

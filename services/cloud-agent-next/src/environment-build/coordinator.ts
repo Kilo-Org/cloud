@@ -1019,16 +1019,75 @@ export class EnvironmentBuildCoordinator {
   async alarm(): Promise<void> {
     const { store } = this.deps;
     const now = this.deps.now();
-    const active = store.activeBuild();
-    if (active !== null) await this.advance(active);
-    for (const stopping of store.dueCleanups(this.deps.now())) {
-      if (stopping.id !== active?.id) await this.advanceStopping(stopping);
+    let needsBoundedRetry = false;
+    let snapshotCleanupAt: number | null = null;
+    let snapshotCleanupFailed = false;
+    try {
+      const active = store.activeBuild();
+      if (active !== null) {
+        try {
+          await this.advance(active);
+        } catch (error) {
+          needsBoundedRetry = true;
+          this.logAlarmFailure('advance', error, active.id);
+        }
+      }
+      let cleanups: BuildRow[] = [];
+      try {
+        cleanups = store.dueCleanups(this.deps.now());
+      } catch (error) {
+        needsBoundedRetry = true;
+        this.logAlarmFailure('due_cleanups', error);
+      }
+      for (const stopping of cleanups) {
+        if (stopping.id === active?.id) continue;
+        try {
+          await this.advanceStopping(stopping);
+        } catch (error) {
+          needsBoundedRetry = true;
+          this.logAlarmFailure('advance_stopping', error, stopping.id);
+        }
+      }
+      try {
+        snapshotCleanupAt = await this.reconcileSnapshotCleanup();
+      } catch (error) {
+        snapshotCleanupFailed = true;
+        this.logAlarmFailure('snapshot_cleanup', error);
+      }
+      try {
+        store.prune(now);
+      } catch (error) {
+        this.logAlarmFailure('prune', error);
+      }
+    } finally {
+      let nextAlarmFailed = false;
+      let next: number | null = null;
+      try {
+        next = this.nextAlarm();
+      } catch (error) {
+        nextAlarmFailed = true;
+        this.logAlarmFailure('next_alarm', error);
+      }
+      if (nextAlarmFailed) {
+        next = this.deps.now() + PREPARING_TICK_MS;
+      } else if (needsBoundedRetry && next !== null && next <= this.deps.now()) {
+        next = this.deps.now() + PREPARING_TICK_MS;
+      }
+      if (next !== null) await this.deps.armAlarm(next);
+      if (snapshotCleanupFailed && snapshotCleanupAt === null) {
+        snapshotCleanupAt = this.deps.now() + PREPARING_TICK_MS;
+      }
+      if (snapshotCleanupAt !== null) await this.deps.armAlarm(snapshotCleanupAt);
     }
-    const snapshotCleanupAt = await this.reconcileSnapshotCleanup();
-    store.prune(now);
-    const next = this.nextAlarm();
-    if (next !== null) await this.deps.armAlarm(next);
-    if (snapshotCleanupAt !== null) await this.deps.armAlarm(snapshotCleanupAt);
+  }
+
+  private logAlarmFailure(step: string, error: unknown, buildId?: string): void {
+    this.deps.log('Environment build alarm step failed; retrying', {
+      environmentId: this.environmentId,
+      ...(buildId === undefined ? {} : { buildId }),
+      step,
+      error: error instanceof Error ? error.name : 'unknown',
+    });
   }
 
   private async reconcileSnapshotCleanup(): Promise<number | null> {

@@ -27,7 +27,7 @@ import { parseBuildBillingAdmission, type BuildStore } from '../../src/environme
 import type { NativeBuildScm } from '../../src/environment-build/native-build-scm.js';
 import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
 import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
-import { MAX_BUILD_LOG_BYTES } from '../../src/environment-build/policy.js';
+import { MAX_BUILD_LOG_BYTES, PREPARING_TICK_MS } from '../../src/environment-build/policy.js';
 import type { BuildTargetResolution } from '../../src/environment-build/target.js';
 import { networkSecretsSchema, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import { networkSecretFixture } from '../helpers/network-secrets.js';
@@ -139,6 +139,9 @@ type Harness = {
   unsupportedReason: string | null;
   /** The repository credential broker the builder DO issues aliases from. */
   broker: FakeCredentialBroker;
+  /** Transient environment reference lookup failures consumed by the next calls. */
+  referenceErrors: Error[];
+  snapshotCleanup?: BuilderProvider['snapshotCleanup'];
 };
 
 /** The profile package's reference, the shape `readEnvironmentReference` returns. */
@@ -195,6 +198,7 @@ async function setup(): Promise<Harness> {
     logs: [],
     unsupportedReason: null,
     broker: createFakeCredentialBroker(),
+    referenceErrors: [],
   };
   accountAdmission.assertCalls.length = 0;
   accountAdmission.assert = async () => {
@@ -237,6 +241,9 @@ async function setup(): Promise<Harness> {
     },
     runtimeReleaseId: async () => 'release-1',
     snapshotBase: input => resolveBuilderSnapshotBase(input, async () => harness.currentImage),
+    get snapshotCleanup() {
+      return harness.snapshotCleanup;
+    },
   };
   await runInDurableObject(stub, async (instance: EnvironmentBuild, state) => {
     const host = instance as unknown as {
@@ -262,7 +269,11 @@ async function setup(): Promise<Harness> {
         harness.alarms.push(at);
       },
       environment: {
-        reference: async () => (harness.environment.deleted ? null : reference(harness)),
+        reference: async () => {
+          const failure = harness.referenceErrors.shift();
+          if (failure) throw failure;
+          return harness.environment.deleted ? null : reference(harness);
+        },
         buildInput: async () =>
           harness.environment.deleted
             ? null
@@ -2346,6 +2357,129 @@ describe('transactional shared builder state', () => {
       ).rejects.toThrow('Synthetic failed transition');
       expect(store.providerState(accepted.buildId)).toEqual({ operation: { phase: 'launching' } });
     });
+  });
+});
+
+describe('environment build alarm fault isolation', () => {
+  /** Insert an older stopping build with no allocation so its due cleanup is independent. */
+  async function seedOrphanCleanup(harness: Harness, activeBuildId: string): Promise<string> {
+    const orphanId = crypto.randomUUID();
+    await runInDurableObject(harness.stub, instance => {
+      const store = (instance as unknown as { store: BuildStore }).store;
+      const active = store.build(activeBuildId);
+      if (active === null) throw new Error('active build not found');
+      store.insertBuild({
+        ...active,
+        id: orphanId,
+        request_id: crypto.randomUUID(),
+        state: 'stopping',
+        outcome: 'canceled',
+        failure_reason: 'canceled',
+        allocation_id: null,
+        created_at: active.created_at - 1,
+        next_cleanup_at: null,
+      });
+    });
+    return orphanId;
+  }
+
+  it('isolates a transient reference failure, runs due cleanups and re-arms the active build', async () => {
+    const harness = await setup();
+    const accepted = await manualBuild(harness);
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    const orphanId = await seedOrphanCleanup(harness, accepted.buildId);
+    harness.referenceErrors.push(new Error('transient environment reference failure'));
+
+    const before = Date.now();
+    await expect(tick(harness)).resolves.toBeUndefined();
+
+    expect(await status(harness)).toMatchObject({
+      activeBuild: { buildId: accepted.buildId, state: 'queued' },
+    });
+    expect(harness.launches).toHaveLength(0);
+    expect(harness.alarms.at(-1)).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
+    await runInDurableObject(harness.stub, instance => {
+      expect((instance as unknown as { store: BuildStore }).store.build(orphanId)).toMatchObject({
+        state: 'canceled',
+      });
+    });
+    expect(
+      harness.logs.some(entry => entry.message === 'Environment build alarm step failed; retrying')
+    ).toBe(true);
+
+    await tick(harness);
+    expect(harness.launches).toHaveLength(1);
+    expect((await status(harness)).activeBuild?.state).toBe('preparing');
+  });
+
+  it('isolates a transient storage failure during stopping, bounds the retry and cleans up independently', async () => {
+    const harness = await setup();
+    const { buildId } = await readyBuild(harness);
+    await expect(
+      harness.stub.cancel({ environmentId: harness.environmentId, buildId })
+    ).resolves.toEqual({ status: 'canceling' });
+    harness.stopResult = 'retryable';
+    const orphanId = await seedOrphanCleanup(harness, buildId);
+    await runInDurableObject(harness.stub, instance => {
+      const store = (instance as unknown as { store: BuildStore }).store;
+      const original = store.transition.bind(store);
+      let failed = false;
+      store.transition = (...args) => {
+        if (!failed) {
+          failed = true;
+          throw new Error('transient Durable Object storage failure');
+        }
+        return original(...args);
+      };
+    });
+
+    const before = Date.now();
+    await expect(tick(harness)).resolves.toBeUndefined();
+
+    expect(await status(harness)).toMatchObject({
+      activeBuild: { buildId, state: 'stopping' },
+    });
+    expect(harness.alarms.at(-1)).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
+    await runInDurableObject(harness.stub, instance => {
+      expect((instance as unknown as { store: BuildStore }).store.build(orphanId)).toMatchObject({
+        state: 'canceled',
+      });
+    });
+
+    harness.stopResult = 'terminal';
+    await drive(harness);
+    expect(await status(harness)).toMatchObject({
+      activeBuild: null,
+      latestBuild: { buildId, state: 'canceled' },
+    });
+  });
+
+  it('isolates a snapshot cleanup failure and still advances the active build', async () => {
+    const harness = await setup();
+    harness.snapshotCleanup = {
+      manages: () => true,
+      release: async () => 'done',
+    };
+    const accepted = await manualBuild(harness);
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    await runInDurableObject(harness.stub, instance => {
+      const store = (instance as unknown as { store: BuildStore }).store;
+      const original = store.snapshotCleanups.bind(store);
+      let failed = false;
+      store.snapshotCleanups = () => {
+        if (!failed) {
+          failed = true;
+          throw new Error('transient snapshot cleanup storage failure');
+        }
+        return original();
+      };
+    });
+
+    const before = Date.now();
+    await expect(tick(harness)).resolves.toBeUndefined();
+
+    expect(harness.launches).toHaveLength(1);
+    expect(harness.alarms.at(-1)).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
   });
 });
 

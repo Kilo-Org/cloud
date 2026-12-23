@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import {
   runProxyUpdate,
   verifyProxyReleaseSignature,
   type ProxyReleaseManifest,
+  type ProxyUpdaterDeps,
 } from './proxy-updater.js';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
@@ -680,6 +681,314 @@ describe('Ed25519-signed SSM proxy updater', () => {
       })
     ).rejects.toThrow('SHA-256 mismatch');
     expect(existsSync(join(stateDir, 'current'))).toBe(false);
+  });
+});
+
+describe('proxy activation crash recovery (deterministic seeded fault injection)', () => {
+  const FAULT_SEED = 0x5eed2026;
+
+  function faultBytes(label: string) {
+    const token = createHash('sha256').update(`${FAULT_SEED}:${label}`).digest('hex').slice(0, 12);
+    return Buffer.from(`console.log("fault-injection-${label}-${token}");\n`);
+  }
+
+  const bytesV1 = faultBytes('v1');
+  const bytesV2 = faultBytes('v2');
+  const bytesV3 = faultBytes('v3');
+  const bytesV4 = faultBytes('v4');
+  const v1 = makeSignedManifest(bytesV1, { version: '2026.12.08-101' });
+  const v2 = makeSignedManifest(bytesV2, { version: '2026.12.08-102' });
+  const v3 = makeSignedManifest(bytesV3, { version: '2026.12.08-103' });
+  const v4 = makeSignedManifest(bytesV4, { version: '2026.12.08-104' });
+
+  async function setupState() {
+    const root = await makeTempDir();
+    const stateDir = join(root, 'state');
+    const readyFile = join(root, 'ready');
+    const readyRestart = vi.fn(async () => {
+      await writeFile(readyFile, '{"ok":true}');
+    });
+    const base = (
+      manifest: LegacyManifest | 'baked',
+      bytes: Uint8Array,
+      restartProxy: () => Promise<void>
+    ): ProxyUpdaterDeps => {
+      const raw = manifest === 'baked' ? 'baked' : JSON.stringify(manifest);
+      return {
+        stateDir,
+        readyFile,
+        keys,
+        readReleaseParameter: async () => raw,
+        downloadBytes: vi.fn(async () => bytes),
+        checkSyntax: vi.fn(async () => {}),
+        restartProxy,
+        sleep: async () => {},
+      };
+    };
+    return { stateDir, readyFile, readyRestart, base };
+  }
+
+  function crashOnRestart() {
+    let entered!: () => void;
+    const reached = new Promise<void>(resolve => {
+      entered = resolve;
+    });
+    const restartProxy = vi.fn(() => {
+      entered();
+      // Simulate the updater process dying after activation mutated current but before
+      // readiness confirmation or rollback. The abandoned invocation never resumes.
+      return new Promise<void>(() => {});
+    });
+    return { restartProxy, reached };
+  }
+
+  function journalPath(stateDir: string) {
+    return join(stateDir, 'pending-activation.json');
+  }
+
+  it('recovers a v1 -> v2 mid-activation crash, skips failed v2, and upgrades from restored v1', async () => {
+    const state = await setupState();
+    await expect(
+      runProxyUpdate(state.base(v1, bytesV1, state.readyRestart))
+    ).resolves.toMatchObject({ status: 'updated' });
+
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, '{"ok":true}');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, recoveryRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not download during crash recovery');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledOnce();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect((await readFile(join(state.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+
+    const skipRestart = vi.fn(async () => {
+      throw new Error('must not restart for a failed sha256');
+    });
+    const skipDeps = {
+      ...state.base(v2, bytesV2, skipRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a failed sha256');
+      }),
+    };
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+    expect(skipRestart).not.toHaveBeenCalled();
+    expect(skipDeps.downloadBytes).not.toHaveBeenCalled();
+
+    let restartCalls = 0;
+    const failingUpgradeRestart = vi.fn(async () => {
+      restartCalls += 1;
+      if (restartCalls === 1) throw new Error('v3 candidate restart failed');
+      await writeFile(state.readyFile, '{"ok":true}');
+    });
+    await expect(runProxyUpdate(state.base(v3, bytesV3, failingUpgradeRestart))).resolves.toEqual({
+      status: 'rolled_back',
+      version: v3.version,
+      sha256: v3.sha256,
+    });
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect(failingUpgradeRestart).toHaveBeenCalledTimes(2);
+
+    await expect(runProxyUpdate(state.base(v4, bytesV4, state.readyRestart))).resolves.toEqual({
+      status: 'updated',
+      version: v4.version,
+      sha256: v4.sha256,
+    });
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v4.sha256}`);
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+  });
+
+  it('recovers a baked -> v2 mid-activation crash and clears stale previous on later upgrade', async () => {
+    const state = await setupState();
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, '{"ok":true}');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, recoveryRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not download during crash recovery');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledOnce();
+    expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
+    expect((await readFile(join(state.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+
+    const skipRestart = vi.fn(async () => {
+      throw new Error('must not restart for a failed sha256');
+    });
+    const skipDeps = {
+      ...state.base(v2, bytesV2, skipRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a failed sha256');
+      }),
+    };
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+
+    await symlink(`releases/${v2.sha256}`, join(state.stateDir, 'previous'));
+    await expect(runProxyUpdate(state.base(v3, bytesV3, state.readyRestart))).resolves.toEqual({
+      status: 'updated',
+      version: v3.version,
+      sha256: v3.sha256,
+    });
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v3.sha256}`);
+    expect(existsSync(join(state.stateDir, 'previous'))).toBe(false);
+  });
+
+  it('recovers an interrupted in-place repair by rolling back to the previous release', async () => {
+    const state = await setupState();
+    await runProxyUpdate(state.base(v1, bytesV1, state.readyRestart));
+    await runProxyUpdate(state.base(v2, bytesV2, state.readyRestart));
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+    await writeFile(join(state.stateDir, 'current', 'stack-proxy.mjs'), 'local corruption');
+
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(await readFile(join(state.stateDir, 'current', 'stack-proxy.mjs'))).toEqual(bytesV2);
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, '{"ok":true}');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, recoveryRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not download during crash recovery');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledOnce();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect(await readFile(join(state.stateDir, 'current', 'stack-proxy.mjs'))).toEqual(bytesV1);
+    expect((await readFile(join(state.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+  });
+
+  it('recovers an interrupted revert to baked and clears previous on confirmed revert', async () => {
+    const state = await setupState();
+    await runProxyUpdate(state.base(v1, bytesV1, state.readyRestart));
+    await runProxyUpdate(state.base(v2, bytesV2, state.readyRestart));
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base('baked', bytesV2, crash.restartProxy));
+    await crash.reached;
+    expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, '{"ok":true}');
+    });
+    const recoveryDeps = {
+      ...state.base('baked', bytesV2, recoveryRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not download during crash recovery');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).rejects.toThrow(
+      'Baked proxy did not become ready; restored previous release'
+    );
+    expect(recoveryRestart).toHaveBeenCalledOnce();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+
+    await expect(runProxyUpdate(state.base('baked', bytesV2, state.readyRestart))).resolves.toEqual(
+      { status: 'reverted_to_baked' }
+    );
+    expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
+    expect(existsSync(join(state.stateDir, 'previous'))).toBe(false);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+  });
+
+  it('retains the journal through a mid-rollback restart failure and recovers before skipping', async () => {
+    const state = await setupState();
+    await runProxyUpdate(state.base(v1, bytesV1, state.readyRestart));
+
+    const failingRestart = vi.fn(async () => {
+      if (failingRestart.mock.calls.length === 1) {
+        throw new Error('v2 candidate restart failed');
+      }
+      throw new Error('rollback restart failed');
+    });
+    await expect(runProxyUpdate(state.base(v2, bytesV2, failingRestart))).rejects.toThrow(
+      'rollback restart failed'
+    );
+    expect(failingRestart).toHaveBeenCalledTimes(2);
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect((await readFile(join(state.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, '{"ok":true}');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, recoveryRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not download during crash recovery');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledOnce();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+
+    const skipRestart = vi.fn(async () => {
+      throw new Error('must not restart for a failed sha256');
+    });
+    const skipDeps = {
+      ...state.base(v2, bytesV2, skipRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a failed sha256');
+      }),
+    };
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+    expect(skipRestart).not.toHaveBeenCalled();
+    expect(skipDeps.downloadBytes).not.toHaveBeenCalled();
   });
 });
 

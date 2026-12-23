@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        if: github.event_name != 'schedule'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
@@ -152,13 +152,11 @@ jobs:
               echo "Base equals head; nothing to scan."
               exit 0
             fi
-            trufflehog git file://. \
-              --no-update \
-              --since-commit "$base" \
-              --branch "$head_ref" \
-              --results=verified,unknown \
-              --fail \
-              --exclude-paths=.github/trufflehog-exclude-paths.txt
+            node scripts/ci/scan-commit-range-trufflehog.mjs \
+              --base "$base" \
+              --head "$head_ref" \
+              --results verified,unknown \
+              --exclude-paths .github/trufflehog-exclude-paths.txt
           else
             # Fail closed: scan full history if base commit is unavailable.
             trufflehog git file://. \

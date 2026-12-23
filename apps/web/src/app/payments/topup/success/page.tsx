@@ -41,8 +41,17 @@ export default function TopUpSuccessPage() {
 
     const processPayment = async () => {
       const searchParams = new URLSearchParams(window.location.search);
+      if (searchParams.get('origin') === 'extension') {
+        return redirect('/sign-in-to-editor?path=profile');
+      }
+
       const sessionId = searchParams.get('session_id') ?? '';
-      const returnUrlPromise = getPaymentReturnUrl().catch(() => null);
+      const returnUrl = await getPaymentReturnUrl().catch(() => null);
+      if (cancelled) return;
+      if (returnUrl) {
+        return redirect(getRedirectUrl(undefined, returnUrl));
+      }
+
       const findCreditTransaction = async (
         attempt: number
       ): Promise<TopUpTransactionSummary | undefined> => {
@@ -62,16 +71,10 @@ export default function TopUpSuccessPage() {
         return findCreditTransaction(attempt + 1);
       };
 
-      const [creditTransaction, returnUrl] = await Promise.all([
-        findCreditTransaction(0),
-        returnUrlPromise,
-      ]);
+      const creditTransaction = await findCreditTransaction(0);
       if (cancelled) return;
 
-      if (searchParams.get('origin') === 'extension') {
-        redirect('/sign-in-to-editor?path=profile');
-      }
-      redirect(getRedirectUrl(creditTransaction, returnUrl));
+      redirect(getRedirectUrl(creditTransaction, null));
     };
 
     void processPayment();

@@ -27,8 +27,12 @@ export async function readUsageWriterCounts(client: AxiomClient, observedAtMs: n
   return result.status === 'ok' ? (result.rows[0] ?? null) : null;
 }
 
-async function publish(env: Env, ctx: SecretsExecutionContext, backlog: number | null) {
-  const observedAtMs = Date.now();
+export async function publishUsageHealth(
+  env: Env,
+  ctx: SecretsExecutionContext,
+  backlog: number | null,
+  observedAtMs: number
+) {
   let writer = null;
   // Neither a critical stop nor a failed native observation waits for logs.
   if (backlog !== null && backlog < CRITICAL_BACKLOG) {
@@ -40,17 +44,4 @@ async function publish(env: Env, ctx: SecretsExecutionContext, backlog: number |
     }
   }
   await getSignalStateDOStub(env).recordUsageHealth({ observedAtMs, backlog, writer });
-}
-
-export function publishUsageHealth(
-  env: Env,
-  ctx: SecretsExecutionContext | undefined,
-  backlog: number | null
-) {
-  if (!ctx || env.O11Y_ENVIRONMENT === 'local') return;
-  ctx.waitUntil(
-    publish(env, ctx, backlog).catch(() => {
-      console.error({ event: 'usage_ingest_health', error: 'publish_failed' });
-    })
-  );
 }

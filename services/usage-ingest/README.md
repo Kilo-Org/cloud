@@ -707,7 +707,8 @@ in-flight page isn't reversed. No billing request or queue consumer calls the gu
 Rollout: the normal o11y deployment applies an additive SQLite migration on first
 access. Verify `usage_ingest_health` transitions and the web
 `microdollar_usage_backfill` `ingest` and `summary` events (`stop`, `ageMs`,
-`backlog`, `writer`, `healthySinceMs`, `recovered`). Web can deploy first: it
+`backlog`, `writer`, `healthySinceMs`, `recovered`). Count transitions in o11y;
+several web probes can see the same `recovered` snapshot. Web can deploy first: it
 holds until o11y supplies fresh healthy evidence. If o11y rolls back, web holds
 again. Before reverting the web guard, manually pause the backfill if protection
 is still needed. Remove the observation and route with the temporary copier.

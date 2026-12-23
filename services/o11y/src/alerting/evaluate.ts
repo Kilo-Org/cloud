@@ -43,6 +43,7 @@ import { evaluateQueueBacklogAlert } from './queue-backlog-evaluate';
 import { queryQueueBacklog } from './queue-backlog-query';
 import { queryUsageQueueBacklog } from './usage-queue-backlog-query';
 import { publishUsageHealth } from './usage-ingest-observation';
+import { CRITICAL_BACKLOG } from '../signals/usage-ingest-health';
 import { evaluateDeadLetterQueueAlert } from './dead-letter-queue-evaluate';
 import { queryDeadLetterQueue } from './dead-letter-queue-query';
 import { DEAD_LETTER_QUEUE_NAMES } from './dead-letter-queue';
@@ -1064,6 +1065,21 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   const errorRatePageBreaches = pageBreachKeys(errorRatePages);
   const ttfbPageBreaches = pageBreachKeys(ttfbPages);
 
+  function observeUsage(backlog: number | null) {
+    if (!ctx || env.O11Y_ENVIRONMENT === 'local') return;
+    // Timestamp at the native read, before waiting for an outbound slot. Only
+    // critical/missing readings skip Axiom and go straight to the DO.
+    const observedAtMs = Date.now();
+    const publish = () => publishUsageHealth(env, ctx, backlog, observedAtMs);
+    const work =
+      backlog === null || backlog >= CRITICAL_BACKLOG ? publish() : withIoSlot(ioLimiter, publish);
+    ctx.waitUntil(
+      work.catch(() => {
+        console.error({ event: 'usage_ingest_health', error: 'publish_failed' });
+      })
+    );
+  }
+
   // Infrastructure page evaluators run before ticket queries, so a stalled
   // lower tier cannot delay a capacity, backlog or dead-letter page. Each runs
   // once per cron tick; the cron run's ctx keeps a bundle revalidation alive.
@@ -1095,12 +1111,12 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
         await withIoSlot(ioLimiter, () =>
           evaluateQueueBacklogAlert(env, async e => {
             const metrics = await queryUsageQueueBacklog(e, ctx).catch(error => {
-              publishUsageHealth(env, ctx, null);
+              observeUsage(null);
               throw error;
             });
             // Independent of cooldowns and Slack delivery. Never await the writer
             // query or the snapshot write on the alert path.
-            publishUsageHealth(env, ctx, metrics.backlogCount);
+            observeUsage(metrics.backlogCount);
             return metrics;
           })
         );

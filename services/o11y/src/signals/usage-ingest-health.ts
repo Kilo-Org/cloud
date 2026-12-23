@@ -47,14 +47,15 @@ export function observeUsageHealth(
   sample: UsageObservation,
   now: number
 ): State | null {
+  // The cron and DO can run on different hosts. A future clock must never
+  // release a hold, but dropping a critical reading would leave an old pass live.
+  if (sample.observedAtMs > now) {
+    sample = { observedAtMs: now, backlog: sample.backlog, writer: null };
+  }
   const last = state?.latest;
   const minute = Math.floor(sample.observedAtMs / MINUTE);
   const delta = last ? minute - Math.floor(last.observedAtMs / MINUTE) : 1;
-  if (
-    delta < 0 ||
-    sample.observedAtMs > now ||
-    now - sample.observedAtMs >= USAGE_HEALTH_MAX_AGE_MS
-  ) {
+  if (delta < 0 || now - sample.observedAtMs >= USAGE_HEALTH_MAX_AGE_MS) {
     return state;
   }
   const observation = last && delta === 0 ? mergeRetry(last, sample) : sample;

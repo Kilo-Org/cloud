@@ -83,10 +83,24 @@ describe('usage ingestion hold', () => {
     );
     expect(tick(missing, 2)).toEqual(missing);
     const sample = { observedAtMs: start + 4 * minute, backlog: 0, writer };
-    for (const delay of [-1, 90_000]) {
-      expect(observeUsageHealth(missing, sample, sample.observedAtMs + delay)).toEqual(missing);
-    }
+    expect(observeUsageHealth(missing, sample, sample.observedAtMs + 90_000)).toEqual(missing);
+    expect(observeUsageHealth(missing, sample, sample.observedAtMs - 1)?.latest.hold).toBe(
+      'queue_unavailable'
+    );
+    expect(observeUsageHealth(warm, sample, sample.observedAtMs - 1)?.latest).toMatchObject({
+      hold: 'writer_unavailable',
+      healthySinceMs: null,
+    });
     expect(tick(warm, 3.5)?.latest.hold).toBe('ingest_recovering');
+  });
+
+  it('never leaves an old pass live if the critical sample clock is ahead of the DO', () => {
+    const now = start + 3 * minute;
+    const sample = { observedAtMs: now + 1, backlog: 25_000, writer: null };
+    expect(observeUsageHealth(warm, sample, now)?.latest).toMatchObject({
+      observedAtMs: now,
+      hold: 'queue_backlog_critical',
+    });
   });
 });
 

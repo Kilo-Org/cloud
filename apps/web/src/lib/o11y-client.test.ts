@@ -166,6 +166,23 @@ describe('o11y alerting sender resolution', () => {
 });
 
 describe('o11y alerting client, request failures', () => {
+  test('bounds both the credential wait and the data read with the caller deadline', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({});
+    const signal = AbortSignal.timeout(3_000);
+    await client.fetchO11yJson({
+      ...REQUESTS.GET,
+      schema: OkSchema,
+      signal,
+      errorMessage: 'Failed',
+      parseErrorMessage: 'Invalid',
+    });
+    expect(mockTokenGet).toHaveBeenCalledWith(STS_O11Y_ALERTING_READ, expect.anything(), {
+      signal,
+    });
+    expect(mockFetch.mock.calls[0]?.[1]?.signal).toBe(signal);
+  });
+
   test('returns a fixed transport error while retaining the upstream HTTP status when received', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({});

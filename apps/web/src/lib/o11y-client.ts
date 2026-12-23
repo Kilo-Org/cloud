@@ -61,7 +61,10 @@ const sender = resolveO11yAlertingSender({
 });
 
 /** The credential header of one request; throws `O11yRequestError` rather than send without one. */
-async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<string, string>> {
+async function credentialHeaders(
+  method: O11yAlertingMethod,
+  signal?: AbortSignal
+): Promise<Record<string, string>> {
   switch (sender.kind) {
     case 'refused':
       console.error('o11y alerting: invalid sender configuration; request refused', {
@@ -80,7 +83,11 @@ async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<str
         const deploymentIssuer = stsIssuerOfDeployment(process.env, STS_URL);
         if (STS_URL !== '' && deploymentIssuer === null)
           throw new Error('STS_URL does not match this deployment STS issuer');
-        read = await o11yAlertingToken(deploymentIssuer ?? STS_ISSUERS[sender.environment], method);
+        read = await o11yAlertingToken(
+          deploymentIssuer ?? STS_ISSUERS[sender.environment],
+          method,
+          signal
+        );
       } catch (error) {
         read = {
           kind: 'failed',
@@ -134,7 +141,7 @@ export async function fetchO11yJson<T>({
     signal,
     cache: 'no-store',
     headers: {
-      ...(await credentialHeaders(method)),
+      ...(await credentialHeaders(method, signal)),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,

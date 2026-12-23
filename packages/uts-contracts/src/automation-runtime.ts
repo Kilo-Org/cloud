@@ -1,6 +1,7 @@
 import { STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { webhookBotUserId } from './bot-identities';
+import { utsWorkGrantActorForScope } from './scopes';
 import {
   BotRuntimeSessionIdSchema,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
@@ -110,14 +111,9 @@ export function readAutomationRuntimeSource(claims: unknown, requestId: string |
   const parsed = workflowClaims.safeParse(claims);
   if (!parsed.success) return null;
   const token = parsed.data;
-  const actor =
-    token.scope === UTS_SECURITY_ANALYSIS_CONTROL_SCOPE
-      ? 'security-auto-analysis'
-      : token.scope === UTS_REVIEW_SESSION_START_SCOPE ||
-          token.scope === UTS_REVIEW_SESSION_RESUME_SCOPE
-        ? 'kilo-code-review-worker'
-        : 'cloudflare-webhook-agent-ingest';
+  const actor = utsWorkGrantActorForScope(token.scope);
   if (
+    actor === null ||
     token.act.sub !== actor ||
     token.req !== actor ||
     (token.bot_user === true) !== (token.scope === 'cloud-agent-next:webhook.org-bot.execute')

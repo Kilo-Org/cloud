@@ -478,6 +478,26 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
 
+/**
+ * The one renewable runtime delegation scope pair: the subject token holds
+ * `kilo-api:cloud-agent.sessions.write` and the delegated token is granted
+ * `kilo-gateway:inference`. Creation and renewal/rotation both check this pair.
+ */
+export const UTS_RUNTIME_DELEGATION_SCOPES = {
+  subjectScope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  targetScope: KILO_GATEWAY_INFERENCE_SCOPE,
+} as const;
+
+export function isRuntimeDelegationScopePair(pair: {
+  subjectScope: string;
+  targetScope: string;
+}): boolean {
+  return (
+    pair.subjectScope === UTS_RUNTIME_DELEGATION_SCOPES.subjectScope &&
+    pair.targetScope === UTS_RUNTIME_DELEGATION_SCOPES.targetScope
+  );
+}
+
 export const UTS_PREREGISTERED_THIRD_PARTY_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
@@ -1668,6 +1688,22 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
 
 export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
   return (Object.hasOwn(UTS_EXCHANGE_POLICY, actor) && UTS_EXCHANGE_POLICY[actor]) || [];
+}
+
+/**
+ * The actor whose work-grant exchange policy names `scope`: null when no actor lists it or when
+ * more than one actor does, so an ambiguous policy refuses instead of picking an actor.
+ */
+export function utsWorkGrantActorForScope(scope: string): string | null {
+  const actors = new Set<string>();
+  for (const [actor, rules] of Object.entries(UTS_EXCHANGE_POLICY)) {
+    if (rules?.some(rule => rule.source !== 'access_token' && rule.targetScope === scope)) {
+      actors.add(actor);
+    }
+  }
+  if (actors.size !== 1) return null;
+  const [actor] = actors;
+  return actor ?? null;
 }
 
 /**

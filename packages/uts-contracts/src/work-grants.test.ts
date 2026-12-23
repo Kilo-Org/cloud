@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { UTS_EXCHANGE_POLICY, UTS_SCOPE_REGISTRY } from './scopes';
+import {
+  isRuntimeDelegationScopePair,
+  UTS_EXCHANGE_POLICY,
+  UTS_RUNTIME_DELEGATION_SCOPES,
+  UTS_SCOPE_REGISTRY,
+  utsWorkGrantActorForScope,
+} from './scopes';
 import {
   BOT_INFERENCE_SCOPES,
   BOT_LAUNCH_PURPOSES,
@@ -197,6 +203,55 @@ describe('work-grant scope constants', () => {
     expect(
       (UTS_EXCHANGE_POLICY['security-auto-analysis'] ?? []).map(rule => rule.targetScope)
     ).toEqual([UTS_SECURITY_ANALYSIS_CONTROL_SCOPE, UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE]);
+  });
+});
+
+describe('runtime delegation and automation scope contracts', () => {
+  it('pins the one renewable runtime delegation pair to the shared scope constants', () => {
+    expect(UTS_RUNTIME_DELEGATION_SCOPES).toEqual({
+      subjectScope: 'kilo-api:cloud-agent.sessions.write',
+      targetScope: 'kilo-gateway:inference',
+    });
+    expect(isRuntimeDelegationScopePair({ ...UTS_RUNTIME_DELEGATION_SCOPES })).toBe(true);
+    expect(
+      isRuntimeDelegationScopePair({
+        subjectScope: 'kilo-gateway:inference',
+        targetScope: 'kilo-api:cloud-agent.sessions.write',
+      })
+    ).toBe(false);
+    expect(
+      isRuntimeDelegationScopePair({
+        subjectScope: 'kilo-api:profile.read',
+        targetScope: 'kilo-gateway:inference',
+      })
+    ).toBe(false);
+    expect(
+      isRuntimeDelegationScopePair({
+        subjectScope: 'kilo-api:cloud-agent.sessions.write',
+        targetScope: 'kilo-gateway:profile.read',
+      })
+    ).toBe(false);
+  });
+
+  it('derives each automation actor from its exchange policy rule', () => {
+    const expected = {
+      'cloud-agent-next:security-analysis.control': 'security-auto-analysis',
+      'cloud-agent-next:review-session.start': 'kilo-code-review-worker',
+      'cloud-agent-next:review-session.resume': 'kilo-code-review-worker',
+      'cloud-agent-next:webhook.personal.execute': 'cloudflare-webhook-agent-ingest',
+      'cloud-agent-next:webhook.creator.execute': 'cloudflare-webhook-agent-ingest',
+      'cloud-agent-next:webhook.org-bot.execute': 'cloudflare-webhook-agent-ingest',
+    } as const;
+    for (const [scope, actor] of Object.entries(expected)) {
+      expect(utsWorkGrantActorForScope(scope)).toBe(actor);
+      expect(
+        (UTS_EXCHANGE_POLICY[actor] ?? []).some(
+          rule => rule.source !== 'access_token' && rule.targetScope === scope
+        )
+      ).toBe(true);
+    }
+    expect(utsWorkGrantActorForScope('cloud-agent-next:unknown')).toBeNull();
+    expect(utsWorkGrantActorForScope('kilo-api:profile.read')).toBeNull();
   });
 });
 

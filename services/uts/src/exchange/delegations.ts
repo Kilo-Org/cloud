@@ -1,5 +1,5 @@
 import {
-  KILO_GATEWAY_INFERENCE_SCOPE,
+  isRuntimeDelegationScopePair,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   type UtsEnvironment,
@@ -121,8 +121,10 @@ export function runtimeDelegations(
         return store.transaction(async tx => {
           if (
             input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
-            input.scope !== KILO_GATEWAY_INFERENCE_SCOPE ||
-            input.subjectScope !== 'kilo-api:cloud-agent.sessions.write'
+            !isRuntimeDelegationScopePair({
+              subjectScope: input.subjectScope,
+              targetScope: input.scope,
+            })
           )
             return { outcome: 'invalid_scope' };
           // Subject lock before the pepper and grant rows: the same hierarchy membership

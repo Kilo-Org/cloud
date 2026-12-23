@@ -24,7 +24,11 @@ import { readApplyPatchInputPaths } from './toolDiffUtils';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { ToolMarkdown } from './ToolOutput';
 import { shouldRenderToolPart } from './message-presentation';
-import { getReasoningHeader, getReasoningPresentation } from './reasoning-presentation';
+import {
+  getReasoningHeader,
+  getReasoningPresentation,
+  getReasoningSummary,
+} from './reasoning-presentation';
 import { GlobToolCard } from './GlobToolCard';
 import { GrepToolCard } from './GrepToolCard';
 import { WebSearchToolCard } from './WebSearchToolCard';
@@ -443,6 +447,14 @@ export function FilePartRenderer({ part }: { part: Extract<Part, { type: 'file' 
   );
 }
 
+const REASONING_BODY_CLASS = 'text-muted-foreground max-h-64';
+
+function ReasoningBody({ text, streaming }: { text: string; streaming: boolean }) {
+  const { body } = getReasoningPresentation(text);
+  if (!body) return null;
+  return <ToolMarkdown content={body} className={REASONING_BODY_CLASS} streaming={streaming} />;
+}
+
 /**
  * Renders a ReasoningPart as a collapsible card matching tool card visual language
  */
@@ -459,11 +471,11 @@ export const ReasoningPartRenderer = memo(function ReasoningPartRenderer({
     return null;
   }
 
-  const { title, body } = getReasoningPresentation(part.text);
-  if (!title && !body) return null;
+  const { title, hasBody } = getReasoningSummary(part.text);
+  if (!title && !hasBody) return null;
   const header = getReasoningHeader(title, part.time, streaming);
 
-  if (!body) {
+  if (!hasBody) {
     return (
       <div className="text-muted-foreground flex min-h-6 items-center gap-2 px-2 py-1 text-xs">
         {streaming ? (
@@ -480,11 +492,7 @@ export const ReasoningPartRenderer = memo(function ReasoningPartRenderer({
 
   return (
     <ToolCardShell icon={Brain} title={header} status={streaming ? 'running' : 'completed'}>
-      <ToolMarkdown
-        content={body}
-        className="text-muted-foreground max-h-64"
-        streaming={streaming}
-      />
+      <ReasoningBody text={part.text} streaming={streaming} />
     </ToolCardShell>
   );
 });

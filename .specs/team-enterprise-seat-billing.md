@@ -271,15 +271,16 @@ consuming a seat.
 
 1. The system MUST update the organization's seat count when
    processing an active subscription event.
-2. The organization's effective seat count MUST equal the highest
-   seat count among all purchase records that share the most recent
-   billing-period start date for that organization.
+2. The organization's effective seat count MUST equal the seat count
+   of the most recently created purchase record among all purchase
+   records that share the most recent billing-period start date for
+   that organization.
 3. The system MUST apply seat upgrades (higher count with a more
    recent start date) within the same transaction that records
    the purchase.
-4. The system MUST NOT apply seat downgrades within the same billing
-   period; the current higher seat count MUST be retained until a
-   new billing period begins.
+4. The system MUST apply seat downgrades within the same billing
+   period immediately, lowering the organization's seat count to the
+   downgraded quantity so seat-capacity enforcement reflects it.
 5. The system MUST apply seat downgrades when a subscription event
    arrives with a more recent start date (new billing period).
 6. The system MUST handle out-of-order subscription events correctly

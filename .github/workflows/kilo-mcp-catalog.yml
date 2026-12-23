@@ -44,10 +44,11 @@ on:
   push:
     branches: [main]
 
-# New commits to the same PR supersede in-progress runs; a main push must not
-# be cancelled mid-Vectorize-upsert.
+# New commits to the same PR supersede in-progress runs; main pushes use
+# per-SHA workflow groups so rapid merges never cancel unrelated catalog-detect
+# runs, while catalog-index-sts serializes actual Vectorize upserts below.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -573,6 +574,9 @@ jobs:
     name: catalog Vectorize index (main)
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true'
+    concurrency:
+      group: ${{ github.workflow }}-main-vectorize
+      cancel-in-progress: false
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.

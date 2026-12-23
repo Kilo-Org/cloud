@@ -278,6 +278,35 @@ describe('Factory workflow definitions', () => {
     });
     expect(parse(duplicateTransitionBinding).success).toBe(false);
 
+    const reorderedDuplicateTransitionBinding = cloneWorkflow(prdDrivenWorkflow);
+    reorderedDuplicateTransitionBinding.unitMachine.transitions.push({
+      id: 'validate-reordered',
+      from: 'implementing',
+      to: 'validating',
+      conditions: ['handoff-ready', 'contract-accepted'],
+      priority: 2,
+    });
+    expectIssuePaths(reorderedDuplicateTransitionBinding, ['unitMachine.transitions.3']);
+
+    const distinctConditionBindings = cloneWorkflow(prdDrivenWorkflow);
+    distinctConditionBindings.unitMachine.transitions.push(
+      {
+        id: 'validate-contract-only',
+        from: 'implementing',
+        to: 'validating',
+        conditions: ['contract-accepted'],
+        priority: 2,
+      },
+      {
+        id: 'validate-handoff-only',
+        from: 'implementing',
+        to: 'validating',
+        conditions: ['handoff-ready'],
+        priority: 3,
+      }
+    );
+    expect(parse(distinctConditionBindings).success).toBe(true);
+
     const undeclaredUnitState = cloneWorkflow(prdDrivenWorkflow);
     undeclaredUnitState.taskMachine.conditions[1] = {
       id: 'units-done',

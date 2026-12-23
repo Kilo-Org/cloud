@@ -128,8 +128,43 @@ const mockTx = {
   },
 };
 
+const mockRunUserBlockTransaction = jest.fn(
+  async (params: {
+    kiloUserId: string;
+    reason: string;
+    blockedByKiloUserId?: string | null;
+    run: (
+      tx: unknown,
+      block: () => Promise<boolean>,
+      context: {
+        held: boolean;
+        onRevokedDeviceSessions: (ids: string[]) => void;
+        markMutated: () => void;
+      }
+    ) => Promise<unknown>;
+  }) => {
+    let didBlock = false;
+    const block = async () => {
+      didBlock = await mockBlockUser({
+        kiloUserId: params.kiloUserId,
+        reason: params.reason,
+        blockedByKiloUserId: params.blockedByKiloUserId,
+        dbOrTx: mockTx,
+      });
+      return didBlock;
+    };
+    const value = await params.run(mockTx, block, {
+      held: false,
+      onRevokedDeviceSessions: () => undefined,
+      markMutated: () => undefined,
+    });
+    return { didBlock, value };
+  }
+);
+
 jest.doMock('@/lib/user/block', () => ({
   blockUser: mockBlockUser,
+  runUserBlockTransaction: mockRunUserBlockTransaction,
 }));
 
 jest.doMock('@/lib/user/session-revocation', () => ({

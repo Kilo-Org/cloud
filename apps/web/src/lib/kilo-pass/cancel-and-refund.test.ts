@@ -387,4 +387,45 @@ describe('cancelAndRefundKiloPassForUser', () => {
     expect(notes[0]?.note_content).toContain('Account is a superadmin and was not blocked.');
     expect(notes[0]?.note_content).not.toContain('was already blocked');
   });
+
+  it('runs the settlement transaction on the caller-supplied database', async () => {
+    const stripeMock = getStripeMock();
+    stripeMock.subscriptions.cancel.mockResolvedValue({});
+    const user = await insertTestUser();
+    const stripeSubscriptionId = `sub_caller_db_${crypto.randomUUID()}`;
+    await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+    let transactions = 0;
+    const callerDb = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'transaction') {
+          return (...args: unknown[]) => {
+            transactions += 1;
+            return (target.transaction as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as typeof db;
+
+    const result = await cancelAndRefundKiloPassForUser({
+      db: callerDb,
+      stripe: stripeMock as unknown as Parameters<
+        typeof cancelAndRefundKiloPassForUser
+      >[0]['stripe'],
+      userId: user.id,
+      reason: 'test-reason',
+      adminKiloUserId: user.id,
+      refundLatestPayment: false,
+    });
+
+    expect(result).toEqual(
+      expect.objectContaining({ status: 'cancelled', blockOutcome: 'blocked' })
+    );
+    expect(transactions).toBe(1);
+    const subRow = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId),
+    });
+    expect(subRow?.status).toBe('canceled');
+  });
 });

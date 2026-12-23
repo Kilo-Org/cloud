@@ -3,7 +3,6 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { addDays } from 'date-fns';
 import { insertKiloClawSubscriptionChangeLog } from '@kilocode/db';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   auto_top_up_configs,
   coding_plan_subscriptions,
@@ -40,9 +39,8 @@ import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client'
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
-import { blockUser } from '@/lib/user/block';
+import { runUserBlockTransaction } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
-import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
 import {
@@ -444,51 +442,48 @@ async function blockUserForAcceptedDispute(params: {
   }
 
   const reason = `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`;
-  let didBlock = false;
   let skippedSuperadminBlock = false;
-  await withWebAuthorityWriter(async tx => {
-    const [user] = await tx
-      .select({
-        blocked_reason: kilocode_users.blocked_reason,
-        blocked_at: kilocode_users.blocked_at,
-        is_super_admin: kilocode_users.is_super_admin,
-      })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, userId))
-      .limit(1)
-      .for('update');
+  const { didBlock } = await runUserBlockTransaction({
+    kiloUserId: userId,
+    reason,
+    blockedByKiloUserId: params.actor.id,
+    async run(tx, block) {
+      const [user] = await tx
+        .select({
+          blocked_reason: kilocode_users.blocked_reason,
+          blocked_at: kilocode_users.blocked_at,
+          is_super_admin: kilocode_users.is_super_admin,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId))
+        .limit(1)
+        .for('update');
 
-    if (!user) {
-      return;
-    }
-
-    if (!user.blocked_reason) {
-      if (user.is_super_admin && !user.blocked_at) {
-        skippedSuperadminBlock = true;
-      } else {
-        didBlock = await blockUser({
-          kiloUserId: userId,
-          reason,
-          blockedByKiloUserId: params.actor.id,
-          dbOrTx: tx,
-        });
+      if (!user) {
+        return;
       }
-    }
 
-    await tx.insert(user_admin_notes).values({
-      kilo_user_id: userId,
-      admin_kilo_user_id: params.actor.id,
-      note_content: didBlock
-        ? `Account blocked after accepting Stripe dispute ${params.caseRow.stripe_dispute_id}.`
-        : skippedSuperadminBlock
-          ? `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account is a superadmin and was not blocked.`
-          : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`,
-    });
+      let blocked = false;
+      if (!user.blocked_reason) {
+        if (user.is_super_admin && !user.blocked_at) {
+          skippedSuperadminBlock = true;
+        } else {
+          blocked = await block();
+        }
+      }
+
+      await tx.insert(user_admin_notes).values({
+        kilo_user_id: userId,
+        admin_kilo_user_id: params.actor.id,
+        note_content: blocked
+          ? `Account blocked after accepting Stripe dispute ${params.caseRow.stripe_dispute_id}.`
+          : skippedSuperadminBlock
+            ? `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account is a superadmin and was not blocked.`
+            : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`,
+      });
+    },
   });
 
-  if (didBlock) {
-    await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
-  }
   await revokeWebSessions(userId);
 
   return {

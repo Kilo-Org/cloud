@@ -258,7 +258,9 @@ describe('redactSensitive', () => {
       '{"note":"x","token":"[secret]","n":1}'
     );
     expect(redactSensitive('\\"password\\":\\"hunter2\\"')).toBe('\\"password\\":\\"[secret]\\"');
-    expect(redactSensitive('token: hunter2-secret next')).toBe('token:[secret] next');
+    expect(redactSensitive('token: hunter2-secret next')).toBe('token:[secret]');
+    expect(redactSensitive('token: hunter2-secret, next')).toBe('token:[secret], next');
+    expect(redactSensitive('token: hunter2-secret\nnext')).toBe('token:[secret]\nnext');
     expect(redactSensitive('token: [secret]tail-value')).toBe('token:[secret]');
     expect(redactSensitive('token: [secret]+tail-value')).toBe('token:[secret]');
     expect(redactSensitive('token: [secret]/tail-value')).toBe('token:[secret]');
@@ -279,8 +281,46 @@ describe('redactSensitive', () => {
     expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
     expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');
     expect(redactSensitive('token: [part1]]part2')).toBe('token:[secret]');
-    expect(redactSensitive('token: [abc def')).toBe('token:[secret] def');
+    expect(redactSensitive('token: [abc def')).toBe('token:[secret]');
     expect(redactSensitive('Authorization:   Bearer abc')).toBe('Authorization:   Bearer [secret]');
+  });
+
+  it('unifies raw field redaction with SENSITIVE_FIELD_KEY_RE across JSON primitives, containers, and multi-word scalars', () => {
+    expect(
+      redactSensitive(
+        '{"passphrase":"correct horse","encryption_key":["k1","k2"],"credentials":{"a":"x","b":[1,2]},"session_id":123456,"password":true,"dsn":null,"pat":"my-pat","token_count":42,"authorization_mode":"oauth","path":"/v1"}'
+      )
+    ).toBe(
+      '{"passphrase":"[secret]","encryption_key":"[secret]","credentials":"[secret]","session_id":"[secret]","password":"[secret]","dsn":"[secret]","pat":"[secret]","token_count":42,"authorization_mode":"oauth","path":"/v1"}'
+    );
+    expect(
+      redactSensitive(
+        '{\\"credentials\\":{\\"a\\":\\"x\\\\\\"y\\",\\"b\\":[1,2]},\\"session_id\\":987654,\\"passphrase\\":\\"one two\\",\\"hmac_key\\":false,\\"ok\\":true}'
+      )
+    ).toBe(
+      '{\\"credentials\\":\\"[secret]\\",\\"session_id\\":\\"[secret]\\",\\"passphrase\\":\\"[secret]\\",\\"hmac_key\\":\\"[secret]\\",\\"ok\\":true}'
+    );
+    expect(redactSensitive('{"note":"\\"session_id\\":99","ok":1}')).toBe(
+      '{"note":"\\"session_id\\":\\"[secret]\\"","ok":1}'
+    );
+    expect(redactSensitive("{'passphrase': 'my secret phrase', 'ok': 1}")).toBe(
+      "{'passphrase':'[secret]', 'ok': 1}"
+    );
+    expect(redactSensitive('password: correct horse battery staple')).toBe('password:[secret]');
+    expect(redactSensitive('passphrase: alpha beta gamma, status: ok')).toBe(
+      'passphrase:[secret], status: ok'
+    );
+    expect(redactSensitive('auth_header: part1 part2; ok=1')).toBe('auth_header:[secret]; ok=1');
+    expect(redactSensitive('token: [secret] leaked-suffix')).toBe('token:[secret]');
+    expect(redactSensitive('Authorization: Bearer tok1 tok2, next')).toBe(
+      'Authorization: Bearer [secret], next'
+    );
+    expect(redactSensitive('Authorization: Basic dXNlcjpwYXNz extra')).toBe(
+      'Authorization: Basic [secret]'
+    );
+    expect(redactSensitive('token_count: 42, prompt_tokens: 100, path: /api/v1')).toBe(
+      'token_count: 42, prompt_tokens: 100, path: /api/v1'
+    );
   });
 
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {

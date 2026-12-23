@@ -714,6 +714,79 @@ describe('Organizations', () => {
       expect(updatedMember?.personal_account_disabled).toBe(true);
     });
 
+    test('commits afterJoin in the same transaction and rolls back membership when afterJoin fails', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      const organization = await createOrganization('SSO Audit Org', owner.id);
+
+      await expect(
+        addSsoUserToOrganization(organization.id, member.id, {
+          isNewUser: true,
+          afterJoin: async tx => {
+            await tx.insert(organization_audit_logs).values({
+              action: 'organization.sso.auto_provision',
+              actor_email: member.google_user_email,
+              actor_id: member.id,
+              actor_name: member.google_user_name,
+              message: 'User joined organization via SSO',
+              organization_id: organization.id,
+            });
+            throw new Error('simulated afterJoin failure');
+          },
+        })
+      ).rejects.toThrow('simulated afterJoin failure');
+
+      expect(await isOrganizationMember(db, organization.id, member.id)).toBe(false);
+      const afterRollbackUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, member.id),
+      });
+      expect(afterRollbackUser?.personal_account_disabled).toBe(false);
+      const rolledBackLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.sso.auto_provision')
+          )
+        );
+      expect(rolledBackLogs).toHaveLength(0);
+
+      const added = await addSsoUserToOrganization(organization.id, member.id, {
+        isNewUser: true,
+        afterJoin: async tx => {
+          await tx.insert(organization_audit_logs).values({
+            action: 'organization.sso.auto_provision',
+            actor_email: member.google_user_email,
+            actor_id: member.id,
+            actor_name: member.google_user_name,
+            message: 'User joined organization via SSO',
+            organization_id: organization.id,
+          });
+        },
+      });
+      expect(added).toBe(true);
+      expect(await isOrganizationMember(db, organization.id, member.id)).toBe(true);
+      const committedLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.sso.auto_provision')
+          )
+        );
+      expect(committedLogs).toHaveLength(1);
+
+      const afterJoinOnExisting = jest.fn(async () => {});
+      await expect(
+        addSsoUserToOrganization(organization.id, member.id, {
+          afterJoin: afterJoinOnExisting,
+        })
+      ).resolves.toBe(false);
+      expect(afterJoinOnExisting).not.toHaveBeenCalled();
+    });
+
     test.each([
       ['new', 'member'],
       ['new', 'admin'],

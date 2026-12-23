@@ -147,9 +147,10 @@ export async function verifyTurnstileJWT(
         response: NextResponse.json({ error: 'Invalid security verification' }, { status: 401 }),
       };
     case 'ip_mismatch':
-      warnInSentry(
-        `SECURITY: IP mismatch - JWT: ${verification.tokenIp}, Current: ${verification.clientIp ?? 'unresolved'}`
-      );
+      warnInSentry('SECURITY: IP mismatch', {
+        scope,
+        outcome: verification.clientIp ? 'address_mismatch' : 'address_unresolved',
+      });
       return {
         success: false,
         response: NextResponse.json({ error: 'Security verification failed' }, { status: 401 }),

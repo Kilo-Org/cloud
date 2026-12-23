@@ -276,20 +276,80 @@ const IP = '[ip]';
 type PatternTier =
   | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
   | { guard: (text: string) => boolean; redact: (text: string) => string };
-const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
+const SECRET_HINT_RE =
+  /token|secret|pass|key|auth|cookie|credential|session|jwt|connection|database|dsn|bearer|(?<![A-Za-z0-9])pat(?![A-Za-z0-9])/i;
 // Canonical credential-prefix matcher shared by query guards and audit scrubbers.
 export function hasCredentialPrefix(text: string): boolean {
   return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
 }
-// Atomic positive lookahead: each maximal key run is scanned for a secret keyword at most once,
-// so repeated keyword identifiers cannot trigger quadratic backtracking across tiers.
-const JSON_SECRET_KEY =
-  '(?=[A-Za-z0-9_.-]*?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id))[A-Za-z0-9_.-]+';
-const BARE_SECRET_PREFIX_RE = new RegExp(`(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*`, 'gi');
-const BARE_AUTH_SCHEME_RE = /(?:Bearer|Basic)\s/iy;
-const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?![^\s,;}])/iy;
-const BARE_TOKEN_RE = /[^\s,;}\]]+/y;
-const BARE_TOKEN_SUFFIX_RE = /[^\s,;}]*/y;
+
+/** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
+const SENSITIVE_FIELD_KEY_RE =
+  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
+export function isSensitiveFieldKey(key: string): boolean {
+  if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
+  // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
+  // a trailing count segment with no harder secret segment is a measurement, not a credential.
+  const lower = key.toLowerCase();
+  if (
+    /(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) &&
+    !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
+      lower
+    )
+  )
+    return false;
+  if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))
+    return false;
+  if (
+    /(?:^|[_-])mode$/.test(lower) &&
+    !/(?:secret|password|passwd|credential|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(lower)
+  )
+    return false;
+  return true;
+}
+
+// Unified raw-field key matcher covering escaped JSON (`\"key\":`), quoted JSON/dict keys
+// (`"key":`, `'key':`), and bare `key:` fields in one linear scan; candidate keys are filtered
+// through `isSensitiveFieldKey` so raw and parsed telemetry share one authoritative key policy.
+const RAW_FIELD_KEY_RE =
+  /(?:\\"([A-Za-z0-9_.-]+)\\"\s*:\s*|(["'])([A-Za-z0-9_.-]+)\2\s*:\s*|(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)[ \t]*:[ \t]*)/g;
+const STANDALONE_AUTH_SCHEME_RE =
+  /(?:Bearer|Basic)[^\S\r\n]+(?:[A-Za-z0-9._~+/=-]+|\[secret\])(?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
+const AUTH_SCHEME_PREFIX_RE = /(Bearer|Basic)[^\S\r\n]+/iy;
+const STANDALONE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
+
+function isRawFieldDelimiter(text: string, index: number): boolean {
+  const ch = text[index];
+  if (
+    ch === undefined ||
+    ch === '\r' ||
+    ch === '\n' ||
+    ch === ',' ||
+    ch === ';' ||
+    ch === '}' ||
+    ch === ')'
+  ) {
+    return true;
+  }
+  if (ch === ']') {
+    // Treat `]` as a structural closer only when nothing non-delimiter follows it on the same line,
+    // keeping tails such as `[part1]]part2` and `[prefix]mid]secret-tail` whole.
+    let next = index + 1;
+    while (next < text.length && (text[next] === ' ' || text[next] === '\t')) next += 1;
+    const after = text[next];
+    return (
+      after === undefined ||
+      after === '\r' ||
+      after === '\n' ||
+      after === ',' ||
+      after === ';' ||
+      after === '}' ||
+      after === ']' ||
+      after === ')'
+    );
+  }
+  return false;
+}
 
 function scanQuotedValue(text: string, start: number, quote: string): number {
   for (let i = start + 1; i < text.length; i += 1) {
@@ -300,68 +360,145 @@ function scanQuotedValue(text: string, start: number, quote: string): number {
       return i + 1;
     }
   }
-  return -1;
+  return text.length;
 }
 
-function redactBareSecretFields(text: string): string {
-  const lastCloseBracket = text.lastIndexOf(']');
-  BARE_SECRET_PREFIX_RE.lastIndex = 0;
+function scanEscapedQuotedValue(text: string, start: number): number {
+  let i = start + 2;
+  while (i < text.length) {
+    if (text[i] === '\\') {
+      let bs = 1;
+      while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
+      if (text[i + bs] === '"') {
+        if (bs % 4 === 1) return i + bs + 1;
+        if (bs % 2 === 0) return i + bs;
+        i += bs + 1;
+        continue;
+      }
+      i += bs;
+      continue;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function scanContainerValue(text: string, start: number, escapedJson: boolean): number {
+  const closers: string[] = [];
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (escapedJson && ch === '\\' && text[i + 1] === '"') {
+      i = scanEscapedQuotedValue(text, i);
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i = scanQuotedValue(text, i, ch);
+      continue;
+    }
+    if (ch === '{') {
+      closers.push('}');
+    } else if (ch === '[') {
+      closers.push(']');
+    } else if (ch === closers[closers.length - 1]) {
+      closers.pop();
+      if (closers.length === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function scanUnquotedScalarEnd(text: string, start: number, stopAtUnescapedQuote = false): number {
+  let i = start;
+  while (i < text.length && !isRawFieldDelimiter(text, i)) {
+    if (stopAtUnescapedQuote && text[i] === '"') {
+      let bs = 0;
+      for (let j = i - 1; j >= start && text[j] === '\\'; j -= 1) bs += 1;
+      if (bs % 2 === 0) break;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function redactRawSecretFields(text: string): string {
+  RAW_FIELD_KEY_RE.lastIndex = 0;
   let out = '';
   let cursor = 0;
   let match: RegExpExecArray | null;
-  while ((match = BARE_SECRET_PREFIX_RE.exec(text)) !== null) {
-    const key = match[1];
+  while ((match = RAW_FIELD_KEY_RE.exec(text)) !== null) {
+    const escapedKey = match[1];
+    const quote = match[2];
+    const quotedKey = match[3];
+    const bareKey = match[4];
+    const key = escapedKey ?? quotedKey ?? bareKey;
+    if (key === undefined || !isSensitiveFieldKey(key)) continue;
     const valueStart = match.index + match[0].length;
+    if (valueStart >= text.length) continue;
 
-    BARE_AUTH_SCHEME_RE.lastIndex = valueStart;
-    if (BARE_AUTH_SCHEME_RE.test(text)) {
-      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
-      continue;
-    }
-    BARE_PLACEHOLDER_RE.lastIndex = valueStart;
-    if (BARE_PLACEHOLDER_RE.test(text)) {
-      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
-      continue;
-    }
+    const isEscaped = escapedKey !== undefined;
+    const isBare = bareKey !== undefined;
 
-    let valueEnd = -1;
-    if (valueStart < text.length) {
-      const ch = text[valueStart];
-      if (ch === '"' || ch === "'") {
-        const end = scanQuotedValue(text, valueStart, ch);
-        if (end !== -1) {
-          valueEnd = end;
-        } else {
-          BARE_TOKEN_RE.lastIndex = valueStart;
-          const token = BARE_TOKEN_RE.exec(text);
-          if (token !== null) valueEnd = valueStart + token[0].length;
+    if (isBare) {
+      // Preserve dedicated `Bearer` / `Basic` handling when the value is a single standard token
+      // or `[secret]`; otherwise preserve the scheme and redact the whole multi-word scalar.
+      STANDALONE_AUTH_SCHEME_RE.lastIndex = valueStart;
+      if (STANDALONE_AUTH_SCHEME_RE.test(text)) {
+        RAW_FIELD_KEY_RE.lastIndex = valueStart;
+        continue;
+      }
+      AUTH_SCHEME_PREFIX_RE.lastIndex = valueStart;
+      const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(text);
+      if (schemeMatch !== null) {
+        const schemeEnd = valueStart + schemeMatch[0].length;
+        const valueEnd = scanUnquotedScalarEnd(text, schemeEnd);
+        if (valueEnd > schemeEnd) {
+          out += text.slice(cursor, valueStart) + schemeMatch[1] + ' ' + SECRET;
+          cursor = valueEnd;
+          RAW_FIELD_KEY_RE.lastIndex = valueEnd;
+          continue;
         }
-      } else if (ch === '[') {
-        if (lastCloseBracket > valueStart) {
-          const close = text.indexOf(']', valueStart + 1);
-          BARE_TOKEN_SUFFIX_RE.lastIndex = close + 1;
-          BARE_TOKEN_SUFFIX_RE.exec(text);
-          valueEnd = BARE_TOKEN_SUFFIX_RE.lastIndex;
-        } else {
-          BARE_TOKEN_RE.lastIndex = valueStart;
-          const token = BARE_TOKEN_RE.exec(text);
-          if (token !== null) valueEnd = valueStart + token[0].length;
-        }
-      } else {
-        BARE_TOKEN_RE.lastIndex = valueStart;
-        const token = BARE_TOKEN_RE.exec(text);
-        if (token !== null) valueEnd = valueStart + token[0].length;
+      }
+      STANDALONE_PLACEHOLDER_RE.lastIndex = valueStart;
+      if (STANDALONE_PLACEHOLDER_RE.test(text)) {
+        RAW_FIELD_KEY_RE.lastIndex = valueStart;
+        continue;
       }
     }
 
-    if (valueEnd === -1) {
-      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+    let valueEnd = valueStart;
+    const ch = text[valueStart];
+    if (isEscaped && ch === '\\' && text[valueStart + 1] === '"') {
+      valueEnd = scanEscapedQuotedValue(text, valueStart);
+    } else if (ch === '"' || ch === "'") {
+      valueEnd = scanQuotedValue(text, valueStart, ch);
+    } else if (ch === '{' || ch === '[') {
+      valueEnd = scanContainerValue(text, valueStart, isEscaped);
+      if (isBare && valueEnd < text.length && !isRawFieldDelimiter(text, valueEnd)) {
+        let ws = valueEnd;
+        while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
+        if (!isRawFieldDelimiter(text, ws)) {
+          valueEnd = scanUnquotedScalarEnd(text, valueEnd);
+        }
+      }
+    } else {
+      valueEnd = scanUnquotedScalarEnd(text, valueStart, isEscaped);
+    }
+
+    if (valueEnd === valueStart) {
+      RAW_FIELD_KEY_RE.lastIndex = valueStart;
       continue;
     }
 
-    out += text.slice(cursor, match.index) + key + ':' + SECRET;
+    const replacement = isEscaped
+      ? `\\"${key}\\":\\"${SECRET}\\"`
+      : quote !== undefined
+        ? `${quote}${key}${quote}:${quote}${SECRET}${quote}`
+        : `${key}:${SECRET}`;
+    out += text.slice(cursor, match.index) + replacement;
     cursor = valueEnd;
-    BARE_SECRET_PREFIX_RE.lastIndex = valueEnd;
+    RAW_FIELD_KEY_RE.lastIndex = valueEnd;
   }
   return cursor === 0 ? text : out + text.slice(cursor);
 }
@@ -391,23 +528,6 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
-    // Quoted/serialized JSON credential fields (`"token":"…"`, `\"password\":\"…\"`, and bare
-    // `token: …`): the value is consumed whole (escapes included) so serialized JSON nested in
-    // a telemetry string under an innocent key cannot smuggle credentials past the scrubber.
-    guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
-    pattern: new RegExp(`"(${JSON_SECRET_KEY})"\\s*:\\s*"(?:[^"\\\\]|\\\\[\\s\\S])*?"`, 'gi'),
-    replacement: `"$1":"${SECRET}"`,
-  },
-  {
-    guard: text =>
-      text.indexOf(':') !== -1 && text.indexOf('\\"') !== -1 && SECRET_HINT_RE.test(text),
-    pattern: new RegExp(
-      `\\\\"(${JSON_SECRET_KEY})\\\\"\\s*:\\s*\\\\"(?:[^"\\\\]|\\\\[\\s\\S])*?\\\\"`,
-      'gi'
-    ),
-    replacement: `\\"$1\\":\\"${SECRET}\\"`,
-  },
-  {
     // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
     // would leave every subsequent cookie in the header readable.
     guard: text => /cookie/i.test(text),
@@ -425,8 +545,11 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: `$1${SECRET}`,
   },
   {
+    // Quoted, escaped, and bare credential fields (`"token":…`, `\"password\":…`, `secret: …`),
+    // unified with `SENSITIVE_FIELD_KEY_RE` across strings, primitives, containers, and multi-word
+    // unquoted scalars.
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
-    redact: redactBareSecretFields,
+    redact: redactRawSecretFields,
   },
   {
     guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
@@ -827,31 +950,6 @@ export function redactSensitive(text: string): string {
 }
 
 const MAX_REDACT_DEPTH = 32;
-
-/** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
-const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
-export function isSensitiveFieldKey(key: string): boolean {
-  if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
-  // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
-  // a trailing count segment with no harder secret segment is a measurement, not a credential.
-  const lower = key.toLowerCase();
-  if (
-    /(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) &&
-    !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
-      lower
-    )
-  )
-    return false;
-  if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))
-    return false;
-  if (
-    /(?:^|[_-])mode$/.test(lower) &&
-    !/(?:secret|password|passwd|credential|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(lower)
-  )
-    return false;
-  return true;
-}
 
 /**
  * Applies `redactSensitive` to every string (keys included) of a parsed JSON value. Values nested

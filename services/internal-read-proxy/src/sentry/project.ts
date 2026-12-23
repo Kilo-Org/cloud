@@ -20,6 +20,37 @@ const ALLOWED_TAG_KEYS: ReadonlyMap<string, SentryTagKey> = new Map(
   SentryTagKeySchema.options.map(option => [option, option])
 );
 
+function isSecretValueDelimiter(text: string, index: number): boolean {
+  const char = text[index];
+  if (
+    char === undefined ||
+    char === '\r' ||
+    char === '\n' ||
+    char === ',' ||
+    char === '}' ||
+    char === ')' ||
+    char === ';'
+  ) {
+    return true;
+  }
+  if (char === ']') {
+    let next = index + 1;
+    while (next < text.length && (text[next] === ' ' || text[next] === '\t')) next++;
+    const after = text[next];
+    return (
+      after === undefined ||
+      after === '\r' ||
+      after === '\n' ||
+      after === ',' ||
+      after === '}' ||
+      after === ']' ||
+      after === ')' ||
+      after === ';'
+    );
+  }
+  return false;
+}
+
 function secretValueEnd(text: string, start: number): number {
   const first = text[start];
   if (first === undefined) return start;
@@ -28,11 +59,21 @@ function secretValueEnd(text: string, start: number): number {
   const scanLimit = text.length;
   if (first === '\\' && (text[start + 1] === '"' || text[start + 1] === "'")) {
     const quote = text[start + 1];
-    for (let cursor = start + 2; cursor < scanLimit; cursor++) {
+    let cursor = start + 2;
+    while (cursor < scanLimit) {
       if (text[cursor] === '\\') {
-        if (text[cursor + 1] === quote) return cursor + 2;
-        cursor++;
+        let bs = 1;
+        while (cursor + bs < scanLimit && text[cursor + bs] === '\\') bs++;
+        if (text[cursor + bs] === quote) {
+          if (bs % 4 === 1) return cursor + bs + 1;
+          if (bs % 2 === 0) return cursor + bs;
+          cursor += bs + 1;
+          continue;
+        }
+        cursor += bs;
+        continue;
       }
+      cursor++;
     }
     return scanLimit;
   }
@@ -54,54 +95,26 @@ function secretValueEnd(text: string, start: number): number {
       } else if (char === closers[closers.length - 1]) {
         closers.pop();
         if (closers.length === 0 && first !== '"' && first !== "'") {
-          // Consume a word tail glued to the bracketed value (`[secret]tail`): a placeholder
-          // prefix is not a redacted value.
+          // Consume any non-delimiter tail glued to a bracketed value (`[secret]tail`,
+          // `[secret]+tail`, `[secret] extra`): a placeholder prefix is not a redacted value.
           let end = cursor + 1;
-          while (end < text.length && /[A-Za-z0-9_-]/.test(text[end])) end++;
+          let ws = end;
+          while (ws < scanLimit && (text[ws] === ' ' || text[ws] === '\t')) ws++;
+          if (!isSecretValueDelimiter(text, ws)) {
+            while (end < scanLimit && !isSecretValueDelimiter(text, end)) end++;
+          }
           return end;
         }
       }
     }
     return scanLimit;
   }
-  // Unquoted scalar credential value (e.g. `token: abc123`, `token: Bearer abc123`, or `('cookie', raw)`).
-  const scanToken = (from: number): number => {
-    let pos = from;
-    while (pos < text.length) {
-      const char = text[pos];
-      if (
-        char === '\r' ||
-        char === '\n' ||
-        char === ',' ||
-        char === '}' ||
-        char === ']' ||
-        char === ')' ||
-        char === ';' ||
-        char === ' ' ||
-        char === '\t'
-      ) {
-        break;
-      }
-      pos++;
-    }
-    return pos;
-  };
-  let cursor = scanToken(start);
-  const firstToken = text.slice(start, cursor).toLowerCase();
-  if (
-    firstToken === 'bearer' ||
-    firstToken === 'basic' ||
-    firstToken === 'token' ||
-    firstToken === 'digest' ||
-    firstToken === 'apikey' ||
-    firstToken === 'key'
-  ) {
-    let ws = cursor;
-    while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws++;
-    if (ws > cursor) {
-      const nextEnd = scanToken(ws);
-      if (nextEnd > ws) cursor = nextEnd;
-    }
+  // Unquoted scalar credential value (e.g. `password: correct horse battery staple`,
+  // `token: Bearer abc def`, or `api_key=part1 part2`): consume through the next structural
+  // delimiter or line boundary so multi-word credentials cannot leak their trailing words.
+  let cursor = start;
+  while (cursor < scanLimit && !isSecretValueDelimiter(text, cursor)) {
+    cursor++;
   }
   return cursor;
 }
@@ -211,11 +224,11 @@ function stripPrivateKeyBlocks(value: string): string {
  */
 export function projectText(value: string): string {
   const scrubbed = scrubSentryHeaders(stripPrivateKeyBlocks(value));
-  const first = redactSensitive(scrubbed);
-  const quoted = redactQuotedSecrets(first);
-  // Skip the second pass ONLY when neither `redactSensitive` nor `redactQuotedSecrets` changed the
-  // string (e.g. email replacement `[email]` can expose an adjacent word boundary before an IPv4).
-  return first === scrubbed && quoted === first ? first : redactSensitive(quoted);
+  const quoted = redactQuotedSecrets(scrubbed);
+  const first = redactSensitive(quoted);
+  // Skip the second pass ONLY when `redactSensitive` left `quoted` unchanged (e.g. email
+  // replacement `[email]` can expose an adjacent word boundary before an IPv4).
+  return first === quoted ? first : redactSensitive(redactQuotedSecrets(first));
 }
 
 // Structured Sentry release fields (`Release.version`, `Event.release`, and `release` tags) use
@@ -224,10 +237,9 @@ export function projectText(value: string): string {
 // strings (`person@1.2.3-beta.example.com`) are still scrubbed.
 function projectReleaseVersion(value: string): string {
   const headersScrubbed = scrubSentryHeaders(value);
-  const first = redactCredentials(headersScrubbed);
-  const quoted = redactQuotedSecrets(first);
-  const scrubbed =
-    first === headersScrubbed && quoted === first ? first : redactCredentials(quoted);
+  const quoted = redactQuotedSecrets(headersScrubbed);
+  const first = redactCredentials(quoted);
+  const scrubbed = first === quoted ? first : redactCredentials(redactQuotedSecrets(first));
   return redactEmailAddresses(scrubbed, { exactDomainOnly: true });
 }
 

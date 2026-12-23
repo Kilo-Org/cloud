@@ -74,8 +74,9 @@ const { __redisState: mockRedisState } = jest.requireMock<{
 }>('@kilocode/web-shared/lib/redis');
 
 // Mock sentry logger
+const mockWarnInSentry = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  sentryLogger: jest.fn(() => jest.fn()),
+  sentryLogger: jest.fn(() => mockWarnInSentry),
 }));
 
 let mockRequestHeaders: Record<string, string> = {};
@@ -313,7 +314,7 @@ describe('verifyTurnstileJWT', () => {
   it('should return error when the client address cannot be resolved', async () => {
     mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -321,6 +322,11 @@ describe('verifyTurnstileJWT', () => {
       const data = await result.response.json();
       expect(data.error).toBe('Security verification failed');
     }
+    expect(mockWarnInSentry).toHaveBeenCalledWith('SECURITY: IP mismatch', {
+      scope: 'discovery',
+      outcome: 'address_unresolved',
+    });
+    expect(JSON.stringify(mockWarnInSentry.mock.calls)).not.toContain(testIP);
   });
 
   it('should return error when JWT cookie is missing', async () => {
@@ -363,5 +369,12 @@ describe('verifyTurnstileJWT', () => {
       const data = await result.response.json();
       expect(data.error).toBe('Security verification failed');
     }
+    expect(mockWarnInSentry).toHaveBeenCalledWith('SECURITY: IP mismatch', {
+      scope: 'auth',
+      outcome: 'address_mismatch',
+    });
+    const serializedLogs = JSON.stringify(mockWarnInSentry.mock.calls);
+    expect(serializedLogs).not.toContain(testIP);
+    expect(serializedLogs).not.toContain('10.0.0.1');
   });
 });

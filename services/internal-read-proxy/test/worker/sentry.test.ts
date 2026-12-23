@@ -1344,6 +1344,50 @@ describe('Sentry internal read proxy', () => {
     ).not.toContain('tail-value');
   });
 
+  it('redacts multi-word unquoted credentials completely in event text and release versions', () => {
+    for (const [raw, leakedWords] of [
+      ['password: correct horse battery staple', ['correct', 'horse', 'battery', 'staple']],
+      ['token: alpha beta gamma, status: ok', ['alpha', 'beta', 'gamma']],
+      ['api_key=part1 part2 part3; theme=dark', ['part1', 'part2', 'part3']],
+      ['secret: first second\nnext line', ['first', 'second']],
+      ['token: [secret] leaked-suffix', ['leaked-suffix']],
+      ['token: [secret]+leaked-suffix', ['leaked-suffix']],
+      ['token: Bearer tok1 tok2 tok3', ['tok1', 'tok2', 'tok3']],
+      ['\\"password\\":\\"word1 \\\\\\"word2\\\\\\" word3\\"', ['word1', 'word2', 'word3']],
+    ] as const) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      for (const word of leakedWords) {
+        expect(scrubbed, `${raw} leaked ${word}`).not.toContain(word);
+      }
+    }
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'token: alpha beta, status: ok' }).message
+    ).toContain(', status: ok');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'secret: first second\nnext line' }).message
+    ).toContain('\nnext line');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'api_key=part1 part2; theme=dark' }).message
+    ).toContain('; theme=dark');
+
+    const releaseProjection = createSentryProjections().Release;
+    const releaseWithPassphrase = releaseProjection.parse({
+      version: 'app@1.0 password: alpha beta gamma',
+      projects: [{ slug: 'kilocode-web' }],
+    }).version;
+    expect(releaseWithPassphrase).not.toContain('alpha');
+    expect(releaseWithPassphrase).not.toContain('beta');
+    expect(releaseWithPassphrase).not.toContain('gamma');
+
+    const eventRelease = Event.parse({
+      eventID: EVENT_ID,
+      release: 'app@1.0 token=first second third',
+    }).release;
+    expect(eventRelease).not.toContain('first');
+    expect(eventRelease).not.toContain('second');
+    expect(eventRelease).not.toContain('third');
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,

@@ -63,6 +63,9 @@ export default defineConfig({
     // (`kilocode_app`, `kilocode_web`, `kilo_lease_issuer`), so two files must never run at
     // once.
     fileParallelism: false,
+    // Postgres integration tests shell out to `docker exec ... psql` repeatedly, which
+    // routinely exceeds Vitest's 5s default under CI load.
+    testTimeout: 20_000,
     include: ['test/repo/**/*.test.ts', 'test/runtime/**/*.test.ts'],
   },
 });

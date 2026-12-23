@@ -1668,15 +1668,23 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "workers-1", "workers-2", "workers-3", "workers-4", "wrapper-process", "wrapper-other", "other"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other", "other"\] as \$all/
   );
-  for (const part of ['unit-1', 'unit-2', 'wrapper-process', 'wrapper-other', 'other']) {
+  for (const part of [
+    'unit-1',
+    'unit-2',
+    'unit-3',
+    'unit-4',
+    'wrapper-process',
+    'wrapper-other',
+    'other',
+  ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
   }
   assert.doesNotMatch(
     affected.run,
-    /"workers-[5-9]"|"workers-10"/,
-    'the extra worker shards are gone'
+    /"workers-9"|"workers-10"/,
+    'only the 8 worker shards are listed'
   );
   assert.doesNotMatch(affected.run, /"wrapper-other-\d"/, 'the partitioned wrapper parts are gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
@@ -1685,17 +1693,17 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.doesNotMatch(other.run, /awk -v shard=/);
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
-  for (let shard = 1; shard <= 4; shard += 1) {
+  for (let shard = 1; shard <= 8; shard += 1) {
     assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
   }
   assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /"\$SHARD\/4"/);
+  assert.match(workers.run, /"\$SHARD\/8"/);
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
-  assert.match(unit.run, /--shard="\$SHARD\/2"/);
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
+  assert.match(unit.run, /--shard="\$SHARD\/4"/);
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
 });
 
 test('workspace-tests sizes heavy rows on medium and the rest on default', () => {

@@ -1101,10 +1101,7 @@ describe('clearSessionScopedState', () => {
 
     expect(openingNativeSessionIds.size).toBe(0);
     await waitForSshClear();
-    expect(sshNativeMock.disconnect.mock.calls).toEqual([
-      ['opening-hop-2'],
-      ['opening-hop-1'],
-    ]);
+    expect(sshNativeMock.disconnect.mock.calls).toEqual([['opening-hop-2'], ['opening-hop-1']]);
   });
 
   it('drains in-flight native connect attempts before sweeping the registry', async () => {

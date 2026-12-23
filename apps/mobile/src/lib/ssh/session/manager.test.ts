@@ -236,11 +236,7 @@ describe('account boundary guards in SSH session manager', () => {
     expect(state.openingNativeSessionIds.has('opening-hop-1')).toBe(false);
     expect(state.openingNativeSessionIds.has('opening-hop-2')).toBe(false);
     expect(state.openingNativeSessionIds.has('other-hop')).toBe(true);
-    expect(state.disconnect.mock.calls).toEqual([
-      ['native'],
-      ['opening-hop-2'],
-      ['opening-hop-1'],
-    ]);
+    expect(state.disconnect.mock.calls).toEqual([['native'], ['opening-hop-2'], ['opening-hop-1']]);
   });
 
   it('does not resume reconnecting sessions during sign-out or after epoch change', () => {

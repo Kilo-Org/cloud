@@ -221,7 +221,10 @@ async function recordAdminPasskeyEnrollment(params: {
       }
     );
   } catch (error) {
-    captureException(error, { tags: { source: 'admin_passkey_enrollment_audit' } });
+    captureException(new Error('Admin passkey enrollment audit failed'), {
+      tags: { source: 'admin_passkey_enrollment_audit' },
+      extra: safeFailureMetadata(error),
+    });
   }
 }
 
@@ -528,6 +531,33 @@ function emailCodeRefused(refusal: PasskeyEnrollmentCodeRefusal): NextResponse {
   }
 }
 
+const safeErrorIdentifierSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
+const safeHttpStatusSchema = z.number().int().min(100).max(599);
+
+function safeFailureMetadata(error: unknown): {
+  errorName: string;
+  errorCode?: string;
+  statusCode?: number;
+} {
+  const errorName =
+    error instanceof Error && safeErrorIdentifierSchema.safeParse(error.name).success
+      ? error.name
+      : 'Error';
+  if (typeof error !== 'object' || error === null) {
+    return { errorName };
+  }
+  const rawCode = 'code' in error ? error.code : undefined;
+  const rawStatus =
+    'statusCode' in error ? error.statusCode : 'status' in error ? error.status : undefined;
+  const parsedCode = safeErrorIdentifierSchema.safeParse(rawCode);
+  const parsedStatus = safeHttpStatusSchema.safeParse(rawStatus);
+  return {
+    errorName,
+    ...(parsedCode.success ? { errorCode: parsedCode.data } : {}),
+    ...(parsedStatus.success ? { statusCode: parsedStatus.data } : {}),
+  };
+}
+
 /**
  * Emails a new code to the account's address. A code whose email was
  * definitely not sent is deleted. A code whose send threw is expired but kept,
@@ -551,7 +581,10 @@ async function sendEnrollmentCode(
     code: created.code,
     expiresInMinutes: PASSKEY_ENROLLMENT_CODE_EXPIRY_MINUTES,
   }).catch((error: unknown) => {
-    captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
+    captureException(new Error('Passkey enrollment code email delivery failed'), {
+      tags: { source: 'passkey_enrollment_code_email', phase: 'send' },
+      extra: safeFailureMetadata(error),
+    });
     return { sent: false, reason: 'send_threw' } as const;
   });
 
@@ -563,7 +596,10 @@ async function sendEnrollmentCode(
         await deletePasskeyEnrollmentCode(created.emailCodeId);
       }
     } catch (error) {
-      captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
+      captureException(new Error('Passkey enrollment code cleanup failed'), {
+        tags: { source: 'passkey_enrollment_code_email', phase: 'cleanup' },
+        extra: safeFailureMetadata(error),
+      });
     }
     return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
   }

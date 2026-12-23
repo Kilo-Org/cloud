@@ -74,9 +74,17 @@ const { __redisState: mockRedisState } = jest.requireMock<{
 }>('@kilocode/web-shared/lib/redis');
 
 // Mock sentry logger
-jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  sentryLogger: jest.fn(() => jest.fn()),
-}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const warn = jest.fn();
+  return {
+    sentryLogger: jest.fn(() => warn),
+    __mockWarnInSentry: warn,
+  };
+});
+
+const { __mockWarnInSentry: mockWarnInSentry } = jest.requireMock<{
+  __mockWarnInSentry: jest.Mock;
+}>('@kilocode/web-shared/lib/utils.server');
 
 let mockRequestHeaders: Record<string, string> = {};
 
@@ -313,7 +321,7 @@ describe('verifyTurnstileJWT', () => {
   it('should return error when the client address cannot be resolved', async () => {
     mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -321,6 +329,11 @@ describe('verifyTurnstileJWT', () => {
       const data = await result.response.json();
       expect(data.error).toBe('Security verification failed');
     }
+    expect(mockWarnInSentry).toHaveBeenCalledWith('SECURITY: IP mismatch', {
+      scope: 'discovery',
+      outcome: 'address_unresolved',
+    });
+    expect(JSON.stringify(mockWarnInSentry.mock.calls)).not.toContain(testIP);
   });
 
   it('should return error when JWT cookie is missing', async () => {
@@ -363,5 +376,12 @@ describe('verifyTurnstileJWT', () => {
       const data = await result.response.json();
       expect(data.error).toBe('Security verification failed');
     }
+    expect(mockWarnInSentry).toHaveBeenCalledWith('SECURITY: IP mismatch', {
+      scope: 'auth',
+      outcome: 'address_mismatch',
+    });
+    const serializedLogs = JSON.stringify(mockWarnInSentry.mock.calls);
+    expect(serializedLogs).not.toContain(testIP);
+    expect(serializedLogs).not.toContain('10.0.0.1');
   });
 });

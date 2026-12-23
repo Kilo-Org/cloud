@@ -276,20 +276,406 @@ const IP = '[ip]';
 type PatternTier =
   | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
   | { guard: (text: string) => boolean; redact: (text: string) => string };
-const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
+const SECRET_HINT_RE =
+  /token|secret|pass|key|auth|cookie|credential|session|jwt|connection|database|dsn|bearer|(?<![A-Za-z0-9])pat(?![A-Za-z0-9])/i;
 // Canonical credential-prefix matcher shared by query guards and audit scrubbers.
 export function hasCredentialPrefix(text: string): boolean {
   return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
 }
-// Atomic positive lookahead: each maximal key run is scanned for a secret keyword at most once,
-// so repeated keyword identifiers cannot trigger quadratic backtracking across tiers.
-const JSON_SECRET_KEY =
-  '(?=[A-Za-z0-9_.-]*?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id))[A-Za-z0-9_.-]+';
-const BARE_SECRET_PREFIX_RE = new RegExp(`(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*`, 'gi');
-const BARE_AUTH_SCHEME_RE = /(?:Bearer|Basic)\s/iy;
-const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?![^\s,;}])/iy;
-const BARE_TOKEN_RE = /[^\s,;}\]]+/y;
-const BARE_TOKEN_SUFFIX_RE = /[^\s,;}]*/y;
+
+/** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
+const SENSITIVE_FIELD_KEY_RE =
+  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
+export function isSensitiveFieldKey(key: string): boolean {
+  if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
+  // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
+  // a trailing count segment with no harder secret segment is a measurement, not a credential.
+  const lower = key.toLowerCase();
+  if (
+    /(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) &&
+    !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
+      lower
+    )
+  )
+    return false;
+  if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))
+    return false;
+  if (
+    /(?:^|[_-])mode$/.test(lower) &&
+    !/(?:secret|password|passwd|credential|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(lower)
+  )
+    return false;
+  return true;
+}
+
+// Separate outer-to-inner quote-level passes (`"key":` -> `\"key\":` -> `\\\"key\\\":` -> `'key':`
+// -> `\'key\':` -> bare `key:`) so an inner key ending an innocent string (`{"error":"invalid
+// \"token\":","password":"hunter2"}`) cannot consume an outer closing quote and desynchronize later
+// fields. Every pass filters candidate keys through `isSensitiveFieldKey`.
+const DOUBLE_QUOTED_FIELD_KEY_RE = /(?<!\\)"([A-Za-z0-9_.-]+)"\s*:\s*/g;
+const ESCAPED_DOUBLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\"([A-Za-z0-9_.-]+)\\"\s*:\s*/g;
+const DOUBLE_ESCAPED_DOUBLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\{3}"([A-Za-z0-9_.-]+)\\{3}"\s*:\s*/g;
+const SINGLE_QUOTED_FIELD_KEY_RE = /(?<!\\)'([A-Za-z0-9_.-]+)'\s*:\s*/g;
+const ESCAPED_SINGLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\'([A-Za-z0-9_.-]+)\\'\s*:\s*/g;
+const BARE_FIELD_KEY_RE = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\s*:\s*/g;
+const KEY_VALUE_EQUALS_RE = /(?:([?&#])([A-Za-z0-9_.-]+)=|(^|[;\s"'({[])([A-Za-z0-9_.-]+)=)/g;
+const EQUALS_EXTRA_KEY_RE = /(?:key|signature|code)$/i;
+const QUERY_UNQUOTED_VALUE_RE = /[^&\s#'"]*/y;
+const CLOSING_QUOTE_LOOKAHEAD_MAX = 256;
+const INTER_FIELD_DELIMITERS_RE = /^[ \t,;}\]){[(]+$/;
+const TRAILING_KEY_ASSIGN_RE = /(?:^|[\s,;}\]){[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
+const STANDALONE_AUTH_SCHEME_RE =
+  /(?:Bearer|Basic)[^\S\r\n]+(?:[A-Za-z0-9._~+/=-]+|\[secret\])(?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
+const AUTH_SCHEME_PREFIX_RE = /(Bearer|Basic)(?:[^\S\r\n]*\r?\n[^\S\r\n]*|[^\S\r\n]+)/iy;
+const STANDALONE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
+
+export type QuoteParityTracker = {
+  cursor: number;
+  doubleQuoteOdd: boolean;
+  singleQuoteOdd: boolean;
+  escapedDoubleQuoteOdd: boolean;
+  escapedSingleQuoteOdd: boolean;
+  doubleEscapedDoubleQuoteOdd: boolean;
+};
+
+export function createQuoteParityTracker(): QuoteParityTracker {
+  return {
+    cursor: 0,
+    doubleQuoteOdd: false,
+    singleQuoteOdd: false,
+    escapedDoubleQuoteOdd: false,
+    escapedSingleQuoteOdd: false,
+    doubleEscapedDoubleQuoteOdd: false,
+  };
+}
+
+function advanceQuoteParity(text: string, tracker: QuoteParityTracker, target: number): void {
+  let i = tracker.cursor;
+  while (i < target) {
+    const ch = text[i];
+    if (ch === '\n' || ch === '\r') {
+      tracker.doubleQuoteOdd = false;
+      tracker.singleQuoteOdd = false;
+      tracker.escapedDoubleQuoteOdd = false;
+      tracker.escapedSingleQuoteOdd = false;
+      tracker.doubleEscapedDoubleQuoteOdd = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      let bs = 1;
+      while (i + bs < target && text[i + bs] === '\\') bs += 1;
+      const next = text[i + bs];
+      if (i + bs < target && (next === '"' || next === "'")) {
+        if (bs % 4 === 1) {
+          if (next === '"') tracker.escapedDoubleQuoteOdd = !tracker.escapedDoubleQuoteOdd;
+          else tracker.escapedSingleQuoteOdd = !tracker.escapedSingleQuoteOdd;
+        } else if (next === '"' && bs % 8 === 3) {
+          tracker.doubleEscapedDoubleQuoteOdd = !tracker.doubleEscapedDoubleQuoteOdd;
+        } else if (bs % 2 === 0) {
+          if (next === '"') tracker.doubleQuoteOdd = !tracker.doubleQuoteOdd;
+          else tracker.singleQuoteOdd = !tracker.singleQuoteOdd;
+        }
+        i += bs + 1;
+        continue;
+      }
+      i += bs;
+      continue;
+    }
+    if (ch === '"') tracker.doubleQuoteOdd = !tracker.doubleQuoteOdd;
+    else if (ch === "'") {
+      // Ignore word-internal apostrophes (`Can't`, `don't`, `user's`) and plural possessives
+      // (`users' `) when no single-quoted string is currently open, so prose apostrophes do not
+      // invert single-quote parity for subsequent single-quoted secrets on the same line.
+      const prev = i > 0 ? text.charCodeAt(i - 1) : 0;
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      const prevAlnum =
+        (prev >= 48 && prev <= 57) || (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122);
+      const nextAlpha = (next >= 65 && next <= 90) || (next >= 97 && next <= 122);
+      const prevPrev = i > 1 ? text.charCodeAt(i - 2) : 0;
+      const prevPrevAlpha =
+        (prevPrev >= 65 && prevPrev <= 90) || (prevPrev >= 97 && prevPrev <= 122);
+      const nextWordChar =
+        (next >= 48 && next <= 57) ||
+        (next >= 65 && next <= 90) ||
+        (next >= 97 && next <= 122) ||
+        next === 95;
+      const isPluralPossessive =
+        !tracker.singleQuoteOdd && (prev === 115 || prev === 83) && prevPrevAlpha && !nextWordChar;
+      if (!(prevAlnum && nextAlpha) && !isPluralPossessive) {
+        tracker.singleQuoteOdd = !tracker.singleQuoteOdd;
+      }
+    }
+    i += 1;
+  }
+  tracker.cursor = target;
+}
+
+function findMatchingQuoteOnLine(
+  text: string,
+  from: number,
+  quote: '"' | "'",
+  escapeDepth: 0 | 1 | 3
+): { kind: 'found'; index: number } | { kind: 'eol' } | { kind: 'capped' } {
+  const limit = Math.min(text.length, from + CLOSING_QUOTE_LOOKAHEAD_MAX);
+  let i = from;
+  while (i < limit) {
+    const ch = text[i];
+    if (ch === '\r' || ch === '\n') return { kind: 'eol' };
+    if (ch === '\\') {
+      let bs = 1;
+      while (i + bs < limit && text[i + bs] === '\\') bs += 1;
+      if (i + bs < limit && text[i + bs] === quote) {
+        if (escapeDepth === 0 && bs % 2 === 0) return { kind: 'found', index: i + bs };
+        if (escapeDepth === 1 && bs % 4 === 1) return { kind: 'found', index: i };
+        if (escapeDepth === 3 && bs % 8 === 3) return { kind: 'found', index: i };
+        i += bs + 1;
+        continue;
+      }
+      i += bs;
+      continue;
+    }
+    if (escapeDepth === 0 && ch === quote) {
+      return { kind: 'found', index: i };
+    }
+    i += 1;
+  }
+  return limit < text.length ? { kind: 'capped' } : { kind: 'eol' };
+}
+
+/**
+ * Returns true when a quote at `valueStart` after a key delimiter closes an enclosing string
+ * literal (`{"error":"invalid token:","password":"…"}`, `note="bad token:" password="…"`) rather
+ * than opening a quoted value for this key.
+ */
+export function isClosingDelimiterQuote(
+  text: string,
+  tracker: QuoteParityTracker,
+  matchIndex: number,
+  valueStart: number
+): boolean {
+  const ch = text[valueStart];
+  let quote: '"' | "'" | undefined;
+  let escapeDepth: 0 | 1 | 3 = 0;
+  let afterQuote = valueStart + 1;
+  if (ch === '"' || ch === "'") {
+    quote = ch;
+  } else if (
+    ch === '\\' &&
+    text[valueStart + 1] === '\\' &&
+    text[valueStart + 2] === '\\' &&
+    text[valueStart + 3] === '"'
+  ) {
+    quote = '"';
+    escapeDepth = 3;
+    afterQuote = valueStart + 4;
+  } else if (ch === '\\' && (text[valueStart + 1] === '"' || text[valueStart + 1] === "'")) {
+    quote = text[valueStart + 1] === '"' ? '"' : "'";
+    escapeDepth = 1;
+    afterQuote = valueStart + 2;
+  } else {
+    return false;
+  }
+
+  const immediateNext = text[afterQuote];
+  let ws = afterQuote;
+  while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
+  const afterWs = text[ws];
+  const followedByBoundary =
+    immediateNext === ' ' ||
+    immediateNext === '\t' ||
+    afterWs === undefined ||
+    afterWs === '\r' ||
+    afterWs === '\n' ||
+    afterWs === ',' ||
+    afterWs === ';' ||
+    afterWs === '}' ||
+    afterWs === ']' ||
+    afterWs === ')';
+
+  if (!followedByBoundary) return false;
+
+  advanceQuoteParity(text, tracker, matchIndex);
+  const oddParity =
+    escapeDepth === 3
+      ? tracker.doubleEscapedDoubleQuoteOdd
+      : escapeDepth === 1
+        ? quote === '"'
+          ? tracker.escapedDoubleQuoteOdd
+          : tracker.escapedSingleQuoteOdd
+        : quote === '"'
+          ? tracker.doubleQuoteOdd
+          : tracker.singleQuoteOdd;
+  if (!oddParity) return false;
+
+  if (afterWs === undefined || afterWs === '\r' || afterWs === '\n') return true;
+
+  const structuralAfterQuote =
+    afterWs === ',' || afterWs === ';' || afterWs === '}' || afterWs === ']' || afterWs === ')';
+
+  // If another matching quote closes on the same line, treat `valueStart` as a closing delimiter
+  // only when the gap between the two quotes is structural punctuation or a trailing `key=`/`key:`
+  // assignment that opens a subsequent quoted value (not a quoted secret like `password: " hunter2"`
+  // or base64 `password: " aGVsbG8="` after an unmatched quote).
+  const quoteLen = escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1;
+  // Full follow-up sensitive key check covering `isSensitiveFieldKey`, `EQUALS_EXTRA_KEY_RE`
+  // (`key`, `signature`, `code`), and Sentry's `session` key, while rejecting base64 values that
+  // happen to contain a short substring (`jwt`, `dsn`, `pat`) without a segment/camelCase boundary.
+  const isFollowupSensitiveKey = (key: string): boolean => {
+    if (
+      EQUALS_EXTRA_KEY_RE.test(key) ||
+      /(?:^|[_.-])session(?:$|[_.-])/i.test(key) ||
+      /(?:^|[_.-])(?:session|Session)(?=[A-Z0-9])/.test(key) ||
+      /(?:^|[_.-])SESSION(?=[A-Z][a-z]|[0-9])/.test(key) ||
+      /[a-z0-9](?:Session|SESSION)(?:$|[A-Z0-9_.-])/.test(key)
+    ) {
+      return true;
+    }
+    if (!isSensitiveFieldKey(key)) return false;
+    // If matched only via a short 3-letter token (`jwt`/`dsn`/`pat`), require a word, acronym, digit, or camelCase boundary.
+    if (/(?:jwt|dsn|pat)/i.test(key)) {
+      const hasBoundedShort =
+        /(?:^|[_.-])(?:jwt|dsn|pat)(?:$|[_.-])/i.test(key) ||
+        /(?:^|[_.-])(?:jwt|dsn|pat|Jwt|Dsn|Pat)(?=[A-Z0-9])/.test(key) ||
+        /(?:^|[_.-])(?:JWT|DSN|PAT)(?=[A-Z][a-z]|[0-9])/.test(key) ||
+        /[a-z0-9](?:Jwt|Dsn|Pat|JWT|DSN|PAT)(?:$|[A-Z0-9_.-])/.test(key);
+      if (!hasBoundedShort && !isSensitiveFieldKey(key.replace(/(?:jwt|dsn|pat)/gi, 'x'))) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // Disjoint separator (`[ \t,;}\])]+` plus optional opening-delimiter suffix) cannot match inside
+  // the value class (`[^\s,;}\])]`), guaranteeing linear-time matching with zero backtracking
+  // while supporting opening delimiters both inside values (`path=/api/users/{id}`, `tags=[prod]`,
+  // `err=Error(401)`) and before follow-up keys (`[{note="..."}, {password="..."}]`).
+  const INTERMEDIATE_FIELD_START_RE =
+    /^[ \t]*(?:[,;}\]){[(][ \t]*)*[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])]|[ \t]*:[ \t]*[^\s,;}\])])/;
+  const STRUCTURED_TRAILING_KEY_RE =
+    /^[ \t]*(?:[,;}\]){[(][ \t]*)*(?:[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])][^\s,;}\])]*|[ \t]*:[ \t]*[^\s,;}\])]+)[ \t,;}\])]+(?:[{[(][ \t,;}\]){[(]*)?)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
+  const hasNextQuoteAfterSensitiveKey = (start: number): boolean => {
+    // Match the exact first closing quote that `scanQuotedValue` would consume (no 4096 cap, no
+    // apostrophe skipping) so `isClosingDelimiterQuote` stays 1:1 with `scanQuotedValue`.
+    let i = start;
+    while (i < text.length) {
+      const c = text[i];
+      if (c === '\\') {
+        let bs = 0;
+        while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
+        const after = text[i + bs];
+        if (after === quote) {
+          const matchesDepth =
+            (escapeDepth === 0 && bs % 2 === 0) ||
+            (escapeDepth === 1 && bs % 4 === 1) ||
+            (escapeDepth === 3 && bs % 8 === 3);
+          if (matchesDepth) {
+            const prefix = text.slice(Math.max(start, i - 64), i);
+            const m = /(?:^|[\s,;}\]){[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
+            return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + bs + 1 < text.length;
+          }
+          i += bs + 1;
+          continue;
+        }
+        i += bs;
+        continue;
+      }
+      if (c === quote && escapeDepth === 0) {
+        const prefix = text.slice(Math.max(start, i - 64), i);
+        const m = /(?:^|[\s,;}\]){[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
+        return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + 1 < text.length;
+      }
+      i += 1;
+    }
+    return false;
+  };
+
+  const nextQuote = findMatchingQuoteOnLine(text, afterQuote, quote, escapeDepth);
+  if (nextQuote.kind === 'eol') {
+    let lineEnd = afterQuote;
+    while (lineEnd < text.length && text[lineEnd] !== '\n' && text[lineEnd] !== '\r') {
+      lineEnd += 1;
+    }
+    const restOfLine = text.slice(afterQuote, lineEnd);
+    return (
+      INTER_FIELD_DELIMITERS_RE.test(restOfLine) ||
+      (INTERMEDIATE_FIELD_START_RE.test(restOfLine) && hasNextQuoteAfterSensitiveKey(afterQuote))
+    );
+  }
+  if (nextQuote.kind === 'capped') {
+    const head = text.slice(afterQuote, afterQuote + 64);
+    return (
+      (INTERMEDIATE_FIELD_START_RE.test(head) && hasNextQuoteAfterSensitiveKey(afterQuote)) ||
+      (structuralAfterQuote &&
+        /^[ \t]*(?:[,;}\])][ \t]*)+(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
+    );
+  }
+  const between = text.slice(afterQuote, nextQuote.index);
+  if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
+  if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
+  // Treat `valueStart` as closing a prior field before a subsequent `key="value"` assignment only
+  // when `between` consists exclusively of structured delimiters/key=value fields ending in a
+  // sensitive key (preventing `" key="` from being swallowed and destroying the next credential)
+  // and `nextQuote` has content following it.
+  const trailingKeyMatch = STRUCTURED_TRAILING_KEY_RE.exec(between);
+  return (
+    trailingKeyMatch !== null &&
+    isFollowupSensitiveKey(trailingKeyMatch[1] ?? '') &&
+    nextQuote.index + quoteLen < text.length
+  );
+}
+
+export function skipConsumedSpanParity(
+  text: string,
+  tracker: QuoteParityTracker,
+  matchIndex: number,
+  valueEnd: number
+): void {
+  advanceQuoteParity(text, tracker, matchIndex);
+  for (let i = matchIndex; i < valueEnd; i += 1) {
+    if (text[i] === '\n' || text[i] === '\r') {
+      tracker.doubleQuoteOdd = false;
+      tracker.singleQuoteOdd = false;
+      tracker.escapedDoubleQuoteOdd = false;
+      tracker.escapedSingleQuoteOdd = false;
+      tracker.doubleEscapedDoubleQuoteOdd = false;
+      break;
+    }
+  }
+  tracker.cursor = valueEnd;
+}
+
+function isRawFieldDelimiter(text: string, index: number): boolean {
+  const ch = text[index];
+  if (
+    ch === undefined ||
+    ch === '\r' ||
+    ch === '\n' ||
+    ch === ',' ||
+    ch === ';' ||
+    ch === '}' ||
+    ch === ')'
+  ) {
+    return true;
+  }
+  if (ch === ']') {
+    // Treat `]` as a structural closer only when nothing non-delimiter follows it on the same line,
+    // keeping tails such as `[part1]]part2` and `[prefix]mid]secret-tail` whole.
+    let next = index + 1;
+    while (next < text.length && (text[next] === ' ' || text[next] === '\t')) next += 1;
+    const after = text[next];
+    return (
+      after === undefined ||
+      after === '\r' ||
+      after === '\n' ||
+      after === ',' ||
+      after === ';' ||
+      after === '}' ||
+      after === ']' ||
+      after === ')'
+    );
+  }
+  return false;
+}
 
 function scanQuotedValue(text: string, start: number, quote: string): number {
   for (let i = start + 1; i < text.length; i += 1) {
@@ -300,68 +686,362 @@ function scanQuotedValue(text: string, start: number, quote: string): number {
       return i + 1;
     }
   }
-  return -1;
+  return text.length;
 }
 
-function redactBareSecretFields(text: string): string {
-  const lastCloseBracket = text.lastIndexOf(']');
-  BARE_SECRET_PREFIX_RE.lastIndex = 0;
+function scanEscapedQuotedValue(text: string, start: number, quote: '"' | "'" = '"'): number {
+  let i = start + 2;
+  while (i < text.length) {
+    if (text[i] === '\\') {
+      let bs = 1;
+      while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
+      if (text[i + bs] === quote) {
+        if (bs % 4 === 1) return i + bs + 1;
+        if (bs % 2 === 0) return i + bs;
+        i += bs + 1;
+        continue;
+      }
+      i += bs;
+      continue;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function scanDoubleEscapedQuotedValue(text: string, start: number): number {
+  let i = start + 4;
+  while (i < text.length) {
+    if (text[i] === '\\') {
+      let bs = 1;
+      while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
+      if (text[i + bs] === '"') {
+        if (bs % 8 === 3) return i + bs + 1;
+        if (bs % 8 === 7) {
+          i += bs + 1;
+          continue;
+        }
+        return i;
+      }
+      i += bs;
+      continue;
+    }
+    if (text[i] === '"') return i;
+    i += 1;
+  }
+  return text.length;
+}
+
+function scanContainerValue(text: string, start: number, escapeDepth: 0 | 1 | 3): number {
+  const closers: string[] = [];
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (escapeDepth === 3 && ch === '\\') {
+      let bs = 1;
+      while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
+      if (text[i + bs] === '"') {
+        if (bs === 3) {
+          i = scanDoubleEscapedQuotedValue(text, i);
+          continue;
+        }
+        return i;
+      }
+      i += bs;
+      continue;
+    }
+    if (escapeDepth === 3 && ch === '"') return i;
+    if (escapeDepth === 1 && ch === '\\' && text[i + 1] === '"') {
+      i = scanEscapedQuotedValue(text, i, '"');
+      continue;
+    }
+    if (escapeDepth === 1 && ch === '"') return i;
+    if (escapeDepth === 0 && (ch === '"' || ch === "'")) {
+      i = scanQuotedValue(text, i, ch);
+      continue;
+    }
+    if (ch === '{') {
+      closers.push('}');
+    } else if (ch === '[') {
+      closers.push(']');
+    } else if (ch === closers[closers.length - 1]) {
+      closers.pop();
+      if (closers.length === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function scanUnquotedScalarEnd(text: string, start: number, escapeDepth: 0 | 1 | 3 = 0): number {
+  let i = start;
+  while (i < text.length && !isRawFieldDelimiter(text, i)) {
+    if (escapeDepth > 0 && text[i] === '"') {
+      let bs = 0;
+      for (let j = i - 1; j >= start && text[j] === '\\'; j -= 1) bs += 1;
+      if (bs % 2 === 0) break;
+      if (escapeDepth === 3 && bs % 4 === 1) {
+        i -= bs;
+        break;
+      }
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function scanMaybeQuotedValue(
+  text: string,
+  start: number,
+  escapeDepth: 0 | 1 | 3
+): { valueEnd: number; openedQuote: boolean } {
+  const ch = text[start];
+  if (
+    ch === '\\' &&
+    text[start + 1] === '\\' &&
+    text[start + 2] === '\\' &&
+    text[start + 3] === '"'
+  ) {
+    return { valueEnd: scanDoubleEscapedQuotedValue(text, start), openedQuote: true };
+  }
+  if (ch === '\\' && (text[start + 1] === '"' || text[start + 1] === "'")) {
+    return {
+      valueEnd: scanEscapedQuotedValue(text, start, text[start + 1] === '"' ? '"' : "'"),
+      openedQuote: true,
+    };
+  }
+  if (ch === '"' || ch === "'") {
+    return { valueEnd: scanQuotedValue(text, start, ch), openedQuote: true };
+  }
+  if (ch === '{' || ch === '[') {
+    return { valueEnd: scanContainerValue(text, start, escapeDepth), openedQuote: false };
+  }
+  return { valueEnd: scanUnquotedScalarEnd(text, start, escapeDepth), openedQuote: false };
+}
+
+function redactQuotedKeyPass(
+  text: string,
+  keyRegex: RegExp,
+  quotePrefix: string,
+  escapeDepth: 0 | 1 | 3
+): string {
+  keyRegex.lastIndex = 0;
+  const parity = createQuoteParityTracker();
   let out = '';
   let cursor = 0;
   let match: RegExpExecArray | null;
-  while ((match = BARE_SECRET_PREFIX_RE.exec(text)) !== null) {
+  while ((match = keyRegex.exec(text)) !== null) {
     const key = match[1];
+    if (key === undefined || !isSensitiveFieldKey(key)) continue;
     const valueStart = match.index + match[0].length;
+    if (valueStart >= text.length) continue;
 
-    BARE_AUTH_SCHEME_RE.lastIndex = valueStart;
-    if (BARE_AUTH_SCHEME_RE.test(text)) {
-      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
-      continue;
-    }
-    BARE_PLACEHOLDER_RE.lastIndex = valueStart;
-    if (BARE_PLACEHOLDER_RE.test(text)) {
-      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+    if (isClosingDelimiterQuote(text, parity, match.index, valueStart)) {
+      keyRegex.lastIndex = valueStart;
       continue;
     }
 
-    let valueEnd = -1;
-    if (valueStart < text.length) {
-      const ch = text[valueStart];
-      if (ch === '"' || ch === "'") {
-        const end = scanQuotedValue(text, valueStart, ch);
-        if (end !== -1) {
-          valueEnd = end;
-        } else {
-          BARE_TOKEN_RE.lastIndex = valueStart;
-          const token = BARE_TOKEN_RE.exec(text);
-          if (token !== null) valueEnd = valueStart + token[0].length;
+    const { valueEnd, openedQuote } = scanMaybeQuotedValue(text, valueStart, escapeDepth);
+    if (valueEnd === valueStart) {
+      keyRegex.lastIndex = valueStart;
+      continue;
+    }
+
+    out +=
+      text.slice(cursor, match.index) +
+      `${quotePrefix}${key}${quotePrefix}:${quotePrefix}${SECRET}${quotePrefix}`;
+    if (openedQuote) {
+      skipConsumedSpanParity(text, parity, match.index, valueEnd);
+    }
+    cursor = valueEnd;
+    keyRegex.lastIndex = valueEnd;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function redactQuotedJsonSecretFields(text: string): string {
+  let out = text;
+  if (out.indexOf('"') !== -1) {
+    out = redactQuotedKeyPass(out, DOUBLE_QUOTED_FIELD_KEY_RE, '"', 0);
+  }
+  if (out.indexOf('\\"') !== -1) {
+    out = redactQuotedKeyPass(out, ESCAPED_DOUBLE_QUOTED_FIELD_KEY_RE, '\\"', 1);
+  }
+  if (out.indexOf('\\\\\\"') !== -1) {
+    out = redactQuotedKeyPass(out, DOUBLE_ESCAPED_DOUBLE_QUOTED_FIELD_KEY_RE, '\\\\\\"', 3);
+  }
+  if (out.indexOf("'") !== -1) {
+    out = redactQuotedKeyPass(out, SINGLE_QUOTED_FIELD_KEY_RE, "'", 0);
+  }
+  if (out.indexOf("\\'") !== -1) {
+    out = redactQuotedKeyPass(out, ESCAPED_SINGLE_QUOTED_FIELD_KEY_RE, "\\'", 1);
+  }
+  return out;
+}
+
+function redactBareSecretFields(text: string): string {
+  BARE_FIELD_KEY_RE.lastIndex = 0;
+  const parity = createQuoteParityTracker();
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = BARE_FIELD_KEY_RE.exec(text)) !== null) {
+    const key = match[1];
+    if (key === undefined || !isSensitiveFieldKey(key)) continue;
+    const valueStart = match.index + match[0].length;
+    if (valueStart >= text.length) continue;
+
+    if (isClosingDelimiterQuote(text, parity, match.index, valueStart)) {
+      BARE_FIELD_KEY_RE.lastIndex = valueStart;
+      continue;
+    }
+
+    // Preserve dedicated `Bearer` / `Basic` handling when the value is a single standard token
+    // or `[secret]`; otherwise preserve the scheme and redact the whole multi-word scalar.
+    STANDALONE_AUTH_SCHEME_RE.lastIndex = valueStart;
+    if (STANDALONE_AUTH_SCHEME_RE.test(text)) {
+      BARE_FIELD_KEY_RE.lastIndex = valueStart;
+      continue;
+    }
+    AUTH_SCHEME_PREFIX_RE.lastIndex = valueStart;
+    const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(text);
+    if (schemeMatch !== null) {
+      const schemeEnd = valueStart + schemeMatch[0].length;
+      if (
+        schemeEnd < text.length &&
+        !isClosingDelimiterQuote(text, parity, match.index, schemeEnd)
+      ) {
+        const { valueEnd, openedQuote } = scanMaybeQuotedValue(text, schemeEnd, 0);
+        if (valueEnd > schemeEnd) {
+          out += text.slice(cursor, valueStart) + schemeMatch[1] + ' ' + SECRET;
+          if (openedQuote) {
+            skipConsumedSpanParity(text, parity, match.index, valueEnd);
+          }
+          cursor = valueEnd;
+          BARE_FIELD_KEY_RE.lastIndex = valueEnd;
+          continue;
         }
-      } else if (ch === '[') {
-        if (lastCloseBracket > valueStart) {
-          const close = text.indexOf(']', valueStart + 1);
-          BARE_TOKEN_SUFFIX_RE.lastIndex = close + 1;
-          BARE_TOKEN_SUFFIX_RE.exec(text);
-          valueEnd = BARE_TOKEN_SUFFIX_RE.lastIndex;
-        } else {
-          BARE_TOKEN_RE.lastIndex = valueStart;
-          const token = BARE_TOKEN_RE.exec(text);
-          if (token !== null) valueEnd = valueStart + token[0].length;
-        }
-      } else {
-        BARE_TOKEN_RE.lastIndex = valueStart;
-        const token = BARE_TOKEN_RE.exec(text);
-        if (token !== null) valueEnd = valueStart + token[0].length;
+      }
+    }
+    STANDALONE_PLACEHOLDER_RE.lastIndex = valueStart;
+    if (STANDALONE_PLACEHOLDER_RE.test(text)) {
+      BARE_FIELD_KEY_RE.lastIndex = valueStart;
+      continue;
+    }
+
+    const ch = text[valueStart];
+    const parsed = scanMaybeQuotedValue(text, valueStart, 0);
+    let { valueEnd } = parsed;
+    const { openedQuote } = parsed;
+    if (
+      (ch === '{' || ch === '[') &&
+      valueEnd < text.length &&
+      !isRawFieldDelimiter(text, valueEnd)
+    ) {
+      let ws = valueEnd;
+      while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
+      if (!isRawFieldDelimiter(text, ws)) {
+        valueEnd = scanUnquotedScalarEnd(text, valueEnd);
       }
     }
 
-    if (valueEnd === -1) {
-      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+    if (valueEnd === valueStart) {
+      BARE_FIELD_KEY_RE.lastIndex = valueStart;
       continue;
     }
 
     out += text.slice(cursor, match.index) + key + ':' + SECRET;
+    if (openedQuote) {
+      skipConsumedSpanParity(text, parity, match.index, valueEnd);
+    }
     cursor = valueEnd;
-    BARE_SECRET_PREFIX_RE.lastIndex = valueEnd;
+    BARE_FIELD_KEY_RE.lastIndex = valueEnd;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function scanEqualsUnquotedEnd(
+  text: string,
+  start: number,
+  parity: QuoteParityTracker,
+  keyStart: number
+): number {
+  advanceQuoteParity(text, parity, keyStart);
+  let i = start;
+  while (i < text.length && !isRawFieldDelimiter(text, i)) {
+    const ch = text[i];
+    if (ch === '&' || ch === '#') break;
+    if (ch === '"' && parity.doubleQuoteOdd) {
+      let bs = 0;
+      for (let j = i - 1; j >= start && text[j] === '\\'; j -= 1) bs += 1;
+      if (bs % 2 === 0) break;
+    }
+    if (ch === "'" && parity.singleQuoteOdd) {
+      let bs = 0;
+      for (let j = i - 1; j >= start && text[j] === '\\'; j -= 1) bs += 1;
+      if (bs % 2 === 0) break;
+    }
+    if (ch === '\\' && text[i + 1] === '"' && parity.escapedDoubleQuoteOdd) {
+      let bs = 0;
+      for (let j = i; j >= start && text[j] === '\\'; j -= 1) bs += 1;
+      if (bs % 4 === 1) break;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function redactKeyValueEquals(text: string): string {
+  KEY_VALUE_EQUALS_RE.lastIndex = 0;
+  const parity = createQuoteParityTracker();
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = KEY_VALUE_EQUALS_RE.exec(text)) !== null) {
+    const isQueryParam = match[1] !== undefined;
+    const sep = match[1] ?? match[3] ?? '';
+    const key = match[2] ?? match[4];
+    if (key === undefined || !(isSensitiveFieldKey(key) || EQUALS_EXTRA_KEY_RE.test(key))) continue;
+    const prefix = sep + key + '=';
+    const keyStart = match.index + sep.length;
+    const valueStart = match.index + match[0].length;
+
+    if (valueStart < text.length && isClosingDelimiterQuote(text, parity, keyStart, valueStart)) {
+      KEY_VALUE_EQUALS_RE.lastIndex = valueStart;
+      continue;
+    }
+
+    let valueEnd = valueStart;
+    let openedQuote = false;
+    const ch = text[valueStart];
+    if (
+      ch === '\\' &&
+      text[valueStart + 1] === '\\' &&
+      text[valueStart + 2] === '\\' &&
+      text[valueStart + 3] === '"'
+    ) {
+      valueEnd = scanDoubleEscapedQuotedValue(text, valueStart);
+      openedQuote = true;
+    } else if (ch === '\\' && (text[valueStart + 1] === '"' || text[valueStart + 1] === "'")) {
+      valueEnd = scanEscapedQuotedValue(text, valueStart, text[valueStart + 1] === '"' ? '"' : "'");
+      openedQuote = true;
+    } else if (ch === '"' || ch === "'") {
+      valueEnd = scanQuotedValue(text, valueStart, ch);
+      openedQuote = true;
+    } else if (isQueryParam) {
+      QUERY_UNQUOTED_VALUE_RE.lastIndex = valueStart;
+      const scalar = QUERY_UNQUOTED_VALUE_RE.exec(text);
+      if (scalar !== null) valueEnd = valueStart + scalar[0].length;
+    } else {
+      valueEnd = scanEqualsUnquotedEnd(text, valueStart, parity, keyStart);
+    }
+
+    out += text.slice(cursor, match.index) + prefix + SECRET;
+    if (openedQuote) {
+      skipConsumedSpanParity(text, parity, keyStart, valueEnd);
+    }
+    cursor = valueEnd;
+    KEY_VALUE_EQUALS_RE.lastIndex = valueEnd;
   }
   return cursor === 0 ? text : out + text.slice(cursor);
 }
@@ -391,21 +1071,15 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
-    // Quoted/serialized JSON credential fields (`"token":"…"`, `\"password\":\"…\"`, and bare
-    // `token: …`): the value is consumed whole (escapes included) so serialized JSON nested in
-    // a telemetry string under an innocent key cannot smuggle credentials past the scrubber.
-    guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
-    pattern: new RegExp(`"(${JSON_SECRET_KEY})"\\s*:\\s*"(?:[^"\\\\]|\\\\[\\s\\S])*?"`, 'gi'),
-    replacement: `"$1":"${SECRET}"`,
-  },
-  {
+    // Quoted and escaped JSON credential fields (`"token":…`, `\"password\":…`, `'secret':…`),
+    // unified with `SENSITIVE_FIELD_KEY_RE` across strings, primitives, and nested containers.
+    // Runs before bare-key tiers so a bare key ending an innocent string cannot desynchronize a
+    // subsequent JSON field.
     guard: text =>
-      text.indexOf(':') !== -1 && text.indexOf('\\"') !== -1 && SECRET_HINT_RE.test(text),
-    pattern: new RegExp(
-      `\\\\"(${JSON_SECRET_KEY})\\\\"\\s*:\\s*\\\\"(?:[^"\\\\]|\\\\[\\s\\S])*?\\\\"`,
-      'gi'
-    ),
-    replacement: `\\"$1\\":\\"${SECRET}\\"`,
+      text.indexOf(':') !== -1 &&
+      (text.indexOf('"') !== -1 || text.indexOf("'") !== -1) &&
+      SECRET_HINT_RE.test(text),
+    redact: redactQuotedJsonSecretFields,
   },
   {
     // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
@@ -416,15 +1090,18 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   },
   {
     // Whole-line Authorization headers whose value is not a Bearer/Basic scheme (those keep
-    // their scheme via the dedicated tier below).
+    // their scheme via the dedicated tier below) and not a quoted string (handled by
+    // `redactBareSecretFields` so multiline quoted values are scrubbed whole).
     guard: text => /authorization/i.test(text),
     // `(?![ \t])` makes the trailing whitespace run atomic so a long whitespace run before
     // Bearer/Basic is not rescanned by the lookahead on every backtrack.
     pattern:
-      /\b((?:proxy-)?authorization[ \t]*:[ \t]*)(?![ \t])(?![ \t]*(?:Bearer|Basic)\s)[^\r\n]+/gi,
+      /\b((?:proxy-)?authorization[ \t]*:[ \t]*)(?![ \t])(?![ \t]*(?:(?:Bearer|Basic)\s|["']))[^\r\n]+/gi,
     replacement: `$1${SECRET}`,
   },
   {
+    // Bare `key: …` credential fields, unified with `SENSITIVE_FIELD_KEY_RE`, consuming multi-word
+    // unquoted scalars through structural delimiters or line boundaries while guarding closing quotes.
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
     redact: redactBareSecretFields,
   },
@@ -446,9 +1123,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   },
   {
     guard: text => text.indexOf('=') !== -1,
-    pattern:
-      /(?:([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)|(^|[;\s])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*))/gi,
-    replacement: `$1$2$3$4${SECRET}`,
+    redact: redactKeyValueEquals,
   },
   {
     guard: text => text.indexOf('.') !== -1 && /\d/.test(text),
@@ -827,31 +1502,6 @@ export function redactSensitive(text: string): string {
 }
 
 const MAX_REDACT_DEPTH = 32;
-
-/** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
-const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
-export function isSensitiveFieldKey(key: string): boolean {
-  if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
-  // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
-  // a trailing count segment with no harder secret segment is a measurement, not a credential.
-  const lower = key.toLowerCase();
-  if (
-    /(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) &&
-    !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
-      lower
-    )
-  )
-    return false;
-  if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))
-    return false;
-  if (
-    /(?:^|[_-])mode$/.test(lower) &&
-    !/(?:secret|password|passwd|credential|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(lower)
-  )
-    return false;
-  return true;
-}
 
 /**
  * Applies `redactSensitive` to every string (keys included) of a parsed JSON value. Values nested

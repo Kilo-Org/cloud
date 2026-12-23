@@ -933,7 +933,12 @@ export async function tryLockOrganizationMembershipMutation(
 export async function addSsoUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
-  options?: { isNewUser?: boolean; invitationToken?: string; tx?: DrizzleTransaction }
+  options?: {
+    isNewUser?: boolean;
+    invitationToken?: string;
+    tx?: DrizzleTransaction;
+    afterJoin?: (tx: DrizzleTransaction) => Promise<void>;
+  }
 ): Promise<boolean> {
   const canJoin = async (tx: DrizzleTransaction) => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
@@ -1022,6 +1027,10 @@ export async function addSsoUserToOrganization(
         .update(kilocode_users)
         .set({ personal_account_disabled: true })
         .where(eq(kilocode_users.id, userId));
+    }
+
+    if (added) {
+      await options?.afterJoin?.(tx);
     }
 
     return added;

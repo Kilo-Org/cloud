@@ -258,7 +258,9 @@ describe('redactSensitive', () => {
       '{"note":"x","token":"[secret]","n":1}'
     );
     expect(redactSensitive('\\"password\\":\\"hunter2\\"')).toBe('\\"password\\":\\"[secret]\\"');
-    expect(redactSensitive('token: hunter2-secret next')).toBe('token:[secret] next');
+    expect(redactSensitive('token: hunter2-secret next')).toBe('token:[secret]');
+    expect(redactSensitive('token: hunter2-secret, next')).toBe('token:[secret], next');
+    expect(redactSensitive('token: hunter2-secret\nnext')).toBe('token:[secret]\nnext');
     expect(redactSensitive('token: [secret]tail-value')).toBe('token:[secret]');
     expect(redactSensitive('token: [secret]+tail-value')).toBe('token:[secret]');
     expect(redactSensitive('token: [secret]/tail-value')).toBe('token:[secret]');
@@ -279,8 +281,224 @@ describe('redactSensitive', () => {
     expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
     expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');
     expect(redactSensitive('token: [part1]]part2')).toBe('token:[secret]');
-    expect(redactSensitive('token: [abc def')).toBe('token:[secret] def');
+    expect(redactSensitive('token: [abc def')).toBe('token:[secret]');
     expect(redactSensitive('Authorization:   Bearer abc')).toBe('Authorization:   Bearer [secret]');
+  });
+
+  it('unifies raw field redaction with SENSITIVE_FIELD_KEY_RE across JSON primitives, containers, and multi-word scalars', () => {
+    expect(
+      redactSensitive(
+        '{"passphrase":"correct horse","encryption_key":["k1","k2"],"credentials":{"a":"x","b":[1,2]},"session_id":123456,"password":true,"dsn":null,"pat":"my-pat","token_count":42,"authorization_mode":"oauth","path":"/v1"}'
+      )
+    ).toBe(
+      '{"passphrase":"[secret]","encryption_key":"[secret]","credentials":"[secret]","session_id":"[secret]","password":"[secret]","dsn":"[secret]","pat":"[secret]","token_count":42,"authorization_mode":"oauth","path":"/v1"}'
+    );
+    expect(
+      redactSensitive(
+        '{\\"credentials\\":{\\"a\\":\\"x\\\\\\"y\\",\\"b\\":[1,2]},\\"session_id\\":987654,\\"passphrase\\":\\"one two\\",\\"hmac_key\\":false,\\"ok\\":true}'
+      )
+    ).toBe(
+      '{\\"credentials\\":\\"[secret]\\",\\"session_id\\":\\"[secret]\\",\\"passphrase\\":\\"[secret]\\",\\"hmac_key\\":\\"[secret]\\",\\"ok\\":true}'
+    );
+    expect(redactSensitive('{"note":"\\"session_id\\":99","ok":1}')).toBe(
+      '{"note":"\\"session_id\\":\\"[secret]\\"","ok":1}'
+    );
+    expect(redactSensitive("{'passphrase': 'my secret phrase', 'ok': 1}")).toBe(
+      "{'passphrase':'[secret]', 'ok': 1}"
+    );
+    expect(redactSensitive('password: correct horse battery staple')).toBe('password:[secret]');
+    expect(redactSensitive('passphrase: alpha beta gamma, status: ok')).toBe(
+      'passphrase:[secret], status: ok'
+    );
+    expect(redactSensitive('auth_header: part1 part2; ok=1')).toBe('auth_header:[secret]; ok=1');
+    expect(redactSensitive('token: [secret] leaked-suffix')).toBe('token:[secret]');
+    expect(redactSensitive('Authorization: Bearer tok1 tok2, next')).toBe(
+      'Authorization: Bearer [secret], next'
+    );
+    expect(redactSensitive('Authorization: Basic dXNlcjpwYXNz extra')).toBe(
+      'Authorization: Basic [secret]'
+    );
+    expect(redactSensitive('token_count: 42, prompt_tokens: 100, path: /api/v1')).toBe(
+      'token_count: 42, prompt_tokens: 100, path: /api/v1'
+    );
+  });
+
+  it('does not let a bare key ending an innocent string desynchronize subsequent credential fields', () => {
+    const cases = [
+      ['{"error":"invalid token:","password":"hunter2"}', 'hunter2'],
+      ['{"error":"missing api_key=","token":"my-secret-token"}', 'my-secret-token'],
+      ['{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['note="bad token:" password="hunter2"', 'hunter2'],
+      ['note="missing api_key=" password="hunter2"', 'hunter2'],
+    ] as const;
+    for (const [raw, secret] of cases) {
+      const scrubbed = redactSensitive(raw);
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+    expect(redactSensitive('{"error":"invalid token:","password":"hunter2"}')).toBe(
+      '{"error":"invalid token:","password":"[secret]"}'
+    );
+    expect(redactSensitive('{"error":"missing api_key=","token":"my-secret-token"}')).toBe(
+      '{"error":"missing api_key=","token":"[secret]"}'
+    );
+    expect(
+      redactSensitive('{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"hunter2\\"}"}')
+    ).toBe('{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"[secret]\\"}"}');
+    expect(redactSensitive('note="bad token:" password="hunter2"')).toBe(
+      'note="bad token:" password=[secret]'
+    );
+    expect(redactSensitive('note="bad token:" password=";s3cr3t!"')).toBe(
+      'note="bad token:" password=[secret]'
+    );
+    expect(redactSensitive('password=";s3cr3t!"')).toBe('password=[secret]');
+    expect(redactSensitive('password: ",s3cr3t"')).toBe('password:[secret]');
+    expect(redactSensitive('api_key=")live-key"')).toBe('api_key=[secret]');
+    expect(redactSensitive('secret: "\nmy-secret"')).toBe('secret:[secret]');
+    expect(redactSensitive('secret: "\nmy-secret" password: ";s3cr3t!"')).toBe(
+      'secret:[secret] password:[secret]'
+    );
+    for (const [raw, secret] of [
+      ['msg="token: foo", note="bad token:" password="hunter2"', 'hunter2'],
+      ["msg='token: foo', note='bad token:' password='hunter2'", 'hunter2'],
+      ['msg="bad api_key=foo", note="missing api_key=" password="hunter2"', 'hunter2'],
+      ['{"error":"invalid \\"token\\":","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \'token\':","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \\\\\\"token\\\\\\":","password":"hunter2"}', 'hunter2'],
+      ['{"note":"{\\"error\\":\\"invalid \'token\':\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['{\\"error\\":\\"bad password=\\\\\\"hunter2\\\\\\"\\"}', 'hunter2'],
+      ['{"error":"password=\\"hunter2\\""}', 'hunter2'],
+      ['passphrase=correct horse battery staple', 'staple'],
+      ['credential=alpha beta; ok=1', 'beta'],
+      ['session_id=part1 part2, ok=1', 'part2'],
+      ["Can't auth: password: ';s3cr3t!'", 's3cr3t'],
+      ["Can't sign in: password=';s3cr3t!'", 's3cr3t'],
+      ['token: \\"a,b\\"', 'a,b'],
+      ['Authorization: "Bearer abc,def"', 'abc,def'],
+      ['Authorization: Bearer "abc,def"', 'abc,def'],
+      ['Authorization: Bearer\nmy-secret-token', 'my-secret-token'],
+      ['\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"', 'hunter2'],
+      ["\\'password\\':\\'hunter2\\'", 'hunter2'],
+      ['password:\nvalue', 'value'],
+      ['password\n: value', 'value'],
+      ["users' password: ';s3cr3t!'", 's3cr3t'],
+      ["users' password=';s3cr3t!'", 's3cr3t'],
+      ['He said "unterminated password: " hunter2"', 'hunter2'],
+      ['He said "unterminated password: " hunter2', 'hunter2'],
+      ['He said "unterminated password: " a=b', 'a=b'],
+      ['He said: "unterminated password: " a=b', 'a=b'],
+      ['msg="unterminated password: " a=b', 'a=b'],
+      ['msg="unterminated password: " a=b\n', 'a=b'],
+      [`msg="unterminated password: " a=b ${'x'.repeat(260)}`, 'a=b'],
+      ['y=\\\\" password: " a=b', 'a=b'],
+      ['He said "unterminated password: " hunter2 token=" user="alice"', 'hunter2'],
+      ['He said "unterminated password: " aGVsbG8jwt=" user="alice"', 'aGVsbG8jwt'],
+      ['msg="unterminated password: " aGVsbG8=" user="alice"', 'aGVsbG8='],
+      ['He said: "unterminated password: " aGVsbG8=" user="alice"', 'aGVsbG8='],
+      ['msg="unterminated password: " aGVsbG8="\n', 'aGVsbG8='],
+      ['msg="unterminated password=" aGVsbG8=" user="alice"', 'aGVsbG8='],
+      [
+        `He said "unterminated password: " aGVsbG8=" user="alice" padding=${'x'.repeat(5000)}`,
+        'aGVsbG8=',
+      ],
+      ['He said "unterminated password: " aGVsbG8=', 'aGVsbG8='],
+      ['He said "unterminated password: " aGVsbG8="', 'aGVsbG8='],
+      ['He said "unterminated password: " aGVsbG8=" user="alice"', 'aGVsbG8='],
+      ['He said "unterminated password: " aGVsbG8=" user="a \' b"', 'aGVsbG8='],
+      ["He said 'unterminated password: ' aGVsbG8=' users'", 'aGVsbG8='],
+      ['He said "unterminated password: " aGVsbG8="\nlevel=info msg="ok"', 'aGVsbG8='],
+      ['He said "unterminated password: " aGVsbG8="\nlevel=info msg="oops', 'aGVsbG8='],
+      ['He said "unterminated password: ";s3cr3t!"', 's3cr3t'],
+      ['He said "unterminated password: ";s3cr3t!', 's3cr3t'],
+      ['He said "unterminated password=";s3cr3t!"', 's3cr3t'],
+      ['note="bad token:" password="aGVsbG8="', 'aGVsbG8='],
+      ['note="bad token:" password="aGVsbG8=" user="alice"', 'aGVsbG8='],
+      ['note="bad token:" password="abc\\\\"', 'abc\\\\'],
+      ['note="bad token:" password="hunter2" dir="C:\\\\"', 'hunter2'],
+      ["note='bad token:' password='hunter2' msg=\"don't\"", 'hunter2'],
+      ["note='bad token:' password='hunter2' info=can't", 'hunter2'],
+      [`note='can't token:' status=ok ${'a'.repeat(260)} password='hunter2'`, 'hunter2'],
+      ["note='bad token:' password='my-pass'", 'my-pass'],
+      ["note='bad token:' password='hunter2' status='success'", 'hunter2'],
+      ['note="bad token:" password="hunter2" status=\'success\' note2="\'"', 'hunter2'],
+      ["note='bad token:' password='hunter2' err=\"got \\\"'\\\" \"", 'hunter2'],
+      ['note="bad token:" password="hunter2" err=\'got \\\'"\\\' \'', 'hunter2'],
+      [`note="bad token:" password="hunter2" body="${'a'.repeat(5000)}"`, 'hunter2'],
+      [`note="bad token:" password="${'z'.repeat(4200)}"`, 'z'.repeat(4200)],
+      [`note="bad token:" password="${'z'.repeat(4096)}\nbar"`, 'z'.repeat(4096)],
+      [`note="bad token:" password="\n${'z'.repeat(4095)}\nbar"`, 'z'.repeat(4095)],
+      ['note="bad token:" password="foo\nbar"\nHe said "unterminated', 'foo\nbar'],
+      ['note="bad token:" password="foo\nbar" msg="line1\nline2"', 'foo\nbar'],
+      ['note="bad token:" password="foo\nbar"', 'foo\nbar'],
+      ['note="bad token:" password=" foo\nbar"', 'foo\nbar'],
+      ['note="bad token:" password="\nbar"', '\nbar'],
+      [`note="bad token:" password="${'z'.repeat(280)}"`, 'z'.repeat(280)],
+      [`note="bad token:" password=" ${'z'.repeat(280)}"`, 'z'.repeat(280)],
+      ['level=warn msg="invalid token:" status=401\nlevel=info password="hunter2"', 'hunter2'],
+      ['msg: "invalid token:" status=401\npassword="hunter2"', 'hunter2'],
+      ['msg: "invalid token:", status: 401\npassword: "hunter2"', 'hunter2'],
+      ['msg: "invalid token:", status: 401, password: "hunter2"', 'hunter2'],
+      ['{note="bad token:" status=401} password="hunter2"', 'hunter2'],
+      ['He said "unterminated password: " aGVsbG8== password="hunter2"', 'aGVsbG8=='],
+      ['note="bad token:" signature="hunter2"', 'hunter2'],
+      ['note="bad token:" code="hunter2"', 'hunter2'],
+      ['note="bad token:" key="hunter2"', 'hunter2'],
+      ['note="bad token:" session_id="hunter2"', 'hunter2'],
+      ['note="bad token:" database_url="hunter2"', 'hunter2'],
+      ['note="bad token:" dsnUrl="hunter2"', 'hunter2'],
+      ['note="bad token:" dsnURL="hunter2"', 'hunter2'],
+      ['note="bad token:" dsn2="hunter2"', 'hunter2'],
+      ['note="bad token:" dsn2fa="hunter2"', 'hunter2'],
+      ['note="bad token:" sentryDSN2="hunter2"', 'hunter2'],
+      ['note="bad token:" jwtID="hunter2"', 'hunter2'],
+      ['note="bad token:" sentryDSN="hunter2"', 'hunter2'],
+      ['note="bad token:" userJWT="hunter2"', 'hunter2'],
+      ['note="bad token:" path=/api/users/{id} password="hunter2"', 'hunter2'],
+      ['note="bad token:" err=Error(401) password="hunter2"', 'hunter2'],
+      ['note="bad token:" tags=[prod] password="hunter2"', 'hunter2'],
+      ['note="bad token:" meta={a=1} password="hunter2"', 'hunter2'],
+      [`[{note="bad token:"}] , [${'0,'.repeat(140)}0], password="hunter2"`, 'hunter2'],
+      ['[{note="bad token:"}, {password="hunter2"}]', 'hunter2'],
+      ['[{note="bad token:"}] , status=401\npassword="hunter2"', 'hunter2'],
+      ['msg="bad token:" status=401\n{password="hunter2"}', 'hunter2'],
+      [
+        `level=warn msg="invalid token:" status=401\n${'x'.repeat(4200)}\nlevel=info password="hunter2"`,
+        'hunter2',
+      ],
+      [`note="bad token:" status=401 ${'x'.repeat(4200)} password="hunter2"`, 'hunter2'],
+      ["msg='unterminated password: ' a=b\ninfo=can't password='hunter2'", 'a=b'],
+      ['"invalid token:" password="hunter2"', 'hunter2'],
+      ["msg='pass', note='bad token:' password='hunter2'", 'hunter2'],
+    ] as const) {
+      expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+    expect(redactSensitive('note="bad token:" userSession="hunter2"')).toBe(
+      'note="bad token:" userSession="hunter2"'
+    );
+    expect(redactSensitive(`msg="bad token:" ${'a=1'.repeat(80)} ! k="x"`)).toContain('[secret]');
+    expect(redactSensitive(`msg="bad token:" ${'a='.repeat(60)} ! token="x"`)).toContain(
+      '[secret]'
+    );
+    expect(redactSensitive('password:\nvalue')).toBe('password:[secret]');
+    expect(redactSensitive('password\n: value')).toBe('password:[secret]');
+    expect(redactSensitive("users' password: ';s3cr3t!'")).toBe("users' password:[secret]");
+    expect(redactSensitive('He said "unterminated password: " hunter2"')).toBe(
+      'He said "unterminated password:[secret]'
+    );
+    expect(redactSensitive('{"error":"invalid \\"token\\":","password":"hunter2"}')).toBe(
+      '{"error":"invalid \\"token\\":","password":"[secret]"}'
+    );
+    expect(redactSensitive('{"error":"invalid \'token\':","password":"hunter2"}')).toBe(
+      '{"error":"invalid \'token\':","password":"[secret]"}'
+    );
+    expect(redactSensitive('passphrase=correct horse battery staple')).toBe('passphrase=[secret]');
+    expect(redactSensitive('credential=alpha beta; ok=1')).toBe('credential=[secret]; ok=1');
+    expect(redactSensitive('Authorization: Bearer\nmy-secret-token')).toBe(
+      'Authorization: Bearer [secret]'
+    );
+    expect(redactSensitive('\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"')).toBe(
+      '\\\\\\"password\\\\\\":\\\\\\"[secret]\\\\\\"'
+    );
+    expect(redactSensitive("\\'password\\':\\'hunter2\\'")).toBe("\\'password\\':\\'[secret]\\'");
   });
 
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {

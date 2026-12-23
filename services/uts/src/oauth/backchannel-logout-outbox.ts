@@ -2,7 +2,12 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { backchannelLogoutOutbox, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
-import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
+import type { ClientIdTokenAlg } from '../keys/ed25519';
+import {
+  asksUnservedIdTokenAlg,
+  backchannelLogoutUriOfDocument,
+  signedResponseAlgOfDocument,
+} from '../third-party/metadata';
 import type { LogoutTokenSignerAccess } from '../token/mint';
 import {
   type BackchannelLogoutOutcome,
@@ -46,6 +51,10 @@ export type ClaimedBackchannelLogout = {
   clientActive?: boolean;
   /** Current validated `backchannel_logout_uri` from the client's cached document, if active. */
   currentLogoutUri?: string | null;
+  /** The algorithm the client's cached document asks for now. */
+  signedResponseAlg?: ClientIdTokenAlg;
+  /** The client's cached document asks for an algorithm UTS does not serve. */
+  idTokenAlgUnserved?: boolean;
 };
 
 export type SettleBackchannelLogoutResult =
@@ -286,6 +295,7 @@ export async function claimDueBackchannelLogouts(
     const currentLogoutUri = clientActive
       ? backchannelLogoutUriOfDocument(row.client_document)
       : null;
+    const signedResponseAlg = signedResponseAlgOfDocument(row.client_document);
     return {
       id: row.id,
       claimId,
@@ -300,6 +310,8 @@ export async function claimDueBackchannelLogouts(
       createdAt: new Date(row.created_at),
       clientActive,
       currentLogoutUri,
+      ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
+      ...(asksUnservedIdTokenAlg(row.client_document) ? { idTokenAlgUnserved: true } : {}),
     };
   });
 }
@@ -474,6 +486,9 @@ function staleClientRefusal(row: ClaimedBackchannelLogout): BackchannelLogoutOut
   if (row.currentLogoutUri !== undefined && row.currentLogoutUri !== row.backchannelLogoutUri) {
     return { clientId: row.clientId, status: 'refused', reason: 'logout_uri_changed' };
   }
+  if (row.idTokenAlgUnserved === true) {
+    return { clientId: row.clientId, status: 'refused', reason: 'id_token_alg_unserved' };
+  }
   return null;
 }
 
@@ -547,6 +562,9 @@ export async function sweepBackchannelLogouts(
                 subject: row.subject,
                 sid: row.sid,
                 backchannelLogoutUri: row.backchannelLogoutUri,
+                ...(row.signedResponseAlg === undefined
+                  ? {}
+                  : { signedResponseAlg: row.signedResponseAlg }),
               },
               {
                 config: deps.config,

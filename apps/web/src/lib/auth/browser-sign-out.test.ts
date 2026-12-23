@@ -121,10 +121,24 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
   });
 
-  test('without a revocation only the NextAuth sign-out runs', async () => {
+  test('an unbound local sign-out revokes this browser without sending a second sign-out', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
     await signOutBrowser('nextauth', { callbackUrl: '/users/sign_in' });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(postedPaths()).toEqual([REVOKE]);
+    expect(signOutBodies()).toEqual([{ localOnly: true }]);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockSignOut).not.toHaveBeenCalled();
+  });
+
+  test('an unbound local sign-out with no live session still clears the NextAuth cookie', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({ revoked: false }, { headers: { 'x-kilo-session-cleared': '1' } })
+    );
+    await signOutBrowser('nextauth', { callbackUrl: '/users/sign_in' });
+    expect(postedPaths()).toEqual([REVOKE]);
+    expect(signOutBodies()).toEqual([{ localOnly: true }]);
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/users/sign_in' });
+    expect(assign).not.toHaveBeenCalled();
   });
 
   test('a bound local sign-out asks the route to clear only this browser', async () => {
@@ -768,6 +782,7 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
   });
 
   test('NextAuth mode keeps its own sign-out, with no admission', async () => {
+    fetchSpy.mockImplementation(async () => Response.json({ revoked: false }));
     const pendingSignOut = Promise.withResolvers<undefined>();
     mockSignOut.mockImplementationOnce(() => pendingSignOut.promise);
     const attempt = attemptFrom('nextauth');
@@ -779,7 +794,7 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     await expect(first).resolves.toBe(true);
 
     expect(mockSignOut.mock.calls).toEqual([[{ callbackUrl: '/a' }], [{ callbackUrl: '/b' }]]);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(mockToastError).not.toHaveBeenCalled();
   });
 });

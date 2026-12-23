@@ -70,13 +70,8 @@ external monitor bearer.
 
 ### Cloud agent dispatch health monitor
 
-Vercel production requires a `web:dispatch-health.read` STS token from the `web-health-check`
-Worker. The endpoint never reads the shared secret in production.
-
-Outside production, `CLOUD_AGENT_DISPATCH_HEALTH_SECRET` is the server-only credential for
-`GET /api/cloud-agent/dispatch-health`. [SECRET] Send it as `Authorization: Bearer <configured value>`.
-An unset or empty value disables access. For local monitor development, generate a separate value
-with `openssl rand -base64 32`; ordinary local startup does not require this credential.
+`GET /api/cloud-agent/dispatch-health` requires a `web:dispatch-health.read` STS token from the
+`web-health-check` Worker in every environment. No shared secret is configured or read.
 
 ### Model health monitor
 
@@ -1199,10 +1194,11 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `prod_TPwq581Bd634jF` | Production non-secret Vercel config for STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID. |
 | `STRIPE_TOP_UP_PRICE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `price_1RnCCOJ7A6SsvrfSd4kZhb2j` | Production non-secret Vercel config for STRIPE_TOP_UP_PRICE_ID. |
 | `STS_ENVIRONMENT` | `worker:ai-attribution`, `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:event-service`, `worker:git-token-service`, `worker:kilo-chat`, `worker:kiloclaw`, `worker:model-eval-ingest`, `worker:notifications`, `worker:o11y`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-ingest`, `worker:session-sync`, `worker:sts`, `worker:usage-ingest`, `worker:user-data-export`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`. |
-| `STS_ENVIRONMENT_GROUP_2` | `worker:cloud-agent-next-dev` (`STS_ENVIRONMENT`), `worker:o11y-local` (`STS_ENVIRONMENT`), `worker:sts-local` (`STS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`. |
-| `STS_ISSUER` | `worker:cloud-agent-next-dev`, `worker:o11y-local`, `worker:sts-local` | — | `http://localhost:8825` | Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`. |
+| `STS_ENVIRONMENT_GROUP_2` | `worker:ai-attribution-dev` (`STS_ENVIRONMENT`), `worker:cloud-agent-next-dev` (`STS_ENVIRONMENT`), `worker:o11y-local` (`STS_ENVIRONMENT`), `worker:sts-local` (`STS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`. |
+| `STS_ISSUER` | `worker:ai-attribution-dev`, `worker:cloud-agent-next-dev`, `worker:o11y-local`, `worker:sts-local` | — | `http://localhost:8825` | Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`. |
 | `STS_ISSUER_GROUP_2` | `worker:internal-read-proxy` (`STS_ISSUER`), `worker:sts` (`STS_ISSUER`) | — | `https://sts.kilo-sts.dev` | Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`. |
 | `STS_RESOURCE_ORIGIN` | `worker:ai-attribution` | — | `https://ai-attribution.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`. |
+| `STS_RESOURCE_ORIGIN_AI_ATTRIBUTION_DEV` | `worker:ai-attribution-dev` (`STS_RESOURCE_ORIGIN`) | — | `http://localhost:8787` | Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`. |
 | `STS_RESOURCE_ORIGIN_EVENT_SERVICE` | `worker:event-service` (`STS_RESOURCE_ORIGIN`) | — | `https://events.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`. |
 | `STS_RESOURCE_ORIGIN_GIT_TOKEN_SERVICE` | `worker:git-token-service` (`STS_RESOURCE_ORIGIN`) | — | `https://git-token-service.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`. |
 | `STS_RESOURCE_ORIGIN_KILOCLAW` | `worker:kiloclaw` (`STS_RESOURCE_ORIGIN`) | — | `https://claw.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`. |
@@ -1243,9 +1239,12 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_ENVIRONMENT_UTS_FEED_LOCAL` | `worker:uts-feed-local` (`UTS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_MAILGUN_DOMAIN` | `worker:uts` | — | `app.kilocode.ai` | Cloudflare Worker Wrangler non-secret variable `UTS_MAILGUN_DOMAIN`. |
 | `UTS_MAIL_FROM` | `worker:uts` | — | `Kilo Code <hi@app.kilocode.ai>` | Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`. |
+| `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE` | `worker:uts` | — | `on` | Enable UTS issuer support for MCP organization pending-interactions scope. |
+| `UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE` | `worker:uts` | — | `on` | Enable UTS issuer support for mobile organization pending-interactions scope. |
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | `worker:uts` | — | `observe` | Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`. |
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |
+| `UTS_WEB_AUTHORITY_HOLD` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority hold draining and writer fencing. |
 | `VERCEL_FIREWALL_OIDC_POLICY_ID` | `github:repo` | — | `pol_d0ece356-de3e-496a-8720-1692b9ae8ed3` | Vercel firewall OIDC policy identifier used by deploy workflows. |
 | `VERCEL_ORG_ID` | `github:repo` | — | `team_ItxRShuUkJaEd9GmXMEEgunb` | Vercel team ID for the Kilo organization. |
 | `VERCEL_PROJECT_ID` | `github:repo` | — | `prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg` | Default Vercel project ID used by deployment workflows. |

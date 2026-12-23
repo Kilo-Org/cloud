@@ -185,6 +185,11 @@ const nextConfig = {
         headers: [{ key: 'Content-Type', value: 'application/json' }],
       },
       {
+        // Extensionless AT Protocol DID document gets no inferred type; AT Protocol requires text/plain.
+        source: '/.well-known/atproto-did',
+        headers: [{ key: 'Content-Type', value: 'text/plain; charset=utf-8' }],
+      },
+      {
         source: '/api-docs/swagger-ui/:path*',
         headers: [
           {

@@ -51,6 +51,13 @@ afterEach(() => {
 });
 
 describe('POST /api/auth/verify-turnstile request body', () => {
+  it('rejects oversized JSON without asking Siteverify', async () => {
+    const response = await POST(createRequest(' '.repeat(8 * 1024) + '{"token":"fixture"}'));
+
+    expect(response.status).toBe(413);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it('returns 400 for malformed JSON body', async () => {
     const response = await POST(createRequest('not-json{'));
 

@@ -1,4 +1,4 @@
-import { brokerProofFromEnv } from '@kilocode/sts-contracts';
+import { brokerProofFromEnv, requireWorkerEnvironment } from '@kilocode/sts-contracts';
 import {
   webStsCredential,
   type WebInternalCredentialFailure,
@@ -17,23 +17,24 @@ export async function webInternalHeaders(
   url: string,
   options?: { ctx?: WaitUntilContext; signal?: AbortSignal }
 ): Promise<WebInternalHeadersResult> {
-  if (env.WORKER_ENV === 'development') {
-    return env.INTERNAL_API_SECRET && !options?.signal?.aborted
-      ? { kind: 'ok', headers: { 'X-Internal-Secret': env.INTERNAL_API_SECRET } }
-      : { kind: 'unavailable', reason: 'secret_missing' };
-  }
-  const credential = await webStsCredential(env, target, url, {
-    ...options,
-    brokerProof: brokerProofFromEnv(env, 'kiloclaw', 'production'),
-  });
+  const workerEnv = requireWorkerEnvironment(env.WORKER_ENV);
+  const credential = await webStsCredential(
+    workerEnv === 'development' ? { STS: env.STS, STS_ISSUER: env.STS_ISSUER } : { STS: env.STS },
+    target,
+    url,
+    {
+      ...options,
+      brokerProof: () => brokerProofFromEnv(env, 'kiloclaw', workerEnv),
+    }
+  );
   if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: credential.reason };
   return { kind: 'ok', headers: { [credential.header]: credential.value } };
 }
 
 /**
- * Callers can skip work before minting when neither STS nor a local secret is available.
+ * Callers can skip work before minting when STS is not bound.
  */
 export function hasWebInternalCredential(env: KiloClawEnv): boolean {
-  if (env.WORKER_ENV === 'development') return Boolean(env.INTERNAL_API_SECRET);
+  requireWorkerEnvironment(env.WORKER_ENV);
   return env.STS !== undefined;
 }

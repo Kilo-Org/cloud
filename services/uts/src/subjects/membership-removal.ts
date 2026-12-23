@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  isServiceAccountUserId,
   utsScopeEntry,
   webhookBotUserId,
 } from '@kilocode/uts-contracts';
@@ -42,6 +43,11 @@ import {
   pendingFlaggedBotKeys,
   revokePatsDeferred,
 } from './revoke-store';
+import {
+  revokeServiceAccountCredentials,
+  writeServiceAccountRevocations,
+  type RevokedServiceAccountCredentials,
+} from './service-account';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
 const operation = 'membership_sync';
@@ -143,6 +149,50 @@ export async function syncMembershipRemoval(
     orgId
   );
   if (!account) {
+    if (change === 'removed' && isServiceAccountUserId(subject)) {
+      const revoked = await revokeServiceAccountCredentials(
+        tx,
+        subject,
+        environment,
+        reason,
+        orgId
+      );
+      await writeServiceAccountRevocations(tx, revoked);
+      const changed =
+        revoked.revokedKeys.length > 0 ||
+        revoked.revokedPolicies.length > 0 ||
+        revoked.endedFamilies.length > 0 ||
+        revoked.consentIds.length > 0;
+      await writeAuditEvent(tx, {
+        environment,
+        accountId: subject,
+        type: 'ai.kilo.uts.org_member.removed',
+        classUid: 3001,
+        activityId: 99,
+        outcome: 'success',
+        actor: { kind: 'workload', id: workload },
+        attributes: {
+          operationId,
+          requestedBy: actor,
+          sourceVersion: version,
+          org: orgId,
+          revokedBotKeys: revoked.revokedKeys.length,
+          revokedOidcPolicies: revoked.revokedPolicies.length,
+          revokedGrants: revoked.endedFamilies.length,
+          revokedConsents: revoked.consentIds.length,
+        },
+      });
+      const feedEntries = await feedEntriesOfTransaction(tx);
+      await recordOperation(tx, operationId, operation, subject, version, feedEntries, {
+        ref,
+        recoveryRequired: false,
+      });
+      return settleSyncResult(
+        tx,
+        { subject, operationId, effectKind, effect },
+        { outcome: changed ? 'applied' : 'already_applied', feedEntries }
+      );
+    }
     // The account's deletion can arrive before its removal. The deletion flagged its bot keys but
     // could name no admin to notify, and its policies outlive both.
     const pending = await pendingFlaggedBotKeys(tx, subject, orgId);
@@ -179,6 +229,8 @@ export async function syncMembershipRemoval(
     retiredWorktreeGrants: 0,
     endedSidebarGrants: 0,
     revokedBotRuntimeDelegations: 0,
+    revokedBotKeys: 0,
+    revokedOidcPolicies: 0,
   };
   const systemAuditInput = (type: string, attributes: Record<string, unknown>) => ({
     environment,
@@ -199,8 +251,22 @@ export async function syncMembershipRemoval(
   const thirdPartyFeedIds: string[] = [];
   const workflowFeedIds: string[] = [];
   const runtimeLeaseIds: string[] = [];
+  let revokedServiceAccount: RevokedServiceAccountCredentials | null = null;
 
   if (change === 'removed') {
+    if (isServiceAccountUserId(subject)) {
+      revokedServiceAccount = await revokeServiceAccountCredentials(
+        tx,
+        subject,
+        environment,
+        reason,
+        orgId
+      );
+      counts.revokedBotKeys = revokedServiceAccount.revokedKeys.length;
+      counts.revokedOidcPolicies = revokedServiceAccount.revokedPolicies.length;
+      counts.revokedGrants += revokedServiceAccount.endedFamilies.length;
+      counts.revokedConsents += revokedServiceAccount.consentIds.length;
+    }
     patIds.push(...(await revokePatsDeferred(tx, subject, reason, environment, { orgId })));
     counts.revokedPats = patIds.length;
 
@@ -388,7 +454,7 @@ export async function syncMembershipRemoval(
         )
       )
       .returning({ id: consents.id });
-    counts.revokedConsents = revokedConsents.length;
+    counts.revokedConsents += revokedConsents.length;
 
     const policies = ciTrustPolicies;
     const revokedPolicies = await tx
@@ -504,19 +570,31 @@ export async function syncMembershipRemoval(
     // scope only elevated roles may use, and every sandbox grant in the organization.
     const w = workflowGrants;
     const demotedWorkflows = await tx
-      .select({ id: w.id, scopes: w.allowedScopes })
+      .select({
+        id: w.id,
+        scopes: w.allowedScopes,
+        principal: workSources.principal,
+        kind: workSources.kind,
+        parentGrantId: workSources.parentGrantId,
+      })
       .from(w)
+      .leftJoin(workSources, eq(workSources.grantId, w.id))
       .where(and(eq(w.accountId, subject), eq(w.orgId, orgId), eq(w.status, 'active')));
     const elevatedIds = demotedWorkflows
-      .filter(({ scopes }) =>
-        scopes.some(scope => {
-          const subjects = utsScopeEntry(scope)?.subjects;
-          return (
-            subjects?.kind === 'org_member' &&
-            subjects.roles !== 'any' &&
-            !subjects.roles.includes('member')
-          );
-        })
+      .filter(
+        ({ scopes, principal, kind, parentGrantId }) =>
+          principal === 'webhook_bot' ||
+          principal === 'security_actor' ||
+          kind === 'root' ||
+          parentGrantId != null ||
+          scopes.some(scope => {
+            const subjects = utsScopeEntry(scope)?.subjects;
+            return (
+              subjects?.kind === 'org_member' &&
+              subjects.roles !== 'any' &&
+              !subjects.roles.includes('member')
+            );
+          })
       )
       .map(row => row.id);
     const demotedIds: string[] = [];
@@ -583,6 +661,9 @@ export async function syncMembershipRemoval(
   if (thirdPartyFeedIds.length !== 0) {
     await recordThirdPartyFamilyRevocations(tx, thirdPartyFeedIds);
     await enqueueBackchannelLogoutsForFamilies(tx, thirdPartyFeedIds);
+  }
+  if (revokedServiceAccount !== null) {
+    await writeServiceAccountRevocations(tx, revokedServiceAccount);
   }
 
   if (change === 'removed') {

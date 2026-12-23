@@ -116,7 +116,7 @@ export function relaySignalsApl(
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
     `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
-    `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
+    `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost', 'audit_relay.dead_letter_archived', 'audit_relay.dead_letter_backup_held') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
   ].join(' ');
 }
 

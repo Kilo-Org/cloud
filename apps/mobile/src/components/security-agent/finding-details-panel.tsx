@@ -5,6 +5,7 @@ import {
   getSecurityDeadlinePresentation,
   getSupersedingFindingId,
   isSupersededFinding,
+  type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
 import { useRouter } from 'expo-router';
 import { ExternalLink, GitMerge } from '@/components/ui/icons';
@@ -54,7 +55,7 @@ const SEVERITY_KEYS = {
   high: 'securityAgent.sla.high',
   medium: 'securityAgent.sla.medium',
   low: 'securityAgent.sla.low',
-} satisfies Record<string, string>;
+} satisfies Record<SecuritySeverity, string>;
 
 const FINDING_STATUS_KEYS = {
   superseded: 'securityAgent.deadline.superseded',

@@ -14,6 +14,32 @@ const mockValidateOidc = vi.mocked(verifyOidcToken);
 const TEST_USER = 'user123';
 const TEST_SA_EMAIL = 'gmail-push@my-project.iam.gserviceaccount.com';
 
+function createMockStsBinding() {
+  return {
+    getBundle: vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'cloudflare-gmail-push',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-28T00:00:00.000Z',
+      secrets: {},
+      missing: ['INTERNAL_API_SECRET'],
+    })),
+    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: `minted-${scope}`,
+        jti: 'jti-gmail-push',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    })),
+  };
+}
+
 function createApp(
   kiloFetch?: (req: Request) => Promise<Response>,
   envOverrides: Partial<Omit<AppEnv, 'WORKER_ENV'>> & { WORKER_ENV?: string } = {}
@@ -33,13 +59,13 @@ function createApp(
 
   app.use('*', async (c, next) => {
     c.env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       KILOCLAW: { fetch: kiloFetch ?? defaultKiloFetch } as unknown as Fetcher,
       OIDC_AUDIENCE_BASE: 'https://example.test',
-      INTERNAL_API_SECRET: { get: () => Promise.resolve('test-internal-secret') },
+      STS: createMockStsBinding(),
       GMAIL_PUSH_QUEUE: mockQueue as unknown as Queue,
       IDEMPOTENCY: {} as unknown as DurableObjectNamespace,
-      // Local development reads the Secrets Store binding above.
-      WORKER_ENV: 'development',
+      WORKER_ENV: 'production',
       ...envOverrides,
     } as unknown as AppEnv;
     await next();
@@ -390,8 +416,7 @@ describe('POST /push/user/:userId in production', () => {
   /**
    * Production's `WORKER_ENV`, a broker whose bundle refuses `INTERNAL_API_SECRET` (any secret
    * read rejects, so a lookup proves the sender minted), a minter that issues or denies, and a
-   * legacy binding that must stay unread. The leftover sender switch points at the shared
-   * secret, to show production ignores it. A fresh binding per env keeps the token client's
+   * legacy binding that must stay unread. A fresh binding per env keeps the token client's
    * per-binding cache from leaking between cases.
    */
   function stsEnv(answer: 'issue' | 'deny' | 'unavailable' = 'issue') {
@@ -434,7 +459,6 @@ describe('POST /push/user/:userId in production', () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: 'production',
-      KILOCLAW_PLATFORM_AUTH: 'legacy',
       STS: { getBundle, mintTokens },
       INTERNAL_API_SECRET: { get: legacyGet },
     } as unknown as Partial<AppEnv>;
@@ -622,13 +646,14 @@ describe('POST /push/user/:userId in production', () => {
     }
   );
 
-  it('still acknowledges a 403 lookup in local development', async () => {
+  it('sends an STS bearer and acknowledges a 403 lookup in local development', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
-    const { app, mockQueue } = createApp(
-      () => Promise.resolve(new Response('Forbidden', { status: 403 })),
-      { WORKER_ENV: 'development' }
+    const kiloFetch = vi.fn((_req: Request) =>
+      Promise.resolve(new Response('Forbidden', { status: 403 }))
     );
+    const sts = stsEnv();
+    const { app, mockQueue } = createApp(kiloFetch, { ...sts.env, WORKER_ENV: 'development' });
 
     const res = await app.request(`/push/user/${TEST_USER}`, {
       method: 'POST',
@@ -638,11 +663,18 @@ describe('POST /push/user/:userId in production', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
+    expect(kiloFetch).toHaveBeenCalledOnce();
+    expect(kiloFetch.mock.calls[0][0].headers.get('authorization')).toBe(
+      'Bearer minted-kiloclaw:platform.gmail-oidc.read'
+    );
+    expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
+    expect(sts.getBundle).not.toHaveBeenCalled();
+    expect(sts.legacyGet).not.toHaveBeenCalled();
     expect(mockQueue.send).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'staging', 'sts'])(
-    'fails the push before any lookup or read under WORKER_ENV %j',
+  it.each([undefined, '', 'staging', 'sts', 'Production'])(
+    'fails closed before minting or lookup under WORKER_ENV %j',
     async environment => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
@@ -659,39 +691,11 @@ describe('POST /push/user/:userId in production', () => {
 
       // Hono's default handler answers 500, so Pub/Sub redelivers the push.
       expect(res.status).toBe(500);
-      expect(sts.getBundle).not.toHaveBeenCalled();
-      expect(sts.legacyGet).not.toHaveBeenCalled();
-      expect(kiloFetch).not.toHaveBeenCalled();
-      expect(mockValidateOidc).toHaveBeenCalledOnce();
-      expect(mockQueue.send).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([undefined, '', 'staging', 'sts', 'Production'])(
-    'fails closed before minting even with the STS sender switch under WORKER_ENV %j',
-    async environment => {
-      vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
-      const kiloFetch = vi.fn();
-      const sts = stsEnv();
-      const { app, mockQueue } = createApp(kiloFetch, {
-        ...sts.env,
-        WORKER_ENV: environment,
-        KILOCLAW_PLATFORM_AUTH: 'sts',
-      });
-
-      const res = await app.request(
-        `/push/user/${TEST_USER}`,
-        { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
-        undefined,
-        executionContext()
-      );
-
-      expect(res.status).toBe(500);
       expect(sts.mintTokens).not.toHaveBeenCalled();
       expect(sts.getBundle).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
       expect(kiloFetch).not.toHaveBeenCalled();
+      expect(mockValidateOidc).toHaveBeenCalledOnce();
       expect(mockQueue.send).not.toHaveBeenCalled();
     }
   );

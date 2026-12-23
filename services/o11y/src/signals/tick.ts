@@ -1,6 +1,7 @@
 /**
  * The scheduled signal tick: read state, read telemetry, evaluate the four
- * detectors, run episodes through the runner, persist the result.
+ * telemetry detectors (plus, once an hour completes, the stuck-job
+ * invariant), run episodes through the runner, persist the result.
  *
  * Fails closed at every step and never throws into the cron: a missing Axiom
  * token or an unreadable query leaves that detector's episodes untouched
@@ -33,6 +34,7 @@ import {
   type RefusalAggregate,
   type SignalFinding,
 } from './detectors';
+import { invariantHourStartMs, isInvariantCheckDue, runInvariantChecks } from './invariant-runner';
 import { isFailureStatus, isNotFoundOrMethodNotAllowed } from './noise-filters';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 // State shapes come from `./state-types`, and the Durable Object stub is loaded dynamically in
@@ -47,6 +49,7 @@ import {
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
   type ExtraRefusalSourceId,
+  type RefusalBaselineRecord,
   type RefusalKeySighting,
   type RefusalSourceId,
   type ServedRouteSighting,
@@ -92,13 +95,14 @@ export const DETECTORS: readonly DetectorId[] = [
   'repetition_loop',
   'new_refusal_reason',
   'release_delta',
+  'invariant',
 ];
 
 export function isSignalRunMinute(scheduledTimeMs: number): boolean {
   return new Date(scheduledTimeMs).getUTCMinutes() % SIGNAL_RUN_INTERVAL_MINUTES === 0;
 }
 
-export function isBaselineComplete(baseline: SignalBaselineRecord, nowMs: number): boolean {
+export function isBaselineComplete(baseline: RefusalBaselineRecord, nowMs: number): boolean {
   return (
     nowMs - baseline.startedAtMs >= BASELINE_MIN_MS &&
     baseline.backfilledFromMs <= baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS
@@ -153,7 +157,7 @@ export type SignalEvaluation = {
   /** Per query: `ok` or `unavailable:<reason>`, for the run log. */
   detectorStatus: Record<string, string>;
   /** Per-source refusal baselines for the additional sources; `vercel` is `baseline`. */
-  sourceBaselines: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
+  sourceBaselines: Partial<Record<RefusalSourceId, RefusalBaselineRecord>>;
   /** Per refusal source: `ok`, `unavailable` or `skipped`. */
   sourceStatus: Record<RefusalSourceId, string>;
   /** Refusal sources whose live read failed this run. */
@@ -180,23 +184,35 @@ export type SignalEvaluation = {
 export type EvaluateSignalsOptions = {
   /** Refusal sources to query; defaults to every source. */
   sources?: readonly RefusalSourceId[];
+  /** Run the hourly stuck-job invariant check when the current hour has not completed one. */
+  invariantsEnabled?: boolean;
 };
 
-function initialBaseline(nowMs: number): SignalBaselineRecord {
+function initialRefusalBaseline(nowMs: number): RefusalBaselineRecord {
   return { startedAtMs: nowMs, backfilledFromMs: nowMs, backfillFailures: 0 };
+}
+
+function initialBaseline(nowMs: number): SignalBaselineRecord {
+  return { ...initialRefusalBaseline(nowMs), lastInvariantCompletedHourMs: null };
 }
 
 function statusOf(result: AxiomQueryResult<unknown>): string {
   return result.status === 'ok' ? 'ok' : `unavailable:${result.reason}`;
 }
 
+/**
+ * Read every detector's telemetry and evaluate it against the stored history.
+ * The stuck-job invariant is opt-in so replay runs leave `invariant`
+ * unobserved: it runs only when the caller enables it and the current hour
+ * has not completed a check yet.
+ */
 type ExtraRefusalSourceResult = {
   source: ExtraRefusalSourceId;
   status: 'ok' | 'unavailable' | 'skipped';
   liveRows: RefusalAggregate[];
   backfillRows: RefusalAggregate[];
   backfillWindow: TelemetryWindow | null;
-  nextBaseline?: SignalBaselineRecord;
+  nextBaseline?: RefusalBaselineRecord;
   backfillStatus?: string;
   backfillGap?: {
     source: RefusalSourceId;
@@ -215,7 +231,7 @@ async function readExtraRefusalSource(args: {
   source: ExtraRefusalSourceId;
   client: AxiomClient;
   window: TelemetryWindow;
-  baseline: SignalBaselineRecord;
+  baseline: RefusalBaselineRecord;
   enabled: boolean;
 }): Promise<ExtraRefusalSourceResult> {
   const empty = {
@@ -308,7 +324,6 @@ async function readExtraRefusalSource(args: {
   }
 }
 
-/** Read every detector's telemetry and evaluate it against the stored history. */
 export async function evaluateSignals(
   client: AxiomClient,
   state: SignalStateSnapshot,
@@ -316,6 +331,7 @@ export async function evaluateSignals(
   options: EvaluateSignalsOptions = {}
 ): Promise<SignalEvaluation> {
   const enabledSources = new Set<RefusalSourceId>(options.sources ?? REFUSAL_SOURCE_IDS);
+  const invariantsEnabled = options.invariantsEnabled === true;
   const baseline = state.baseline ?? initialBaseline(nowMs);
   const historyTargetMs = baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
   const backfillWindow =
@@ -339,7 +355,7 @@ export async function evaluateSignals(
           source,
           client,
           window: refusalWindow,
-          baseline: state.sourceBaselines?.[source] ?? initialBaseline(nowMs),
+          baseline: state.sourceBaselines?.[source] ?? initialRefusalBaseline(nowMs),
           enabled: enabledSources.has(source),
         })
       ),
@@ -488,7 +504,8 @@ export async function evaluateSignals(
       evaluation.unavailableSources.add(result.source);
       continue;
     }
-    evaluation.sourceBaselines[result.source] = result.nextBaseline ?? initialBaseline(nowMs);
+    evaluation.sourceBaselines[result.source] =
+      result.nextBaseline ?? initialRefusalBaseline(nowMs);
     if (result.backfillGap !== undefined) {
       evaluation.sourceBackfillGaps = [
         ...(evaluation.sourceBackfillGaps ?? []),
@@ -648,6 +665,24 @@ export async function evaluateSignals(
     if (releaseStatus === 'ok') evaluation.observedDetectors.add('release_delta');
   }
 
+  if (invariantsEnabled && isInvariantCheckDue(baseline.lastInvariantCompletedHourMs, nowMs)) {
+    const invariants = await runInvariantChecks(client, nowMs);
+    evaluation.detectorStatus.invariant = invariants.status;
+    if (invariants.completed) {
+      // Prepend so the per-run cap never slices off the bounded hourly
+      // invariant findings behind a burst of telemetry findings while
+      // still marking this hour complete.
+      evaluation.findings.unshift(...invariants.findings);
+      if (invariants.findings.length >= MAX_FINDINGS_PER_DETECTOR) capped.add('invariant');
+      evaluation.observedDetectors.add('invariant');
+      // Only a completed check marks the hour done; an unavailable one
+      // retries on the next tick of the same hour.
+      evaluation.baseline = {
+        ...evaluation.baseline,
+        lastInvariantCompletedHourMs: invariantHourStartMs(nowMs),
+      };
+    }
+  }
   for (const detectorId of capped) {
     evaluation.observedDetectors.delete(detectorId);
     evaluation.detectorStatus[detectorId] = 'capped';
@@ -756,7 +791,8 @@ export async function runScheduledSignals(
       const evaluation = await evaluateSignals(
         createAxiomClient(fetchImpl, axiomToken),
         state,
-        nowMs
+        nowMs,
+        { invariantsEnabled: true }
       );
 
       let intakeToken: string | undefined;

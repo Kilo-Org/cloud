@@ -1,17 +1,36 @@
 import { runInDurableObject } from 'cloudflare:test';
-import { signerOfTokenKid, UtsPublicJwkSchema } from '@kilocode/uts-contracts';
+import {
+  signerOfPublicJwk,
+  signerOfTokenKid,
+  tokenKid,
+  UTS_LOGOUT_TOKEN_JWT_TYPE,
+  UtsPublicJwkSchema,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
-import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
+import {
+  calculateJwkThumbprint,
+  createLocalJWKSet,
+  decodeProtectedHeader,
+  exportJWK,
+  generateKeyPair,
+  jwtVerify,
+} from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
+import { PrivateJwkSchema } from '../../src/keys/ed25519';
+import { signerForGrant } from '../../src/keys/signer-choice';
 import {
   KID_REMOVAL_RECEIPT_MS,
+  OIDC_ES384_STATE_KEY,
+  OidcEs384StateSchema,
   SignerStateSchema,
+  type SignerState,
   type StoredSignerState,
 } from '../../src/keys/lifecycle';
 import { shake256 } from '../../src/keys/shake256';
+import { logoutTokenClaims, logoutTokenSignerAccess } from '../../src/token/mint';
 import { claims, keySet, resetSigner, restartSigner, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
@@ -27,18 +46,30 @@ async function storedState(): Promise<StoredSignerState> {
   );
 }
 
+async function storedOidcState(): Promise<SignerState> {
+  return await runInDurableObject(signer(), async (_instance, state) =>
+    OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY))
+  );
+}
+
 async function storedAlarm(): Promise<number | null> {
   return await runInDurableObject(signer(), (_instance, state) => state.storage.getAlarm());
 }
 
 /** The published keys over RPC, as a key-set shard reads them. */
 async function published() {
-  const result = await signer().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+  const result = await signer().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), {
+    oidcAlgs: true,
+  });
   if (result.status !== 'ok') throw new Error(`answered ${result.status}`);
   return result;
 }
 
-const publishedKids = async () => (await published()).keys.map(key => key.kid);
+const allPublishedKids = async () => (await published()).keys.map(key => key.kid);
+
+/** The published token kids; the `ES384` OIDC kids follow them in the answer. */
+const publishedKids = async () =>
+  (await allPublishedKids()).filter(kid => signerOfTokenKid(kid) !== null);
 
 /** Runs `step` inside the object as if the clock read `at`. */
 async function inObjectAt<R>(at: number, step: (instance: UtsSignerDO) => Promise<R>): Promise<R> {
@@ -103,14 +134,25 @@ afterEach(() => {
 });
 
 describe('signer keys', () => {
-  it('publishes a current and a next key under kids of this signer, without private parts', async () => {
+  it('publishes a current and a next token and OIDC key under kids of this signer, without private parts', async () => {
     const { signer: index, keys } = await published();
     expect(index).toBe(SIGNER);
-    expect(keys).toHaveLength(2);
+    expect(keys.map(key => key.alg)).toEqual(['ML-DSA-87', 'ML-DSA-87', 'ES384', 'ES384']);
     for (const key of keys) {
       expect(UtsPublicJwkSchema.parse(key)).toEqual(key);
-      expect(signerOfTokenKid(key.kid)).toBe(SIGNER);
+      expect(signerOfPublicJwk(key)).toBe(SIGNER);
       expect(Object.keys(key)).not.toContain('d');
+    }
+  });
+
+  it('publishes the token keys alone to a caller that does not ask for the OIDC keys', async () => {
+    const { keys } = await published();
+    const tokenKeys = keys.filter(key => key.kty !== 'EC');
+    expect(tokenKeys).toHaveLength(2);
+    for (const options of [undefined, {}, { oidcAlgs: false }]) {
+      expect(
+        await signer().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), options)
+      ).toEqual({ status: 'ok', signer: SIGNER, keys: tokenKeys });
     }
   });
 
@@ -198,7 +240,9 @@ describe('signer keys', () => {
     const id = env.UTS_SIGNER_DO.idFromString(signer().id.toString());
     await restartSigner(SIGNER);
     expect(
-      await env.UTS_SIGNER_DO.get(id).publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER))
+      await env.UTS_SIGNER_DO.get(id).publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), {
+        oidcAlgs: true,
+      })
     ).toEqual(before);
   });
 
@@ -366,6 +410,112 @@ describe('ID tokens', () => {
     );
   });
 
+  it('signs ID and Logout Tokens with ES384 under the separate OIDC key only when asked', async () => {
+    const { current } = await storedOidcState();
+    const verifyEs384 = async (token: string, typ: string) =>
+      await jwtVerify(token, createLocalJWKSet(await keySet()), {
+        issuer: config.endpoints.issuer,
+        audience: CLIENT_ID,
+        typ,
+        algorithms: ['ES384'],
+      });
+    const id = await signer().signIdToken(
+      idClaims({ at_hash: 'h'.repeat(32) }),
+      fixtureRpcAuth('signer', 'signIdToken', SIGNER),
+      { alg: 'ES384' }
+    );
+    if (id.status !== 'signed') throw new Error(`not signed: ${id.status}`);
+    expect(decodeProtectedHeader(id.token)).toEqual({ alg: 'ES384', typ: 'JWT', kid: current.kid });
+    await verifyEs384(id.token, 'JWT');
+
+    const logout = logoutTokenClaims(
+      config,
+      { clientId: CLIENT_ID, subject: 'user-test', sid: crypto.randomUUID() },
+      Math.floor(Date.now() / 1000)
+    );
+    const auth = fixtureRpcAuth('signer', 'signLogoutToken', SIGNER);
+    const signed = await signer().signLogoutToken(logout, auth, { alg: 'ES384' });
+    if (signed.status !== 'signed') throw new Error(`not signed: ${signed.status}`);
+    expect(signed.kid).toBe(current.kid);
+    await verifyEs384(signed.token, UTS_LOGOUT_TOKEN_JWT_TYPE);
+
+    // Without the option both keep the default key.
+    const defaultKid = (await storedState()).current.kid;
+    expect(await signer().signLogoutToken(logout, auth)).toMatchObject({ kid: defaultKid });
+    expect(
+      await signer().signIdToken(idClaims(), fixtureRpcAuth('signer', 'signIdToken', SIGNER), {})
+    ).toMatchObject({ kid: defaultKid });
+  });
+
+  it('refuses a token for a client that asked for ML-DSA-87 while its current key is EdDSA', async () => {
+    const idAuth = () => fixtureRpcAuth('signer', 'signIdToken', SIGNER);
+    const logoutAuth = () => fixtureRpcAuth('signer', 'signLogoutToken', SIGNER);
+    const logout = () =>
+      logoutTokenClaims(
+        config,
+        { clientId: CLIENT_ID, subject: 'user-test', sid: crypto.randomUUID() },
+        Math.floor(Date.now() / 1000)
+      );
+    const mlDsa = { alg: 'ML-DSA-87' } as const;
+    expect(await signer().signIdToken(idClaims(), idAuth(), mlDsa)).toMatchObject({
+      status: 'signed',
+    });
+
+    const state = await storedState();
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    const privateJwk = PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
+    if (privateJwk.kty !== 'OKP') throw new Error('expected an Ed25519 key');
+    const { kty, crv, x } = privateJwk;
+    const kid = tokenKid(SIGNER, await calculateJwkThumbprint({ kty, crv, x }));
+    const publicJwk = UtsPublicJwkSchema.parse({ kty, crv, x, kid, alg: 'EdDSA', use: 'sig' });
+    const draining = SignerStateSchema.parse({
+      ...state,
+      current: { kid, publicJwk, privateJwk, activatedAt: state.current.activatedAt },
+    });
+    await runInDurableObject(signer(), (_instance, object) =>
+      object.storage.put('signer-state', draining)
+    );
+    await restartSigner(SIGNER);
+
+    const combinedAuth = () => fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER);
+    const refused = { status: 'refused', reason: 'alg_mismatch' };
+    expect(await signer().signIdToken(idClaims(), idAuth(), mlDsa)).toEqual(refused);
+    expect(await signer().signLogoutToken(logout(), logoutAuth(), mlDsa)).toEqual(refused);
+    expect(
+      await signer().signManyWithIdToken([claims()], idBaseClaims(), combinedAuth(), mlDsa)
+    ).toEqual(refused);
+    // A client that names no algorithm still gets the draining key.
+    expect(await signer().signIdToken(idClaims(), idAuth())).toMatchObject({
+      status: 'signed',
+      kid,
+    });
+    expect(
+      await signer().signManyWithIdToken([claims()], idBaseClaims(), combinedAuth())
+    ).toMatchObject({ status: 'signed', kid });
+    // The mint answers a retryable failure, never the EdDSA token.
+    const claimSet = logout();
+    if (claimSet === null) throw new Error('no logout claims');
+    let sid: string;
+    do sid = crypto.randomUUID();
+    while (signerForGrant(sid) !== SIGNER);
+    expect(await logoutTokenSignerAccess(env, config)({ ...claimSet, sid }, mlDsa)).toEqual({
+      status: 'unavailable',
+    });
+  });
+
+  it('refuses the same claim sets under ES384', async () => {
+    const auth = fixtureRpcAuth('signer', 'signIdToken', SIGNER);
+    expect(await signer().signIdToken(claims(), auth, { alg: 'ES384' })).toEqual({
+      status: 'refused',
+      reason: 'invalid_claims',
+    });
+    expect(
+      await signer().signIdToken(idClaims({ iss: 'https://uts.kiloapps.io' }), auth, {
+        alg: 'ES384',
+      })
+    ).toEqual({ status: 'refused', reason: 'issuer_mismatch' });
+  });
+
   it('signs an ID token without nonce or email', async () => {
     const result = await signer().signIdToken(
       idClaims({ nonce: undefined, email: undefined, email_verified: undefined }),
@@ -496,6 +646,38 @@ describe('ID tokens', () => {
     expect(payload).not.toHaveProperty('env');
   });
 
+  it('signs access tokens under the token key and an ES384 ID token under the OIDC key in one RPC', async () => {
+    const result = await signer().signManyWithIdToken(
+      [claims({ scope: 'gateway:models.read' })],
+      idBaseClaims(),
+      fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER),
+      { alg: 'ES384' }
+    );
+    if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
+    const tokenKey = (await storedState()).current;
+    const oidcKey = (await storedOidcState()).current;
+    expect(result.kid).toBe(tokenKey.kid);
+    expect(decodeProtectedHeader(result.tokens[0])).toMatchObject({
+      alg: 'ML-DSA-87',
+      kid: tokenKey.kid,
+    });
+    expect(decodeProtectedHeader(result.idToken)).toEqual({
+      alg: 'ES384',
+      typ: 'JWT',
+      kid: oidcKey.kid,
+    });
+    const { payload } = await jwtVerify(result.idToken, createLocalJWKSet(await keySet()), {
+      issuer: config.endpoints.issuer,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ES384'],
+    });
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-384', new TextEncoder().encode(result.tokens[0]))
+    );
+    expect(payload.at_hash).toBe(Buffer.from(digest.subarray(0, 24)).toString('base64url'));
+  });
+
   it('refuses an entire combined batch when either an access-token or ID-token claim set is invalid', async () => {
     const auth = fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER);
     expect(
@@ -553,6 +735,24 @@ describe('rotation', () => {
     expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW + DAY)).toBe(t0 + 60 * DAY);
   });
 
+  it('rotates the OIDC keys by the same alarm and signs under the new key', async () => {
+    const start = await storedOidcState();
+    await alarmAt(start.next.activatesAt);
+    const rotated = await storedOidcState();
+    expect(rotated.current.kid).toBe(start.next.kid);
+    expect((await allPublishedKids()).filter(kid => signerOfTokenKid(kid) === null)).toEqual([
+      rotated.current.kid,
+      rotated.next.kid,
+      start.current.kid,
+    ]);
+    const signed = await signer().signIdToken(
+      idClaims({ at_hash: 'h'.repeat(32) }),
+      fixtureRpcAuth('signer', 'signIdToken', SIGNER),
+      { alg: 'ES384' }
+    );
+    expect(signed).toMatchObject({ status: 'signed', kid: start.next.kid });
+  });
+
   it('applies a change whose alarm never ran at the next call, and stores the following alarm', async () => {
     const start = await storedState();
     const overdue = start.current.activatedAt + 30 * DAY + 1;
@@ -564,6 +764,21 @@ describe('rotation', () => {
     const after = await storedState();
     expect(after.current.kid).toBe(start.next.kid);
     expect(await storedAlarm()).toBe(overdue + RETIRED_WINDOW);
+  });
+
+  it('rotates first when an overdue next key is removed, so the expired key stops signing', async () => {
+    const start = await storedState();
+    const overdue = start.next.activatesAt + 1;
+    const removed = await inObjectAt(
+      overdue,
+      async instance =>
+        await instance.removeKid(start.next.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    );
+    expect(removed).toMatchObject({ status: 'removed', removal: { kid: start.next.kid } });
+    const after = await storedState();
+    expect([start.current.kid, start.next.kid]).not.toContain(after.current.kid);
+    expect(after.current.activatedAt).toBe(overdue);
+    expect(after.retired.map(key => key.kid)).toEqual([start.current.kid]);
   });
 
   it('signs under the next key when the rotation is overdue at signing time', async () => {
@@ -961,7 +1176,9 @@ describe('emergency removal', () => {
     expect(retainedUntil - first.removal.revokeUntil).toBe(KID_REMOVAL_RECEIPT_MS - RETIRED_WINDOW);
     const following = await alarmAt(retainedUntil);
     expect((await storedState()).removed).toEqual([]);
-    expect(following).toBe((await storedState()).next.activatesAt);
+    expect(following).toBe(
+      Math.min((await storedState()).next.activatesAt, (await storedOidcState()).next.activatesAt)
+    );
     expect(
       await signer().removeKid(start.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
     ).toEqual({ status: 'unknown_kid' });

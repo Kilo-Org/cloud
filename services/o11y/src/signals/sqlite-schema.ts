@@ -43,6 +43,11 @@ export const signalBaseline = sqliteTable('signal_baseline', {
   backfilled_from_ms: integer('backfilled_from_ms').notNull(),
   /** Consecutive failed reads of the next backfill slice; the slice is skipped at the limit. */
   backfill_failures: integer('backfill_failures').notNull().default(0),
+  /**
+   * Start (epoch ms) of the last UTC hour whose invariant check completed.
+   * Null until the first check completes; an unavailable check never writes it.
+   */
+  last_invariant_completed_hour_ms: integer('last_invariant_completed_hour_ms'),
 });
 
 /** The one run allowed to dispatch and commit: an overlapping tick finds the lease held and stops. */

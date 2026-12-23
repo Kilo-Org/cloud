@@ -2256,8 +2256,18 @@ describe('device verification page', () => {
         expiresAt: now + 60_000,
       },
     ];
+    const familyEntry = {
+      kind: 'third_party_family' as const,
+      id: crypto.randomUUID(),
+      revokedBefore: null,
+      revokedAt: now,
+      expiresAt: now + 60_000,
+    };
     const store = fakeSignIn({
-      endSession: async () => ({ feedEntries: entries, targets: [] }),
+      endSession: async () => ({
+        feedEntries: [...entries, familyEntry],
+        targets: [],
+      }),
     });
     const { publish, batches } = recordingPublisher();
     const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
@@ -2275,7 +2285,7 @@ describe('device verification page', () => {
     expect(store.calls).toEqual([
       { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
     ]);
-    expect(batches).toEqual([entries]);
+    expect(batches).toEqual([[...entries, familyEntry]]);
   });
 
   it('does not sign out a different issuer session from a stale approval page', async () => {

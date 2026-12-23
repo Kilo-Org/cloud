@@ -1046,7 +1046,7 @@ describe('POST /api/auth/native/token', () => {
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
     });
 
-    it('returns the pending link object on an eligible DIFFERENT-OAUTH', async () => {
+    it('offers the same sign-in controls before proving ownership of the target account', async () => {
       mockCreateOrUpdateUser.mockResolvedValue({
         success: false,
         error: 'DIFFERENT-OAUTH',
@@ -1078,12 +1078,12 @@ describe('POST /api/auth/native/token', () => {
           token: 'pending-secret',
           provider: 'email',
           email: 'pending@example.com',
-          methods: ['google'],
+          methods: ['apple', 'google', 'passkey', 'email', 'github'],
           emailCode: true,
           expiresAt: '2026-01-01T00:15:00.000Z',
         },
       });
-      expect(mockGetPendingLinkMethods).toHaveBeenCalledWith('user-1', 'email');
+      expect(mockGetPendingLinkMethods).not.toHaveBeenCalled();
     });
 
     it('adds the pending link result to a successful sign-in that carried a token', async () => {

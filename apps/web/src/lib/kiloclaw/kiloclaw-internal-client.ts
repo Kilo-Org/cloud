@@ -7,7 +7,6 @@ import type {
 } from '@kilocode/worker-utils';
 import { STS_KILOCLAW_PLATFORM_WEB_CALL } from '@kilocode/sts-contracts/scopes';
 import { KILOCLAW_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -139,6 +138,7 @@ export class KiloClawInternalClient {
     ctx?: RequestContext
   ): Promise<Response> {
     const sender = resolveServiceSenderAuth({
+      auth: 'sts',
       url: KILOCLAW_API_URL,
       productionOrigin: KILOCLAW_PRODUCTION_ORIGIN,
       runtime: process.env,
@@ -149,13 +149,6 @@ export class KiloClawInternalClient {
       variable: 'KILOCLAW_API_URL',
       label: 'KiloClaw internal client',
       request: STS_KILOCLAW_PLATFORM_WEB_CALL,
-      legacyHeaders: async () => {
-        const secret = await readInternalApiSecret();
-        if (!secret) {
-          throw new Error('INTERNAL_API_SECRET is not configured');
-        }
-        return { 'x-internal-api-key': secret };
-      },
     });
     const baseUrl =
       sender.kind === 'sts' && sender.environment === 'production'

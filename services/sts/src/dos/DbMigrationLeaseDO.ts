@@ -106,8 +106,8 @@ type PendingDrop = z.infer<typeof PendingDropSchema>;
  * DO KV key holding the grant snapshot of a newly active lease, by row slot: the identity, TTL and
  * (operator only) statement timeout the lease was issued under. The alarm compares the snapshot
  * against the compiled policy so narrowing a grant revokes live leases early, while a widening
- * identity edit (adding an allowed ref, event or workflow) leaves them alone. Rows issued before
- * snapshots existed hold none and are judged on policy, grant and target alone.
+ * identity edit (adding an allowed ref, event or workflow) leaves them alone. A missing or
+ * unreadable snapshot fails closed and revokes the lease.
  */
 const GRANT_SNAPSHOT_KEY_PREFIX = 'db-migration-lease:grant:';
 
@@ -839,8 +839,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
 
     // The snapshot goes in before the row turns active: a snapshot on a still-pending row is
     // harmless (the sweep scans active rows only), whereas an active row without one would be
-    // indistinguishable from a pre-snapshot legacy row and skip the narrowing checks. If this
-    // put throws, the row stays pending and the alarm's late path drops the created role.
+    // revoked on the next alarm. If this put throws, the row stays pending and the alarm's late
+    // path drops the created role.
     this.ctx.storage.kv.put(this.#grantSnapshotKey(slot), {
       // A copy: storage must not alias the live compiled policy object this process may
       // later swap or mutate, or the comparison would judge the lease against itself.
@@ -1244,19 +1244,21 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
   }
 
   /**
-   * The snapshot this slot was issued under: `null` for a row issued before snapshots existed
-   * (judged on policy, grant and target alone), or `'unreadable'` when a present entry no
-   * longer parses, which fails closed and revokes the lease.
+   * The snapshot this slot was issued under, or `null` when missing or unreadable (both fail
+   * closed and revoke the lease).
    */
-  #grantSnapshotFor(slot: number): GrantSnapshot | null | 'unreadable' {
+  #grantSnapshotFor(slot: number): GrantSnapshot | null {
     const raw: unknown = this.ctx.storage.kv.get(this.#grantSnapshotKey(slot));
-    if (raw === undefined) return null;
+    if (raw === undefined) {
+      console.error('sts: db migration lease grant snapshot is missing; it revokes the lease');
+      return null;
+    }
     const parsed = GrantSnapshotSchema.safeParse(raw);
     if (!parsed.success) {
       console.error('sts: db migration lease grant snapshot is unreadable; it revokes the lease', {
         reason: errorName(parsed.error),
       });
-      return 'unreadable';
+      return null;
     }
     return parsed.data;
   }
@@ -1305,15 +1307,14 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       const withdrawn =
         entry === null ||
         entry.grant.target !== row.target ||
-        snapshot === 'unreadable' ||
-        (snapshot !== null &&
-          (!currentIdentityAdmitsIssued(entry.identity, snapshot.identity) ||
-            snapshot.ttlSeconds > entry.grant.ttlSeconds ||
-            !isValidDbOperatorStatementTimeoutForTarget(
-              entry.grant.target,
-              snapshot.statementTimeoutMs,
-              entry.grant.maxStatementTimeoutMs
-            )));
+        snapshot === null ||
+        !currentIdentityAdmitsIssued(entry.identity, snapshot.identity) ||
+        snapshot.ttlSeconds > entry.grant.ttlSeconds ||
+        !isValidDbOperatorStatementTimeoutForTarget(
+          entry.grant.target,
+          snapshot.statementTimeoutMs,
+          entry.grant.maxStatementTimeoutMs
+        );
       if (!withdrawn) continue;
       console.warn('sts: db migration lease owed for drop; its grant was withdrawn or narrowed', {
         workload: row.workload,

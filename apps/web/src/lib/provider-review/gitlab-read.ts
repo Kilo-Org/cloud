@@ -61,6 +61,8 @@ const INBOX_PAGE_READS_PER_LOAD = 5;
  * while a hostile instance still cannot stream pages forever.
  */
 const MAX_SUMMARY_DIFFSTAT_PAGES = 20;
+/** How many diff pages the summary walk may keep in flight at once. */
+const SUMMARY_DIFF_PAGE_CONCURRENCY = 4;
 /** The MR-pipeline page bound for the checks list, same bounded-walk rule. */
 const MAX_CHECK_PAGES = 20;
 
@@ -208,7 +210,7 @@ export async function getMergeRequest(
 ): Promise<ProviderPrSummary> {
   const access = await authorizeProject(owner, projectPath, instanceHint);
   try {
-    const [detail, headSha] = await Promise.all([
+    const [detail, headSha, firstDiffPage] = await Promise.all([
       fetchGitLabMergeRequest({
         accessToken: access.accessToken,
         projectId: access.projectPath,
@@ -216,6 +218,7 @@ export async function getMergeRequest(
         instanceUrl: access.instanceUrl,
       }),
       getMRHeadCommit(access.accessToken, access.projectPath, mrIid, access.instanceUrl),
+      fetchDiffPage(access, mrIid, 1),
     ]);
     // Counts come from the diffs. Fold every page GitLab will serve — it caps
     // a merge request's diff collection at the project's `diff_max_files`
@@ -226,15 +229,37 @@ export async function getMergeRequest(
     let diffFileCount = 0;
     let additions = 0;
     let deletions = 0;
-    for (let page = 1; page <= MAX_SUMMARY_DIFFSTAT_PAGES; page++) {
-      const diffs = await fetchDiffPage(access, mrIid, page);
+    const foldPage = (diffs: GitLabDiff[]) => {
       for (const file of diffs) {
         const counts = diffLineCounts(file.diff ?? '');
         additions += counts.additions;
         deletions += counts.deletions;
       }
       diffFileCount += diffs.length;
-      if (diffs.length < GITLAB_PAGE_SIZE) break;
+    };
+    foldPage(firstDiffPage);
+    if (firstDiffPage.length >= GITLAB_PAGE_SIZE) {
+      const pending = new Map<number, Promise<GitLabDiff[]>>();
+      let nextPageToFetch = 2;
+      for (let page = 2; page <= MAX_SUMMARY_DIFFSTAT_PAGES; page += 1) {
+        while (
+          nextPageToFetch <= MAX_SUMMARY_DIFFSTAT_PAGES &&
+          pending.size < SUMMARY_DIFF_PAGE_CONCURRENCY
+        ) {
+          const nextPage = nextPageToFetch++;
+          const promise = fetchDiffPage(access, mrIid, nextPage);
+          // A page past the short page that ended the walk is never awaited.
+          // Mark its rejection handled while preserving it for an awaited turn.
+          void promise.catch(() => undefined);
+          pending.set(nextPage, promise);
+        }
+        const pagePromise = pending.get(page);
+        if (pagePromise === undefined) break;
+        pending.delete(page);
+        const diffs = await pagePromise;
+        foldPage(diffs);
+        if (diffs.length < GITLAB_PAGE_SIZE) break;
+      }
     }
     // Prefer the MR's own total: the diff walk is capped even after the page
     // bound is raised, and `changes_count` covers every file GitLab counted.
@@ -610,34 +635,33 @@ export async function getMergeState(
 ): Promise<ProviderPrMergeState> {
   const access = await authorizeProject(owner, projectPath, instanceHint);
   try {
-    const mr = await fetchGitLabMergeRequest({
-      accessToken: access.accessToken,
-      projectId: access.projectPath,
-      mrIid,
-      instanceUrl: access.instanceUrl,
-    });
-    const settings = await requestGitLabJson<GitLabProjectSettings>(
+    const approvalsPromise = requestGitLabJson<GitLabApprovals>(
       access,
-      `/api/v4/projects/${projectSegment(access)}`
-    );
+      `/api/v4/projects/${projectSegment(access)}/merge_requests/${mrIid}/approvals`
+    ).catch(error => {
+      // Free/self-managed plans answer 404 when no approval rules exist —
+      // that means no approval gate, not a missing merge request.
+      if (error instanceof GitLabReviewError && error.kind === 'not_found') return null;
+      throw error;
+    });
+    const [mr, settings, approvals] = await Promise.all([
+      fetchGitLabMergeRequest({
+        accessToken: access.accessToken,
+        projectId: access.projectPath,
+        mrIid,
+        instanceUrl: access.instanceUrl,
+      }),
+      requestGitLabJson<GitLabProjectSettings>(
+        access,
+        `/api/v4/projects/${projectSegment(access)}`
+      ),
+      approvalsPromise,
+    ]);
     const pipelineMustSucceed = settings.only_allow_merge_if_pipeline_succeeds === true;
     const discussionsMustBeResolved =
       settings.only_allow_merge_if_all_discussions_are_resolved === true;
-
-    let approvalsRequired = 0;
-    let approvalsLeft = 0;
-    try {
-      const approvals = await requestGitLabJson<GitLabApprovals>(
-        access,
-        `/api/v4/projects/${projectSegment(access)}/merge_requests/${mrIid}/approvals`
-      );
-      approvalsRequired = approvals.approvals_required ?? 0;
-      approvalsLeft = approvals.approvals_left ?? 0;
-    } catch (error) {
-      // Free/self-managed plans answer 404 when no approval rules exist —
-      // that means no approval gate, not a missing merge request.
-      if (!(error instanceof GitLabReviewError) || error.kind !== 'not_found') throw error;
-    }
+    const approvalsRequired = approvals?.approvals_required ?? 0;
+    const approvalsLeft = approvals?.approvals_left ?? 0;
 
     const conflicts = mr.has_conflicts === true || mr.merge_status === 'cannot_be_merged';
     const blockedReasons: ProviderPrMergeBlockedReason[] = [];

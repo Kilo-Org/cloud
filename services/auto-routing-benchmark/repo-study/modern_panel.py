@@ -30,6 +30,9 @@ POOL_PROVENANCE = {"author": "FreshPanelResearch source research, narrowed by Mo
 MAX_EXTRACT_FILE_BYTES = 512 * 1024 ** 2
 MAX_EXTRACT_TOTAL_BYTES = 2 * 1024 ** 3
 MAX_EXTRACT_FILES = 200000
+MAX_CURRENT_ATTEMPTS = 2
+MAX_SMOKE_ATTEMPTS = 8
+RETRY_POLICY = f"At most {'two' if MAX_CURRENT_ATTEMPTS == 2 else MAX_CURRENT_ATTEMPTS} current-code attempts; only recognised PRE-TEST connection/Docker-5xx/HTTP-timeout errors retry. Semantic failures or inconsistent gold grades require a new manifest, never a retry. Superseded infrastructure attempts remain recorded but do not veto a real source-code fix."
 
 
 def implementation_hashes():
@@ -549,7 +552,7 @@ def current_attempts_valid(attempts, *, context=None):
     if any(item.get("semantic_failures") for item in attempts):
         return False
     current = [item for item in attempts if item.get("implementation_hashes") == context.implementation_hashes()]
-    return bool(current) and len(current) <= 2 and current[-1].get("eligible") is True and not current[-1].get("errors") and not current[-1].get("semantic_failures") and all(item.get("retryable_pretest_failure") is True and not item.get("semantic_failures") and bool(item.get("errors")) and all(error.get("retryable_pretest") is True and error.get("test_started") is False for error in item["errors"]) for item in current[:-1])
+    return bool(current) and len(current) <= MAX_CURRENT_ATTEMPTS and current[-1].get("eligible") is True and not current[-1].get("errors") and not current[-1].get("semantic_failures") and all(item.get("retryable_pretest_failure") is True and not item.get("semantic_failures") and bool(item.get("errors")) and all(error.get("retryable_pretest") is True and error.get("test_started") is False for error in item["errors"]) for item in current[:-1])
 
 
 def validate(out, ids, *, context=None):
@@ -563,7 +566,7 @@ def validate(out, ids, *, context=None):
         if any(item.get("semantic_failures") for item in attempts):
             failed.append(task["instance_id"])
             continue
-        while len(current) < 2 and (not current or current[-1].get("retryable_pretest_failure") is True):
+        while len(current) < MAX_CURRENT_ATTEMPTS and (not current or current[-1].get("retryable_pretest_failure") is True):
             attempt = {"number": len(attempts) + 1, "version_attempt": len(current) + 1, "receipts": {}, "errors": [], "semantic_failures": [], "implementation_hashes": context.implementation_hashes(), "eligible": False, "retryable_pretest_failure": False}
             attempts.append(attempt)
             current.append(attempt)
@@ -590,7 +593,7 @@ def validate(out, ids, *, context=None):
                 attempt["semantic_failures"].append("inconsistent_repeated_grades")
             image_path = out / "images" / f"{task['instance_id']}.json"
             image_id = study.load(image_path)["id"] if image_path.exists() else None
-            private_save(path, {"eligible": context.current_attempts_valid(attempts), "fixture_sha256": study.digest(task), "image_id": image_id, "receipts": attempt["receipts"], "attempts": attempts, "retry_policy": "At most two current-code attempts; only recognised PRE-TEST connection/Docker-5xx/HTTP-timeout errors retry. Semantic failures or inconsistent gold grades require a new manifest, never a retry. Superseded infrastructure attempts remain recorded but do not veto a real source-code fix."})
+            private_save(path, {"eligible": context.current_attempts_valid(attempts), "fixture_sha256": study.digest(task), "image_id": image_id, "receipts": attempt["receipts"], "attempts": attempts, "retry_policy": RETRY_POLICY})
         if not context.current_attempts_valid(attempts):
             failed.append(task["instance_id"])
     if failed:
@@ -1166,7 +1169,7 @@ def runtime_smoke(out, task, container, *, context=None):
         private_save(out / "runtime-logs" / task["instance_id"] / "smoke.json", proof)
         if valid:
             return proof
-        if not not_collected or len(attempts) >= 8:
+        if not not_collected or len(attempts) >= MAX_SMOKE_ATTEMPTS:
             raise RuntimeError("Retained-node proof failed; actual failed tests are never replaced by an easier test")
     private_save(out / "runtime-logs" / task["instance_id"] / "smoke.json", {"import": import_report, "attempts": attempts, "skipped": skipped, "valid": False, "reason": "no_retained_base_test_node"})
     raise RuntimeError("No retained PASS_TO_PASS node could be proved present in the unchanged base snapshot")
@@ -1176,7 +1179,7 @@ def runtime_smoke_valid(task, smoke):
     imported = smoke.get("import", {})
     origins = imported.get("origins", [])
     attempts = smoke.get("attempts", [])
-    if not attempts or len(attempts) > 8 or any(not attempt.get("not_present_at_base") for attempt in attempts[:-1]) or attempts[-1].get("node") != smoke.get("retained_node") or attempts[-1].get("status") != smoke.get("retained_status"):
+    if not attempts or len(attempts) > MAX_SMOKE_ATTEMPTS or any(not attempt.get("not_present_at_base") for attempt in attempts[:-1]) or attempts[-1].get("node") != smoke.get("retained_node") or attempts[-1].get("status") != smoke.get("retained_status"):
         return False
     return smoke.get("valid") is True and smoke.get("retained_node") in task["PASS_TO_PASS"] and smoke.get("retained_status") in {"PASSED", "XFAIL"} and smoke.get("timed_out") is False and bool(smoke.get("output_sha256")) and imported.get("valid") is True and bool(origins) and all(Path(path).is_relative_to("/testbed") for path in origins) and all(item.get("base_source") is True and Path(item["source_root"]).is_relative_to("/testbed") for item in imported.get("distributions", []))
 

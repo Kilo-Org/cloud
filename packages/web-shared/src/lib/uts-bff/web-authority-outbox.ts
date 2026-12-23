@@ -6,6 +6,7 @@ import {
   ensurableInternalBotAccount,
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_ACCOUNT_IDS,
+  SERVICE_ACCOUNT_USER_ID_PREFIX,
   UTS_MEMBERSHIP_NOTIFY_MAX,
 } from '@kilocode/uts-contracts';
 import {
@@ -58,6 +59,20 @@ const directLifecycleRevokeBotSubject = sql`(
   u.is_bot AND starts_with(u.id, 'bot-internal-')
     AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
 ) OR ${provisionedInternalBotSubject}`;
+const managedServiceAccountSubject = sql`u.is_bot AND starts_with(u.id, ${SERVICE_ACCOUNT_USER_ID_PREFIX})`;
+const directLifecycleOperation = sql`(
+  ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed)
+  OR ((${managedServiceAccountSubject}) AND batch.service_account_lifecycle_allowed)
+  OR (batch.terminal AND NOT coalesce((${managedServiceAccountSubject}), false) AND (
+    EXISTS (
+      SELECT 1 FROM ${uts_web_authority_versions} v
+      WHERE v.stream = 'user' AND v.subject = batch.subject
+    ) OR EXISTS (
+      SELECT 1 FROM ${uts_web_authority_outbox} o
+      WHERE o.stream = 'user' AND o.subject = batch.subject
+    )
+  ))
+)`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -718,6 +733,9 @@ async function enqueue(
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates,
         bool_and(kind = 'revoke') AS lifecycle_revoke_allowed,
+        bool_and(
+          (kind = 'revoke' AND NOT terminal) OR kind IN ('unblock', 'membership-removed')
+        ) AS service_account_lifecycle_allowed,
         -- A batch that unblocks reserves one further version for the mirror snapshot the copy
         -- mark below queues: the snapshot carries versions.source_version, so the explicit
         -- unblock subject operation always lands strictly before the blocked-to-active
@@ -732,30 +750,11 @@ async function enqueue(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
       ) AS source_version, (${copySubject}) AS copy_subject,
-        ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
-          OR batch.terminal AND (
-            EXISTS (
-              SELECT 1 FROM ${uts_web_authority_versions} v
-              WHERE v.stream = 'user' AND v.subject = batch.subject
-            ) OR EXISTS (
-              SELECT 1 FROM ${uts_web_authority_outbox} o
-              WHERE o.stream = 'user' AND o.subject = batch.subject
-            )
-          )) AS direct_lifecycle_op
+        ${directLifecycleOperation} AS direct_lifecycle_op
       FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
-      WHERE (${copySubject})
-        OR ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
-          OR batch.terminal AND (
-            EXISTS (
-              SELECT 1 FROM ${uts_web_authority_versions} v
-              WHERE v.stream = 'user' AND v.subject = batch.subject
-            ) OR EXISTS (
-              SELECT 1 FROM ${uts_web_authority_outbox} o
-              WHERE o.stream = 'user' AND o.subject = batch.subject
-            )
-          ))
+      WHERE (${copySubject}) OR ${directLifecycleOperation}
     ), seed_lookup AS (
       -- Index seed once by subject so conflict updates are lookups instead of rescanning the
       -- materialized seed CTE for every conflicting row.

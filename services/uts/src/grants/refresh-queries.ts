@@ -1,6 +1,7 @@
 import {
   UTS_MAX_TOKENS_PER_CALL,
   type UtsOrgRole,
+  grantCoversScope,
   isOidcScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -123,7 +124,7 @@ export function selectTokenScopes(
     return { outcome: 'invalid_scope' };
   }
   if (
-    chosen.some(scope => !allowed.includes(scope)) ||
+    chosen.some(scope => !grantCoversScope(allowed, scope)) ||
     (role !== undefined && !roleAllowsScopes(chosen, role))
   ) {
     return { outcome: 'invalid_scope' };

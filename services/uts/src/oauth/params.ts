@@ -1,4 +1,5 @@
 import {
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ACR_VALUES,
   UTS_MAX_TOKENS_PER_CALL,
   UtsScopeSchema,
@@ -162,12 +163,18 @@ export function targetMismatch(
   requested: readonly string[],
   audiences: readonly string[]
 ): boolean {
-  // An OIDC scope names the issuer's identity claims, never an RFC 8707 resource.
+  const uniqueScopes = new Set(requested);
   const scopeAudiences = new Set<string>();
-  for (const scope of new Set(requested)) {
-    if (!isOidcScope(scope)) scopeAudiences.add(audienceOfScope(scope));
+  let hasOidc = false;
+  for (const scope of uniqueScopes) {
+    if (isOidcScope(scope)) hasOidc = true;
+    else scopeAudiences.add(audienceOfScope(scope));
   }
   const namedAudiences = new Set(audiences);
+  // OIDC scopes ride beside named resources, and satisfy the issuer resource metadata advertises.
+  if (hasOidc && namedAudiences.has(UTS_ACCOUNT_AUDIENCE)) {
+    scopeAudiences.add(UTS_ACCOUNT_AUDIENCE);
+  }
   for (const audience of scopeAudiences) {
     if (!namedAudiences.has(audience)) return true;
   }
@@ -189,8 +196,13 @@ export function resourceTargetMismatch(
 ): boolean {
   const scopes = new Set<string>();
   const scopesByAudience = new Map<string, string[]>();
+  let hasOidc = false;
   for (const scope of requested) {
-    if (isOidcScope(scope) || scopes.has(scope)) continue;
+    if (isOidcScope(scope)) {
+      hasOidc = true;
+      continue;
+    }
+    if (scopes.has(scope)) continue;
     scopes.add(scope);
     const audience = audienceOfScope(scope);
     const matching = scopesByAudience.get(audience);
@@ -217,7 +229,10 @@ export function resourceTargetMismatch(
     }
     const audience = audienceOfResource(resource, environment);
     const matching = audience === null ? undefined : scopesByAudience.get(audience);
-    if (matching === undefined) return true;
+    if (matching === undefined) {
+      if (hasOidc && audience === UTS_ACCOUNT_AUDIENCE) continue;
+      return true;
+    }
     for (const scope of matching) covered.add(scope);
   }
   return covered.size !== scopes.size;

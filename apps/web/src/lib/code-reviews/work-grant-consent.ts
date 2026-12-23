@@ -19,6 +19,10 @@ import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrati
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import { getBitbucketCodeReviewerReadiness } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
+import {
+  repositorySelectionKey,
+  resolveRepositorySelection,
+} from '@/lib/code-reviews/core/repository-selection';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import {
   db,
@@ -31,11 +35,6 @@ import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 
-const selectionSchema = z.object({
-  repository_selection_mode: z.enum(['all', 'selected']).optional(),
-  selected_repository_ids: z.array(z.union([z.number(), z.string()])).optional(),
-  manually_added_repositories: z.array(z.object({ id: z.number() })).optional(),
-});
 const gitLabMetadataSchema = z.object({ gitlab_instance_url: z.string().optional() });
 
 type AgentConfig = typeof agent_configs.$inferSelect;
@@ -62,17 +61,10 @@ function noReviewTarget() {
   });
 }
 
-function selection(config: unknown, platform: string) {
-  const parsed = selectionSchema.safeParse(config);
-  if (!parsed.success) throw noReviewTarget();
-  const selected = parsed.data.repository_selection_mode === 'selected';
-  if (!selected && platform === 'bitbucket') throw noReviewTarget();
-  if (!selected) return null;
-  const ids = new Set(parsed.data.selected_repository_ids?.map(String));
-  if (platform === 'gitlab') {
-    for (const repo of parsed.data.manually_added_repositories ?? []) ids.add(String(repo.id));
-  }
-  return ids;
+function selection(config: unknown, platform: string): Set<string> | null {
+  const resolved = resolveRepositorySelection(config, platform);
+  if (!resolved) throw noReviewTarget();
+  return resolved.kind === 'all' ? null : resolved.repositoryKeys;
 }
 
 async function reviewInstallations(
@@ -145,7 +137,11 @@ function desiredReviewWorkGrants(params: {
   const desired: DesiredWorkGrant[] = [];
   const covered = new Set<string>();
   for (const integration of installations) {
-    const available = integration.repositories?.map(repo => String(repo.id)) ?? [];
+    const available = (integration.repositories ?? []).flatMap(repo => {
+      if (typeof repo !== 'object' || repo === null) return [];
+      const key = repositorySelectionKey(platform, (repo as { id?: unknown }).id);
+      return key === null ? [] : [key];
+    });
     const selected = next ? available.filter(id => next.has(id)) : available;
     if (!selected.length) continue;
     if (platform === 'gitlab') {

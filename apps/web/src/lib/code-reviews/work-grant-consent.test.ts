@@ -1143,3 +1143,99 @@ it('skips installation previews and enrollment when an enabled scope save has in
     if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
   }
 });
+
+it('enrolls GitLab consent from the canonical allowlist under legacy modes and string ids', async () => {
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const integrationId = randomUUID();
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  try {
+    await db.insert(platform_integrations).values({
+      id: integrationId,
+      owned_by_user_id: user.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: { gitlab_instance_url: 'https://gitlab.example.test' },
+      repositories: [
+        { id: 42, name: 'repo-42', full_name: 'group/repo-42', private: true },
+        { id: 43, name: 'repo-43', full_name: 'group/repo-43', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+    });
+    const consent = reviewWorkGrantConsent(ctx, owner, 'gitlab', 'enable');
+    const prepare = consent?.prepare;
+    if (!prepare) throw new Error('Missing Review consent prepare fixture');
+
+    await prepare({
+      config: {
+        repository_selection_mode: 'all',
+        selected_repository_ids: ['42', ''],
+        manually_added_repositories: [{ id: '43' }, { id: 'invalid' }],
+      },
+      isEnabled: true,
+    });
+
+    expect(mockCreateWorkflowGrant).toHaveBeenCalledTimes(1);
+    expect(mockCreateWorkflowGrant.mock.calls.map(([request]) => request.target)).toEqual([
+      `review-installation:${integrationId}`,
+    ]);
+  } finally {
+    env.restore();
+    await db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
+    await db
+      .delete(web_browser_authorities)
+      .where(eq(web_browser_authorities.binding_hash, bindingHash));
+  }
+});
+
+it('does not treat a legacy GitLab all mode as a wildcard when the allowlist misses the project', async () => {
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const integrationId = randomUUID();
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  try {
+    await db.insert(platform_integrations).values({
+      id: integrationId,
+      owned_by_user_id: user.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: { gitlab_instance_url: 'https://gitlab.example.test' },
+      repositories: [{ id: 44, name: 'repo-44', full_name: 'group/repo-44', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+    });
+    const consent = reviewWorkGrantConsent(ctx, owner, 'gitlab', 'enable');
+    const prepare = consent?.prepare;
+    if (!prepare) throw new Error('Missing Review consent prepare fixture');
+
+    await prepare({
+      config: {
+        repository_selection_mode: 'all',
+        selected_repository_ids: ['42'],
+        manually_added_repositories: [{ id: '43' }],
+      },
+      isEnabled: true,
+    });
+
+    expect(mockCreateWorkflowGrant).not.toHaveBeenCalled();
+  } finally {
+    env.restore();
+    await db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
+    await db
+      .delete(web_browser_authorities)
+      .where(eq(web_browser_authorities.binding_hash, bindingHash));
+  }
+});

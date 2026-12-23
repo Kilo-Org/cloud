@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   internal_read_proxy_revocations,
   kilocode_users,
@@ -693,7 +693,8 @@ describe('Web lifecycle authority outbox', () => {
     const queued = await db
       .select()
       .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, botId));
+      .where(eq(uts_web_authority_outbox.subject, botId))
+      .orderBy(asc(uts_web_authority_outbox.source_version));
     expect(queued.map(row => row.kind)).toEqual(['revoke', 'membership-removed', 'unblock']);
     expect(
       await db

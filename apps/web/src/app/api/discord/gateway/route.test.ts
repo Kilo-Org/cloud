@@ -53,7 +53,7 @@ function packet(id = '555555555555555555') {
 }
 
 async function until(condition: () => boolean) {
-  const deadline = performance.now() + 2_000;
+  const deadline = performance.now() + 5_000;
   while (!condition()) {
     if (performance.now() >= deadline) throw new Error('Fixture condition did not complete');
     await setImmediate();

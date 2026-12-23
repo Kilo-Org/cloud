@@ -711,15 +711,18 @@ test('redactFlakeExcerpt scrubs quoted JSON and Jest/Vitest diff credentials as 
   const syntheticBearer = ['fake', 'bearer', 'value', '987654'].join('_');
   const syntheticAuth = ['raw', 'auth', 'sample', 'value'].join('-');
   const raw = [
-    `Expected: {"password": "demo-pass-val", "authorization": "${syntheticAuth}"}`,
+    `Expected: {"password": "demo pass multi word", "authorization": "Custom ${syntheticAuth}"}`,
     "Received: { apiKey: 'demo_api_val', token: 'demo_tok_val' }",
+    `Env: AXIOM_API_TOKEN=env_tok_999 CLIENT_SECRET=env_sec_888`,
     `Header: Authorization: Bearer ${syntheticBearer}`,
   ].join('\n');
   const scrubbed = redactFlakeExcerpt(raw);
-  assert.equal(scrubbed.includes('demo-pass-val'), false);
+  assert.equal(scrubbed.includes('demo pass multi word'), false);
   assert.equal(scrubbed.includes(syntheticAuth), false);
   assert.equal(scrubbed.includes('demo_api_val'), false);
   assert.equal(scrubbed.includes('demo_tok_val'), false);
+  assert.equal(scrubbed.includes('env_tok_999'), false);
+  assert.equal(scrubbed.includes('env_sec_888'), false);
   assert.equal(scrubbed.includes(syntheticBearer), false);
   assert.equal(scrubbed.includes('[REDACTED]'), true);
 });

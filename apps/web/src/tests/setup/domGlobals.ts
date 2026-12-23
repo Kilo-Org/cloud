@@ -137,7 +137,22 @@ export function installLoopbackFetchGuard(
         throw blockedFetchError(parsed.origin);
       }
     }
-    return Promise.resolve(nativeFetch.call(target, input, init)).then(response => {
+    const requestedRedirect =
+      init?.redirect ??
+      (typeof Request !== 'undefined' && input instanceof Request ? input.redirect : undefined);
+    const shouldFollowLoopback = requestedRedirect === undefined || requestedRedirect === 'follow';
+    const baseUrl =
+      targetInput.kind === 'url'
+        ? targetInput.raw.startsWith('//')
+          ? `https:${targetInput.raw}`
+          : targetInput.raw
+        : undefined;
+
+    const checkResponse = async (
+      response: Response,
+      currentUrl: string | undefined,
+      hopsRemaining: number
+    ): Promise<Response> => {
       if (response && typeof response.url === 'string' && response.url.length > 0) {
         let finalUrl: URL | undefined;
         try {
@@ -149,8 +164,55 @@ export function installLoopbackFetchGuard(
           throw blockedFetchError(finalUrl.origin);
         }
       }
-      return response;
-    });
+      const isRedirect =
+        response &&
+        typeof response.status === 'number' &&
+        (response.status === 301 ||
+          response.status === 302 ||
+          response.status === 303 ||
+          response.status === 307 ||
+          response.status === 308);
+      const location = isRedirect ? response.headers?.get?.('location') : null;
+      if (!shouldFollowLoopback || !location) {
+        return response;
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl || response.url || undefined);
+      } catch {
+        throw blockedFetchError();
+      }
+      if (!isAllowedFetchHostname(nextUrl.hostname)) {
+        void response.body?.cancel?.();
+        throw blockedFetchError(nextUrl.origin);
+      }
+      if (hopsRemaining <= 0) {
+        throw new TypeError('Too many redirects');
+      }
+      const nextMethod =
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) && init?.method === 'POST')
+          ? 'GET'
+          : init?.method;
+      const nextInit: RequestInit = {
+        ...init,
+        method: nextMethod,
+        body: nextMethod === 'GET' ? undefined : init?.body,
+        redirect: 'manual',
+      };
+      const nextResponse = await nativeFetch.call(target, nextUrl.toString(), nextInit);
+      return checkResponse(nextResponse, nextUrl.toString(), hopsRemaining - 1);
+    };
+
+    const callInit =
+      shouldFollowLoopback && init !== undefined
+        ? { ...init, redirect: 'manual' as const }
+        : shouldFollowLoopback
+          ? { redirect: 'manual' as const }
+          : init;
+    return Promise.resolve(nativeFetch.call(target, input, callInit)).then(response =>
+      checkResponse(response, baseUrl, 20)
+    );
   } as typeof fetch & { __kilocodeLoopbackGuard?: boolean };
   Object.defineProperty(guarded, '__kilocodeLoopbackGuard', {
     value: true,

@@ -113,7 +113,11 @@ describe('loopback-only fetch guard', () => {
     await target.fetch!(new Request('https://kms.test/decrypt'));
 
     expect(calls).toHaveLength(7);
-    expect(calls[0]).toEqual({ input: 'http://127.0.0.1:8080/health', init, self: target });
+    expect(calls[0]).toEqual({
+      input: 'http://127.0.0.1:8080/health',
+      init: { ...init, redirect: 'manual' },
+      self: target,
+    });
     expect(calls[1].input).toBe('http://localhost:3000/api');
     expect(calls[2].input).toBe('http://[::1]:3000/api');
     expect(calls[3].input).toBe('https://kms.test/decrypt');
@@ -143,5 +147,25 @@ describe('loopback-only fetch guard', () => {
     return expect(target.fetch('https://api.anthropic.com/v1/messages')).resolves.toBeInstanceOf(
       Response
     );
+  });
+
+  it('blocks a loopback 302 redirect to a public host before following it', async () => {
+    const calls: string[] = [];
+    const target: { fetch?: typeof fetch } = {
+      fetch: async (input, init) => {
+        calls.push(String(input));
+        expect(init?.redirect).toBe('manual');
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://example.com/private/secret?token=abc' },
+        });
+      },
+    };
+    installLoopbackFetchGuard(target, { CI: 'true' });
+
+    await expect(target.fetch!('http://127.0.0.1:3000/start')).rejects.toThrow(
+      'Blocked external fetch to https://example.com'
+    );
+    expect(calls).toEqual(['http://127.0.0.1:3000/start']);
   });
 });

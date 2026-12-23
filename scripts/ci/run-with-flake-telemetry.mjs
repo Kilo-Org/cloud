@@ -198,13 +198,22 @@ function relativeTestFile(filePath, root, env) {
   return clamp(pathToPosix(absoluteFile), MAX_FILE_CHARS);
 }
 
+const CREDENTIAL_KEY_RE =
+  '(?:[A-Za-z0-9_-]*?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password))';
+
 const SECRET_SCRUB_PATTERNS = [
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]'],
-  [/\b(authorization["']?\s*[:=]\s*["']?)([^\s"',;]+)/gi, '$1[REDACTED]'],
+  // Quoted values (including multi-word values inside JSON / JS diffs)
   [
-    /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password)["']?\s*[:=]\s*["']?)([^\s&"',;]+)/gi,
-    '$1[REDACTED]',
+    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*")([^"\\r\\n]+)(")`, 'gi'),
+    '$1[REDACTED]$3',
   ],
+  [
+    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*')([^'\\r\\n]+)(')`, 'gi'),
+    '$1[REDACTED]$3',
+  ],
+  // Unquoted values (env dumps, headers, query params)
+  [new RegExp(`\\b(${CREDENTIAL_KEY_RE}\\s*[:=]\\s*)([^\\s&"',;]+)`, 'gi'), '$1[REDACTED]'],
   [
     /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{12,})/g,
     '[REDACTED]',

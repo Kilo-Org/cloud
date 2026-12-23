@@ -36,7 +36,7 @@ jobs:
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
-      ttsc_plugin_missing: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-hit != 'true' && 'true' || 'false' }}
+      ttsc_plugin_missing: ${{ steps.ttsc_probe.outputs.missing == 'true' && 'true' || 'false' }}
       ai_gateway: ${{ steps.filters.outputs.ai_gateway }}
       ai_gateway_secure_proxy: ${{ steps.filters.outputs.ai_gateway_secure_proxy }}
       mobile_diagram_host: ${{ steps.filters.outputs.mobile_diagram_host }}
@@ -78,24 +78,26 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # On canonical main pushes, probe whether the compiled ttsc/typia plugin
-      # cache exists for this runner architecture (e.g. after switching to ARM64
-      # or bumping ttsc/typia). A 0.3s lookup-only check lets harness-sdk run
-      # once to seed refs/heads/main so every merge_group and PR avoids a 285s
-      # cold Go compilation in typecheck (packages-1) and test (@kilocode/harness-sdk).
-      - name: Hash compiler plugin inputs (main cache probe)
-        id: ttsc_key
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: node scripts/ttsc-plugin-key.mjs >> "$GITHUB_OUTPUT"
-
+      # On canonical main pushes, probe via GitHub Actions cache API (no
+      # node_modules needed) whether any compiled ttsc/typia plugin cache exists
+      # on refs/heads/main for this runner architecture (e.g. after switching to
+      # ARM64). When zero entries exist, harness-sdk runs once to seed
+      # refs/heads/main so merge_group and PR runs avoid 285s cold Go builds.
       - name: Probe compiler plugin cache on main
         id: ttsc_probe
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: node_modules/.cache/ttsc/plugins
-          key: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-${{ steps.ttsc_key.outputs.key }}
-          lookup-only: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/caches?ref=refs/heads/main&key=${RUNNER_OS}-${RUNNER_ARCH}-ttsc-plugins-&per_page=1" --jq '.total_count // 0' 2>/dev/null || echo "1")
+          if [ "${count:-1}" -eq 0 ]; then
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          fi
 
       # On canonical main pushes, verify via GitHub API whether a merge_group CI
       # run already succeeded for the exact Git tree SHA at HEAD^{tree}. Fails
@@ -305,7 +307,7 @@ jobs:
         env:
           AFFECTED: ${{ steps.affected.outputs.affected }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
-          HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk }}
+          HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk == 'true' || steps.ttsc_probe.outputs.missing == 'true' }}
           RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
           RUNNER_MEDIUM: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
         run: |
@@ -2607,7 +2609,7 @@ jobs:
       # Stores what the run compiled, unless this run selected the harness-sdk
       # job, which stores it then.
       - name: Save compiler plugins
-        if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && steps.check_cache.outputs.cache-hit != 'true'
+        if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: node_modules/.cache/ttsc/plugins

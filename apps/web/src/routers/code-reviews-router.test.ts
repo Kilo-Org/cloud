@@ -5252,6 +5252,131 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     );
   });
 
+  it('rejects a save with more selected repositories than the cap', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const tooMany = Array.from({ length: 1001 }, (_, index) => index + 1);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        selectedRepositoryIds: tooMany,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored).toBeUndefined();
+  });
+
+  it('rejects non-integer selected repository ids', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        selectedRepositoryIds: [101.5],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        selectedRepositoryDelta: { add: [101.5], remove: [] },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('deduplicates selectedRepositoryIds before persisting and syncing webhooks', async () => {
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: { webhook_secret: 'webhook-secret' },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      platform: 'gitlab',
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      modelSlug: 'test-model',
+      selectedRepositoryIds: [101, 101, 202, 202],
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [101, 202] })
+    );
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101, 202],
+      [],
+      {},
+      'https://gitlab.com'
+    );
+  });
+
+  it('rejects a delta patch whose merged selection exceeds the cap', async () => {
+    const initial = Array.from({ length: 600 }, (_, index) => index + 1);
+    const added = Array.from({ length: 500 }, (_, index) => index + 601);
+    await seedPersonalSelection(initial);
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        selectedRepositoryDelta: { add: added, remove: [] },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(expect.objectContaining({ selected_repository_ids: initial }));
+    expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates a full-array selectedRepositoryIds patch before persisting', async () => {
+    await seedPersonalSelection([101, 202]);
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      selectedRepositoryIds: [303, 303, 404, 404],
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [303, 404] })
+    );
+  });
+
   it('refuses a compute allocation instead of storing one', async () => {
     const caller = await createCallerForUser(testUser.id);
 

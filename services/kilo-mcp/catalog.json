@@ -43503,9 +43503,12 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": "number"
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "selectedRepositoryDelta": {
@@ -43515,14 +43518,18 @@
               "maxItems": 500,
               "type": "array",
               "items": {
-                "type": "number"
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               }
             },
             "remove": {
               "maxItems": 500,
               "type": "array",
               "items": {
-                "type": "number"
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               }
             }
           },
@@ -43784,9 +43791,12 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": "number"
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "manuallyAddedRepositories": {

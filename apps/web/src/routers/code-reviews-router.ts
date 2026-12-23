@@ -87,6 +87,10 @@ const RepositoryModelOverrideInputSchema = z.object({
 // rejection already applied to Bitbucket selectedRepositoryIds.
 const MAX_REPOSITORY_MODEL_OVERRIDES = 1000;
 
+// Bound the selected repository ids so a caller cannot grow the config JSONB
+// or fan out unbounded GitLab webhook-sync requests.
+const MAX_SELECTED_REPOSITORIES = 1000;
+
 function rejectDuplicateRepositoryModelOverrides(
   overrides: Array<{ repositoryId: number | string; repoFullName: string }>,
   ctx: z.RefinementCtx
@@ -115,7 +119,7 @@ const SaveReviewConfigInputSchema = z
     modelSlug: z.string(),
     thinkingEffort: agentVariantSchema.nullable().optional(),
     repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-    selectedRepositoryIds: z.array(z.number()).optional(),
+    selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES).optional(),
     manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
     repositoryModelOverrides: z
       .array(RepositoryModelOverrideInputSchema)
@@ -160,12 +164,12 @@ const PatchReviewConfigInputSchema = z
     modelSlug: z.string().optional(),
     thinkingEffort: agentVariantSchema.nullable().optional(),
     repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-    selectedRepositoryIds: z.array(z.number()).optional(),
+    selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES).optional(),
     // Compatibility: selectedRepositoryIds full-array input kept for web save and mobile clients before delta support; remove when web and all shipped mobile clients send deltas.
     selectedRepositoryDelta: z
       .object({
-        add: z.array(z.number()).max(500),
-        remove: z.array(z.number()).max(500),
+        add: z.array(z.number().int()).max(500),
+        remove: z.array(z.number().int()).max(500),
       })
       .optional(),
     manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
@@ -421,6 +425,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         const previousRepoIds =
           (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
           [];
+        const deduplicatedSelectedRepositoryIds = [...new Set(input.selectedRepositoryIds ?? [])];
 
         // Per-repository model overrides are independent of the trigger selection —
         // they apply in both 'all' and 'selected' modes. IDs are numeric for personal
@@ -455,7 +460,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             thinking_effort: input.thinkingEffort ?? null,
             gate_threshold: input.gateThreshold ?? 'off',
             repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: input.selectedRepositoryIds || [],
+            selected_repository_ids: deduplicatedSelectedRepositoryIds,
             manually_added_repositories: input.manuallyAddedRepositories || [],
             repository_model_overrides: repositoryModelOverrides,
             ...storedExclusionFieldsForWrite(input),
@@ -557,7 +562,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
                   userId: ctx.user.id,
                 });
 
-                const selectedRepositoryIds = (input.selectedRepositoryIds ?? []).filter(
+                const selectedRepositoryIds = deduplicatedSelectedRepositoryIds.filter(
                   (repositoryId): repositoryId is number => typeof repositoryId === 'number'
                 );
                 const previousSelectedRepositoryIds = previousRepoIds.filter(
@@ -730,6 +735,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
         // array above; a full-array input flows through the merge helper.
         const effectiveSelectedRepositoryIds: Array<number | string> =
           selectedRepositoryIdsFromDelta ?? merged.selectedRepositoryIds ?? [];
+        const deduplicatedEffectiveSelectedRepositoryIds = [
+          ...new Set(effectiveSelectedRepositoryIds),
+        ];
+        if (
+          (input.selectedRepositoryDelta !== undefined ||
+            input.selectedRepositoryIds !== undefined) &&
+          deduplicatedEffectiveSelectedRepositoryIds.length > MAX_SELECTED_REPOSITORIES
+        ) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `At most ${MAX_SELECTED_REPOSITORIES} repositories can be selected.`,
+          });
+        }
 
         // Re-apply platform forcing post-merge. GitLab only supports
         // 'selected' repo mode server-side, so an omitted or 'all'
@@ -773,7 +791,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             thinking_effort: merged.thinkingEffort ?? null,
             gate_threshold: merged.gateThreshold ?? 'off',
             repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: effectiveSelectedRepositoryIds.filter(
+            selected_repository_ids: deduplicatedEffectiveSelectedRepositoryIds.filter(
               (repositoryId): repositoryId is number => typeof repositoryId === 'number'
             ),
             manually_added_repositories: merged.manuallyAddedRepositories ?? [],
@@ -897,7 +915,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
                   userId: ctx.user.id,
                 });
 
-                const selectedRepositoryIds = effectiveSelectedRepositoryIds.filter(
+                const selectedRepositoryIds = deduplicatedEffectiveSelectedRepositoryIds.filter(
                   (repositoryId): repositoryId is number => typeof repositoryId === 'number'
                 );
                 const previousSelectedRepositoryIds = previousRepoIds.filter(

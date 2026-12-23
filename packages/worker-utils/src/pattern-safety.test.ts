@@ -92,6 +92,25 @@ describe('pattern safety', () => {
     ['a?a?x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
     ['a{1,2}a{1,2}x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
     ['(?:abc)?a(?:bca)?x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
+    [
+      Array.from({ length: 26 }, (_, i) => {
+        const ch = String.fromCharCode(97 + i);
+        return `${ch}?${ch}?`;
+      }).join('') + '.Z',
+      PATTERN_ISSUE_MESSAGES.nested,
+    ],
+    [
+      Array.from('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN', ch => `(?:${ch}|${ch}|)`).join('') +
+        '.!',
+      PATTERN_ISSUE_MESSAGES.nested,
+    ],
+    [
+      Array.from({ length: 26 }, (_, i) => {
+        const ch = String.fromCharCode(97 + i);
+        return `(?:${ch}?${ch}?)`;
+      }).join('') + '.!',
+      PATTERN_ISSUE_MESSAGES.nested,
+    ],
     ['a+(?:(?=a+)c)', PATTERN_ISSUE_MESSAGES.nested],
     ['a?(?='.repeat(10) + 'b' + ')'.repeat(10), PATTERN_ISSUE_MESSAGES.nested],
     ['a?(?:(?='.repeat(30) + 'b' + '))'.repeat(30), PATTERN_ISSUE_MESSAGES.nested],

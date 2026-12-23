@@ -675,6 +675,7 @@ function concatenatedRepeatFactor(node: PatternNode): number {
   const two: number[] = [];
   const root: number[] = [];
   const componentFactor: number[] = [];
+  let combined = 1;
   const findRoot = (idx: number): number => {
     let cur = idx;
     while (root[cur] !== cur) {
@@ -688,14 +689,18 @@ function concatenatedRepeatFactor(node: PatternNode): number {
     const leftRoot = findRoot(leftIndex);
     const rightRoot = findRoot(rightIndex);
     if (leftRoot !== rightRoot) {
+      const leftVal = componentFactor[leftRoot] ?? 0;
+      const rightVal = componentFactor[rightRoot] ?? 0;
       root[rightRoot] = leftRoot;
-      componentFactor[leftRoot] = Math.max(
-        componentFactor[leftRoot] ?? 0,
-        componentFactor[rightRoot] ?? 0
-      );
+      if (leftVal > 1 && rightVal > 1) {
+        const merged = product(leftVal, rightVal);
+        componentFactor[leftRoot] = merged;
+        combined = Math.max(combined, merged);
+      } else {
+        componentFactor[leftRoot] = Math.max(leftVal, rightVal);
+      }
     }
   };
-  let combined = 1;
   for (const [index, item] of items.entries()) {
     const factor = repeatFactor(item);
     root.push(index);
@@ -704,16 +709,15 @@ function concatenatedRepeatFactor(node: PatternNode): number {
     const itemFirst = firstSet(item);
     let bestOne = factor > 1 ? factor : 0;
     let bestTwo = 0;
-    let bridgeChars: CharSet = new Set<string>();
     let afterPrevFirst: CharSet = itemFirst;
+    let skippedNonEmpty = false;
     for (let left = index - 1; left >= 0; left--) {
       const previous = items[left];
       if (previous === undefined) continue;
       const connected =
         (consumesChars(previous) && hasBranchingLookaround(item)) ||
-        overlaps(lastSet(previous), afterPrevFirst) ||
-        (overlaps(firstSet(previous), afterPrevFirst) &&
-          overlaps(lastSet(previous), union([bridgeChars, itemAll])));
+        (!skippedNonEmpty && overlaps(lastSet(previous), itemFirst)) ||
+        (overlaps(firstSet(previous), afterPrevFirst) && overlaps(lastSet(previous), itemAll));
       if (connected) {
         const beforeTwo = two[left] ?? 0;
         const beforeOne = one[left] ?? 0;
@@ -728,13 +732,12 @@ function concatenatedRepeatFactor(node: PatternNode): number {
         }
       }
       if (canBeEmpty(previous)) {
-        bridgeChars = union([bridgeChars, allChars(previous)]);
         afterPrevFirst = union([firstSet(previous), afterPrevFirst]);
         continue;
       }
       if (overlaps(allChars(previous), itemAll)) {
-        bridgeChars = union([bridgeChars, allChars(previous)]);
         afterPrevFirst = firstSet(previous);
+        skippedNonEmpty = true;
         continue;
       }
       break;

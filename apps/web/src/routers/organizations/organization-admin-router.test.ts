@@ -1934,6 +1934,7 @@ describe('organization admin router', () => {
         const removedBilling = await insertTestUser();
         const demotedAdmin = await insertTestUser();
         const demotedAdminViaBilling = await insertTestUser();
+        const demotedBilling = await insertTestUser();
         const retainedDirectAdmin = await insertTestUser();
         const formerMember = await insertTestUser();
         const parent = await createTestOrganization(
@@ -1953,6 +1954,7 @@ describe('organization admin router', () => {
           removedBilling.id,
           demotedAdmin.id,
           demotedAdminViaBilling.id,
+          demotedBilling.id,
           retainedDirectAdmin.id,
           formerMember.id,
         ];
@@ -1981,6 +1983,12 @@ describe('organization admin router', () => {
               kilo_user_id: demotedAdminViaBilling.id,
               role: 'billing_manager',
             },
+            {
+              organization_id: parent.id,
+              kilo_user_id: demotedBilling.id,
+              role: 'billing_manager',
+            },
+            { organization_id: child.id, kilo_user_id: demotedBilling.id, role: 'member' },
             {
               organization_id: parent.id,
               kilo_user_id: retainedDirectAdmin.id,
@@ -2022,6 +2030,7 @@ describe('organization admin router', () => {
           await expect(authorityRows(removedBilling.id)).resolves.toEqual([removedEvent]);
           await expect(authorityRows(demotedAdmin.id)).resolves.toEqual([demotedEvent]);
           await expect(authorityRows(demotedAdminViaBilling.id)).resolves.toEqual([demotedEvent]);
+          await expect(authorityRows(demotedBilling.id)).resolves.toEqual([demotedEvent]);
           await expect(authorityRows(retainedDirectAdmin.id)).resolves.toEqual([]);
           await expect(authorityRows(formerMember.id)).resolves.toEqual([]);
 

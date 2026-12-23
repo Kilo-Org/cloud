@@ -64,8 +64,9 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
-  ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
+  canManageOrganization,
+  canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
@@ -592,11 +593,8 @@ export const organizationAdminRouter = createTRPCRouter({
                 newParentRoles.map(row => [row.userId, row.role])
               );
               const parentAccessRoles = new Set<OrganizationRole>(ORGANIZATION_PARENT_ACCESS_ROLES);
-              const managingRoles = new Set<OrganizationRole>(ORGANIZATION_MANAGE_ROLES);
               const isParentAccessRole = (role: OrganizationRole | undefined) =>
                 role !== undefined && parentAccessRoles.has(role);
-              const isManagingRole = (role: OrganizationRole | undefined) =>
-                role !== undefined && managingRoles.has(role);
               const revoked: string[] = [];
               const removals: MembershipRemoval[] = [];
               for (const member of formerParentMembers) {
@@ -616,9 +614,15 @@ export const organizationAdminRouter = createTRPCRouter({
                   );
                   continue;
                 }
-                const retainsManagingAccess =
-                  isManagingRole(directChildRole) || isManagingRole(newParentRole);
-                if (isManagingRole(member.role) && !retainsManagingAccess) {
+                const losesManagingAuthority =
+                  canManageOrganization(member.role) &&
+                  !canManageOrganization(directChildRole) &&
+                  !canManageOrganization(newParentRole);
+                const losesBillingAuthority =
+                  canManageOrganizationBilling(member.role) &&
+                  !canManageOrganizationBilling(directChildRole) &&
+                  !canManageOrganizationBilling(newParentRole);
+                if (losesManagingAuthority || losesBillingAuthority) {
                   removals.push(
                     organizationMembershipRemoval(
                       input.organizationId,

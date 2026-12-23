@@ -9,6 +9,7 @@ import {
   hasBitbucketAccessTokenFamilyPrefix,
   type BitbucketWorkspaceAccessTokenRequiredScope,
   isValidBitbucketRepositoryPaginationUrl,
+  normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
@@ -189,12 +190,6 @@ function isValidBitbucketSlug(value: string): boolean {
   return (
     value.length <= 255 && /^[a-z0-9][a-z0-9_.-]*$/.test(value) && value !== '.' && value !== '..'
   );
-}
-
-function normalizeBitbucketUuid(value: string): string | null {
-  const unbraced = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const normalized = unbraced.toLowerCase();
-  return z.uuid().safeParse(normalized).success ? normalized : null;
 }
 
 function requireAccessTokenFormat(accessToken: string): void {

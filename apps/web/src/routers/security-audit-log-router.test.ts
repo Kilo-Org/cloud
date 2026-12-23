@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
+import { and, eq } from 'drizzle-orm';
 import { security_audit_log } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -9,6 +10,7 @@ import {
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
+import { securityAuditLogRouter } from './security-audit-log-router';
 
 const STAFF_ACTOR = {
   actor_id: 'staff-actor',
@@ -153,5 +155,70 @@ describe('securityAuditLog shows an account its own log with staff actors masked
 
     const exported = await caller.securityAuditLog.export({ format: 'json' });
     expect(exportedActorsByResource(exported.data)['staff-resource']).toEqual(MASKED_ACTOR);
+  });
+});
+
+describe('securityAuditLog enforces personal tenant scope', () => {
+  afterEach(cleanupDbForTest);
+
+  it('rejects organization-bound credentials on every procedure without writing export entries', async () => {
+    const user = await insertUserWithEntries({
+      google_user_email: 'scoped-viewer@example.test',
+    });
+    const organizationId = crypto.randomUUID();
+    const invocations: Array<[string, unknown]> = [
+      ['list', {}],
+      ['getActionTypes', undefined],
+      ['getSummary', undefined],
+      ['export', { format: 'json' }],
+    ];
+
+    for (const scope of [
+      { signedOrganizationId: organizationId },
+      { utsSignedOrganizationId: organizationId },
+    ]) {
+      const caller = securityAuditLogRouter.createCaller({ user, ...scope }) as unknown as Record<
+        string,
+        (input?: unknown) => Promise<unknown>
+      >;
+      for (const [name, input] of invocations) {
+        const invoke = caller[name];
+        if (!invoke) throw new Error(`Missing procedure ${name}`);
+        await expect(invoke(input)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const exported = await db
+        .select({ id: security_audit_log.id })
+        .from(security_audit_log)
+        .where(
+          and(
+            eq(security_audit_log.owned_by_user_id, user.id),
+            eq(security_audit_log.action, SecurityAuditLogAction.AuditLogExported)
+          )
+        );
+      expect(exported).toHaveLength(0);
+    }
+  });
+
+  it('allows unbound personal and personal-only UTS credentials', async () => {
+    const user = await insertUserWithEntries({
+      google_user_email: 'personal-viewer@example.test',
+    });
+
+    const personalOnly = securityAuditLogRouter.createCaller({
+      user,
+      utsPersonalScopeOnly: true,
+    });
+    const { logs } = await personalOnly.list({});
+    expect(actorsByResource(logs)['staff-resource']).toEqual(MASKED_ACTOR);
+
+    const personal = await createCallerForUser(user.id);
+    await expect(personal.securityAuditLog.getSummary()).resolves.toMatchObject({
+      totalEvents: 2,
+    });
   });
 });

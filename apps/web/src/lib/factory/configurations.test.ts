@@ -719,6 +719,117 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     expect(revisionCount).toEqual([{ value: 3 }]);
   });
 
+  it('fingerprints explicit workflow clears separately from omitted workflow fields for edits', async () => {
+    const { store, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const created = await createFactoryConfiguration(db, store, {
+      ownerId,
+      idempotencyKey: `create-${randomUUID()}`,
+      workflow: maximumSafeParallelWorkflow,
+    });
+    if (created.status !== 'applied') throw new Error('Expected applied create');
+    expect(puts()).toBe(1);
+
+    const revisionCount = async () =>
+      (
+        await db
+          .select({ value: count() })
+          .from(configurationRevisions)
+          .where(eq(configurationRevisions.configurationId, created.response.id))
+      )[0]?.value;
+    const storedWorkflows = async () =>
+      (
+        await db
+          .select({ workflow: configurationRevisions.workflow })
+          .from(configurationRevisions)
+          .where(eq(configurationRevisions.configurationId, created.response.id))
+          .orderBy(asc(configurationRevisions.version))
+      ).map(row => row.workflow === null);
+
+    const preserveKey = `revise-preserve-${randomUUID()}`;
+    const preservePayload = {
+      ownerId,
+      configurationId: created.response.id,
+      idempotencyKey: preserveKey,
+      expectedVersion: 1,
+      prompt: 'Omitted workflow prompt',
+    };
+    const preserved = await reviseFactoryConfiguration(db, store, preservePayload);
+    if (preserved.status !== 'applied') throw new Error('Expected applied revise');
+    expect(puts()).toBe(2);
+    expect(
+      (
+        await readRevisionOrThrow(
+          db,
+          store,
+          ownerId,
+          created.response.id,
+          preserved.response.currentRevisionId
+        )
+      ).workflow
+    ).toEqual(maximumSafeParallelWorkflow);
+
+    const replayedPreserved = await reviseFactoryConfiguration(db, store, preservePayload);
+    expect(replayedPreserved).toEqual({ status: 'replayed', response: preserved.response });
+    expect(puts()).toBe(2);
+
+    const preserveAsClear = await reviseFactoryConfiguration(db, store, {
+      ...preservePayload,
+      workflow: null,
+    });
+    expect(preserveAsClear).toEqual({ status: 'conflict' });
+    expect(puts()).toBe(2);
+    expect(await getFactoryConfiguration(db, ownerId, created.response.id)).toMatchObject({
+      version: 2,
+      currentRevisionId: preserved.response.currentRevisionId,
+    });
+    expect(await revisionCount()).toBe(2);
+
+    const clearKey = `revise-clear-${randomUUID()}`;
+    const clearPayload = {
+      ownerId,
+      configurationId: created.response.id,
+      idempotencyKey: clearKey,
+      expectedVersion: 2,
+      prompt: 'Explicit clear prompt',
+      workflow: null,
+    };
+    const cleared = await reviseFactoryConfiguration(db, store, clearPayload);
+    if (cleared.status !== 'applied') throw new Error('Expected applied revise');
+    expect(puts()).toBe(3);
+    expect(
+      (
+        await readRevisionOrThrow(
+          db,
+          store,
+          ownerId,
+          created.response.id,
+          cleared.response.currentRevisionId
+        )
+      ).workflow
+    ).toEqual(DEFAULT_FACTORY_WORKFLOW_DEFINITION);
+
+    const replayedClear = await reviseFactoryConfiguration(db, store, clearPayload);
+    expect(replayedClear).toEqual({ status: 'replayed', response: cleared.response });
+    expect(puts()).toBe(3);
+
+    const clearAsPreserve = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId: created.response.id,
+      idempotencyKey: clearKey,
+      expectedVersion: 2,
+      prompt: 'Explicit clear prompt',
+    });
+    expect(clearAsPreserve).toEqual({ status: 'conflict' });
+    expect(puts()).toBe(3);
+    expect(await getFactoryConfiguration(db, ownerId, created.response.id)).toMatchObject({
+      version: 3,
+      currentRevisionId: cleared.response.currentRevisionId,
+    });
+    expect(await revisionCount()).toBe(3);
+    expect(await storedWorkflows()).toEqual([false, false, true]);
+  });
+
   it('keeps the prior workflow readable after a failed upload and discards staged workflow edits', async () => {
     const failedText = 'workflow failure skill';
     const { store, objects } = memoryStore({ failPutText: failedText });

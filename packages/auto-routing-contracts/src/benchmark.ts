@@ -634,6 +634,39 @@ export type RefreshBenchmarkProfilesResponse = z.infer<
 export const BENCHMARK_ROUTING_TABLE_PATH = '/admin/routing-table';
 export const BENCHMARK_CLASSIFIER_WINNER_PATH = '/admin/classifier-winner';
 
+/** Benchmark admin paths shared by the web client, the worker manifest, and route registration. */
+export const BENCHMARK_ADMIN_CONFIG_PATH = '/admin/config';
+export const BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH = '/admin/scheduler-config';
+export const BENCHMARK_ADMIN_RUNS_PATH = '/admin/runs';
+export const BENCHMARK_ADMIN_REGISTRY_PATH = '/admin/registry';
+export const BENCHMARK_ADMIN_REGISTRY_REQUEUE_PATH = '/admin/registry/requeue';
+export const BENCHMARK_ADMIN_REGISTRY_REQUEUE_IMMEDIATE_PATH = '/admin/registry/requeue-immediate';
+export const BENCHMARK_ADMIN_REGISTRY_REFRESH_PATH = '/admin/registry/refresh';
+export const BENCHMARK_ADMIN_REGISTRY_READMIT_PATH = '/admin/registry/readmit';
+export const BENCHMARK_ADMIN_REGISTRY_REMEASURE_PROMPT_TRANSPORT_PATH =
+  '/admin/registry/remeasure-prompt-transport';
+export const BENCHMARK_ADMIN_PROFILES_REGISTER_PATH = '/admin/profiles/register';
+export const BENCHMARK_ADMIN_PROFILES_STATUS_PATH = '/admin/profiles/status';
+export const BENCHMARK_ADMIN_PROFILES_SUBSCRIPTIONS_PATH = '/admin/profiles/subscriptions';
+export const BENCHMARK_ADMIN_CUSTOM_ROUTING_TABLE_PATH = '/admin/custom-routing-table';
+export const BENCHMARK_ADMIN_DEBUG_CLI_PATH = '/admin/debug-cli';
+
+/** Parameterized run paths; Hono registers the pattern, the client expands it. */
+export const BENCHMARK_ADMIN_RUN_SUMMARIES_PATH_PATTERN = '/admin/runs/:runId/summaries';
+export const BENCHMARK_ADMIN_RUN_CANCEL_PATH_PATTERN = '/admin/runs/:runId/cancel';
+
+function expandBenchmarkRunPath(pattern: string, runId: string): string {
+  return pattern.replace(':runId', encodeURIComponent(runId));
+}
+
+export function benchmarkAdminRunSummariesPath(runId: string): string {
+  return expandBenchmarkRunPath(BENCHMARK_ADMIN_RUN_SUMMARIES_PATH_PATTERN, runId);
+}
+
+export function benchmarkAdminRunCancelPath(runId: string): string {
+  return expandBenchmarkRunPath(BENCHMARK_ADMIN_RUN_CANCEL_PATH_PATTERN, runId);
+}
+
 export const BenchmarkRoutingTableResponseSchema = z.object({
   table: ConsumerRoutingTableSchema.nullable(),
   publishedAt: z.string().nullable(),

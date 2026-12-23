@@ -320,6 +320,11 @@ export const ClassifyOnlyResponseSchema = z.object({
 });
 export type ClassifyOnlyResponse = z.infer<typeof ClassifyOnlyResponseSchema>;
 
+/** Auto-routing admin route paths shared by the web client and the worker. */
+export const AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH = '/admin/classifier-model';
+export const AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH = '/admin/routing-mode';
+export const AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH = '/admin/classifier-analytics';
+
 // model: null clears the admin override (benchmark winner takes effect).
 export const UpdateClassifierModelRequestSchema = z.object({
   model: z.string().trim().min(1).nullable(),

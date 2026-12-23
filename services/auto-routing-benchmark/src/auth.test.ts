@@ -2,6 +2,8 @@ import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import {
   AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   BENCHMARK_CASE_ADMIT_PATH,
+  benchmarkAdminRunCancelPath,
+  benchmarkAdminRunSummariesPath,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
@@ -574,6 +576,11 @@ describe('route table', () => {
         { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
       ])
     );
+  });
+
+  it('expands parameterized run paths with percent-encoded ids', () => {
+    expect(benchmarkAdminRunSummariesPath('decider/1')).toBe('/admin/runs/decider%2F1/summaries');
+    expect(benchmarkAdminRunCancelPath('run id')).toBe('/admin/runs/run%20id/cancel');
   });
 
   it('registers admin routes from the canonical manifest', async () => {

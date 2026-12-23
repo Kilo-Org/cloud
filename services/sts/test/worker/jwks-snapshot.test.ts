@@ -620,6 +620,138 @@ describe('signed key-set snapshot', () => {
     expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS, { nowMs: now })).toBe(true);
     expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS + 1, { nowMs: now })).toBe(false);
   });
+
+  it('rejects payloads that are not JSON or violate the strict snapshot schema', async () => {
+    const pins = parseJwksSnapshotPins(signing.x);
+    expect(pins).not.toBeNull();
+    const nowMs = 1_800_000_000_000;
+    const expected = { issuer: config.issuer, nowMs, clockSkewMs: 0 };
+    const publicJwk: TokenJwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: signing.x,
+      kid: 'token-key-v1',
+      alg: 'EdDSA',
+      use: 'sig',
+    };
+    const validPayload = {
+      issuer: config.issuer,
+      key_version: KEY_VERSION,
+      issued_at: nowMs,
+      expires_at: nowMs + JWKS_SNAPSHOT_LIFETIME_MS,
+      jwks: { keys: [publicJwk] },
+    };
+    const signBytes = async (bytes: Uint8Array): Promise<string> =>
+      await new CompactSign(bytes)
+        .setProtectedHeader({ alg: 'EdDSA', typ: JWKS_SNAPSHOT_TYPE, kid: KEY_VERSION })
+        .sign(signing.privateKey);
+    const verify = async (payload: unknown): Promise<boolean> =>
+      (
+        await verifyJwksSnapshot(
+          await signBytes(new TextEncoder().encode(JSON.stringify(payload))),
+          pins!,
+          expected
+        )
+      ).ok;
+
+    // Baseline: the same signer and pin accept the strict payload.
+    expect(await verify(validPayload)).toBe(true);
+
+    // Non-JSON payload.
+    const nonJson = await signBytes(new TextEncoder().encode('{not json'));
+    expect((await verifyJwksSnapshot(nonJson, pins!, expected)).ok).toBe(false);
+
+    // Unexpected fields on the top-level payload, the jwks wrapper, and an individual JWK.
+    expect(await verify({ ...validPayload, extra: true })).toBe(false);
+    expect(await verify({ ...validPayload, jwks: { keys: [publicJwk], extra: true } })).toBe(false);
+    expect(await verify({ ...validPayload, jwks: { keys: [{ ...publicJwk, extra: true }] } })).toBe(
+      false
+    );
+
+    // Private key material is rejected for both OKP (`d`) and AKP (`priv`).
+    expect(
+      await verify({
+        ...validPayload,
+        jwks: { keys: [{ ...publicJwk, d: 'private-ed25519-material' }] },
+      })
+    ).toBe(false);
+    const pqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const pqPublicJwk = await exportJWK(pqPair.publicKey);
+    const pqJwk: TokenJwk = {
+      kty: 'AKP',
+      alg: 'ML-DSA-87',
+      pub: 'pub' in pqPublicJwk && typeof pqPublicJwk.pub === 'string' ? pqPublicJwk.pub : '',
+      kid: 'token-pq-v1',
+      use: 'sig',
+    };
+    expect(await verify({ ...validPayload, jwks: { keys: [pqJwk] } })).toBe(true);
+    expect(
+      await verify({
+        ...validPayload,
+        jwks: { keys: [{ ...pqJwk, priv: 'private-ml-dsa-material' }] },
+      })
+    ).toBe(false);
+  });
+
+  it('rejects snapshots with an invalid protected header typ or kid', async () => {
+    const pins = parseJwksSnapshotPins(signing.x);
+    expect(pins).not.toBeNull();
+    const nowMs = 1_800_000_000_000;
+    const expected = { issuer: config.issuer, nowMs, clockSkewMs: 0 };
+    const payload = {
+      issuer: config.issuer,
+      key_version: KEY_VERSION,
+      issued_at: nowMs,
+      expires_at: nowMs + JWKS_SNAPSHOT_LIFETIME_MS,
+      jwks: { keys: [] },
+    };
+    const signWithHeader = async (header: Record<string, unknown>): Promise<string> =>
+      await new CompactSign(new TextEncoder().encode(JSON.stringify(payload)))
+        .setProtectedHeader(header as unknown as Parameters<CompactSign['setProtectedHeader']>[0])
+        .sign(signing.privateKey);
+    const verify = async (header: Record<string, unknown>): Promise<boolean> =>
+      (await verifyJwksSnapshot(await signWithHeader(header), pins!, expected)).ok;
+
+    expect(await verify({ alg: 'EdDSA', typ: JWKS_SNAPSHOT_TYPE, kid: KEY_VERSION })).toBe(true);
+    for (const typ of [undefined, 'jwt', 'sts-jwks-snapshot+json']) {
+      const header: Record<string, unknown> = { alg: 'EdDSA', kid: KEY_VERSION };
+      if (typ !== undefined) header.typ = typ;
+      expect(await verify(header)).toBe(false);
+    }
+    for (const kid of [undefined, '', 123]) {
+      const header: Record<string, unknown> = { alg: 'EdDSA', typ: JWKS_SNAPSHOT_TYPE };
+      if (kid !== undefined) header.kid = kid;
+      expect(await verify(header)).toBe(false);
+    }
+  });
+
+  it('rejects snapshots with a mismatched issuer or key_version-to-kid binding', async () => {
+    const pins = parseJwksSnapshotPins(signing.x);
+    expect(pins).not.toBeNull();
+    const nowMs = 1_800_000_000_000;
+    const expected = { issuer: config.issuer, nowMs, clockSkewMs: 0 };
+    const basePayload = {
+      issuer: config.issuer,
+      key_version: KEY_VERSION,
+      issued_at: nowMs,
+      expires_at: nowMs + JWKS_SNAPSHOT_LIFETIME_MS,
+      jwks: { keys: [] },
+    };
+    const verify = async (payload: unknown): Promise<boolean> =>
+      (
+        await verifyJwksSnapshot(
+          await new CompactSign(new TextEncoder().encode(JSON.stringify(payload)))
+            .setProtectedHeader({ alg: 'EdDSA', typ: JWKS_SNAPSHOT_TYPE, kid: KEY_VERSION })
+            .sign(signing.privateKey),
+          pins!,
+          expected
+        )
+      ).ok;
+
+    expect(await verify(basePayload)).toBe(true);
+    expect(await verify({ ...basePayload, issuer: 'https://other.example' })).toBe(false);
+    expect(await verify({ ...basePayload, key_version: 'snapshot-other' })).toBe(false);
+  });
 });
 
 describe('snapshot signing key bootstrap rejection', () => {

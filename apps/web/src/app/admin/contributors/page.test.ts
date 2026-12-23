@@ -14,6 +14,7 @@ const mockEnrolledRows = [
     linkedUserName: 'Enrolled Dev',
     contributionsAllTime: 4,
     contributions30d: 1,
+    contributions90d: 1,
     suggestedTier: 'contributor',
     selectedTier: 'contributor',
     enrolledTier: 'contributor',
@@ -35,6 +36,7 @@ const mockReviewRows = [
     linkedUserName: 'Review Dev',
     contributionsAllTime: 6,
     contributions30d: 2,
+    contributions90d: 2,
     suggestedTier: 'ambassador',
     selectedTier: 'ambassador',
     enrolledTier: null,
@@ -46,26 +48,59 @@ const mockReviewRows = [
   },
 ];
 
+const mockZeroContributionRows = [
+  {
+    contributorId: 'contributor-zero',
+    githubLogin: 'zero-dev',
+    githubProfileUrl: 'https://github.com/zero-dev',
+    email: 'zero@example.com',
+    linkedUserId: null,
+    linkedUserName: null,
+    contributionsAllTime: 0,
+    contributions30d: 0,
+    contributions90d: 0,
+    suggestedTier: null,
+    selectedTier: null,
+    enrolledTier: null,
+    enrolledAt: null,
+    creditAmountUsd: null,
+    creditsLastGrantedAt: null,
+    linkedKiloUserId: null,
+    hasGithubIntegration: false,
+  },
+];
+
 const mockPermission = { canManageCredits: false, isPermissionResolved: false };
+const mockQueryKeys: Array<unknown[] | undefined> = [];
+const mockInvalidateQueries = jest.fn();
 
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey?: unknown[] }) => ({
-    data:
-      options.queryKey?.[0] === 'contributor-enrolled-list'
-        ? mockEnrolledRows
-        : options.queryKey?.[0] === 'contributor-review-queue'
-          ? mockReviewRows
+  useQuery: (options: { queryKey?: unknown[] }) => {
+    mockQueryKeys.push(options.queryKey);
+    return {
+      data:
+        options.queryKey?.[0] === 'contributor-leaderboard'
+          ? [...mockEnrolledRows, ...mockReviewRows, ...mockZeroContributionRows]
           : [],
-    isLoading: false,
+      isLoading: false,
+    };
+  },
+  useMutation: (options: { onSuccess?: (value?: unknown) => void }) => ({
+    isPending: false,
+    mutate: (value?: unknown) => options?.onSuccess?.(value),
+    mutateAsync: async (value?: unknown) => options?.onSuccess?.(value),
   }),
-  useMutation: () => ({ isPending: false, mutate: jest.fn(), mutateAsync: jest.fn() }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: {
       contributorChampions: {
+        leaderboard: {
+          queryOptions: () => ({ queryKey: ['contributor-leaderboard'] }),
+          queryKey: () => ['contributor-leaderboard'],
+        },
         reviewQueue: {
           queryOptions: () => ({ queryKey: ['contributor-review-queue'] }),
           queryKey: () => ['contributor-review-queue'],
@@ -78,11 +113,11 @@ jest.mock('@/lib/trpc/utils', () => ({
           queryOptions: () => ({ queryKey: ['contributor-drill-in'] }),
         },
         searchKiloUsers: { queryOptions: () => ({ queryKey: ['contributor-user-search'] }) },
-        syncNow: { mutationOptions: () => ({}) },
-        enroll: { mutationOptions: () => ({}) },
-        upgradeTier: { mutationOptions: () => ({}) },
-        manualEnroll: { mutationOptions: () => ({}) },
-        setSelectedTier: { mutationOptions: () => ({}) },
+        syncNow: { mutationOptions: (options: object) => options },
+        enroll: { mutationOptions: (options: object) => options },
+        upgradeTier: { mutationOptions: (options: object) => options },
+        manualEnroll: { mutationOptions: (options: object) => options },
+        setSelectedTier: { mutationOptions: (options: object) => options },
       },
     },
   }),
@@ -151,6 +186,8 @@ describe('ContributorChampionsAdminPage credit grants', () => {
   let Page: typeof ContributorChampionsAdminPageComponent;
 
   beforeEach(async () => {
+    mockQueryKeys.length = 0;
+    mockInvalidateQueries.mockClear();
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
       '<!doctype html><html><body><div id="root"></div></body></html>'
@@ -299,6 +336,42 @@ describe('ContributorChampionsAdminPage credit grants', () => {
     render();
 
     expect(buttonContaining('Confirm enrollment').disabled).toBe(true);
+  });
+
+  it('loads the leaderboard once and partitions it into Enrolled and Review Queue', () => {
+    mockPermission.canManageCredits = false;
+    mockPermission.isPermissionResolved = true;
+    render();
+
+    expect(mockQueryKeys.filter(key => key?.[0] === 'contributor-leaderboard')).toHaveLength(1);
+    expect(
+      mockQueryKeys.filter(
+        key => key?.[0] === 'contributor-review-queue' || key?.[0] === 'contributor-enrolled-list'
+      )
+    ).toHaveLength(0);
+
+    const enrolledSection = section('Enrolled');
+    const reviewQueueSection = section('Review Queue');
+    expect(enrolledSection.textContent).toContain('enrolled-dev');
+    expect(enrolledSection.textContent).not.toContain('review-dev');
+    expect(reviewQueueSection.textContent).toContain('review-dev');
+    expect(reviewQueueSection.textContent).not.toContain('enrolled-dev');
+    expect(enrolledSection.textContent).not.toContain('zero-dev');
+    expect(reviewQueueSection.textContent).not.toContain('zero-dev');
+  });
+
+  it('invalidates only the shared leaderboard query after a successful mutation', () => {
+    mockPermission.canManageCredits = false;
+    mockPermission.isPermissionResolved = true;
+    render();
+
+    mockInvalidateQueries.mockClear();
+    act(() => buttonContaining('Sync now').click());
+
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['contributor-leaderboard'],
+    });
   });
 
   it('keeps the read-only views and selected-tier control available to a plain admin', () => {

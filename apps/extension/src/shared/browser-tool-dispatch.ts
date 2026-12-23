@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- One dispatch table owns handler coverage, contract validation and backend routing; splitting it would scatter the tool boundary. */
+/* eslint-disable import/max-dependencies, max-lines -- One dispatch table owns handler coverage, contract validation and backend routing, and shares its agent frame and screenshot helpers across tool families; splitting it would scatter the tool boundary. */
 import { BROWSER_TOOL_CONTRACT, KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { BrowserToolContractEntry } from './browser-tool-contract';
 import {
@@ -16,9 +16,15 @@ import type {
 import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read-actions';
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
-import { createAgentFrameReader } from './browser-agent-frames';
+import { createAgentFrameReader, mainFrameOf, readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
-import { maskIsolatedAgentScreenshot } from './browser-agent-isolated-probe';
+import {
+  mergeIsolatedScreenshotBoxes,
+  maskIsolatedScreenshotData,
+  readIsolatedScreenshotGeometry,
+} from './browser-agent-isolated-probe';
+import type { IsolatedScreenshotGeometry } from './browser-agent-isolated-probe';
+import { MASK_FAILED_ERROR } from './browser-screenshot-masking';
 import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
 import type { BrowserToolSession } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
@@ -204,6 +210,11 @@ const contractEntryFor = (upstreamName: string): BrowserToolContractEntry | unde
  */
 const TAB_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(['browser_close', 'browser_tabs']);
 
+const ISOLATED_FRAME_LIST_UNREADABLE_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+const ISOLATED_MAIN_FRAME_CHANGED_ERROR =
+  'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.';
+
 export interface RunKiloBrowserToolInput {
   /** The model's verbatim tool arguments; absent arguments are treated as `{}`. */
   readonly arguments?: unknown;
@@ -273,30 +284,93 @@ export const runKiloBrowserTool = async ({
       const scope = options?.agentScope;
       const readFrames = options?.readFrames ?? createAgentFrameReader(session);
       const navigateOrigins = options?.agentAccess?.navigateOrigins;
-      const callScope =
+      const baseScope =
         scope === undefined
           ? undefined
-          : { ...scope, ...(navigateOrigins === undefined ? {} : { navigateOrigins }), readFrames };
+          : { ...scope, ...(navigateOrigins === undefined ? {} : { navigateOrigins }) };
+      const callScope = baseScope === undefined ? undefined : { ...baseScope, readFrames };
 
       if (upstreamName !== 'browser_take_screenshot' || scope === undefined) {
         return await session.callTool(toolName, parsedArgs.data, callScope);
       }
 
-      // Agent captures hide every frame and field the scope withholds; frame discovery overlaps the capture.
-      const [result, inventory] = await Promise.all([
-        session.callTool(toolName, parsedArgs.data, callScope),
-        readFrames(),
-      ]);
+      // Agent captures never share the preflight frame inventory: a frame may attach or navigate while the capture runs.
+      const probe = session.isolatedProbe;
+      const probeFresh = async (): Promise<
+        | { readonly inventory: AgentFrameInventory; readonly geometry: IsolatedScreenshotGeometry }
+        | { readonly error: string }
+      > => {
+        const inventory = await readAgentFrames(session);
+
+        if (!inventory.complete) {
+          return { error: ISOLATED_FRAME_LIST_UNREADABLE_ERROR };
+        }
+
+        if (probe === undefined) {
+          return { error: MASK_FAILED_ERROR };
+        }
+
+        const geometry = await readIsolatedScreenshotGeometry(
+          probe,
+          inventory.frames,
+          scope.readableOrigins
+        );
+
+        return 'error' in geometry ? geometry : { geometry, inventory };
+      };
+      // The pre-capture probe overlaps the capture; the post-capture probe runs once the pixels exist.
+      const prePromise = probeFresh();
+      const capturePromise = session.callTool(toolName, parsedArgs.data, baseScope);
+      const postPromise = (async () => {
+        await capturePromise;
+
+        return probeFresh();
+      })();
+      const [result, pre, post] = await Promise.all([capturePromise, prePromise, postPromise]);
 
       if (!result.ok) {
         return result;
       }
 
-      return await maskIsolatedAgentScreenshot({
+      if ('error' in pre) {
+        return { error: pre.error, ok: false };
+      }
+
+      if ('error' in post) {
+        return { error: post.error, ok: false };
+      }
+
+      const preMain = mainFrameOf(pre.inventory.frames);
+      const postMain = mainFrameOf(post.inventory.frames);
+
+      if (
+        preMain === undefined ||
+        postMain === undefined ||
+        preMain.id !== postMain.id ||
+        preMain.origin !== postMain.origin
+      ) {
+        return { error: ISOLATED_MAIN_FRAME_CHANGED_ERROR, ok: false };
+      }
+
+      const boxes = mergeIsolatedScreenshotBoxes(pre.geometry.boxes, post.geometry.boxes);
+      const preViewport = pre.geometry.viewport;
+      const postViewport = post.geometry.viewport;
+      const compatibleViewport =
+        preViewport !== undefined &&
+        postViewport !== undefined &&
+        preViewport.width === postViewport.width &&
+        preViewport.height === postViewport.height
+          ? postViewport
+          : undefined;
+
+      if (boxes.length > 0 && compatibleViewport === undefined) {
+        return { error: MASK_FAILED_ERROR, ok: false };
+      }
+
+      return await maskIsolatedScreenshotData({
+        boxes,
         capture: result,
-        frames: inventory.complete ? inventory.frames : [],
-        probe: inventory.complete ? session.isolatedProbe : undefined,
-        readableOrigins: scope.readableOrigins,
+        viewport: compatibleViewport,
       });
     }
 

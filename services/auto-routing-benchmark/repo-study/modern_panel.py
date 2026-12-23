@@ -32,7 +32,13 @@ MAX_EXTRACT_TOTAL_BYTES = 2 * 1024 ** 3
 MAX_EXTRACT_FILES = 200000
 MAX_CURRENT_ATTEMPTS = 2
 MAX_SMOKE_ATTEMPTS = 8
+EVALUATION_LABELS = ("baseline", "gold", "gold-repeat", "empty")
+REPEATED_GRADE_PAIRS = (("baseline", "empty"), ("gold", "gold-repeat"))
 RETRY_POLICY = f"At most {'two' if MAX_CURRENT_ATTEMPTS == 2 else MAX_CURRENT_ATTEMPTS} current-code attempts; only recognised PRE-TEST connection/Docker-5xx/HTTP-timeout errors retry. Semantic failures or inconsistent gold grades require a new manifest, never a retry. Superseded infrastructure attempts remain recorded but do not veto a real source-code fix."
+
+
+def repeated_grades_consistent(cases):
+    return set(cases) == set(EVALUATION_LABELS) and all(cases[left] == cases[right] for left, right in REPEATED_GRADE_PAIRS)
 
 
 def implementation_hashes():
@@ -573,7 +579,7 @@ def validate(out, ids, *, context=None):
             image_path = out / "images" / f"{task['instance_id']}.json"
             image_id = study.load(image_path)["id"] if image_path.exists() else None
             private_save(path, {"eligible": False, "fixture_sha256": study.digest(task), "image_id": image_id, "receipts": attempt["receipts"], "attempts": attempts})
-            for label in ["baseline", "gold", "gold-repeat", "empty"]:
+            for label in EVALUATION_LABELS:
                 try:
                     receipt = context.evaluate(out, task, label, task["patch"] if label.startswith("gold") else "")
                     attempt["receipts"][label] = receipt
@@ -588,7 +594,7 @@ def validate(out, ids, *, context=None):
                         attempt["retryable_pretest_failure"] = True
                     break
             cases = {label: receipt["result"][1][task["instance_id"]] for label, receipt in attempt["receipts"].items()}
-            attempt["eligible"] = not attempt["errors"] and not attempt["semantic_failures"] and set(cases) == {"baseline", "gold", "gold-repeat", "empty"} and cases["baseline"] == cases["empty"] and cases["gold"] == cases["gold-repeat"]
+            attempt["eligible"] = not attempt["errors"] and not attempt["semantic_failures"] and repeated_grades_consistent(cases)
             if not attempt["eligible"] and not attempt["errors"]:
                 attempt["semantic_failures"].append("inconsistent_repeated_grades")
             image_path = out / "images" / f"{task['instance_id']}.json"
@@ -1212,7 +1218,7 @@ def runtime_proof(out, ids, *, context=None):
 def retained_grades_valid(out, task, fixture, image_id, *, context=None):
     context = context or sys.modules[__name__]
     receipts = fixture.get("receipts", {})
-    if set(receipts) != {"baseline", "gold", "gold-repeat", "empty"} or not context.current_attempts_valid(fixture.get("attempts", [])):
+    if set(receipts) != set(EVALUATION_LABELS) or not context.current_attempts_valid(fixture.get("attempts", [])):
         return False
     cases = {}
     for label, receipt in receipts.items():
@@ -1237,7 +1243,7 @@ def retained_grades_valid(out, task, fixture, image_id, *, context=None):
                 if not isolation_valid(isolation, image_id) or isolation.get("implementation_hashes") != context.implementation_hashes() or isolation.get("snapshot", {}).get("snapshot_tree") != isolation.get("snapshot", {}).get("base_tree"):
                     return False
         cases[label] = case
-    return cases["baseline"] == cases["empty"] and cases["gold"] == cases["gold-repeat"]
+    return repeated_grades_consistent(cases)
 
 
 def audit(out):

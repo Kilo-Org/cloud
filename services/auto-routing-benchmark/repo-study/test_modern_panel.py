@@ -750,6 +750,34 @@ class ModernPanelAttemptCaps(unittest.TestCase):
         self.assertEqual(saved["retry_policy"], modern_panel.RETRY_POLICY)
         self.assertIs(saved["eligible"], False)
 
+    def test_validate_accepts_distinct_baseline_and_gold_with_matching_repeats(self):
+        hashes = modern_panel.implementation_hashes()
+        task = {"instance_id": "fixture__task-1", "patch": "diff", "FAIL_TO_PASS": ["test_fail"], "PASS_TO_PASS": ["test_pass"]}
+        labels = []
+
+        def grade(gold):
+            return {
+                "resolved": gold,
+                "patch_successfully_applied": True,
+                "tests_status": {
+                    "FAIL_TO_PASS": {"success": ["test_fail"] if gold else [], "failure": [] if gold else ["test_fail"]},
+                    "PASS_TO_PASS": {"success": ["test_pass"], "failure": []},
+                },
+            }
+
+        def evaluate(out, task, label, candidate_patch, *, context=None):
+            labels.append(label)
+            case = grade(label.startswith("gold"))
+            return {"result": [None, {task["instance_id"]: case}]}
+
+        context = SimpleNamespace(selected_tasks=lambda out, ids: [task], implementation_hashes=lambda: hashes, evaluate=evaluate, current_attempts_valid=modern_panel.current_attempts_valid)
+        modern_panel.validate(self.out, [], context=context)
+        saved = study.load(self.out / "fixtures" / "fixture__task-1.json")
+        self.assertIs(saved["eligible"], True)
+        self.assertEqual(tuple(labels), modern_panel.EVALUATION_LABELS)
+        self.assertEqual(set(saved["attempts"][0]["receipts"]), set(modern_panel.EVALUATION_LABELS))
+        self.assertEqual(saved["attempts"][0]["semantic_failures"], [])
+
     def test_runtime_smoke_validator_enforces_retained_attempt_cap(self):
         node = "tests/test_mod.py::test_retained"
         task = {"PASS_TO_PASS": [node]}

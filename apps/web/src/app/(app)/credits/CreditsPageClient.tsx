@@ -113,7 +113,6 @@ function CreditsPageContent() {
   const transactionIdIsValid = z.uuid().safeParse(transactionIdParam).success;
   const isPaymentPending = searchParams.get(TOPUP_STATUS_QUERY_STRING_KEY) === TOPUP_STATUS_PENDING;
   const shouldPollPendingPayment = isPaymentPending && !paymentPendingDismissed;
-  const hasTopUpContext = transactionIdIsValid || isPaymentPending;
 
   const {
     data: creditData,
@@ -125,7 +124,7 @@ function CreditsPageContent() {
       {},
       {
         refetchInterval: shouldPollPendingPayment ? 5000 : false,
-        refetchOnMount: hasTopUpContext ? 'always' : true,
+        refetchOnMount: true,
       }
     )
   );
@@ -139,7 +138,7 @@ function CreditsPageContent() {
       { cursor: historyCursor },
       {
         refetchInterval: shouldPollPendingPayment ? 5000 : false,
-        refetchOnMount: hasTopUpContext ? 'always' : true,
+        refetchOnMount: true,
       }
     )
   );

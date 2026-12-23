@@ -1,10 +1,20 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Jest mocks must be registered before loading the page. */
 // The web Jest config matches `*.test.ts`, so the page is rendered through
 // `createElement` and the module mocks below must be registered before it loads.
-import { jest } from '@jest/globals';
-import React, { createElement } from 'react';
+import { afterEach, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
 import type { ReactElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  dehydrate,
+  HydrationBoundary,
+  QueryClient,
+  QueryClientProvider,
+  type DehydratedState,
+} from '@tanstack/react-query';
+import type * as TanStackQuery from '@tanstack/react-query';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -17,35 +27,80 @@ type QueryResult = {
 };
 
 let queryResults: Record<string, QueryResult> = {};
+let mockUseRealQueries = false;
+let mockSearchParams = new URLSearchParams();
+let mockQueryOptions: { queryKey: readonly unknown[]; refetchInterval?: unknown }[] = [];
+const mockRouterReplace = jest.fn();
 
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) =>
-    queryResults[String(queryKey[0])] ?? {
-      data: undefined,
-      isLoading: false,
-      isError: false,
-      error: undefined,
-      refetch: () => {},
+function mockQueryResponse(key: string): unknown {
+  switch (key) {
+    case 'creditBlocks':
+      return {
+        creditBlocks: [],
+        deductions: [],
+        totalBalance_mUsd: 0,
+        isFirstPurchase: false,
+        autoTopUpEnabled: false,
+      };
+    case 'purchaseHistory':
+      return { entries: [], previousCursor: null, nextCursor: null };
+    case 'creditGrants':
+      return { grants: [], hasMore: false };
+    case 'policy':
+      return { creditExpiryPolicy: 'one_year' };
+    default:
+      return null;
+  }
+}
+
+const mockQueryFetch = jest.fn(async (key: string) => mockQueryResponse(key));
+
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual('@tanstack/react-query') as typeof TanStackQuery;
+  return {
+    ...actual,
+    useQuery: (options: { queryKey: readonly unknown[]; refetchInterval?: unknown }) => {
+      if (mockUseRealQueries) {
+        mockQueryOptions.push(options);
+        return (actual.useQuery as (queryOptions: unknown) => unknown)(options);
+      }
+      return (
+        queryResults[String(options.queryKey[0])] ?? {
+          data: undefined,
+          isLoading: false,
+          isError: false,
+          error: undefined,
+          refetch: () => {},
+        }
+      );
     },
-  useMutation: () => ({ mutateAsync: async () => ({ url: null }), isPending: false }),
-}));
+    useMutation: () => ({ mutateAsync: async () => ({ url: null }), isPending: false }),
+  };
+});
 
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({
-    user: {
-      getCreditBlocks: { queryOptions: () => ({ queryKey: ['creditBlocks'] }) },
-      getCreditPurchaseHistory: { queryOptions: () => ({ queryKey: ['purchaseHistory'] }) },
-      getCreditGrantHistory: { queryOptions: () => ({ queryKey: ['creditGrants'] }) },
-      getCreditPurchaseConfirmation: { queryOptions: () => ({ queryKey: ['confirmation'] }) },
-      getPaidCreditPolicy: { queryOptions: () => ({ queryKey: ['policy'] }) },
-      getCreditPurchaseReceipt: { mutationOptions: () => ({}) },
-    },
-  }),
+  useTRPC: () => {
+    const queryOptions = (key: string) => (input?: unknown, options?: Record<string, unknown>) => ({
+      ...options,
+      queryKey: [key, input],
+      queryFn: () => mockQueryFetch(key),
+    });
+    return {
+      user: {
+        getCreditBlocks: { queryOptions: queryOptions('creditBlocks') },
+        getCreditPurchaseHistory: { queryOptions: queryOptions('purchaseHistory') },
+        getCreditGrantHistory: { queryOptions: queryOptions('creditGrants') },
+        getCreditPurchaseConfirmation: { queryOptions: queryOptions('confirmation') },
+        getPaidCreditPolicy: { queryOptions: queryOptions('policy') },
+        getCreditPurchaseReceipt: { mutationOptions: () => ({}) },
+      },
+    };
+  },
 }));
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: () => {}, replace: () => {} }),
-  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push: () => {}, replace: mockRouterReplace }),
+  useSearchParams: () => mockSearchParams,
 }));
 
 jest.mock('@/components/PageLayout', () => ({
@@ -166,6 +221,232 @@ function renderPage(
 
   return renderToStaticMarkup(createElement(CreditsPageClient));
 }
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+};
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const requireFromHere = createRequire(__filename);
+  let linkedom: LinkedomModule;
+  try {
+    linkedom = requireFromHere('linkedom') as LinkedomModule;
+  } catch {
+    linkedom = requireFromHere(
+      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
+    ) as LinkedomModule;
+  }
+
+  const { window, document } = linkedom.parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  if (!window.location?.pathname) {
+    Object.defineProperty(window, 'location', {
+      value: { pathname: '/credits' },
+      configurable: true,
+    });
+  }
+  const installed = {
+    window,
+    self: window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    MouseEvent: window.MouseEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, installed);
+
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+type Mounted = { container: HTMLElement; root?: Root; cleanup: () => void };
+
+let mounted: Mounted | undefined;
+
+function mountCreditsPage(search: string, client: QueryClient, state: DehydratedState) {
+  const dom = installDom();
+  mockSearchParams = new URLSearchParams(search);
+  const entry: Mounted = {
+    container: dom.container,
+    cleanup: () => {
+      if (entry.root) act(() => entry.root?.unmount());
+      dom.cleanup();
+    },
+  };
+  mounted = entry;
+  act(() => {
+    entry.root = createRoot(dom.container);
+    entry.root.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(HydrationBoundary, { state }, createElement(CreditsPageClient))
+      )
+    );
+  });
+  return entry;
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function buildHydratedState(
+  extra: { key: readonly unknown[]; data: unknown }[] = [],
+  staleMs = 0
+): DehydratedState {
+  const server = new QueryClient();
+  server.setQueryData(['creditBlocks', {}], mockQueryResponse('creditBlocks'));
+  server.setQueryData(['purchaseHistory', { cursor: 0 }], mockQueryResponse('purchaseHistory'));
+  server.setQueryData(['creditGrants', {}], mockQueryResponse('creditGrants'));
+  server.setQueryData(['policy', undefined], mockQueryResponse('policy'));
+  for (const { key, data } of extra) server.setQueryData(key, data);
+  const state = dehydrate(server);
+  if (staleMs > 0) {
+    const updatedAt = Date.now() - staleMs;
+    for (const query of state.queries) query.state.dataUpdatedAt = updatedAt;
+  }
+  return state;
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+}
+
+function fetchedKeys(): string[] {
+  return mockQueryFetch.mock.calls.map(([key]) => key);
+}
+
+function latestRefetchInterval(key: string): unknown {
+  return [...mockQueryOptions].reverse().find(options => options.queryKey[0] === key)
+    ?.refetchInterval;
+}
+
+afterEach(() => {
+  mounted?.cleanup();
+  mounted = undefined;
+  mockUseRealQueries = false;
+  mockSearchParams = new URLSearchParams();
+  mockQueryFetch.mockClear();
+  mockQueryOptions = [];
+  mockRouterReplace.mockClear();
+});
+
+describe('CreditsPage top-up return', () => {
+  it('does not immediately refetch fresh hydrated queries on a transaction-id return', async () => {
+    mockUseRealQueries = true;
+    const transactionId = '00000000-0000-0000-0000-000000000000';
+    const state = buildHydratedState([
+      {
+        key: ['confirmation', { transactionId }],
+        data: { amount_mUsd: 5_000_000, expiryDate: null },
+      },
+    ]);
+
+    const entry = mountCreditsPage(
+      `?topup-transaction-id=${transactionId}`,
+      createQueryClient(),
+      state
+    );
+    await flush();
+
+    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(fetchedKeys()).not.toContain('purchaseHistory');
+    expect(entry.container.textContent).toContain('in credits added');
+  });
+
+  it('does not immediately refetch fresh hydrated queries on a pending return', async () => {
+    mockUseRealQueries = true;
+    const entry = mountCreditsPage(
+      '?topup-status=pending',
+      createQueryClient(),
+      buildHydratedState()
+    );
+    await flush();
+
+    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(fetchedKeys()).not.toContain('purchaseHistory');
+    expect(entry.container.textContent).toContain('Payment is still processing');
+  });
+
+  it('polls pending payments every five seconds until dismissed', async () => {
+    mockUseRealQueries = true;
+    const entry = mountCreditsPage(
+      '?topup-status=pending',
+      createQueryClient(),
+      buildHydratedState()
+    );
+    await flush();
+    expect(latestRefetchInterval('creditBlocks')).toBe(5000);
+    expect(latestRefetchInterval('purchaseHistory')).toBe(5000);
+    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(fetchedKeys()).not.toContain('purchaseHistory');
+
+    const dismiss = entry.container.querySelector(
+      'button[aria-label="Dismiss payment status"]'
+    ) as HTMLButtonElement | null;
+    expect(dismiss).not.toBeNull();
+    act(() => {
+      dismiss?.click();
+    });
+    await flush();
+    expect(latestRefetchInterval('creditBlocks')).toBe(false);
+    expect(latestRefetchInterval('purchaseHistory')).toBe(false);
+  });
+
+  it('refetches hydrated queries that are older than staleTime', async () => {
+    mockUseRealQueries = true;
+    mountCreditsPage('?topup-status=pending', createQueryClient(), buildHydratedState([], 120_000));
+    await flush();
+
+    expect(fetchedKeys()).toContain('creditBlocks');
+    expect(fetchedKeys()).toContain('purchaseHistory');
+  });
+
+  it('refetches unhydrated queries on mount', async () => {
+    mockUseRealQueries = true;
+    mountCreditsPage('?topup-status=pending', createQueryClient(), {
+      mutations: [],
+      queries: [],
+    });
+    await flush();
+
+    expect(fetchedKeys()).toContain('creditBlocks');
+    expect(fetchedKeys()).toContain('purchaseHistory');
+  });
+});
 
 describe('CreditsPage', () => {
   it('states the live purchased-credit term and pairs an expiry with its grant', () => {

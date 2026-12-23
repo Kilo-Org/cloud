@@ -60,6 +60,7 @@ type RehydrationKey = Readonly<{
 
 let rehydratedOwner: RehydrationKey | null = null;
 let inFlight: (RehydrationKey & { readonly promise: Promise<Rehydration> }) | null = null;
+let inFlightId = 0;
 
 function normalizeOwnerId(userId: string | null | undefined): string | null {
   if (userId == null) {
@@ -103,11 +104,13 @@ export function rehydrateSshSessions(options: RehydrateOptions): Promise<Rehydra
     return inFlight.promise;
   }
 
+  inFlightId += 1;
+  const requestId = inFlightId;
   const promise: Promise<Rehydration> = (async () => {
     try {
       return await runRehydration(ownerUserId, authEpoch);
     } finally {
-      if (inFlight?.promise === promise) {
+      if (inFlightId === requestId) {
         inFlight = null;
       }
     }

@@ -5,6 +5,7 @@ type ForwardInfo = SshPackage.ForwardInfo;
 type SessionInfo = SshPackage.SessionInfo;
 
 let activeClear: Promise<void> | null = null;
+let activeClearId = 0;
 
 /**
  * Serializes an SSH teardown pass onto the active clear barrier so new
@@ -13,6 +14,8 @@ let activeClear: Promise<void> | null = null;
  */
 export function enqueueSshClear(task: () => Promise<void>): Promise<void> {
   const previous = activeClear;
+  activeClearId += 1;
+  const clearId = activeClearId;
   const run: Promise<void> = (async () => {
     try {
       if (previous !== null) {
@@ -24,7 +27,7 @@ export function enqueueSshClear(task: () => Promise<void>): Promise<void> {
         // Teardown is best-effort and must never surface an unhandled rejection.
       }
     } finally {
-      if (activeClear === run) {
+      if (activeClearId === clearId) {
         activeClear = null;
       }
     }

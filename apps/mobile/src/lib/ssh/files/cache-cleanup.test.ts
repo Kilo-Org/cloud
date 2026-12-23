@@ -14,23 +14,29 @@ const state = vi.hoisted(() => ({
 
 vi.mock('expo-file-system', async () => {
   const { fakeFs: fake } = await import('./fake-file-system.test-helpers');
+  class MockDirectory {
+    readonly uri: string;
+    private readonly inner: {
+      readonly uri: string;
+      readonly exists: boolean;
+      readonly delete: () => void;
+    };
+    constructor(base: string | { uri: string }, ...names: string[]) {
+      this.inner = fake.Directory(base, ...names);
+      this.uri = this.inner.uri;
+    }
+    get exists(): boolean {
+      return this.inner.exists;
+    }
+    delete(): void {
+      if (state.throwOnUri === this.uri) {
+        throw new Error('delete refused');
+      }
+      this.inner.delete();
+    }
+  }
   return {
-    Directory: (base: string | { uri: string }, ...names: string[]) => {
-      const directory = fake.Directory(base, ...names);
-      const originalDelete = directory.delete;
-      return {
-        ...directory,
-        get exists() {
-          return fake.directories.has(directory.uri);
-        },
-        delete: () => {
-          if (state.throwOnUri === directory.uri) {
-            throw new Error('delete refused');
-          }
-          originalDelete();
-        },
-      };
-    },
+    Directory: MockDirectory,
     File: fake.File,
     Paths: fake.Paths,
   };

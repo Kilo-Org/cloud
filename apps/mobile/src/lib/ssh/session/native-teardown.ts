@@ -59,7 +59,7 @@ export async function drainInFlightConnects(timeoutMs = 2000): Promise<void> {
   if (inFlightConnects.size === 0) {
     return;
   }
-  const pending = Promise.allSettled([...inFlightConnects]);
+  const pending = Promise.allSettled(inFlightConnects);
   const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
   const timerId = setTimeout(() => {
     resolve(undefined);
@@ -154,20 +154,22 @@ export async function disconnectQuietly(ssh: SshModule, sessionId: string): Prom
 }
 
 /** Disconnects native session ids in order (target before jump hops), never throwing. */
-export async function disconnectSequentially(
+export function disconnectSequentially(
   ssh: SshModule,
   sessionIds: readonly string[],
-  succeeded?: Set<string>,
-  index = 0
+  succeeded?: Set<string>
 ): Promise<void> {
-  const sessionId = sessionIds[index];
-  if (sessionId === undefined) {
-    return;
-  }
-  if (await disconnectQuietly(ssh, sessionId)) {
-    succeeded?.add(sessionId);
-  }
-  await disconnectSequentially(ssh, sessionIds, succeeded, index + 1);
+  const step = async (index: number): Promise<void> => {
+    const sessionId = sessionIds[index];
+    if (sessionId === undefined) {
+      return;
+    }
+    if (await disconnectQuietly(ssh, sessionId)) {
+      succeeded?.add(sessionId);
+    }
+    await step(index + 1);
+  };
+  return step(0);
 }
 
 async function closeSftpQuietly(ssh: SshModule, sftpId: string): Promise<void> {

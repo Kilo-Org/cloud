@@ -3,6 +3,18 @@ import { z } from 'zod';
 import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 import { ProviderCredentialTimestampSchema } from './provider-credential-timestamp';
 
+export {
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_PLATFORM,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
+  buildBitbucketOAuthCredentialAad,
+} from './bitbucket-oauth-credential';
+export type {
+  BitbucketOAuthCredentialAadInput,
+  BitbucketOAuthCredentialOwner,
+  BitbucketOAuthSecretKind,
+} from './bitbucket-oauth-credential';
+
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME =
   'bitbucket-workspace-access-token-rsa-aes-256-gcm';
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_VERSION = 1;

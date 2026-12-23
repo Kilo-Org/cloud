@@ -96,6 +96,17 @@ export {
 } from './export-dispatch-target.js';
 export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';
 export {
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_PLATFORM,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
+  buildBitbucketOAuthCredentialAad,
+} from './bitbucket-oauth-credential.js';
+export type {
+  BitbucketOAuthCredentialAadInput,
+  BitbucketOAuthCredentialOwner,
+  BitbucketOAuthSecretKind,
+} from './bitbucket-oauth-credential.js';
+export {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
   BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,

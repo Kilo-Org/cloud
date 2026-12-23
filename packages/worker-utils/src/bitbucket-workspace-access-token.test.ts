@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_OAUTH_SCOPES,
@@ -18,6 +19,7 @@ import {
   CachedBitbucketRepositorySchema,
   CachedBitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
+  buildBitbucketOAuthCredentialAad,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketCodeReviewWebhookCallbackPath,
@@ -515,6 +517,25 @@ describe('Bitbucket workspace workflow grant metadata contract', () => {
       workflowGrantSubjectId: null,
       hasWorkflowGrantMetadata: true,
     });
+  });
+});
+
+describe('Bitbucket OAuth credential envelope contract', () => {
+  it('pins the persisted scheme and AAD JSON layout', () => {
+    expect(BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME).toBe(
+      'bitbucket-oauth-credential-rsa-aes-256-gcm'
+    );
+    expect(
+      buildBitbucketOAuthCredentialAad({
+        credentialId: 'credential-1',
+        integrationId: 'integration-1',
+        owner: { type: 'user', id: 'user-1' },
+        authorizedByUserId: 'user-1',
+        kind: 'access',
+      })
+    ).toBe(
+      '{"scheme":"bitbucket-oauth-credential-rsa-aes-256-gcm","version":1,"platform":"bitbucket","credentialId":"credential-1","integrationId":"integration-1","owner":{"type":"user","id":"user-1"},"authorizedByUserId":"user-1","kind":"access"}'
+    );
   });
 });
 

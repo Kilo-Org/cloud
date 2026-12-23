@@ -4919,6 +4919,8 @@ describe('secret-crud serve flow', () => {
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec('DROP TABLE IF EXISTS secret_change_requests');
       state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_created_id');
+      state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_folder_key_status');
+      state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_requester_status');
     });
     await runInDurableObject(stub, (_instance, state) => state.abort('test fresh restart')).catch(
       () => undefined
@@ -4930,9 +4932,11 @@ describe('secret-crud serve flow', () => {
       activeCursor: null,
     });
 
-    // Simulate a legacy object that has the table but not the new index.
+    // Simulate a legacy object that has the table but not the new indexes.
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_created_id');
+      state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_folder_key_status');
+      state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_requester_status');
     });
     await runInDurableObject(stub, (_instance, state) => state.abort('test legacy restart')).catch(
       () => undefined
@@ -4980,7 +4984,27 @@ describe('secret-crud serve flow', () => {
         '00000000-0000-0000-0000-000000000000',
         10
       );
-      return { indexes, historyPlan, activePlan, activeCursorPlan };
+      const duplicatePlan = explain(
+        `SELECT * FROM secret_change_requests
+         WHERE folder = ? AND key = ?
+           AND status IN ${activeStatuses}`,
+        '/workloads/fly-app',
+        'APP_SECRET'
+      );
+      const requesterPlan = explain(
+        `SELECT * FROM secret_change_requests
+         WHERE requester_sub = ?
+           AND status IN ${activeStatuses}`,
+        'requester-serve'
+      );
+      return {
+        indexes,
+        historyPlan,
+        activePlan,
+        activeCursorPlan,
+        duplicatePlan,
+        requesterPlan,
+      };
     });
 
     expect(plans.indexes).toContainEqual({
@@ -4990,6 +5014,14 @@ describe('secret-crud serve flow', () => {
     expect(plans.indexes).toContainEqual(
       expect.objectContaining({ name: 'idx_secret_change_status_created' })
     );
+    expect(plans.indexes).toContainEqual({
+      name: 'idx_secret_change_folder_key_status',
+      sql: 'CREATE INDEX idx_secret_change_folder_key_status ON secret_change_requests (folder, key, status)',
+    });
+    expect(plans.indexes).toContainEqual({
+      name: 'idx_secret_change_requester_status',
+      sql: 'CREATE INDEX idx_secret_change_requester_status ON secret_change_requests (requester_sub, status)',
+    });
     expect(plans.historyPlan.join('\n')).toContain(
       'SCAN secret_change_requests USING INDEX idx_secret_change_created_id'
     );
@@ -5001,6 +5033,12 @@ describe('secret-crud serve flow', () => {
       'SCAN secret_change_requests USING INDEX idx_secret_change_created_id'
     );
     expect(plans.activeCursorPlan.join('\n')).toContain('idx_secret_change_status_created');
+    expect(plans.duplicatePlan.join('\n')).toContain(
+      'SEARCH secret_change_requests USING INDEX idx_secret_change_folder_key_status'
+    );
+    expect(plans.requesterPlan.join('\n')).toContain(
+      'SEARCH secret_change_requests USING INDEX idx_secret_change_requester_status'
+    );
 
     // Equal created_at timestamps paginate deterministically by descending id.
     const equalTimestampIds = [

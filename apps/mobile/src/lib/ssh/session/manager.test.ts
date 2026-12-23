@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
   attempt: vi.fn(),
   fail: vi.fn(),
   stillOpen: vi.fn(),
+  answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
+  answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   closeShell: vi.fn<(shellId: string) => void>(),
   secureStore: new Map<string, string>(),
@@ -33,6 +35,8 @@ vi.mock('../id', () => ({ newId: vi.fn(() => 'generated-session-id') }));
 vi.mock('../native', () => ({
   sshPackage: vi.fn(() =>
     Promise.resolve({
+      answerHostKey: state.answerHostKey,
+      answerPrompts: state.answerPrompts,
       disconnect: state.disconnect,
       closeShell: state.closeShell,
       addSshListener: vi.fn(),
@@ -82,6 +86,8 @@ beforeEach(() => {
   state.live.clear();
   clearSessions();
   state.stillOpen.mockReturnValue(true);
+  state.answerHostKey.mockReturnValue(true);
+  state.answerPrompts.mockReturnValue(true);
   state.disconnect.mockResolvedValue(undefined);
   state.closeShell.mockImplementation(() => undefined);
   state.live.set('session', {
@@ -175,6 +181,23 @@ describe('account boundary guards in SSH session manager', () => {
     entry.passwords.set('host', 'pw');
     entry.passphrase = 'secret';
     entry.attemptAbort = abortController;
+    entry.hostKey = {
+      requestId: 'close-hk-1',
+      hostPattern: 'fixture',
+      algorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:test',
+      knownFingerprintSha256: null,
+    };
+    entry.prompts = {
+      requestId: 'close-prompt-1',
+      name: '',
+      instructions: '',
+      prompts: [{ text: 'Token:', echo: false }],
+    };
+    state.answerHostKey.mockImplementationOnce(() => {
+      throw new Error('request expired');
+    });
     state.disconnect.mockImplementation(sessionId =>
       sessionId === 'native' ? Promise.reject(new Error('already dropped')) : Promise.resolve()
     );
@@ -184,8 +207,12 @@ describe('account boundary guards in SSH session manager', () => {
     expect(abortController.signal.aborted).toBe(true);
     expect(entry.passwords.size).toBe(0);
     expect(entry.passphrase).toBeNull();
+    expect(entry.hostKey).toBeNull();
+    expect(entry.prompts).toBeNull();
     expect(state.live.size).toBe(0);
     expect(sessionById('session')).toBeNull();
+    expect(state.answerHostKey).toHaveBeenCalledWith('close-hk-1', false);
+    expect(state.answerPrompts).toHaveBeenCalledWith('close-prompt-1', null);
     expect(state.closeShell).toHaveBeenCalledWith('shell');
     expect(state.disconnect.mock.calls).toEqual([['native'], ['hop-inner'], ['hop-outer']]);
     await vi.waitFor(() => {

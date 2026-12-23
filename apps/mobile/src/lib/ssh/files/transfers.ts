@@ -5,6 +5,7 @@ import { getSafeCacheFilename } from '@/lib/share-remote-file';
 
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
+import { SSH_FILES_CACHE_DIRECTORY } from './cache-cleanup';
 import {
   calls,
   clearAllTransfers,
@@ -19,14 +20,13 @@ import {
 
 export { clearAllTransfers, type SshTransfer, subscribeTransfers, transfersSnapshot };
 
-const CACHE_DIRECTORY = 'ssh-files';
 const MAX_FINISHED = 20;
 
 let counter = 0;
 
 /** The cache file an upload of `name` reads from or a download of it writes to. */
 function transferLocalUri(id: string, name: string): string {
-  const directory = new Directory(Paths.cache, CACHE_DIRECTORY);
+  const directory = new Directory(Paths.cache, SSH_FILES_CACHE_DIRECTORY);
   directory.create({ idempotent: true, intermediates: true });
   return new File(directory, getSafeCacheFilename({ id, filename: name })).uri;
 }

@@ -1,6 +1,7 @@
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
 
 import { clearCreatedKeyId } from '../created-key';
+import { clearSshFileCaches } from '../files/cache-cleanup';
 import { clearAllTransfers } from '../files/transfers-state';
 import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
@@ -8,10 +9,12 @@ import { resetKeyAccess } from './biometric-state';
 import { clearIdleNotify } from './idle-notify';
 import { clearTimer, live } from './live';
 import {
+  cancelPromptsQuietlySync,
   closeShellQuietlySync,
   disconnectNativeSessions,
   disconnectSequentially,
   enqueueSshClear,
+  rejectHostKeyQuietlySync,
 } from './native-teardown';
 import { clearSshSessionOwner } from './owner';
 import { clearSessions, sessionById } from './session-store';
@@ -21,6 +24,8 @@ type SessionInfo = SshPackage.SessionInfo;
 
 type TrackedSessionHandles = Readonly<{
   shellId: string | null;
+  hostKeyRequestId: string | null;
+  promptsRequestId: string | null;
   /** Target session id first, followed by jump hops innermost-to-outermost. */
   nativeChain: readonly string[];
 }>;
@@ -38,6 +43,8 @@ type TrackedSessionHandles = Readonly<{
 export function clearSshSessions(): Promise<void> {
   const tracked: TrackedSessionHandles[] = [];
   for (const entry of live.values()) {
+    const hostKeyRequestId = entry.hostKey?.requestId ?? null;
+    const promptsRequestId = entry.prompts?.requestId ?? null;
     clearTimer(entry);
     entry.attemptAbort?.abort();
     entry.passwords.clear();
@@ -53,7 +60,7 @@ export function clearSshSessions(): Promise<void> {
     for (const hopId of entry.jumpSessionIds.toReversed()) {
       nativeChain.push(hopId);
     }
-    tracked.push({ shellId, nativeChain });
+    tracked.push({ shellId, hostKeyRequestId, promptsRequestId, nativeChain });
   }
   live.clear();
 
@@ -61,6 +68,7 @@ export function clearSshSessions(): Promise<void> {
   const forwardsTeardown = clearAllSessionForwards();
   clearIdleNotify();
   clearAllTransfers();
+  clearSshFileCaches();
   resetKeyAccess();
   clearCreatedKeyId();
   const ownerTeardown = clearSshSessionOwner();
@@ -101,6 +109,12 @@ async function disconnectTrackedAndRegistry(
   }
 
   for (const item of tracked) {
+    if (item.hostKeyRequestId !== null) {
+      rejectHostKeyQuietlySync(ssh, item.hostKeyRequestId);
+    }
+    if (item.promptsRequestId !== null) {
+      cancelPromptsQuietlySync(ssh, item.promptsRequestId);
+    }
     if (item.shellId !== null) {
       closeShellQuietlySync(ssh, item.shellId);
     }

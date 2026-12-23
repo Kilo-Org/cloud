@@ -89,6 +89,22 @@ export function closeShellQuietlySync(ssh: SshModule, shellId: string): void {
   }
 }
 
+export function rejectHostKeyQuietlySync(ssh: SshModule, requestId: string): void {
+  try {
+    ssh.answerHostKey(requestId, false);
+  } catch {
+    // Host-key request already answered or native method unavailable.
+  }
+}
+
+export function cancelPromptsQuietlySync(ssh: SshModule, requestId: string): void {
+  try {
+    ssh.answerPrompts(requestId, null);
+  } catch {
+    // Keyboard-interactive request already answered or native method unavailable.
+  }
+}
+
 export async function disconnectQuietly(ssh: SshModule, sessionId: string): Promise<void> {
   try {
     await ssh.disconnect(sessionId);

@@ -122,6 +122,12 @@ async function writeOwnerMirror(userId: string, version: number): Promise<void> 
     if (version !== ownerMutationVersion || !isProtectedDataAvailable()) {
       return;
     }
+    // If the pre-runtime read failed or was skipped, fail closed before
+    // overwriting the SecureStore key so rehydration never treats this
+    // runtime's write as the pre-runtime owner of surviving native sessions.
+    if (readPreRuntimeState().kind === 'unknown') {
+      preRuntimeOwnerState = { kind: 'known', userId: null };
+    }
     await SecureStore.setItemAsync(SSH_SESSION_OWNER_KEY, userId);
   } catch {
     // Best-effort durable mirror; in-memory state remains authoritative for

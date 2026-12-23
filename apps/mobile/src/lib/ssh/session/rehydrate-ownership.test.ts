@@ -39,6 +39,7 @@ const state = vi.hoisted(() => ({
   sessions: [] as SessionInfo[],
   forwards: [] as ForwardInfo[],
   secureStore: new Map<string, string>(),
+  failNextGetItem: false,
   listSessionsGate: null as Promise<SessionInfo[]> | null,
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   closeShell: vi.fn<(shellId: string) => void>(),
@@ -49,7 +50,13 @@ const state = vi.hoisted(() => ({
 vi.mock('../../../../modules/kilo-ssh/src', () => ({}));
 
 vi.mock('expo-secure-store', () => ({
-  getItemAsync: vi.fn((key: string) => Promise.resolve(state.secureStore.get(key) ?? null)),
+  getItemAsync: vi.fn((key: string) => {
+    if (state.failNextGetItem) {
+      state.failNextGetItem = false;
+      return Promise.reject(new Error('keychain read error'));
+    }
+    return Promise.resolve(state.secureStore.get(key) ?? null);
+  }),
   setItemAsync: vi.fn((key: string, value: string) => {
     state.secureStore.set(key, value);
     return Promise.resolve();
@@ -88,6 +95,7 @@ beforeEach(() => {
   state.sessions = [];
   state.forwards = [];
   state.secureStore.clear();
+  state.failNextGetItem = false;
   state.listSessionsGate = null;
   state.disconnect.mockResolvedValue(undefined);
   state.closeShell.mockImplementation(() => undefined);
@@ -235,5 +243,27 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     } finally {
       setProtectedDataAvailable(true);
     }
+  });
+
+  it('fails closed when the pre-runtime owner read throws before an incoming account overwrites the key', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.failNextGetItem = true;
+    state.sessions = [nativeSession({ sessionId: 'user-a-native', appSessionId: 'user-a-app' })];
+    const { recordSshSessionOwner, readPreRuntimeSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    // Initial read fails during recordSshSessionOwner, then setItemAsync writes
+    // 'user-b'. Pre-runtime ownership must freeze to null (fail-closed) rather
+    // than letting a later read observe 'user-b' as the pre-runtime owner.
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-b');
+    expect(await readPreRuntimeSshSessionOwner()).toBeNull();
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
+
+    expect(result.adopted).toBe(0);
+    expect(store.sessionList()).toEqual([]);
+    expect(state.disconnect).toHaveBeenCalledWith('user-a-native');
   });
 });

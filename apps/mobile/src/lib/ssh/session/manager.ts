@@ -11,9 +11,11 @@ import { forgetIdleNotify } from './idle-notify';
 import { attempt, fail } from './attempt';
 import { clearTimer, live, type LiveSession, setPhase, stillOpen } from './live';
 import {
+  cancelPromptsQuietlySync,
   closeShellQuietlySync,
   disconnectQuietly,
   disconnectSequentially,
+  rejectHostKeyQuietlySync,
 } from './native-teardown';
 import {
   clearSshSessionOwner,
@@ -80,6 +82,8 @@ export async function closeSession(id: string): Promise<void> {
   if (entry === undefined) {
     return;
   }
+  const hostKeyRequestId = entry.hostKey?.requestId ?? null;
+  const promptsRequestId = entry.prompts?.requestId ?? null;
   clearTimer(entry);
   entry.attemptAbort?.abort();
   entry.passwords.clear();
@@ -103,6 +107,12 @@ export async function closeSession(id: string): Promise<void> {
   await resetSessionForwards(id);
   try {
     const ssh = await sshPackage();
+    if (hostKeyRequestId !== null) {
+      rejectHostKeyQuietlySync(ssh, hostKeyRequestId);
+    }
+    if (promptsRequestId !== null) {
+      cancelPromptsQuietlySync(ssh, promptsRequestId);
+    }
     if (shellId !== null) {
       closeShellQuietlySync(ssh, shellId);
     }

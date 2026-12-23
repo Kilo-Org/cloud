@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- cohesive suite: the materialization, viewer, and account-fence cases share one mock harness */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type * as ShareRemoteFileModule from '@/lib/share-remote-file';
+import * as ShareRemoteFileModule from '@/lib/share-remote-file';
 
 import {
   getDocumentPreviewTarget,
@@ -234,6 +234,7 @@ describe('previewRemoteDocument', () => {
       url: 'https://r2.example.com/report.pdf',
       cacheDirectoryName: 'session-file-parts',
       cacheFilename: 'part-3-report.pdf',
+      isAllowedUrl: expect.any(Function),
     });
     expect(copy.deleteFile).not.toHaveBeenCalled();
     expect(registerTempFile).toHaveBeenCalledWith(copy.uri);
@@ -302,6 +303,23 @@ describe('previewRemoteDocument', () => {
     expect(outcome).toBe('failed');
     expect(registerTempFile).not.toHaveBeenCalled();
   });
+
+  it.each(['download-too-large', 'download-url-blocked'] as const)(
+    'reports file-unavailable when the download cannot succeed (%s)',
+    async reason => {
+      downloadRemoteFile.mockRejectedValue(new ShareRemoteFileModule.ShareRemoteFileError(reason));
+
+      const outcome = await previewRemoteDocument({
+        key: 'part-8',
+        url: 'https://r2.example.com/report.pdf',
+        mimeType: 'application/pdf',
+        filename: 'report.pdf',
+      });
+
+      expect(outcome).toBe('file-unavailable');
+      expect(registerTempFile).not.toHaveBeenCalled();
+    }
+  );
 
   it('reports a failed open instead of throwing on an unreadable uri', async () => {
     fileSystem.File.mockImplementationOnce(function FileUnreadable() {

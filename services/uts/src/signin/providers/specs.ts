@@ -76,6 +76,13 @@ export type OidcSpec = {
   emailProof: 'google' | 'email_verified';
   /** Sent on the authorization request and the code exchange (OpenAI's API resource). */
   resource: string | null;
+  /**
+   * How the ID token proves that the user authenticated again for a flow that must
+   * (src/signin/reauthentication.ts). `oidc_auth_time`: the provider honors `prompt=login`, and its
+   * discovery document lists the `auth_time` claim that proves it. `none`: the provider documents
+   * no such proof, so it never satisfies such a flow by itself.
+   */
+  reauthentication: 'oidc_auth_time' | 'none';
 };
 
 export type GitHubSpec = { protocol: 'github'; endpoints: GitHubEndpoints; scope: string };
@@ -92,9 +99,15 @@ export const WORKOS_ENDPOINTS: WorkosEndpoints = {
 };
 
 const oidc = (
-  spec: Omit<OidcSpec, 'protocol' | 'resource' | 'responseMode'> &
-    Partial<Pick<OidcSpec, 'resource' | 'responseMode'>>
-): OidcSpec => ({ protocol: 'oidc', resource: null, responseMode: 'query', ...spec });
+  spec: Omit<OidcSpec, 'protocol' | 'resource' | 'responseMode' | 'reauthentication'> &
+    Partial<Pick<OidcSpec, 'resource' | 'responseMode' | 'reauthentication'>>
+): OidcSpec => ({
+  protocol: 'oidc',
+  resource: null,
+  responseMode: 'query',
+  reauthentication: 'none',
+  ...spec,
+});
 
 export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = {
   google: oidc({
@@ -140,6 +153,7 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['ES256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
+    reauthentication: 'oidc_auth_time',
   }),
   anaconda: oidc({
     endpoints: {
@@ -154,6 +168,7 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['RS256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
+    reauthentication: 'oidc_auth_time',
   }),
   apple: oidc({
     endpoints: {
@@ -221,6 +236,14 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     emailProof: 'email_verified',
   }),
 };
+
+/**
+ * Whether the provider can prove a new authentication. GitHub and Discord answer an existing
+ * session silently and have no ID token, so neither can.
+ */
+export function provesReauthentication(spec: ProviderSpec): boolean {
+  return spec.protocol === 'oidc' && spec.reauthentication !== 'none';
+}
 
 /** GitHub and Discord also use PKCE S256 (both document it for the authorization code grant). */
 export function usesPkce(spec: ProviderSpec): boolean {

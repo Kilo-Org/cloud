@@ -17,6 +17,7 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import {
   getModelDisplayPricing,
+  getUndiscountedDisplayRates,
   maxEndpointPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
@@ -211,7 +212,12 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
     getModelDisplayPricing(listed.pricing) ?? listed.pricing,
     vercelPricing
   );
-  listed.pricing = { prompt: pricing.prompt, completion: pricing.completion };
+  const displayRates = getUndiscountedDisplayRates(listed.pricing);
+  listed.pricing = {
+    prompt: pricing.prompt,
+    completion: pricing.completion,
+    ...(displayRates && { display_pricing: displayRates }),
+  };
 }
 
 /**

@@ -234,6 +234,17 @@ function formatPrice(price: string, unit: string): string {
   return `$${perMillion.toFixed(perMillion >= 0.01 ? 2 : 6)}${unit}`;
 }
 
+type DisplayRate = NonNullable<OpenRouterPricing['display_pricing']>[number];
+
+function formatUnitPrice(price: number, rate: DisplayRate): string | undefined {
+  if (!rate.unitLabel || rate.displayMultiplier === undefined) return undefined;
+  const amount = (price * rate.displayMultiplier).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 10,
+  });
+  return `$${amount}${rate.unitLabel}`;
+}
+
 export function formatModelPrices(
   pricing: OpenRouterPricing,
   outputModalities: readonly string[],
@@ -243,20 +254,48 @@ export function formatModelPrices(
   if (outputModalities.includes('transcription')) {
     const rate = pricing.display_pricing?.[0];
     const input = Number(prompt);
-    if (rate?.kind === 'unit' && input > 0) {
-      const amount = input.toLocaleString('en-US', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 10,
-      });
-      return { promptPrice: `$${amount}${rate.unitLabel}`, completionPrice: '—' };
-    }
     // Older snapshots have no unit. A positive price could be per hour, second or token.
-    if (!rate && input > 0) return { promptPrice: '—', completionPrice: '—' };
+    if (rate?.kind !== 'token' && input > 0) {
+      return {
+        promptPrice: (rate && formatUnitPrice(input, rate)) ?? '—',
+        completionPrice: '—',
+      };
+    }
   }
-  return {
-    promptPrice: formatPrice(prompt, tokenUnit),
-    completionPrice: formatPrice(completion, tokenUnit),
+
+  const formatPaidRate = (label: RegExp, minTokenPrice = 0): string | undefined => {
+    const rate = pricing.display_pricing?.find(
+      ({ sku_label, price }) => Number(price) > 0 && label.test(sku_label ?? '')
+    );
+    if (rate?.price === undefined) return undefined;
+    return rate.kind === 'token'
+      ? formatPrice(String(Math.max(Number(rate.price), minTokenPrice)), tokenUnit)
+      : formatUnitPrice(Number(rate.price), rate);
   };
+  const promptPrice = formatPrice(prompt, tokenUnit);
+  const completionPrice = formatPrice(completion, tokenUnit);
+  const hasPromptPrice = Number(prompt) !== 0;
+  const hasCompletionPrice = Number(completion) !== 0;
+
+  // Token prices of image models can be zero or cover only text, so they do not mean "Free".
+  if (outputModalities.includes('image') && !outputModalities.includes('text')) {
+    return {
+      promptPrice: hasPromptPrice ? promptPrice : (formatPaidRate(/^Image Input/i) ?? '—'),
+      // Vercel reports image output as `completion`, which can exceed OpenRouter's image rate.
+      completionPrice:
+        formatPaidRate(/^Image Output/i, Number(completion)) ??
+        (hasCompletionPrice ? completionPrice : '—'),
+    };
+  }
+
+  // Some models charge only per request or per generated item.
+  const flatPrice =
+    hasPromptPrice || hasCompletionPrice
+      ? undefined
+      : formatPaidRate(/\b(output|generation|request)\b/i);
+  if (flatPrice) return { promptPrice: '—', completionPrice: flatPrice };
+
+  return { promptPrice, completionPrice };
 }
 
 export function formatContextLength(length: number | null | undefined): string {

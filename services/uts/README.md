@@ -1054,7 +1054,7 @@ organization a request names against the subject itself.
 
 | Route | Scope | Behaviour | TypeScript owner |
 |---|---|---|---|
-| `POST /account/pats` | `uts:pats.manage` | Tier B gate (a sign-in within 10 minutes, or a passkey step-up of the same session); the scope must be registered and PAT-eligible; 90 days unless `expires_in_days` (1 to 365) says otherwise; at most 100 live PATs per account, and at most 20 created per account in any hour (429 with `Retry-After`); the PAT appears once in the answer. A gate refusal answers 401 with the RFC 9470 challenge (`insufficient_user_authentication`, `max_age="600"`) | `createPat` (`src/account/credential-writes.ts`) |
+| `POST /account/pats` | `uts:pats.manage` | Tier B gate (a proven sign-in within 10 minutes, or a passkey step-up of the same session); the scope must be registered and PAT-eligible; 90 days unless `expires_in_days` (1 to 365) says otherwise; at most 100 live PATs per account, and at most 20 created per account in any hour (429 with `Retry-After`); the PAT appears once in the answer. A gate refusal answers 401 with the RFC 9470 challenge (`insufficient_user_authentication`, `max_age="600"`) | `createPat` (`src/account/credential-writes.ts`) |
 | `GET /account/pats` | `uts:pats.manage` | The live PATs, newest first, with the last four characters | `listPats` (`src/account/store.ts`) |
 | `DELETE /account/pats/<id>` | `uts:pats.manage` | Revokes; writes a 15-minute feed entry; 204 also when already revoked, once a feed object took the entry | `revokePat` (`src/account/credential-writes.ts`) |
 | `POST /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | An owner or admin of the organization; tier B gate; at most 100 live keys per organization (a key flagged within 7 days counts), and at most 20 created per organization in any hour (429) | `createBotKey` (`src/account/credential-writes.ts`) |
@@ -1111,7 +1111,7 @@ organization a request names against the subject itself.
   repeat answers `already_applied`, the same `operation_id` with another body answers `400`, and
   an account UTS does not hold answers `no_subject`.
 - `openTierA` (`src/signin/gates-store.ts`) opens a tier A pass for the sign-in method and email actions: a
-  sign-in within 10 minutes with the account's strongest method, the emailed code (and the code to
+  proven sign-in within 10 minutes with the account's strongest method, the emailed code (and the code to
   the new address for an email change, which must be another address), and no method added in the
   last 24 hours for a removal or an email change. Each tier A code row records whether it went to
   the primary address (`current`) or the new one (`new`), and each code counts only in its own
@@ -1277,7 +1277,7 @@ for the related-origin check.
 | `GET /device` | `verification_uri_complete` is `/device#user_code=XXXX-XXXX`: the script keeps the code in the tab's `sessionStorage` (10 minutes) and fills the entry field from it, before and after a sign-in, so each tab keeps its own code. `?flow=<32 hex>` names a continuation: a `__Host-uts_device_<id>` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`) whose code this response hands to the tab, and ends; the script drops the id from the address bar only once the code is handed over, so a reload after a 503 still finds it, and on a page without the handoff it leaves no query but one well-formed id (a 503 that came before the query link's 303 keeps no `user_code`). A link of the query form (`?user_code=`, issued before the fragment form) gets a 303 that starts a continuation only when `Sec-Fetch-Site` is `none` or `same-origin`, else a 303 to the empty `/device`. A provider, SSO or email sign-in whose stored return path is of that query form finishes with a continuation instead. A live session that is a stale SSO sign-in with no passkey and no fresh step-up starts its domain SSO at once, for a top-level navigation with complete Fetch Metadata only, bound in the flow's stored return path to that session and account, so the callback refuses if the session was signed out, revoked or replaced; the callback returns here with the code still linked for a provider or email sign-in, while an automatic renewal clears the stored code so the user retypes it once on the fresh session, and a failed start keeps the continuation | `readDeviceEntrySession` (`src/signin/device/store.ts`), `startFlow` (`src/signin/providers/flow-store.ts`) |
 | `POST /device` | Looks up the code (and counts a wrong one). The approval page shows the signed-in account's primary email, offers **Not you? Sign out**, and clears the tab's stored code on its `device-approval`, `device-retry` and `device-message` pages. An automatic SSO renewal clears it on its `continue` page too, so the user retypes the code once on the fresh session; an `unavailable` failure page keeps the code for a retry. A stale SSO session with no passkey starts its domain SSO instead of the no-passkey notice, when the domain has one, bound in the flow to that session and account; the notice stays for a passkey removed or a sign-in aged out after the page rendered | `readDeviceCode` (`src/signin/device/store.ts`), `startFlow` (`src/signin/providers/flow-store.ts`) |
 | `POST /device/decision` | Approves or denies the device sign-in only if the same browser session is still signed in | `decideDeviceCode` (`src/signin/device/store.ts`) |
-| `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `endIssuerBrowserSession` (`src/bff/session-end.ts`) |
+| `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `endIssuerBrowserSessionWithBackchannelLogouts` (`src/bff/session-end.ts`) |
 | `POST /signin/native/challenge` | The mobile app's one-time challenge. Apple and Google store the same sign-in flow the web sign-in starts and answer `challenge_id`, `challenge` and the ID-token `nonce`; the passkey answers the WebAuthn options. `kilo-mobile` only, in the anonymous-write windows | `startFlow` (`src/signin/providers/flow-store.ts`), or the passkey challenge store |
 | `POST /signin/native/email/start` | Sends the sign-in email (link and six-digit code) to the app; an address whose organization requires SSO answers `sso_required` | `startEmail` (`src/signin/email/store.ts`) |
 | `POST /signin/native/token` | Verifies the ID token, email code or passkey assertion with the pages' own checks, consumes the challenge once, starts the same session, then issues one authorization code bound to the request's PKCE challenge, redirect URI and DPoP key | `completeFlow` (`src/signin/providers/flow-store.ts`), `verifyEmailCode` (`src/signin/email/store.ts`), `signInWithMethod` (`src/signin/identity-settlement.ts`) |
@@ -1389,6 +1389,25 @@ a stolen LinkedIn code injected into the thief's own flow: LinkedIn accepts a co
 Worker's logs keep no query string (`observability.redact_query_string`, held by the repo check),
 so a callback's code never reaches the invocation logs, and the callback page sends
 `Referrer-Policy: same-origin`.
+
+**New authentication.** An OIDC request with `prompt=login` or `max_age`, and the `kilo-web` request
+behind a Tier B `recent_sign_in` check, need a new sign-in that the provider's own session cannot
+supply (`src/signin/reauthentication.ts`). UTS sends `prompt=login` and `max_age=0` to Anthropic and
+Anaconda, and refuses an ID token whose `auth_time` is absent or more than 60 seconds older than the
+flow. The other providers document no such proof: the page does not offer them for such a request,
+and a direct start answers 403, unless the browser just proved the account's address by email for
+this same request and the provider only names the account. WorkOS gets `prompt=login`, which makes
+the organization's identity provider authenticate the user again, but its profile states no
+`auth_time`, so UTS relies on that request. Passkeys and email always count as new.
+
+`browser_sessions.proven_auth_time` records that authentication; `auth_time` is only when the
+session was created. It is null after a provider sign-in that could be silent, whatever path that
+sign-in returned to, so such a session never satisfies `prompt=login`, `max_age`, a `kilo-web`
+recovery, a Tier A gate or the Tier B gate of a credential write. The first consent to a third-party
+app and typed `kilo login` approval still accept any sign-in within 10 minutes. A CLI device
+session inherits the approving browser's proven time, if any. Creating a PAT or bot key from
+that device session requires a recent proven sign-in or a passkey step-up. An ID Token's
+`auth_time` is the proven time where there is one.
 
 | Provider | Protocol | PKCE | ID-token `nonce` | Client authentication | Scopes | Proof of the address |
 |---|---|---|---|---|---|---|
@@ -1824,9 +1843,8 @@ source version. Every check runs before the first write: `imported` or `already_
 `409 retry_later sso_connection_unknown` until the organization's SSO sync arrives; `409 refused`
 with `deleted`, `stale`, `credential_recovery_required`, `identity_taken`, `email_taken`,
 `passkey_taken` or `sso_authority_mismatch` (also for a WorkOS identity without an SSO tie, on a
-connection of another organization, or on an inactive connection). The independent
-`UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE` switch enables the required-domain import check; it stays
-off by default. Broad admission must always enforce the synced SSO policy.
+connection of another organization, or on an inactive connection). Snapshot imports always enforce
+the synced SSO domain policy.
 
 **Credential removal.** The Web authority scope can additionally send `credential-removal`.
 The event identifies one legacy identity or passkey, not all methods on the account. An import that changes a provider
@@ -1890,7 +1908,7 @@ older relink still waiting to be delivered. A failed read of the connection answ
 nothing for an existing account whose relink is not stale; replays, absent subjects, and stale
 relinks answer before consulting the connection result.
 
-**Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
+**Before enabling broad migration:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in
 the interval between the Web commit and delivery. First qualify a durable authority hold that
 UTS acknowledges before the Web mutation commits: it must block import, new sign-in, and
@@ -1911,12 +1929,9 @@ read the exact hold status and reconcile. Do not release it based on age or a se
 Pause new Web changes while outstanding holds settle. Organization domain policy and membership
 bootstrap require separate readiness before broad intake.
 
-**Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
-only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Production UTS requires the pin for reads and for imports that do not use the qualified bulk
-path. An absent or mismatched pin refuses those requests before accessing the identity store.
-For the single-account canary, configure only the approved id in both deployments without
-committing the pin. Check the account, confirm the target, and choose **Import this account**.
+**Manual superadmin account import and check.** The Web admin user page shows the UTS account
+import/check controls to a superadmin (with step-up verification). UTS admits authorized `web`
+workload STS tokens for `/internal/accounts/check` and `/internal/accounts/import` directly.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
@@ -1924,20 +1939,20 @@ account without a linked identity that verified the exact primary mailbox. Googl
 only for Gmail or when the linked credential carries a hosted-domain claim. By default only
 Google, GitHub, GitLab, Discord and verified email identities retain their existing import rules;
 an account with any other identity is refused, not partially imported.
-It uses the Web user's `updated_at` in epoch milliseconds as the source version. No sync scope
-or background sender is granted; do not use this canary for a broader rollout or to reconcile a
-concurrent account change.
+It uses the Web user's `updated_at` in epoch milliseconds as the source version. Do not use manual
+superadmin imports for a broader rollout or to reconcile a concurrent account change.
 
 After an `imported` result, check again for the exact id before testing sign-in. Replica lag can
 briefly report `exists: false`; let it catch up instead of treating `false` as permission to import
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop new imports, remove both canary pins. This does not undo an import already committed or
-revoke a canary token. Revoke any canary credentials and
-review an existing imported account separately; do not delete or merge a conflicting account as
-part of rollback. The STS grants and UTS caller admission can be reverted independently to close
-the service paths as well.
+To stop scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`); disabling the drain
+does not stop manual superadmin imports. To stop manual imports as well, revert the `web` STS
+grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission (or disable admin
+access). Stopping imports does not undo an import already committed or revoke already-issued
+tokens; revoke credentials and review an existing imported account separately rather than deleting
+or merging a conflicting account as part of rollback.
 
 **Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
 `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have
@@ -1995,7 +2010,7 @@ separately verified primary mailbox can restore eligibility without dropping the
 
 The original GitLab path remains available only while neither registration setting names GitLab.
 A `gitlab: null` attestation entry refuses that path without authorizing a new one. No setting
-bypasses the canary or bulk readiness restriction.
+bypasses the bulk readiness restriction.
 
 Pause imports before rotating registration settings, without stopping lifecycle authority
 propagation. Resume only once approved evidence and serving versions match and old in-flight
@@ -2003,8 +2018,8 @@ requests have drained. This check does not fence overlapping Worker deployments 
 provider-side changes that were not recorded as updated evidence.
 
 **Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
-sender and precommit holds are qualified. A request outside the canary is eligible whenever the
-Web browser sign-in is served, which it always is. The `web` workload must separately receive the
+sender and precommit holds are qualified. Requests are eligible whenever the Web browser sign-in is
+served, which it always is. The `web` workload must separately receive the
 necessary STS grants. A signed, scoped
 `POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender carries
 `{ accept_by, generation }` (positive integers, `WebAuthorityHeartbeatRequestSchema`) and stores
@@ -2019,7 +2034,8 @@ protects `POST /internal/authority/readiness/check`, which accepts only `{}` and
 The organization authority hold also keeps these two readiness routes open while the bulk
 receiver is off, so the organization hold renews the same row. The import statement checks
 expiration again, and refuses unsupported providers, unproved primary mailboxes and generic
-imports into a required SSO domain. The pinned account read and manual import are independent.
+imports into a required SSO domain. Manual superadmin account reads and imports remain governed by
+superadmin step-up and `web` STS workload grants.
 `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is optional: unset or empty it means `[]`, leaving only
 the statement's baseline providers; add an approved UTS provider only after confirming
 registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is

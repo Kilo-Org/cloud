@@ -59,13 +59,7 @@ import {
   roleAllowsScopes,
   selectTokenScopes,
 } from './refresh-queries';
-import type {
-  ExchangeCodeInput,
-  ExchangeResult,
-  IssueCodeInput,
-  IssueCodeResult,
-  Minted,
-} from './store';
+import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
 import {
   createThirdPartyFamily,
   createThirdPartyRefresh,
@@ -106,6 +100,7 @@ export async function issueCode(
     | {
         id: string;
         authTimeMatches: boolean;
+        provenAuthTime: string | null;
         amr: readonly string[];
         ssoConnectionId: string | null;
         ssoOrganizationId: string | null;
@@ -118,6 +113,7 @@ export async function issueCode(
       .select({
         id: browserSessions.id,
         authTimeMatches: sql<boolean>`date_trunc('milliseconds', ${browserSessions.authTime}) = ${input.authTime.toISOString()}::timestamptz`,
+        provenAuthTime: browserSessions.provenAuthTime,
         amr: browserSessions.amr,
         ssoConnectionId: browserSessions.ssoConnectionId,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
@@ -271,18 +267,23 @@ export async function issueCode(
   ) {
     return { outcome: 'grant_limit' };
   }
+  const provenAuthTime =
+    browserSessionId === null
+      ? (input.provenAuthTime?.toISOString() ?? null)
+      : (browserSession?.provenAuthTime ?? null);
   await tx.execute(sql`INSERT INTO ${authorizationCodes} (
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,
     selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id,
-    nonce, authorization_details
+    nonce, authorization_details, proven_auth_time
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
     ${sql.param(input.amr)}::uts.auth_method[], now() + interval '60 seconds', ${consentId},
     ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
     ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null},
-    ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb)`);
+    ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb,
+    ${provenAuthTime})`);
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.authorization_code.issued',
@@ -556,7 +557,7 @@ export async function exchangeCode(
   // OIDC Core 3.1.3.3: the ID Token's inputs are read before the code is consumed, so a refusal
   // here leaves nothing written.
   const oidcScope = chosen.scopes.find(isOidcScope);
-  let oidc: NonNullable<Minted['oidc']> | null = null;
+  let oidc: Extract<ExchangeResult, { outcome: 'issued' }>['oidc'];
   if (oidcScope !== undefined) {
     if (code.serviceAccountId !== null) return { outcome: 'invalid_scope', feedEntries: [] };
     let email: { address: string; verified: boolean } | null = null;
@@ -571,7 +572,12 @@ export async function exchangeCode(
       if (!account) return { outcome: 'invalid_grant', feedEntries: [] };
       email = { address: account.address, verified: account.verified };
     }
-    oidc = { nonce: code.nonce ?? null, email };
+    const { provenAuthTime } = code;
+    oidc = {
+      nonce: code.nonce ?? null,
+      email,
+      ...(provenAuthTime === null ? {} : { provenAuthTime: new Date(provenAuthTime) }),
+    };
   }
   const details = storedAuthorizationDetails(code.authorizationDetails);
 
@@ -591,10 +597,11 @@ export async function exchangeCode(
     ssoOrganizationId = origin.ssoOrganizationId;
     const { rows } = await tx.execute(sql`INSERT INTO ${deviceSessions} (
         account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city,
-        sso_organization_id, provider_issuer, provider_client_id, provider_sid
+        sso_organization_id, provider_issuer, provider_client_id, provider_sid, proven_auth_time
       ) VALUES (${code.accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${code.authTime},
         ${sql.param(code.amr)}::uts.auth_method[], ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid})
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid},
+        ${code.provenAuthTime})
       RETURNING id`);
     const sessionId: unknown = rows[0]?.id;
     if (typeof sessionId !== 'string') throw new Error('device session insert returned no ID');
@@ -663,7 +670,9 @@ export async function exchangeCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
     const signedResponseAlg = signedResponseAlgOfDocument(activeConsent.document);
-    if (oidc !== null && signedResponseAlg !== undefined) oidc = { ...oidc, signedResponseAlg };
+    if (oidc !== undefined && signedResponseAlg !== undefined) {
+      oidc = { ...oidc, signedResponseAlg };
+    }
     const hasSelectedSso =
       code.browserSessionId !== null &&
       code.selectedSsoConnection !== null &&
@@ -732,7 +741,7 @@ export async function exchangeCode(
     amr: code.amr,
     tokenIds,
     scopes: chosen.scopes,
-    ...(oidc === null ? {} : { oidc }),
+    ...(oidc === undefined ? {} : { oidc }),
     ...details,
   };
 }

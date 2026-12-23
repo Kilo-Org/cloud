@@ -925,16 +925,45 @@ export const createStepTokenStore = ({
 /** Replaces a sensitive field's value wherever it leaked into tool text. */
 export const MASKED_VALUE = '[masked]';
 
-export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values
-    .toSorted((left, right) => right.length - left.length)
-    .reduce((masked, value) => {
-      if (value === '') {
-        return masked;
-      }
+const escapeRegExp = (value: string): string =>
+  value.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 
-      return masked.split(value).join(MASKED_VALUE);
-    }, text);
+/**
+ * Builds one reusable masker for a set of values: the sorted, alternated
+ * pattern is compiled once and can be applied to every field of a snapshot.
+ */
+export const createSensitiveValueMasker = (
+  values: readonly string[]
+): ((text: string) => string) => {
+  const sortedValues = values
+    .filter(value => value !== '')
+    .toSorted((left, right) => right.length - left.length);
+
+  if (sortedValues.length === 0) {
+    return text => text;
+  }
+
+  const pattern = new RegExp(sortedValues.map(value => escapeRegExp(value)).join('|'), 'g');
+
+  return text => {
+    if (text === '') {
+      return text;
+    }
+
+    return text
+      .split(MASKED_VALUE)
+      .map(segment => segment.replace(pattern, MASKED_VALUE))
+      .join(MASKED_VALUE);
+  };
+};
+
+export const maskSensitiveValues = (text: string, values: readonly string[]): string => {
+  if (text === '') {
+    return text;
+  }
+
+  return createSensitiveValueMasker(values)(text);
+};
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

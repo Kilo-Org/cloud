@@ -24,10 +24,12 @@ export const usage = '<email> [--port <n>]';
  *
  * The app materializes a file part by fetching its URL: a `data:` payload is
  * written to the cache, a `file://` attachment is presigned, and an `http(s)`
- * URL takes the `shareRemoteFile` transfer path. Every part here therefore
- * carries a plain `http://localhost:<port>` URL served by a local fixture, so a
- * tap on the attachment in the app runs the real download and the real error
- * classification instead of skipping straight to a cached file:
+ * URL takes the `shareRemoteFile` transfer path. A development build accepts
+ * the seeded origin only when `EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN` names it;
+ * release builds ignore that variable. Every part here therefore carries a
+ * plain local HTTP URL served by a local fixture, so a tap on the attachment in
+ * the app runs the real download and the real error classification instead of
+ * skipping straight to a cached file:
  *
  * - `OK_PATH` answers 200 with a small text body, the success case;
  * - `MISSING_PATH` answers 404, a definitive refusal the user is asked to stop
@@ -122,6 +124,8 @@ function printUsage(): void {
   console.log('address: one answers 200, one answers 404, and one never answers.');
   console.log('Serve those paths on the VM and map the port onto the device first:');
   console.log(`  adb reverse tcp:${DEFAULT_FIXTURE_PORT} tcp:${DEFAULT_FIXTURE_PORT}`);
+  console.log('Set the seeded origin before starting a dev build:');
+  console.log(`  EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN=${fixtureUrl(DEFAULT_FIXTURE_PORT, '')}`);
   console.log('');
   console.log('Needs the local stack: cloudflare-session-ingest must be up.');
 }
@@ -394,6 +398,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   console.log(`attachment URL a http://localhost:${port} address on this VM.`);
   console.log('One answers 200, one answers 404, and one never answers, so the app');
   console.log('runs the share download success path and both of its failure paths.');
+  console.log(`Set EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN=${fixtureUrl(port, '')} for the dev build.`);
   console.log('');
   console.log(`Note: the device only reaches this host through adb reverse tcp:${port}.`);
   console.log('Suggested next step: foreground the app, open the session for the case');

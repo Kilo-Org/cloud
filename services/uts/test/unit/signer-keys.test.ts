@@ -650,7 +650,7 @@ describe('ML-DSA-87 (AKP) rollback-floor support', () => {
       status: 'found',
       key: publicJwk,
     }));
-    expect(ok).toEqual({ status: 'valid', clientId: 'kilo-web' });
+    expect(ok).toEqual({ status: 'valid', clientId: 'kilo-web', subject: 'user-1' });
 
     // Mismatched header alg vs stored key alg is rejected
     const badAlg = await verifyIdTokenHint(jwt, fakeConfig, async () => ({

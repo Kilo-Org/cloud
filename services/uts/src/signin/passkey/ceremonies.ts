@@ -17,7 +17,7 @@ import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
-import { sessionCookie } from '../session';
+import { replacedSession, sessionCookie } from '../session';
 import type { SignInDeps } from '../deps';
 import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
@@ -302,7 +302,8 @@ async function verifySignIn(
     challenge,
     deps,
     requestNetwork(request),
-    await sha256(sessionToken)
+    await sha256(sessionToken),
+    await replacedSession(request)
   );
   if (result.outcome === 'temporarily_unavailable') {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503);

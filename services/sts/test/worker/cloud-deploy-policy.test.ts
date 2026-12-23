@@ -17,7 +17,6 @@ import { createProvider, providerFetch, signToken } from './support';
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
 const RUNTIME_PUBLISH =
   'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main';
-const DEPLOY_O11Y = 'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main';
 const DEPLOY_STS = 'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main';
 const DEPLOY_UTS = 'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main';
 const DEPLOY_UTS_FEED = 'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main';
@@ -197,98 +196,30 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ).toBe(true);
   });
 
-  it('deploys o11y from its own verified identity, not from the shared deploy policy', () => {
-    // The shared policy lists only per-Worker-scoped Workers: a compromised job of it must never
-    // be able to ask for o11y's account-wide token.
+  it('scopes o11y to its pinned script tag and narrowed groups in the shared deploy policy', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
-    expect(shared.intendedScripts).not.toContain('o11y');
-    expect(shared.scriptTags?.o11y).toBeUndefined();
-    const policy = policyIndex.get('production', 'ci-deploy-o11y');
-    const identity = policy?.identity;
-    if (identity?.kind !== 'github-oidc') throw new Error('o11y deploy policy is github-oidc');
-    expect(identity).toMatchObject({
-      kind: 'github-oidc',
-      repository: 'Kilo-Org/cloud',
-      repositoryId: '1145038391',
-      repositoryOwnerId: '201822503',
-      environment: 'production',
-      refs: ['refs/heads/main'],
-      jobWorkflowRefs: [DEPLOY_O11Y],
-      events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    expect(shared.intendedScripts).toContain('o11y');
+    expect(shared.scriptTags?.o11y).toBe('fa9a63ef34fa44b0b1864607e03bcb56');
+    expect(shared.permissionGroupsByScript?.o11y).toEqual([
+      CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
+      'c8fed203ed3043cba015a93ad1616f1f',
+    ]);
+    const policies = deployTokenPolicies(ACCOUNT, shared, {
+      scriptTags: ['fa9a63ef34fa44b0b1864607e03bcb56'],
+      pins: CLOUDFLARE_DEPLOY_PINS,
+      script: 'o11y',
     });
-    // Only the workflows that call deploy-o11y.yml may present this identity.
-    expect(identity.callerWorkflowRefs).toEqual([
-      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
-      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
-      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+    expect(policies).toHaveLength(2);
+    expect(policies[0]?.permission_groups).toEqual([
+      { id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id },
     ]);
-    const grant = policy?.dynamic[0];
-    expect(grant).toMatchObject({
-      grant: 'cloudflare-deploy',
-      permissionSet: 'cloud-o11y-deploy',
-      zones: ['9f7103cbcadbe93a052c120f231e8507'],
-      intendedScripts: ['o11y'],
-      intendedRoutes: [],
-      ttlSeconds: 3600,
-      maxActive: 1,
-      maxPerHour: 6,
-      maxPerRun: 2,
-    });
-    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no o11y grant');
-    // Pipelines needs Workers Scripts Write; reconciling its Custom Domain needs zone route write.
-    expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual([
-      ['Workers Scripts Write', 'account'],
-      ['Workers Routes Write', 'zone'],
-      ['Zone Read', 'zone'],
+    expect(policies[1]?.permission_groups).toEqual([
+      { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID },
+      { id: 'c8fed203ed3043cba015a93ad1616f1f' },
     ]);
-    // No `scriptTags`: the token is account-wide, which only this identity may mint.
-    expect(grant.scriptTags).toBeUndefined();
-    const account = 'e115e769bcdd4c3d66af59d3332cb394';
-    const policies = deployTokenPolicies(account, grant, { pins: CLOUDFLARE_DEPLOY_PINS });
-    expect(policies).toEqual([
-      {
-        effect: 'allow',
-        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId }],
-        resources: { [`com.cloudflare.api.account.${account}`]: '*' },
-      },
-      {
-        effect: 'allow',
-        permission_groups: [
-          { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID },
-          { id: 'c8fed203ed3043cba015a93ad1616f1f' },
-        ],
-        resources: {
-          [`com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507`]: '*',
-        },
-      },
-    ]);
-    expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id);
+    expect(policyIndex.get('production', 'ci-deploy-o11y')).toBeNull();
   });
-
-  it.each(['caller workflows', 'accepted events'])(
-    'refuses o11y account-wide script write when its %s change',
-    changed => {
-      const policy = policyIndex.get('production', 'ci-deploy-o11y');
-      if (policy?.identity.kind !== 'github-oidc') throw new Error('missing o11y deploy policy');
-      const identity =
-        changed === 'caller workflows'
-          ? {
-              ...policy.identity,
-              callerWorkflowRefs: [
-                ...(policy.identity.callerWorkflowRefs ?? []),
-                'Kilo-Org/cloud/.github/workflows/other.yml@refs/heads/main',
-              ],
-            }
-          : {
-              ...policy.identity,
-              events: policy.identity.events.filter(event => event !== 'schedule'),
-            };
-      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
-        'Workers Scripts Write requires scriptTags'
-      );
-    }
-  );
 
   it('registers sts, uts, uts-feed, audit-relay, internal-read-proxy and cloud-agent-next dedicated identities, one script tag each', () => {
     // uts and uts-feed deploy from these policies today; ci-deploy-sts is staged for the Phase 2
@@ -670,7 +601,6 @@ dynamic:
     ).toBe(true);
     expect(Q71_CLOUDFLARE_DEPLOY_CARVE_OUT.jobWorkflowRefs).toEqual([
       DEPLOY_WORKERS,
-      DEPLOY_O11Y,
       DEPLOY_STS,
       DEPLOY_UTS,
       DEPLOY_UTS_FEED,

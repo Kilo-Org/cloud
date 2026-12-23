@@ -11,7 +11,12 @@ import {
   acrSatisfies,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
-import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
+import {
+  type AuthorizationHandoff,
+  type HandoffResult,
+  type PendingAuthorization,
+  oidcSignInMs,
+} from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
 import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
@@ -394,6 +399,7 @@ async function cliOrgHandoffWork(
         accountId: session.accountId,
         browserSessionId: session.sessionId,
         authTime: session.authTime,
+        provenAuthTime: session.provenAuthTime,
         amr: session.amr,
         orgId,
       },
@@ -525,21 +531,31 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       };
     }
     const freshAfter = pending.freshAfterMs;
+    // Only a proven authentication counts: a silent provider sign-in opens a new session too.
+    const provenMs = session?.provenAuthTime?.getTime() ?? -Infinity;
     const sessionIsFresh =
       session !== null &&
       (freshAfter === undefined ||
-        (session.authTime.getTime() > freshAfter &&
-          session.authTime.getTime() > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
-    // OIDC `prompt=login` and `max_age` (OIDC Core 3.1.2.1): a session that signed in at or before
-    // `freshAfterMs` signs in again; `prompt=none` answers `login_required` instead of a page.
-    const oidcFreshAfter = pending.oidc?.freshAfterMs;
+        (provenMs > freshAfter &&
+          provenMs > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
+    // OIDC `prompt=login` and `max_age` (OIDC Core 3.1.2.1): a session that authenticated at or
+    // before `freshAfterMs` signs in again; `prompt=none` answers `login_required` instead.
+    const oidc = pending.oidc;
     const oidcFresh =
       session !== null &&
-      (oidcFreshAfter === undefined || session.authTime.getTime() > oidcFreshAfter);
+      (oidc?.freshAfterMs === undefined || oidcSignInMs(oidc, session) > oidc.freshAfterMs);
     const stepUpDue = session !== null && needsStepUp(pending, session);
-    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue)) {
+    // OIDC Core 3.1.2.2: another account's session never answers for the user an `id_token_hint`
+    // names. It signs in again once; a sign-in that ends in yet another account ends the request.
+    const hintedUser = pending.oidc?.hintedUser;
+    const otherUser =
+      session !== null && hintedUser !== undefined && session.accountId !== hintedUser.subject
+        ? { signedInForRequest: session.authTime.getTime() > hintedUser.receivedAtMs }
+        : null;
+    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue || otherUser !== null)) {
       return { status: 'refused', error: 'login_required' };
     }
+    if (otherUser?.signedInForRequest) return { status: 'refused', error: 'access_denied' };
     const sso = deps.methods.settings.sso;
     const ssoOn = sso.status === 'on' ? sso : null;
     // The card's "Use another sign-in method" link names this signal. Its request is the named
@@ -642,6 +658,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       !sessionIsFresh ||
       !oidcFresh ||
       stepUpDue ||
+      otherUser !== null ||
       !reuse ||
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {
@@ -660,7 +677,17 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
       // that can be approved.
       url.searchParams.delete('connection_id');
-      if (pending.ssoConnectionId !== undefined) url.searchParams.delete('prompt');
+      if (pending.ssoConnectionId !== undefined) {
+        // Only `consent` was for the connection's card. `login` still needs a new authentication,
+        // which the sign-in page reads from its return path.
+        const prompt = url.searchParams
+          .getAll('prompt')
+          .flatMap(value => value.split(' '))
+          .filter(word => word !== '' && word !== 'consent')
+          .join(' ');
+        if (prompt === '') url.searchParams.delete('prompt');
+        else url.searchParams.set('prompt', prompt);
+      }
       url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
       url.searchParams.delete('sso');
       url.searchParams.delete('domain');
@@ -688,6 +715,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       accountId: session.accountId,
       browserSessionId: session.sessionId,
       authTime: session.authTime,
+      provenAuthTime: session.provenAuthTime,
       amr: session.amr,
       orgId: pending.orgHint,
     } as const;

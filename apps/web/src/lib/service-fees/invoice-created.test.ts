@@ -1009,4 +1009,39 @@ describe('handleKiloPassInvoiceCreated', () => {
     });
     expect(sendAlert).toHaveBeenCalled();
   });
+
+  test('settles an already-paid pre_activation invoice immediately when invoice.created arrives after payment', async () => {
+    const store = createMemoryAssessmentStore();
+    const paidAt = 1_797_957_111;
+    const paidInvoice = {
+      ...draftInvoice({
+        id: 'in_kp_paid_before_created',
+        status: 'paid',
+        created: paidAt,
+      }),
+      amount_paid: 4900,
+      status_transitions: {
+        finalized_at: paidAt,
+        marked_uncollectible_at: null,
+        paid_at: paidAt,
+        voided_at: null,
+      },
+    };
+
+    const result = await handleKiloPassInvoiceCreated({
+      invoice: paidInvoice,
+      stripe: stripeClient(),
+      store,
+      deps: deps(),
+    });
+
+    expect(result.status).toBe('assessed');
+    expect(result.assessment).toMatchObject({
+      outcome: 'pre_activation',
+      settledProductMinor: 4900,
+      grossPaidMinor: 4900,
+      chargedFeeMinor: 0,
+    });
+    expect(result.assessment?.settledAt).toBe(new Date(paidAt * 1000).toISOString());
+  });
 });

@@ -833,7 +833,7 @@ export const buildDomAriaSnapshotFunction = ({
       ? `lines.push({ depth: depth, name: name, role: '', textLeaf: true });`
       : `lines.push('  '.repeat(depth) + '- text: ' + name);`;
   const resultExpression =
-    format === 'structured'
+    format === 'structured' && !iframePlaceholders
       ? 'JSON.stringify({ lines: lines, refs: refs, truncated: truncated });'
       : '{ frames: frames, lines: lines, nextRef: nextRef, refs: refs, truncated: truncated };';
   const ownersExpression = iframePlaceholders

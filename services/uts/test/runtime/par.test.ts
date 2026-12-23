@@ -25,7 +25,8 @@ import {
   storeFailure,
   unexpectedStore,
 } from './oauth-support';
-import { config, noSignInMethods } from './test-env';
+import { idTokenSignerAccess } from '../../src/token/mint';
+import { config, env, noSignInMethods } from './test-env';
 
 /**
  * RFC 9126 pushed authorization requests: `POST /par` checks a request as `/authorize` does and
@@ -314,6 +315,73 @@ describe('POST /par', () => {
       deps
     );
     expect(await errorOf(foreign)).toBe('invalid_request');
+  });
+
+  it('stores an id_token_hint in its short form and holds the request to the hinted user', async () => {
+    const clientId = 'https://client.example.com/oauth/client.json';
+    const redirectUri = 'https://client.example.com/callback';
+    const iat = Math.floor(Date.now() / 1000);
+    const signed = await idTokenSignerAccess(env, config)(crypto.randomUUID(), {
+      iss: ISSUER,
+      sub: 'oauth/hinted-user',
+      aud: clientId,
+      iat,
+      exp: iat + 300,
+      auth_time: iat - 60,
+      at_hash: 'A'.repeat(43),
+    });
+    if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);
+    const grants = ledgerGrants();
+    let approvedAccount = 'oauth/hinted-user';
+    const deps = parDeps(grants.access, {
+      clients: async () => ({
+        kind: 'client',
+        client: {
+          clientId,
+          name: 'OIDC client',
+          redirectUris: [redirectUri],
+          authorizationCode: true,
+          deviceGrant: false,
+        },
+      }),
+      handoff: async () => ({
+        status: 'approved',
+        approval: {
+          clientKind: 'third_party',
+          accountId: approvedAccount,
+          browserSessionId: null,
+          authTime: new Date(),
+          amr: ['passkey'],
+          orgId: null,
+          consentId: crypto.randomUUID(),
+        },
+      }),
+    });
+    const fields = {
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code_challenge: cliPush.code_challenge,
+      code_challenge_method: 'S256',
+      scope: 'openid',
+      prompt: 'none',
+      id_token_hint: signed.token,
+    };
+    const authorizePushed = async () => {
+      const response = await call(
+        authorizeWith({ client_id: clientId, request_uri: await push(deps, fields) }),
+        deps
+      );
+      expect(response.status).toBe(302);
+      return new URL(response.headers.get('Location') ?? 'about:blank').searchParams;
+    };
+    expect((await authorizePushed()).get('code')).not.toBeNull();
+    const stored = z.object({ params: z.string() }).parse(grants.calls[0].input).params;
+    expect(new URLSearchParams(stored).get('id_token_hint')).toMatch(/^uts-hint\./);
+    expect(stored).not.toContain(signed.token);
+
+    approvedAccount = 'oauth/another-user';
+    expect((await authorizePushed()).get('error')).toBe('login_required');
   });
 
   it('answers 503 while the store is unreachable, so the client can retry', async () => {

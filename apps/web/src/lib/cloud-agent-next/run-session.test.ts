@@ -264,6 +264,28 @@ describe('runSessionToCompletion', () => {
     }
   });
 
+  it('clears the stream timeout and disconnects when connect throws synchronously', async () => {
+    const socket = jest.mocked(createWebSocketManager);
+    socket.mockImplementationOnce(() => ({
+      connect: () => {
+        throw new Error('invalid websocket url');
+      },
+      disconnect: mockDisconnect,
+      getState: () => ({ status: 'disconnected' }),
+    }));
+    jest.useFakeTimers();
+    try {
+      const client = createTestClient('agent-connect-throw', 'kilo-connect-throw');
+      await expect(
+        runSessionToCompletion({ client, prepareInput: {} as never, streamTimeoutMs: 60_000 })
+      ).rejects.toThrow('invalid websocket url');
+      expect(mockDisconnect).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('resolves queued-delivery failures without waiting for the stream timeout', async () => {
     mockEventToEmit = {
       eventId: 1,

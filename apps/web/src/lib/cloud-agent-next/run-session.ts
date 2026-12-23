@@ -414,7 +414,13 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   }, streamTimeoutMs);
 
   console.log(`${logPrefix} Connecting to stream for session ${sessionId}...`);
-  wsManager.connect();
+  try {
+    wsManager.connect();
+  } catch (error) {
+    if (streamTimeoutRef.id) clearTimeout(streamTimeoutRef.id);
+    wsManager.disconnect();
+    throw error;
+  }
 
   await streamDone;
   wsManager.disconnect();

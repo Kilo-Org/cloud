@@ -524,8 +524,10 @@ export function isClosingDelimiterQuote(
   const isFollowupSensitiveKey = (key: string): boolean => {
     if (
       EQUALS_EXTRA_KEY_RE.test(key) ||
-      /(?:^|[_.-])session$/i.test(key) ||
-      /[a-z]Session$/.test(key)
+      /(?:^|[_.-])session(?:$|[_.-])/i.test(key) ||
+      /(?:^|[_.-])(?:session|Session)(?=[A-Z])/.test(key) ||
+      /(?:^|[_.-])SESSION(?=[A-Z][a-z])/.test(key) ||
+      /[a-z0-9](?:Session|SESSION)(?:$|[A-Z_.-])/.test(key)
     ) {
       return true;
     }
@@ -534,21 +536,23 @@ export function isClosingDelimiterQuote(
     if (/(?:jwt|dsn|pat)/i.test(key)) {
       const hasBoundedShort =
         /(?:^|[_.-])(?:jwt|dsn|pat)(?:$|[_.-])/i.test(key) ||
-        /(?:^|[_.-])(?:jwt|dsn|pat|Jwt|Dsn|Pat|JWT|DSN|PAT)(?=[A-Z][a-z])/.test(key) ||
-        /[a-z](?:Jwt|Dsn|Pat|JWT|DSN|PAT)(?:$|[A-Z_.-])/.test(key);
+        /(?:^|[_.-])(?:jwt|dsn|pat|Jwt|Dsn|Pat)(?=[A-Z])/.test(key) ||
+        /(?:^|[_.-])(?:JWT|DSN|PAT)(?=[A-Z][a-z])/.test(key) ||
+        /[a-z0-9](?:Jwt|Dsn|Pat|JWT|DSN|PAT)(?:$|[A-Z_.-])/.test(key);
       if (!hasBoundedShort && !isSensitiveFieldKey(key.replace(/(?:jwt|dsn|pat)/gi, 'x'))) {
         return false;
       }
     }
     return true;
   };
-  // Disjoint separator (`[ \t,;}\]){\[(]+`) cannot match inside the value class (`[^\s,;}\]){\[(]`),
-  // guaranteeing linear-time matching with zero catastrophic backtracking while supporting both
-  // `key=value` and `key: value` intermediate fields and structural delimiters.
+  // Disjoint separator (`[ \t,;}\])]+` plus optional opening-delimiter suffix) cannot match inside
+  // the value class (`[^\s,;}\])]`), guaranteeing linear-time matching with zero backtracking
+  // while supporting opening delimiters both inside values (`path=/api/users/{id}`, `tags=[prod]`,
+  // `err=Error(401)`) and before follow-up keys (`[{note="..."}, {password="..."}]`).
   const INTERMEDIATE_FIELD_START_RE =
     /^[ \t]*(?:[,;}\]){[(][ \t]*)*[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])]|[ \t]*:[ \t]*[^\s,;}\])])/;
   const STRUCTURED_TRAILING_KEY_RE =
-    /^[ \t]*(?:[,;}\]){[(][ \t]*)*(?:[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\]){[(][^\s,;}\]){[(]*|[ \t]*:[ \t]*[^\s,;}\]){[(]+)[ \t,;}\]){[(]+)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
+    /^[ \t]*(?:[,;}\]){[(][ \t]*)*(?:[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])][^\s,;}\])]*|[ \t]*:[ \t]*[^\s,;}\])]+)[ \t,;}\])]+(?:[{[(][ \t,;}\]){[(]*)?)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
   const hasNextQuoteAfterSensitiveKey = (start: number): boolean => {
     // Match the exact first closing quote that `scanQuotedValue` would consume (no 4096 cap, no
     // apostrophe skipping) so `isClosingDelimiterQuote` stays 1:1 with `scanQuotedValue`.
@@ -601,7 +605,8 @@ export function isClosingDelimiterQuote(
     const head = text.slice(afterQuote, afterQuote + 64);
     return (
       (INTERMEDIATE_FIELD_START_RE.test(head) && hasNextQuoteAfterSensitiveKey(afterQuote)) ||
-      (structuralAfterQuote && /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
+      (structuralAfterQuote &&
+        /^[ \t]*(?:[,;}\])][ \t]*)+(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
   }
   const between = text.slice(afterQuote, nextQuote.index);

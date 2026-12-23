@@ -3,6 +3,11 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { tickets } from '../db/schema';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
@@ -22,7 +27,8 @@ export async function issueWebSessionTicket(
   tx: UtsDb,
   input: IssueTicketInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IssueTicketResult> {
   // One snapshot classifies the session and spends the assertion in the same statement: an
   // ended, expired or revoked session is terminal, and a live session whose active account a
@@ -56,6 +62,28 @@ export async function issueWebSessionTicket(
     // Personal ticket: the snapshot above is unlocked, so take the subject-wide prepared-hold
     // fence (shared subject lock and uts.authority_holds probe) before minting, as grants do.
     await lockSelectedOrgAuthority(tx, live.accountId);
+  }
+  if (input.orgId === null) {
+    const effectivePersonal =
+      personal === noPersonalGrantSso && sessionSso !== undefined
+        ? { ...personal, sessionSso }
+        : personal;
+    if (
+      !personalGrantSsoAllows(
+        effectivePersonal,
+        {
+          connection: live.ssoConnectionId,
+          organization: live.ssoOrganizationId,
+        },
+        {
+          flow: 'web_session_ticket',
+          clientKind: 'first_party',
+          grantId: live.id,
+        }
+      )
+    ) {
+      return { outcome: 'invalid_session' };
+    }
   }
   if (
     !browserSessionSatisfiesOrgSso(authority, live) ||

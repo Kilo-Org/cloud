@@ -50,13 +50,22 @@ export const noPersonalGrantSso: PersonalGrantSso = {
 
 export type PersonalGrantFlow =
   | 'authorization_code'
+  | 'web_authorization_code'
   | 'device_code'
   | 'first_party_refresh'
   | 'third_party_refresh'
   | 'introspection'
   | 'ticket'
+  | 'web_session_ticket'
+  | 'browser_token'
   | 'home_widget'
-  | 'delegated_exchange';
+  | 'delegated_exchange'
+  | 'worktree_grant'
+  | 'workspace_sidebar_grant'
+  | 'preview_session'
+  | 'workflow_grant'
+  | 'pat_create'
+  | 'pat_lookup';
 
 /**
  * The personal-grant SSO answers of one binding, read before its transaction like every other

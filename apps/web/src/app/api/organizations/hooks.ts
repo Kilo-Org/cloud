@@ -536,12 +536,13 @@ export function useCreateChildOrganization() {
   );
 }
 
-export function useOrganizationSeatUsage(organizationId: string) {
+export function useOrganizationSeatUsage(organizationId: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.seats.queryOptions(
       { organizationId },
       {
+        enabled: options?.enabled ?? true,
         trpc: {
           context: {
             skipBatch: true,

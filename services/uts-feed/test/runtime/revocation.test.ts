@@ -11,6 +11,7 @@ import {
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_LIST_BODY_LIMIT,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_WIDGET_SCOPE,
@@ -34,7 +35,6 @@ import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_HEDGE_DELAY_MS,
-  FEED_HEAD_MAX_SERVED_AGE_MS,
   FEED_HEAD_TIMEOUT_MS,
   FEED_OBJECT_TIMEOUT_MS,
   feedCacheKey,
@@ -259,7 +259,7 @@ describe('head', () => {
   });
 
   it('reads feed 1 when feed 0 fails, is unavailable, or answers a stale head', async () => {
-    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    const stale = okHead('stale', nowSeconds() - UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
     for (const first of [failing, unavailable, stale]) {
       resetFeedFailures();
       await caches.default.delete(feedCacheKey(config, 'head'));
@@ -296,7 +296,7 @@ describe('head', () => {
     expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
     expect(reads.calls).toEqual(['head 1']);
 
-    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    const stale = okHead('stale', nowSeconds() - UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
     for (const first of [failing, unavailable, stale]) {
       freshIsolateAt(1);
       const failedOver = feedReads([okHead('head-0'), first]);
@@ -489,7 +489,7 @@ describe('head', () => {
     [
       'stale',
       () => {
-        const issuedAt = nowSeconds() - Math.ceil(FEED_HEAD_MAX_SERVED_AGE_MS / 1000) - 2;
+        const issuedAt = nowSeconds() - Math.ceil(UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000) - 2;
         return { status: 'ok', head: jws('stale-late', issuedAt), listHash, issuedAt };
       },
     ],

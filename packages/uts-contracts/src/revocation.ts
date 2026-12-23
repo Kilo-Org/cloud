@@ -92,6 +92,9 @@ export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly 
 /** Whole seconds since the served head's `iat`, on every HTTPS head and bootstrap answer. */
 export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
 
+/** The oldest head the feed Worker serves, in milliseconds. */
+export const UTS_FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
+
 /**
  * The two ages of a UTS key set in whole seconds, measured at the feed Worker when it answers:
  * `newest` is its `Age` (since the newest signer keys were read), `oldest` its

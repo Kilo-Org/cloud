@@ -4,6 +4,7 @@ import {
   encodeBase64Url,
   feedKid,
   feedListHash,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_HTTPS_WORKLOADS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
@@ -15,7 +16,7 @@ import { handleRequest } from '../../src/http';
 import { FEED_HTTPS_OFF_RETRY_SECONDS, resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
 import { FeedReader } from '../../src/reader';
-import { FEED_HEAD_MAX_SERVED_AGE_MS, feedCacheKey, resetFeedFailures } from '../../src/revocation';
+import { feedCacheKey, resetFeedFailures } from '../../src/revocation';
 import { TEST_STS_ISSUER, newStsSigner, serveStsKeySet, stsToken } from './sts';
 
 /** The HTTPS feed's STS issuer, the caller check and the conditional answers. */
@@ -545,7 +546,7 @@ describe('the production feed as deployed', () => {
 
   it('refills a retained HTTPS head when it crosses the freshness limit', async () => {
     await serveStsKeySet();
-    const lastFreshMs = issuedAt * 1000 + FEED_HEAD_MAX_SERVED_AGE_MS;
+    const lastFreshMs = issuedAt * 1000 + UTS_FEED_HEAD_MAX_SERVED_AGE_MS;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(lastFreshMs);
     const reads = feedReads();
     const env = envOf({}, reads.binding);

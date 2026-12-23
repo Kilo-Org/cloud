@@ -149,6 +149,7 @@ type StubAccount = {
   id: string;
   organizationId: string;
   name: string;
+  status: 'active' | 'suspended';
   deletedAt: string | null;
 };
 
@@ -262,7 +263,7 @@ class LocalWebCreateStub {
             );
       if (existing !== undefined) {
         if (this.injectFault(fault, request, response)) return;
-        if (existing.deletedAt !== null) {
+        if (existing.deletedAt !== null || existing.status !== 'active') {
           this.sendJson(response, 200, { outcome: 'forbidden' });
           return;
         }
@@ -288,6 +289,7 @@ class LocalWebCreateStub {
         id,
         organizationId: canonicalOrgId,
         name,
+        status: 'active',
         deletedAt: null,
       };
       this.accounts.push(account);
@@ -345,6 +347,12 @@ async function withStubProxy<Result>(
       server.closeAllConnections();
     });
   }
+}
+
+function retryAuthorizeUrl(html: string): URL {
+  const href = /href="([^"]+)" class="back-link"/.exec(html)?.[1];
+  if (href === undefined) throw new Error('expected a retry link in the unavailable page');
+  return new URL(href.replaceAll('&amp;', '&'), 'https://issuer.example.test');
 }
 
 function creator() {
@@ -430,6 +438,18 @@ describe('Service Account creation idempotency', () => {
       };
       const store = {
         checkOrgConsentSso: async () => 'allowed' as const,
+        readConsentView: async () => ({
+          organizations: [
+            {
+              id: ORG_ID,
+              name: 'Acme',
+              lastConsented: false,
+              canManageServiceAccounts: true,
+            },
+          ],
+          hasFreshGateStepUp: true,
+          hasPasskey: true,
+        }),
         grantConsent: async () => ({ outcome: 'granted' as const, consentId: CONSENT_ID }),
       } as unknown as ThirdPartyStore;
       const thirdParty: ThirdPartyAccess = work => work(store);
@@ -471,14 +491,14 @@ describe('Service Account creation idempotency', () => {
       baseUrl.searchParams.set('client_id', CLIENT_ID);
       baseUrl.searchParams.set('scope', KILO_GATEWAY_INFERENCE_SCOPE);
       baseUrl.searchParams.set('state', 'seeded-retry');
-      const post = async (url: URL): Promise<Request> => {
+      const post = async (url: URL, actor: BrowserSession = session): Promise<Request> => {
         const body = new URLSearchParams({
           decision: 'allow',
           consent: KILO_GATEWAY_INFERENCE_SCOPE,
           organization: ORG_ID,
           service_account_id: '__create__',
           new_service_account_name: 'Deploy Bot',
-          confirmation: await authorizationFormBinding(session.sessionId, new Request(url)),
+          confirmation: await authorizationFormBinding(actor.sessionId, new Request(url)),
         });
         return new Request(url, {
           method: 'POST',
@@ -497,16 +517,31 @@ describe('Service Account creation idempotency', () => {
       expect(UtsIdempotencyKeySchema.safeParse(seenKeys[0]).success).toBe(true);
       expect(stub.accounts).toHaveLength(1);
 
-      // The retry URL adds prompt/retry_org and reorders the untouched parameters; the canonical
-      // URL derivation must still produce the exact same key.
-      const retryUrl = new URL(baseUrl);
+      if (first.status !== 'interaction') throw new Error('expected a retry page');
+      const retryUrl = retryAuthorizeUrl(await first.response.text());
+      expect(retryUrl.searchParams.get('prompt')).toBe('consent');
+      expect(retryUrl.searchParams.get('retry_org')).toBe(ORG_ID);
+      expect(retryUrl.searchParams.get('retry_sa')).toBe('__create__');
+      expect(retryUrl.searchParams.get('retry_sa_name')).toBe('Deploy Bot');
+
+      // Reordering the parameters, rotating the browser session and retrying through the review
+      // page must keep the submitted Service Account selection/name and derive the exact same key.
       const reordered = [...retryUrl.searchParams.entries()].reverse();
       retryUrl.search = '';
       for (const [name, value] of reordered) retryUrl.searchParams.append(name, value);
-      retryUrl.searchParams.set('retry_org', ORG_ID);
-      retryUrl.searchParams.set('prompt', 'consent');
+      const rotatedSession: BrowserSession = { ...session, sessionId: fixtureUuid('2') };
+      const retryPage = await step(new Request(retryUrl), pending, rotatedSession);
+      if (retryPage.status !== 'interaction') throw new Error('expected the consent page');
+      expect(retryPage.response.status).toBe(200);
+      const retryHtml = await retryPage.response.text();
+      expect(retryHtml).toContain(
+        '<option value="__create__" selected>+ Create new Service Account…</option>'
+      );
+      expect(retryHtml).toContain('<div id="consent-new-service-account-row">');
+      expect(retryHtml).toContain('name="new_service_account_name"');
+      expect(retryHtml).toContain('value="Deploy Bot"');
 
-      const second = await step(await post(retryUrl), pending, session);
+      const second = await step(await post(retryUrl, rotatedSession), pending, rotatedSession);
       expect(seenKeys).toHaveLength(2);
       expect(seenKeys[1]).toBe(seenKeys[0]);
       expect(second).toMatchObject({
@@ -522,6 +557,113 @@ describe('Service Account creation idempotency', () => {
     });
   });
 
+  it('preserves an existing Service Account selection across a retry page', async () => {
+    const saId = serviceAccountUserId(fixtureUuid('9'));
+    let grants = 0;
+    const store = {
+      checkOrgConsentSso: async () => 'allowed' as const,
+      readConsentView: async () => ({
+        organizations: [
+          {
+            id: ORG_ID,
+            name: 'Acme',
+            lastConsented: false,
+            canManageServiceAccounts: true,
+            serviceAccounts: [{ kiloUserId: saId, name: 'Existing Bot' }],
+          },
+        ],
+        hasFreshGateStepUp: true,
+        hasPasskey: true,
+      }),
+      grantConsent: async () => {
+        grants += 1;
+        if (grants === 1) {
+          throw new IdentityStoreError('retryable', {
+            sqlState: '40001',
+            constraint: undefined,
+            table: undefined,
+            systemCode: 'serialization_failure',
+          });
+        }
+        return { outcome: 'granted' as const, consentId: CONSENT_ID };
+      },
+    } as unknown as ThirdPartyStore;
+    const step = consentStep(
+      {
+        config: CONFIG,
+        thirdParty: work => work(store),
+        scopes: scope => utsScopeEntry(scope) ?? null,
+        orgs: async () => ({
+          outcome: 'ok',
+          organizations: [{ id: ORG_ID, name: 'Acme', role: 'owner', ssoEnforcement: 'off' }],
+        }),
+        createServiceAccount: async () => {
+          throw new Error('unexpected Service Account creation');
+        },
+        now: () => NOW.getTime(),
+      },
+      {} as SignInMethods
+    );
+    const session: BrowserSession = {
+      sessionId: SESSION_ID,
+      accountId: 'user-1',
+      primaryEmail: 'person@example.test',
+      authTime: new Date(NOW.getTime() - 60_000),
+      amr: ['passkey'],
+    };
+    const pending: PendingAuthorization = {
+      client: {
+        kind: 'third_party',
+        clientId: CLIENT_ID,
+        name: 'Example',
+        redirectKind: 'https',
+      },
+      redirectUri: REDIRECT,
+      scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+      audiences: ['kilo-gateway'],
+      orgHint: null,
+    };
+    const baseUrl = new URL('https://issuer.example.test/authorize');
+    baseUrl.searchParams.set('client_id', CLIENT_ID);
+    baseUrl.searchParams.set('scope', KILO_GATEWAY_INFERENCE_SCOPE);
+    baseUrl.searchParams.set('state', 'existing-sa-retry');
+    const post = async (url: URL): Promise<Request> => {
+      const body = new URLSearchParams({
+        decision: 'allow',
+        consent: KILO_GATEWAY_INFERENCE_SCOPE,
+        organization: ORG_ID,
+        service_account_id: saId,
+        confirmation: await authorizationFormBinding(session.sessionId, new Request(url)),
+      });
+      return new Request(url, {
+        method: 'POST',
+        body: body.toString(),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Origin: url.origin,
+          Cookie: `__Host-uts_session=${COOKIE}`,
+        },
+      });
+    };
+
+    const failed = await step(await post(baseUrl), pending, session);
+    if (failed.status !== 'interaction') throw new Error('expected a retry page');
+    const retryUrl = retryAuthorizeUrl(await failed.response.text());
+    expect(retryUrl.searchParams.get('retry_sa')).toBe(saId);
+    expect(retryUrl.searchParams.get('retry_sa_name')).toBeNull();
+
+    const retryPage = await step(new Request(retryUrl), pending, session);
+    if (retryPage.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await retryPage.response.text();
+    expect(html).toContain(`<option value="${saId}" selected>Existing Bot (${saId})</option>`);
+
+    const replayed = await step(await post(retryUrl), pending, session);
+    expect(replayed).toMatchObject({
+      status: 'approved',
+      approval: { serviceAccountId: saId },
+    });
+  });
+
   it('replays one account after a downstream consent-grant failure and separates distinct flows or names', async () => {
     await withStubProxy({ faults: [], maxAccounts: 2 }, async stub => {
       const base = creator();
@@ -534,7 +676,14 @@ describe('Service Account creation idempotency', () => {
       const store = {
         checkOrgConsentSso: async () => 'allowed' as const,
         readConsentView: async () => ({
-          organizations: [{ id: ORG_ID, name: 'Acme', lastConsented: false }],
+          organizations: [
+            {
+              id: ORG_ID,
+              name: 'Acme',
+              lastConsented: false,
+              canManageServiceAccounts: true,
+            },
+          ],
           hasFreshGateStepUp: true,
           hasPasskey: true,
         }),
@@ -612,12 +761,13 @@ describe('Service Account creation idempotency', () => {
       flowOne.searchParams.set('state', 'flow-1');
 
       const failedGrant = await step(await post(flowOne, 'Release Bot'), pending, session);
-      expect(failedGrant.status).toBe('interaction');
+      if (failedGrant.status !== 'interaction') throw new Error('expected a retry page');
       expect(stub.accounts).toHaveLength(1);
 
-      const retryFlowOne = new URL(flowOne);
-      retryFlowOne.searchParams.set('prompt', 'consent');
-      retryFlowOne.searchParams.set('retry_org', ORG_ID);
+      const retryFlowOne = retryAuthorizeUrl(await failedGrant.response.text());
+      expect(retryFlowOne.searchParams.get('retry_org')).toBe(ORG_ID);
+      expect(retryFlowOne.searchParams.get('retry_sa')).toBe('__create__');
+      expect(retryFlowOne.searchParams.get('retry_sa_name')).toBe('Release Bot');
       const replayed = await step(await post(retryFlowOne, 'Release Bot'), pending, session);
       expect(replayed).toMatchObject({
         status: 'approved',
@@ -642,7 +792,7 @@ describe('Service Account creation idempotency', () => {
     });
   });
 
-  it('rejects invalid idempotency keys before posting and never resurrects deleted accounts', async () => {
+  it('rejects invalid idempotency keys before posting and never resurrects deleted or suspended accounts', async () => {
     await withStubProxy({ faults: [], maxAccounts: 32 }, async stub => {
       const create = creator();
       const invalid = await create({
@@ -669,6 +819,21 @@ describe('Service Account creation idempotency', () => {
       expect(replayed).toEqual({ outcome: 'forbidden' });
       expect(stub.accounts).toHaveLength(1);
       expect(stub.accounts[0]!.deletedAt).not.toBeNull();
+
+      const suspendedInput = {
+        ...input,
+        name: 'Suspended Bot',
+        idempotencyKey: 'sa-create.v1.suspended-replay',
+      };
+      const suspendedCreated = await create(suspendedInput);
+      expect(suspendedCreated.outcome).toBe('created');
+      expect(stub.accounts).toHaveLength(2);
+      const suspendedAccount = stub.accounts[1]!;
+      suspendedAccount.status = 'suspended';
+      const suspendedReplay = await create(suspendedInput);
+      expect(suspendedReplay).toEqual({ outcome: 'forbidden' });
+      expect(stub.accounts).toHaveLength(2);
+      expect(suspendedAccount.status).toBe('suspended');
     });
   });
 });

@@ -216,4 +216,32 @@ describe('service-account creation idempotency', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.deleted_at).not.toBeNull();
   });
+
+  it('refuses to replay a suspended account for a replayed key', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('SA suspended replay', owner.id, 0);
+    const idempotencyKey = `sa-create.v1.${randomUUID()}`;
+    const input = {
+      organizationId: org.id,
+      name: 'Suspended Bot',
+      createdByUserId: owner.id,
+      idempotencyKey,
+    };
+    const created = await createOrganizationServiceAccount(input);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, created.id));
+
+    await expect(createOrganizationServiceAccount(input)).rejects.toBeInstanceOf(
+      ServiceAccountNotFoundError
+    );
+    const rows = await db
+      .select()
+      .from(organization_service_accounts)
+      .where(eq(organization_service_accounts.organization_id, org.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe('suspended');
+  });
 });

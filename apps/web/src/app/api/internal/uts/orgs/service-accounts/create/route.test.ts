@@ -141,7 +141,7 @@ describe('creating a service account for UTS consent', () => {
     ).toHaveLength(2);
   });
 
-  it('keeps legacy behavior without a header and ignores an invalid idempotency key', async () => {
+  it('keeps legacy behavior without a header and fails closed for a present invalid idempotency key', async () => {
     const { ownerId, organizationId } = await seedOrganizationWithOwner();
     const body = { appUserId: ownerId, organizationId, name: 'Legacy Bot' };
 
@@ -154,20 +154,18 @@ describe('creating a service account for UTS consent', () => {
       legacyFirst.body.serviceAccount.kiloUserId
     );
 
-    const invalidHeaders = { [UTS_IDEMPOTENCY_KEY_HEADER]: 'has space'.repeat(30) };
-    const invalidFirst = await callJson(body, invalidHeaders);
-    const invalidSecond = await callJson(body, invalidHeaders);
-    if (invalidFirst.body.outcome !== 'created') throw new Error('expected a created account');
-    if (invalidSecond.body.outcome !== 'created') throw new Error('expected a created account');
-    expect(invalidSecond.body.serviceAccount.kiloUserId).not.toBe(
-      invalidFirst.body.serviceAccount.kiloUserId
-    );
+    for (const invalidKey of ['', 'has space', 'value1, value2', 'x'.repeat(201)]) {
+      const rejected = await callJson(body, { [UTS_IDEMPOTENCY_KEY_HEADER]: invalidKey });
+      expect(rejected.status).toBe(503);
+      expect(rejected.cache).toBe('no-store');
+      expect(rejected.body).toEqual({ outcome: 'retry' });
+    }
     expect(
       await db
         .select()
         .from(organization_service_accounts)
         .where(eq(organization_service_accounts.organization_id, organizationId))
-    ).toHaveLength(4);
+    ).toHaveLength(2);
   });
 
   it('refuses to resurrect a soft-deleted account when its key is replayed', async () => {
@@ -197,5 +195,34 @@ describe('creating a service account for UTS consent', () => {
       .where(eq(organization_service_accounts.organization_id, organizationId));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.deleted_at).not.toBeNull();
+  });
+
+  it('refuses to replay a suspended account as created', async () => {
+    const { ownerId, organizationId } = await seedOrganizationWithOwner();
+    const body = { appUserId: ownerId, organizationId, name: 'Suspended Bot' };
+    const headers = { [UTS_IDEMPOTENCY_KEY_HEADER]: `sa-create.v1.${randomUUID()}` };
+
+    const created = await callJson(body, headers);
+    expect(created.body.outcome).toBe('created');
+    const [row] = await db
+      .select()
+      .from(organization_service_accounts)
+      .where(eq(organization_service_accounts.organization_id, organizationId));
+    if (!row) throw new Error('expected a created service account');
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, row.id));
+
+    const replayed = await callJson(body, headers);
+    expect(replayed.status).toBe(200);
+    expect(replayed.body).toEqual({ outcome: 'forbidden' });
+    const rows = await db
+      .select()
+      .from(organization_service_accounts)
+      .where(eq(organization_service_accounts.organization_id, organizationId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe('suspended');
   });
 });

@@ -228,6 +228,7 @@ export async function createOrganizationServiceAccount(input: {
       if (existing) {
         if (
           existing.deleted_at !== null ||
+          existing.status !== 'active' ||
           existing.organization_id.toLowerCase() !== canonicalOrgId
         ) {
           throw new ServiceAccountNotFoundError();

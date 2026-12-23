@@ -54,6 +54,12 @@ export async function POST(request: Request): Promise<Response> {
   const rawIdempotencyKey = request.headers.get(UTS_IDEMPOTENCY_KEY_HEADER);
   const parsedIdempotencyKey =
     rawIdempotencyKey === null ? null : UtsIdempotencyKeySchema.safeParse(rawIdempotencyKey);
+  // Absent is the legacy wire shape from an older UTS; a present header that fails validation
+  // (including duplicate headers joined by Fetch) must fail closed instead of silently creating
+  // a fresh account on every retry.
+  if (rawIdempotencyKey !== null && !parsedIdempotencyKey?.success) {
+    return reply({ outcome: 'retry' }, 503);
+  }
   const idempotencyKey = parsedIdempotencyKey?.success ? parsedIdempotencyKey.data : undefined;
   if (
     name.length === 0 ||

@@ -1420,6 +1420,63 @@ describe('JWKS snapshot public key env validation', () => {
     expect(validConfig.jwksSnapshotPublicKeyNext).toBe(nextEd);
   });
 
+  it('invalidates cached config when only the next pin changes', async () => {
+    const primaryEd = await ed25519Pin();
+    const nextEd = await ed25519Pin();
+    const secondEd = await ed25519Pin();
+    const base = {
+      ...env,
+      JWKS_SNAPSHOT_PUBLIC_KEY: primaryEd,
+      JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: undefined,
+    };
+
+    const initial = readConfig(base);
+    expect(initial.jwksSnapshotPublicKeyNext).toBeUndefined();
+    expect(readConfig({ ...base })).toBe(initial);
+
+    const withPin = readConfig({ ...base, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: nextEd });
+    expect(withPin).not.toBe(initial);
+    expect(withPin.jwksSnapshotPublicKey).toBe(primaryEd);
+    expect(withPin.jwksSnapshotPublicKeyNext).toBe(nextEd);
+    expect(readConfig({ ...base, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: nextEd })).toBe(withPin);
+
+    const withSecondPin = readConfig({ ...base, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: secondEd });
+    expect(withSecondPin).not.toBe(withPin);
+    expect(withSecondPin.jwksSnapshotPublicKeyNext).toBe(secondEd);
+
+    const normalizedEmpty = readConfig({ ...base, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: '' });
+    expect(normalizedEmpty).not.toBe(withSecondPin);
+    expect(normalizedEmpty.jwksSnapshotPublicKey).toBe(primaryEd);
+    expect(normalizedEmpty.jwksSnapshotPublicKeyNext).toBeUndefined();
+
+    const pinAgain = readConfig({ ...base, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: nextEd });
+    expect(pinAgain).not.toBe(normalizedEmpty);
+    expect(pinAgain.jwksSnapshotPublicKeyNext).toBe(nextEd);
+
+    const backToUndefined = readConfig({ ...base, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: undefined });
+    expect(backToUndefined).not.toBe(pinAgain);
+    expect(backToUndefined.jwksSnapshotPublicKeyNext).toBeUndefined();
+  });
+
+  it('invalidates cached config when only the next pin becomes invalid', async () => {
+    const primaryEd = await ed25519Pin();
+    const nextEd = await ed25519Pin();
+    const valid = readConfig({
+      ...env,
+      JWKS_SNAPSHOT_PUBLIC_KEY: primaryEd,
+      JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: nextEd,
+    });
+    expect(valid.jwksSnapshotPublicKeyNext).toBe(nextEd);
+
+    expect(() =>
+      readConfig({
+        ...env,
+        JWKS_SNAPSHOT_PUBLIC_KEY: primaryEd,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: 'not-a-valid-pin',
+      })
+    ).toThrow();
+  });
+
   it('rejects whitespace-only next pins and empty primary pins', async () => {
     const primaryEd = await ed25519Pin();
     const whitespaceNext = EnvVarsSchema.safeParse({

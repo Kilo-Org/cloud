@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -24,7 +24,7 @@ export type RepositoryMultiSelectProps<TId extends RepositoryId = number> = {
   disabled?: boolean;
 };
 
-export function RepositoryMultiSelect<TId extends RepositoryId = number>({
+function RepositoryMultiSelectComponent<TId extends RepositoryId = number>({
   repositories,
   selectedIds,
   onSelectionChange,
@@ -40,9 +40,11 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
     return repositories.filter(repo => repo.full_name.toLowerCase().includes(query));
   }, [repositories, searchQuery]);
 
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
   const handleToggle = (repoId: TId) => {
     if (disabled) return;
-    const newSelection = selectedIds.includes(repoId)
+    const newSelection = selectedIdSet.has(repoId)
       ? selectedIds.filter(id => id !== repoId)
       : [...selectedIds, repoId];
 
@@ -108,7 +110,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
             </div>
           ) : (
             filteredRepositories.map(repo => {
-              const isChecked = selectedIds.includes(repo.id);
+              const isChecked = selectedIdSet.has(repo.id);
 
               return (
                 <div
@@ -153,3 +155,9 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
     </div>
   );
 }
+
+export const RepositoryMultiSelect = memo(RepositoryMultiSelectComponent) as <
+  TId extends RepositoryId = number,
+>(
+  props: RepositoryMultiSelectProps<TId>
+) => React.ReactNode;

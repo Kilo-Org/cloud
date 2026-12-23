@@ -206,7 +206,7 @@ describe('UserAdminCreditTransactions', () => {
       )
     );
 
-    renderFor('user-1');
+    await settle(() => renderFor('user-1'));
     await waitFor(() => containerText().includes('tx-1'), 'transactions');
 
     expect(containerText()).toContain('Total transactions: 42 ($42.00)');
@@ -233,7 +233,7 @@ describe('UserAdminCreditTransactions', () => {
       );
     });
 
-    renderFor('user-1');
+    await settle(() => renderFor('user-1'));
     await waitFor(() => dom.container.textContent?.includes('tx-page-1') ?? false, 'page 1');
 
     await settle(() => button('Next').click());
@@ -288,7 +288,7 @@ describe('UserAdminCreditTransactions', () => {
       );
     });
 
-    renderFor('user-1');
+    await settle(() => renderFor('user-1'));
     await waitFor(() => dom.container.textContent?.includes('tx-user-1') ?? false, 'user 1');
     await settle(() => button('Next').click());
     await waitFor(
@@ -313,11 +313,81 @@ describe('UserAdminCreditTransactions', () => {
       )
     );
 
-    renderFor('user-empty');
+    await settle(() => renderFor('user-empty'));
     await waitFor(
       () =>
         dom.container.textContent?.includes('No credit transactions found for this user.') ?? false,
       'empty state'
+    );
+  });
+
+  it('keeps Previous pagination controls available on an empty later page', async () => {
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('cursor=')) {
+        return jsonResponse(
+          page({
+            credit_transactions: [],
+            summary: { total_count: 2, total_microdollars: 2_000_000 },
+          })
+        );
+      }
+      return jsonResponse(
+        page({
+          credit_transactions: [transaction('tx-page-1')],
+          next_cursor: 'cursor-2',
+          has_more: true,
+          summary: { total_count: 2, total_microdollars: 2_000_000 },
+        })
+      );
+    });
+
+    await settle(() => renderFor('user-1'));
+    await waitFor(() => dom.container.textContent?.includes('tx-page-1') ?? false, 'page 1');
+
+    await settle(() => button('Next').click());
+    await waitFor(
+      () =>
+        dom.container.textContent?.includes('No credit transactions found for this user.') ?? false,
+      'empty page 2'
+    );
+
+    expect(button('Previous').disabled).toBe(false);
+    await settle(() => button('Previous').click());
+    await waitFor(
+      () => dom.container.textContent?.includes('tx-page-1') ?? false,
+      'back to page 1'
+    );
+  });
+
+  it('keeps Previous pagination controls available when a later page fails', async () => {
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('cursor=')) {
+        return { ok: false, json: async () => ({ error: 'failed' }) } as Response;
+      }
+      return jsonResponse(
+        page({
+          credit_transactions: [transaction('tx-page-1')],
+          next_cursor: 'cursor-2',
+          has_more: true,
+          summary: { total_count: 2, total_microdollars: 2_000_000 },
+        })
+      );
+    });
+
+    await settle(() => renderFor('user-1'));
+    await waitFor(() => dom.container.textContent?.includes('tx-page-1') ?? false, 'page 1');
+
+    await settle(() => button('Next').click());
+    await waitFor(
+      () => dom.container.textContent?.includes('Failed to load credit transactions') ?? false,
+      'page 2 error'
+    );
+
+    expect(button('Previous').disabled).toBe(false);
+    await settle(() => button('Previous').click());
+    await waitFor(
+      () => dom.container.textContent?.includes('tx-page-1') ?? false,
+      'back to page 1'
     );
   });
 });

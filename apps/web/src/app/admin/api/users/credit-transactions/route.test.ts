@@ -187,14 +187,25 @@ describe('GET /admin/api/users/credit-transactions', () => {
 
     expect(pageQuery).toBeDefined();
     expect(pageQuery!.text).not.toMatch(/\boffset\b/i);
-    expect(pageQuery!.text).toContain('"created_at" desc');
-    expect(pageQuery!.text).toContain('"id" desc');
-    expect(pageQuery!.text.indexOf('"created_at" desc')).toBeLessThan(
-      pageQuery!.text.indexOf('"id" desc')
-    );
     expect(pageQuery!.params).toContain(26);
-    expect(pageQuery!.text.indexOf('left join')).toBeGreaterThan(
-      pageQuery!.text.indexOf('"credit_transactions_page"')
+
+    const pageSource = pageQuery!.text.slice(
+      0,
+      pageQuery!.text.search(/\)\s+"credit_transactions_page"\s+left join\b/i)
+    );
+    const aliasJoin = pageQuery!.text.match(
+      /\)\s+"credit_transactions_page"\s+left join\s+"kilocode_users"\s+on\b/i
+    );
+    expect(aliasJoin).not.toBeNull();
+    expect(pageSource).toMatch(/\blimit\b/i);
+    expect(pageQuery!.text.match(/\bleft join\b/gi)).toHaveLength(1);
+
+    const outerQuery = pageQuery!.text.slice(aliasJoin!.index);
+    expect(outerQuery).toMatch(/\border by\b/i);
+    expect(outerQuery).toContain('"credit_transactions_page"."created_at" desc');
+    expect(outerQuery).toContain('"credit_transactions_page"."id" desc');
+    expect(outerQuery.indexOf('"credit_transactions_page"."created_at" desc')).toBeLessThan(
+      outerQuery.indexOf('"credit_transactions_page"."id" desc')
     );
 
     expect(summaryQuery).toBeDefined();

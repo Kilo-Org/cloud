@@ -185,31 +185,31 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
                 ))}
               </div>
             </div>
-            {(cursorStack.length > 1 || (hasMore && nextCursor)) && (
-              <div className="flex items-center justify-end gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={goToPreviousPage}
-                  disabled={cursorStack.length <= 1}
-                >
-                  Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={goToNextPage}
-                  disabled={!hasMore || !nextCursor}
-                >
-                  Next
-                </Button>
-              </div>
-            )}
           </div>
         ) : (
           <p className="text-muted-foreground text-sm">
             No credit transactions found for this user.
           </p>
+        )}
+        {!isLoading && (cursorStack.length > 1 || (hasMore && nextCursor)) && (
+          <div className="mt-2 flex items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={goToPreviousPage}
+              disabled={cursorStack.length <= 1}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={goToNextPage}
+              disabled={!hasMore || !nextCursor}
+            >
+              Next
+            </Button>
+          </div>
         )}
       </CardContent>
     </Card>

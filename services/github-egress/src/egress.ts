@@ -12,7 +12,7 @@ import {
   type GitHubEgressReason,
 } from '@kilocode/github-egress-client/contract';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
-import type { Verifier, VerifyResult } from '@kilocode/verify';
+import { failureResponse, type Verifier, type VerifyResult } from '@kilocode/verify';
 import { createLimits, type LimitConfig, type Limits } from './limits';
 import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream';
 
@@ -351,15 +351,16 @@ export function createEgress(
     if (!verified.ok) {
       const reason: GitHubEgressReason =
         verified.status === 503 ? 'egress_unavailable' : 'egress_auth_rejected';
-      const headers = new Headers(verified.headers);
-      headers.set(GITHUB_EGRESS_REFUSAL_HEADER, reason);
-      headers.set(GITHUB_EGRESS_REQUEST_ID_HEADER, requestId);
+      const response = failureResponse(verified);
+      response.headers.set(GITHUB_EGRESS_REFUSAL_HEADER, reason);
+      response.headers.set(GITHUB_EGRESS_REQUEST_ID_HEADER, requestId);
       emitRequest(verified.status);
       emitDenied(reason, verified.reason);
-      if (verified.body === null) {
-        return { status: verified.status, headers, body: null };
-      }
-      return jsonResponse(verified.status, verified.body, headers);
+      return {
+        status: response.status,
+        headers: response.headers,
+        body: response.body === null ? null : Readable.fromWeb(response.body),
+      };
     }
     if (verified.caller.kind !== 'service' || verified.caller.workload !== target.caller) {
       return refuse(403, 'egress_auth_rejected', 'caller_mismatch');

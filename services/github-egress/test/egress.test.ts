@@ -394,9 +394,43 @@ describe('caller authentication', () => {
     const response = await egress(request({ token: expired }));
 
     expect(response.status).toBe(401);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    await expect(readJson(response)).resolves.toEqual({ error: 'invalid_token' });
     expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code: 'expired' });
     expect(lines[0]).toMatchObject({ caller: null, org: null });
     expect(lines[1]).toMatchObject({ caller: null, org: null });
+  });
+
+  it('passes the verifier failure response headers through unchanged', async () => {
+    const base = verifiersFor(issuer)[0]!;
+    const verifier: EgressVerifier = {
+      ...base,
+      verifier: {
+        ...base.verifier,
+        verify: async () => ({
+          ok: false,
+          status: 401,
+          error: 'invalid_token',
+          reason: 'expired',
+          headers: {
+            'cache-control': 'no-store',
+            'content-type': 'application/problem+json',
+            'x-verifier-detail': 'verifier-header',
+          },
+          body: { error: 'invalid_token' },
+        }),
+      },
+    };
+    const { egress, lines } = setup({ verifiers: [verifier] });
+    const response = await egress(request({ token: restToken }));
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('content-type')).toBe('application/problem+json');
+    expect(response.headers.get('x-verifier-detail')).toBe('verifier-header');
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_auth_rejected');
+    expect(response.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER)).toBe(REQUEST_ID);
+    await expect(readJson(response)).resolves.toEqual({ error: 'invalid_token' });
+    expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code: 'expired' });
   });
 
   it('refuses a token minted for another scope', async () => {

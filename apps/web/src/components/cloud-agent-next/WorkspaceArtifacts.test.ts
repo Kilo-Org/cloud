@@ -249,7 +249,7 @@ describe('WorkspaceArtifacts', () => {
     expect(mockListWorkspaceArtifacts).not.toHaveBeenCalled();
   });
 
-  it('fetches exactly once when the panel opens', async () => {
+  it('reuses fresh list data across panel open and close toggles', async () => {
     const session = uniqueId('artifacts_open');
     mockListWorkspaceArtifacts.mockResolvedValue({
       entries: [entry('reports/weekly.pdf')],
@@ -274,7 +274,35 @@ describe('WorkspaceArtifacts', () => {
     await settle();
     render(createElement(WorkspaceArtifactsView, { ...viewProps, open: true }));
     await settle();
+    expect(mockListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches when the panel reopens after the 30s freshness window', async () => {
+    const session = uniqueId('artifacts_stale');
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockListWorkspaceArtifacts.mockResolvedValue({
+      entries: [entry('reports/weekly.pdf')],
+      revision: 1,
+    });
+    const viewProps = {
+      userId: 'user_1',
+      cloudAgentSessionId: session,
+      open: true,
+      readOnly: false,
+      onOpenChange: jest.fn(),
+    };
+    render(createElement(WorkspaceArtifactsView, viewProps));
+    await settle();
+    expect(mockListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+
+    render(createElement(WorkspaceArtifactsView, { ...viewProps, open: false }));
+    await settle();
+    now += 31_000;
+    render(createElement(WorkspaceArtifactsView, { ...viewProps, open: true }));
+    await settle();
     expect(mockListWorkspaceArtifacts).toHaveBeenCalledTimes(2);
+    nowSpy.mockRestore();
   });
 
   it('memoizes folder grouping across unrelated panel rerenders', async () => {

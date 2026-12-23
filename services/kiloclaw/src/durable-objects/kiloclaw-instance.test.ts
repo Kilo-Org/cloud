@@ -11582,6 +11582,174 @@ describe('tryMarkInstanceReady', () => {
   });
 });
 
+describe('authorizeCheckin', () => {
+  it('rejects wrong or missing API keys without claiming or persisting even when checkReady is true', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, {
+      kilocodeApiKey: 'kilo-key-1',
+      instanceReadyEmailSent: false,
+      provisionedAt: Date.now() - 1000 * 60 * 60 * 7,
+    });
+    const putSpy = vi.spyOn(storage, 'put');
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'wrong-key', checkReady: true })
+    ).resolves.toEqual({ authorized: false });
+    await expect(instance.authorizeCheckin({ apiKey: '', checkReady: true })).resolves.toEqual({
+      authorized: false,
+    });
+
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
+
+    const { instance: noStoredKeyInstance, storage: noStoredKeyStorage } = createInstance();
+    await seedProvisioned(noStoredKeyStorage, {
+      kilocodeApiKey: null,
+      instanceReadyEmailSent: false,
+      provisionedAt: Date.now() - 1000 * 60 * 60 * 7,
+    });
+    const noStoredKeyPutSpy = vi.spyOn(noStoredKeyStorage, 'put');
+
+    await expect(
+      noStoredKeyInstance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({ authorized: false });
+    expect(noStoredKeyPutSpy).not.toHaveBeenCalled();
+    expect(noStoredKeyStorage._store.get('instanceReadyEmailSent')).toBe(false);
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+  });
+
+  it('returns skipped without mutating claim or storage and without a live check when checkReady is false', async () => {
+    const { instance, storage, waitUntilPromises } = createInstance();
+    await seedRunning(storage, {
+      kilocodeApiKey: 'kilo-key-1',
+      instanceReadyEmailSent: false,
+    });
+    const putSpy = vi.spyOn(storage, 'put');
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockClear();
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: false })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'skipped' },
+    });
+
+    await Promise.allSettled(waitUntilPromises);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
+  });
+
+  it('claims readiness once, suppresses in-flight duplicates, and re-claims after release', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, {
+      kilocodeApiKey: 'kilo-key-1',
+      instanceReadyEmailSent: false,
+    });
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
+
+    await instance.releaseInstanceReadyEmailClaim();
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
+
+    await instance.confirmInstanceReadyEmailSent();
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
+  });
+
+  it('persists the sent flag and skips notification when provisioned more than 6 hours ago', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, {
+      kilocodeApiKey: 'kilo-key-1',
+      instanceReadyEmailSent: false,
+      provisionedAt: Date.now() - 1000 * 60 * 60 * 7,
+    });
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+  });
+
+  it('returns failed and rolls back the sent flag when persisting an old instance claim rejects', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, {
+      kilocodeApiKey: 'kilo-key-1',
+      instanceReadyEmailSent: false,
+      provisionedAt: Date.now() - 1000 * 60 * 60 * 7,
+    });
+    const putSpy = vi.spyOn(storage, 'put').mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'failed' },
+    });
+    putSpy.mockRestore();
+
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
+    expect((await instance.getDebugState()).instanceReadyEmailSent).toBe(false);
+
+    await expect(
+      instance.authorizeCheckin({ apiKey: 'kilo-key-1', checkReady: true })
+    ).resolves.toEqual({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+  });
+});
+
 describe('updateUserLocation', () => {
   it('throws "Instance is not running" when the instance is stopped', async () => {
     const { instance, storage } = createInstance();

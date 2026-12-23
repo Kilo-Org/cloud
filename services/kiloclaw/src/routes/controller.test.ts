@@ -73,6 +73,9 @@ function makeEnv(options?: {
   posthogKey?: string;
   hyperdriveConnectionString?: string;
   workerEnv?: string;
+  getConfig?: Mock;
+  getStatus?: Mock;
+  authorizeCheckin?: Mock;
   tryMarkInstanceReady?: Mock;
   confirmInstanceReadyEmailSent?: Mock;
   releaseInstanceReadyEmailClaim?: Mock;
@@ -86,16 +89,27 @@ function makeEnv(options?: {
   googleWorkspaceOauthClientSecret?: string;
   googleWorkspaceRefreshTokenEncryptionKey?: string;
 }) {
-  const getConfig = vi.fn().mockResolvedValue({
-    kilocodeApiKey: options?.kilocodeApiKey ?? 'kilo-key-1',
-  });
-  const getStatus = vi.fn().mockResolvedValue({
-    userId: 'user-1',
-    botName: 'Milo',
-    botNature: 'Operations copilot',
-    botVibe: 'Dry wit',
-    botEmoji: '🤖',
-  });
+  const getConfig =
+    options?.getConfig ??
+    vi.fn().mockResolvedValue({
+      kilocodeApiKey: options?.kilocodeApiKey ?? 'kilo-key-1',
+    });
+  const getStatus =
+    options?.getStatus ??
+    vi.fn().mockResolvedValue({
+      userId: 'user-1',
+      botName: 'Milo',
+      botNature: 'Operations copilot',
+      botVibe: 'Dry wit',
+      botEmoji: '🤖',
+    });
+  const authorizeCheckin =
+    options?.authorizeCheckin ??
+    vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
   const tryMarkInstanceReady =
     options?.tryMarkInstanceReady ??
     vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
@@ -118,6 +132,7 @@ function makeEnv(options?: {
       get: () => ({
         getConfig,
         getStatus,
+        authorizeCheckin,
         tryMarkInstanceReady,
         confirmInstanceReadyEmailSent,
         releaseInstanceReadyEmailClaim,
@@ -541,9 +556,13 @@ describe('POST /checkin', () => {
     expect(response.status).toBe(204);
   });
 
-  it('calls tryMarkInstanceReady when loadAvg5m is below threshold', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady });
+  it('passes checkReady true to authorizeCheckin when loadAvg5m is below threshold', async () => {
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
+    const env = makeEnv({ authorizeCheckin });
     const headers = await makeAuthHeaders();
 
     const response = await controller.request(
@@ -557,12 +576,42 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
-    expect(tryMarkInstanceReady).toHaveBeenCalledTimes(1);
+    expect(authorizeCheckin).toHaveBeenCalledTimes(1);
+    expect(authorizeCheckin).toHaveBeenCalledWith({ apiKey: 'kilo-key-1', checkReady: true });
   });
 
-  it('does not call tryMarkInstanceReady in production when loadAvg5m is above threshold', async () => {
-    const tryMarkInstanceReady = vi.fn();
-    const env = makeEnv({ tryMarkInstanceReady });
+  it('passes checkReady false in production when loadAvg5m is above threshold', async () => {
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'skipped' },
+    });
+    const env = makeEnv({ authorizeCheckin });
+    const headers = await makeAuthHeaders();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.5 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    expect(authorizeCheckin).toHaveBeenCalledWith({ apiKey: 'kilo-key-1', checkReady: false });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('passes checkReady true in development when loadAvg5m is above threshold', async () => {
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
+    const env = makeEnv({ authorizeCheckin, workerEnv: 'development' });
     const headers = await makeAuthHeaders();
 
     const response = await controller.request(
@@ -576,32 +625,95 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    expect(authorizeCheckin).toHaveBeenCalledWith({ apiKey: 'kilo-key-1', checkReady: true });
+  });
+
+  it('returns 403 when authorizeCheckin throws', async () => {
+    const authorizeCheckin = vi.fn().mockRejectedValue(new Error('DO error'));
+    const env = makeEnv({ authorizeCheckin });
+    const headers = await makeAuthHeaders();
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  it('returns 403 when authorizeCheckin denies the api key', async () => {
+    const authorizeCheckin = vi.fn().mockResolvedValue({ authorized: false });
+    const writeDataPoint = vi.fn<(payload: AnalyticsEngineDataPoint) => void>();
+    const env = makeEnv({ authorizeCheckin, writeDataPoint });
+    const headers = await makeAuthHeaders();
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.5 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(403);
+    expect(writeDataPoint).not.toHaveBeenCalled();
+  });
+
+  it('authorizes checkin with exactly one DO RPC', async () => {
+    const getConfig = vi.fn();
+    const getStatus = vi.fn();
+    const tryMarkInstanceReady = vi.fn();
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'skipped' },
+    });
+    const writeDataPoint = vi.fn<(payload: AnalyticsEngineDataPoint) => void>();
+    const env = makeEnv({
+      getConfig,
+      getStatus,
+      authorizeCheckin,
+      tryMarkInstanceReady,
+      writeDataPoint,
+    });
+    const headers = await makeAuthHeaders();
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.5 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    expect(writeDataPoint).toHaveBeenCalledTimes(1);
+    expect(authorizeCheckin).toHaveBeenCalledTimes(1);
+    expect(authorizeCheckin).toHaveBeenCalledWith({ apiKey: 'kilo-key-1', checkReady: false });
+    expect(getConfig).not.toHaveBeenCalled();
+    expect(getStatus).not.toHaveBeenCalled();
     expect(tryMarkInstanceReady).not.toHaveBeenCalled();
   });
 
-  it('calls tryMarkInstanceReady in development when loadAvg5m is above threshold', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady, workerEnv: 'development' });
+  it('returns 204, writes AE datapoint, and skips notification when readiness claim failed', async () => {
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'failed' },
+    });
+    const writeDataPoint = vi.fn<(payload: AnalyticsEngineDataPoint) => void>();
+    const env = makeEnv({ authorizeCheckin, writeDataPoint });
     const headers = await makeAuthHeaders();
-
-    const response = await controller.request(
-      '/checkin',
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(makeBody({ loadAvg5m: 0.5 })),
-      },
-      env
-    );
-
-    expect(response.status).toBe(204);
-    expect(tryMarkInstanceReady).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not fail checkin when tryMarkInstanceReady throws', async () => {
-    const tryMarkInstanceReady = vi.fn().mockRejectedValue(new Error('DO error'));
-    const env = makeEnv({ tryMarkInstanceReady });
-    const headers = await makeAuthHeaders();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     const response = await controller.request(
       '/checkin',
@@ -614,12 +726,50 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    expect(writeDataPoint).toHaveBeenCalledTimes(1);
+    expect(authorizeCheckin).toHaveBeenCalledWith({ apiKey: 'kilo-key-1', checkReady: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['invalid', 'not-a-url'],
+    ['missing', ''],
+  ])(
+    'passes checkReady false and skips notification when BACKEND_API_URL is %s',
+    async (_label, backendApiUrl) => {
+      const authorizeCheckin = vi.fn().mockResolvedValue({
+        authorized: true,
+        userId: 'user-1',
+        readiness: { status: 'ok', shouldNotify: true },
+      });
+      const env = makeEnv({ authorizeCheckin, backendApiUrl, workerEnv: 'development' });
+      const headers = await makeAuthHeaders();
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+      const response = await controller.request(
+        '/checkin',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+        },
+        env
+      );
+
+      expect(response.status).toBe(204);
+      expect(authorizeCheckin).toHaveBeenCalledWith({ apiKey: 'kilo-key-1', checkReady: false });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
+
   it('includes instanceId when dispatching instance-ready notifications for instance-keyed sandboxes', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
     const env = makeEnv({
-      tryMarkInstanceReady,
+      authorizeCheckin,
       sts: { mintTokens: makeMintTokensStub() },
       stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',
@@ -664,15 +814,24 @@ describe('POST /checkin', () => {
   });
 
   it('retries instance-ready notification on a subsequent checkin after a failed send', async () => {
-    const tryMarkInstanceReady = vi
+    const okWithNotify = {
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    };
+    const authorizeCheckin = vi
       .fn()
-      .mockResolvedValueOnce({ shouldNotify: true, userId: null })
-      .mockResolvedValueOnce({ shouldNotify: true, userId: null })
-      .mockResolvedValue({ shouldNotify: false, userId: null });
+      .mockResolvedValueOnce(okWithNotify)
+      .mockResolvedValueOnce(okWithNotify)
+      .mockResolvedValue({
+        authorized: true,
+        userId: 'user-1',
+        readiness: { status: 'ok', shouldNotify: false },
+      });
     const confirmInstanceReadyEmailSent = vi.fn().mockResolvedValue(undefined);
     const releaseInstanceReadyEmailClaim = vi.fn().mockResolvedValue(undefined);
     const env = makeEnv({
-      tryMarkInstanceReady,
+      authorizeCheckin,
       confirmInstanceReadyEmailSent,
       releaseInstanceReadyEmailClaim,
       sts: { mintTokens: makeMintTokensStub() },
@@ -716,15 +875,19 @@ describe('POST /checkin', () => {
       expect(confirmInstanceReadyEmailSent).toHaveBeenCalledTimes(1);
     });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(tryMarkInstanceReady).toHaveBeenCalledTimes(2);
+    expect(authorizeCheckin).toHaveBeenCalledTimes(2);
   });
 
   it('releases the instance-ready claim when the notification request throws', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
     const confirmInstanceReadyEmailSent = vi.fn().mockResolvedValue(undefined);
     const releaseInstanceReadyEmailClaim = vi.fn().mockResolvedValue(undefined);
     const env = makeEnv({
-      tryMarkInstanceReady,
+      authorizeCheckin,
       confirmInstanceReadyEmailSent,
       releaseInstanceReadyEmailClaim,
       sts: { mintTokens: makeMintTokensStub() },
@@ -752,11 +915,15 @@ describe('POST /checkin', () => {
   });
 
   it('releases the instance-ready claim when the backend reports the instance unresolved', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
     const confirmInstanceReadyEmailSent = vi.fn().mockResolvedValue(undefined);
     const releaseInstanceReadyEmailClaim = vi.fn().mockResolvedValue(undefined);
     const env = makeEnv({
-      tryMarkInstanceReady,
+      authorizeCheckin,
       confirmInstanceReadyEmailSent,
       releaseInstanceReadyEmailClaim,
       sts: { mintTokens: makeMintTokensStub() },
@@ -789,9 +956,13 @@ describe('POST /checkin', () => {
   });
 
   it('still dispatches instance-ready notification when the one-time email gate is closed', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: false },
+    });
     const env = makeEnv({
-      tryMarkInstanceReady,
+      authorizeCheckin,
       sts: { mintTokens: makeMintTokensStub() },
       stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',
@@ -839,10 +1010,14 @@ describe('instance-ready web internal auth', () => {
   });
 
   it('sends an STS bearer and no internal secret to production web', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
     const mintTokens = makeMintTokensStub();
     const env = makeEnv({
-      tryMarkInstanceReady,
+      authorizeCheckin,
       sts: { mintTokens },
       backendApiUrl: 'https://app.kilo.ai',
       internalApiSecret: 'internal-secret',
@@ -890,10 +1065,14 @@ describe('instance-ready web internal auth', () => {
   });
 
   it('sends a development STS bearer and no internal secret to local loopback web', async () => {
-    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const authorizeCheckin = vi.fn().mockResolvedValue({
+      authorized: true,
+      userId: 'user-1',
+      readiness: { status: 'ok', shouldNotify: true },
+    });
     const mintTokens = makeMintTokensStub();
     const env = makeEnv({
-      tryMarkInstanceReady,
+      authorizeCheckin,
       sts: { mintTokens },
       stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',

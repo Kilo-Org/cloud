@@ -398,16 +398,31 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
   }
 
   const stub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(doKey));
-  const config = await stub.getConfig().catch(() => null);
-  if (!config?.kilocodeApiKey || !timingSafeEqual(apiKey, config.kilocodeApiKey)) {
+
+  // Instance readiness detection: when load drops below threshold, notify the
+  // backend so it can send the one-time "instance ready" email and finalize
+  // any pending async auto-resume state for this instance.
+  const readyCheckin = isReadyCheckin(data, c.env.WORKER_ENV);
+  let readyApiOrigin: string | null = null;
+  if (readyCheckin) {
+    try {
+      readyApiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
+    } catch (err) {
+      console.error('[controller] instance-ready: invalid BACKEND_API_URL:', err);
+    }
+  }
+
+  const checkinAuth = await stub
+    .authorizeCheckin({ apiKey, checkReady: readyApiOrigin !== null })
+    .catch(() => null);
+  if (!checkinAuth?.authorized) {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
   // Resolve the real userId from the DO — needed for PostHog attribution and
   // instance-ready emails. For legacy DOs, doKey IS the userId. For instance-keyed
   // DOs, doKey is the instanceId and the DO stores the actual userId.
-  const status = await stub.getStatus();
-  const userId = status.userId ?? doKey;
+  const userId = checkinAuth.userId ?? doKey;
 
   try {
     const flyRegion = c.req.header('fly-region') ?? '';
@@ -474,15 +489,10 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
     waitUntil(telemetryPromise);
   }
 
-  // Instance readiness detection: when load drops below threshold, notify the
-  // backend so it can send the one-time "instance ready" email and finalize
-  // any pending async auto-resume state for this instance.
-  const readyCheckin = isReadyCheckin(data, c.env.WORKER_ENV);
-
-  if (readyCheckin) {
+  if (readyApiOrigin !== null && checkinAuth.readiness.status === 'ok') {
     try {
-      const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
-      const { shouldNotify } = await stub.tryMarkInstanceReady();
+      const apiOrigin = readyApiOrigin;
+      const { shouldNotify } = checkinAuth.readiness;
 
       const notificationPromise = (async () => {
         let delivered = false;
@@ -523,7 +533,7 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
       waitUntil(notificationPromise);
     } catch (err) {
       // Best-effort: never fail checkin on readiness notification errors
-      console.error('[controller] instance-ready: tryMarkInstanceReady failed:', err);
+      console.error('[controller] instance-ready: notification setup failed:', err);
     }
   }
 

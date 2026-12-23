@@ -37,9 +37,10 @@ export type MintHooks = {
    * Called when a contract-validated `identity_rejected` for this attempt lands, before any
    * retry: the client drops every held token at once instead of serving other scopes' tokens
    * the rejected identity minted while invalidation/retry runs. A transport must fire it only
-   * for a validated STS `identity_rejected` answer, never for a bare HTTP 401/403.
+   * for a validated STS `identity_rejected` answer, never for a bare HTTP 401/403. Passing the
+   * rejected try's captured generation makes repeated calls for the same try idempotent.
    */
-  onIdentityRejected?: () => void;
+  onIdentityRejected?: (rejectedGeneration?: number) => void;
   /**
    * Returns the client's current identity generation so the transport can capture it before
    * acquiring an identity token for each HTTP try and attach it to `MintAnswer`.
@@ -358,6 +359,12 @@ export function createServiceTokens(
     entry.fetch = { state: 'backing_off', attempt, failure: { count, retryAt, cause, code } };
   }
 
+  function releaseRunningSlot(entry: Entry, attempt: Attempt): void {
+    if (entry.fetch.state === 'running' && entry.fetch.attempt === attempt) {
+      entry.fetch = { state: 'idle' };
+    }
+  }
+
   function apply(
     entry: Entry,
     attempt: Attempt,
@@ -373,6 +380,7 @@ export function createServiceTokens(
         generation < entry.appliedGeneration ||
         (generation === entry.appliedGeneration && attempt.id <= entry.appliedId)
       ) {
+        releaseRunningSlot(entry, attempt);
         return;
       }
       clearHeldForRejectedIdentity(generation);
@@ -404,15 +412,14 @@ export function createServiceTokens(
     if (outcome.kind === 'issued' && generation < identityGeneration) {
       // This call was issued under an identity STS has since rejected: drop the token and clear
       // our running fetch slot so a waiting read starts a fresh mint instead of hanging.
-      if (entry.fetch.state === 'running' && entry.fetch.attempt === attempt) {
-        entry.fetch = { state: 'idle' };
-      }
+      releaseRunningSlot(entry, attempt);
       return;
     }
     if (
       generation < entry.appliedGeneration ||
       (generation === entry.appliedGeneration && attempt.id <= entry.appliedId)
     ) {
+      releaseRunningSlot(entry, attempt);
       return;
     }
     entry.appliedId = attempt.id;
@@ -446,19 +453,23 @@ export function createServiceTokens(
     const request: MintRequest = {
       tokens: batch.map(entry => ({ audience: entry.target.audience, scope: entry.target.scope })),
     };
-    let callGeneration = identityGeneration;
+    const initialGeneration = identityGeneration;
+    let rejectedGeneration: number | null = null;
+    let retryGeneration: number | null = null;
     const hooks: MintHooks = {
-      getIdentityGeneration: () => {
-        callGeneration = identityGeneration;
-        return callGeneration;
-      },
-      onIdentityRejected: () => {
-        if (clearHeldForRejectedIdentity(callGeneration)) {
-          callGeneration = identityGeneration;
-        }
+      getIdentityGeneration: () => identityGeneration,
+      onIdentityRejected: explicitGeneration => {
+        const gen = explicitGeneration ?? initialGeneration;
+        clearHeldForRejectedIdentity(gen);
+        rejectedGeneration = gen;
+        retryGeneration = identityGeneration;
       },
     };
-    const { outcomes, generation } = await mint(transport, request, hooks, () => callGeneration);
+    const fallbackGeneration = (kind: 'success' | 'rejection'): number =>
+      kind === 'success'
+        ? (retryGeneration ?? initialGeneration)
+        : (rejectedGeneration ?? initialGeneration);
+    const { outcomes, generation } = await mint(transport, request, hooks, fallbackGeneration);
     const at = Date.now();
     batch.forEach((entry, index) => apply(entry, attempt, outcomes[index], generation, at));
     // Every waiting read looks at its entry again, whichever read owns the attempt.
@@ -840,14 +851,14 @@ async function mint(
   transport: MintTransport,
   request: MintRequest,
   hooks: MintHooks,
-  fallbackGeneration: () => number
+  fallbackGeneration: (kind: 'success' | 'rejection') => number
 ): Promise<{ outcomes: CallOutcome[]; generation: number }> {
   const all = (outcome: CallOutcome) => request.tokens.map(() => outcome);
   let raw: MintResult | MintAnswer;
   try {
     raw = await transport(request, hooks);
   } catch (cause) {
-    const generation = fallbackGeneration();
+    const generation = fallbackGeneration('rejection');
     if (cause instanceof PendingIdentityDenialError) {
       return {
         outcomes: all({
@@ -871,7 +882,9 @@ async function mint(
     };
   }
   const answer = 'result' in raw ? raw : { result: raw };
-  const generation = answer.identityGeneration ?? fallbackGeneration();
+  const generation =
+    answer.identityGeneration ??
+    fallbackGeneration(answer.result.status === 'ok' ? 'success' : 'rejection');
   // Transports validate their answer at their own boundary (the HTTP body and status, or the
   // RPC reply), so the client consumes the validated result without parsing it a second time.
   const result = answer.result;

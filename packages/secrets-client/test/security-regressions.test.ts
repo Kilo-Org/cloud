@@ -192,6 +192,99 @@ describe('identity rejection suspension', () => {
       });
     }
   );
+
+  it('keeps onIdentityRejected idempotent so repeated calls for one try do not fence a fresh-generation attempt', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const secondHookCall = Promise.withResolvers<void>();
+    const attempt2Done = Promise.withResolvers<BundleResult>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Answer = Promise.withResolvers<BundleResult>();
+    let calls = 0;
+
+    const transport: BundleTransport = async (_request, hooks) => {
+      calls += 1;
+      if (calls === 1) return okBundle('"0123456789abcdef"', 'one');
+      if (calls === 2) {
+        hooks?.onIdentityRejected?.();
+        await secondHookCall.promise;
+        // Repeated notification for the same rejected try must be idempotent.
+        hooks?.onIdentityRejected?.();
+        return await attempt2Done.promise;
+      }
+      attempt3Started.resolve();
+      return await attempt3Answer.promise;
+    };
+
+    const secrets = createSecrets(transport, { notifyWaiters: true });
+    await expect(secrets.get('FOO')).resolves.toBe('one');
+
+    vi.setSystemTime(Date.now() + 241_000);
+    await expect(secrets.get('FOO')).resolves.toBe('one');
+    await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+    // After the pending denial retry delay, attempt 3 starts under the fresh generation (g+1).
+    vi.setSystemTime(Date.now() + 6_000);
+    const attempt3Read = secrets.get('FOO');
+    await attempt3Started.promise;
+
+    // Attempt 2 fires onIdentityRejected a second time for its original try: must NOT bump to g+2.
+    secondHookCall.resolve();
+    await Promise.resolve();
+    attempt3Answer.resolve(okBundle('"fedcba9876543210"', 'fresh-gen'));
+    await expect(attempt3Read).resolves.toBe('fresh-gen');
+
+    attempt2Done.resolve({ status: 'denied', reason: 'identity_rejected' });
+    await Promise.resolve();
+    await expect(secrets.get('FOO')).resolves.toBe('fresh-gen');
+  });
+
+  it('clears the cold-phase running fetch slot when a stale-generation bundle is dropped', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const attempt1Refusal = Promise.withResolvers<void>();
+    const attempt1Rejected = Promise.withResolvers<void>();
+    const attempt1Retry = Promise.withResolvers<BundleResult>();
+    const attempt2Started = Promise.withResolvers<void>();
+    const attempt2Answer = Promise.withResolvers<BundleResult>();
+    let calls = 0;
+
+    const transport = vi.fn<BundleTransport>(async (_request, hooks) => {
+      calls += 1;
+      if (calls === 1) {
+        await attempt1Refusal.promise;
+        hooks?.onIdentityRejected?.();
+        attempt1Rejected.resolve();
+        return await attempt1Retry.promise;
+      }
+      if (calls === 2) {
+        attempt2Started.resolve();
+        return await attempt2Answer.promise;
+      }
+      return okBundle('"0011223344556677"', 'fresh-cold');
+    });
+
+    const secrets = createSecrets(transport, { notifyWaiters: true });
+    const coldRead = secrets.get('FOO');
+    // Attempt 1 times out at 5 s and backs off (<= 5 s) so attempt 2 starts in cold phase.
+    await vi.advanceTimersByTimeAsync(10_500);
+    await attempt2Started.promise;
+    expect(calls).toBe(2);
+
+    // Attempt 1 advances identityGeneration (0 -> 1); attempt 2 returns a stale gen-0 bundle.
+    attempt1Refusal.resolve();
+    await attempt1Rejected.promise;
+    attempt2Answer.resolve(okBundle('"fedcba9876543210"', 'stale-cold'));
+
+    // Cold fetch slot resets to idle immediately, so coldRead starts attempt 3 without stalling 5 s.
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(coldRead).resolves.toBe('fresh-cold');
+    expect(Date.now()).toBe(Date.parse('2026-12-13T00:00:00Z') + 10_500);
+    expect(calls).toBe(3);
+
+    attempt1Retry.resolve(okBundle('"0123456789abcdef"', 'late-retry'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
 });
 
 describe('HTTP 401/403 handling', () => {
@@ -332,6 +425,134 @@ describe('HTTP 401/403 handling', () => {
     } finally {
       attempt2Refusal.resolve();
       attempt3Answer.resolve();
+      dropped.resolve(false);
+    }
+  });
+
+  it('does not bump identityGeneration on a contract 403 policy denial so a newer attempt can still land', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const attempt2Forbidden = Promise.withResolvers<void>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Answer = Promise.withResolvers<void>();
+    let fetchCalls = 0;
+
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) return Response.json(okBundle('"0123456789abcdef"', 'one'));
+      if (fetchCalls === 2) {
+        await attempt2Forbidden.promise;
+        return Response.json({ status: 'denied', reason: 'unknown_workload' }, { status: 403 });
+      }
+      attempt3Started.resolve();
+      await attempt3Answer.promise;
+      return Response.json(okBundle('"fedcba9876543210"', 'newer-healthy'));
+    });
+
+    const secrets = createHttpSecrets({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: () => 'identity-token',
+      fetch: fetchFn,
+    });
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 241_000);
+      const attempt2Settled: Promise<unknown>[] = [];
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 5_000);
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 6_000);
+      const attempt3Settled: Promise<unknown>[] = [];
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt3Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt3Started.promise;
+
+      // Attempt 2 returns a contract 403 policy denial (unknown_workload): must NOT bump
+      // identityGeneration, so newer attempt 3 still replaces it.
+      attempt2Forbidden.resolve();
+      await attempt2Settled[0];
+      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'denied' });
+
+      attempt3Answer.resolve();
+      await attempt3Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('newer-healthy');
+    } finally {
+      attempt2Forbidden.resolve();
+      attempt3Answer.resolve();
+    }
+  });
+
+  it('fences a concurrent HTTP call started during an async invalidate() window that still receives the rejected token', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const dropped = Promise.withResolvers<boolean>();
+    const invalidate = vi.fn((_token: string) => dropped.promise);
+    let token = 'old-identity';
+    let tokenReads = 0;
+    const getIdentityToken = Object.assign(
+      () => {
+        tokenReads += 1;
+        return token;
+      },
+      { invalidate }
+    );
+
+    const attempt2Refusal = Promise.withResolvers<void>();
+    let fetchCalls = 0;
+    const seenAuthHeaders: (string | null)[] = [];
+
+    const fetchFn = vi.fn<typeof fetch>(async (_input, init) => {
+      fetchCalls += 1;
+      const auth = new Headers(init?.headers).get('Authorization');
+      seenAuthHeaders.push(auth);
+      if (fetchCalls === 1) return Response.json(okBundle('"0123456789abcdef"', 'one'));
+      if (fetchCalls === 2) {
+        await attempt2Refusal.promise;
+        return new Response(null, { status: 401 });
+      }
+      if (auth === 'Bearer old-identity') {
+        return Response.json(okBundle('"fedcba9876543210"', 'stale-during-invalidate'));
+      }
+      return Response.json(okBundle('"0011223344556677"', 'fresh-after-invalidate'));
+    });
+
+    const secrets = createHttpSecrets({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+
+      // Attempt 2 hears 401 and begins async invalidate('old-identity') which has NOT settled yet.
+      attempt2Refusal.resolve();
+      await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith('old-identity'));
+      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+      // Pending denial retry window expires while invalidate() is STILL pending: a new call
+      // starts and still receives 'old-identity' from the source. It must wait for invalidation
+      // rather than sending 'old-identity' and restoring the cache with a rejected token.
+      vi.setSystemTime(Date.now() + 6_000);
+      const readsBefore = tokenReads;
+      const duringInvalidateRead = secrets.get('FOO');
+      await vi.waitFor(() => expect(tokenReads).toBeGreaterThan(readsBefore));
+      await Promise.resolve();
+      expect(fetchCalls).toBe(2);
+
+      // Finish invalidation with a fresh token -> restores the cache with 'fresh-after-invalidate'.
+      token = 'fresh-identity';
+      dropped.resolve(true);
+      await expect(duringInvalidateRead).resolves.toBe('fresh-after-invalidate');
+      expect(seenAuthHeaders.slice(2).every(h => h === 'Bearer fresh-identity')).toBe(true);
+    } finally {
+      attempt2Refusal.resolve();
       dropped.resolve(false);
     }
   });

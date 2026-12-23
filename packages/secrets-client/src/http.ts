@@ -33,6 +33,7 @@ export const BUNDLE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
  */
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
 const IDENTITY_PURPOSE = 'a bundle read';
+const MAX_REJECTED_TOKENS = 16;
 
 /**
  * A deadline signal the caller can clear: the timer is released once the fetch and its body
@@ -75,12 +76,104 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_BUNDLE_HTTP_PATH}`;
   const fetchFn = options.fetch ?? fetch;
   const identity = options.getIdentityToken;
+  /**
+   * Rejected identity tokens mapped to the generation at which STS refused them. While an async
+   * `invalidate()` is in flight (or after it confirmed a drop), any concurrent try that receives
+   * the same rejected token clamps its generation to the rejected generation so it cannot restore
+   * the cache. Removed if the source explicitly refuses to drop the token.
+   */
+  const rejectedTokens = new Map<string, number>();
+  /** In-flight `invalidate(token)` promises so concurrent calls wait for eviction instead of reusing a rejected token. */
+  const inFlightInvalidations = new Map<string, Promise<void>>();
+  const sourceInvalidate = identity.invalidate;
+  const trackedIdentity: IdentityTokenSource =
+    sourceInvalidate === undefined
+      ? identity
+      : Object.assign(() => identity(), {
+          invalidate: async (token: string) => {
+            const pending = Promise.withResolvers<void>();
+            inFlightInvalidations.set(token, pending.promise);
+            try {
+              const dropped = await sourceInvalidate(token);
+              if (!dropped) rejectedTokens.delete(token);
+              return dropped;
+            } catch (cause) {
+              rejectedTokens.delete(token);
+              throw cause;
+            } finally {
+              if (inFlightInvalidations.get(token) === pending.promise) {
+                inFlightInvalidations.delete(token);
+              }
+              pending.resolve();
+            }
+          },
+        });
+
+  async function waitForInvalidation(token: string, deadline: number): Promise<void> {
+    const pending = inFlightInvalidations.get(token);
+    if (pending === undefined) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new StsTransportError('timeout', 'STS identity invalidation timed out');
+    }
+    const timeout = clearableTimeout(remaining);
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = () =>
+      aborted.reject(new StsTransportError('timeout', 'STS identity invalidation timed out'));
+    timeout.signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      await Promise.race([pending, aborted.promise]);
+    } finally {
+      timeout.signal.removeEventListener('abort', onAbort);
+      timeout.clear();
+    }
+  }
+
+  async function acquireToken(
+    deadline: number,
+    hooks?: BundleHooks
+  ): Promise<{ token: string; generation: number | undefined }> {
+    let generation = hooks?.getIdentityGeneration?.();
+    let token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
+    if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+    if (inFlightInvalidations.has(token)) {
+      await waitForInvalidation(token, deadline);
+      generation = hooks?.getIdentityGeneration?.();
+      token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
+      if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+    }
+    if (rejectedTokens.has(token)) {
+      throw new StsTransportError(
+        'upstream_unavailable',
+        'STS identity source returned a previously rejected token'
+      );
+    }
+    return { token, generation };
+  }
+
+  function recordRejectedToken(token: string, generation: number | undefined): void {
+    if (sourceInvalidate === undefined || generation === undefined) return;
+    const existing = rejectedTokens.get(token);
+    if (existing !== undefined && existing <= generation) return;
+    if (rejectedTokens.size >= MAX_REJECTED_TOKENS && existing === undefined) {
+      const oldest = rejectedTokens.keys().next().value;
+      if (oldest !== undefined) rejectedTokens.delete(oldest);
+    }
+    rejectedTokens.set(token, generation);
+  }
+
+  function effectiveGeneration(token: string, captured: number | undefined): number | undefined {
+    if (captured === undefined) return undefined;
+    const rejectedAt = rejectedTokens.get(token);
+    return rejectedAt === undefined ? captured : Math.min(captured, rejectedAt);
+  }
 
   const transport: BundleTransport = async (request, hooks?: BundleHooks) => {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
-    let tryGeneration = hooks?.getIdentityGeneration?.();
-    const token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
-    if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+    const acquired = await acquireToken(deadline, hooks);
+    let tryGeneration = acquired.generation;
+    const token = acquired.token;
+    let currentToken = token;
 
     // A valid 503 on the retry is still downstream of an explicit identity_rejected: returning
     // it as an ordinary outage would keep serving the held bundle, so the shared retry carries
@@ -88,18 +181,14 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
     // second token too has nothing left STS would accept (`secondRefusalPendingOnDrop`); only a
     // source that keeps it ends the denial.
     return postStsWithIdentityRetry({
-      identity,
+      identity: trackedIdentity,
       deadline,
       firstToken: token,
       attempt: async fresh => {
-        const generation = tryGeneration;
-        const answer = await postBundle(
-          fetchFn,
-          url,
-          request,
-          fresh,
-          deadline,
-          hooks?.onIdentityRejected
+        currentToken = fresh;
+        const generation = effectiveGeneration(fresh, tryGeneration);
+        const answer = await postBundle(fetchFn, url, request, fresh, deadline, () =>
+          hooks?.onSuspendBundle?.(generation)
         );
         return generation === undefined ? answer : { ...answer, identityGeneration: generation };
       },
@@ -110,13 +199,17 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
             ? { kind: 'unavailable', retryAfterSeconds: answer.result.retryAfterSeconds }
             : { kind: 'other' },
       freshToken: async () => {
-        tryGeneration = hooks?.getIdentityGeneration?.();
-        const fresh = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
-        if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
-        return fresh;
+        const next = await acquireToken(deadline, hooks);
+        tryGeneration = next.generation;
+        currentToken = next.token;
+        return next.token;
       },
       secondRefusalPendingOnDrop: true,
-      onIdentityRejected: hooks?.onIdentityRejected,
+      onIdentityRejected: () => {
+        const rejectedGen = effectiveGeneration(currentToken, tryGeneration);
+        recordRejectedToken(currentToken, rejectedGen);
+        hooks?.onIdentityRejected?.(rejectedGen);
+      },
     });
   };
   // Node and Vercel keep a promise alive across requests, so a waiting read wakes on the answer.
@@ -129,7 +222,7 @@ async function postBundle(
   request: BundleRequest,
   token: string,
   deadline: number,
-  onIdentityRejected?: () => void
+  onSuspendBundle?: () => void
 ): Promise<BundleAnswer> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -156,7 +249,7 @@ async function postBundle(
         { cause }
       );
     }
-    return await bundleResultFor(response, onIdentityRejected);
+    return await bundleResultFor(response, onSuspendBundle);
   } finally {
     timeout.clear();
   }
@@ -168,7 +261,7 @@ function identityRejection(httpStatus: number): BundleAnswer {
 
 async function bundleResultFor(
   response: Response,
-  onIdentityRejected?: () => void
+  onSuspendBundle?: () => void
 ): Promise<BundleAnswer> {
   if (response.status === 304) {
     // A 304 has no body: its headers are synthesized into a result here, so this transport
@@ -209,7 +302,7 @@ async function bundleResultFor(
   const forbidden = response.status === 403;
   // A 403 always stops serving the held bundle. Its body only distinguishes a contract
   // authorization denial from an upstream refusal that must invalidate and retry the identity.
-  if (forbidden) onIdentityRejected?.();
+  if (forbidden) onSuspendBundle?.();
   let body: unknown;
   try {
     body = await readBoundedJson(response, BUNDLE_RESPONSE_MAX_BYTES, 'bundle');

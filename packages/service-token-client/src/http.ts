@@ -14,7 +14,12 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { MINT_BATCH_WINDOW_MS, createServiceTokens, type MintAnswer } from './client';
+import {
+  MINT_BATCH_WINDOW_MS,
+  createServiceTokens,
+  type MintAnswer,
+  type MintHooks,
+} from './client';
 import type { HeldServiceTokens } from './types';
 
 /** One mint request: STS's signer deadline plus transit. */
@@ -36,6 +41,7 @@ const ATTEMPT_DEADLINE_MARGIN_MS = 500;
 const MINT_RESERVE_MS = TOKEN_SIGNER_DEADLINE_MS;
 /** A mint answer carries at most `MAX_AUDIENCES_PER_MINT` tokens; cap its streamed body. */
 export const MINT_RESPONSE_MAX_BYTES = 256 * 1024;
+const MAX_REJECTED_TOKENS = 16;
 
 export type HttpServiceTokensOptions = {
   /** Base URL of the STS Worker, for example `https://sts.kilo-sts.dev`. */
@@ -115,6 +121,97 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_TOKEN_HTTP_PATH}`;
   const fetchFn = options.fetch ?? fetch;
   const identity = options.getIdentityToken;
+  /**
+   * Rejected identity tokens mapped to the generation at which STS refused them. While an async
+   * `invalidate()` is in flight (or after it confirmed a drop), any concurrent try that receives
+   * the same rejected token clamps its generation to the rejected generation so it cannot publish
+   * held tokens. Removed if the source explicitly refuses to drop the token.
+   */
+  const rejectedTokens = new Map<string, number>();
+  /** In-flight `invalidate(token)` promises so concurrent calls wait for eviction instead of reusing a rejected token. */
+  const inFlightInvalidations = new Map<string, Promise<void>>();
+  const sourceInvalidate = identity.invalidate;
+  const trackedIdentity: IdentityTokenSource =
+    sourceInvalidate === undefined
+      ? identity
+      : Object.assign(() => identity(), {
+          invalidate: async (token: string) => {
+            const pending = Promise.withResolvers<void>();
+            inFlightInvalidations.set(token, pending.promise);
+            try {
+              const dropped = await sourceInvalidate(token);
+              if (!dropped) rejectedTokens.delete(token);
+              return dropped;
+            } catch (cause) {
+              rejectedTokens.delete(token);
+              throw cause;
+            } finally {
+              if (inFlightInvalidations.get(token) === pending.promise) {
+                inFlightInvalidations.delete(token);
+              }
+              pending.resolve();
+            }
+          },
+        });
+
+  async function waitForInvalidation(token: string, identityDeadline: number): Promise<void> {
+    const pending = inFlightInvalidations.get(token);
+    if (pending === undefined) return;
+    const remaining = identityDeadline - Date.now();
+    if (remaining <= 0) {
+      throw new StsTransportError('timeout', 'STS identity invalidation timed out');
+    }
+    const timeout = clearableTimeout(remaining);
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = () =>
+      aborted.reject(new StsTransportError('timeout', 'STS identity invalidation timed out'));
+    timeout.signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      await Promise.race([pending, aborted.promise]);
+    } finally {
+      timeout.signal.removeEventListener('abort', onAbort);
+      timeout.clear();
+    }
+  }
+
+  async function acquireToken(
+    identityDeadline: number,
+    hooks?: MintHooks
+  ): Promise<{ token: string; generation: number | undefined }> {
+    let generation = hooks?.getIdentityGeneration?.();
+    let token = await identityWithin(identity, identityDeadline, 'a mint');
+    if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+    if (inFlightInvalidations.has(token)) {
+      await waitForInvalidation(token, identityDeadline);
+      generation = hooks?.getIdentityGeneration?.();
+      token = await identityWithin(identity, identityDeadline, 'a mint');
+      if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+    }
+    if (rejectedTokens.has(token)) {
+      throw new StsTransportError(
+        'upstream_unavailable',
+        'STS identity source returned a previously rejected token'
+      );
+    }
+    return { token, generation };
+  }
+
+  function recordRejectedToken(token: string, generation: number | undefined): void {
+    if (sourceInvalidate === undefined || generation === undefined) return;
+    const existing = rejectedTokens.get(token);
+    if (existing !== undefined && existing <= generation) return;
+    if (rejectedTokens.size >= MAX_REJECTED_TOKENS && existing === undefined) {
+      const oldest = rejectedTokens.keys().next().value;
+      if (oldest !== undefined) rejectedTokens.delete(oldest);
+    }
+    rejectedTokens.set(token, generation);
+  }
+
+  function effectiveGeneration(token: string, captured: number | undefined): number | undefined {
+    if (captured === undefined) return undefined;
+    const rejectedAt = rejectedTokens.get(token);
+    return rejectedAt === undefined ? captured : Math.min(captured, rejectedAt);
+  }
 
   async function mintWithToken(
     request: MintRequest,
@@ -212,24 +309,28 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   return createServiceTokens(
     async (request, hooks) => {
       const deadline = Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - ATTEMPT_DEADLINE_MARGIN_MS;
-      let tryGeneration = hooks?.getIdentityGeneration?.();
-      const firstToken = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
-      if (!firstToken) {
-        throw new StsTransportError('configuration', 'STS identity token is empty');
-      }
+      const acquired = await acquireToken(deadline - MINT_RESERVE_MS, hooks);
+      let tryGeneration = acquired.generation;
+      const firstToken = acquired.token;
+      let currentToken = firstToken;
       // A valid 503 on the retry is still downstream of an explicit identity_rejected:
       // returning it as an ordinary outage would keep serving held tokens, so the shared
       // retry carries STS's retry delay into the pending denial instead. A second refusal
       // answers itself once its source confirms the drop (no `secondRefusalPendingOnDrop`).
       return postStsWithIdentityRetry({
-        identity,
+        identity: trackedIdentity,
         deadline,
         firstToken,
         // Fires only on the contract-validated `identity_rejected` `classify` reads below:
         // every held token drops at once, before the retry under a fresh identity runs.
-        onIdentityRejected: hooks?.onIdentityRejected,
+        onIdentityRejected: () => {
+          const rejectedGen = effectiveGeneration(currentToken, tryGeneration);
+          recordRejectedToken(currentToken, rejectedGen);
+          hooks?.onIdentityRejected?.(rejectedGen);
+        },
         attempt: async token => {
-          const generation = tryGeneration;
+          currentToken = token;
+          const generation = effectiveGeneration(token, tryGeneration);
           const answer = await mintWithToken(request, token, deadline);
           return generation === undefined ? answer : { ...answer, identityGeneration: generation };
         },
@@ -240,10 +341,10 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
               ? { kind: 'unavailable', retryAfterSeconds: answer.result.retryAfterSeconds }
               : { kind: 'other' },
         freshToken: async () => {
-          tryGeneration = hooks?.getIdentityGeneration?.();
-          const fresh = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
-          if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
-          return fresh;
+          const next = await acquireToken(deadline - MINT_RESERVE_MS, hooks);
+          tryGeneration = next.generation;
+          currentToken = next.token;
+          return next.token;
         },
       });
     },

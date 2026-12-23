@@ -338,4 +338,202 @@ describe('identity generation fencing', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#fresh-retry' });
   });
+
+  it('does not wipe healthy fresh-generation tokens when a post-invalidation retry fails with a transient 503', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+
+    let identity = 'old-identity';
+    const invalidate = vi.fn(async () => {
+      identity = 'fresh-identity';
+      return true;
+    });
+    const getIdentityToken = Object.assign(() => identity, { invalidate });
+
+    const webRetryStarted = Promise.withResolvers<void>();
+    const webRetry503 = Promise.withResolvers<void>();
+    const o11yStarted = Promise.withResolvers<void>();
+    const o11yResolve = Promise.withResolvers<void>();
+    let webCalls = 0;
+
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const auth = new Headers(init?.headers).get('Authorization');
+      const audience = request.tokens[0]?.audience;
+
+      if (audience === 'web') {
+        webCalls += 1;
+        if (webCalls === 1) return Response.json(issued(request, 'initial'));
+        if (auth === 'Bearer old-identity') {
+          return Response.json({ status: 'identity_rejected' }, { status: 401 });
+        }
+        webRetryStarted.resolve();
+        await webRetry503.promise;
+        return Response.json({ status: 'unavailable', retryAfterSeconds: 30 }, { status: 503 });
+      }
+      if (audience === 'o11y') {
+        o11yStarted.resolve();
+        await o11yResolve.promise;
+        return Response.json(issued(request, 'fresh-o11y'));
+      }
+      return Response.json(
+        issued(request, auth === 'Bearer fresh-identity' ? 'fresh-ingest' : 'initial')
+      );
+    });
+
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    try {
+      const webInit = tokens.get(WEB);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(await webInit).toBe('web:sts.canary#initial');
+
+      await vi.advanceTimersByTimeAsync(100_000);
+      const ingestInit = tokens.get(INGEST);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(await ingestInit).toBe('usage-ingest:sts.canary#initial');
+
+      // WEB renews -> gets 401 on old-identity -> invalidates -> starts retry with fresh-identity.
+      await vi.advanceTimersByTimeAsync(145_000);
+      expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#initial' });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      await webRetryStarted.promise;
+      expect(invalidate).toHaveBeenCalledWith('old-identity');
+
+      // While WEB's retry is in flight, INGEST mints a healthy token under fresh-identity (gen 1)
+      // and O11Y starts an in-flight call under fresh-identity (gen 1).
+      const ingestFresh = tokens.get(INGEST);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(await ingestFresh).toBe('usage-ingest:sts.canary#fresh-ingest');
+
+      expect(tokens.getHeld(O11Y)).toEqual({ status: 'not_held' });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      await o11yStarted.promise;
+
+      // WEB's retry hits a transient 503 -> throws PendingIdentityDenialError for WEB's gen-0 refusal.
+      webRetry503.resolve();
+      await vi.advanceTimersByTimeAsync(5);
+
+      // WEB backs off for the 503 delay, but INGEST's healthy gen-1 token MUST remain held,
+      // and O11Y's in-flight gen-1 call MUST still land (generation must not bump to 2).
+      expect(tokens.getHeld(WEB)).toMatchObject({
+        status: 'unavailable',
+        error: { reason: 'unavailable', retryAfterSeconds: 30 },
+      });
+      expect(tokens.getHeld(INGEST)).toEqual({
+        status: 'token',
+        token: 'usage-ingest:sts.canary#fresh-ingest',
+      });
+
+      o11yResolve.resolve();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(tokens.getHeld(O11Y)).toEqual({
+        status: 'token',
+        token: 'o11y:sts.canary#fresh-o11y',
+      });
+    } finally {
+      webRetry503.resolve();
+      o11yResolve.resolve();
+    }
+  });
+
+  it('fences a concurrent HTTP call started during an async invalidate() window that still receives the rejected token', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+
+    const dropped = Promise.withResolvers<boolean>();
+    const invalidated = Promise.withResolvers<void>();
+    const invalidate = vi.fn((_token: string) => {
+      invalidated.resolve();
+      return dropped.promise;
+    });
+    let identity = 'old-identity';
+    let tokenReads = 0;
+    const getIdentityToken = Object.assign(
+      () => {
+        tokenReads += 1;
+        return identity;
+      },
+      { invalidate }
+    );
+
+    const webRefusal = Promise.withResolvers<void>();
+    let webCalls = 0;
+    let ingestCalls = 0;
+    const seenPostRefusalAuth: (string | null)[] = [];
+
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const auth = new Headers(init?.headers).get('Authorization');
+      const audience = request.tokens[0]?.audience;
+
+      if (auth === 'Bearer fresh-identity') {
+        seenPostRefusalAuth.push(auth);
+        return Response.json(issued(request, 'fresh'));
+      }
+      if (audience === 'web') {
+        webCalls += 1;
+        if (webCalls === 1) return Response.json(issued(request, 'initial'));
+        await webRefusal.promise;
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      ingestCalls += 1;
+      if (ingestCalls === 1) return Response.json(issued(request, 'initial'));
+      seenPostRefusalAuth.push(auth);
+      return Response.json(issued(request, 'stale-during-invalidate'));
+    });
+
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    try {
+      const webInit = tokens.get(WEB);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(await webInit).toBe('web:sts.canary#initial');
+
+      await vi.advanceTimersByTimeAsync(100_000);
+      const ingestInit = tokens.get(INGEST);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(await ingestInit).toBe('usage-ingest:sts.canary#initial');
+
+      // WEB renews and receives 401 -> async invalidate('old-identity') starts but has NOT finished.
+      await vi.advanceTimersByTimeAsync(145_000);
+      expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#initial' });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      webRefusal.resolve();
+      await invalidated.promise;
+      expect(invalidate).toHaveBeenCalledWith('old-identity');
+
+      // DURING async invalidate(), INGEST starts a new call and still receives 'old-identity'
+      // from the source. It must wait for invalidation rather than sending 'old-identity' and
+      // publishing a token minted under the rejected identity.
+      const readsBefore = tokenReads;
+      expect(tokens.getHeld(INGEST)).toEqual({ status: 'not_held' });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(tokenReads).toBeGreaterThan(readsBefore);
+      expect(tokens.getHeld(INGEST)).toEqual({ status: 'not_held' });
+      expect(seenPostRefusalAuth).toEqual([]);
+
+      // Once invalidation finishes and fresh-identity is served, both scopes recover cleanly.
+      identity = 'fresh-identity';
+      dropped.resolve(true);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#fresh' });
+      expect(tokens.getHeld(INGEST)).toEqual({
+        status: 'token',
+        token: 'usage-ingest:sts.canary#fresh',
+      });
+      expect(seenPostRefusalAuth).toEqual(['Bearer fresh-identity', 'Bearer fresh-identity']);
+    } finally {
+      webRefusal.resolve();
+      dropped.resolve(false);
+    }
+  });
 });

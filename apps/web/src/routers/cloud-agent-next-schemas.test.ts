@@ -28,8 +28,19 @@ import {
   baseRestackWorktreeBranchNextSchema,
   baseCreatePreviewNextSchema,
   basePreviewOptionsNextSchema,
+  baseCreateTerminalNextSchema,
+  baseCreateTerminalNextOutputSchema,
+  baseResizeTerminalNextSchema,
+  cloudAgentTerminalPtyIdSchema,
+  cloudAgentTerminalPtySchema,
+  cloudAgentTerminalSizeSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
+import {
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizeSchema,
+} from '@cloud-agent-shared/terminal-contracts';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -1537,5 +1548,70 @@ describe('basePrepareSessionNextSchema config caps', () => {
       },
     };
     expect(basePrepareSessionNextSchema.safeParse(input).success).toBe(true);
+  });
+});
+
+describe('terminal PTY contract schemas', () => {
+  it('derives the web terminal schemas from the canonical shared contracts', () => {
+    expect(cloudAgentTerminalPtyIdSchema).toBe(terminalPtyIdSchema);
+    expect(cloudAgentTerminalSizeSchema).toBe(terminalSizeSchema);
+    expect(cloudAgentTerminalPtySchema).toBe(terminalPtySchema);
+  });
+
+  it('keeps PTY ID, size, and status validation bounds at the web boundary', () => {
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty_123').success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty.invalid').success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('a'.repeat(128)).success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('a'.repeat(129)).success).toBe(false);
+
+    expect(baseCreateTerminalNextSchema.safeParse({ cloudAgentSessionId: 'session' }).success).toBe(
+      true
+    );
+    expect(
+      baseCreateTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'session',
+        cols: 80,
+        rows: 24,
+      }).success
+    ).toBe(true);
+    expect(
+      baseCreateTerminalNextSchema.safeParse({ cloudAgentSessionId: 'session', cols: 80 }).success
+    ).toBe(false);
+    expect(
+      baseResizeTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'session',
+        ptyId: 'pty_123',
+        cols: 1,
+        rows: 24,
+      }).success
+    ).toBe(false);
+    expect(
+      baseResizeTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'session',
+        ptyId: 'pty_123',
+        cols: 2,
+        rows: 201,
+      }).success
+    ).toBe(false);
+
+    const pty = {
+      id: 'pty_123',
+      title: 'Terminal',
+      command: 'bash',
+      args: [],
+      cwd: '/workspace',
+      status: 'running',
+      pid: 1,
+    };
+    expect(
+      baseCreateTerminalNextOutputSchema.safeParse({
+        pty,
+        ptyId: pty.id,
+        wsUrl: '/terminal',
+        ticket: 'ticket',
+        expiresAt: 1_800_000_000,
+      }).success
+    ).toBe(true);
+    expect(cloudAgentTerminalPtySchema.safeParse({ ...pty, status: 'paused' }).success).toBe(false);
   });
 });

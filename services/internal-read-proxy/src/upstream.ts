@@ -546,18 +546,25 @@ export function isClosingDelimiterQuote(
   // even parity).
   const quoteLen = escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1;
   const afterNextQuote = nextQuote.index + quoteLen;
-  const countRemainingQuotes = (start: number, stopAtNewline: boolean): number => {
+  const otherQuote = quote === '"' ? "'" : '"';
+  const countRemainingQuotes = (
+    start: number,
+    stopAtNewline: boolean
+  ): { count: number; hitCap: boolean } => {
     const scanLimit = Math.min(text.length, start + 4096);
     let count = 0;
+    let inOtherQuote = false;
     let i = start;
     while (i < scanLimit) {
       const ch = text[i];
-      if (stopAtNewline && (ch === '\n' || ch === '\r')) break;
+      if (stopAtNewline && (ch === '\n' || ch === '\r')) {
+        return { count, hitCap: false };
+      }
       if (ch === '\\') {
         let bs = 0;
         while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
         const after = text[i + bs];
-        if (after === quote) {
+        if (after === quote && !inOtherQuote) {
           const matchesDepth =
             (escapeDepth === 0 && bs % 2 === 0) ||
             (escapeDepth === 1 && bs % 4 === 1) ||
@@ -566,26 +573,45 @@ export function isClosingDelimiterQuote(
           i += bs + 1;
           continue;
         }
+        if (escapeDepth === 0 && after === otherQuote && bs % 2 === 0) {
+          if (count % 2 === 1) inOtherQuote = !inOtherQuote;
+          i += bs + 1;
+          continue;
+        }
         i += bs;
         continue;
       }
-      if (ch === quote && escapeDepth === 0) {
+      if (escapeDepth === 0 && ch === otherQuote && count % 2 === 1) {
+        const isOtherApostrophe =
+          otherQuote === "'" &&
+          i > 0 &&
+          /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
+          (/[A-Za-z]/.test(text[i + 1] ?? '') ||
+            ((text[i - 1] === 's' || text[i - 1] === 'S') &&
+              (i + 1 >= text.length || /[\s,.;:!?)\]}]/.test(text[i + 1] ?? ''))));
+        if (!isOtherApostrophe) inOtherQuote = !inOtherQuote;
+        i += 1;
+        continue;
+      }
+      if (ch === quote && escapeDepth === 0 && !inOtherQuote) {
         const isApostrophe =
           quote === "'" &&
           i > 0 &&
-          i + 1 < text.length &&
           /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
-          /[A-Za-z]/.test(text[i + 1] ?? '');
+          (/[A-Za-z]/.test(text[i + 1] ?? '') ||
+            ((text[i - 1] === 's' || text[i - 1] === 'S') &&
+              (i + 1 >= text.length || /[\s,.;:!?)\]}]/.test(text[i + 1] ?? ''))));
         if (!isApostrophe) count += 1;
       }
       i += 1;
     }
-    return count;
+    return { count, hitCap: i < text.length && text[i] !== '\n' && text[i] !== '\r' };
   };
-  const sameLineCount = countRemainingQuotes(afterNextQuote, true);
-  if (sameLineCount > 0) return sameLineCount % 2 === 1;
-  const multiLineCount = countRemainingQuotes(afterNextQuote, false);
-  return multiLineCount % 2 === 1;
+  const sameLine = countRemainingQuotes(afterNextQuote, true);
+  if (sameLine.count > 0) return sameLine.count % 2 === 1;
+  if (sameLine.hitCap) return true;
+  const multiLine = countRemainingQuotes(afterNextQuote, false);
+  return multiLine.count % 2 === 1 || (multiLine.count === 0 && multiLine.hitCap);
 }
 
 export function skipConsumedSpanParity(

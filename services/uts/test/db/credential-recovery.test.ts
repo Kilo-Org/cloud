@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
@@ -373,13 +374,29 @@ describe('the credential-recovery clear', () => {
   it('refuses a block younger than a minute with its wait and leaves the quarantine in place', async () => {
     const account = await insertQuarantined(5);
     const outcome = await clear(account.subject, account.statusVersion + 1);
-    expect(outcome).toEqual({ status: 'block_too_recent', retryAfterSeconds: 60 });
+    expect(outcome).toEqual({
+      status: 'block_too_recent',
+      retryAfterSeconds: UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
+    });
     const owner = await db.connectAsOwner();
     const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
       'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
       [account.subject]
     );
     expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+
+  it('enforces the contract block floor at the exact boundary', async () => {
+    const tooYoung = await insertQuarantined(UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS - 0.5);
+    expect(await clear(tooYoung.subject, tooYoung.statusVersion + 1)).toEqual({
+      status: 'block_too_recent',
+      retryAfterSeconds: UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
+    });
+    const oldEnough = await insertQuarantined(UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS);
+    expect(await clear(oldEnough.subject, oldEnough.statusVersion + 1)).toMatchObject({
+      status: 'cleared',
+      replayed: false,
+    });
   });
 
   it('refuses while a prepared authority hold is open and leaves the quarantine in place', async () => {

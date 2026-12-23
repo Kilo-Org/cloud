@@ -1,0 +1,4 @@
+ALTER TABLE "microdollar_usage_v2_backfill" ADD COLUMN "batch_rows" integer DEFAULT 500 NOT NULL;--> statement-breakpoint
+ALTER TABLE "microdollar_usage_v2_backfill" ADD COLUMN "interval_ms" integer DEFAULT 5000 NOT NULL;--> statement-breakpoint
+ALTER TABLE "microdollar_usage_v2_backfill" ADD CONSTRAINT "usage_backfill_batch_rows" CHECK ("microdollar_usage_v2_backfill"."batch_rows" IN (250, 500, 1000));--> statement-breakpoint
+ALTER TABLE "microdollar_usage_v2_backfill" ADD CONSTRAINT "usage_backfill_interval_ms" CHECK ("microdollar_usage_v2_backfill"."interval_ms" IN (1000, 2000, 5000, 10000));

@@ -2,12 +2,27 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  BATCH_ROW_OPTIONS,
+  INTERVAL_MS_OPTIONS,
+  maxBackfillBatches,
+  type BackfillPacing,
+} from '@/lib/usage-backfill-pacing';
 import { cn } from '@/lib/utils';
 
 const count = new Intl.NumberFormat('en-US');
@@ -57,26 +72,49 @@ function dateLabel(value: string | null) {
 export function UsageBackfillContent() {
   const trpc = useTRPC();
   const client = useQueryClient();
+  const [draft, setDraft] = useState<{
+    expected: BackfillPacing;
+    expectedEnabled: boolean;
+    pacing: BackfillPacing;
+  } | null>(null);
   const status = useQuery({
     ...trpc.admin.usageBackfill.get.queryOptions(),
     refetchInterval: 15_000,
   });
+  const invalidateStatus = () =>
+    client.invalidateQueries({ queryKey: trpc.admin.usageBackfill.get.queryKey() });
   const toggle = useMutation(
     trpc.admin.usageBackfill.setEnabled.mutationOptions({
-      onSettled: () =>
-        client.invalidateQueries({ queryKey: trpc.admin.usageBackfill.get.queryKey() }),
+      onSettled: invalidateStatus,
       onError: () =>
         toast.error('Could not change the backfill. Check the latest status and try again.'),
     })
   );
+  const savePacing = useMutation(
+    trpc.admin.usageBackfill.setPacing.mutationOptions({
+      onSettled: async (_, error) => {
+        await invalidateStatus();
+        if (!error || error.data?.code === 'CONFLICT') setDraft(null);
+      },
+      onSuccess: () => toast.success('Backfill pacing saved.'),
+      onError: error =>
+        toast.error(
+          error.data?.code === 'CONFLICT'
+            ? 'The backfill changed. Review the latest settings and try again.'
+            : 'Could not save backfill pacing. Try again.'
+        ),
+    })
+  );
 
   const data = status.data;
+  const pending = toggle.isPending || savePacing.isPending;
+  const disabled = pending || status.isError;
   const refresh = (
     <Button
       type="button"
       variant="ghost"
       size="sm"
-      disabled={status.isFetching || toggle.isPending}
+      disabled={status.isFetching || pending}
       onClick={() => void status.refetch()}
     >
       <RefreshCw className={cn('size-3.5', status.isFetching && 'motion-safe:animate-spin')} />
@@ -96,6 +134,24 @@ export function UsageBackfillContent() {
   }
 
   const state = states[data.state];
+  const current = { batchRows: data.batchRows, intervalMs: data.intervalMs };
+  const enabled = data.enabled;
+  const pacing = draft?.pacing ?? current;
+  const maxRows = maxBackfillBatches(pacing.intervalMs) * pacing.batchRows;
+
+  function editPacing(next: BackfillPacing) {
+    // Polling must not replace the values the operator started editing.
+    setDraft(
+      next.batchRows === current.batchRows && next.intervalMs === current.intervalMs
+        ? null
+        : {
+            expected: draft?.expected ?? current,
+            expectedEnabled: draft?.expectedEnabled ?? enabled,
+            pacing: next,
+          }
+    );
+  }
+
   return (
     <Card className="max-w-5xl" aria-labelledby="backfill-title">
       <CardHeader className="gap-3 p-4 sm:p-6">
@@ -110,10 +166,16 @@ export function UsageBackfillContent() {
             Enable backfill
             <Switch
               checked={data.enabled}
-              disabled={toggle.isPending || status.isError || data.state === 'complete'}
+              disabled={disabled || data.state === 'complete'}
               aria-describedby="backfill-help"
               aria-busy={toggle.isPending}
-              onCheckedChange={enabled => toggle.mutate({ enabled, expectedState: data.state })}
+              onCheckedChange={checked =>
+                toggle.mutate({
+                  enabled: checked,
+                  expectedState: data.state,
+                  expectedPacing: current,
+                })
+              }
             />
           </label>
         </div>
@@ -152,12 +214,84 @@ export function UsageBackfillContent() {
           </div>
         </dl>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-          <p className="text-muted-foreground text-sm">
-            Every minute · Up to {data.maxBatches} batches of {count.format(data.batchRows)} rows ·{' '}
-            {data.intervalMs / 1000}s between starts
+          <p className="text-muted-foreground text-sm tabular-nums">
+            Current pace: Up to {data.maxBatches} batches/min · {count.format(data.batchRows)} rows
+            per batch · {data.intervalMs / 1000}s between starts
           </p>
           {refresh}
         </div>
+        {data.state !== 'unconfigured' && data.state !== 'complete' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="grid grow gap-2 sm:grow-0">
+                <Label htmlFor="backfill-rows">Rows per batch</Label>
+                <Select
+                  disabled={disabled}
+                  value={String(pacing.batchRows)}
+                  onValueChange={value => {
+                    const batchRows = BATCH_ROW_OPTIONS.find(rows => String(rows) === value);
+                    if (batchRows) editPacing({ ...pacing, batchRows });
+                  }}
+                >
+                  <SelectTrigger
+                    id="backfill-rows"
+                    className="w-full tabular-nums pointer-coarse:min-h-11"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BATCH_ROW_OPTIONS.map(rows => (
+                      <SelectItem key={rows} value={String(rows)}>
+                        {count.format(rows)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid grow gap-2 sm:grow-0">
+                <Label htmlFor="backfill-interval">Between starts</Label>
+                <Select
+                  disabled={disabled}
+                  value={String(pacing.intervalMs)}
+                  onValueChange={value => {
+                    const intervalMs = INTERVAL_MS_OPTIONS.find(ms => String(ms) === value);
+                    if (intervalMs) editPacing({ ...pacing, intervalMs });
+                  }}
+                >
+                  <SelectTrigger
+                    id="backfill-interval"
+                    className="w-full tabular-nums pointer-coarse:min-h-11"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {INTERVAL_MS_OPTIONS.map(ms => (
+                      <SelectItem key={ms} value={String(ms)}>
+                        {ms / 1000}s
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <p aria-live="polite" className="py-2 text-sm tabular-nums">
+                Up to {count.format(maxRows)} rows/min
+              </p>
+              <Button
+                type="button"
+                className="w-full sm:ml-auto sm:w-auto pointer-coarse:min-h-11"
+                aria-describedby="backfill-pacing-help"
+                aria-busy={savePacing.isPending}
+                disabled={disabled || !draft}
+                onClick={() => draft && savePacing.mutate(draft)}
+              >
+                {savePacing.isPending ? 'Saving…' : 'Save pacing'}
+              </Button>
+            </div>
+            <p id="backfill-pacing-help" className="text-muted-foreground text-sm">
+              Changes apply on the next cron run. Saving does not enable or pause the backfill.
+            </p>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

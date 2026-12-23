@@ -3326,9 +3326,13 @@ export const microdollar_usage_v2_backfill = pgTable(
     scanned: bigint({ mode: 'number' }).notNull().default(0),
     inserted: bigint({ mode: 'number' }).notNull().default(0),
     last_started_at: timestamp({ withTimezone: true, mode: 'string' }),
+    batch_rows: integer().notNull().default(500),
+    interval_ms: integer().notNull().default(5_000),
   },
   table => [
     check('usage_backfill_singleton', sql`${table.singleton}`),
+    check('usage_backfill_batch_rows', sql`${table.batch_rows} IN (250, 500, 1000)`),
+    check('usage_backfill_interval_ms', sql`${table.interval_ms} IN (1000, 2000, 5000, 10000)`),
     check(
       'usage_backfill_range',
       sql`${table.cursor_at} >= '2025-03-01 00:00:00+00' AND ${table.cursor_at} <= ${table.end_at}`

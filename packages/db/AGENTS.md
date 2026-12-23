@@ -191,9 +191,12 @@ changes. Do not use v2 as a read fallback.
   v2 leaf end the current run. A replica disabled for reads still receives WAL, so
   `replica_disabled` also ends the run. The cron rechecks every minute and resumes
   automatically when safe. Replicas supply health signals only.
-- Start at 500 rows every 5 s, ten batches per run. Change `MIN_START_INTERVAL_MS`
-  in `apps/web/src/lib/microdollar-usage-backfill.ts` only by reviewed PR after
-  checking replica lag, WAL and vacuum progress. Never ramp automatically.
+- Start at 500 rows every 5 s, ten batches per run. After checking replica lag,
+  WAL and vacuum progress, an admin can select a reviewed batch size and minimum
+  start interval in **Usage backfill**. A change ends the current run after any
+  in-flight batch and applies on the next run. Never ramp automatically. Expand
+  the allowed values only by reviewed PR (`usage-backfill-pacing.ts` and the
+  checkpoint constraints).
 - In Axiom `vercel`, filter parsed `message.type` on `microdollar_usage_backfill`
   and group by `runId`. The summary ETA uses planner estimates and the current
   scheduled rate, not a full ledger count.

@@ -305,6 +305,39 @@ describe('backfillUsageBatch', () => {
     ]);
   });
 
+  test('resizes pages across a timestamp tie and enforces the saved interval across runs', async () => {
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,
+                                    cache_write_tokens, cache_hit_tokens)
+      SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 1251) n
+    `);
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET batch_rows = 250, interval_ms = 10000`
+    );
+    expect(await backfillUsageBatch(db)).toMatchObject({
+      status: 'copied',
+      scanned: 250,
+      inserted: 250,
+    });
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = now() - interval '6 seconds'`
+    );
+    expect(await backfillUsageBatch(db)).toMatchObject({ status: 'throttled' });
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET batch_rows = 1000, interval_ms = 1000`
+    );
+    expect(await backfillUsageBatch(db)).toMatchObject({
+      status: 'copied',
+      scanned: 1000,
+      inserted: 1000,
+    });
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = NULL`);
+    await runFinalBatch(1);
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { scanned: 1251, inserted: 1251, cursor_id: null },
+    ]);
+  });
+
   test('resets the UUID cursor on a partial final batch before the window is extended', async () => {
     const checkpoint = eq(microdollar_usage_v2_backfill.singleton, true);
     await db.execute(sql`
@@ -581,6 +614,29 @@ describe('backfillUsageBatch', () => {
       totalScanned: 1,
       totalInserted: 1,
       cursorAt: telemetry.context.endAt,
+    });
+  });
+
+  test('ends a stale run if pacing changes during the probe and uses the new cap next tick', async () => {
+    await db.insert(microdollar_usage).values(usage());
+    jest
+      .mocked(collectReplicationHealth)
+      .mockImplementationOnce(async () => {
+        await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET interval_ms = 1000`);
+        return healthyReplicas();
+      })
+      .mockResolvedValue(healthyReplicas());
+    expect(await runUsageBackfill(db)).toMatchObject({ status: 'pacing_changed', batches: 0 });
+    const telemetry = createBackfillTelemetry();
+    const events = jest.spyOn(telemetry, 'log');
+    expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+      status: 'complete',
+      inserted: 1,
+    });
+    expect(events).toHaveBeenCalledWith('start', {
+      batchRows: 500,
+      minStartIntervalMs: 1000,
+      maxBatches: 50,
     });
   });
 

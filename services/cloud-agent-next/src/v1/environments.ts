@@ -486,18 +486,37 @@ export const environmentHandlers = {
         c.env,
         Object.keys(body.secrets ?? {}).length > 0 || (body.networkSecrets ?? []).length > 0
       );
-      const created = await writes
+      const settled = await writes
         .settle(database, () =>
           database.transaction(tx =>
             createEnvironment(tx, encryption, { ...input, id: claim.resourceId }, writes)
           )
         )
-        .catch(error => {
-          if (uniqueViolation(error)) {
-            throw conflict('environment_exists', DUPLICATE_ENVIRONMENT_MESSAGE);
+        .then(
+          created => ({ kind: 'created' as const, created }),
+          async (error: unknown) => {
+            if (!uniqueViolation(error)) mapConfigServiceFailure(error);
+            // The original attempt may have committed the claimed row after this takeover's
+            // pre-insert existence check, so a unique violation can be our own create winning.
+            const existing = await readEnvironmentReference(database, claim.resourceId);
+            if (existing === null || !sameOwner(existing.owner, owner)) {
+              throw conflict('environment_exists', DUPLICATE_ENVIRONMENT_MESSAGE);
+            }
+            return { kind: 'recovered' as const, existing };
           }
-          mapConfigServiceFailure(error);
+        );
+      if (settled.kind === 'recovered') {
+        const createdBody = { id: settled.existing.environmentId };
+        await claim.complete({
+          status: 201,
+          body: createdBody,
+          resourceId: settled.existing.environmentId,
         });
+        return json(createdBody, 201, {
+          location: `/v1/environments/${settled.existing.environmentId}`,
+        });
+      }
+      const created = settled.created;
       await claim.complete({ status: 201, body: created, resourceId: created.id });
       return json(createEnvironmentResponseSchema.parse(created), 201, {
         location: `/v1/environments/${created.id}`,

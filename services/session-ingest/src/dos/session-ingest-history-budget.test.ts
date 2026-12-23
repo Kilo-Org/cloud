@@ -376,14 +376,25 @@ function createR2Mock(options: {
   const getCalls: string[] = [];
   let inFlight = 0;
   let maxInFlight = 0;
+  let inFlightHead = 0;
+  let maxInFlightHead = 0;
   const head = vi.fn(async (key: string) => {
-    if (options.missing?.has(key)) return null;
-    options.onHead?.(key);
-    const body = options.bodies?.get(key);
-    const size =
-      options.headSizes?.get(key) ??
-      (body === undefined ? 0 : new TextEncoder().encode(JSON.stringify(body)).byteLength);
-    return { size };
+    inFlightHead += 1;
+    maxInFlightHead = Math.max(maxInFlightHead, inFlightHead);
+    try {
+      if (options.missing?.has(key)) return null;
+      options.onHead?.(key);
+      // Yield one microtask so prefetched callers can only overlap if they launch every
+      // head before awaiting the first metadata result.
+      await Promise.resolve();
+      const body = options.bodies?.get(key);
+      const size =
+        options.headSizes?.get(key) ??
+        (body === undefined ? 0 : new TextEncoder().encode(JSON.stringify(body)).byteLength);
+      return { size };
+    } finally {
+      inFlightHead -= 1;
+    }
   });
   const get = vi.fn(async (key: string) => {
     getCalls.push(key);
@@ -419,6 +430,7 @@ function createR2Mock(options: {
     cancelCounts,
     getCalls,
     maxInFlight: () => maxInFlight,
+    maxInFlightHead: () => maxInFlightHead,
   };
 }
 
@@ -751,6 +763,118 @@ describe('Kilo SDK page R2 prefetch', () => {
         nextCursor: null,
         omittedItemCount: 0,
       });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('gates prefetched R2 bodies cumulatively while still prefetching all heads concurrently', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const fiveMebibytes = 5 * 1024 * 1024;
+      const largeText = 'x'.repeat(fiveMebibytes);
+      const bodies = new Map<string, unknown>([
+        ['part-key-1', partInfo('msg_big', 'prt_001', largeText)],
+        ['part-key-2', partInfo('msg_big', 'prt_002', 'second')],
+        ['part-key-3', partInfo('msg_big', 'prt_003', 'third')],
+      ]);
+      seedSession(sqlite, [
+        {
+          id: 'msg_big',
+          created: 100,
+          parts: [
+            { partId: 'prt_001', text: largeText, r2Key: 'part-key-1' },
+            { partId: 'prt_002', text: 'second', r2Key: 'part-key-2' },
+            { partId: 'prt_003', text: 'third', r2Key: 'part-key-3' },
+          ],
+        },
+      ]);
+      const r2 = createR2Mock({
+        bodies,
+        headSizes: new Map([
+          ['part-key-1', fiveMebibytes],
+          ['part-key-2', fiveMebibytes],
+          ['part-key-3', fiveMebibytes],
+        ]),
+      });
+
+      const result = await readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 });
+      expect(result).toMatchObject({ nextCursor: null, omittedItemCount: 2 });
+      if (!result || !('messages' in result)) throw new Error('Expected messages');
+      expect(result.messages).toHaveLength(1);
+      expect(result.messages[0]?.parts.map(part => part.id)).toEqual(['prt_001']);
+      expect(r2.head).toHaveBeenCalledTimes(3);
+      expect(r2.maxInFlightHead()).toBeGreaterThanOrEqual(2);
+      expect(r2.getCalls).toEqual(['part-key-1']);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('prefetches R2-backed message infos for unbounded reads and before-cursor continuations', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const bodies = new Map<string, unknown>([
+        ['info-1', messageInfo('msg_page_1', 100)],
+        ['info-2', messageInfo('msg_page_2', 200)],
+        ['info-3', messageInfo('msg_page_3', 300)],
+        ['info-4', messageInfo('msg_page_4', 400)],
+      ]);
+      seedSession(sqlite, [
+        { id: 'msg_page_1', created: 100, infoR2Key: 'info-1', parts: [] },
+        { id: 'msg_page_2', created: 200, infoR2Key: 'info-2', parts: [] },
+        { id: 'msg_page_3', created: 300, infoR2Key: 'info-3', parts: [] },
+        { id: 'msg_page_4', created: 400, infoR2Key: 'info-4', parts: [] },
+      ]);
+
+      const unboundedR2 = createR2Mock({ bodies });
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), unboundedR2.bucket, {})
+      ).resolves.toEqual({
+        messages: [
+          { info: messageInfo('msg_page_1', 100), parts: [] },
+          { info: messageInfo('msg_page_2', 200), parts: [] },
+          { info: messageInfo('msg_page_3', 300), parts: [] },
+          { info: messageInfo('msg_page_4', 400), parts: [] },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      expect(unboundedR2.maxInFlight()).toBeGreaterThanOrEqual(2);
+      expect([...unboundedR2.getCalls].sort()).toEqual([...bodies.keys()].sort());
+
+      const pageR2 = createR2Mock({ bodies });
+      const firstPage = await readKiloSdkMessages(asDrizzleDb(sqlite), pageR2.bucket, {
+        limit: 2,
+      });
+      expect(firstPage).toMatchObject({
+        messages: [
+          { info: messageInfo('msg_page_3', 300), parts: [] },
+          { info: messageInfo('msg_page_4', 400), parts: [] },
+        ],
+        omittedItemCount: 0,
+      });
+      expect(pageR2.maxInFlight()).toBeGreaterThanOrEqual(2);
+      if (!firstPage || !('messages' in firstPage) || !firstPage.nextCursor) {
+        throw new Error('Expected a bounded page with a continuation cursor');
+      }
+
+      const continuationR2 = createR2Mock({ bodies });
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), continuationR2.bucket, {
+          limit: 2,
+          before: firstPage.nextCursor,
+        })
+      ).resolves.toEqual({
+        messages: [
+          { info: messageInfo('msg_page_1', 100), parts: [] },
+          { info: messageInfo('msg_page_2', 200), parts: [] },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      expect(continuationR2.maxInFlight()).toBeGreaterThanOrEqual(2);
+      expect([...continuationR2.getCalls].sort()).toEqual(['info-1', 'info-2']);
     } finally {
       sqlite.close();
     }

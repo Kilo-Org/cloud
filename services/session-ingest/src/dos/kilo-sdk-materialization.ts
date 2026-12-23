@@ -22,6 +22,8 @@ import { ingestItems } from '../db/sqlite-schema';
 import {
   comparePartIngestOrder,
   getPartItemIdentityPrefixRange,
+  getPartItemIdentityRange,
+  getPartItemIdentityRanges,
   parsePartItemIdentity,
   previousPartLayoutOverlapsPartPrefix,
   streamMessagePartRows,
@@ -259,9 +261,9 @@ export async function readKiloSdkMessages(
   let messageIndex = 0;
 
   while (messageIndex < enumerated.pageNewestFirst.length) {
-    // Once a page has proven to hold R2-backed parts, look ahead across upcoming messages
-    // and prefetch up to one concurrency wave of part objects before hydrating them in order.
-    // Messages without R2 parts never pay for the lookahead.
+    // Once a page has proven to hold R2-backed parts, look ahead across upcoming messages and
+    // prefetch up to one concurrency wave of R2-backed part objects. Lookahead reads only
+    // `item_data_r2_key IS NOT NULL` rows; inline-only history never pays for it.
     let nextMessageIndex = messageIndex + 1;
     let prefetch: R2PrefetchWindow | undefined;
     if (!partHydrationStopped && r2PartsObserved) {
@@ -277,7 +279,8 @@ export async function readKiloSdkMessages(
         prefetch = await createR2PrefetchWindow(
           r2,
           upcoming.plan.keys,
-          upcoming.plan.maximumBytesByKey
+          upcoming.plan.maximumBytesByKey,
+          budget
         );
       }
     }
@@ -617,7 +620,7 @@ async function enumerateBoundedKiloSdkMessageInfos(
       const plan = collectR2PrefetchPlan(chunk, budget);
       const prefetch =
         plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
-          ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
+          ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey, budget)
           : undefined;
       // The await above can interleave a concurrent DO write, so rows projected before it
       // must re-read their inline bodies instead of trusting compact_item_data.
@@ -757,7 +760,7 @@ async function enumerateUnboundedKiloSdkMessageInfos(
       const plan = collectR2PrefetchPlan(chunk, budget);
       const prefetch =
         plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
-          ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
+          ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey, budget)
           : undefined;
       try {
         for (const messageRowId of chunk) {
@@ -982,7 +985,7 @@ async function hydrateKiloSdkMessageParts(
     const plan = collectR2PrefetchPlan(chunk, budget, prefetch);
     const localPrefetch =
       plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
-        ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
+        ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey, budget)
         : undefined;
     // Chunk rows (and the stream's internal buffer) projected compact_item_data before this
     // await, so a concurrent DO write may have replaced them; re-read inline parts via SQL.
@@ -1144,7 +1147,8 @@ async function cancelR2PrefetchEntry(entry: R2PrefetchEntry | undefined): Promis
 async function createR2PrefetchWindow(
   r2: R2Bucket,
   keys: Iterable<string>,
-  maximumBytesByKey: ReadonlyMap<string, number>
+  maximumBytesByKey: ReadonlyMap<string, number>,
+  budget: KiloSdkHistoryReadBudget
 ): Promise<R2PrefetchWindow> {
   const uniqueKeys = [...new Set(keys)].slice(0, R2_HYDRATION_PREFETCH_CONCURRENCY);
   const settledHeads = await Promise.all(
@@ -1153,13 +1157,27 @@ async function createR2PrefetchWindow(
       head: await settleR2Call(() => r2.head(key)),
     }))
   );
-  const getKeys = settledHeads
-    .filter(({ key, head }) => {
-      if (head.kind !== 'value' || !head.value) return false;
-      const maximumBytes = maximumBytesByKey.get(key);
-      return maximumBytes !== undefined && head.value.size <= maximumBytes;
-    })
-    .map(({ key }) => key);
+  // Gate bodies cumulatively in sequential order so a wave cannot spend the same budget
+  // slice on more than one object.
+  let remainingBytes = budget.maximumBytes - budget.consumedBytes;
+  let admittedBodyBytes = 0;
+  const getKeys: string[] = [];
+  for (const { key, head } of settledHeads) {
+    if (head.kind !== 'value' || !head.value) continue;
+    const plannedMaximumBytes = maximumBytesByKey.get(key);
+    if (plannedMaximumBytes === undefined) continue;
+    const effectiveBound = Math.min(
+      remainingBytes - KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES,
+      plannedMaximumBytes - admittedBodyBytes
+    );
+    if (head.value.size > effectiveBound) continue;
+    getKeys.push(key);
+    admittedBodyBytes += head.value.size;
+    remainingBytes = Math.max(
+      0,
+      remainingBytes - head.value.size - KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES
+    );
+  }
   const settledGets = await Promise.all(
     getKeys.map(async key => ({
       key,
@@ -1220,8 +1238,6 @@ function budgetHasRoomForCandidate(budget: KiloSdkHistoryReadBudget): boolean {
   return budget.consumedBytes + KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES <= budget.maximumBytes;
 }
 
-type PartPrefetchRow = PartStorageRow & { item_data_r2_key: string | null };
-
 function collectUpcomingPartR2Keys(
   db: DrizzleSqliteDODatabase,
   messages: MaterializedKiloSdkMessage[],
@@ -1240,32 +1256,33 @@ function collectUpcomingPartR2Keys(
   ) {
     const message = messages[index];
     index += 1;
-    for (const row of streamMessagePartRows<PartPrefetchRow>({
-      messageId: message.identity.id,
-      order: 'row-id',
-      batchSize: KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE,
-      includePreviousLayout: includePreviousLayout(message.identity.id),
-      fetchPage: (range, after, limit) =>
-        db
-          .select({
-            id: ingestItems.id,
-            ingested_at: ingestItems.ingested_at,
-            item_id: ingestItems.item_id,
-            item_data_r2_key: ingestItems.item_data_r2_key,
-          })
-          .from(ingestItems)
-          .where(
-            and(
-              eq(ingestItems.item_type, 'part'),
-              gte(ingestItems.item_id, range.start),
-              lt(ingestItems.item_id, range.end),
-              after ? gt(ingestItems.id, after.id) : undefined
-            )
-          )
-          .orderBy(ingestItems.id)
-          .limit(limit)
-          .all(),
-    })) {
+    const ranges =
+      includePreviousLayout(message.identity.id) ||
+      previousPartLayoutOverlapsPartPrefix(message.identity.id)
+        ? getPartItemIdentityRanges(message.identity.id)
+        : [getPartItemIdentityRange(message.identity.id)];
+    const rangeCondition = or(
+      ...ranges.map(range =>
+        and(gte(ingestItems.item_id, range.start), lt(ingestItems.item_id, range.end))
+      )
+    );
+    const rows = db
+      .select({
+        id: ingestItems.id,
+        item_data_r2_key: ingestItems.item_data_r2_key,
+      })
+      .from(ingestItems)
+      .where(
+        and(
+          eq(ingestItems.item_type, 'part'),
+          isNotNull(ingestItems.item_data_r2_key),
+          rangeCondition
+        )
+      )
+      .orderBy(ingestItems.id)
+      .limit(KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE)
+      .all();
+    for (const row of rows) {
       remainingUpperBound -= KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES;
       const key = row.item_data_r2_key;
       if (key === null || maximumBytesByKey.has(key)) continue;

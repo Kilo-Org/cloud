@@ -370,7 +370,7 @@ export function identityStoreAccount(
     async createPat(input) {
       if (input.orgId === null) {
         const target = await store.drizzle(db => accountPersonalTarget(db, input));
-        if (target !== null && (target.connection !== null || target.primaryEmail !== null)) {
+        if (target !== null && (target.connection != null || target.primaryEmail != null)) {
           release();
         }
         const personal = await resolvePersonalGrantSso(

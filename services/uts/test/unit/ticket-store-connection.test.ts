@@ -134,6 +134,7 @@ function resultFor(query: Query) {
       ticketTarget.accountId,
       ticketTarget.orgId,
       ticketTarget.connection,
+      null,
       ticketTarget.status,
       ticketTarget.unexpired,
       ticketTarget.audience,

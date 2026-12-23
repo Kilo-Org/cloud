@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RuntimeAuthorizationExpiredError,
   RuntimeAuthorizationRevokedError,
@@ -20,6 +20,7 @@ import type {
   RuntimeProxyScopeViewUnavailableReason,
 } from '../sandbox/session-peers.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 
 const { loggerWarnMock, loggerWithFieldsMock } = vi.hoisted(() => ({
   loggerWarnMock: vi.fn(),
@@ -41,6 +42,10 @@ vi.mock('../../logger.js', () => {
 beforeEach(() => {
   loggerWarnMock.mockClear();
   loggerWithFieldsMock.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 const fence = {
@@ -162,6 +167,178 @@ describe('readRuntimeProxyFence', () => {
     await expect(promise).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
     expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
     expect(fenceLogCalls()[0]).toMatchObject({ stage: 'sandbox_rpc_failed' });
+  });
+
+  it('bounds a stalled Sandbox DO fence RPC by the default scope deadline', async () => {
+    vi.useFakeTimers();
+    const peer = {
+      getRuntimeCredentialProxyFence: vi.fn(() => new Promise<never>(() => {})),
+    };
+    let settled = false;
+    const promise = readRuntimeProxyFence({ getPeer: () => peer, request, correlation });
+    promise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    const assertion = expect(promise).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
+
+    await vi.advanceTimersByTimeAsync(CONTROL_PLANE_TIMERS.session.scopeResolutionMs - 1);
+    expect(settled).toBe(false);
+    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(settled).toBe(true);
+    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+
+    const error = await promise.catch((caught: unknown) => caught);
+    expect((error as RuntimeProxyFenceTransportError).cause).toBeInstanceOf(DOMException);
+    expect(((error as RuntimeProxyFenceTransportError).cause as DOMException).name).toBe(
+      'TimeoutError'
+    );
+    expect(classifyRuntimeProxyFenceError(error)).toBe('retry');
+    const logs = fenceLogCalls();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ stage: 'sandbox_rpc_failed' });
+    expect(JSON.stringify(logs[0])).not.toContain(request.handle);
+  });
+
+  it('returns the fence for a slow peer inside the deadline and clears the timer', async () => {
+    vi.useFakeTimers();
+    let resolvePeer!: (value: ControlRuntimeCredentialProxyFenceScope) => void;
+    const peer = {
+      getRuntimeCredentialProxyFence: vi.fn(
+        () =>
+          new Promise<ControlRuntimeCredentialProxyFenceScope>(resolve => {
+            resolvePeer = resolve;
+          })
+      ),
+    };
+    const promise = readRuntimeProxyFence({
+      getPeer: () => peer,
+      request,
+      correlation,
+      timeoutMs: 50,
+    });
+
+    await vi.advanceTimersByTimeAsync(49);
+    resolvePeer({ ...fence, scopeView });
+    await expect(promise).resolves.toEqual({ fence, scopeView });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears its deadline timer when the fence RPC settles early', async () => {
+    vi.useFakeTimers();
+    const peer = peerReturning({ ...fence });
+    const result = await readRuntimeProxyFence({
+      getPeer: () => peer,
+      request,
+      correlation,
+      timeoutMs: 60_000,
+    });
+    expect(result).toEqual({ fence });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not retry and absorbs a late peer rejection after the deadline', async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let rejectPeer!: (error: unknown) => void;
+      const peer = {
+        getRuntimeCredentialProxyFence: vi.fn(
+          () =>
+            new Promise<never>((_, reject) => {
+              rejectPeer = reject;
+            })
+        ),
+      };
+      const promise = readRuntimeProxyFence({
+        getPeer: () => peer,
+        request,
+        correlation,
+        timeoutMs: 25,
+      });
+      const assertion = expect(promise).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
+      await vi.advanceTimersByTimeAsync(25);
+      await assertion;
+
+      rejectPeer(new Error('late sandbox rpc rejection'));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(unhandled).toEqual([]);
+      expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('does not invoke the peer when the call is already aborted', async () => {
+    vi.useFakeTimers();
+    const peer = peerReturning({ ...fence });
+    const controller = new AbortController();
+    controller.abort(new Error('cancelled upstream'));
+    await expect(
+      readRuntimeProxyFence({
+        getPeer: () => peer,
+        request,
+        correlation,
+        timeoutMs: 60_000,
+        signal: controller.signal,
+      })
+    ).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
+    expect(peer.getRuntimeCredentialProxyFence).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fenceLogCalls()[0]).toMatchObject({ stage: 'sandbox_rpc_failed' });
+  });
+
+  it('does not invoke the peer when the deadline has already expired', async () => {
+    vi.useFakeTimers();
+    const peer = peerReturning({ ...fence });
+    await expect(
+      readRuntimeProxyFence({
+        getPeer: () => peer,
+        request,
+        correlation,
+        timeoutMs: 0,
+      })
+    ).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
+    expect(peer.getRuntimeCredentialProxyFence).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fenceLogCalls()[0]).toMatchObject({ stage: 'sandbox_rpc_failed' });
+  });
+
+  it('aborts an in-flight fence RPC when the caller signal fires, without retrying', async () => {
+    vi.useFakeTimers();
+    const peer = {
+      getRuntimeCredentialProxyFence: vi.fn(() => new Promise<never>(() => {})),
+    };
+    const controller = new AbortController();
+    const promise = readRuntimeProxyFence({
+      getPeer: () => peer,
+      request,
+      correlation,
+      timeoutMs: 60_000,
+      signal: controller.signal,
+    });
+    const assertion = expect(promise).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
+    await Promise.resolve();
+    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+
+    const reason = new Error('aborted by caller');
+    controller.abort(reason);
+    await assertion;
+    const error = await promise.catch((caught: unknown) => caught);
+    expect((error as RuntimeProxyFenceTransportError).cause).toBe(reason);
+    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

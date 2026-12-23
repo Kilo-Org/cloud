@@ -14,8 +14,12 @@ import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { retryableMethodNames } from '../../utils/retryable-registry.js';
 import {
   invalidateUtsRuntimeHandleVerificationCache,
+  issueRuntimeCredentialProxyHandle,
+  RUNTIME_PROXY_GRANT_KEY,
+  runtimeProxyGrantSchema,
   verifyRuntimeCredentialProxyHandle,
 } from '../../runtime-credential-proxy.js';
+import { RuntimeProxyFenceTransportError } from './runtime-proxy-fence.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../socket-alarm.js';
 import {
   recordSessionIngestRuntimeParent,
@@ -525,4 +529,137 @@ it('denies runtime credential proxy grant issuance before reading delegation on 
 
   await expect(instance.issueRuntimeCredentialProxyGrant({})).resolves.toBeNull();
   expect(get).not.toHaveBeenCalled();
+});
+
+async function stalledFenceSessionFixture() {
+  const secret = 'synthetic-session-do-fence-test-secret';
+  const now = Math.floor(Date.now() / 1000);
+  const sessionId = 'workspace_fence_stall';
+  const kiloSessionId = 'kilo_fence_stall';
+  const userId = 'user_fence_stall';
+  const sandboxId = 'sandbox_fence_stall';
+  const authorizationId = '22222222-2222-4222-8222-222222222222';
+  const grantId = '11111111-1111-4111-8111-111111111111';
+  const authorization = {
+    id: authorizationId,
+    state: 'active' as const,
+    delegationExpiresAt: new Date((now + 1200) * 1000).toISOString(),
+    userId,
+    resourceId: kiloSessionId,
+  };
+  const grant = runtimeProxyGrantSchema.parse({
+    version: 2,
+    grantId,
+    authorizationId,
+    sessionId,
+    kiloSessionId,
+    userId,
+    nonce: 'a'.repeat(43),
+    mode: 'direct',
+    plane: 'control',
+    allocationId: 'allocation_fence',
+    providerInstanceId: 'provider_fence',
+    wrapperInstanceId: 'wrapper_fence',
+    connectionId: 'connection_fence',
+    connectionOrdinal: 0,
+    leaseExpiresAt: (now + 600) * 1000,
+    state: 'active',
+  });
+  const env = {
+    ENVIRONMENT: 'development',
+    SECRETS_SOURCE: 'secrets-store',
+    NEXTAUTH_SECRET: secret,
+    RUNTIME_HANDLE_ISSUER: 'legacy',
+  } as never;
+  const metadata = {
+    metadataSchemaVersion: 2,
+    identity: { sessionId, userId },
+    auth: { kiloSessionId },
+    workspace: { sandboxId, workspacePath: '/workspace/repo' },
+    lifecycle: { timestamp: 1, version: 1 },
+  } as unknown as SessionMetadata;
+  const peer = {
+    getRuntimeCredentialProxyFence: vi.fn(() => new Promise<never>(() => {})),
+  };
+  const stored = new Map<string, unknown>([[RUNTIME_PROXY_GRANT_KEY, grant]]);
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    env,
+    ctx: {
+      storage: { get: async (key: string) => stored.get(key) },
+    },
+    sessionId,
+    metadata,
+    registration: undefined,
+    botRuntime: { read: async () => null },
+    getMetadata: async () => metadata,
+    hasFactoryGrant: () => false,
+    runtimeHandleIssuer: async () => 'legacy',
+    runtimeProxyBacking: async () => authorization,
+    sandboxPeerFor: () => peer,
+    sandboxGrantScope: async () => null,
+    sessionTimers: () => ({ scopeResolutionMs: 50 }),
+  }) as unknown as {
+    authorizeGitCommitSigning(
+      handle: string,
+      originProof?: string
+    ): Promise<{ type: string; reason?: string }>;
+    resolveRuntimeProxyGrant(
+      handle: string,
+      originProof: string | undefined,
+      destination: 'kilo-api' | 'kilo-gateway' | 'session-ingest' | 'ingest-binding' | undefined,
+      allowUtsInference: boolean,
+      purpose?: 'presence-runner'
+    ): Promise<unknown>;
+  };
+  const handle = await issueRuntimeCredentialProxyHandle(env, grant, now * 1000);
+  return { instance, peer, handle };
+}
+
+it('returns unavailable promptly when commit-signing fence lookup stalls', async () => {
+  vi.useFakeTimers();
+  const { instance, peer, handle } = await stalledFenceSessionFixture();
+  let settled = false;
+  const promise = instance.authorizeGitCommitSigning(handle, 'origin-proof');
+  promise.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
+
+  await vi.advanceTimersByTimeAsync(49);
+  expect(settled).toBe(false);
+  expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(promise).resolves.toEqual({ type: 'unavailable' });
+  expect(settled).toBe(true);
+  expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+});
+
+it('rejects a stalled credential fence lookup as retryable unavailability', async () => {
+  vi.useFakeTimers();
+  const { instance, peer, handle } = await stalledFenceSessionFixture();
+  let settled = false;
+  const promise = instance.resolveRuntimeProxyGrant(handle, undefined, 'kilo-api', true);
+  promise.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
+
+  await vi.advanceTimersByTimeAsync(49);
+  expect(settled).toBe(false);
+  expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(promise).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
+  expect(settled).toBe(true);
+  expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
 });

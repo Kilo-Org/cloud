@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { withCallScope } from '@kilocode/worker-utils';
 import {
   runtimeProxyAuthorizationDenial,
   type RuntimeProxyAuthorizationDenial,
@@ -12,6 +13,7 @@ import type {
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
 import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 
 /** Stable searchable tag for one failed runtime credential proxy fence read. */
 export const RUNTIME_PROXY_FENCE_LOG_TAG = 'runtime_proxy_fence_failed';
@@ -114,10 +116,11 @@ export function logRuntimeProxyFenceFailure(
 }
 
 /**
- * Reads the caller's runtime credential proxy fence from the Sandbox DO with a
- * bounded retry. A stale accepted handle throws a denial; a transport failure
- * throws a retryable error. Neither is an unhandled internal exception. Null
- * means no fence is available and the caller keeps its existing fallback.
+ * Reads the caller's runtime credential proxy fence from the Sandbox DO under a
+ * bounded call scope. A stale accepted handle throws a denial; a transport
+ * failure, timeout, or cancellation throws a retryable error. Neither is an
+ * unhandled internal exception. Null means no fence is available and the caller
+ * keeps its existing fallback.
  */
 export async function readRuntimeProxyFence(input: {
   getPeer: () => RuntimeProxyFencePeer | null;
@@ -131,6 +134,8 @@ export async function readRuntimeProxyFence(input: {
     purpose?: 'presence-runner';
   };
   correlation: RuntimeProxyFenceCorrelation;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{
   fence: ControlRuntimeCredentialProxyFence;
   scopeView?: ScopeGrantView;
@@ -138,9 +143,14 @@ export async function readRuntimeProxyFence(input: {
 } | null> {
   const peer = input.getPeer();
   if (peer === null) return null;
+  const deadlineAt =
+    Date.now() + (input.timeoutMs ?? CONTROL_PLANE_TIMERS.session.scopeResolutionMs);
   let resolution: ControlRuntimeCredentialProxyFenceScope | null;
   try {
-    resolution = await (input.getPeer() ?? peer).getRuntimeCredentialProxyFence(input.request);
+    resolution = await withCallScope(
+      { deadlineAt, ...(input.signal === undefined ? {} : { signal: input.signal }) },
+      () => peer.getRuntimeCredentialProxyFence(input.request)
+    );
   } catch (error) {
     logRuntimeProxyFenceFailure({ ...input.correlation, stage: 'sandbox_rpc_failed' });
     throw new RuntimeProxyFenceTransportError(error);

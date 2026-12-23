@@ -297,6 +297,7 @@ const MAX_SESSION_TOKENS = 256;
 function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
   if (
     target.confirmationCode !== undefined ||
+    target.revokeKid !== undefined ||
     target.org !== undefined ||
     !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
   )
@@ -381,6 +382,7 @@ export async function mintFromRequestSession(
     target.scope,
     target.org,
     target.cloudSession,
+    target.revokeKid,
     target.inheritedMembership,
     input.requireSessionDeadline === true,
     session.generation,
@@ -473,6 +475,13 @@ async function mintSessionToken(
     claims.cloud_session !== input.target.cloudSession
   ) {
     rejectedClaim = 'cloud_session';
+  } else if (
+    input.target.revokeKid !== undefined &&
+    claims.decision_binding !== undefined &&
+    (claims.decision_binding.action !== 'revoke_kid' ||
+      claims.decision_binding.kid !== input.target.revokeKid)
+  ) {
+    rejectedClaim = 'decision_binding';
   } else if (claims.sid !== input.webSessionId) rejectedClaim = 'sid';
   else if (claims.sub !== input.userId) rejectedClaim = 'sub';
   else if (claims.act !== undefined) rejectedClaim = 'act';

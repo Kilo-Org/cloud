@@ -55,6 +55,9 @@ export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 /** The single-use secret-CRUD confirmation code a browser-session mint redeems. */
 export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
 
+/** The signing-key kid a `uts:keys.revoke-kid` browser-session mint binds to. */
+export const UTS_BROWSER_REVOKE_KID_PARAM = 'revoke_kid';
+
 /**
  * An effective membership in the organization named by the form's `org` field. The value is a
  * JSON-encoded `BrowserInheritedMembership`, accepted only with `org` on an organization resource

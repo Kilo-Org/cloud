@@ -11,11 +11,14 @@ import {
   DeviceRevokeSchema,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_RECOVERY_REQUEST_TYP,
+  RevokeKidAnswerSchema,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_RECOVERY_CLEAR_SCOPE,
+  UTS_STAFF_AUTHORIZATION_HEADER,
   UTS_WORKFLOW_GRANTS_PATH,
   resourceOriginOf,
   type UtsScopeEntry,
@@ -32,10 +35,14 @@ import {
   generateKeyPair,
 } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
+import { checkAccountBearer, type AccessTokenKeys } from '../../src/account/bearer';
 import { browserRecoveryCodeChallenge, webClientKeys } from '../../src/bff/client-auth';
 import type { WebClientDeps } from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
+import { developmentServiceTokens } from '../../src/dev';
+import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsConfig } from '../../src/env';
+import { handleRevokeKid } from '../../src/keys/revoke-kid';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { clientAttesters } from '../../src/attest/client-attestation';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
@@ -61,6 +68,7 @@ import {
   testScopes,
 } from './oauth-support';
 import { fakeSignIn } from './signin-support';
+import { claims as sampleClaims, fixtureRpcAuth, keySet, resetSigner } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -2447,6 +2455,198 @@ describe('secret-crud approve mint', () => {
       confirmation_code: randomCredential(),
       decision_binding: JSON.stringify(binding),
     });
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('revoke-kid staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const resource = resourceOriginOf(config.environment, 'uts');
+  const otherKid = `uts-token-07-${'B'.repeat(43)}`;
+
+  async function mintRevokeKid(
+    fields: Record<string, string | string[]>,
+    scope: string = UTS_KEYS_REVOKE_KID_SCOPE
+  ) {
+    if (!resource) throw new Error('test environment needs a UTS resource');
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth', 'passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === UTS_KEYS_REVOKE_KID_SCOPE && input.revokeKid !== undefined
+          ? { decisionBinding: { action: 'revoke_kid' as const, kid: input.revokeKid } }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a kid-bound decision_binding token that revoke-kid accepts only for that exact kid', async () => {
+    const signerIndex = 7;
+    await resetSigner(signerIndex);
+    const target = await getSignerStub(env, config, signerIndex).sign(
+      sampleClaims({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' }),
+      fixtureRpcAuth('signer', 'sign', signerIndex)
+    );
+    if (target.status !== 'signed') throw new Error(`signer answered ${target.status}`);
+
+    const { response, calls } = await mintRevokeKid({ revoke_kid: target.kid });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      revokeKid: target.kid,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      aud: 'uts',
+      decision_binding: { action: 'revoke_kid', kid: target.kid },
+    });
+
+    const jwks = await keySet();
+    const keys: AccessTokenKeys = async kid => {
+      const key = jwks.keys.find(entry => entry.kid === kid);
+      return key ? { status: 'found', key } : { status: 'unknown' };
+    };
+    const verified = await checkAccountBearer(
+      `Bearer ${access_token}`,
+      UTS_KEYS_REVOKE_KID_SCOPE,
+      config,
+      keys,
+      Math.floor(Date.now() / 1000)
+    );
+    expect(verified).toMatchObject({
+      status: 'ok',
+      caller: {
+        accountId: SUBJECT,
+        grantId: SESSION_ID,
+        decisionBinding: { action: 'revoke_kid', kid: target.kid },
+      },
+    });
+    if (verified.status !== 'ok') return;
+
+    const staff = async () => ({
+      status: 'ok' as const,
+      accountId: verified.caller.accountId,
+      sessionId: verified.caller.grantId,
+      ...(verified.caller.decisionBinding === undefined
+        ? {}
+        : { decisionBinding: verified.caller.decisionBinding }),
+    });
+    const revokeRequest = (kid: string) =>
+      new Request(`${ISSUER}/internal/keys/revoke-kid`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer uts-dev-sts:web:uts:keys.revoke-kid',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ kid }),
+      });
+    const routeDeps = {
+      callers: developmentServiceTokens,
+      staff,
+      removeKid: (kid: string) =>
+        getSignerStub(env, config, signerIndex).removeKid(
+          kid,
+          fixtureRpcAuth('signer', 'removeKid', signerIndex)
+        ),
+      evictOidcKid: async () => {},
+      record: async () => [],
+      publish: async () => 'published' as const,
+    };
+
+    const mismatched = await handleRevokeKid(revokeRequest(otherKid), routeDeps);
+    expect(mismatched.status).toBe(403);
+    expect(await mismatched.json()).toEqual({ error: 'decision_binding_mismatch' });
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const revoked = await handleRevokeKid(revokeRequest(target.kid), routeDeps);
+      expect(revoked.status).toBe(200);
+      expect(RevokeKidAnswerSchema.parse(await revoked.json())).toMatchObject({
+        kid: target.kid,
+        signer: signerIndex,
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('accepts an OIDC signer kid (uts-oidc-*) in revoke_kid and binds decision_binding to it', async () => {
+    const oidcKid = `uts-oidc-07-${'D'.repeat(43)}`;
+    const { response, calls } = await mintRevokeKid({ revoke_kid: oidcKid });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({ scope: UTS_KEYS_REVOKE_KID_SCOPE, revokeKid: oidcKid });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toEqual({
+      action: 'revoke_kid',
+      kid: oidcKid,
+    });
+  });
+
+  it('still mints an unbound token when revoke_kid is omitted during dual-accept rollout', async () => {
+    const { response, calls } = await mintRevokeKid({});
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).not.toHaveProperty('revokeKid');
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    const claims = decodeJwt(access_token);
+    expect(claims).toMatchObject({ scope: UTS_KEYS_REVOKE_KID_SCOPE, aud: 'uts' });
+    expect(claims.decision_binding).toBeUndefined();
+  });
+
+  it.each([
+    ['malformed string', 'not-a-kid'],
+    ['whitespace-padded kid', ` ${otherKid} `],
+    ['out-of-range signer index', `uts-token-99-${'A'.repeat(43)}`],
+    ['feed kid prefix', `uts-feed-0-${'A'.repeat(43)}`],
+    ['repeated revoke_kid', [otherKid, `uts-token-07-${'C'.repeat(43)}`]],
+  ] as const)('rejects invalid revoke_kid (%s) with invalid_request', async (_label, value) => {
+    const { response, calls } = await mintRevokeKid({
+      revoke_kid: typeof value === 'string' ? value : [...value],
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([UTS_RECOVERY_CLEAR_SCOPE, 'uts:pats.manage'] as const)(
+    'rejects revoke_kid on non-revoke scope %s with invalid_request',
+    async scope => {
+      const { response, calls } = await mintRevokeKid({ revoke_kid: otherKid }, scope);
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on uts:keys.revoke-kid', async () => {
+    const { response, calls } = await mintRevokeKid({
+      revoke_kid: otherKid,
+      decision_binding: JSON.stringify({ action: 'revoke_kid', kid: otherKid }),
+    });
+    expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_request');
     expect(calls).toEqual([]);
   });

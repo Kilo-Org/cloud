@@ -38,7 +38,7 @@ function staleBrowserSession(): TRPCError {
 /** Mints one issuer-gated staff scope from the browser session the admin guard admitted. */
 export async function mintOperatorBrowserToken(
   ctx: StaffBrowserContext,
-  params: { scope: string; unavailable: () => TRPCError }
+  params: { scope: string; revokeKid?: string; unavailable: () => TRPCError }
 ): Promise<string> {
   const setup = existingBrowserSessionSetup();
   // The STS grant and the staff token both exist only for the production issuer.
@@ -76,11 +76,24 @@ export async function mintOperatorBrowserToken(
     session,
     userId: ctx.user.id,
     webSessionId: ctx.webSessionId,
-    target: { scope: params.scope },
+    target: {
+      scope: params.scope,
+      ...(params.revokeKid === undefined ? {} : { revokeKid: params.revokeKid }),
+    },
     setup,
     requireSessionDeadline: true,
   });
-  if (mint.kind === 'issued') return mint.token;
+  if (mint.kind === 'issued') {
+    const binding = mint.claims.decision_binding;
+    if (
+      params.revokeKid !== undefined &&
+      binding !== undefined &&
+      (binding.action !== 'revoke_kid' || binding.kid !== params.revokeKid)
+    ) {
+      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
+    }
+    return mint.token;
+  }
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw params.unavailable();
   if (mint.error === 'insufficient_user_authentication') {

@@ -24,6 +24,7 @@ import {
   type BrowserInheritedMembership,
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_REVOKE_KID_PARAM,
   type BrowserRecoveryBinding,
   UTS_BROWSER_ACCOUNT_HELD_ERROR,
   UTS_BROWSER_INVALID_SESSION_ERROR,
@@ -157,6 +158,7 @@ export type AccountTokenTarget =
       inheritedMembership?: never;
       cloudSession?: string;
       confirmationCode?: string;
+      revokeKid?: string;
     }
   | {
       scope: string;
@@ -164,6 +166,7 @@ export type AccountTokenTarget =
       inheritedMembership: BrowserInheritedMembership;
       cloudSession?: string;
       confirmationCode?: string;
+      revokeKid?: string;
     };
 
 export type KiloWebClient = {
@@ -539,6 +542,9 @@ export function createKiloWebClient(config: {
         ...(target.confirmationCode === undefined
           ? {}
           : { [UTS_BROWSER_CONFIRMATION_CODE_PARAM]: target.confirmationCode }),
+        ...(target.revokeKid === undefined
+          ? {}
+          : { [UTS_BROWSER_REVOKE_KID_PARAM]: target.revokeKid }),
       },
       BrowserMintResponseSchema,
       undefined,

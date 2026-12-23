@@ -571,6 +571,36 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(readOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER))).toBeNull();
   });
 
+  it('returns no connection without writing when the row is deleted before the rotation commit lock', async () => {
+    storedRow = encryptedRow(buildConnection());
+    fetchMock.mockResolvedValue(
+      jsonResponse({ access_token: 'rotated-access-token', expires_in: 3600 })
+    );
+    mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
+      // The OAuth response has arrived, but the row is deleted before the
+      // commit transaction acquires the FOR UPDATE row lock.
+      storedRow = null;
+      return await callback({
+        select: jest.fn(txSelectChain),
+        update: jest.fn(() => ({
+          set: jest.fn((values: Record<string, unknown>) => {
+            txUpdateSetCalls.push(values);
+            return { where: jest.fn(() => Promise.resolve(undefined)) };
+          }),
+        })),
+      });
+    });
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'no_connection',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(txUpdateSetCalls).toHaveLength(0);
+    expect(markUpdateSetCalls).toHaveLength(0);
+    expect(readOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER))).toBeNull();
+  });
+
   it('writes nothing when the row is deleted while a terminal refresh failure is in flight', async () => {
     storedRow = encryptedRow(buildConnection());
     fetchMock.mockImplementation(async () => {
@@ -615,6 +645,94 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(txUpdateSetCalls).toHaveLength(0);
     expect(markUpdateSetCalls).toHaveLength(0);
+  });
+
+  it('caches and reuses a replacement credential adopted after a concurrent invalidation', async () => {
+    storedRow = encryptedRow(buildConnection());
+    let replacementKeyId: string | undefined;
+    fetchMock.mockImplementation(async () => {
+      // A reconnect or sibling rotation replaces the credential and invalidates
+      // the access-token cache while this token request is in flight.
+      storedRow = encryptedRow(
+        buildConnection({
+          access_token: 'replacement-access-token',
+          refresh_token: 'replacement-refresh-token',
+          expires_at: nowSeconds() + 3600,
+        })
+      );
+      replacementKeyId = storedRow.encrypted_connection_envelope?.key_id;
+      invalidateOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER));
+      return jsonResponse({ access_token: 'stale-rotated-token', expires_in: 3600 });
+    });
+
+    const outcome = await resolveOpenAiChatGptAccessToken(USER_OWNER);
+
+    expect(outcome).toEqual({
+      kind: 'access_token',
+      accessToken: 'replacement-access-token',
+      credentialKeyId: replacementKeyId,
+    });
+    expect(replacementKeyId).toEqual(expect.any(String));
+    expect(txUpdateSetCalls).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER))).toMatchObject({
+      accessToken: 'replacement-access-token',
+      credentialKeyId: replacementKeyId,
+    });
+
+    mockReadDb.select.mockClear();
+    mockDb.select.mockClear();
+    kms.requests.length = 0;
+    fetchMock.mockClear();
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual(outcome);
+    expect(mockDb.select).not.toHaveBeenCalled();
+    expect(mockReadDb.select).not.toHaveBeenCalled();
+    expect(kms.requests.filter(request => request.path === '/decrypt')).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not cache a replacement invalidated while it is read from the primary', async () => {
+    storedRow = encryptedRow(buildConnection());
+    let replacementKeyId: string | undefined;
+    fetchMock.mockImplementation(async () => {
+      // A concurrent reconnect replaces the credential and invalidates the cache
+      // while this token request is in flight.
+      storedRow = encryptedRow(
+        buildConnection({
+          access_token: 'replacement-access-token',
+          refresh_token: 'replacement-refresh-token',
+          expires_at: nowSeconds() + 3600,
+        })
+      );
+      replacementKeyId = storedRow.encrypted_connection_envelope?.key_id;
+      invalidateOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER));
+      return jsonResponse({ access_token: 'stale-rotated-token', expires_in: 3600 });
+    });
+
+    let primarySelects = 0;
+    mockDb.select.mockImplementation(() => {
+      primarySelects += 1;
+      if (primarySelects === 2) {
+        // A second mutation invalidates the cache while the post-conflict
+        // resolution is reading the replacement row from the primary.
+        invalidateOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER));
+      }
+      return primarySelectChain();
+    });
+
+    const outcome = await resolveOpenAiChatGptAccessToken(USER_OWNER);
+
+    expect(primarySelects).toBe(2);
+    expect(outcome).toEqual({
+      kind: 'access_token',
+      accessToken: 'replacement-access-token',
+      credentialKeyId: replacementKeyId,
+    });
+    expect(replacementKeyId).toEqual(expect.any(String));
+    expect(txUpdateSetCalls).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER))).toBeNull();
   });
 
   it('does not clear a credential replaced while a terminal refresh failure is in flight', async () => {

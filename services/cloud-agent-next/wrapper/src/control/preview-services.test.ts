@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
-import { readlink as fsReadlink } from 'fs/promises';
+import { readFile as fsReadFile, readdir as fsReaddir, readlink as fsReadlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -109,8 +109,29 @@ function stallScenarios(): StallScenario[] {
       options: () => ({ readFile: () => hang<string>() }),
     },
     {
+      name: 'process table directory read',
+      options: root => ({
+        readdir: path => (path === root ? hang<string[]>() : fsReaddir(path)),
+      }),
+    },
+    {
+      name: 'process table file read',
+      options: root => ({
+        readFile: path =>
+          path === join(root, '200', 'stat') ? hang<string>() : fsReadFile(path, 'utf8'),
+      }),
+    },
+    {
+      name: 'process table executable read',
+      options: root => ({
+        readlink: path => (path === join(root, '200', 'exe') ? hang<string>() : fsReadlink(path)),
+      }),
+    },
+    {
       name: 'fd directory read',
-      options: () => ({ readdir: () => hang<string[]>() }),
+      options: root => ({
+        readdir: path => (path === join(root, '200', 'fd') ? hang<string[]>() : fsReaddir(path)),
+      }),
     },
     {
       name: 'fd link read',
@@ -361,6 +382,86 @@ describe('preview service discovery scanner', () => {
     expect(reads).toHaveLength(1);
   });
 
+  it('stops process table reads after cancellation once the root read settles', async () => {
+    const root = makeScanFixture();
+    const controller = new AbortController();
+    const directoryReads: string[] = [];
+    const fileReads: string[] = [];
+    let releaseRoot!: (names: string[]) => void;
+    let rootStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      rootStarted = resolve;
+    });
+    const scan = scanPreviewServices({
+      procRoot: root,
+      signal: controller.signal,
+      readdir: path => {
+        directoryReads.push(path);
+        if (path !== root) return fsReaddir(path);
+        return new Promise<string[]>(resolve => {
+          releaseRoot = resolve;
+          rootStarted();
+        });
+      },
+      readFile: path => {
+        fileReads.push(path);
+        return fsReadFile(path, 'utf8');
+      },
+    });
+    await started;
+    controller.abort();
+    const rootError = await scan.then(
+      () => undefined,
+      reason => reason
+    );
+    expect(rootError).toBeInstanceOf(PreviewServiceScanTimeoutError);
+    const readsBeforeRelease = fileReads.length;
+    releaseRoot(['200']);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(directoryReads).toEqual([root]);
+    expect(fileReads).toHaveLength(readsBeforeRelease);
+    expect(fileReads.some(path => path.startsWith(join(root, '200')))).toBe(false);
+  });
+
+  it('stops process table reads after cancellation once the stat read settles', async () => {
+    const root = makeScanFixture();
+    const controller = new AbortController();
+    const fileReads: string[] = [];
+    let releaseStat!: (text: string) => void;
+    let statStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      statStarted = resolve;
+    });
+    const statPath = join(root, '200', 'stat');
+    const scan = scanPreviewServices({
+      procRoot: root,
+      signal: controller.signal,
+      readFile: path => {
+        fileReads.push(path);
+        if (path !== statPath) return fsReadFile(path, 'utf8');
+        return new Promise<string>(resolve => {
+          releaseStat = resolve;
+          statStarted();
+        });
+      },
+    });
+    await started;
+    controller.abort();
+    const statError = await scan.then(
+      () => undefined,
+      reason => reason
+    );
+    expect(statError).toBeInstanceOf(PreviewServiceScanTimeoutError);
+    const readsBeforeRelease = fileReads.length;
+    releaseStat('200 (node) S 1 1 1 0');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(fileReads.filter(path => path === statPath)).toHaveLength(1);
+    expect(fileReads).toHaveLength(readsBeforeRelease);
+    expect(fileReads.some(path => path.endsWith('/cmdline'))).toBe(false);
+  });
+
   it('removes the deadline abort listener when the scan finishes', async () => {
     const root = makeProcRoot([{ pid: 200, argv: ['node', 'next'], socketInodes: [40] }]);
     writeTcp(root, [tcpLine(5000, 40)]);
@@ -426,6 +527,7 @@ describe('preview service discovery scanner', () => {
     const scan = scanPreviewServices({
       procRoot: root,
       readdir: path => {
+        if (path === root) return fsReaddir(path);
         activeReaddir += 1;
         peakReaddir = Math.max(peakReaddir, activeReaddir);
         return new Promise<string[]>(resolve => {
@@ -495,7 +597,8 @@ describe('preview service discovery scanner', () => {
 
     const scan = scanPreviewServices({
       procRoot: root,
-      readdir: () => {
+      readdir: path => {
+        if (path === root) return fsReaddir(path);
         activeReaddir += 1;
         peakReaddir = Math.max(peakReaddir, activeReaddir);
         return new Promise<string[]>(resolve => {

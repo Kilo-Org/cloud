@@ -399,7 +399,12 @@ export async function scanPreviewServices(
     if (listeners.length === 0) return [];
     assertNotAborted(guard);
 
-    const table = await readProcessTable(procRoot);
+    const table = await readProcessTable(procRoot, {
+      readFile: readFileHook,
+      readLink: readlinkHook,
+      readDirectory: readdirHook,
+      check: () => assertNotAborted(guard),
+    });
     assertNotAborted(guard);
     const inodes = new Set(listeners.map(listener => listener.inode));
     const owners = await readOwners(

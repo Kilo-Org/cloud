@@ -140,11 +140,14 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
     const expansionMarker = path.join(root, 'expansion-ran');
     const literalValue = `$(touch ${expansionMarker})`;
     const trustedBunOptions = '--preload=/home/worktree/.run/kilo-server-env-1/preload.cjs';
+    // Bun's Linux `spawn(..., { stdio: 'pipe' })` creates an AF_UNIX socketpair for stdin;
+    // GNU bash's `isnetconn(0)` skips `BASH_ENV` when stdin is a socket, so redirect `</dev/null`
+    // on the child bash invocation that verifies the delivered `BASH_ENV` hook executes.
     const child = spawnGated(
-      'bash',
+      '/bin/sh',
       [
         '-c',
-        'printf "%s|%s|%s|%s|%s|%s" "$SAFE_VAR" "${BUN_OPTIONS-unset}" "${BASH_ENV-unset}" "${ENV-unset}" "${LITERAL-unset}" "${HOOK_ACTIVE-unset}"',
+        'hook=$(bash -c \'printf "%s" "${HOOK_ACTIVE-unset}"\' </dev/null); printf "%s|%s|%s|%s|%s|%s" "$SAFE_VAR" "${BUN_OPTIONS-unset}" "${BASH_ENV-unset}" "${ENV-unset}" "${LITERAL-unset}" "$hook"',
       ],
       {
         stdio: 'pipe',

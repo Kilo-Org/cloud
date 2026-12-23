@@ -24,37 +24,37 @@ function TabLoadingFallback() {
   );
 }
 
-const tabLoading = { loading: TabLoadingFallback };
-
-const OverviewTab = dynamic(
-  () => import('./OverviewTab').then(module => module.OverviewTab),
-  tabLoading
-);
-const VarsTab = dynamic(() => import('./VarsTab').then(module => module.VarsTab), tabLoading);
-const CommandsTab = dynamic(
-  () => import('./CommandsTab').then(module => module.CommandsTab),
-  tabLoading
-);
+const OverviewTab = dynamic(() => import('./OverviewTab').then(module => module.OverviewTab), {
+  loading: TabLoadingFallback,
+});
+const VarsTab = dynamic(() => import('./VarsTab').then(module => module.VarsTab), {
+  loading: TabLoadingFallback,
+});
+const CommandsTab = dynamic(() => import('./CommandsTab').then(module => module.CommandsTab), {
+  loading: TabLoadingFallback,
+});
 const McpServersTab = dynamic(
   () => import('./McpServersTab').then(module => module.McpServersTab),
-  tabLoading
+  { loading: TabLoadingFallback }
 );
-const SkillsTab = dynamic(() => import('./SkillsTab').then(module => module.SkillsTab), tabLoading);
+const SkillsTab = dynamic(() => import('./SkillsTab').then(module => module.SkillsTab), {
+  loading: TabLoadingFallback,
+});
 const ProfileAgentsTab = dynamic(
   () => import('./ProfileAgentsTab').then(module => module.ProfileAgentsTab),
-  tabLoading
+  { loading: TabLoadingFallback }
 );
 const KiloCommandsTab = dynamic(
   () => import('./KiloCommandsTab').then(module => module.KiloCommandsTab),
-  tabLoading
+  { loading: TabLoadingFallback }
 );
 const InstructionsTab = dynamic(
   () => import('./InstructionsTab').then(module => module.InstructionsTab),
-  tabLoading
+  { loading: TabLoadingFallback }
 );
 const ImportConfigTab = dynamic(
   () => import('./ImportConfigTab').then(module => module.ImportConfigTab),
-  tabLoading
+  { loading: TabLoadingFallback }
 );
 
 type ProfileDetailPaneProps = {

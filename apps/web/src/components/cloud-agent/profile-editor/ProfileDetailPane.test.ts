@@ -9,9 +9,20 @@ import type * as ProfileDetailPaneModule from './ProfileDetailPane';
 
 const mockEvaluatedModules: string[] = [];
 const mockRenderedTabProps: Record<string, Record<string, unknown>> = {};
+const mockDynamicCalls: Array<{
+  loader: () => Promise<ComponentType<Record<string, unknown>>>;
+  options?: { loading?: ComponentType };
+}> = [];
 
 function mockRecordModule(name: string): void {
   mockEvaluatedModules.push(name);
+}
+
+function mockRecordDynamicCall(
+  loader: () => Promise<ComponentType<Record<string, unknown>>>,
+  options?: { loading?: ComponentType }
+): void {
+  mockDynamicCalls.push({ loader, options });
 }
 
 function mockMakeTabModule(exportName: string, marker: string) {
@@ -80,6 +91,7 @@ jest.mock('next/dynamic', () => ({
     loader: () => Promise<ComponentType<Record<string, unknown>>>,
     options?: { loading?: ComponentType }
   ) => {
+    mockRecordDynamicCall(loader, options);
     function DynamicTab(props: Record<string, unknown>) {
       const [Loaded, setLoaded] = React.useState<ComponentType<Record<string, unknown>> | null>(
         null
@@ -129,6 +141,7 @@ const { createRoot } = require('react-dom/client') as { createRoot: typeof creat
 const { ProfileDetailPane } = require('./ProfileDetailPane') as typeof ProfileDetailPaneModule;
 
 const modulesLoadedAtImport = [...mockEvaluatedModules];
+const dynamicCallsAtImport = [...mockDynamicCalls];
 
 type PaneProps = ComponentProps<typeof ProfileDetailPane>;
 
@@ -203,6 +216,23 @@ describe('ProfileDetailPane lazy tabs', () => {
 
   it('does not evaluate tab modules or the import parser when imported', () => {
     expect(modulesLoadedAtImport).toEqual([]);
+  });
+
+  it('passes literal options with a loading fallback to every dynamic tab', () => {
+    // Next.js rejects dynamic() options that are not an object literal at build time.
+    expect(dynamicCallsAtImport).toHaveLength(9);
+    expect(new Set(dynamicCallsAtImport.map(call => call.options)).size).toBe(9);
+    for (const call of dynamicCallsAtImport) {
+      expect(typeof call.options?.loading).toBe('function');
+    }
+  });
+
+  it('renders the loading fallback while the active tab module loads', () => {
+    const markup = renderToStaticMarkup(createElement(ProfileDetailPane, baseProps));
+
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain('Loading');
+    expect(markup).toContain('animate-spin');
   });
 
   it('evaluates no tab modules while loading or rendering an error', () => {

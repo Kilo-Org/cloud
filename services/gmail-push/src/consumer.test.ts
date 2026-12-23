@@ -223,6 +223,7 @@ describe('handleQueue', () => {
   );
 
   it('dispatches the gateway-token lookup while the status lookup is still pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     let resolveStatus!: (response: Response) => void;
     const pendingStatus = new Promise<Response>(resolve => {
@@ -232,6 +233,7 @@ describe('handleQueue', () => {
     const statusDispatched = new Promise<void>(resolve => {
       statusRequested = resolve;
     });
+    const gatewayDispatched = Promise.withResolvers<void>();
     const paths: string[] = [];
     const kiloclawFetch = vi.fn((req: Request) => {
       const path = new URL(req.url).pathname;
@@ -241,6 +243,7 @@ describe('handleQueue', () => {
         return pendingStatus;
       }
       if (path.includes('gateway-token')) {
+        gatewayDispatched.resolve();
         return Promise.resolve(new Response(JSON.stringify({ gatewayToken: 'gw-token-xyz' })));
       }
       return Promise.resolve(new Response('not found', { status: 404 }));
@@ -255,10 +258,11 @@ describe('handleQueue', () => {
     const running = handleQueue(createBatch([msg]), env);
 
     try {
+      // Flush the mint batch window and the joining read's poll interval deterministically.
+      await vi.advanceTimersByTimeAsync(100);
       await statusDispatched;
-      await vi.waitFor(() => {
-        expect(paths).toContain('/api/platform/gateway-token');
-      });
+      await gatewayDispatched.promise;
+      expect(paths).toContain('/api/platform/gateway-token');
     } finally {
       resolveStatus(
         new Response(
@@ -271,6 +275,7 @@ describe('handleQueue', () => {
         )
       );
       await running;
+      vi.useRealTimers();
     }
 
     expect(msg.ack).toHaveBeenCalledOnce();

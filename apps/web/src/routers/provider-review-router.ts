@@ -425,11 +425,6 @@ async function providerCall<T>(work: () => Promise<T>): Promise<T> {
 const PROVIDER_LEDGER_DOMAIN = 'pr' as const;
 const PROVIDER_LEDGER_LEASE_SECONDS = 120;
 
-// The provider effect committed but the settle failed: the row is still
-// non-terminal, so a success receipt would falsely claim a retry-safe replay.
-// The reconcile-pending write failed, so the ambiguous marker's promise (a
-// same-key retry reconciles instead of re-executing) does not hold.
-
 /**
  * The provider ledger resource identity: the s1 canonical ref key (platform
  * + normalized instance origin + repository path + number — so a GitLab

@@ -1398,19 +1398,6 @@ const PR_LEDGER_DOMAIN = 'pr' as const;
 // `operation_in_progress` instead of re-executing.
 const PR_LEDGER_LEASE_SECONDS = 120;
 
-// Client-facing CONFLICT markers. `operation_in_progress` keeps the existing
-// mobile pending/retry UI; `operation_key_reuse_mismatch` refuses a key reused
-// for a DIFFERENT intent/resource/request without any effect or replay.
-// The GitHub effect committed but the settle failed: the row is still
-// non-terminal, so a success receipt would falsely claim a retry-safe replay.
-// Surface a retryable server error; a same-key retry reconciles and settles.
-// The `reconcile_pending` write failed, so the ambiguous marker's promise (a
-// same-key retry reconciles instead of re-executing) does not hold. Return a
-// distinct non-retryable error so the client cannot blind-retry the same key.
-// A settled row whose stored canonical result does not match its intent's
-// result shape cannot be replayed. Reporting a partial object as a success
-// would tell the client an action completed with fields the provider never
-// confirmed, so the row is surfaced as an unreadable result instead.
 // Retryable copy for an inbox page GitHub did not answer inside the mobile
 // procedure budget. Fixed text: never GitHub's own message.
 const INBOX_UNAVAILABLE_MESSAGE = 'Your review inbox took too long to load. Try again.';

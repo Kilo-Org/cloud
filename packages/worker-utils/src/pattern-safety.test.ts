@@ -119,6 +119,15 @@ describe('pattern safety', () => {
     ['a?(?:(?='.repeat(30) + 'b' + '))'.repeat(30), PATTERN_ISSUE_MESSAGES.nested],
     ['(?=a+'.repeat(5) + 'b' + ')'.repeat(5), PATTERN_ISSUE_MESSAGES.nested],
     ['(?:(?=a+'.repeat(20) + 'b' + '))'.repeat(20), PATTERN_ISSUE_MESSAGES.nested],
+    [
+      '(?:a|a)(?=(?:b|b)(?=(?:c|c)(?=(?:d|d)(?=(?:e|e)(?=(?:f|f)(?=(?:g|g)x))))))',
+      PATTERN_ISSUE_MESSAGES.nested,
+    ],
+    ['a?a?(?=b?b?(?=c?c?(?=d?d?x)))', PATTERN_ISSUE_MESSAGES.nested],
+    [
+      '(?:a|a)0(?=(?:b|b)1(?=(?:c|c)2(?=(?:d|d)3(?=(?:e|e)4(?=(?:f|f)5(?=(?:g|g)6))))))',
+      PATTERN_ISSUE_MESSAGES.nested,
+    ],
     ['(?:a|)'.repeat(7), PATTERN_ISSUE_MESSAGES.nested],
     ['a+a?', PATTERN_ISSUE_MESSAGES.nested],
     ['(a?)+', PATTERN_ISSUE_MESSAGES.nested],

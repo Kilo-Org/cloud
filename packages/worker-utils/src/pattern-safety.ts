@@ -687,6 +687,17 @@ function concatenatedRepeatFactor(node: PatternNode): number {
   };
   for (const [index, item] of items.entries()) {
     const factor = repeatFactor(item);
+    if (hasBranchingLookaround(item) && factor > 1) {
+      let precedingAmbiguous = 1;
+      for (let prev = 0; prev < index; prev++) {
+        if (root[prev] !== prev) continue;
+        const prevFactor = componentFactor[prev] ?? 0;
+        if (prevFactor > 1) precedingAmbiguous = product(precedingAmbiguous, prevFactor);
+      }
+      if (precedingAmbiguous > 1) {
+        combined = Math.max(combined, product(precedingAmbiguous, factor));
+      }
+    }
     const itemAmbiguous = hasInternalAmbiguity(item) && factor > 1;
     root.push(index);
     componentFactor.push(itemAmbiguous ? factor : 0);
